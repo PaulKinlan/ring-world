@@ -21,6 +21,18 @@ export {
   subsurfaceMaterialAt,
 } from './foundation.ts';
 export { groundWithVolume } from './ground.ts';
+export {
+  DEFAULT_VOLUME_OPTION_B_BAND_PAIRS,
+  GENERATOR_SUBSURFACE_PROFILES,
+  type GeneratorSubsurfaceProfile,
+  hasCuratedSubsurfaceProfile,
+  isVolumePhaseInOptionBWindow,
+  isVolumePosInOneillOptionBWindow,
+  resolveSubsurfaceProfile,
+  resolveSubsurfaceProfileForSpec,
+  resolveVolumeOptionBBandPairs,
+  VOLUME_PROFILE_GENERATORS,
+} from './profiles.ts';
 export { raycastVolume } from './raycast.ts';
 export { createVolumeStore } from './store.ts';
 export {

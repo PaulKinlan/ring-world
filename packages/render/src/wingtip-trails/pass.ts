@@ -5,9 +5,9 @@
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
 // zero per-frame allocations, and strict 0-draw fast-skips on airless/wrecked/inactive rings.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -32,6 +32,7 @@ import {
   type WingtipTrailsPassStats,
   type WingtipTrailsSkipReason,
   wingtipTrailsSkipReason,
+  wrapWingtipTrailsAbsS,
 } from './placement.ts';
 import wingtipTrailsBodyWgsl from './wingtip-trails.wgsl?raw';
 
@@ -60,12 +61,31 @@ export function buildWingtipTrailsShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const WINGTIP_TRAILS_SHADER_WGSL = buildWingtipTrailsShaderWgsl(false);
+/** Full composed WGSL source (`shader-f16` variant exported for unit/static checks). */
+export const WINGTIP_TRAILS_SHADER_F16_WGSL = buildWingtipTrailsShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
   } catch {
     // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
+function unzero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+function u32SliceChanged(src: Uint32Array, prev: Uint32Array, count: number): boolean {
+  for (let i = 0; i < count; i++) {
+    if (src[i] !== prev[i]) return true;
+  }
+  return false;
+}
+
+function copyU32Slice(src: Uint32Array, dst: Uint32Array, count: number): void {
+  for (let i = 0; i < count; i++) {
+    dst[i] = src[i] ?? 0;
   }
 }
 
@@ -115,15 +135,32 @@ export class WingtipTrailsPass implements RenderPass {
 
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(WINGTIP_TRAILS_UNIFORM_FLOATS);
+  readonly #uniformsU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    this.#uniforms.length,
+  );
+  readonly #lastUniformsU32 = new Uint32Array(WINGTIP_TRAILS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #storage = new Float32Array(
     WINGTIP_TRAILS_MAX_CONTRAILS * WINGTIP_TRAILS_INSTANCE_FLOATS,
   );
+  readonly #storageU32 = new Uint32Array(
+    this.#storage.buffer,
+    this.#storage.byteOffset,
+    this.#storage.length,
+  );
+  readonly #lastStorageU32 = new Uint32Array(
+    WINGTIP_TRAILS_MAX_CONTRAILS * WINGTIP_TRAILS_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceCount = -1;
   readonly #stats: WingtipTrailsPassStats = {
     visibleCount: 0,
     drawCalls: 0,
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -150,6 +187,10 @@ export class WingtipTrailsPass implements RenderPass {
 
   get stats(): Readonly<WingtipTrailsPassStats> {
     return this.#stats;
+  }
+
+  get usingF16(): boolean {
+    return this.#usedF16;
   }
 
   get active(): boolean {
@@ -198,7 +239,8 @@ export class WingtipTrailsPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'wingtip-trails.bgl',
         entries: [
@@ -223,42 +265,66 @@ export class WingtipTrailsPass implements RenderPass {
         label: 'wingtip-trails.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'wingtip-trails.shader',
-        code: buildWingtipTrailsShaderWgsl(useF16),
-      });
-      const pipeline = await device.createRenderPipelineAsync({
-        label: 'wingtip-trails.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
+
+      const compileVariant = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'wingtip-trails.shader.f16' : 'wingtip-trails.shader',
+          code: buildWingtipTrailsShaderWgsl(f16),
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: f16 ? 'wingtip-trails.pipeline.f16' : 'wingtip-trails.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      let useF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compileVariant(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || token !== this.#initToken) throw err;
+        useF16 = false;
+        pipeline = await compileVariant(false);
+      }
 
       uniformBuffer = device.createBuffer({
         label: 'wingtip-trails.uniforms',
@@ -284,9 +350,18 @@ export class WingtipTrailsPass implements RenderPass {
       this.#usedF16 = useF16;
       this.#stats.usedF16 = useF16;
       this.#stats.lastSkipReason = 'ok';
+      this.#stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
+      if (token === this.#initToken) {
+        this.#destroyResources();
+        this.#device = null;
+        this.#usedF16 = false;
+        this.#stats.usedF16 = false;
+        this.#stats.lastSkipReason = 'uninitialized';
+        this.#stats.lastUploadedBytes = 0;
+      }
       throw err;
     }
   }
@@ -301,7 +376,24 @@ export class WingtipTrailsPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const storageBuf = this.#storageBuffer;
-    if (!device || !pipeline || !uniformBuf || !storageBuf || !this.#layout || !ctx.frameUniforms) {
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
+    if (
+      !device ||
+      !pipeline ||
+      !uniformBuf ||
+      !storageBuf ||
+      !this.#layout ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!canCoalesce && !hasStandalone)
+    ) {
       this.#recordSkip('uninitialized');
       return;
     }
@@ -332,7 +424,7 @@ export class WingtipTrailsPass implements RenderPass {
     }
 
     const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    const animTimeS = this.#reducedMotion ? 0 : rawTimeS;
+    const animTimeS = this.#reducedMotion ? 0 : unzero(floorMod(rawTimeS, 3600));
 
     const visible = packWingtipTrailsInto(
       ring,
@@ -359,7 +451,8 @@ export class WingtipTrailsPass implements RenderPass {
       skyLight = this.#skyLightOverride;
     } else {
       const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-      lightAtInto(ring, absS(ctx.view), ctx.view.u, safeViewTime, this.#lightSample);
+      const wrappedAbsS = wrapWingtipTrailsAbsS(ctx.view, ring.circumferenceM);
+      lightAtInto(ring, wrappedAbsS, ctx.view.u, safeViewTime, this.#lightSample);
       const sz = clamp(this.#lightSample.sunDirLocal[2] ?? 0, -1, 1);
       sunElevRad = this.#sunElevOverride !== null ? this.#sunElevOverride : Math.asin(sz);
       sunVis =
@@ -411,14 +504,34 @@ export class WingtipTrailsPass implements RenderPass {
     u[18] = 0;
     u[19] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      storageBuf,
-      0,
-      this.#storage.buffer,
-      this.#storage.byteOffset,
-      visible * WINGTIP_TRAILS_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    if (
+      !this.#hasUploadedUniforms ||
+      u32SliceChanged(this.#uniformsU32, this.#lastUniformsU32, WINGTIP_TRAILS_UNIFORM_FLOATS)
+    ) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      copyU32Slice(this.#uniformsU32, this.#lastUniformsU32, WINGTIP_TRAILS_UNIFORM_FLOATS);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += WINGTIP_TRAILS_UNIFORM_BYTES;
+    }
+
+    const instFloats = visible * WINGTIP_TRAILS_INSTANCE_FLOATS;
+    if (
+      this.#lastUploadedInstanceCount !== visible ||
+      u32SliceChanged(this.#storageU32, this.#lastStorageU32, instFloats)
+    ) {
+      const instBytes = visible * WINGTIP_TRAILS_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuf,
+        0,
+        this.#storage.buffer,
+        this.#storage.byteOffset,
+        instBytes,
+      );
+      copyU32Slice(this.#storageU32, this.#lastStorageU32, instFloats);
+      this.#lastUploadedInstanceCount = visible;
+      uploadedBytes += instBytes;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -433,9 +546,8 @@ export class WingtipTrailsPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
     let coalesced = false;
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -478,6 +590,7 @@ export class WingtipTrailsPass implements RenderPass {
     this.#stats.lastCoalesced = coalesced;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -491,6 +604,7 @@ export class WingtipTrailsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: WingtipTrailsSkipReason): void {
@@ -498,6 +612,7 @@ export class WingtipTrailsPass implements RenderPass {
     this.#stats.drawCalls = 0;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
@@ -509,6 +624,8 @@ export class WingtipTrailsPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
   }
 }
 

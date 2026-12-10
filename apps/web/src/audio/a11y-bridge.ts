@@ -15,6 +15,18 @@ export const AUDIO_A11Y_CHANGE_EVENT = 'arcward:a11y-settings-change';
 /** Matches `AUDIO_SOUNDSCAPE_CUE_EVENT` in `@arcward/ui` (WCAG directional captions HUD). */
 export const AUDIO_CAPTIONS_CUE_EVENT = 'arcward:audio-soundscape-cue';
 
+/** Matches `AUDIO_MUTE_STORAGE_KEY` in `@arcward/ui` (`'muted'` | `'on'`). */
+export const AUDIO_MUTE_STORAGE_KEY = 'arcward.audio.muted.v1';
+
+/** Matches `AUDIO_MUTE_CHANGE_EVENT` in `@arcward/ui` (`{ detail: { muted: boolean } }`). */
+export const AUDIO_MUTE_CHANGE_EVENT = 'arcward:audio-mute-change';
+
+/** Matches `AUDIO_SOUNDSCAPE_STATE_EVENT` in `@arcward/ui` (`{ detail: { active: boolean } }`). */
+export const AUDIO_SOUNDSCAPE_STATE_EVENT = 'arcward:audio-soundscape-state';
+
+/** Matches `AUDIO_SOUNDSCAPE_ACTIVE_ATTR` in `@arcward/ui` on `document.documentElement`. */
+export const AUDIO_SOUNDSCAPE_ACTIVE_ATTR = 'data-arcward-audio-soundscape';
+
 export interface AudioA11yPreferences {
   readonly monoAudio: boolean;
   readonly ambienceGain: number;
@@ -35,6 +47,9 @@ function clampGain(value: unknown, fallback: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+/** Maximum persisted JSON payload length accepted from `localStorage` before `JSON.parse`. */
+export const MAX_AUDIO_A11Y_PREFS_BYTES = 4_096;
+
 /** Normalizes partial or untrusted preference payloads into clamped audio accessibility settings. */
 export function normalizeAudioA11yPreferences(
   raw: unknown,
@@ -42,11 +57,15 @@ export function normalizeAudioA11yPreferences(
 ): AudioA11yPreferences {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
   const r = raw as Record<string, unknown>;
+  const monoVal = Object.hasOwn(r, 'monoAudio') ? r.monoAudio : undefined;
+  const ambVal = Object.hasOwn(r, 'ambienceGain') ? r.ambienceGain : undefined;
+  const fxVal = Object.hasOwn(r, 'effectsGain') ? r.effectsGain : undefined;
+  const uiVal = Object.hasOwn(r, 'uiGain') ? r.uiGain : undefined;
   return {
-    monoAudio: typeof r.monoAudio === 'boolean' ? r.monoAudio : base.monoAudio,
-    ambienceGain: clampGain(r.ambienceGain, base.ambienceGain),
-    effectsGain: clampGain(r.effectsGain, base.effectsGain),
-    uiGain: clampGain(r.uiGain, base.uiGain),
+    monoAudio: typeof monoVal === 'boolean' ? monoVal : base.monoAudio,
+    ambienceGain: clampGain(ambVal, base.ambienceGain),
+    effectsGain: clampGain(fxVal, base.effectsGain),
+    uiGain: clampGain(uiVal, base.uiGain),
   };
 }
 
@@ -75,7 +94,9 @@ export function readStoredAudioA11yPreferences(
   if (!target || typeof target.getItem !== 'function') return DEFAULT_AUDIO_A11Y_PREFERENCES;
   try {
     const raw = target.getItem(AUDIO_A11Y_STORAGE_KEY);
-    if (!raw) return DEFAULT_AUDIO_A11Y_PREFERENCES;
+    if (typeof raw !== 'string' || !raw || raw.length > MAX_AUDIO_A11Y_PREFS_BYTES) {
+      return DEFAULT_AUDIO_A11Y_PREFERENCES;
+    }
     return normalizeAudioA11yPreferences(JSON.parse(raw));
   } catch {
     return DEFAULT_AUDIO_A11Y_PREFERENCES;
@@ -107,13 +128,19 @@ export interface AudioA11ySubscription {
  */
 export function subscribeAudioA11yPreferences(
   onChange: (prefs: AudioA11yPreferences) => void,
-  opts: SubscribeAudioA11yOptions = {},
+  opts: SubscribeAudioA11yOptions | null = {},
 ): AudioA11ySubscription {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const doc: AudioA11yEventTarget | null =
-    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const safeOpts: SubscribeAudioA11yOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const hasDoc = Object.hasOwn(safeOpts, 'doc') && safeOpts.doc !== undefined;
+  const doc: AudioA11yEventTarget | null = hasDoc
+    ? (safeOpts.doc ?? null)
+    : typeof document !== 'undefined'
+      ? document
+      : null;
+  const storageOpt = Object.hasOwn(safeOpts, 'storage') ? safeOpts.storage : undefined;
 
-  let current = readStoredAudioA11yPreferences(safeOpts.storage);
+  let current = readStoredAudioA11yPreferences(storageOpt);
   let stopped = false;
 
   const applyRaw = (raw: unknown) => {
@@ -140,6 +167,8 @@ export function subscribeAudioA11yPreferences(
       !detail ||
       typeof detail !== 'object' ||
       Array.isArray(detail) ||
+      !Object.hasOwn(detail, 'active') ||
+      !Object.hasOwn(detail, 'preferences') ||
       !detail.active ||
       !detail.preferences ||
       Array.isArray(detail.preferences)
@@ -149,8 +178,16 @@ export function subscribeAudioA11yPreferences(
     applyRaw(detail.preferences);
   };
 
-  doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
-  doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+  try {
+    doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
+  } catch {
+    // Isolate listener registration errors so hydration listener still attaches.
+  }
+  try {
+    doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+  } catch {
+    // Isolate listener registration errors.
+  }
 
   return {
     get: () => current,
@@ -166,6 +203,106 @@ export function subscribeAudioA11yPreferences(
         doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
       } catch {
         // Isolate teardown errors on cleanup.
+      }
+    },
+  };
+}
+
+function resolveStorage<T extends Pick<Storage, 'getItem'>>(
+  storage?: T | null,
+): T | Storage | null {
+  if (storage !== undefined) return storage;
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads persisted procedural-audio mute preference safely (`false` by default). */
+export function readStoredAudioMuted(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  const target = resolveStorage(storage);
+  if (!target || typeof target.getItem !== 'function') return false;
+  try {
+    const raw = target.getItem(AUDIO_MUTE_STORAGE_KEY);
+    return raw === 'muted' || raw === 'true' || raw === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Persists procedural-audio mute preference safely (never throws in restricted storage). */
+export function writeStoredAudioMuted(
+  muted: boolean,
+  storage?: Pick<Storage, 'setItem'> | null,
+): boolean {
+  const target = storage !== undefined ? storage : resolveStorage<Storage>(undefined);
+  if (!target || typeof target.setItem !== 'function') return false;
+  try {
+    target.setItem(AUDIO_MUTE_STORAGE_KEY, muted ? 'muted' : 'on');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface AudioMuteSubscription {
+  /** Returns whether procedural audio is currently muted. */
+  get(): boolean;
+  /** Unsubscribes idempotently from document mute change events. */
+  stop(): void;
+}
+
+/**
+ * Hydrates initial `arcward.audio.muted.v1` mute state and subscribes to live
+ * `arcward:audio-mute-change` events from the HUD mute toggle.
+ */
+export function subscribeAudioMutePreference(
+  onChange: (muted: boolean) => void,
+  opts: SubscribeAudioA11yOptions | null = {},
+): AudioMuteSubscription {
+  const safeOpts: SubscribeAudioA11yOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const hasDoc = Object.hasOwn(safeOpts, 'doc') && safeOpts.doc !== undefined;
+  const doc: AudioA11yEventTarget | null = hasDoc
+    ? (safeOpts.doc ?? null)
+    : typeof document !== 'undefined'
+      ? document
+      : null;
+  const storageOpt = Object.hasOwn(safeOpts, 'storage') ? safeOpts.storage : undefined;
+
+  let muted = readStoredAudioMuted(storageOpt);
+  let stopped = false;
+
+  const onMuteEvent = (ev: Event) => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<{ muted?: unknown }> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (!Object.hasOwn(detail, 'muted')) return;
+    if (typeof detail.muted !== 'boolean' || detail.muted === muted) return;
+    muted = detail.muted;
+    try {
+      onChange(muted);
+    } catch {
+      // Isolate subscriber errors cleanly.
+    }
+  };
+
+  try {
+    doc?.addEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteEvent);
+  } catch {
+    // Isolate listener registration errors.
+  }
+
+  return {
+    get: () => muted,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      try {
+        doc?.removeEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteEvent);
+      } catch {
+        // Isolate teardown errors cleanly.
       }
     },
   };

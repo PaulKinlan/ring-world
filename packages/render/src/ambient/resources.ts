@@ -44,6 +44,13 @@ fn ambientAt(screenUv: vec2<f32>, bakedHorizonAo: f32, linearDepthM: f32) -> f32
 
 const REGISTRY = new WeakMap<GPUDevice, AmbientResources>();
 
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 2;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -72,10 +79,10 @@ export class AmbientResources {
     this.layout = device.createBindGroupLayout({
       label: 'ambient shared resources',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
         {
           binding: 1,
-          visibility: GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'uint', viewDimension: '2d' },
         },
       ],
@@ -83,7 +90,7 @@ export class AmbientResources {
     this.#paramsBuf = device.createBuffer({
       label: 'ambient sample params',
       size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
     });
     let fallbackTex: GPUTexture | null = null;
     try {
@@ -92,7 +99,7 @@ export class AmbientResources {
         label: 'ambient fallback packed',
         size: { width: 1, height: 1 },
         format: 'r32uint',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       this.#fallbackTex = fallbackTex;
       this.#fallbackView = this.#fallbackTex.createView();

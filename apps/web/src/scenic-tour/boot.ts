@@ -101,7 +101,7 @@ export function isScenicCleanViewActive(doc: Document | undefined): boolean {
   }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    return doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null;
   } catch {
     return false;
   }
@@ -137,12 +137,13 @@ function isEditableRoleElement(target: EventTarget | null | undefined): boolean 
 function isAnyEditableTarget(e: KeyboardEvent, doc?: Document): boolean {
   if (isEditableKeyTarget(e.target, NO_ACTIVE_DOC) || isEditableRoleElement(e.target)) return true;
   try {
-    const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
-    if (
-      composed &&
-      (isEditableKeyTarget(composed, NO_ACTIVE_DOC) || isEditableRoleElement(composed))
-    ) {
-      return true;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
+    if (Array.isArray(path)) {
+      for (const node of path) {
+        if (node && (isEditableKeyTarget(node, NO_ACTIVE_DOC) || isEditableRoleElement(node))) {
+          return true;
+        }
+      }
     }
   } catch {
     // Ignore errors on synthetic events without full composedPath support.
@@ -177,10 +178,18 @@ export function isPlayerTakeoverKey(e: KeyboardEvent): boolean {
 }
 
 function readPlayerPos(app: App): RingPos {
-  const live = app.readLiveView?.();
-  if (live?.pos) return live.pos;
-  const cur = app.readCurrentView?.();
-  if (cur?.pos) return cur.pos;
+  try {
+    const live = app.readLiveView?.();
+    if (live?.pos) return live.pos;
+  } catch {
+    // Isolate live view read errors.
+  }
+  try {
+    const cur = app.readCurrentView?.();
+    if (cur?.pos) return cur.pos;
+  } catch {
+    // Isolate current view read errors.
+  }
   return { ts0: 0, s: 0, u: 0, h: 12 };
 }
 
@@ -228,6 +237,7 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
 }
 html.aw-clean .aw-st-root,
 body.aw-clean .aw-st-root,
+.aw-clean .aw-st-root,
 body:has(.aw-ui.aw-clean) .aw-st-root,
 .aw-ui.aw-clean .aw-st-root {
   display: none;
@@ -246,7 +256,16 @@ body:has(.aw-ui.aw-clean) .aw-st-root,
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  max-width: calc(100dvw - 24px);
+}
+@media (min-width: 981px) and (max-width: 1760px) {
+  .aw-st-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: 18px;
+    max-width: max(320px, calc(100dvw - 728px));
+  }
 }
 @media (max-width: 980px) {
   .aw-st-bar {
@@ -324,6 +343,7 @@ body:has(.aw-ui.aw-clean) .aw-st-root,
 }
 .aw-st-sub {
   pointer-events: auto;
+  box-sizing: border-box;
   margin: 0;
   padding: 4px 12px;
   border-radius: 999px;
@@ -332,7 +352,8 @@ body:has(.aw-ui.aw-clean) .aw-st-root,
   color: #cde0f5;
   font-size: 11px;
   text-align: center;
-  max-width: min(560px, calc(100vw - 28px));
+  max-width: min(560px, calc(100dvw - 28px));
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .aw-st-copy-status {
@@ -381,6 +402,13 @@ body:has(.aw-ui.aw-clean) .aw-st-root,
 .aw-st-alt-btn:focus-visible {
   outline: 2px solid #7ee7ff;
   outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .aw-st-btn,
+  .aw-st-pace-btn,
+  .aw-st-alt-btn {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-st-btn,
@@ -483,31 +511,47 @@ function createButton(doc: Document, label: string, className: string): HTMLButt
   return btn;
 }
 
+function isDocHidden(doc: Document | undefined): boolean {
+  if (!doc) return false;
+  try {
+    return doc.hidden === true || doc.visibilityState === 'hidden';
+  } catch {
+    return false;
+  }
+}
+
 export function attachScenicTour(
   app: App,
   opts: AttachScenicTourOptions = {},
 ): ScenicTourController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const tickMs = Math.max(30, Math.floor(opts.tickMs ?? SCENIC_TOUR_TICK_MS));
-  const autoStartLoop = opts.autoStartLoop ?? true;
+  const safeOpts: AttachScenicTourOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const rawTickMs =
+    typeof safeOpts.tickMs === 'number' && Number.isFinite(safeOpts.tickMs)
+      ? Math.floor(safeOpts.tickMs)
+      : SCENIC_TOUR_TICK_MS;
+  const tickMs = Math.max(30, Math.min(60_000, rawTickMs));
+  const autoStartLoop = safeOpts.autoStartLoop ?? true;
 
   const initialPathname =
-    opts.pathname ?? (typeof win?.location?.pathname === 'string' ? win.location.pathname : '/r/');
+    safeOpts.pathname ??
+    (typeof win?.location?.pathname === 'string' ? win.location.pathname : '/r/');
   let sharedWorld = isSharedWorldPath(initialPathname);
   let activeSpec: RingSpec | undefined = app.spec;
   let tourOrigin: RingPos = readPlayerPos(app);
   let altitudeProfile: ScenicAltitudeProfile =
-    opts.altitudeProfile ?? opts.route?.altitudeProfile ?? 'vista-cruise';
+    safeOpts.altitudeProfile ?? safeOpts.route?.altitudeProfile ?? 'vista-cruise';
   let route: ScenicTourRoute | null =
-    opts.route ??
+    safeOpts.route ??
     (activeSpec
       ? buildScenicTourRoute(activeSpec, tourOrigin, {
-          ground: opts.ground,
+          ground: safeOpts.ground,
           altitudeProfile,
         })
       : null);
-  let open = opts.initialOpen ?? true;
+  let open = safeOpts.initialOpen ?? true;
   let flyModeSent = false;
   let stopped = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -515,27 +559,35 @@ export function attachScenicTour(
   const director: ScenicTourDirector | null =
     route && activeSpec
       ? createScenicTourDirector(route, activeSpec, {
-          reducedMotion: readReducedMotion(win, opts.reducedMotion),
-          pace: opts.pace,
+          reducedMotion: readReducedMotion(win, safeOpts.reducedMotion),
+          pace: safeOpts.pace,
         })
       : null;
 
   function ensureFlyMode(): void {
     if (sharedWorld || !app.sim || flyModeSent) return;
     flyModeSent = true;
-    app.sim.send({ v: 1, type: 'setMode', mode: 'fly' });
+    try {
+      app.sim.send({ v: 1, type: 'setMode', mode: 'fly' });
+    } catch {
+      // Ignore sim send throws during teardown.
+    }
   }
 
   function applyPose(pose: ScenicTourPose): boolean {
     if (sharedWorld || !app.sim) return false;
     ensureFlyMode();
-    app.sim.send({
-      v: 1,
-      type: 'teleport',
-      pos: pose.pos,
-      look: [pose.look[0], pose.look[1]],
-    });
-    return true;
+    try {
+      app.sim.send({
+        v: 1,
+        type: 'teleport',
+        pos: pose.pos,
+        look: [pose.look[0], pose.look[1]],
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function dispatchStatus(): void {
@@ -543,24 +595,28 @@ export function attachScenicTour(
       return;
     }
     const snap = director?.snapshot() ?? null;
-    doc.dispatchEvent(
-      new CustomEvent(SCENIC_TOUR_STATUS_EVENT, {
-        detail: {
-          open,
-          playing: snap?.playing ?? false,
-          pace: snap?.pace ?? 'scenic',
-          altitudeProfile,
-          stopIndex: snap?.stopIndex ?? 0,
-          stopCount: snap?.stopCount ?? 0,
-          label: snap?.currentStop.label ?? '',
-          legDistanceM: snap?.legDistanceM ?? 0,
-          legEtaS: snap?.legEtaS ?? 0,
-          title: route?.title ?? '',
-          generatorId: route?.generatorId ?? '',
-          sharedWorld,
-        },
-      }),
-    );
+    try {
+      doc.dispatchEvent(
+        new CustomEvent(SCENIC_TOUR_STATUS_EVENT, {
+          detail: {
+            open,
+            playing: snap?.playing ?? false,
+            pace: snap?.pace ?? 'scenic',
+            altitudeProfile,
+            stopIndex: snap?.stopIndex ?? 0,
+            stopCount: snap?.stopCount ?? 0,
+            label: snap?.currentStop.label ?? '',
+            legDistanceM: snap?.legDistanceM ?? 0,
+            legEtaS: snap?.legEtaS ?? 0,
+            title: route?.title ?? '',
+            generatorId: route?.generatorId ?? '',
+            sharedWorld,
+          },
+        }),
+      );
+    } catch {
+      // Ignore event dispatch throws on custom document stubs.
+    }
   }
 
   let root: HTMLDivElement | null = null;
@@ -690,7 +746,10 @@ export function attachScenicTour(
     for (const paceId of SCENIC_TOUR_PACES) {
       const pBtn = createButton(doc, SCENIC_TOUR_PACE_LABELS[paceId], 'aw-st-pace-btn');
       pBtn.dataset.pace = paceId;
-      pBtn.setAttribute('aria-pressed', paceId === (opts.pace ?? 'scenic') ? 'true' : 'false');
+      pBtn.setAttribute(
+        'aria-pressed',
+        paceId === (director?.snapshot().pace ?? 'scenic') ? 'true' : 'false',
+      );
       pBtn.addEventListener('click', () => controller.setPace(paceId));
       paceButtons.set(paceId, pBtn);
       paceGroup.appendChild(pBtn);
@@ -771,7 +830,7 @@ export function attachScenicTour(
     director?.setReducedMotion(ev.matches);
     renderHud();
   };
-  if (typeof opts.reducedMotion !== 'boolean' && typeof win?.matchMedia === 'function') {
+  if (typeof safeOpts.reducedMotion !== 'boolean' && typeof win?.matchMedia === 'function') {
     try {
       mql = win.matchMedia('(prefers-reduced-motion: reduce)');
       mql.addEventListener?.('change', onMotionChange);
@@ -780,27 +839,32 @@ export function attachScenicTour(
     }
   }
 
-  const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
-    activeSpec = next.spec;
-    tourOrigin = next.spawn;
-    flyModeSent = false;
-    sharedWorld = isSharedWorldPath(
-      typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
-    );
-    route = buildScenicTourRoute(next.spec, next.spawn, {
-      ground: opts.ground,
-      altitudeProfile,
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
+      if (stopped || !next?.spec) return;
+      activeSpec = next.spec;
+      tourOrigin = next.spawn;
+      flyModeSent = false;
+      sharedWorld = isSharedWorldPath(
+        typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
+      );
+      route = buildScenicTourRoute(next.spec, next.spawn, {
+        ground: safeOpts.ground,
+        altitudeProfile,
+      });
+      director?.setRoute(route, next.spec);
+      renderHud();
+      dispatchStatus();
     });
-    director?.setRoute(route, next.spec);
-    renderHud();
-    dispatchStatus();
-  });
+  } catch {
+    unsubRing = undefined;
+  }
 
   async function writeClipboardText(text: string): Promise<boolean> {
-    if (typeof opts.copyText === 'function') {
+    if (typeof safeOpts.copyText === 'function') {
       try {
-        await opts.copyText(text);
+        await safeOpts.copyText(text);
         return true;
       } catch {
         return false;
@@ -835,12 +899,15 @@ export function attachScenicTour(
   }
 
   const timerId =
-    autoStartLoop && win
+    autoStartLoop && win && typeof win.setInterval === 'function'
       ? win.setInterval(() => {
-          if (stopped) return;
+          if (stopped || isDocHidden(doc)) return;
           controller.step(tickMs / 1000);
         }, tickMs)
       : null;
+  if (timerId !== null) {
+    (timerId as unknown as { unref?: () => void }).unref?.();
+  }
 
   const controller: ScenicTourController = {
     get open(): boolean {
@@ -893,7 +960,7 @@ export function attachScenicTour(
       altitudeProfile = nextProfile;
       if (activeSpec) {
         route = buildScenicTourRoute(activeSpec, tourOrigin, {
-          ground: opts.ground,
+          ground: safeOpts.ground,
           altitudeProfile,
         });
         director?.setRoute(route, activeSpec, { preserveProgress: true });
@@ -910,7 +977,7 @@ export function attachScenicTour(
       if (!snap || !activeSpec) return null;
       return buildScenicTourShareUrl(activeSpec, snap.currentStop, {
         baseHref:
-          opts.baseHref ??
+          safeOpts.baseHref ??
           (typeof win?.location?.href === 'string' && win.location.href.startsWith('http')
             ? win.location.href
             : undefined),
@@ -942,6 +1009,7 @@ export function attachScenicTour(
           copyResetTimer = null;
           if (!stopped && copyBtn) copyBtn.textContent = 'Copy Link';
         }, 1800);
+        (copyResetTimer as unknown as { unref?: () => void }).unref?.();
       }
       return ok;
     },
@@ -1029,19 +1097,45 @@ export function attachScenicTour(
         copyResetTimer = null;
       }
       if (timerId !== null && win) {
-        win.clearInterval(timerId);
+        try {
+          win.clearInterval(timerId);
+        } catch {
+          // Ignore timer teardown errors.
+        }
       }
-      win?.removeEventListener('keydown', onKeyDown, true);
-      win?.removeEventListener('pointerdown', onPointerTakeover, true);
-      win?.removeEventListener('touchstart', onPointerTakeover, true);
-      win?.removeEventListener('wheel', onPointerTakeover, true);
-      mql?.removeEventListener?.('change', onMotionChange);
-      unsubRing?.();
+      try {
+        win?.removeEventListener('keydown', onKeyDown, true);
+        win?.removeEventListener('pointerdown', onPointerTakeover, true);
+        win?.removeEventListener('touchstart', onPointerTakeover, true);
+        win?.removeEventListener('wheel', onPointerTakeover, true);
+      } catch {
+        // Ignore window teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onMotionChange);
+      } catch {
+        // Ignore media query teardown errors.
+      }
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore ring-change disposer throws.
+      }
       paceButtons.clear();
       altButtons.clear();
-      root?.remove();
+      try {
+        root?.remove();
+      } catch {
+        // Ignore DOM removal errors.
+      }
       root = null;
-      if (doc) releaseStyles(doc);
+      if (doc) {
+        try {
+          releaseStyles(doc);
+        } catch {
+          // Ignore style release errors.
+        }
+      }
     },
   };
 

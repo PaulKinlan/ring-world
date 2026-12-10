@@ -12,15 +12,19 @@ import {
   createClimateSample,
   MAX_RAIN_MM,
   MIN_RAIN_MM,
+  marchAcross,
+  marchRow,
   ringClimate,
 } from './climate.ts';
 import {
   hasCuratedClimateProfile,
   isClimatePosInOneillWindow,
   isOneillOptionBClimateWindow,
+  MAX_CLIMATE_OPTION_B_PAIRS,
   ONEILL_CLIMATE_WINDOW_MARGIN_FRAC,
   oneillClimateBandPairCount,
   resolveGeneratorClimateProfile,
+  wrapClimateAbsS,
 } from './profiles.ts';
 import { setClimateWasmDisabledForTest } from './wasm/index.ts';
 
@@ -277,5 +281,58 @@ describe('M3 Climate Option B 3L+3W window dryness & 24-generator profiles', () 
     // Real budget: 35 ms grid build (Rule-9 10x cap 350 ms), 5 ms / 4096 samples (Rule-9 10x cap 50 ms).
     expect(buildM.normalisedMs).toBeLessThan(350);
     expect(sampleM.normalisedMs).toBeLessThan(50);
+  });
+
+  it('guards prototype keys, mixed-case generators, band-pair caps, ts0=1e305 wrap, and array/typed-array validation', () => {
+    // Prototype keys must never return Object.prototype methods (previously returned Function!)
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedClimateProfile(protoKey)).toBe(false);
+      const prof = resolveGeneratorClimateProfile(protoKey);
+      expect(typeof prof).toBe('object');
+      expect(prof.tempOffsetC).toBe(0);
+      expect(prof.rainScale).toBe(1);
+      expect(prof.rainFloorFactor).toBe(0);
+    }
+    expect(resolveGeneratorClimateProfile('  GLACIAL-ICECAP-V1  ').tempOffsetC).toBe(-18);
+    expect(hasCuratedClimateProfile('  GLACIAL-ICECAP-V1  ')).toBe(true);
+    expect(resolveGeneratorClimateProfile(123 as unknown as string).generatorId).toBe('ring-v1');
+
+    // Band pair cap, explicit Option A override, trimmed mixed-case generator, and array spec rejection
+    const baseCyl = ringSpecFromName('climate-cap', cylinderPresets.islandThree).spec;
+    expect(oneillClimateBandPairCount({ ...baseCyl, bands: 1e9 })).toBe(MAX_CLIMATE_OPTION_B_PAIRS);
+    expect(
+      oneillClimateBandPairCount({ ...baseCyl, bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      oneillClimateBandPairCount({
+        ...baseCyl,
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(oneillClimateBandPairCount([] as unknown as typeof baseCyl)).toBe(0);
+
+    // Overflow-safe multi-tile wrap at ts0 = 1e305
+    const wrapped = wrapClimateAbsS(1e305, 16, baseCyl.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(baseCyl.circumferenceM);
+    expect(
+      typeof isClimatePosInOneillWindow(
+        { ...baseCyl, bands: 6, generator: 'oneill-banded-v1' },
+        1e305,
+        16,
+      ),
+    ).toBe('boolean');
+
+    // Array ctx/out and non-TypedArray march buffers throw descriptive RangeError
+    expect(() => ringClimate([] as never)).toThrow(RangeError);
+    expect(() => climateInto(ringContext(baseCyl), 0, 0, [] as never)).toThrow(RangeError);
+    expect(() => marchRow([] as never, 1, 0, 1000, 1000, 1000, new Float64Array(1))).toThrow(
+      RangeError,
+    );
+    expect(() => marchAcross(new Float32Array(3), 0.5, 0, 1000, 1000, 1000, [] as never)).toThrow(
+      RangeError,
+    );
   });
 });

@@ -248,11 +248,16 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   return out;
 }
 
-// Hue-preserving HDR headroom clamp (GROUNDCOVER_HDR_CAP = 3.2) keeping sunlit blade tips crisp.
+// NaN- and +Inf-safe hue-preserving HDR headroom clamp (GROUNDCOVER_HDR_CAP = 3.2) keeping sunlit blade tips crisp.
+// Uses ordered comparisons (>= 0.0 and <= 1e20) rather than self-equality so Apple Metal 3 -ffast-math cannot fold NaN checks away.
 fn gcHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
-  let clean = max(rgb, vec3<f32>(0.0));
+  let clean = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e20), rgb > vec3<f32>(1e20)),
+    rgb,
+    (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)),
+  );
   let peak = max(clean.r, max(clean.g, clean.b));
-  let scale = select(1.0, 3.2 / peak, peak > 3.2);
+  let scale = select(1.0, 3.2 / max(peak, 3.2), peak > 3.2);
   return clean * scale;
 }
 
@@ -281,8 +286,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = frame.sunColor.rgb;
+  let rawSunVis = frame.sunDir.w;
+  let sunVis = select(
+    select(0.0, 1.0, rawSunVis > 1.0),
+    rawSunVis,
+    rawSunVis >= 0.0 && rawSunVis <= 1.0,
+  );
+  let rawSun = frame.sunColor.rgb;
+  let sunCol = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e12), rawSun > vec3<f32>(1e12)),
+    rawSun,
+    (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
+  );
   let lv = in.shading.x;
   let ao = in.shading.y;
   let bloomAccent = in.shading.z;
@@ -294,8 +309,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let brightTrim = mix(1.0, 0.85, smoothstep(0.28, 0.58, rawLuma)) * (1.0 + 0.05 * bloomAccent * lv);
   let alb = in.col * brightTrim;
   let sunVisH = gcf16(sunVis);
-  let sunColH = gcvec3(sunCol);
-  let albH = gcvec3(alb);
+  // Pre-clamp f16 sun copy to <= 16.0 so sunColH * sunColH (<= 256) never overflows f16 (65504 -> +Inf -> NaN).
+  let sunColH = gcvec3(min(sunCol, vec3<f32>(16.0)));
+  let safeAlb = select(
+    select(vec3<f32>(0.0), vec3<f32>(4.0), alb > vec3<f32>(4.0)),
+    alb,
+    (alb >= vec3<f32>(0.0)) & (alb <= vec3<f32>(4.0)),
+  );
+  let safeCol = select(
+    select(vec3<f32>(0.0), vec3<f32>(4.0), in.col > vec3<f32>(4.0)),
+    in.col,
+    (in.col >= vec3<f32>(0.0)) & (in.col <= vec3<f32>(4.0)),
+  );
+  let albH = gcvec3(safeAlb);
+  let colH = gcvec3(safeCol);
 
   let skyOcc = gcf16(0.60 + 0.40 * ndotl);
   let skyFill = gcvec3(gcf16(0.15), gcf16(0.22), gcf16(0.34)) * (gcf16(0.12) + gcf16(0.88) * sunVisH) * skyOcc;
@@ -340,7 +367,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       if (backDot > 1e-4) {
         let backCube = gcf16(backDot * backDot * backDot);
         translucent = vec3<f32>(
-          gcvec3(in.col) * gcvec3(gcf16(1.1), gcf16(1.25), gcf16(0.55)) * sunColH * (backCube * sunVisH * gcf16(0.55 * lv)),
+          colH * gcvec3(gcf16(1.1), gcf16(1.25), gcf16(0.55)) * sunColH * (backCube * sunVisH * gcf16(0.55 * lv)),
         );
       }
       let tipMask = smoothstep(gcf16(0.45), gcf16(0.98), gcf16(lv));

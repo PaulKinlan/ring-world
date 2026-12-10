@@ -1,14 +1,15 @@
 // Centre survey reticle (docs/design/20, 30-accessibility): subtle non-interactive aim
 // indicator with dual-tone dark/light strokes so it stays legible over both blazing sky
 // and dark terrain, suppressed when not aiming (pointer-lock) or during clean view (H).
-import { h } from '../../dom.ts';
 import type { Panel, UiState } from '../../types.ts';
+
+export const RETICLE_STYLE_ID = 'aw-reticle-style';
 
 function isSurveyHit(survey: UiState['survey']): boolean {
   return survey !== null && survey.kind !== 'sky';
 }
 
-const CSS = `
+export const RETICLE_CSS = `
 .aw-panel.aw-p-reticle {
   position: fixed;
   left: 50%;
@@ -23,7 +24,14 @@ const CSS = `
   pointer-events: none;
   user-select: none;
 }
-.aw-panel.aw-p-reticle[hidden] { display: none; }
+.aw-panel.aw-p-reticle[hidden],
+html.aw-clean .aw-panel.aw-p-reticle,
+body.aw-clean .aw-panel.aw-p-reticle,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-reticle,
+.aw-ui.aw-clean .aw-panel.aw-p-reticle,
+.aw-clean .aw-panel.aw-p-reticle {
+  display: none;
+}
 .aw-p-reticle svg {
   display: block;
   width: calc(24px * var(--aw-sc, 1));
@@ -53,6 +61,13 @@ const CSS = `
 .aw-panel.aw-p-reticle.aw-reticle-hit .aw-reticle-core-dot {
   fill: var(--aw-accent);
 }
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-reticle,
+  .aw-p-reticle * {
+    transition: none;
+    animation: none;
+  }
+}
 @media (prefers-contrast: more) {
   .aw-p-reticle .aw-reticle-halo { stroke: #000000; stroke-width: 4; }
   .aw-p-reticle .aw-reticle-halo-dot { fill: #000000; }
@@ -61,6 +76,7 @@ const CSS = `
 }
 @media (forced-colors: active) {
   .aw-panel.aw-p-reticle {
+    forced-color-adjust: auto;
     background: transparent;
     border: 0;
   }
@@ -68,8 +84,34 @@ const CSS = `
   .aw-p-reticle .aw-reticle-halo-dot { fill: Canvas; }
   .aw-p-reticle .aw-reticle-core { stroke: CanvasText; stroke-width: 1.6; }
   .aw-p-reticle .aw-reticle-core-dot { fill: CanvasText; }
+  .aw-panel.aw-p-reticle.aw-reticle-hit .aw-reticle-core { stroke: Highlight; }
+  .aw-panel.aw-p-reticle.aw-reticle-hit .aw-reticle-core-dot { fill: Highlight; }
 }
 `;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(RETICLE_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = RETICLE_STYLE_ID;
+  style.textContent = RETICLE_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(RETICLE_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
 
 function buildReticleSvg(doc: Document): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
@@ -113,16 +155,29 @@ const panel: Panel = {
   order: 50,
   mount({ api, state, el, invalidate }) {
     const doc = el.ownerDocument;
+    let destroyed = false;
+    let styleAcquired = true;
+    acquireStyle(doc);
     el.setAttribute('aria-hidden', 'true');
-    el.append(h('style', {}, CSS), buildReticleSvg(doc));
+    el.append(buildReticleSvg(doc));
 
     const syncHit = () => {
+      if (destroyed) return;
       el.classList.toggle('aw-reticle-hit', isSurveyHit(state.survey));
     };
 
+    const readAiming = (): boolean => {
+      try {
+        return api.isAiming ? Boolean(api.isAiming()) : doc.pointerLockElement !== null;
+      } catch {
+        return false;
+      }
+    };
+
     const syncVisibility = () => {
+      if (destroyed) return;
       const wasHidden = el.hidden;
-      const aiming = api.isAiming ? api.isAiming() : doc.pointerLockElement !== null;
+      const aiming = readAiming();
       el.hidden = !aiming;
       if (wasHidden && aiming) {
         syncHit();
@@ -131,17 +186,32 @@ const panel: Panel = {
     };
     doc.addEventListener('pointerlockchange', syncVisibility);
     // Drag-to-look and touch look aim without pointer lock (#381).
-    const offAiming = api.subscribeAiming?.(() => syncVisibility());
+    let offAiming: (() => void) | undefined;
+    try {
+      offAiming = api.subscribeAiming?.(() => syncVisibility());
+    } catch {
+      offAiming = undefined;
+    }
     syncVisibility();
 
     return {
       render(changed) {
-        if (changed.size > 0 && !changed.has('survey')) return;
+        if (destroyed || (changed.size > 0 && !changed.has('survey'))) return;
         syncHit();
       },
       destroy() {
+        if (destroyed) return;
+        destroyed = true;
         doc.removeEventListener('pointerlockchange', syncVisibility);
-        offAiming?.();
+        try {
+          offAiming?.();
+        } catch {
+          // Ignore teardown errors from host aiming subscriptions.
+        }
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

@@ -7,6 +7,7 @@ import {
   WATER_SHADER_F16_WGSL,
   WATER_SHADER_WGSL,
   type WaterFrameContext,
+  waterOneillBandPairCount,
 } from './pass.ts';
 import { generateSyntheticWaterTile } from './synthetic.ts';
 
@@ -412,7 +413,9 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
 
       const pass = createWaterPass();
       await pass.init(device, ring);
-      expect(pass.stats.capacity).toBe(96);
+      // Low and high share 256 wet-tile slots: a 96-slot low cache left tile-shaped holes in
+      // wide seas on phones. Growth with deferred destruction is covered in tiles.test.ts (#1374).
+      expect(pass.stats.capacity).toBe(256);
 
       // Upload a mixed shoreline level-2 tile (river-bend, wetCount < 4225) and a fully-wet level-2 tile (stormy-sea).
       pass.upsertTile(
@@ -455,16 +458,13 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       } as unknown as WaterFrameContext;
       pass.encode(ctx);
 
-      // Default quality upgrade resized cache 96 -> 256 (#1049) and defers old 96-layer array
-      // destruction across 2 frames so prior GPU work finishes safely (#1374).
+      // Switching to high keeps the same 256-slot arrays: no reallocation, nothing retired.
       expect(pass.stats.capacity).toBe(256);
-      const oldArrays = textures.filter((t) => t.layers === 96 && t.label.startsWith('water.'));
-      expect(oldArrays.length).toBeGreaterThan(0);
-      expect(oldArrays.every((t) => !t.destroyed)).toBe(true);
+      const waterArrays = textures.filter((t) => t.label.startsWith('water.') && t.layers === 256);
+      expect(waterArrays.length).toBeGreaterThan(0);
       pass.encode(ctx);
-      expect(oldArrays.every((t) => !t.destroyed)).toBe(true);
       pass.encode(ctx);
-      expect(oldArrays.every((t) => t.destroyed)).toBe(true);
+      expect(waterArrays.every((t) => !t.destroyed)).toBe(true);
       // Default far-fade matches TerrainPass WATER_SUPPRESS_FLAT_BEFORE_M = 4800..5520 m.
       const lastParams = writtenParams.at(-1);
       expect(lastParams?.[16]).toBe(4800);
@@ -1956,21 +1956,19 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
     expect(WATER_SHADER_F16_WGSL).toContain('alias wf16 = f16;');
     expect(WATER_SHADER_WGSL.startsWith('enable f16;\n')).toBe(false);
     for (const wgsl of [WATER_SHADER_WGSL, WATER_SHADER_F16_WGSL]) {
-      expect(wgsl).toContain('fn waterHdrClamp(');
+      expect(wgsl).toContain('const WATER_HDR_CAP: f32 = 6.0;');
+      expect(wgsl).toContain('fn waterHdrClamp(rgb: vec3<f32>) -> vec3<f32>');
+      expect(wgsl).toContain(
+        'let sunVisF = select(0.0, min(frame.sunDir.w, 1.0), frame.sunDir.w >= 0.0);',
+      );
+      expect(wgsl).toContain('vec3<f32>(64.0)');
       expect(wgsl).toContain('capGlint');
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(?:dpdx|dpdy|fwidth)\s*\(/);
     }
 
-    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
-    vi.stubGlobal('GPUBufferUsage', {
-      VERTEX: 32,
-      INDEX: 16,
-      UNIFORM: 64,
-      STORAGE: 128,
-      COPY_DST: 8,
-    });
-    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    // Runs cleanly with ZERO global WebGPU enum stubs (safe numeric bitflag fallbacks).
+    vi.unstubAllGlobals();
     try {
       const writtenParams: Float32Array[] = [];
       let paramsBufTag: unknown = null;
@@ -2017,10 +2015,12 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         reducedMotion: true,
       });
       expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
       expect(pass.reducedMotion).toBe(true);
       await pass.init(device, ring);
       initDone = true;
       expect(pass.usingF16).toBe(true);
+      expect(pass.lastUsedF16).toBe(true);
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
 
       pass.upsertTile(
@@ -2055,9 +2055,12 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         }) as unknown as WaterFrameContext;
 
       // 1. Reduced motion freezes windWaveGain (p[11]) and timeS (p[15]) at 0 across advancing timeS,
-      //    and triggers a tracked specialized async pipeline compilation.
+      //    skips redundant steady-state uniform uploads (0 bytes on frame 2), and triggers tracked async compiles.
       pass.encode(makeCtx(18.5));
+      expect(pass.lastUploadedBytes).toBe(128);
       pass.encode(makeCtx(78.5));
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(writtenParams).toHaveLength(1);
       const frozen = writtenParams.at(-1);
       expect(frozen?.[11]).toBe(0);
       expect(frozen?.[15]).toBe(0);
@@ -2072,12 +2075,55 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       pass.setReducedMotion(false);
       expect(pass.reducedMotion).toBe(false);
       pass.encode(makeCtx(24.25));
+      expect(pass.lastUploadedBytes).toBe(128);
       const live = writtenParams.at(-1);
       expect(live?.[11]).toBeCloseTo(1.75, 5);
       expect(live?.[15]).toBeCloseTo(24.25, 4);
 
+      // 3. Defaulted O'Neill Option B (`oneill-banded-v1` omitted / NaN `bands`) resolves to 3 pairs,
+      //    while open rings and Option A (`bands <= 1`) stay 0.
+      const defaultBanded = {
+        ...ring,
+        circumferenceM: 20_480,
+        ends: 'caps' as const,
+        generator: 'oneill-banded-v1',
+        bands: undefined,
+      } as unknown as RingSpec;
+      const nanBanded = {
+        ...defaultBanded,
+        bands: Number.NaN,
+      } as unknown as RingSpec;
+      const optARing = {
+        ...defaultBanded,
+        bands: 1,
+        generator: 'oneill-solid-v1',
+      } as unknown as RingSpec;
+      expect(waterOneillBandPairCount(ring)).toBe(0);
+      expect(waterOneillBandPairCount(null)).toBe(0);
+      expect(waterOneillBandPairCount(optARing)).toBe(0);
+      expect(waterOneillBandPairCount(defaultBanded)).toBe(3);
+      expect(waterOneillBandPairCount(nanBanded)).toBe(3);
+
+      // Encode on defaulted Option B ring: packs oneillWindow.x = 3 cleanly!
+      pass.setRing(defaultBanded);
+      pass.upsertTile(
+        generateSyntheticWaterTile(
+          defaultBanded,
+          'w:optb',
+          { level: 0, ts: 0, tu: 0 },
+          'stormy-sea',
+        ),
+      );
+      pass.encode({
+        ...makeCtx(25.0),
+        ring: defaultBanded,
+      });
+      expect(writtenParams.at(-1)?.[28]).toBe(3);
+
       pass.destroy();
       expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
     } finally {
       vi.unstubAllGlobals();

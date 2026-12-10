@@ -11,6 +11,7 @@ export const DEFAULT_MARKER_MARGIN_PX = 34;
 
 const TWO_PI = Math.PI * 2;
 const MIN_FORWARD_M = 1e-4;
+const FAST_TS0_LIMIT = 1e12;
 
 export interface ViewPose {
   readonly pos: RingPos;
@@ -46,13 +47,70 @@ export function ringCircumferenceM(radiusM: number, circumferenceM?: number): nu
 }
 
 function isFiniteRingPos(pos: RingPos | null | undefined): pos is RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+  const p = pos as unknown as Record<string, unknown>;
   return (
-    pos != null &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
+    Object.hasOwn(p, 'ts0') &&
+    Object.hasOwn(p, 's') &&
+    Object.hasOwn(p, 'u') &&
+    Object.hasOwn(p, 'h') &&
+    typeof p.ts0 === 'number' &&
+    typeof p.s === 'number' &&
+    typeof p.u === 'number' &&
+    typeof p.h === 'number' &&
+    Number.isFinite(p.ts0) &&
+    Number.isFinite(p.s) &&
+    Number.isFinite(p.u) &&
+    Number.isFinite(p.h)
   );
+}
+
+/**
+ * Overflow-safe wrapped `s` delta between two `RingPos` values. Uses exact `deltaPosS` on
+ * canonical quantised rings within safe float64 tile-index range, falling back cleanly when
+ * `C` is non-quantised or `|ts0|` would overflow `ts0 * TILE_BASE_M`.
+ */
+function safeDeltaPosS(from: RingPos, to: RingPos, C: number): number {
+  if (Math.abs(from.ts0) < FAST_TS0_LIMIT && Math.abs(to.ts0) < FAST_TS0_LIMIT) {
+    try {
+      const fast = deltaPosS(from, to, C);
+      if (Number.isFinite(fast)) return fast;
+    } catch {
+      // Non-quantised circumference: fall back to modular tile wrap below.
+    }
+  }
+  const tiles = C / TILE_BASE_M;
+  if (!(tiles > 0) || !Number.isFinite(tiles)) return Number.NaN;
+  const aTile = floorMod(from.ts0, tiles);
+  const bTile = floorMod(to.ts0, tiles);
+  const dTile = floorMod(bTile - aTile + tiles * 0.5, tiles) - tiles * 0.5;
+  const raw = dTile * TILE_BASE_M + (to.s - from.s);
+  if (!Number.isFinite(raw)) return Number.NaN;
+  return floorMod(raw + C * 0.5, C) - C * 0.5;
+}
+
+function safeNormalisePos(ts0: number, s: number, u: number, h: number, C: number): RingPos | null {
+  if (Math.abs(ts0) < FAST_TS0_LIMIT) {
+    try {
+      const norm = normalisePos({ ts0, s, u, h }, C);
+      if (isFiniteRingPos(norm)) return norm;
+    } catch {
+      // Non-quantised circumference: fall back to modular wrap below.
+    }
+  }
+  const tiles = C / TILE_BASE_M;
+  if (!(tiles > 0) || !Number.isFinite(tiles)) return null;
+  const baseTile = floorMod(ts0, tiles);
+  const totalTiles = floorMod(baseTile + s / TILE_BASE_M, tiles);
+  if (!Number.isFinite(totalTiles)) return null;
+  let nextTs0 = Math.floor(totalTiles);
+  let nextS = (totalTiles - nextTs0) * TILE_BASE_M;
+  if (!(nextTs0 >= 0 && nextTs0 < tiles)) {
+    nextTs0 = 0;
+    nextS = 0;
+  }
+  const out: RingPos = { ts0: nextTs0, s: nextS, u, h };
+  return isFiniteRingPos(out) ? out : null;
 }
 
 /**
@@ -95,7 +153,16 @@ export function projectRingPosInto(
     return out;
   }
   const rEff = C / TWO_PI;
-  const ds = deltaPosS(view.pos, target, C);
+  const ds = safeDeltaPosS(view.pos, target, C);
+  if (!Number.isFinite(ds)) {
+    out.x = cx;
+    out.y = cyPx;
+    out.distanceM = Number.NaN;
+    out.offScreen = true;
+    out.behind = true;
+    out.arrowDeg = 0;
+    return out;
+  }
   const theta = rEff > 0 ? ds / rEff : 0;
   const sinT = Math.sin(theta);
   const sinHalf = Math.sin(theta * 0.5);
@@ -141,7 +208,14 @@ export function projectRingPosInto(
   if (!behind) {
     const sx = ((fa * camR) / camF) * cx + cx;
     const syPx = cyPx - ((f * camU) / camF) * cyPx;
-    if (sx >= margin && sx <= safeW - margin && syPx >= margin && syPx <= safeH - margin) {
+    if (
+      Number.isFinite(sx) &&
+      Number.isFinite(syPx) &&
+      sx >= margin &&
+      sx <= safeW - margin &&
+      syPx >= margin &&
+      syPx <= safeH - margin
+    ) {
       out.x = sx;
       out.y = syPx;
       out.offScreen = false;
@@ -154,6 +228,11 @@ export function projectRingPosInto(
   // behind the viewer stay on the correct left/right and upper/lower border).
   let dx = fa * camR * cx;
   let dy = -f * camU * cyPx;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    const angle = Math.atan2(-camU, camR);
+    dx = Number.isFinite(angle) ? Math.cos(angle) : 0;
+    dy = Number.isFinite(angle) ? Math.sin(angle) : 1;
+  }
   if (Math.abs(dx) < 1e-12 && Math.abs(dy) < 1e-12) {
     dx = 0;
     dy = 1;
@@ -161,8 +240,13 @@ export function projectRingPosInto(
   const scaleX = halfW > 0 ? Math.abs(dx) / halfW : 0;
   const scaleY = halfH > 0 ? Math.abs(dy) / halfH : 0;
   const scale = Math.max(scaleX, scaleY);
-  out.x = scale > 0 ? cx + dx / scale : cx;
-  out.y = scale > 0 ? cyPx + dy / scale : cyPx;
+  if (scale > 0 && Number.isFinite(scale)) {
+    out.x = cx + dx / scale;
+    out.y = cyPx + dy / scale;
+  } else {
+    out.x = cx;
+    out.y = cyPx;
+  }
   out.offScreen = true;
   out.arrowDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
   return out;
@@ -226,8 +310,7 @@ export function estimateSurveyHitPos(
     const u = view.pos.u + dy * distanceM;
     const h = view.pos.h + dz * distanceM;
     if (!Number.isFinite(s) || !Number.isFinite(u) || !Number.isFinite(h)) return null;
-    const norm = normalisePos({ ts0: view.pos.ts0, s, u, h }, C);
-    return isFiniteRingPos(norm) ? norm : null;
+    return safeNormalisePos(view.pos.ts0, s, u, h, C);
   }
 
   const rc = rEff - view.pos.h;
@@ -237,8 +320,10 @@ export function estimateSurveyHitPos(
   const rHit = Math.hypot(xHit, zFromAxis);
   if (!Number.isFinite(phi) || !Number.isFinite(rHit)) return null;
   const tiles = C / TILE_BASE_M;
+  if (!(tiles > 0) || !Number.isFinite(tiles)) return null;
+  const wrappedTs0 = floorMod(view.pos.ts0, tiles);
   const totalTiles = floorMod(
-    view.pos.ts0 + view.pos.s / TILE_BASE_M + (phi / TWO_PI) * tiles,
+    wrappedTs0 + view.pos.s / TILE_BASE_M + (phi / TWO_PI) * tiles,
     tiles,
   );
   if (!Number.isFinite(totalTiles)) return null;

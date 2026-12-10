@@ -9,7 +9,10 @@
 // - v3 (#4132, Refs #2219): readable generator profile (18+ built-in generators), surface `g0` vs
 //   effective `g(h)`, atmospheric state (`Breathable | Thin | Airless Vacuum`), Option B strip
 //   seam proximity (`m`/`km`, normalizing even `6` & odd `3` bands), and 1-click telemetry snapshot.
-import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+// - v4: full 26/26 live generator parity (`Object.hasOwn`-safe + 27+ fallback), defaulted Option B
+//   `3L+3W` (`ends === 'caps'` + `oneill-banded-v1` with omitted/non-finite `bands`, honoring
+//   explicit Option A `bands: 1`), and `html.aw-clean`/`body.aw-clean` hotkey guards.
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Canonical query flag enabling Live Habitat & Microgravity Flight Telemetry. */
 export const HABITAT_TELEMETRY_FLAG = 'habitat-telemetry';
@@ -28,6 +31,79 @@ export const LEVEL5_REGION_EDGE_M = 2_048;
 
 const STANDARD_G_MPS2 = 9.80665;
 const DEFAULT_SOLAR_DAY_FRACTION = 0.38;
+export const MAX_HABITAT_LABEL_CHARS = 96;
+
+function sanitizeHabitatText(
+  raw: unknown,
+  fallback: string,
+  maxLen = MAX_HABITAT_LABEL_CHARS,
+): string {
+  if (typeof raw !== 'string') return fallback;
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  const trimmed = out.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/**
+ * Overflow-safe circumferential position wrap in `[0, circumferenceM)` using `TILE_BASE_M`
+ * modular tile reduction so extreme `ts0 = 1e305` never overflows `ts0 * TILE_BASE_M` to `NaN`.
+ */
+export function wrapHabitatAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circumferenceM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+  const sPart = s % circumferenceM;
+  const wrapped = floorMod(tsPart + sPart, circumferenceM);
+  return !Number.isFinite(wrapped) || wrapped === 0 ? 0 : wrapped;
+}
 
 export type MicrogravityZone = 'surface' | 'low-g' | 'micro-g' | 'zero-g';
 
@@ -99,10 +175,11 @@ function clamp01(v: number): number {
 
 /** True iff `spec` describes a closed O'Neill cylinder (`ends === 'caps'`). */
 export function isCylinderSpec(spec: Pick<RingSpec, 'ends'> | null | undefined): boolean {
-  return spec?.ends === 'caps';
+  return Boolean(spec && typeof spec === 'object' && !Array.isArray(spec) && spec.ends === 'caps');
 }
 
-const KNOWN_GENERATOR_LABELS: Record<string, string> = {
+/** Curated display labels across all 26+ live registered world generators (plus legacy aliases). */
+export const HABITAT_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'ring-v1': 'Ring Continents',
   'archipelago-v1': 'Archipelago',
   'canyon-rift-v1': 'Canyon Rift',
@@ -121,13 +198,28 @@ const KNOWN_GENERATOR_LABELS: Record<string, string> = {
   'fist-of-god-v1': 'Fist of God',
   'oneill-habitat-v1': "O'Neill Habitat",
   'oneill-banded-v1': "O'Neill Banded 3+3",
+  'badlands-hoodoos-v1': 'Badlands Hoodoos',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjords',
+  'glacial-lagoons-v1': 'Glacial Lagoons',
+  'limestone-cenotes-v1': 'Limestone Cenotes',
+  'mangrove-deltas-v1': 'Mangrove Deltas',
+  'obsidian-steppes-v1': 'Obsidian Steppes',
+  'redwood-calderas-v1': 'Redwood Calderas',
+  'sea-stacks-v1': 'Sea Stacks',
   'oneill-valley-v1': "O'Neill Valley",
   'rama-sea-v1': 'Rama Sea',
 };
 
+/** Prototype-safe check for whether `raw` matches a curated habitat telemetry generator label. */
+export function hasCuratedHabitatGenerator(raw: string | undefined): boolean {
+  const clean = (raw ?? '').trim().toLowerCase();
+  return clean.length > 0 && Object.hasOwn(HABITAT_GENERATOR_LABELS, clean);
+}
+
 /** Resolves the active world generator ID cleanly (`spec.generator ?? 'ring-v1'`). */
 export function resolveGeneratorId(spec: Pick<RingSpec, 'generator'> | null | undefined): string {
-  const raw = spec?.generator;
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const raw = safeSpec?.generator;
   if (typeof raw === 'string') {
     const clean = raw.trim();
     if (clean.length > 0) return clean;
@@ -135,11 +227,13 @@ export function resolveGeneratorId(spec: Pick<RingSpec, 'generator'> | null | un
   return 'ring-v1';
 }
 
-/** Formats a readable world generator label across all 18+ built-in generators with clean fallback. */
+/** Formats a readable world generator label across all 26+ built-in generators with prototype-safe 27+ fallback. */
 export function formatGeneratorLabel(raw: string | undefined): string {
   const clean = (raw ?? '').trim().toLowerCase();
   if (!clean) return 'Ring Continents';
-  if (KNOWN_GENERATOR_LABELS[clean]) return KNOWN_GENERATOR_LABELS[clean];
+  if (Object.hasOwn(HABITAT_GENERATOR_LABELS, clean)) {
+    return HABITAT_GENERATOR_LABELS[clean] as string;
+  }
   return clean
     .replace(/-v\d+$/, '')
     .split(/[-_\s]+/)
@@ -153,7 +247,8 @@ export function classifyAtmosphereState(spec: Pick<RingSpec, 'atmosphere'> | nul
   readonly density: number;
   readonly state: AtmosphereState;
 } {
-  const raw = spec?.atmosphere?.density;
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const raw = safeSpec?.atmosphere?.density;
   const density =
     typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.round(raw * 100) / 100) : 1;
   if (density <= 0.02) return { density, state: 'Airless Vacuum' };
@@ -163,38 +258,41 @@ export function classifyAtmosphereState(spec: Pick<RingSpec, 'atmosphere'> | nul
 
 /**
  * Resolves the alternating Land/Window pair count using `#3109`/`#3112` convention:
- * - `bands <= 1` or open ring -> `0` (Option A continuous land)
+ * - open ring (`ends !== 'caps'`) or explicit finite `bands <= 1` -> `0` (Option A continuous land)
  * - even `bands >= 2` (e.g. `bands = 6`) -> `bands / 2` (`3` land + `3` window strips)
  * - defensive odd `bands >= 3` -> `bands`
+ * - omitted or non-finite `bands` on `ends === 'caps'` with `generator === 'oneill-banded-v1'` -> `3` (`3L+3W`)
  */
 export function cylinderBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 1) return 0;
-  const n = Math.floor(raw);
-  if (n % 2 === 0) return Math.min(12, n / 2);
-  return Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw <= 1) return 0;
+    const n = Math.floor(raw);
+    if (n % 2 === 0) return Math.min(12, n / 2);
+    return Math.min(12, n);
+  }
+  return resolveGeneratorId(spec).toLowerCase() === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /** Formats a concise habitat mode label (`O'Neill Option B (3L+3W)`, `O'Neill Option A`, or `Open Ring`). */
 export function resolveHabitatModeLabel(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'ringClass'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'ringClass' | 'generator'> | null | undefined,
 ): string {
   if (isCylinderSpec(spec)) {
     const pairs = cylinderBandPairs(spec);
     if (pairs > 0) return `O'Neill Option B (${pairs}L+${pairs}W)`;
     return "O'Neill Option A (Solid)";
   }
-  const cls =
-    typeof spec?.ringClass === 'string' && spec.ringClass.trim() ? spec.ringClass : 'orbital';
+  const cls = sanitizeHabitatText(spec?.ringClass, 'orbital', 48);
   return `Open Ring (${cls})`;
 }
 
 /** Classifies the current circumferential position `absSM` into Land Strip / Window Strip `k/N`. */
 export function resolveStripBadge(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
   absSM: number,
 ): StripBadge {
   const pairs = cylinderBandPairs(spec);
@@ -213,11 +311,11 @@ export function resolveStripBadge(
 }
 
 /**
- * Computes distance in metres to the nearest Option B Land/Window seam (normalizing both even
- * `bands: 6` and odd `bands: 3` specs to `3L+3W`), or `null` on Open Rings & Option A cylinders.
+ * Computes distance in metres to the nearest Option B Land/Window seam (normalizing even `bands: 6`,
+ * odd `bands: 3`, and defaulted `oneill-banded-v1` to `3L+3W`), or `null` on Open Rings & Option A cylinders.
  */
 export function computeStripSeamProximityM(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
   absSM: number,
 ): number | null {
   const pairs = cylinderBandPairs(spec);
@@ -340,44 +438,39 @@ function titleCaseToken(raw: string): string {
 
 /** Extracts a concise live weather summary from an `arcward:weather` event detail (`WeatherHudSnapshot`). */
 export function extractHabitatWeather(detail: unknown): HabitatWeatherSummary | null {
-  if (!detail || typeof detail !== 'object') return null;
-  const d = detail as {
-    windSpeedMps?: unknown;
-    precipKind?: unknown;
-    precipRate?: unknown;
-    severity?: unknown;
-    stormCellDistM?: unknown;
-  };
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const rec = detail as Record<string, unknown>;
+  const rawWind = Object.hasOwn(rec, 'windSpeedMps') ? rec.windSpeedMps : undefined;
+  const rawPrecipRate = Object.hasOwn(rec, 'precipRate') ? rec.precipRate : undefined;
+  const rawPrecipKind = Object.hasOwn(rec, 'precipKind') ? rec.precipKind : undefined;
+  const rawSeverity = Object.hasOwn(rec, 'severity') ? rec.severity : undefined;
+  const rawStormDist = Object.hasOwn(rec, 'stormCellDistM') ? rec.stormCellDistM : undefined;
   const hasAnyMetric =
-    typeof d.windSpeedMps === 'number' ||
-    typeof d.precipRate === 'number' ||
-    typeof d.precipKind === 'string' ||
-    typeof d.severity === 'string' ||
-    typeof d.stormCellDistM === 'number';
+    typeof rawWind === 'number' ||
+    typeof rawPrecipRate === 'number' ||
+    typeof rawPrecipKind === 'string' ||
+    typeof rawSeverity === 'string' ||
+    typeof rawStormDist === 'number';
   if (!hasAnyMetric) return null;
 
   const windSpeedMps =
-    typeof d.windSpeedMps === 'number' && Number.isFinite(d.windSpeedMps) && d.windSpeedMps >= 0
-      ? Math.round(d.windSpeedMps * 10) / 10
+    typeof rawWind === 'number' && Number.isFinite(rawWind) && rawWind >= 0
+      ? Math.round(rawWind * 10) / 10
       : 0;
   const precipRate =
-    typeof d.precipRate === 'number' && Number.isFinite(d.precipRate) && d.precipRate >= 0
-      ? Math.round(d.precipRate * 100) / 100
+    typeof rawPrecipRate === 'number' && Number.isFinite(rawPrecipRate) && rawPrecipRate >= 0
+      ? Math.round(rawPrecipRate * 100) / 100
       : 0;
-  const precipKind =
-    typeof d.precipKind === 'string' && d.precipKind.trim()
-      ? d.precipKind.trim().toLowerCase()
-      : 'none';
-  let stormSeverity =
-    typeof d.severity === 'string' && d.severity.trim() ? d.severity.trim().toLowerCase() : 'calm';
+  const precipKind = sanitizeHabitatText(rawPrecipKind, 'none', 32).toLowerCase();
+  let stormSeverity = sanitizeHabitatText(rawSeverity, 'calm', 32).toLowerCase();
   if (
     stormSeverity === 'calm' &&
-    typeof d.stormCellDistM === 'number' &&
-    Number.isFinite(d.stormCellDistM)
+    typeof rawStormDist === 'number' &&
+    Number.isFinite(rawStormDist)
   ) {
-    if (d.stormCellDistM <= 12_000 || windSpeedMps >= 18 || precipRate >= 0.6) {
+    if (rawStormDist <= 12_000 || windSpeedMps >= 18 || precipRate >= 0.6) {
       stormSeverity = 'storm';
-    } else if (d.stormCellDistM <= 28_000 || windSpeedMps >= 11 || precipRate >= 0.25) {
+    } else if (rawStormDist <= 28_000 || windSpeedMps >= 11 || precipRate >= 0.25) {
       stormSeverity = 'advisory';
     }
   }
@@ -407,14 +500,10 @@ export function computeLevel5Region(
   pos: Readonly<RingPos>,
   circumferenceM: number,
 ): { readonly rs: number; readonly ru: number } {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (!pos || typeof pos !== 'object' || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
     return { rs: 0, ru: 0 };
   }
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
-  const wrappedS = Number.isFinite(rawS) ? floorMod(rawS, circumferenceM) : 0;
+  const wrappedS = wrapHabitatAbsS(pos, circumferenceM);
   const regionsAround = Math.max(1, Math.round(circumferenceM / LEVEL5_REGION_EDGE_M));
   const rs = floorMod(Math.floor(wrappedS / LEVEL5_REGION_EDGE_M), regionsAround);
   const ru = Math.floor((Number.isFinite(pos.u) ? pos.u : 0) / LEVEL5_REGION_EDGE_M);
@@ -447,16 +536,18 @@ export function computeHabitatTelemetry(
   const { effectiveGravityG, zeroGFactor } = computeEffectiveGravityG(spec, h, vs);
   const coriolisG = computeCoriolisShiftG(spec, vs);
   const microgravityZone = classifyMicrogravityZone(zeroGFactor);
-  const circ = spec && Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 262_144;
+  const circ =
+    spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
   const radiusM =
     spec && typeof spec.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
       ? spec.radiusM
       : isCyl
         ? 3_200
         : 3e9;
-  const rawAbsS = absS(pos);
-  const absSM = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, circ > 0 ? circ : 262_144) : 0;
-  const generatorId = resolveGeneratorId(spec);
+  const absSM = wrapHabitatAbsS(pos, circ);
+  const generatorId = sanitizeHabitatText(resolveGeneratorId(spec), 'ring-v1', 64);
   const generatorLabel = formatGeneratorLabel(generatorId);
   const surfaceGravityG =
     spec &&
@@ -474,7 +565,7 @@ export function computeHabitatTelemetry(
 
   return {
     isCylinder: isCyl,
-    ringName: spec?.name ?? 'ring',
+    ringName: sanitizeHabitatText(spec?.name, 'ring'),
     generatorId,
     generatorLabel,
     habitatModeLabel: resolveHabitatModeLabel(spec),
@@ -579,10 +670,19 @@ function isEditableNode(node: unknown): boolean {
   const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (typeof el.getAttribute === 'function') {
-    const role = el.getAttribute('role');
-    if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
-    const ce = el.getAttribute('contenteditable');
-    if (ce !== null && ce !== 'false') return true;
+    try {
+      const role = el.getAttribute('role');
+      if (typeof role === 'string') {
+        const normRole = role.trim().toLowerCase();
+        if (normRole === 'textbox' || normRole === 'searchbox' || normRole === 'combobox') {
+          return true;
+        }
+      }
+      const ce = el.getAttribute('contenteditable');
+      if (typeof ce === 'string' && ce.trim().toLowerCase() !== 'false') return true;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -594,7 +694,12 @@ function isEditableNode(node: unknown): boolean {
  */
 export function shouldToggleHabitatTelemetry(
   ev: KeyLikeEvent,
-  doc?: Pick<Document, 'querySelector'> | null,
+  doc?:
+    | (Pick<Document, 'querySelector'> & {
+        readonly documentElement?: { readonly classList?: { contains(t: string): boolean } } | null;
+        readonly body?: { readonly classList?: { contains(t: string): boolean } } | null;
+      })
+    | null,
 ): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) {
     return false;
@@ -614,14 +719,23 @@ export function shouldToggleHabitatTelemetry(
     }
   }
 
-  if (doc && typeof doc.querySelector === 'function') {
+  if (doc) {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
-      if (doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null) {
+      if (doc.documentElement?.classList?.contains('aw-clean')) return false;
+      if (doc.body?.classList?.contains('aw-clean')) return false;
+    } catch {
+      // Ignore synthetic document errors.
+    }
+    if (typeof doc.querySelector === 'function') {
+      try {
+        if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
+        if (doc.querySelector('.aw-clean') !== null) return false;
+        if (doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null) {
+          return false;
+        }
+      } catch {
         return false;
       }
-    } catch {
-      return false;
     }
   }
   return true;

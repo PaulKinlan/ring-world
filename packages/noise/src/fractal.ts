@@ -37,6 +37,16 @@ function octaveSeed(seed32: number, i: number): number {
   return hashY(hashLane(hashSeed(seed32), i), OCTAVE_TAG) | 0;
 }
 
+/** Internal helper: derived displacement seeds for `warp2` (hoistable across batch/tile loops). */
+export function warp2SeedX(seed32: number): number {
+  return octaveSeed(seed32, WARP_X_TAG);
+}
+
+/** Internal helper: derived displacement seeds for `warp2` (hoistable across batch/tile loops). */
+export function warp2SeedY(seed32: number): number {
+  return octaveSeed(seed32, WARP_Y_TAG);
+}
+
 // Octave hash start states for recently used seeds, so a sum does not re-hash its seed
 // once per octave when callers alternate across many fields (e.g. multi-province terrain
 // blends and plant cover/clump layers, #365). A pure cache: outputs never depend on what
@@ -135,21 +145,17 @@ export function validateOctaves(o: Octaves, start: number, end: number): void {
 }
 
 /**
- * Fractal Brownian motion: the sum of gradient noise octaves [octaveStart, octaveEnd),
- * octave i weighted gain^i, divided by the total weight of all `o.octaves` octaves. The full
- * range is in [-1, 1]; a partial range is that range's share of it.
+ * Internal unchecked `fbm2` kernel for pre-validated callers (`warp2` and TS-fallback
+ * batch/tile loops). Not exported from `@arcward/noise` public entry.
  */
-export function fbm2(
+export function fbm2Unchecked(
   seed32: number,
   x: number,
   y: number,
   o: Octaves,
-  octaveStart = 0,
-  octaveEnd?: number,
+  start: number,
+  end: number,
 ): number {
-  const start = octaveStart;
-  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
-  validateOctaves(o, start, end);
   let px = o.firstPeriodX;
   let py = o.firstPeriodY;
   x = wrap(x, px);
@@ -217,10 +223,11 @@ export function fbm2(
 }
 
 /**
- * Ridged noise: each octave is 2 (1 - |n|)^2 - 1, sharp crests where the noise crosses
- * zero, weighted and normalised as fbm2. Full range in [-1, 1].
+ * Fractal Brownian motion: the sum of gradient noise octaves [octaveStart, octaveEnd),
+ * octave i weighted gain^i, divided by the total weight of all `o.octaves` octaves. The full
+ * range is in [-1, 1]; a partial range is that range's share of it.
  */
-export function ridged2(
+export function fbm2(
   seed32: number,
   x: number,
   y: number,
@@ -231,6 +238,21 @@ export function ridged2(
   const start = octaveStart;
   const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
   validateOctaves(o, start, end);
+  return fbm2Unchecked(seed32, x, y, o, start, end);
+}
+
+/**
+ * Internal unchecked `ridged2` kernel for pre-validated TS-fallback batch/tile callers.
+ * Not exported from `@arcward/noise` public entry.
+ */
+export function ridged2Unchecked(
+  seed32: number,
+  x: number,
+  y: number,
+  o: Octaves,
+  start: number,
+  end: number,
+): number {
   let px = o.firstPeriodX;
   let py = o.firstPeriodY;
   x = wrap(x, px);
@@ -296,6 +318,48 @@ export function ridged2(
 }
 
 /**
+ * Ridged noise: each octave is 2 (1 - |n|)^2 - 1, sharp crests where the noise crosses
+ * zero, weighted and normalised as fbm2. Full range in [-1, 1].
+ */
+export function ridged2(
+  seed32: number,
+  x: number,
+  y: number,
+  o: Octaves,
+  octaveStart = 0,
+  octaveEnd?: number,
+): number {
+  const start = octaveStart;
+  const end = octaveEnd ?? (o && typeof o === 'object' ? o.octaves : Number.NaN);
+  validateOctaves(o, start, end);
+  return ridged2Unchecked(seed32, x, y, o, start, end);
+}
+
+/**
+ * Internal unchecked `warp2` kernel for pre-validated callers with hoisted displacement seeds.
+ * Not exported from `@arcward/noise` public entry.
+ */
+export function warp2Unchecked(
+  seed32: number,
+  seedX: number,
+  seedY: number,
+  x: number,
+  y: number,
+  o: Octaves,
+  strength: number,
+  out: Float64Array,
+): void {
+  const octaves = o.octaves;
+  x = wrap(x, o.firstPeriodX);
+  y = wrap(y, o.firstPeriodY);
+  const wx = x + strength * fbm2Unchecked(seedX, x, y, o, 0, octaves);
+  const wy = y + strength * fbm2Unchecked(seedY, x, y, o, 0, octaves);
+  out[0] = fbm2Unchecked(seed32, wx, wy, o, 0, octaves);
+  out[1] = wx;
+  out[2] = wy;
+}
+
+/**
  * Domain-warped fbm. Two independent fbm fields displace the point by up to `strength`
  * first-octave cells, and fbm is read there. Writes out[0] = the warped value in [-1, 1],
  * out[1], out[2] = the warped point (x and y reduced to the first period on wrapping axes,
@@ -316,11 +380,14 @@ export function warp2(
   if (!Number.isFinite(strength)) {
     throw new RangeError(`warp2: invalid strength ${strength} (must be finite)`);
   }
-  x = wrap(x, o.firstPeriodX);
-  y = wrap(y, o.firstPeriodY);
-  const wx = x + strength * fbm2(octaveSeed(seed32, WARP_X_TAG), x, y, o);
-  const wy = y + strength * fbm2(octaveSeed(seed32, WARP_Y_TAG), x, y, o);
-  out[0] = fbm2(seed32, wx, wy, o);
-  out[1] = wx;
-  out[2] = wy;
+  warp2Unchecked(
+    seed32,
+    octaveSeed(seed32, WARP_X_TAG),
+    octaveSeed(seed32, WARP_Y_TAG),
+    x,
+    y,
+    o,
+    strength,
+    out,
+  );
 }

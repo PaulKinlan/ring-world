@@ -320,6 +320,100 @@ describe('ring-atlas v2 HUD (browser)', () => {
     expect(getComputedStyle(trigger as HTMLElement).top).toBe('60px');
     firstLight.remove();
 
+    // v4: 3-tier top-center stacking (108px -> 152px -> 196px) vs .aw-live-presence + wide 340px Share/Help/Options,
+    // 390x844 mobile dialog clamp (0 px horizontal overflow), and body.aw-clean hiding both trigger & open dialog.
+    const overlaps = (a: DOMRect, b: DOMRect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    const stubs: HTMLElement[] = [];
+    const addStub = (cls: string, css: string): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.style.cssText = css;
+      document.body.appendChild(el);
+      stubs.push(el);
+      return el;
+    };
+    const livePresence = addStub(
+      'aw-live-presence',
+      'position:fixed;top:60px;left:50%;transform:translateX(-50%);width:220px;height:36px;',
+    );
+    const wideShare = addStub(
+      'aw-panel aw-p-share',
+      'position:fixed;top:12px;right:12px;width:340px;height:38px;',
+    );
+    const helpBtn = addStub(
+      'aw-panel aw-p-help',
+      'position:fixed;top:58px;right:12px;width:84px;height:36px;',
+    );
+    const optBtn = addStub(
+      'aw-panel aw-p-options',
+      'position:fixed;top:102px;right:12px;width:96px;height:36px;',
+    );
+    const compass = addStub(
+      'aw-panel aw-p-compass',
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:260px;height:40px;',
+    );
+    try {
+      expect(getComputedStyle(trigger as HTMLElement).top).toBe('108px');
+      const tr = (trigger as HTMLElement).getBoundingClientRect();
+      for (const peer of [livePresence, wideShare, helpBtn, optBtn, compass]) {
+        expect(overlaps(tr, peer.getBoundingClientRect())).toBe(false);
+      }
+
+      const stackedOneill = addStub(
+        'aw-oneill-pill',
+        'position:fixed;top:108px;left:50%;transform:translateX(-50%);width:220px;height:36px;',
+      );
+      expect(getComputedStyle(trigger as HTMLElement).top).toBe('152px');
+      expect(
+        overlaps(
+          (trigger as HTMLElement).getBoundingClientRect(),
+          stackedOneill.getBoundingClientRect(),
+        ),
+      ).toBe(false);
+
+      const stackedFirstLight = addStub(
+        'aw-first-light',
+        'position:fixed;top:152px;left:50%;transform:translateX(-50%);width:220px;height:36px;',
+      );
+      expect(getComputedStyle(trigger as HTMLElement).top).toBe('196px');
+      expect(
+        overlaps(
+          (trigger as HTMLElement).getBoundingClientRect(),
+          stackedFirstLight.getBoundingClientRect(),
+        ),
+      ).toBe(false);
+
+      // Mobile 390x844 clamp: rapid close -> reopen survives async stale <dialog> 'close' task,
+      // trigger meets >= 36px touch target, and open dialog stays strictly within 8..382px (0 px horizontal overflow).
+      await page.viewport(390, 844);
+      ctrl.setOpen(true);
+      ctrl.setOpen(false);
+      ctrl.setOpen(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(ctrl.open).toBe(true);
+      expect(dialog?.open).toBe(true);
+      expect((trigger as HTMLElement).getBoundingClientRect().height).toBeGreaterThanOrEqual(35.5);
+      if (dialog) {
+        const dr = dialog.getBoundingClientRect();
+        expect(dr.width).toBeGreaterThan(280);
+        expect(dr.left).toBeGreaterThanOrEqual(8);
+        expect(dr.right).toBeLessThanOrEqual(382);
+        expect(dr.top).toBeGreaterThanOrEqual(0);
+        expect(dr.bottom).toBeLessThanOrEqual(844);
+      }
+
+      // body.aw-clean hides BOTH trigger and open dialog cleanly.
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(trigger as HTMLElement).display).toBe('none');
+      if (dialog) expect(getComputedStyle(dialog).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+    } finally {
+      for (const el of stubs) el.remove();
+      document.body.classList.remove('aw-clean');
+      await page.viewport(1440, 900);
+    }
+
     // Clean teardown removes trigger, dialog, and ref-counted <style>
     ctrl.stop();
     expect(document.querySelector('[data-panel="ring-atlas"]')).toBeNull();

@@ -57,12 +57,26 @@ const GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'basalt-columns-v1': 'Basalt Columns',
   'salt-flats-v1': 'Mirror Salt Flats',
   'cloud-forest-v1': 'Cloud Forest',
+  'sea-stacks-v1': 'Sea Stacks',
+  'limestone-cenotes-v1': 'Limestone Cenotes',
+  'mangrove-deltas-v1': 'Mangrove Deltas',
+  'obsidian-steppes-v1': 'Obsidian Steppes',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjords',
+  'redwood-calderas-v1': 'Redwood Calderas',
 };
 
 const GENERATOR_SLUGS: readonly { readonly token: string; readonly id: string }[] = [
   { token: 'oneill-banded', id: 'oneill-banded-v1' },
   { token: 'island-three-banded', id: 'oneill-banded-v1' },
   { token: 'oneill-habitat', id: 'oneill-habitat-v1' },
+  { token: 'bioluminescent-fjord', id: 'bioluminescent-fjords-v1' },
+  { token: 'bioluminescent', id: 'bioluminescent-fjords-v1' },
+  { token: 'redwood-caldera', id: 'redwood-calderas-v1' },
+  { token: 'redwood', id: 'redwood-calderas-v1' },
+  { token: 'sea-stack', id: 'sea-stacks-v1' },
+  { token: 'cenote', id: 'limestone-cenotes-v1' },
+  { token: 'mangrove', id: 'mangrove-deltas-v1' },
+  { token: 'obsidian', id: 'obsidian-steppes-v1' },
   { token: 'karst', id: 'karst-towers-v1' },
   { token: 'delta', id: 'braided-delta-v1' },
   { token: 'fjord', id: 'alpine-fjord-v1' },
@@ -86,10 +100,43 @@ const GENERATOR_SLUGS: readonly { readonly token: string; readonly id: string }[
   { token: 'cloud-forest', id: 'cloud-forest-v1' },
 ];
 
+/** Prototype-safe check for whether `id` has a curated Shared Directory generator label. */
+export function hasCuratedDirectoryGenerator(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = id.trim().toLowerCase();
+  if (!clean) return false;
+  return Object.hasOwn(GENERATOR_LABELS, clean);
+}
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` pairs for `3L+3W`), honoring explicit
+ * Option A (`bands < 2` -> `0`) and defaulting omitted/non-finite `bands` on `ends === 'caps'` +
+ * `oneill-banded-v1` to `3` pairs (`0` on open rings).
+ */
+export function resolveDirectoryOptionBBandPairs(
+  spec:
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  const ends = typeof spec?.ends === 'string' ? spec.ends.trim().toLowerCase() : '';
+  if (ends !== 'caps') return 0;
+  const rawBands = spec?.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    const n = Math.floor(rawBands);
+    if (n < 2) return 0;
+    return n >= 4 && n % 2 === 0 ? n / 2 : n;
+  }
+  const gen = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
 export function resolveDirectoryGeneratorLabel(rawId?: string | null): string {
   const clean = typeof rawId === 'string' && rawId.trim() ? rawId.trim().toLowerCase() : 'ring-v1';
-  const known = GENERATOR_LABELS[clean];
-  if (known) return known;
+  if (Object.hasOwn(GENERATOR_LABELS, clean)) {
+    const known = GENERATOR_LABELS[clean];
+    if (known) return known;
+  }
   const readable = clean
     .replace(/-v\d+$/i, '')
     .split('-')
@@ -97,6 +144,18 @@ export function resolveDirectoryGeneratorLabel(rawId?: string | null): string {
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(' ');
   return readable || clean;
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return true;
+  }
+  return false;
 }
 
 function inferHabitatAndGenerator(
@@ -108,22 +167,28 @@ function inferHabitatAndGenerator(
   readonly generatorLabel: string;
   readonly isCylinder: boolean;
 } {
-  const rawGen = rec.generator ?? rec.generatorId ?? rec.generator_id;
+  const rawGen = own(rec, 'generator') ?? own(rec, 'generatorId') ?? own(rec, 'generator_id');
   const explicitGen =
     typeof rawGen === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/i.test(rawGen.trim())
       ? rawGen.trim().toLowerCase()
       : null;
 
-  const rawEnds = typeof rec.ends === 'string' ? rec.ends.trim().toLowerCase() : null;
+  const rawEndsVal = own(rec, 'ends');
+  const rawEnds = typeof rawEndsVal === 'string' ? rawEndsVal.trim().toLowerCase() : null;
+  const rawBandsVal = own(rec, 'bands');
   const rawBands =
-    typeof rec.bands === 'number' && Number.isFinite(rec.bands) ? Math.floor(rec.bands) : null;
+    typeof rawBandsVal === 'number' && Number.isFinite(rawBandsVal)
+      ? Math.floor(rawBandsVal)
+      : null;
+  const rawRadiusM = own(rec, 'radiusM');
+  const rawRadiusSnake = own(rec, 'radius_m');
   const rawRadius =
-    typeof rec.radiusM === 'number' && Number.isFinite(rec.radiusM)
-      ? rec.radiusM
-      : typeof rec.radius_m === 'number' && Number.isFinite(rec.radius_m)
-        ? rec.radius_m
+    typeof rawRadiusM === 'number' && Number.isFinite(rawRadiusM)
+      ? rawRadiusM
+      : typeof rawRadiusSnake === 'number' && Number.isFinite(rawRadiusSnake)
+        ? rawRadiusSnake
         : null;
-  const rawHab = rec.habitatClass ?? rec.habitat_class;
+  const rawHab = own(rec, 'habitatClass') ?? own(rec, 'habitat_class');
   const explicitHab: SharedDirectoryHabitatClass | null =
     rawHab === 'Open Ring' || rawHab === 'Island Three' || rawHab === 'Deep Cylinder'
       ? rawHab
@@ -189,9 +254,12 @@ export function filterSharedDirectoryEntries(
     readonly query?: string;
   } = {},
 ): SharedDirectoryEntry[] {
-  const filter = opts.filter ?? 'all';
-  const q = (opts.query ?? '').trim().toLowerCase();
+  if (!Array.isArray(entries)) return [];
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const filter = safeOpts.filter ?? 'all';
+  const q = typeof safeOpts.query === 'string' ? safeOpts.query.trim().toLowerCase() : '';
   return entries.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
     if (filter === 'open-rings' && entry.isCylinder) return false;
     if (filter === 'oneill-cylinders' && !entry.isCylinder) return false;
     if (filter === 'with-activity') {
@@ -252,7 +320,7 @@ export function sanitizeRingSlug(raw: unknown): string | null {
 export function isSafeRelativeUrl(url: string): boolean {
   if (typeof url !== 'string' || url.length === 0) return false;
   if (!url.startsWith('/') || url.startsWith('//')) return false;
-  if (url.includes('\\') || url.includes('\r') || url.includes('\n')) return false;
+  if (url.includes('\\') || hasControlChar(url)) return false;
   const qIdx = url.indexOf('?');
   const pathPart = qIdx >= 0 ? url.slice(0, qIdx) : url;
   if (pathPart.includes(':')) return false;
@@ -279,33 +347,39 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
     rawList = payload;
   } else if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
-    rawList = obj.worlds ?? obj.items ?? obj.rings ?? null;
+    rawList = own(obj, 'worlds') ?? own(obj, 'items') ?? own(obj, 'rings') ?? null;
   }
   if (!Array.isArray(rawList)) return [];
 
+  const maxItems = MAX_DIRECTORY_LIMIT * 4;
   const byKey = new Map<string, SharedDirectoryEntry>();
-  for (const item of rawList) {
-    if (!item || typeof item !== 'object') continue;
+  for (let i = 0; i < rawList.length && byKey.size < maxItems; i++) {
+    if (!Object.hasOwn(rawList, i)) continue;
+    const item = rawList[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
-    const slug = sanitizeRingSlug(rec.ringKey ?? rec.ring_key ?? rec.ring);
+    const slug = sanitizeRingSlug(own(rec, 'ringKey') ?? own(rec, 'ring_key') ?? own(rec, 'ring'));
     if (!slug) continue;
 
-    const rawMs = rec.lastActivityMs ?? rec.last_activity_ms ?? rec.lastActiveMs;
+    const rawMs =
+      own(rec, 'lastActivityMs') ?? own(rec, 'last_activity_ms') ?? own(rec, 'lastActiveMs');
     let lastActivityMs = toNonNegInt(rawMs);
-    if (lastActivityMs === 0 && typeof rec.lastActiveAt === 'string') {
-      const parsed = Date.parse(rec.lastActiveAt);
+    const rawLastActiveAt = own(rec, 'lastActiveAt');
+    if (lastActivityMs === 0 && typeof rawLastActiveAt === 'string') {
+      const parsed = Date.parse(rawLastActiveAt);
       if (Number.isFinite(parsed) && parsed > 0) lastActivityMs = Math.floor(parsed);
     }
 
     const hab = inferHabitatAndGenerator(slug, rec);
-    const agentOpCount = toNonNegInt(rec.agentOpCount ?? rec.agent_op_count);
+    const agentOpCount = toNonNegInt(own(rec, 'agentOpCount') ?? own(rec, 'agent_op_count'));
     const entry: SharedDirectoryEntry = {
       ringKey: slug,
-      worldOpCount: toNonNegInt(rec.worldOpCount ?? rec.world_op_count),
-      editOpCount: toNonNegInt(rec.editOpCount ?? rec.edit_op_count),
-      regionCount: toNonNegInt(rec.regionCount ?? rec.region_count),
+      worldOpCount: toNonNegInt(own(rec, 'worldOpCount') ?? own(rec, 'world_op_count')),
+      editOpCount: toNonNegInt(own(rec, 'editOpCount') ?? own(rec, 'edit_op_count')),
+      regionCount: toNonNegInt(own(rec, 'regionCount') ?? own(rec, 'region_count')),
       lastActivityMs,
-      hasAgentActivity: Boolean(rec.hasAgentActivity ?? rec.has_agent_activity) || agentOpCount > 0,
+      hasAgentActivity:
+        Boolean(own(rec, 'hasAgentActivity') ?? own(rec, 'has_agent_activity')) || agentOpCount > 0,
       agentOpCount,
       habitatClass: hab.habitatClass,
       generatorId: hab.generatorId,
@@ -328,12 +402,28 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
 }
 
 export function formatRelativeActivity(lastActivityMs: number, nowMs = Date.now()): string {
-  if (!Number.isFinite(lastActivityMs) || lastActivityMs <= 0) return 'recently';
+  if (!Number.isFinite(lastActivityMs) || lastActivityMs <= 0 || !Number.isFinite(nowMs)) {
+    return 'recently';
+  }
   const deltaS = Math.max(0, Math.floor((nowMs - lastActivityMs) / 1000));
   if (deltaS < 60) return 'just now';
   if (deltaS < 3600) return `${Math.floor(deltaS / 60)}m ago`;
   if (deltaS < 86_400) return `${Math.floor(deltaS / 3600)}h ago`;
   return `${Math.floor(deltaS / 86_400)}d ago`;
+}
+
+function normalizeDirectoryEndpoint(raw: unknown): string {
+  if (typeof raw !== 'string') return SHARED_DIRECTORY_ENDPOINT;
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChar(trimmed)) return SHARED_DIRECTORY_ENDPOINT;
+  if (isSafeRelativeUrl(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return trimmed;
+  } catch {
+    // Fall back to default same-origin endpoint.
+  }
+  return SHARED_DIRECTORY_ENDPOINT;
 }
 
 export async function fetchSharedDirectory(
@@ -344,15 +434,22 @@ export async function fetchSharedDirectory(
     readonly signal?: AbortSignal;
   } = {},
 ): Promise<SharedDirectoryFetchResult> {
-  const fetchFn = opts.fetchFn ?? (typeof fetch === 'function' ? fetch : undefined);
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const fetchFn =
+    typeof safeOpts.fetchFn === 'function'
+      ? safeOpts.fetchFn
+      : typeof fetch === 'function'
+        ? fetch
+        : undefined;
   if (!fetchFn) {
     return { ok: false, error: 'Network unavailable in this environment.' };
   }
-  const base = opts.endpoint ?? SHARED_DIRECTORY_ENDPOINT;
-  const limit = Math.max(
-    1,
-    Math.min(MAX_DIRECTORY_LIMIT, Math.floor(opts.limit ?? DEFAULT_DIRECTORY_LIMIT)),
-  );
+  const base = normalizeDirectoryEndpoint(safeOpts.endpoint);
+  const rawLimit =
+    typeof safeOpts.limit === 'number' && Number.isFinite(safeOpts.limit)
+      ? safeOpts.limit
+      : DEFAULT_DIRECTORY_LIMIT;
+  const limit = Math.max(1, Math.min(MAX_DIRECTORY_LIMIT, Math.floor(rawLimit)));
   const sep = base.includes('?') ? '&' : '?';
   const url = `${base}${sep}limit=${limit}`;
 
@@ -360,9 +457,14 @@ export async function fetchSharedDirectory(
     const res = await fetchFn(url, {
       method: 'GET',
       headers: { Accept: 'application/json' },
-      signal: opts.signal,
+      signal: safeOpts.signal,
     });
     if (!res.ok) {
+      try {
+        void res.body?.cancel?.().catch(() => {});
+      } catch {
+        // Ignore stream cancel errors.
+      }
       return {
         ok: false,
         status: res.status,
@@ -441,11 +543,15 @@ export function isCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
   } catch {
     // Ignore classList errors.
   }
   try {
-    if (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') != null) {
+    if (
+      typeof doc.querySelector === 'function' &&
+      (doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null)
+    ) {
       return true;
     }
   } catch {

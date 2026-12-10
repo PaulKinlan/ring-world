@@ -268,5 +268,44 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(BARE_LAUNCHER_CSS).toContain('color: GrayText');
     expect(BARE_LAUNCHER_CSS).toContain('opacity: 1');
     expect(BARE_LAUNCHER_CSS).toContain(':hover:not(:disabled)');
+    expect(BARE_LAUNCHER_CSS).toContain('.aw-clean .aw-bare-dock-strip');
+    expect(BARE_LAUNCHER_CSS).toContain('overflow-wrap: anywhere');
+    expect(BARE_LAUNCHER_CSS).toContain('@media (max-width: 600px)');
+  });
+
+  it('rejects unknown/prototype launcher IDs and isolates throwing onStateChange, action hooks & nullish opts', async () => {
+    const loadBuilding = vi.fn();
+    const ctrl = attachBareRootLaunchers({} as App, {
+      onStateChange() {
+        throw new Error('state listener boom');
+      },
+      loaders: {
+        loadBuilding,
+        loadWorldMarkings: async () =>
+          ({
+            toggleKit() {
+              throw new Error('toggleKit boom');
+            },
+            stop: vi.fn(),
+          }) as unknown as WorldMarkingsController,
+      },
+    });
+
+    // Regression: unknown or prototype launcher IDs must return false rather than falling into 'building'.
+    expect(await ctrl.launch('toString' as never)).toBe(false);
+    expect(await ctrl.launch('unknown-tool' as never)).toBe(false);
+    expect(loadBuilding).not.toHaveBeenCalled();
+
+    // Throwing onStateChange and throwing post-load controller actions must resolve cleanly without unhandled rejections.
+    expect(await ctrl.launch('world-markings')).toBe(false);
+    expect(ctrl.isLoaded('world-markings')).toBe(true);
+    ctrl.stop();
+
+    // Nullish opts bag degrades cleanly.
+    const fallback = attachBareRootLaunchers(
+      {} as App,
+      null as unknown as Parameters<typeof attachBareRootLaunchers>[1],
+    );
+    expect(() => fallback.stop()).not.toThrow();
   });
 });

@@ -294,4 +294,92 @@ describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', (
     expect(getComputedStyle(root).bottom).toBe('68px');
     ctrl.stop();
   });
+
+  it('stays inside the desktop bottom-center corridor clear of Time and Privacy corner panels at 1440x900', async () => {
+    await page.viewport(1440, 900);
+    const { app, spec } = makeApp();
+    const ctrl = attachScenicTour(app, {
+      doc: document,
+      win: window,
+      pathname: '/r/solo-demo',
+      autoStartLoop: false,
+      route: buildScenicTourRoute(spec, ORIGIN, { ground: FLAT_GROUND }),
+    });
+    active.push(ctrl);
+    const root = document.querySelector<HTMLElement>('.aw-st-root[data-panel="scenic-tour"]');
+    const bar = root?.querySelector<HTMLElement>('.aw-st-bar');
+    expect(bar).not.toBeNull();
+    if (!bar) return;
+
+    const fixture = document.createElement('div');
+    const timePanel = document.createElement('section');
+    timePanel.style.cssText = 'position:fixed;left:12px;bottom:64px;width:328px;height:140px;';
+    const privacyPanel = document.createElement('section');
+    privacyPanel.style.cssText = 'position:fixed;right:12px;bottom:12px;width:336px;height:210px;';
+    fixture.append(timePanel, privacyPanel);
+    document.body.appendChild(fixture);
+
+    try {
+      const barRect = bar.getBoundingClientRect();
+      const timeRect = timePanel.getBoundingClientRect();
+      const privRect = privacyPanel.getBoundingClientRect();
+      expect(barRect.width).toBeLessThanOrEqual(712 + 1);
+      expect(barRect.left).toBeGreaterThanOrEqual(timeRect.right);
+      expect(barRect.right).toBeLessThanOrEqual(privRect.left);
+    } finally {
+      fixture.remove();
+      ctrl.stop();
+    }
+  });
+
+  it('fits within 390x844 mobile viewport with >= 36px tap targets and yields cleanly above captions', async () => {
+    await page.viewport(390, 844);
+    const { app, spec } = makeApp();
+    const ctrl = attachScenicTour(app, {
+      doc: document,
+      win: window,
+      pathname: '/r/mobile-tour',
+      autoStartLoop: false,
+      route: buildScenicTourRoute(spec, ORIGIN, { ground: FLAT_GROUND }),
+    });
+    active.push(ctrl);
+
+    const capBox = document.createElement('div');
+    capBox.className = 'aw-p-audio-captions';
+    const capPill = document.createElement('div');
+    capPill.className = 'aw-cap-pill';
+    capPill.textContent = 'Wind';
+    capBox.appendChild(capPill);
+    document.body.appendChild(capBox);
+
+    try {
+      const root = document.querySelector<HTMLElement>('.aw-st-root[data-panel="scenic-tour"]');
+      const bar = root?.querySelector<HTMLElement>('.aw-st-bar');
+      const sub = root?.querySelector<HTMLElement>('.aw-st-sub');
+      const firstBtn = bar?.querySelector<HTMLButtonElement>('.aw-st-btn');
+      expect(root).not.toBeNull();
+      expect(bar).not.toBeNull();
+      expect(firstBtn).not.toBeNull();
+
+      const barRect = (bar as HTMLElement).getBoundingClientRect();
+      expect(barRect.left).toBeGreaterThanOrEqual(0);
+      expect(barRect.right).toBeLessThanOrEqual(390.5);
+
+      if (sub) {
+        const subRect = sub.getBoundingClientRect();
+        expect(subRect.left).toBeGreaterThanOrEqual(0);
+        expect(subRect.right).toBeLessThanOrEqual(390.5);
+      }
+
+      const btnRect = (firstBtn as HTMLButtonElement).getBoundingClientRect();
+      expect(btnRect.height).toBeGreaterThanOrEqual(35.5);
+
+      // Active caption pill lifts scenic-tour root cleanly to 120px on mobile too.
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('120px');
+    } finally {
+      capBox.remove();
+      ctrl.stop();
+      await page.viewport(1440, 900);
+    }
+  });
 });

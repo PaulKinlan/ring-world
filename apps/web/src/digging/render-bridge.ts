@@ -74,7 +74,23 @@ export interface DiggingRenderSender {
   close(): void;
 }
 
+const MAX_DIGGING_RING_KEY_CHARS = 256;
+const MAX_DIGGING_CHUNK_KEY_CHARS = 256;
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from render-worker bridge dispatch.
+  }
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_DIGGING_RING_KEY_CHARS;
+}
+
 const takesDiggingPass = (pass: RenderPass): pass is RenderPass & DiggingPassTaker => {
+  if (!pass || typeof pass !== 'object') return false;
   const p = pass as Partial<DiggingPassTaker>;
   return (
     (typeof p.enqueueDensityChunk === 'function' || typeof p.queueVolumeChunk === 'function') &&
@@ -83,63 +99,70 @@ const takesDiggingPass = (pass: RenderPass): pass is RenderPass & DiggingPassTak
   );
 };
 
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function isFiniteOrigin(origin: unknown): origin is RingPos {
-  if (!origin || typeof origin !== 'object') return false;
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
   const o = origin as Record<string, unknown>;
+  const ts0 = ownField(o, 'ts0');
+  const s = ownField(o, 's');
+  const u = ownField(o, 'u');
+  const h = ownField(o, 'h');
   return (
-    typeof o.ts0 === 'number' &&
-    Number.isFinite(o.ts0) &&
-    typeof o.s === 'number' &&
-    Number.isFinite(o.s) &&
-    typeof o.u === 'number' &&
-    Number.isFinite(o.u) &&
-    typeof o.h === 'number' &&
-    Number.isFinite(o.h)
+    typeof ts0 === 'number' &&
+    Number.isFinite(ts0) &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    typeof h === 'number' &&
+    Number.isFinite(h)
   );
 }
 
 function sanitizeChunkPayload(raw: unknown): DiggingDensityChunkPayload | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  if (typeof rec.key !== 'string' || rec.key.length === 0) return null;
-  if (!isFiniteOrigin(rec.origin)) return null;
-  if (
-    typeof rec.size !== 'number' ||
-    !Number.isInteger(rec.size) ||
-    rec.size < 3 ||
-    rec.size > 66
-  ) {
+  const key = ownField(rec, 'key');
+  if (typeof key !== 'string' || key.length === 0 || key.length > MAX_DIGGING_CHUNK_KEY_CHARS) {
     return null;
   }
-  if (typeof rec.pad !== 'number' || !Number.isInteger(rec.pad) || rec.pad < 1 || rec.pad > 4) {
+  const origin = ownField(rec, 'origin');
+  if (!isFiniteOrigin(origin)) return null;
+  const size = ownField(rec, 'size');
+  if (typeof size !== 'number' || !Number.isInteger(size) || size < 3 || size > 66) {
     return null;
   }
-  if (
-    typeof rec.voxelSizeM !== 'number' ||
-    !Number.isFinite(rec.voxelSizeM) ||
-    rec.voxelSizeM <= 0
-  ) {
+  const pad = ownField(rec, 'pad');
+  if (typeof pad !== 'number' || !Number.isInteger(pad) || pad < 1 || pad > 4) {
     return null;
   }
-  const sdf = rec.sdf;
-  const material = rec.material;
+  const voxelSizeM = ownField(rec, 'voxelSizeM');
+  if (typeof voxelSizeM !== 'number' || !Number.isFinite(voxelSizeM) || voxelSizeM <= 0) {
+    return null;
+  }
+  const sdf = ownField(rec, 'sdf');
+  const material = ownField(rec, 'material');
   if (!(sdf instanceof Int8Array || sdf instanceof Float32Array)) return null;
   if (!(material instanceof Uint8Array)) return null;
-  const expected = rec.size * rec.size * rec.size;
+  const expected = size * size * size;
   if (sdf.length < expected || material.length < expected) return null;
 
+  const rawFoundationId = ownField(rec, 'foundationMaterialId');
   const foundationId =
-    typeof rec.foundationMaterialId === 'number' && Number.isInteger(rec.foundationMaterialId)
-      ? rec.foundationMaterialId
+    typeof rawFoundationId === 'number' && Number.isInteger(rawFoundationId)
+      ? rawFoundationId
       : undefined;
 
   return {
-    key: rec.key,
-    origin: { ts0: rec.origin.ts0, s: rec.origin.s, u: rec.origin.u, h: rec.origin.h },
-    size: rec.size,
-    pad: rec.pad,
-    voxelSizeM: rec.voxelSizeM,
-    positiveIsSolid: rec.positiveIsSolid !== false,
+    key,
+    origin: { ts0: origin.ts0, s: origin.s, u: origin.u, h: origin.h },
+    size,
+    pad,
+    voxelSizeM,
+    positiveIsSolid: ownField(rec, 'positiveIsSolid') !== false,
     ...(foundationId !== undefined ? { foundationMaterialId: foundationId } : {}),
     sdf,
     material,
@@ -168,10 +191,10 @@ function isTransferableArrayBuffer(buf: ArrayBufferLike): buf is ArrayBuffer {
 
 /** Type guard identifying private pre/post-init `digging` `MessagePort` handoff messages. */
 export function isDiggingRenderPortMessage(value: unknown): value is DiggingRenderPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
-  if (rec.__arcwardDiggingRenderPort !== true) return false;
-  const port = rec.port;
+  if (ownField(rec, '__arcwardDiggingRenderPort') !== true) return false;
+  const port = ownField(rec, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
@@ -181,14 +204,16 @@ export function isDiggingRenderPortMessage(value: unknown): value is DiggingRend
 
 /** Creates a main-thread sender transferring cloned density chunk arrays to the render worker. */
 export function createDiggingRenderSender(port: MessagePort): DiggingRenderSender {
-  let closed = false;
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
+  let closed = !safePort;
   const post = (payload: DiggingRenderPortPayload, transfer?: Transferable[]): void => {
-    if (closed) return;
+    if (closed || !safePort) return;
     try {
       if (transfer && transfer.length > 0) {
-        port.postMessage(payload, transfer);
+        safePort.postMessage(payload, transfer);
       } else {
-        port.postMessage(payload);
+        safePort.postMessage(payload);
       }
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
@@ -201,27 +226,30 @@ export function createDiggingRenderSender(port: MessagePort): DiggingRenderSende
       upserts: readonly DiggingDensityChunkPayload[],
       removals: readonly string[] = [],
     ): void {
-      if (closed || (upserts.length === 0 && removals.length === 0)) return;
+      if (closed || !isValidRingKey(rk)) return;
+      const safeUpserts = Array.isArray(upserts) ? upserts : [];
+      const safeRemovals = Array.isArray(removals) ? removals : [];
+      if (safeUpserts.length === 0 && safeRemovals.length === 0) return;
       const clonedUpserts: DiggingDensityChunkPayload[] = [];
       const transfers = new Set<ArrayBuffer>();
 
-      for (let i = 0; i < upserts.length; i++) {
-        const u = upserts[i];
-        if (!u) continue;
+      for (let i = 0; i < safeUpserts.length; i++) {
+        const clean = sanitizeChunkPayload(safeUpserts[i]);
+        if (!clean) continue;
         // Clone arrays so caller scratch storage stays intact while transferring standalone buffers.
-        const sdfCopy = u.sdf.slice();
-        const matCopy = u.material.slice();
+        const sdfCopy = clean.sdf.slice();
+        const matCopy = clean.material.slice();
         if (isTransferableArrayBuffer(sdfCopy.buffer)) transfers.add(sdfCopy.buffer);
         if (isTransferableArrayBuffer(matCopy.buffer)) transfers.add(matCopy.buffer);
         clonedUpserts.push({
-          key: u.key,
-          origin: { ts0: u.origin.ts0, s: u.origin.s, u: u.origin.u, h: u.origin.h },
-          size: u.size,
-          pad: u.pad,
-          voxelSizeM: u.voxelSizeM,
-          positiveIsSolid: u.positiveIsSolid,
-          ...(u.foundationMaterialId !== undefined
-            ? { foundationMaterialId: u.foundationMaterialId }
+          key: clean.key,
+          origin: clean.origin,
+          size: clean.size,
+          pad: clean.pad,
+          voxelSizeM: clean.voxelSizeM,
+          positiveIsSolid: clean.positiveIsSolid,
+          ...(clean.foundationMaterialId !== undefined
+            ? { foundationMaterialId: clean.foundationMaterialId }
             : {}),
           sdf: sdfCopy,
           material: matCopy,
@@ -229,9 +257,15 @@ export function createDiggingRenderSender(port: MessagePort): DiggingRenderSende
       }
 
       const cleanRemovals: string[] = [];
-      for (let i = 0; i < removals.length; i++) {
-        const key = removals[i];
-        if (typeof key === 'string' && key.length > 0) cleanRemovals.push(key);
+      for (let i = 0; i < safeRemovals.length; i++) {
+        const key = safeRemovals[i];
+        if (
+          typeof key === 'string' &&
+          key.length > 0 &&
+          key.length <= MAX_DIGGING_CHUNK_KEY_CHARS
+        ) {
+          cleanRemovals.push(key);
+        }
       }
 
       if (clonedUpserts.length === 0 && cleanRemovals.length === 0) return;
@@ -240,6 +274,7 @@ export function createDiggingRenderSender(port: MessagePort): DiggingRenderSende
       ]);
     },
     setDebugSeamOverlay(enabled: boolean, rk?: RingKey): void {
+      if (rk !== undefined && !isValidRingKey(rk)) return;
       post(
         rk !== undefined
           ? { type: 'setSeamOverlay', ringKey: rk, enabled: Boolean(enabled) }
@@ -247,13 +282,14 @@ export function createDiggingRenderSender(port: MessagePort): DiggingRenderSende
       );
     },
     clear(rk?: RingKey): void {
+      if (rk !== undefined && !isValidRingKey(rk)) return;
       post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -269,12 +305,23 @@ export function attachDiggingRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let cachedRingKey: RingKey | null = null;
   const cachedChunks = new Map<string, DiggingDensityChunkPayload>();
   let debugSeamOverlay = false;
   let takers: DiggingPassTaker[] = [];
+
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec || typeof spec !== 'object') return null;
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
 
   const cacheChunk = (rk: RingKey, item: DiggingDensityChunkPayload): void => {
     if (cachedRingKey !== rk) {
@@ -303,7 +350,7 @@ export function attachDiggingRenderBridge(
           }
         }
       } catch (err) {
-        obs.error(err, { kind: 'render.digging.clear' });
+        safeObsError(err, { kind: 'render.digging.clear' });
       }
     }
   };
@@ -315,7 +362,7 @@ export function attachDiggingRenderBridge(
       try {
         taker.setDebugSeamOverlay(debugSeamOverlay);
       } catch (err) {
-        obs.error(err, { kind: 'render.digging.seamOverlay' });
+        safeObsError(err, { kind: 'render.digging.seamOverlay' });
       }
     }
   };
@@ -334,48 +381,59 @@ export function attachDiggingRenderBridge(
           }
         }
       } catch (err) {
-        obs.error(err, { kind: 'render.digging.replay' });
+        safeObsError(err, { kind: 'render.digging.replay' });
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<DiggingRenderPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const data = raw as Record<string, unknown>;
+    const msgType = ownField(data, 'type');
 
-    if (data.type === 'clear') {
-      if (data.ringKey === undefined || cachedRingKey === data.ringKey) {
+    if (msgType === 'clear') {
+      const rk = ownField(data, 'ringKey');
+      if (rk !== undefined && !isValidRingKey(rk)) return;
+      if (rk === undefined || cachedRingKey === rk) {
         cachedChunks.clear();
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rk === undefined || activeRingKey === null || rk === activeRingKey) {
         pushClearToTakers();
       }
       return;
     }
 
-    if (data.type === 'setSeamOverlay') {
-      if (
-        typeof data.ringKey === 'string' &&
-        activeRingKey !== null &&
-        data.ringKey !== activeRingKey
-      ) {
+    if (msgType === 'setSeamOverlay') {
+      const rk = ownField(data, 'ringKey');
+      if (rk !== undefined && !isValidRingKey(rk)) return;
+      if (typeof rk === 'string' && activeRingKey !== null && rk !== activeRingKey) {
         return;
       }
-      debugSeamOverlay = Boolean(data.enabled);
+      debugSeamOverlay = Boolean(ownField(data, 'enabled'));
       pushSeamOverlayToTakers();
       return;
     }
 
-    if (data.type === 'syncChunks' && typeof data.ringKey === 'string') {
-      const rk = data.ringKey;
+    if (msgType === 'syncChunks') {
+      const rk = ownField(data, 'ringKey');
+      if (!isValidRingKey(rk)) return;
       if (activeRingKey !== null && rk !== activeRingKey) return;
 
-      const rawRemovals = Array.isArray(data.removals) ? data.removals : [];
-      const rawUpserts = Array.isArray(data.upserts) ? data.upserts : [];
+      const rawRemovalsVal = ownField(data, 'removals');
+      const rawUpsertsVal = ownField(data, 'upserts');
+      const rawRemovals = Array.isArray(rawRemovalsVal) ? rawRemovalsVal : [];
+      const rawUpserts = Array.isArray(rawUpsertsVal) ? rawUpsertsVal : [];
 
       for (let i = 0; i < rawRemovals.length; i++) {
         const key = rawRemovals[i];
-        if (typeof key !== 'string' || key.length === 0) continue;
+        if (
+          typeof key !== 'string' ||
+          key.length === 0 ||
+          key.length > MAX_DIGGING_CHUNK_KEY_CHARS
+        ) {
+          continue;
+        }
         if (cachedRingKey === rk) cachedChunks.delete(key);
         for (let j = 0; j < takers.length; j++) {
           const taker = takers[j];
@@ -383,7 +441,7 @@ export function attachDiggingRenderBridge(
           try {
             taker.removeChunk(key);
           } catch (err) {
-            obs.error(err, { kind: 'render.digging.remove' });
+            safeObsError(err, { kind: 'render.digging.remove' });
           }
         }
       }
@@ -398,7 +456,7 @@ export function attachDiggingRenderBridge(
           try {
             enqueueToTaker(taker, clean);
           } catch (err) {
-            obs.error(err, { kind: 'render.digging.enqueue' });
+            safeObsError(err, { kind: 'render.digging.enqueue' });
           }
         }
       }
@@ -406,8 +464,13 @@ export function attachDiggingRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore stale listener removal errors.
+      }
       try {
         activePort.close();
       } catch {
@@ -415,21 +478,33 @@ export function attachDiggingRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore port attachment errors on closed or stubbed ports.
+    }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isDiggingRenderPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isDiggingRenderPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Isolate worker-scope registration failures.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeHooks.onInit?.(init);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.digging.onInit' });
+      }
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -437,16 +512,24 @@ export function attachDiggingRenderBridge(
         cachedChunks.clear();
         cachedRingKey = nextKey;
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeHooks.onRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.digging.onRing' });
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
+      activeRingKey = safeRingKey(ring);
       if (cachedRingKey !== null && cachedRingKey !== activeRingKey) {
         cachedChunks.clear();
       }
-      takers = passes.filter(takesDiggingPass);
+      takers = Array.isArray(passes) ? passes.filter(takesDiggingPass) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeHooks.onPasses?.(passes, ring);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.digging.onPasses' });
+      }
     },
   };
 }

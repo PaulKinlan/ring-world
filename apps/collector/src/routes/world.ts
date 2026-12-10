@@ -457,6 +457,10 @@ export async function rollbackAuthorOps(
 /** Admin API handler (`POST /admin/api/world/rollback`, behind Cloudflare Access). */
 export async function handleAdminWorldRollback(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
+  const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
+  if (ct !== 'application/json') {
+    return noStoreJson({ error: 'unsupported content type' }, 415);
+  }
   let text: string;
   try {
     text = await readLimited(request, 4096);

@@ -35,6 +35,12 @@ export async function startTestWorker(
   mkdirSync(assets);
   writeFileSync(join(assets, 'index.html'), INDEX_HTML);
   writeFileSync(join(assets, 'app.js'), 'console.log("app");');
+  writeFileSync(join(assets, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  writeFileSync(join(assets, 'manifest.webmanifest'), '{"name":"Arcward"}');
+  writeFileSync(join(assets, 'sw.js'), 'self.addEventListener("install", () => {});');
+  mkdirSync(join(assets, 'assets'), { recursive: true });
+  writeFileSync(join(assets, 'assets', 'main-Ab12Cd34.js'), 'export const boot = 1;');
+  writeFileSync(join(assets, 'assets', 'style-Ef56_Gh8.css'), 'body{margin:0}');
   mkdirSync(join(assets, 'assets', 'surfaces', '1k', 'bc'), { recursive: true });
   writeFileSync(join(assets, 'assets', 'surfaces', 'manifest.json'), '{"version":1}');
   writeFileSync(

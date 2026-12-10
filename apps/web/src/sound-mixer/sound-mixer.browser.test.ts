@@ -3,6 +3,7 @@
 // slider + mono + mute persistence, capture-phase Escape, Clean View hiding, and stop() cleanup.
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachSoundMixer } from './boot.ts';
 import {
@@ -53,6 +54,8 @@ function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
 
 describe('sound-mixer (Chromium)', () => {
   it('mounts WCAG AA mixer, toggles via Alt+Shift+4, updates sliders/mono/mute, yields cleanly across all 8 caption/toast states, copies mix snapshot, and cleans up on stop()', async () => {
+    // Desktop layout: below 720 px the mixer uses its phone offsets (right: 12px).
+    await page.viewport(1440, 900);
     localStorage.removeItem(SOUND_MIXER_STORAGE_KEY);
     const baseSpec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
     const circM = 20_480;
@@ -244,11 +247,35 @@ describe('sound-mixer (Chromium)', () => {
       expect(copied[0]).toContain('Zone: Glass Window · Muted');
       expect(liveRegion?.textContent).toBe('Copied mix preset snapshot to clipboard.');
 
-      // Live engine telemetry chips update on audio-director status event (incl. optional M4/M5/M6 chips)
+      // Live engine telemetry chips update on audio-director status event (incl. optional M3/M4/M5/M6 chips)
       const excChipBefore = panel?.querySelector(
         '.aw-sm-chip[data-chip="excavation"]',
       ) as HTMLElement | null;
+      const caveChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="cave-drip"]',
+      ) as HTMLElement | null;
+      const auroraChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="aurora-choir"]',
+      ) as HTMLElement | null;
+      const tidalChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="tidal-estuary"]',
+      ) as HTMLElement | null;
+      const redwoodChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="redwood-canopy"]',
+      ) as HTMLElement | null;
+      const obsidianChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="obsidian-steppe"]',
+      ) as HTMLElement | null;
+      const coralChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="coral-lagoon"]',
+      ) as HTMLElement | null;
       expect(excChipBefore?.hidden).toBe(true);
+      expect(caveChipBefore?.hidden).toBe(true);
+      expect(auroraChipBefore?.hidden).toBe(true);
+      expect(tidalChipBefore?.hidden).toBe(true);
+      expect(redwoodChipBefore?.hidden).toBe(true);
+      expect(obsidianChipBefore?.hidden).toBe(true);
+      expect(coralChipBefore?.hidden).toBe(true);
       document.dispatchEvent(
         new CustomEvent(AUDIO_DIRECTOR_STATUS_EVENT_NAME, {
           detail: {
@@ -265,6 +292,55 @@ describe('sound-mixer (Chromium)', () => {
               vacuumSilent: false,
             },
             excavation: { active: true, stratum: 'builderAlloy', digIntensity: 0.72 },
+            caveDrip: {
+              active: true,
+              theme: 'karst-cenote',
+              enclosure: 0.84,
+              undercroft: 0.2,
+              inOptionBWindow: false,
+              vacuumSilent: false,
+            },
+            auroraChoir: {
+              active: true,
+              mode: 'fjord-phosphor',
+              auroraIntensity: 0.78,
+              eclipseDepth: 0,
+              choirLevel: 0.3,
+              inOptionBWindow: true,
+              vacuumSilent: false,
+            },
+            tidalEstuary: {
+              active: true,
+              mode: 'tidal-flats',
+              wetlandPresence: 0.76,
+              inOptionBWindow: false,
+              optionBSilent: false,
+              vacuumSilent: false,
+            },
+            redwoodCanopy: {
+              active: true,
+              mode: 'redwood-grove',
+              canopyDensity: 0.88,
+              inOptionBWindow: false,
+              optionBSilent: false,
+              vacuumSilent: false,
+            },
+            obsidianSteppe: {
+              active: true,
+              mode: 'basalt-harp',
+              steppePresence: 0.82,
+              inOptionBWindow: false,
+              optionBSilent: false,
+              vacuumSilent: false,
+            },
+            coralLagoon: {
+              active: true,
+              mode: 'atoll-reef',
+              lagoonPresence: 0.88,
+              inOptionBWindow: false,
+              optionBSilent: false,
+              vacuumSilent: false,
+            },
           },
         }),
       );
@@ -286,12 +362,42 @@ describe('sound-mixer (Chromium)', () => {
       const excChip = panel?.querySelector(
         '.aw-sm-chip[data-chip="excavation"]',
       ) as HTMLElement | null;
+      const caveChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="cave-drip"]',
+      ) as HTMLElement | null;
+      const auroraChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="aurora-choir"]',
+      ) as HTMLElement | null;
+      const tidalChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="tidal-estuary"]',
+      ) as HTMLElement | null;
+      const redwoodChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="redwood-canopy"]',
+      ) as HTMLElement | null;
+      const obsidianChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="obsidian-steppe"]',
+      ) as HTMLElement | null;
+      const coralChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="coral-lagoon"]',
+      ) as HTMLElement | null;
       expect(transitChip?.hidden).toBe(false);
       expect(transitChip?.textContent).toContain('120 m/s');
       expect(soaringChip?.hidden).toBe(false);
       expect(soaringChip?.textContent).toContain('Thermal');
       expect(excChip?.hidden).toBe(false);
       expect(excChip?.textContent).toContain('Alloy 72%');
+      expect(caveChip?.hidden).toBe(false);
+      expect(caveChip?.textContent).toContain('Karst 84%');
+      expect(auroraChip?.hidden).toBe(false);
+      expect(auroraChip?.textContent).toContain('Fjord Phosphor · Skylight');
+      expect(tidalChip?.hidden).toBe(false);
+      expect(tidalChip?.textContent).toContain('Tidal Flats 76%');
+      expect(redwoodChip?.hidden).toBe(false);
+      expect(redwoodChip?.textContent).toContain('Redwood Grove 88%');
+      expect(obsidianChip?.hidden).toBe(false);
+      expect(obsidianChip?.textContent).toContain('Basalt Harp 82%');
+      expect(coralChip?.hidden).toBe(false);
+      expect(coralChip?.textContent).toContain('Atoll Reef 88%');
 
       // 4-selector Clean View (`html.aw-clean` + `body.aw-clean`) hides the HUD and suppresses capture-phase Escape
       document.documentElement.classList.add('aw-clean');

@@ -24,6 +24,8 @@ import type {
 
 /** The DOM is updated at most this often (task: at most 4 times a second). */
 export const UI_UPDATE_MS = 250;
+/** Maximum display length for sanitized toast notifications. */
+export const MAX_TOAST_TEXT_LEN = 240;
 const TOAST_MS = 2500;
 const LOCK_HINT_MS = 3500;
 const PANEL_HOTKEYS: Readonly<Record<string, string>> = {
@@ -32,9 +34,42 @@ const PANEL_HOTKEYS: Readonly<Record<string, string>> = {
   KeyT: 'time',
   KeyK: 'share',
 };
+const EDITABLE_ARIA_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 /** Passed to `render` when everything should be drawn. */
 const ALL: ReadonlySet<keyof UiState> = new Set();
 const AREAS: readonly PanelArea[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
+
+function sanitizeToastText(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let out = '';
+  let prevSpace = true;
+  for (let i = 0; i < value.length && out.length < MAX_TOAST_TEXT_LEN; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += value.charAt(i);
+    prevSpace = false;
+  }
+  return out.trim();
+}
+
+function isImeComposing(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229);
+}
+
+function readWindowSearch(doc: Document): string {
+  try {
+    return doc.defaultView?.location?.search ?? '';
+  } catch {
+    return '';
+  }
+}
 
 /** Every panel in `panels/<name>/panel.ts`, sorted by area order then id. */
 export function discoverPanels(): Panel[] {
@@ -46,13 +81,27 @@ export function discoverPanels(): Panel[] {
 
 function isTypingTarget(target: EventTarget | null): boolean {
   const t = target as HTMLElement | null;
-  if (!t) return false;
+  if (!t || typeof t !== 'object') return false;
   if (t.isContentEditable) return true;
   const tag = t.tagName;
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
     const type = (t as HTMLInputElement).type;
     return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+  }
+  try {
+    if (
+      typeof t.closest === 'function' &&
+      t.closest('[contenteditable=""], [contenteditable="true"]') != null
+    ) {
+      return true;
+    }
+    if (typeof t.getAttribute === 'function') {
+      const role = t.getAttribute('role')?.trim().toLowerCase();
+      if (role && EDITABLE_ARIA_ROLES.has(role)) return true;
+    }
+  } catch {
+    // ignore foreign/disconnected node attribute errors
   }
   return false;
 }
@@ -143,7 +192,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
 
   const suppressLockHint =
     api.showLockHint === false ||
-    new URLSearchParams(doc.defaultView?.location?.search ?? '').get('benchShot') === '1';
+    new URLSearchParams(readWindowSearch(doc)).get('benchShot') === '1';
   const lockHintEl = doc.createElement('div');
   lockHintEl.className = 'aw-lock-hint';
   lockHintEl.setAttribute('aria-hidden', 'true');
@@ -162,7 +211,9 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   const toast = (text: string) => {
     if (destroyed) return;
-    toastEl.textContent = text;
+    const clean = sanitizeToastText(text);
+    if (!clean) return;
+    toastEl.textContent = clean;
     toastEl.classList.add('aw-show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -182,8 +233,15 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   };
 
   const update = (change: Partial<UiState>) => {
-    if (destroyed || !change || typeof change !== 'object') return;
+    if (destroyed || !change || typeof change !== 'object' || Array.isArray(change)) return;
     for (const k of Object.keys(change) as (keyof UiState)[]) {
+      if (
+        k === ('__proto__' as keyof UiState) ||
+        k === ('constructor' as keyof UiState) ||
+        k === ('prototype' as keyof UiState)
+      ) {
+        continue;
+      }
       if (state[k] === change[k]) continue;
       (state as unknown as Record<string, unknown>)[k] = change[k];
       changed.add(k);
@@ -193,7 +251,11 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
 
   const releaseGameInput = () => {
     host.dispatchEvent(new Event(RELEASE_GAME_INPUT_EVENT));
-    api.releaseGameInput?.();
+    try {
+      api.releaseGameInput?.();
+    } catch (err) {
+      obs.error(err, { where: 'ui.releaseGameInput' });
+    }
   };
   // Proxy instead of spreading `api` so callers (such as workbench/main.ts) that mutate
   // callbacks on `api` after mountUi() remain live for mounted panels.
@@ -385,11 +447,31 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   // must press the button, not jump, and a click must not take the pointer lock. Key-ups
   // still pass, so a key held before focus moved is released. Backquote, H and panel hotkeys
   // are handled here, since they no longer reach the document; Escape blurs back to the world.
-  const hasOpenDialog = (selector = 'dialog[open]'): boolean =>
-    typeof doc.querySelector === 'function' && doc.querySelector(selector) != null;
+  const hasOpenDialog = (allowSheet = false): boolean => {
+    if (typeof doc.querySelector !== 'function') return false;
+    try {
+      const dialogSel = allowSheet ? 'dialog[open]:not(.aw-sheet)' : 'dialog[open]';
+      const ariaSel = allowSheet
+        ? '[role="dialog"][aria-modal="true"]:not([hidden]):not(.aw-sheet)'
+        : '[role="dialog"][aria-modal="true"]:not([hidden])';
+      return doc.querySelector(dialogSel) != null || doc.querySelector(ariaSel) != null;
+    } catch {
+      return false;
+    }
+  };
+
+  const isCleanViewRootActive = (): boolean =>
+    cleanView ||
+    host.classList.contains('aw-clean') ||
+    Boolean(doc.documentElement?.classList?.contains?.('aw-clean')) ||
+    Boolean(doc.body?.classList?.contains?.('aw-clean'));
 
   const stop = (e: Event) => e.stopPropagation();
   const onOverlayKey = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) {
+      e.stopPropagation();
+      return;
+    }
     if (e.code === 'Escape' && !e.defaultPrevented) {
       const active = doc.activeElement;
       if (
@@ -405,7 +487,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       e.code === 'Backquote' ||
       e.code === 'KeyH' ||
       e.code === 'KeyG' ||
-      e.code in PANEL_HOTKEYS ||
+      Object.hasOwn(PANEL_HOTKEYS, e.code) ||
       presetHotkeyIndex(e) >= 0
     ) {
       onKey(e);
@@ -419,10 +501,20 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
 
   const isShaderDebugActive = (): boolean =>
     (state.address?.flags?.includes('shader-debug') ?? false) ||
-    searchHasFlag(doc.defaultView?.location?.search ?? '', 'shader-debug');
+    searchHasFlag(readWindowSearch(doc), 'shader-debug');
 
   const onKey = (e: KeyboardEvent) => {
-    if (destroyed || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (
+      destroyed ||
+      isImeComposing(e) ||
+      e.defaultPrevented ||
+      e.repeat ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey
+    ) {
+      return;
+    }
     if (isTypingTarget(e.target) || isTypingTarget(doc.activeElement)) return;
     if (e.code === 'Backquote') {
       if (e.shiftKey || hasOpenDialog()) return;
@@ -432,22 +524,27 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       toggleCleanView();
     } else if (e.shiftKey && e.code === 'KeyT') {
       // Shift+T always opens the Time panel, even when `?flags=quick-jump` captures bare `T`.
-      if (!hasOpenDialog('dialog[open]:not(.aw-sheet)') && focusPanel('time')) {
+      if (!hasOpenDialog(true) && focusPanel('time')) {
         e.preventDefault();
       }
     } else if (!e.shiftKey) {
-      const panelId = PANEL_HOTKEYS[e.code];
-      if (panelId && !hasOpenDialog('dialog[open]:not(.aw-sheet)') && focusPanel(panelId)) {
+      const panelId = Object.hasOwn(PANEL_HOTKEYS, e.code) ? PANEL_HOTKEYS[e.code] : undefined;
+      if (panelId && !hasOpenDialog(true) && focusPanel(panelId)) {
         e.preventDefault();
         return;
       }
       if (e.code === 'KeyG' && api.setCraftTier) {
-        if (cleanView || host.classList.contains('aw-clean') || hasOpenDialog()) {
+        if (isCleanViewRootActive() || hasOpenDialog()) {
           return;
         }
         const cur = state.craft ?? defaultCraftTelemetry('none', false);
         const nextTier = nextCraftTier(cur.tier);
-        api.setCraftTier(nextTier);
+        try {
+          api.setCraftTier(nextTier);
+        } catch (err) {
+          obs.error(err, { where: 'ui.setCraftTier' });
+          return;
+        }
         update({ craft: defaultCraftTelemetry(nextTier, cur.reducedMotion) });
         toast(`Craft: ${craftTierLabel(nextTier)}`);
         e.preventDefault();
@@ -455,23 +552,24 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       }
       const digitIndex = presetHotkeyIndex(e);
       if (digitIndex >= 0) {
-        if (
-          cleanView ||
-          host.classList.contains('aw-clean') ||
-          hasOpenDialog() ||
-          isShaderDebugActive()
-        ) {
+        if (isCleanViewRootActive() || hasOpenDialog() || isShaderDebugActive()) {
           return;
         }
         const preset = orderedTourPresets(api.presets)[digitIndex];
         if (preset && api.switchPreset) {
-          api.switchPreset(preset.id, { preserveView: true });
+          try {
+            api.switchPreset(preset.id, { preserveView: true });
+          } catch (err) {
+            obs.error(err, { where: 'ui.switchPreset' });
+            return;
+          }
           e.preventDefault();
         }
       }
     }
   };
   const onSceneLuminance = (e: Event) => {
+    if (destroyed) return;
     const detail = (e as CustomEvent<unknown>).detail;
     if (detail === undefined) {
       update({ sceneLuminance: undefined });

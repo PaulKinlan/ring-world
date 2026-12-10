@@ -18,10 +18,15 @@ import {
   createShadowSquaresPass,
   flag,
   SHADOW_SQUARES_PASS_ORDER,
+  SHADOW_SQUARES_SHADER_F16_WGSL,
   SHADOW_SQUARES_SHADER_WGSL,
   ShadowSquaresPass,
 } from './pass.ts';
-import { SHADOW_SQUARES_FLAG, SHADOW_SQUARES_UNIFORM_FLOATS } from './types.ts';
+import {
+  SHADOW_SQUARES_FLAG,
+  SHADOW_SQUARES_UNIFORM_BYTES,
+  SHADOW_SQUARES_UNIFORM_FLOATS,
+} from './types.ts';
 
 function makeMockGpuHarness(
   opts: { hasF16?: boolean; deferPipeline?: boolean; throwOnDraw?: boolean } = {},
@@ -550,5 +555,96 @@ describe('ShadowSquaresPass (unit & math)', () => {
     // Rule-9: real budget is 1.5 ms per 500x encode batch (3 us/frame); CI asserts at 10x (15.0 ms).
     expect(m.normalisedMs).toBeLessThan(15.0);
     pass.destroy();
+  });
+
+  it('runs without WebGPU globals, deduplicates steady-state reducedMotion uploads, guards zero extents & NaN overrides, and pins f32 NaN-safe HDR cap', async () => {
+    vi.unstubAllGlobals();
+    const great = ringSpecFromName('niven-hardening', presets.great).spec;
+    const islandBase = ringSpecFromName('defaulted-optb', cylinderPresets.islandThree).spec;
+    const defaultedOptionB: RingSpec = {
+      ...islandBase,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+
+    // Prebuilt F16 shader + f32 NaN-safe hue-preserving HDR cap + ordered smoothstep guards.
+    expect(SHADOW_SQUARES_SHADER_F16_WGSL).toBe(buildShadowSquaresShaderWgsl(true));
+    expect(SHADOW_SQUARES_SHADER_WGSL).toContain('fn clampShadowSquaresHdr(');
+    expect(SHADOW_SQUARES_SHADER_WGSL).toContain('let angRimLo = min(');
+    expect(SHADOW_SQUARES_SHADER_WGSL).toContain('let uRimLo = min(');
+    expect(SHADOW_SQUARES_SHADER_WGSL).toContain('let farURimLo = min(');
+    expect(SHADOW_SQUARES_SHADER_F16_WGSL).toContain('let starRgbSafe = clamp(');
+
+    // Defaulted O'Neill Option B cylinder fast-skips cleanly.
+    expect(shouldSkipShadowSquares(defaultedOptionB, true, 80, false, null, 0, 1)).toBe(true);
+
+    // NaN debug override falls back to pass intensity/gains instead of collapsing to 0 and skipping.
+    expect(
+      shouldSkipShadowSquares(great, true, 80, false, null, 0, 1, { intensity: Number.NaN }),
+    ).toBe(false);
+    const light = createLightSample();
+    lightAtInto(great, 0, 0, 0, light);
+    const st = createShadowSquaresState();
+    computeShadowSquaresStateInto(
+      st,
+      great,
+      { ts0: 0, s: 0, u: 0, h: 100 },
+      light,
+      0,
+      1.1,
+      1280,
+      720,
+      false,
+      1.2,
+      1.4,
+      0.8,
+      {
+        intensity: Number.NaN,
+        wireGlintGain: Number.NaN,
+        twilightGain: Number.NaN,
+      },
+    );
+    expect(st.intensity).toBeCloseTo(1.2, 6);
+    expect(st.wireGlintGain).toBeCloseTo(1.4, 6);
+    expect(st.twilightGain).toBeCloseTo(0.8, 6);
+
+    // Zero global WebGPU stubs + 0-byte steady-state reducedMotion dedup + zero-extent guard.
+    const h = makeMockGpuHarness({ hasF16: true });
+    const pass = createShadowSquaresPass({ reducedMotion: true });
+    await pass.init(h.fakeDevice, great);
+    expect(pass.useF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(pass.getStats().lastUsedF16).toBe(true);
+
+    // Zero-sized render target fast-skips with 0 draws and 0 uploaded bytes.
+    pass.encode(h.makeCtx(great, 0, { width: 0, height: 720, sharedHasDepth: true }));
+    expect(pass.lastDrawn).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(h.getCounts().writeBufferCalls).toBe(0);
+
+    // Frame 1 uploads 128 B; Frame 2 under reducedMotion at timeS=5000 draws with 0 B uploaded!
+    pass.encode(h.makeCtx(great, 0, { sharedHasDepth: true }));
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(SHADOW_SQUARES_UNIFORM_BYTES);
+    expect(h.getCounts().writeBufferCalls).toBe(1);
+
+    pass.encode(h.makeCtx(great, 5000, { sharedHasDepth: true }));
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
+    expect(h.getCounts().writeBufferCalls).toBe(1);
+
+    // Turning reducedMotion off immediately resumes uniform updates.
+    pass.setReducedMotion(false);
+    pass.encode(h.makeCtx(great, 5001, { sharedHasDepth: true }));
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(SHADOW_SQUARES_UNIFORM_BYTES);
+    expect(h.getCounts().writeBufferCalls).toBe(2);
+
+    pass.destroy();
+    expect(pass.useF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

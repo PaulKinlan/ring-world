@@ -59,19 +59,40 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function sliceSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  if (end > 0) {
+    const lastCode = text.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return text.slice(0, Math.max(0, end));
+}
+
 function cleanLabelText(raw: unknown, maxLen = 36): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw
-    .replace(/[\r\n\t]+/g, ' ')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 control bytes from HUD labels.
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!trimmed) return null;
-  return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1)}…` : trimmed;
+  return trimmed.length > maxLen ? `${sliceSafe(trimmed, maxLen - 1)}…` : trimmed;
 }
 
 function clampUnit(raw: unknown): number | null {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
   return Math.max(0, Math.min(1, raw));
+}
+
+function nonNegFinite(raw: unknown): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
 /** Parses `arcward:building-enclosure` into a live *Sheltered* activity badge or `null`. */
@@ -81,10 +102,10 @@ export function parseBuildingEnclosureActivity(
 ): CoExplorerActivityBadge | null {
   const rec = asRecord(detail);
   if (!rec) return null;
-  const enclosure = clampUnit(rec.enclosure);
-  const enclosed = rec.enclosed === true;
-  const hearthLit = rec.hearthLit === true;
-  const pressurized = rec.pressurized === true;
+  const enclosure = clampUnit(own(rec, 'enclosure'));
+  const enclosed = own(rec, 'enclosed') === true;
+  const hearthLit = own(rec, 'hearthLit') === true;
+  const pressurized = own(rec, 'pressurized') === true;
   const active = enclosed || hearthLit || pressurized || (enclosure !== null && enclosure >= 0.45);
   if (!active) return null;
 
@@ -113,16 +134,17 @@ export function parseFaunaCallActivity(
 ): CoExplorerActivityBadge | null {
   const rec = asRecord(detail);
   if (!rec) return null;
-  if (rec.active === false) return null;
+  if (own(rec, 'active') === false) return null;
 
   const species =
-    cleanLabelText(rec.species) ??
-    cleanLabelText(rec.speciesName) ??
-    cleanLabelText(rec.callKind) ??
-    cleanLabelText(rec.kind);
+    cleanLabelText(own(rec, 'species')) ??
+    cleanLabelText(own(rec, 'speciesName')) ??
+    cleanLabelText(own(rec, 'callKind')) ??
+    cleanLabelText(own(rec, 'kind'));
+  const rawDistance = own(rec, 'distanceM');
   const distM =
-    typeof rec.distanceM === 'number' && Number.isFinite(rec.distanceM) && rec.distanceM >= 0
-      ? Math.round(rec.distanceM)
+    typeof rawDistance === 'number' && Number.isFinite(rawDistance) && rawDistance >= 0
+      ? Math.round(rawDistance)
       : null;
 
   let detailText = species ?? 'Nearby fauna call';
@@ -145,11 +167,13 @@ export function parseTransitRelayActivity(
 ): CoExplorerActivityBadge | null {
   const rec = asRecord(detail);
   if (!rec) return null;
-  const stage = cleanLabelText(rec.stage, 16)?.toLowerCase() ?? null;
+  const stage = cleanLabelText(own(rec, 'stage'), 16)?.toLowerCase() ?? null;
   if (stage === 'damaged') return null;
 
   const station =
-    cleanLabelText(rec.hubName) ?? cleanLabelText(rec.stationName) ?? cleanLabelText(rec.stationId);
+    cleanLabelText(own(rec, 'hubName')) ??
+    cleanLabelText(own(rec, 'stationName')) ??
+    cleanLabelText(own(rec, 'stationId'));
   const stageLabel = stage === 'salvaged' ? 'salvaged' : 'online';
   const detailText = station ? `${station} (${stageLabel})` : `Relay ${stageLabel}`;
 
@@ -178,18 +202,19 @@ export function parseTransitRideActivity(
   nowMs: number,
 ): CoExplorerActivityBadge | null {
   const rec = asRecord(detail);
-  if (!rec || rec.active === false) return null;
-  const ride = asRecord(rec.ride);
+  if (!rec || own(rec, 'active') === false) return null;
+  const ride = asRecord(own(rec, 'ride'));
   if (!ride) return null;
-  const phase = cleanLabelText(ride.phase, 24)?.toLowerCase() ?? null;
-  if (!phase || phase === 'idle') return null;
+  const phase = cleanLabelText(own(ride, 'phase'), 24)?.toLowerCase() ?? null;
+  if (!phase || phase === 'idle' || !Object.hasOwn(ACTIVE_TRANSIT_RIDE_PHASES, phase)) return null;
   const phaseLabel = ACTIVE_TRANSIT_RIDE_PHASES[phase];
   if (!phaseLabel) return null;
 
-  const toName = cleanLabelText(ride.toName, 24);
+  const toName = cleanLabelText(own(ride, 'toName'), 24);
+  const rawSpeed = own(ride, 'speedKms');
   const speedKms =
-    typeof ride.speedKms === 'number' && Number.isFinite(ride.speedKms) && ride.speedKms > 0
-      ? `${ride.speedKms.toFixed(1)} km/s`
+    typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed > 0
+      ? `${rawSpeed.toFixed(1)} km/s`
       : null;
   let detailText = toName ? `${phaseLabel} -> ${toName}` : phaseLabel;
   if (speedKms) detailText = `${detailText} · ${speedKms}`;
@@ -215,22 +240,19 @@ export function parseDigSalvageYieldActivity(
   nowMs: number,
 ): CoExplorerActivityBadge | null {
   const rec = asRecord(detail);
-  if (!rec || rec.active === false) return null;
-  const vol =
-    typeof rec.excavatedVolumeM3 === 'number' && Number.isFinite(rec.excavatedVolumeM3)
-      ? rec.excavatedVolumeM3
-      : 0;
+  if (!rec || own(rec, 'active') === false) return null;
+  const vol = nonNegFinite(own(rec, 'excavatedVolumeM3'));
   const totalYield =
-    (typeof rec.soil === 'number' && Number.isFinite(rec.soil) ? rec.soil : 0) +
-    (typeof rec.calcite === 'number' && Number.isFinite(rec.calcite) ? rec.calcite : 0) +
-    (typeof rec.basalt === 'number' && Number.isFinite(rec.basalt) ? rec.basalt : 0) +
-    (typeof rec.builderAlloy === 'number' && Number.isFinite(rec.builderAlloy)
-      ? rec.builderAlloy
-      : 0);
+    nonNegFinite(own(rec, 'soil')) +
+    nonNegFinite(own(rec, 'calcite')) +
+    nonNegFinite(own(rec, 'basalt')) +
+    nonNegFinite(own(rec, 'builderAlloy'));
   if (vol <= 0 && totalYield <= 0) return null;
 
-  const rawStratum = cleanLabelText(rec.stratum, 24)?.toLowerCase() ?? '';
-  const stratumLabel = DIG_STRATUM_LABELS[rawStratum] ?? (rawStratum || 'Terrain');
+  const rawStratum = cleanLabelText(own(rec, 'stratum'), 24)?.toLowerCase() ?? '';
+  const stratumLabel = Object.hasOwn(DIG_STRATUM_LABELS, rawStratum)
+    ? (DIG_STRATUM_LABELS[rawStratum] ?? 'Terrain')
+    : rawStratum || 'Terrain';
   const detailText = vol > 0 ? `${stratumLabel} · ${vol.toFixed(1)} m3` : stratumLabel;
 
   return {
@@ -252,9 +274,9 @@ export function parseCraftFlightEnvelopeActivity(
   const rec = asRecord(detail);
   if (!rec) return null;
 
-  const orbitalHandoffReady = rec.orbitalHandoffReady === true;
-  const regime = cleanLabelText(rec.regime, 24)?.toLowerCase() ?? null;
-  const rcsAuthority = clampUnit(rec.rcsAuthority);
+  const orbitalHandoffReady = own(rec, 'orbitalHandoffReady') === true;
+  const regime = cleanLabelText(own(rec, 'regime'), 24)?.toLowerCase() ?? null;
+  const rcsAuthority = clampUnit(own(rec, 'rcsAuthority'));
   if (regime === 'surface-aero' && !orbitalHandoffReady) return null;
 
   const isAxialLowG = regime === 'oneill-axial-lowg';
@@ -268,10 +290,8 @@ export function parseCraftFlightEnvelopeActivity(
     (rcsAuthority !== null && rcsAuthority >= 0.5);
   if (!active) return null;
 
-  const altM =
-    typeof rec.altitudeM === 'number' && Number.isFinite(rec.altitudeM) && rec.altitudeM >= 0
-      ? rec.altitudeM
-      : null;
+  const rawAlt = own(rec, 'altitudeM');
+  const altM = typeof rawAlt === 'number' && Number.isFinite(rawAlt) && rawAlt >= 0 ? rawAlt : null;
   const altStr =
     altM !== null
       ? altM < 1_000
@@ -305,16 +325,16 @@ export function parseSystemSpaceActivity(
   nowMs: number,
 ): CoExplorerActivityBadge | null {
   const rec = asRecord(detail);
-  if (rec?.active !== true) return null;
+  if (!rec || own(rec, 'active') !== true) return null;
 
-  const launchProgress = clampUnit(rec.launchArcProgress);
-  const gateApproach = clampUnit(rec.gateApproach01);
+  const launchProgress = clampUnit(own(rec, 'launchArcProgress'));
+  const gateApproach = clampUnit(own(rec, 'gateApproach01'));
   let detailText = 'Exterior orbit';
   if (gateApproach !== null && gateApproach >= 0.25) {
     detailText = `Jump gate ${Math.round(gateApproach * 100)}%`;
   } else if (launchProgress !== null && launchProgress > 0 && launchProgress < 0.99) {
     detailText = `Rim launch ${Math.round(launchProgress * 100)}%`;
-  } else if (rec.mirrorDeploy === 1) {
+  } else if (own(rec, 'mirrorDeploy') === 1) {
     detailText = 'O’Neill exterior';
   }
 

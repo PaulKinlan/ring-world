@@ -30,7 +30,8 @@ import {
   setCraftGround,
 } from './craft/state.ts';
 import { MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './craft/tuning.ts';
-import { createFlatGround, EYE_HEIGHT_M } from './player/capsule.ts';
+import { FLY_GROUND_CLEARANCE_M } from './fly/fly.ts';
+import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
 import { setPlayerGround } from './player/system.ts';
 import {
@@ -1032,5 +1033,143 @@ describe('sim worker telemetry metrics', () => {
     expect(world.view.mode).toBe('walk');
     expect(water.mode).toBe('swim');
     expect(world.view.pos).toEqual(prevPos);
+  });
+
+  it('guards stop()-before-init, non-array init flags, unknown debugHop kinds, non-finite exportCrashReplay id & replay encode throws', () => {
+    // 1. Calling stop() before init prevents a late init from creating a world or arming timers.
+    const early = fakeScope();
+    const earlyObs = new MessageChannel();
+    const earlySnap = new MessageChannel();
+    ports.push(earlyObs.port1, earlyObs.port2, earlySnap.port1, earlySnap.port2);
+    const earlyHandle = startSimWorker(early.scope);
+    earlyHandle.stop();
+    early.deliver({
+      v: 1,
+      type: 'init',
+      flags: ['fly'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: earlySnap.port2,
+      obs: earlyObs.port2,
+    });
+    expect(earlyHandle.world).toBeNull();
+    expect(early.posted).toEqual([]);
+
+    // 2. Live worker tolerates non-array flags, malformed setRing dimensions/arrays, unknown debugHop kind, and non-finite replay id.
+    const { scope, posted, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    // Missing snapshots payload is ignored safely before a valid init arrives.
+    deliver({ v: 1, type: 'init', flags: null, snapshots: null } as never);
+    expect(handle.world).toBeNull();
+
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: null as unknown as string[],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const ring = ringSpecFromName('worker-lifecycle-110', presets.small).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: { ...ring, circumferenceM: -1 },
+      spawn: { ts0: 0, s: 0, u: 0, h: 10 },
+      look: [0, 0],
+    });
+    expect(world.ring).toBeNull();
+
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ring,
+      spawn: { ts0: 0, s: 10, u: 0, h: 10 },
+      look: [0, 0],
+    });
+    expect(world.ring).not.toBeNull();
+
+    // Unknown debugHop kind must NOT emit a spurious 'view' message.
+    posted.length = 0;
+    deliver({ v: 1, type: 'debugHop', kind: 'unknown-kind' } as never);
+    expect(posted).toEqual([]);
+
+    // Non-finite exportCrashReplay id sanitizes to 0 and replies cleanly.
+    deliver({ v: 1, type: 'exportCrashReplay', id: Number.NaN });
+    expect(posted.at(-1)).toMatchObject({
+      type: 'crashReplay',
+      id: 0,
+      encoded: '',
+      byteLength: 0,
+    });
+
+    // Idempotent double stop().
+    handle.stop();
+    expect(() => handle?.stop()).not.toThrow();
+  });
+
+  it('clamps debugHop offset and altitude above destination terrain so horizontal hops never land underground', () => {
+    const { scope, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const ring = {
+      circumferenceM: 64 * 1000,
+      widthM: 10_000,
+      radiusM: 10_000,
+      gravityG: 1,
+    } as never;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: ring,
+      spawn: { ts0: 0, s: 10, u: 0, h: 12 },
+      look: [0, 0],
+    });
+    const mountainGround = createHeightFieldGround(
+      (ts0, s) => (ts0 * 64 + s >= 5000 ? 400 : 10),
+      64 * 1000,
+    );
+    setPlayerGround(world, mountainGround);
+
+    // Horizontal +10 km offset hop from h=12 into a 400 m mountain clamps above the mountain.
+    deliver({ v: 1, type: 'debugHop', kind: 'offset', ds: 10_000 });
+    expect(world.view.mode).toBe('fly');
+    expect(world.view.pos.h).toBeGreaterThanOrEqual(400 + FLY_GROUND_CLEARANCE_M - 1e-6);
+
+    // Low altitude hop below local terrain (altM = 50 on a 400 m mountain) clamps above terrain.
+    deliver({ v: 1, type: 'debugHop', kind: 'altitude', altM: 50 });
+    expect(world.view.mode).toBe('fly');
+    expect(world.view.pos.h).toBeGreaterThanOrEqual(400 + FLY_GROUND_CLEARANCE_M - 1e-6);
   });
 });

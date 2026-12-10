@@ -191,6 +191,9 @@ describe('ui/panels/cairns helpers', () => {
     expect(CAIRNS_CSS).not.toContain('!important');
     expect(CAIRNS_CSS).toContain('body.aw-clean .aw-panel.aw-p-cairns');
     expect(CAIRNS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-cairn-markers-layer');
+    expect(CAIRNS_CSS).toContain('.aw-clean .aw-panel.aw-p-cairns');
+    expect(CAIRNS_CSS).toContain('.aw-clean .aw-cairn-markers-layer');
+    expect(CAIRNS_CSS).toContain('.aw-panel.aw-p-cairns[hidden]');
     expect(CAIRNS_CSS).toContain(
       ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-cairn-dialog',
     );
@@ -201,5 +204,28 @@ describe('ui/panels/cairns helpers', () => {
     expect(fcBlock).toContain('.aw-cairn-field select');
     expect(fcBlock).toContain('background: Field;');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('caps oversized cairn arrays and strips C0/DEL/C1 control characters from text fields', () => {
+    const ctrl = `${String.fromCharCode(0x00)}Cairn${String.fromCharCode(0x7f, 0x85)}One\n`;
+    const detail = normalizeSignalCairnsPanelDetail({
+      active: true,
+      cairns: Array.from({ length: 270 }, (_, i) => ({
+        id: `${String.fromCharCode(0x07)}c-${i}`,
+        kind: 'trail',
+        pos: { ts0: 0, s: i, u: 0, h: 0 },
+        label: ctrl,
+        author: ctrl,
+        permalink: `https://arcward.app/r/a${String.fromCharCode(0x0a)}`,
+      })),
+      statusMessage: { kind: 'info', text: ctrl },
+      arrivalPreview: { kind: 'beacon', label: ctrl },
+    });
+    expect(detail?.cairns).toHaveLength(256);
+    expect(detail?.cairns?.[0]?.id).toBe('c-0');
+    expect(detail?.cairns?.[0]?.label).toBe('CairnOne');
+    expect(detail?.cairns?.[0]?.permalink).toBe('https://arcward.app/r/a');
+    expect(detail?.statusMessage?.text).toBe('CairnOne');
+    expect(detail?.arrivalPreview?.label).toBe('CairnOne');
   });
 });

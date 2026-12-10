@@ -713,4 +713,146 @@ describe('shader-debug pure math', () => {
       (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
     }
   });
+
+  it('works without browser WebGPU globals, tracks lastUploadedBytes, guards opts prototypes/arrays, and uses Metal-3 ordered WGSL checks', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    const prevMap = globalThis.GPUMapMode;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = undefined;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = undefined;
+    (globalThis as { GPUMapMode?: unknown }).GPUMapMode = undefined;
+    try {
+      // Prototype-inherited / array constructor options are rejected safely.
+      const protoOpts = Object.create({
+        mode: 'depth',
+        name: 'polluted',
+        splitX: 0.1,
+        maxLogRange: 9,
+      });
+      const fromProto = new ShaderDebugPass(protoOpts);
+      expect(fromProto.mode).toBe('split');
+      expect(fromProto.name).toBe('shader-debug');
+
+      const fromArray = new ShaderDebugPass(['depth'] as unknown as { mode: ShaderDebugMode });
+      expect(fromArray.mode).toBe('split');
+      expect(fromArray.name).toBe('shader-debug');
+      expect(Object.is(clampProbeCoord(-0), 0)).toBe(true);
+
+      const layoutVisibilities: number[] = [];
+      const bufferUsages: number[] = [];
+      const mapModes: number[] = [];
+      const readData = new Float32Array([3, 4, 0, 0.05, 0, 0, 1, 1]);
+
+      const device = {
+        createBindGroupLayout(desc: GPUBindGroupLayoutDescriptor) {
+          for (const e of desc.entries) layoutVisibilities.push(e.visibility);
+          return {};
+        },
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}) as GPURenderPipeline,
+        createComputePipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createBuffer(desc: GPUBufferDescriptor) {
+          bufferUsages.push(desc.usage);
+          return {
+            mapState: 'unmapped' as 'unmapped' | 'mapped',
+            mapAsync(mode: number) {
+              mapModes.push(mode);
+              this.mapState = 'mapped';
+              return Promise.resolve();
+            },
+            getMappedRange: () => readData.buffer,
+            unmap() {
+              this.mapState = 'unmapped';
+            },
+            destroy() {},
+          };
+        },
+        queue: {
+          writeBuffer() {},
+          onSubmittedWorkDone: () => Promise.resolve(),
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new ShaderDebugPass({ mode: 'split' });
+      await pass.init(device, {} as RingSpec);
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      const enc = {
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder;
+
+      const ctx = {
+        encoder: enc,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+      } as unknown as Parameters<ShaderDebugPass['encode']>[0];
+
+      // First encode uploads 16 bytes; steady-state frame uploads 0 bytes; mode switch uploads 16 bytes.
+      const probePromise = pass.requestProbe(0.5, 0.5);
+      pass.encode(ctx);
+      expect(pass.lastUploadedBytes).toBe(16);
+
+      const probe = await probePromise;
+      expect(probe?.distanceM).toBeCloseTo(5, 5);
+      expect(probe?.normal).toEqual([0, 0, 1]);
+
+      pass.encode(ctx);
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      pass.setMode('distance');
+      pass.encode(ctx);
+      expect(pass.lastUploadedBytes).toBe(16);
+
+      // Missing encoder/attachments skips cleanly with lastUploadedBytes === 0.
+      pass.encode({ encoder: null } as unknown as Parameters<ShaderDebugPass['encode']>[0]);
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // Verify exact WebGPU spec bitflag fallbacks without any browser globals.
+      expect(layoutVisibilities).toEqual([0x2, 0x2, 0x2, 0x4, 0x4, 0x4, 0x4]);
+      expect(bufferUsages).toEqual([0x40 | 0x08, 0x40 | 0x08, 0x80 | 0x04, 0x01 | 0x08]);
+      expect(mapModes).toEqual([0x1]);
+
+      // Probe sampler fails pending probe cleanly when given nullish arguments.
+      const nullSampler = new ShaderDebugProbeSampler();
+      const nullProbe = nullSampler.request(0.5, 0.5);
+      nullSampler.encode(
+        null as unknown as GPUDevice,
+        null as unknown as GPUCommandEncoder,
+        null as unknown as GPUBuffer,
+        null as unknown as GPUTextureView,
+      );
+      expect(await nullProbe).toBeNull();
+      nullSampler.destroy();
+
+      pass.destroy();
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // Metal-3 fast-math ordered finite guards (zero self-equality NaN checks).
+      expect(SHADER_DEBUG_WGSL).toContain('(d > 0.0) && (d <= 1.0)');
+      expect(SHADER_DEBUG_WGSL).toContain('if (!(depthC > 0.0) || !(depthC <= 1.0))');
+      expect(SHADER_DEBUG_WGSL).toContain('(col >= vec3<f32>(0.0)) & (col <= vec3<f32>(4.0))');
+      expect(SHADER_DEBUG_PROBE_WGSL).toContain('(req.uv.x >= -1e6) && (req.uv.x <= 1e6)');
+      expect(SHADER_DEBUG_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+      expect(SHADER_DEBUG_PROBE_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+      (globalThis as { GPUMapMode?: unknown }).GPUMapMode = prevMap;
+    }
+  });
 });

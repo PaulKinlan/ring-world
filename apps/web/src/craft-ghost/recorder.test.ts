@@ -1,22 +1,28 @@
 import { fromAbsS, TILE_BASE_M, type WorkerScope } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import { attachCraftGhost, CRAFT_GHOST_CSS, shouldIgnoreGhostKeyEvent } from './boot.ts';
 import {
   computeSplitLeadM,
   exportGhostJson,
   GhostRecorder,
   importGhostJson,
   loadPbGhost,
+  MAX_GHOST_RING_KEY_CHARS,
   MAX_GHOST_SAMPLES,
+  safeCraftGhostDeltaS,
   sampleGhostAt,
   savePbGhost,
   synthesizeChampionGhost,
   toGhostRenderInput,
+  wrapCraftGhostAbsS,
 } from './recorder.ts';
 import {
   attachCraftGhostRenderBridge,
   CRAFT_GHOST_MAX_TRAIL_ITEMS,
   createCraftGhostSender,
+  isCraftGhostPortMessage,
   sanitizeGhostRenderInput,
 } from './render-bridge.ts';
 
@@ -235,5 +241,107 @@ describe('craft-ghost recorder, champion synthesis & render-bridge', () => {
       ch.port1.close();
       ch.port2.close();
     }
+  });
+
+  it('guards extreme ts0 overflow, prototype-polluted payloads, null passes, CSS parity, and headless boot', () => {
+    const circM = 1_048_576;
+    const hugeA = { ts0: 1e305, s: 1e308, u: 0, h: 20 };
+    const hugeB = { ts0: -1e305, s: -1e308, u: 0, h: 20 };
+    const wrapped = wrapCraftGhostAbsS(hugeA, circM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(circM);
+    expect(Object.is(wrapped, -0)).toBe(false);
+
+    const delta = safeCraftGhostDeltaS(hugeA, hugeB, circM);
+    expect(Number.isFinite(delta)).toBe(true);
+    expect(Math.abs(delta)).toBeLessThanOrEqual(circM * 0.5);
+
+    const lead = computeSplitLeadM(hugeA, hugeB, circM);
+    expect(Number.isFinite(lead)).toBe(true);
+
+    // Oversized ringKey & nullish savePbGhost fail closed cleanly.
+    const tooLongKey = 'k'.repeat(MAX_GHOST_RING_KEY_CHARS + 8);
+    expect(
+      importGhostJson(
+        JSON.stringify({
+          version: 1,
+          ringKey: tooLongKey,
+          durationMs: 100,
+          samples: [
+            {
+              tMs: 0,
+              sM: 0,
+              uM: 0,
+              hM: 0,
+              yaw: 0,
+              pitch: 0,
+              roll: 0,
+              speed: 0,
+              boostActive: false,
+            },
+          ],
+        }),
+      ),
+    ).toBeNull();
+    expect(savePbGhost(null as never)).toBe(false);
+    expect(loadPbGhost(tooLongKey)).toBeNull();
+
+    // Prototype-inherited port message & null passes in render-bridge.
+    const protoMsg = Object.create({
+      __arcwardCraftGhostPort: true,
+      port: { addEventListener() {} },
+    });
+    expect(isCraftGhostPortMessage(protoMsg)).toBe(false);
+    expect(isCraftGhostPortMessage([] as never)).toBe(false);
+    const protoGhost = Object.create({ pos: { ts0: 0, s: 1, u: 0, h: 5 } });
+    expect(sanitizeGhostRenderInput(protoGhost)).toBeNull();
+    const hooks = attachCraftGhostRenderBridge(
+      { addEventListener: () => {} } as unknown as Pick<WorkerScope, 'addEventListener'>,
+      {
+        onPasses() {
+          throw new Error('base onPasses boom');
+        },
+      },
+    );
+    expect(() => hooks.onPasses?.([null as never, undefined as never], {} as never)).not.toThrow();
+
+    // CSS parity: 5 Clean View selectors, 100dvw clamp, mobile 36px before forced-colors, zero !important.
+    expect(CRAFT_GHOST_CSS).not.toContain('!important');
+    expect(CRAFT_GHOST_CSS).toContain('html.aw-clean .aw-cg-pill');
+    expect(CRAFT_GHOST_CSS).toContain('body.aw-clean .aw-cg-pill');
+    expect(CRAFT_GHOST_CSS).toContain('.aw-clean .aw-cg-pill');
+    expect(CRAFT_GHOST_CSS).toContain('.aw-ui.aw-clean .aw-cg-pill');
+    expect(CRAFT_GHOST_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-cg-pill');
+    expect(CRAFT_GHOST_CSS).toContain('max-width: calc(100dvw - 16px)');
+    expect(CRAFT_GHOST_CSS.indexOf('@media (max-width: 680px)')).toBeGreaterThan(-1);
+    expect(CRAFT_GHOST_CSS.indexOf('@media (max-width: 680px)')).toBeLessThan(
+      CRAFT_GHOST_CSS.indexOf('@media (forced-colors: active)'),
+    );
+
+    // Hotkey walks full composedPath() & ignores body.aw-clean; headless !doc fallback never throws.
+    expect(
+      shouldIgnoreGhostKeyEvent(
+        {
+          isComposing: false,
+          keyCode: 82,
+          target: null,
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+        } as unknown as KeyboardEvent,
+        {} as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreGhostKeyEvent(
+        { isComposing: false, keyCode: 82, target: null } as unknown as KeyboardEvent,
+        {
+          body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    const dormant = attachCraftGhost({} as unknown as App, [] as never);
+    expect(dormant.mode).toBe('off');
+    expect(() => dormant.cycleMode()).not.toThrow();
+    expect(() => dormant.stop()).not.toThrow();
   });
 });

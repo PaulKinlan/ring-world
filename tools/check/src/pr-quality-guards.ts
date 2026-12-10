@@ -8,10 +8,11 @@
 //   5. `@media (forced-colors: active)` button rules using `ButtonFace`/`ButtonText`, state-override
 //      selector specificity (`:hover`, `[aria-pressed]`, `[data-active]`, `[data-enabled]`, `:disabled`),
 //      and `:focus-visible` `Highlight` in `apps/web/src/**` and `packages/ui/src/**`.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { stripNonCode } from './determinism.ts';
 import { stripCommentsPreserveStrings } from './no-aw-ui-hidden.ts';
+import { readSnapshotStrippedCode, readSnapshotText } from './snapshot.ts';
 import { listTs } from './workspace.ts';
 
 /** Legacy `PASS_ORDER.clouds + N` collisions on `origin/main` pending evacuation PRs. */
@@ -584,7 +585,7 @@ function scanRenderDirectory(
     if (!wantsPassOrder && !wantsHygiene && !wantsRingGen) continue;
 
     // Skip huge WASM byte bundles cleanly while scanning source files once.
-    const raw = readFileSync(file, 'utf8');
+    const raw = readSnapshotText(file);
     const mayPassOrder = wantsPassOrder && raw.includes('PASS_ORDER') && raw.includes('clouds');
     const mayBeginPass = wantsHygiene && raw.includes('beginRenderPass(');
     const mayPerfNow = wantsHygiene && raw.includes('performance.now');
@@ -592,7 +593,7 @@ function scanRenderDirectory(
 
     if (!mayPassOrder && !mayBeginPass && !mayPerfNow && !mayRingGen) continue;
 
-    const code = stripNonCode(raw);
+    const code = readSnapshotStrippedCode(file, stripNonCode);
 
     if (mayPassOrder) {
       for (const m of code.matchAll(PASS_ORDER_CLOUD_OFFSET_RE)) {
@@ -674,7 +675,7 @@ function scanRenderDirectory(
   if (opts.passOrder) {
     for (const [offset, features] of [...byOffset.entries()].sort((a, b) => a[0] - b[0])) {
       if (features.size <= 1) continue;
-      const allowed = legacyOffsets[offset];
+      const allowed = Object.hasOwn(legacyOffsets, offset) ? legacyOffsets[offset] : undefined;
       const allowedSet = allowed ? new Set(allowed) : null;
       const allAllowed =
         allowedSet !== null && [...features.keys()].every((feat) => allowedSet.has(feat));
@@ -747,10 +748,10 @@ export function checkWorldgenNonPotWrap(
   )) {
     if (!entry.isFile() || !entry.name.endsWith('.ts') || entry.name.endsWith('.test.ts')) continue;
     const file = join(genDir, entry.name);
-    const raw = readFileSync(file, 'utf8');
+    const raw = readSnapshotText(file);
     if (!raw.includes('tilesAround0')) continue;
     const rel = toPosix(relative(root, file));
-    const code = stripNonCode(raw);
+    const code = readSnapshotStrippedCode(file, stripNonCode);
     const lines: number[] = [];
     for (const m of code.matchAll(FLOOR_TILES_AROUND_RE)) {
       lines.push(lineAt(code, m.index ?? 0));
@@ -959,7 +960,7 @@ function scanForcedColorsCss(
 
   for (const dir of dirs) {
     for (const file of listRuntimeCssOrTsFiles(join(root, dir))) {
-      const raw = readFileSync(file, 'utf8');
+      const raw = readSnapshotText(file);
       if (!raw.includes('forced-colors')) continue;
       const rel = toPosix(relative(root, file));
       const cssText = flattenCssStringsPreserveLines(raw, file.endsWith('.css'));

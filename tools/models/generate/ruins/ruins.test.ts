@@ -12,6 +12,9 @@ import {
   ruinFootprint,
   ruinStyle,
 } from './index.ts';
+import { MeshBuilder } from './mesh.ts';
+import { encodePng, render, sheet } from './preview.ts';
+import { makeRng, noise1 } from './rng.ts';
 
 const SEEDS = Array.from({ length: 24 }, (_, i) => (i * 2654435761) >>> 0);
 const LIMITS = MODEL_LIMITS.ruin;
@@ -251,7 +254,81 @@ describe('ruin kit', { timeout: 120_000 }, () => {
     assert.equal(styles.size, SEEDS.length);
   });
 
-  it('refuses an unknown kind', () => {
+  it('refuses an unknown or prototype-inherited kind and guards nullish options, rng, mesh, and preview inputs', () => {
     assert.throws(() => buildRuinPiece('dome' as RuinPieceKind, 1), /unknown ruin piece kind/);
+    assert.throws(() => buildRuinPiece('toString' as RuinPieceKind, 1), /unknown ruin piece kind/);
+    assert.throws(
+      () => ruinFootprint('constructor' as RuinPieceKind, 1),
+      /unknown ruin piece kind/,
+    );
+    const withNullOpts = buildRuinPiece('wall', 1, null as unknown as { rubble?: boolean });
+    assert.ok(withNullOpts.indices.length > 0);
+
+    const rng = makeRng(7);
+    assert.throws(() => rng.pick(['a', 'b'], [-1, 2]), RangeError);
+    assert.throws(() => rng.pick(['a', 'b'], [Number.NaN, 1]), RangeError);
+    assert.throws(() => rng.pick(['a', 'b'], [0, 0]), RangeError);
+    assert.equal(noise1(7, Number.NaN), 0);
+    assert.equal(noise1(7, Number.POSITIVE_INFINITY), 0);
+
+    const mb = new MeshBuilder();
+    assert.throws(() => mb.hexa([] as unknown as [], { bevel: 0, mat: RUIN_MATERIAL.structure }));
+    assert.throws(
+      () =>
+        mb.prism(
+          [
+            [0, 0],
+            [1, 0],
+          ],
+          0,
+          [1, 1],
+          1,
+          RUIN_MATERIAL.structure,
+          RUIN_MATERIAL.structure,
+        ),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        mb.prism(
+          [
+            [0, 0],
+            [1, 0],
+            [0, 1],
+          ],
+          0,
+          [1],
+          1,
+          RUIN_MATERIAL.structure,
+          RUIN_MATERIAL.structure,
+        ),
+      RangeError,
+    );
+
+    // Preview rasteriser / sheet / PNG encoder bounds & fallback safety.
+    assert.throws(
+      () => render(null as unknown as [], { width: 16, height: 16, azimuth: 0, elevation: 0.3 }),
+      RangeError,
+    );
+    assert.throws(
+      () => render([], { width: 0, height: 16, azimuth: 0, elevation: 0.3 }),
+      RangeError,
+    );
+    const emptyRgba = render([], {
+      width: 8,
+      height: 8,
+      azimuth: 0,
+      elevation: Math.PI / 2,
+      supersample: 1,
+    });
+    assert.equal(emptyRgba.length, 8 * 8 * 4);
+    const png = encodePng(emptyRgba, 8, 8);
+    assert.equal(png[0], 137);
+    assert.throws(() => encodePng(new Uint8Array(4), 8, 8), RangeError);
+    assert.throws(() => sheet([], 8, 8, 2), RangeError);
+    assert.throws(() => sheet([emptyRgba], 8, 8, 0), RangeError);
+    const tiled = sheet([emptyRgba, emptyRgba], 8, 8, 2, 2);
+    assert.equal(tiled.width, 22);
+    assert.equal(tiled.height, 12);
   });
 });

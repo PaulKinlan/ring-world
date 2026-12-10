@@ -55,6 +55,7 @@ export function buildSubsunGlintShaderWgsl(useF16 = false): string {
 export const flag = SUBSUN_GLINT_FLAG;
 export { SUBSUN_GLINT_PASS_ORDER };
 export const SUBSUN_GLINT_SHADER_WGSL = buildSubsunGlintShaderWgsl(false);
+export const SUBSUN_GLINT_SHADER_F16_WGSL = buildSubsunGlintShaderWgsl(true);
 /** 16-gon projected cone-cap mesh (`16 * 3 = 48` vertices) enclosing the 16.6 deg subsun cone. */
 export const SUBSUN_GLINT_VERTEX_COUNT = 48;
 
@@ -91,6 +92,9 @@ export class SubsunGlintPass implements RenderPass {
     dotSubSun: -1,
   };
   readonly #uniforms = new Float32Array(SUBSUN_GLINT_UNIFORM_FLOATS);
+  readonly #uniformU32: Uint32Array;
+  readonly #lastUniformU32 = new Uint32Array(SUBSUN_GLINT_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -103,10 +107,17 @@ export class SubsunGlintPass implements RenderPass {
   lastStrength = 0;
   lastSunElevRad = 0;
   lastSkipReason: SubsunGlintSkipReason = 'uninitialized';
+  /** Bytes uploaded via `queue.writeBuffer` on the last frame (`0` when steady-state deduplicated). */
+  lastUploadedBytes = 0;
 
   constructor(opts: SubsunGlintPassOptions = {}) {
     this.#active = opts.active ?? true;
     this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#uniformU32 = new Uint32Array(
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      SUBSUN_GLINT_UNIFORM_FLOATS,
+    );
     this.#passDesc = {
       label: 'subsun-glint',
       colorAttachments: [this.#color],
@@ -140,110 +151,134 @@ export class SubsunGlintPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
-    this.#ring = ring;
-
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'subsun-glint-f16' : 'subsun-glint-f32',
-      code: buildSubsunGlintShaderWgsl(useF16),
-    });
-
-    const layout = device.createBindGroupLayout({
-      label: 'subsun-glint',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'depth' },
-        },
-      ],
-    });
-
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const targets: GPUColorTargetState[] = [
-      {
-        format: SCENE_COLOR_FORMAT,
-        blend: {
-          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-        },
-      },
-    ];
-    const depthlessDesc: GPURenderPipelineDescriptor = {
-      label: 'subsun-glint',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vs', constants: { SG_HW_DEPTH: 0 } },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        constants: { SG_HW_DEPTH: 0 },
-        targets,
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    };
-    const roDepthDesc: GPURenderPipelineDescriptor = {
-      label: 'subsun-glint (ro-depth)',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vs', constants: { SG_HW_DEPTH: 1 } },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        constants: { SG_HW_DEPTH: 1 },
-        targets,
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater',
-      },
-    };
-
-    const depthlessPipe =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(depthlessDesc)
-        : device.createRenderPipeline(depthlessDesc);
-    if (this.#initToken !== token) return;
-    const readOnlyDepthPipe =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(roDepthDesc)
-        : device.createRenderPipeline(roDepthDesc);
-    if (this.#initToken !== token) return;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
+    if (!this.#ring) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
+      const wantsF16 = Boolean(device.features?.has?.('shader-f16'));
+      const layout = device.createBindGroupLayout({
+        label: 'subsun-glint',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      const compileVariant = async (
+        useF16: boolean,
+      ): Promise<readonly [GPURenderPipeline, GPURenderPipeline] | null> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'subsun-glint-f16' : 'subsun-glint-f32',
+          code: buildSubsunGlintShaderWgsl(useF16),
+        });
+        const depthlessPipe = await createPipe({
+          label: 'subsun-glint',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { SG_HW_DEPTH: 0 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { SG_HW_DEPTH: 0 },
+            targets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+        if (this.#initToken !== token) return null;
+        const roDepthPipe = await createPipe({
+          label: 'subsun-glint (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { SG_HW_DEPTH: 1 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { SG_HW_DEPTH: 1 },
+            targets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater',
+          },
+        });
+        if (this.#initToken !== token) return null;
+        return [depthlessPipe, roDepthPipe] as const;
+      };
+
+      let usedF16 = wantsF16;
+      let compiled: readonly [GPURenderPipeline, GPURenderPipeline] | null;
+      try {
+        compiled = await compileVariant(wantsF16);
+      } catch (err) {
+        if (!wantsF16) throw err;
+        usedF16 = false;
+        compiled = await compileVariant(false);
+      }
+      if (!compiled || this.#initToken !== token) return;
+      const [depthlessPipe, readOnlyDepthPipe] = compiled;
+
       uniformBuffer = device.createBuffer({
         label: 'subsun-glint-uniforms',
         size: SUBSUN_GLINT_UNIFORM_BYTES,
         usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token) {
+        safeDestroy(uniformBuffer);
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#uniformBuffer = uniformBuffer;
+      this.#pipeline = depthlessPipe;
+      this.#readOnlyDepthPipeline = readOnlyDepthPipe;
+      this.#usedF16 = usedF16;
+      this.#hasUploadedUniforms = false;
+      this.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
-      this.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
-
-    if (this.#initToken !== token) {
-      safeDestroy(uniformBuffer);
-      return;
-    }
-
-    this.#device = device;
-    this.#layout = layout;
-    this.#uniformBuffer = uniformBuffer;
-    this.#pipeline = depthlessPipe;
-    this.#readOnlyDepthPipeline = readOnlyDepthPipe;
-    this.#usedF16 = useF16;
-    this.lastSkipReason = 'ok';
   }
 
   setRing(ring: RingSpec): void {
-    this.#ring = ring;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
   }
 
   encode(ctx: FrameContext): void {
@@ -251,27 +286,36 @@ export class SubsunGlintPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastStrength = 0;
     this.lastSunElevRad = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
-    const ring = (ctx as { ring?: RingSpec }).ring ?? this.#ring;
+    const ring = (ctx as { ring?: RingSpec } | undefined)?.ring ?? this.#ring;
+    const hifi = ctx as HifiFrameContext | undefined;
+    const shared = hifi?.sharedColorPass;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
+    const hasStandalone = Boolean(
+      ctx?.colorView && ctx.encoder && typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       !device ||
       !pipeline ||
+      !layout ||
       !uniformBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!sharedPipe && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifi = ctx as HifiFrameContext;
-    const targets = hifi.targets;
+    const targets = hifi?.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
     const rawW =
@@ -281,13 +325,14 @@ export class SubsunGlintPass implements RenderPass {
     const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
     const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
 
+    const timeS = ctx.timeS ?? ctx.view.timeS;
     const packed = packSubsunGlintUniformsInto(
       this.#uniforms,
       ring,
       ctx.view,
       w,
       h,
-      ctx.timeS,
+      timeS,
       this.#active,
       this.#reducedMotion,
       this.#packScratch,
@@ -300,11 +345,29 @@ export class SubsunGlintPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < SUBSUN_GLINT_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        uniformBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        SUBSUN_GLINT_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = SUBSUN_GLINT_UNIFORM_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundDepthView !== ctx.depthView) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'subsun-glint',
         layout,
@@ -316,8 +379,6 @@ export class SubsunGlintPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifi.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
@@ -327,11 +388,6 @@ export class SubsunGlintPass implements RenderPass {
       this.lastCoalesced = true;
       this.lastStrength = packed.strength;
       this.lastSkipReason = 'ok';
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -365,6 +421,7 @@ export class SubsunGlintPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundDepthView = null;
+    this.#hasUploadedUniforms = false;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#ring = null;
@@ -374,6 +431,7 @@ export class SubsunGlintPass implements RenderPass {
     this.lastStrength = 0;
     this.lastSunElevRad = 0;
     this.lastSkipReason = 'uninitialized';
+    this.lastUploadedBytes = 0;
     safeDestroy(uniformBuffer);
   }
 }

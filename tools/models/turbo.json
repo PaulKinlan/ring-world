@@ -1,0 +1,24 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "typecheck": {
+      "inputs": [
+        "src/**",
+        "generate/**",
+        "tsconfig.json",
+        "package.json",
+        "$TURBO_ROOT$/tsconfig.base.json"
+      ]
+    },
+    "lint": {
+      "inputs": ["src/**", "generate/**", "*.json", "*.ts", "$TURBO_ROOT$/biome.json"]
+    },
+    "test": {
+      "inputs": ["src/**", "generate/**", "*.config.ts", "package.json"]
+    },
+    "test:node": {
+      "inputs": ["src/**", "generate/**", "*.config.ts", "package.json"]
+    }
+  }
+}

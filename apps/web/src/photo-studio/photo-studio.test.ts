@@ -10,6 +10,7 @@ import { attachPhotoStudio, PHOTO_STUDIO_CSS } from './boot.ts';
 import {
   applyPhotoStudioContextUpdate,
   getPhotoStudioContextBadges,
+  MAX_PHOTO_STUDIO_CONTEXT_LABEL_CHARS,
   PHOTO_STUDIO_CONTEXT_EVENTS,
   PHOTO_STUDIO_FAUNA_EVENT,
   PHOTO_STUDIO_FAUNA_TTL_MS,
@@ -18,6 +19,7 @@ import {
   parsePhotoStudioContextEvent,
   prunePhotoStudioContextTags,
   resolveOptionBStripBadge,
+  sanitizePhotoStudioContextLabel,
 } from './context-stamps.ts';
 import {
   buildPostcardStamp,
@@ -34,14 +36,19 @@ import {
   HORIZON_CROSSHAIR_LINES,
   HORIZON_CROSSHAIR_RING_R,
   isSharedWorldPath,
+  MAX_PHOTO_STUDIO_LABEL_CHARS,
+  MAX_PHOTO_STUDIO_OPTION_B_PAIRS,
   PHOTO_STUDIO_ASPECTS,
   PHOTO_STUDIO_GUIDES,
   PHOTO_STUDIO_LIGHTING_PRESETS,
   RULE_OF_THIRDS_LINES,
   resolvePhotoStudioBandPairs,
   resolvePhotoStudioHabitatClass,
+  resolvePhotoStudioOrigin,
   resolvePhotoStudioStripLabel,
+  sanitizePhotoStudioText,
   shouldIgnorePhotoStudioHotkey,
+  wrapPhotoStudioAbsS,
 } from './model.ts';
 
 function makeFakeApp(
@@ -1064,5 +1071,99 @@ describe('photo-studio v5 live M3/M5/M6 context stamps, Option B 3L+3W badge, 24
       expect(dom.docListeners.get(evType)?.size ?? 0).toBe(0);
       expect(dom.winListeners.get(evType)?.size ?? 0).toBe(0);
     }
+  });
+
+  it('v6: fixes prototype-key leak in formatGeneratorLabel, guards prototype context events, wraps extreme ts0/s, enforces strict http(s) origin, sanitizes labels & orders mobile/caption CSS', () => {
+    // 1) Prototype-key lookup in formatGeneratorLabel must NOT return native function strings
+    const toStrLabel = formatGeneratorLabel('toString');
+    expect(typeof toStrLabel).toBe('string');
+    expect(toStrLabel).not.toContain('native code');
+    expect(toStrLabel).toBe('Tostring');
+    expect(formatGeneratorLabel('constructor')).toBe('Constructor');
+    expect(formatGeneratorLabel('__proto__')).toBe('Proto');
+
+    // 2) Option B pair normalization: case-insensitive defaulted oneill-banded-v1, explicit Option A bands: 1, 12-pair cap
+    expect(
+      resolvePhotoStudioBandPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      resolvePhotoStudioBandPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolvePhotoStudioBandPairs({ ends: 'caps', bands: 1e9, generator: 'oneill-banded-v1' }),
+    ).toBe(MAX_PHOTO_STUDIO_OPTION_B_PAIRS);
+
+    // 3) Overflow-safe wrapPhotoStudioAbsS & resolvePhotoStudioStripLabel on extreme ts0=1e305 / s=1e308
+    const wrapped = wrapPhotoStudioAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 10 }, 12_000);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(12_000);
+    expect(Object.is(wrapPhotoStudioAbsS({ ts0: -0, s: -0, u: 0, h: 0 }, 12_000), 0)).toBe(true);
+    const extremeStrip = resolvePhotoStudioStripLabel(
+      { ends: 'caps', bands: 6, generator: 'oneill-banded-v1', circumferenceM: 12_000 },
+      { ts0: 1e305, s: 1e308, u: 0, h: 10 },
+    );
+    expect(extremeStrip).toMatch(/^(Land|Window) Strip [1-3]\/3$/);
+
+    // 4) Prototype-inherited context event properties rejected across all 3 event types
+    const protoDetail = Object.create({
+      enclosed: true,
+      enclosureFactor: 0.9,
+      hearthWarmth: 0.8,
+      speciesName: 'spoof-heron',
+      regime: 'orbital-handoff',
+      orbitalHandoffReady: true,
+    }) as Record<string, unknown>;
+    for (const evName of PHOTO_STUDIO_CONTEXT_EVENTS) {
+      expect(parsePhotoStudioContextEvent(evName, protoDetail, 1_000)).toBeNull();
+    }
+
+    // 5) Control-char stripping & length caps on context labels and stamp metadata
+    const hasCtrl = (s: string) => {
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if ((c >= 0 && c <= 0x1f) || (c >= 0x7f && c <= 0x9f)) return true;
+      }
+      return false;
+    };
+    const dirtySpecies = `sky\u0000\u001b[31m-heron\n${'a'.repeat(120)}`;
+    const cleanCtx = sanitizePhotoStudioContextLabel(dirtySpecies);
+    expect(cleanCtx).not.toBeNull();
+    expect(hasCtrl(cleanCtx ?? '')).toBe(false);
+    expect(cleanCtx?.length).toBeLessThanOrEqual(MAX_PHOTO_STUDIO_CONTEXT_LABEL_CHARS);
+
+    const dirtyText = `Ring\u0000\r\n${'z'.repeat(180)}`;
+    const cleanText = sanitizePhotoStudioText(dirtyText);
+    expect(hasCtrl(cleanText)).toBe(false);
+    expect(cleanText.length).toBeLessThanOrEqual(MAX_PHOTO_STUDIO_LABEL_CHARS);
+
+    // 6) Strict http(s) origin validation blocks javascript:/file:/data: in Shot Card deep links
+    expect(resolvePhotoStudioOrigin('https://arcward.app')).toBe('https://arcward.app');
+    expect(resolvePhotoStudioOrigin('http://localhost:5173/foo')).toBe('http://localhost:5173');
+    expect(resolvePhotoStudioOrigin('javascript:alert(1)')).toBe('https://arcward.app');
+    expect(resolvePhotoStudioOrigin('file:///etc/passwd')).toBe('https://arcward.app');
+    expect(resolvePhotoStudioOrigin('data:text/html,hi')).toBe('https://arcward.app');
+    expect(resolvePhotoStudioOrigin('null')).toBe('https://arcward.app');
+
+    // 7) CSS cascade order, box-sizing: border-box, dvh, mobile 36px touch targets, zero !important
+    const secIdx = PHOTO_STUDIO_CSS.indexOf('.aw-ps-secondary {');
+    const mobileIdx = PHOTO_STUDIO_CSS.indexOf('@media (max-width: 600px)');
+    const captionIdx = PHOTO_STUDIO_CSS.indexOf(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ps-dock',
+    );
+    const forcedIdx = PHOTO_STUDIO_CSS.indexOf('@media (forced-colors: active)');
+    expect(secIdx).toBeGreaterThan(-1);
+    expect(mobileIdx).toBeGreaterThan(secIdx);
+    expect(captionIdx).toBeGreaterThan(mobileIdx);
+    expect(forcedIdx).toBeGreaterThan(captionIdx);
+    expect(PHOTO_STUDIO_CSS).toContain('box-sizing: border-box;');
+    expect(PHOTO_STUDIO_CSS).toContain('max-height: min(62dvh, calc(100dvh - 160px));');
+    expect(PHOTO_STUDIO_CSS).toContain('min-height: 36px;');
+    expect(PHOTO_STUDIO_CSS).toContain('overflow-wrap: anywhere;');
+    expect(PHOTO_STUDIO_CSS).not.toContain('!important');
   });
 });

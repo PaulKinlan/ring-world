@@ -1,14 +1,7 @@
 // Deterministic multiplayer-ready op log, placement validation, weathering decay, and atomic
 // snapshot import/export for `?flags=world-markings` (docs/tasks/world-markings.md).
 // Zero `Date.now()` calls: all ages and weathering factors derive strictly from `simTimeS`.
-import {
-  absS,
-  deltaPosS,
-  normalisePos,
-  type RingKey,
-  type RingPos,
-  type RingSpec,
-} from '@arcward/core';
+import { absS, deltaPosS, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
 import type { FeatureSource } from '../atlas/state.ts';
 import {
   isValidPigmentId,
@@ -16,6 +9,7 @@ import {
   type MarkingPigmentId,
   type MarkingStampId,
 } from './catalog.ts';
+import { isMarkingPosOnOptionBWindow, normaliseMarkingPosSafe } from './option-b.ts';
 import {
   MARKING_AUTHOR_LOCAL,
   MARKING_CELL_SIZE_M,
@@ -79,11 +73,22 @@ function isValidSeq(seq: unknown): seq is number {
   );
 }
 
+function isValidMarkingId(id: unknown): id is string {
+  if (typeof id !== 'string' || id.length > 64) return false;
+  const trimmed = id.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed !== '__proto__' &&
+    trimmed !== 'constructor' &&
+    trimmed !== 'prototype'
+  );
+}
+
 function safeNormPos(pos: RingPos, circumferenceM: number): RingPos | null {
   if (!isFinitePos(pos) || !Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
     return null;
   }
-  const norm = normalisePos(pos, circumferenceM);
+  const norm = normaliseMarkingPosSafe(pos, circumferenceM);
   return isFinitePos(norm) ? norm : null;
 }
 
@@ -150,10 +155,10 @@ export function markingCellKey(pos: RingPos, circumferenceM: number): string {
  * overhang markings weather `10x` slower (`MARKING_SHELTER_WEATHERING_SCALE`). Zero `Date.now()`.
  */
 export function computeWeathering(
-  record: Pick<WorldMarkingRecord, 'createdSimS' | 'sheltered'>,
+  record: Pick<WorldMarkingRecord, 'createdSimS' | 'sheltered'> | null | undefined,
   simTimeS: number,
 ): number {
-  if (!Number.isFinite(simTimeS) || !Number.isFinite(record.createdSimS)) return 0;
+  if (!record || !Number.isFinite(simTimeS) || !Number.isFinite(record.createdSimS)) return 0;
   const elapsed = simTimeS - record.createdSimS;
   if (elapsed <= 0) return 0;
   const rate = record.sheltered ? MARKING_SHELTER_WEATHERING_SCALE : 1;
@@ -212,10 +217,13 @@ export function validateMarkingPlacement(
     return 'out-of-bounds';
   }
   if (Math.abs(req.pos.u) > halfW) return 'out-of-bounds';
-  if (!safeNormPos(req.pos, C)) return 'invalid-pos';
+  const normPos = safeNormPos(req.pos, C);
+  if (!normPos) return 'invalid-pos';
+  if (isMarkingPosOnOptionBWindow(ctx.spec, normPos)) return 'out-of-bounds';
 
-  if (isFinitePos(ctx.playerPos)) {
-    const reach = distance3M(ctx.playerPos, req.pos, C);
+  const normPlayer = safeNormPos(ctx.playerPos, C);
+  if (normPlayer) {
+    const reach = distance3M(normPlayer, normPos, C);
     if (!Number.isFinite(reach) || reach > MAX_MARKING_REACH_M + 1e-4) {
       return 'out-of-reach';
     }
@@ -233,22 +241,31 @@ export function validateMarkingPlacement(
 
   if (log.count >= MAX_MARKINGS_PER_RING) return 'ring-cap';
 
-  const cellKey = markingCellKey(req.pos, C);
+  const cellKey = markingCellKey(normPos, C);
   if (log.cellCount(cellKey) >= MAX_MARKINGS_PER_CELL) return 'cell-cap';
 
   // Protected zones: spawn vista anchor + notable ring landmarks (float64 wrap across s = 0).
   if (ctx.spawnAnchor && isFinitePos(ctx.spawnAnchor)) {
-    if (distanceHorizM(req.pos, ctx.spawnAnchor, C) < MARKING_PROTECTED_RADIUS_M) {
+    const normAnchor = safeNormPos(ctx.spawnAnchor, C);
+    if (normAnchor && distanceHorizM(normPos, normAnchor, C) < MARKING_PROTECTED_RADIUS_M) {
       return 'protected-zone';
     }
   }
   if (ctx.featureSource) {
-    const nearby = ctx.featureSource.featuresNear(ctx.spec, req.pos, MARKING_PROTECTED_RADIUS_M);
-    for (let i = 0; i < nearby.length; i++) {
-      const f = nearby[i];
-      if (!f || !isFinitePos(f.pos)) continue;
-      if (distanceHorizM(req.pos, f.pos, C) < MARKING_PROTECTED_RADIUS_M) {
-        return 'protected-zone';
+    let nearby: ReturnType<FeatureSource['featuresNear']> | null = null;
+    try {
+      nearby = ctx.featureSource.featuresNear(ctx.spec, normPos, MARKING_PROTECTED_RADIUS_M);
+    } catch {
+      nearby = null;
+    }
+    if (Array.isArray(nearby)) {
+      for (let i = 0; i < nearby.length; i++) {
+        const f = nearby[i];
+        if (!f || !isFinitePos(f.pos)) continue;
+        const normFeature = safeNormPos(f.pos, C);
+        if (normFeature && distanceHorizM(normPos, normFeature, C) < MARKING_PROTECTED_RADIUS_M) {
+          return 'protected-zone';
+        }
       }
     }
   }
@@ -346,10 +363,7 @@ export class RingMarkingLog {
     if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) {
       throw new RangeError('world-markings: non-positive or non-finite circumferenceM');
     }
-    if (
-      explicitId !== undefined &&
-      (typeof explicitId !== 'string' || explicitId.trim().length === 0 || explicitId.length > 64)
-    ) {
+    if (explicitId !== undefined && !isValidMarkingId(explicitId)) {
       throw new RangeError('world-markings: invalid explicitId');
     }
     const frame = validateOrthonormalFrame(normal, tangent);
@@ -435,13 +449,15 @@ export class RingMarkingLog {
    * across `s = 0`, sorted deterministically by ascending distance then `id`.
    */
   queryNearby(
-    spec: Pick<RingSpec, 'circumferenceM'>,
+    spec: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
     origin: RingPos,
     maxDistM = 160,
     maxCount = 64,
     simTimeS = 0,
   ): readonly VisibleWorldMarking[] {
     if (
+      !spec ||
       this.#records.size === 0 ||
       !isFinitePos(origin) ||
       !(spec.circumferenceM > 0) ||
@@ -455,9 +471,12 @@ export class RingMarkingLog {
     const limit = Number.isFinite(maxCount) ? Math.floor(maxCount) : this.#records.size;
     if (limit <= 0) return [];
     const C = spec.circumferenceM;
+    const normOrigin = safeNormPos(origin, C);
+    if (!normOrigin) return [];
     const found: VisibleWorldMarking[] = [];
     for (const record of this.#records.values()) {
-      const distM = distance3M(origin, record.pos, C);
+      if (isMarkingPosOnOptionBWindow(spec, record.pos)) continue;
+      const distM = distance3M(normOrigin, record.pos, C);
       if (Number.isFinite(distM) && distM <= maxDistM) {
         found.push({
           record,
@@ -502,7 +521,13 @@ export class RingMarkingLog {
    * Atomically validates and imports a persisted snapshot. Invalid, corrupted, wrong-ring, or
    * over-cap snapshots return `false` without mutating any live state.
    */
-  importSnapshot(raw: unknown, circumferenceM: number, halfWidthM?: number): boolean {
+  importSnapshot(
+    raw: unknown,
+    circumferenceM: number,
+    halfWidthM?: number,
+    spec?: Pick<RingSpec, 'circumferenceM'> &
+      Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>,
+  ): boolean {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return false;
     if (halfWidthM !== undefined && (!Number.isFinite(halfWidthM) || !(halfWidthM > 0))) {
@@ -525,8 +550,8 @@ export class RingMarkingLog {
 
     for (let i = 0; i < snap.markings.length; i++) {
       const item = snap.markings[i] as Partial<WorldMarkingRecord> | undefined;
-      if (!item || typeof item !== 'object') return false;
-      if (typeof item.id !== 'string' || item.id.trim().length === 0 || item.id.length > 64) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+      if (!isValidMarkingId(item.id)) {
         return false;
       }
       if (nextRecords.has(item.id)) return false;
@@ -565,6 +590,7 @@ export class RingMarkingLog {
 
       const normPos = safeNormPos(item.pos, circumferenceM);
       if (!normPos) return false;
+      if (spec && isMarkingPosOnOptionBWindow(spec, normPos)) return false;
       const cellKey = markingCellKey(normPos, circumferenceM);
       const cellNext = (nextCellCounts.get(cellKey) ?? 0) + 1;
       if (cellNext > MAX_MARKINGS_PER_CELL) return false;
@@ -588,13 +614,13 @@ export class RingMarkingLog {
     const nextOps: WorldMarkingOp[] = [];
     for (let i = 0; i < snap.ops.length; i++) {
       const op = snap.ops[i] as Partial<WorldMarkingOp> | undefined;
-      if (!op || typeof op !== 'object') return false;
+      if (!op || typeof op !== 'object' || Array.isArray(op)) return false;
       if (!isValidSeq(op.seq)) return false;
       if (typeof op.author !== 'string' || op.author.trim().length === 0 || op.author.length > 64) {
         return false;
       }
       if (typeof op.simTimeS !== 'number' || !Number.isFinite(op.simTimeS)) return false;
-      if (typeof op.id !== 'string' || op.id.trim().length === 0 || op.id.length > 64) return false;
+      if (!isValidMarkingId(op.id)) return false;
       if (op.seq > maxSeq) maxSeq = op.seq;
 
       if (op.kind === 'stamp') {
@@ -668,9 +694,9 @@ export function replayMarkingOps(
   const valid: WorldMarkingOp[] = [];
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
-    if (!op || typeof op !== 'object') continue;
+    if (!op || typeof op !== 'object' || Array.isArray(op)) continue;
     if (!isValidSeq(op.seq)) continue;
-    if (typeof op.id !== 'string' || op.id.trim().length === 0 || op.id.length > 64) continue;
+    if (!isValidMarkingId(op.id)) continue;
     if (op.kind !== 'stamp' && op.kind !== 'erase') continue;
     valid.push(op);
   }
@@ -687,14 +713,21 @@ export function replayMarkingOps(
     const op = valid[i];
     if (!op) continue;
     if (op.kind === 'stamp') {
+      const normPos = safeNormPos(op.pos, circumferenceM);
       if (
         !isValidStampId(op.stampId) ||
         !isValidPigmentId(op.pigment) ||
         !isFinitePos(op.pos) ||
         !validateOrthonormalFrame(op.normal, op.tangent) ||
-        !safeNormPos(op.pos, circumferenceM)
+        !normPos
       ) {
         continue;
+      }
+      if (!log.get(op.id)) {
+        if (log.count >= MAX_MARKINGS_PER_RING) continue;
+        if (log.cellCount(markingCellKey(normPos, circumferenceM)) >= MAX_MARKINGS_PER_CELL) {
+          continue;
+        }
       }
       log.applyStamp(
         op.pos,

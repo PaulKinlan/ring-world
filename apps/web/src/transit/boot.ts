@@ -5,6 +5,7 @@
 import {
   absS,
   deltaPosS,
+  floorMod,
   PROTOCOL_VERSION,
   type RingPos,
   type RingSpec,
@@ -108,6 +109,7 @@ export const TRANSIT_V3_STYLE_ID = 'aw-transit-v3-styles';
 /** Ref-counted in-dialog CSS (zero floating HUD pills, zero `!important`, full forced-colors & Clean View parity). */
 export const TRANSIT_V3_CSS = `
 .aw-tr-v3-strip {
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -125,8 +127,14 @@ export const TRANSIT_V3_CSS = `
 .aw-tr-v3-strip[hidden],
 html.aw-clean .aw-tr-v3-strip,
 body.aw-clean .aw-tr-v3-strip,
+.aw-clean .aw-tr-v3-strip,
 .aw-ui.aw-clean .aw-tr-v3-strip,
-body:has(.aw-ui.aw-clean) .aw-tr-v3-strip {
+body:has(.aw-ui.aw-clean) .aw-tr-v3-strip,
+html.aw-clean dialog.aw-transit-dialog,
+body.aw-clean dialog.aw-transit-dialog,
+.aw-clean dialog.aw-transit-dialog,
+.aw-ui.aw-clean dialog.aw-transit-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-transit-dialog {
   display: none;
 }
 .aw-tr-v3-strip[data-glass-crossing="true"] {
@@ -154,6 +162,7 @@ body:has(.aw-ui.aw-clean) .aw-tr-v3-strip {
   gap: 0.35rem;
 }
 .aw-tr-v3-badge {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   padding: 0.14rem 0.48rem;
@@ -169,6 +178,32 @@ body:has(.aw-ui.aw-clean) .aw-tr-v3-strip {
   border-color: #67e8f9;
   background: #0d3b4c;
   color: #b8f3ff;
+}
+@media (max-width: 600px) {
+  dialog.aw-transit-dialog {
+    box-sizing: border-box;
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: max(220px, calc(100dvh - 32px));
+    padding: 12px;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+  }
+  .aw-tr-v3-strip {
+    padding: 8px;
+  }
+  .aw-tr-v3-badge {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+:where(body:has(.aw-live-presence:not([hidden]))) dialog.aw-transit-dialog,
+:where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: max(220px, calc(100dvh - 220px));
+}
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-transit-dialog,
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: max(220px, calc(100dvh - 300px));
 }
 @media (forced-colors: active) {
   .aw-tr-v3-strip,
@@ -186,6 +221,7 @@ body:has(.aw-ui.aw-clean) .aw-tr-v3-strip {
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
+    forced-color-adjust: auto;
   }
   .aw-tr-v3-strip[data-glass-crossing="true"] .aw-tr-v3-badge[data-role="anchor"] {
     background: Canvas;
@@ -244,12 +280,72 @@ const MIN_QUERY_RADIUS_M = 80_000;
 const LOCAL_TRUNK_SCAN_RADIUS_M = 512;
 const RESCAN_MOVE_THRESHOLD_M = 48;
 const MAX_UI_STATIONS = 24;
+export const MAX_TRANSIT_STATION_ID_CHARS = 128;
+
+function stripTransitControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += raw[i] ?? '';
+  }
+  return out;
+}
+
+function sanitizeTransitStationId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = stripTransitControlChars(raw).trim();
+  if (clean.length === 0 || clean.length > MAX_TRANSIT_STATION_ID_CHARS) return undefined;
+  return clean;
+}
+
+/** Overflow-safe wrapped absolute arc coordinate in `[0, circ)` (finite even at `ts0 = 1e305`). */
+export function wrapTransitPosAbsS(pos: Readonly<RingPos>, circ: number): number {
+  const safeCirc = Number.isFinite(circ) && circ > 0 ? circ : 1e6;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = safeCirc / TILE_BASE_M;
+  const tsPart =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+      : 0;
+  const wrapped = floorMod(tsPart + floorMod(s, safeCirc), safeCirc);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/** Overflow-safe shortest signed arc delta `b - a` across seams and non-quantized rings. */
+export function safeTransitDeltaS(
+  a: Readonly<RingPos>,
+  b: Readonly<RingPos>,
+  circ: number,
+): number {
+  const safeCirc = Number.isFinite(circ) && circ > 0 ? circ : 1e6;
+  if (
+    Number.isFinite(a.ts0) &&
+    Number.isFinite(a.s) &&
+    Number.isFinite(b.ts0) &&
+    Number.isFinite(b.s) &&
+    Math.abs(a.ts0) < 1e12 &&
+    Math.abs(b.ts0) < 1e12
+  ) {
+    try {
+      const exact = deltaPosS(a, b, safeCirc);
+      if (Number.isFinite(exact)) return exact === 0 ? 0 : exact;
+    } catch {
+      // Fall back to modular wrap on non-quantized cylinder circumferences.
+    }
+  }
+  const sa = wrapTransitPosAbsS(a, safeCirc);
+  const sb = wrapTransitPosAbsS(b, safeCirc);
+  let d = floorMod(sb - sa, safeCirc);
+  if (d > safeCirc * 0.5) d -= safeCirc;
+  return d === 0 ? 0 : d;
+}
 
 function buildTrunkCandidateIds(c: RingContext, pos: RingPos, radiusM: number): string[] {
   const layout = getTransitLayout(c);
   const circ = c.spec.circumferenceM;
-  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
-  const centreS = ((rawS % circ) + circ) % circ;
+  const centreS = wrapTransitPosAbsS(pos, circ);
   const maxProbePadM = Math.min(256, layout.cellSpanS * 0.25);
   const sSearchM = radiusM + layout.cellSpanS * 0.25 + maxProbePadM;
   const fullSweep = sSearchM * 2 >= circ;
@@ -337,7 +433,7 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
 }
 
 function posDistance3dM(circ: number, a: Readonly<RingPos>, b: Readonly<RingPos>): number {
-  const ds = deltaPosS(a, b, circ);
+  const ds = safeTransitDeltaS(a, b, circ);
   const du = a.u - b.u;
   const dh = a.h - b.h;
   return Math.hypot(ds, du, dh);
@@ -366,6 +462,7 @@ function isTransitCleanViewActive(doc: Document | null | undefined): boolean {
   if (typeof doc.querySelector === 'function') {
     try {
       if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+      if (doc.querySelector('.aw-clean') !== null) return true;
     } catch {
       // Ignore querySelector failures on minimal stub documents.
     }
@@ -500,8 +597,10 @@ export function attachTransitBoot(
     Partial<Pick<App, 'sim'>>,
   opts: AttachTransitBootOptions = {},
 ): TransitBootHandle {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const safeOpts: AttachTransitBootOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
 
   let activeSpec: RingSpec | undefined = app.spec;
   if (!activeSpec || !doc) {
@@ -582,7 +681,7 @@ export function attachTransitBoot(
     return ctx;
   };
 
-  let progressiveTrunkPending = Boolean(opts.progressiveTrunkScan);
+  let progressiveTrunkPending = Boolean(safeOpts.progressiveTrunkScan);
   let progressiveGen = 0;
   let progressiveQueue: string[] = [];
 
@@ -720,22 +819,22 @@ export function attachTransitBoot(
     syncDialogStrip();
   };
 
-  const renderSender: TransitRideSender | null = opts.renderPort
-    ? createTransitRideSender(opts.renderPort)
+  const renderSender: TransitRideSender | null = safeOpts.renderPort
+    ? createTransitRideSender(safeOpts.renderPort)
     : null;
   const audioBridge = createTransitAudioBridge({
     spec: activeSpec,
     doc,
     win,
-    nowMs: opts.nowMs,
-    enableAudio: opts.enableAudio,
-    createAudioContext: opts.createAudioContext,
-    createAudioHandle: opts.createAudioHandle,
+    nowMs: safeOpts.nowMs,
+    enableAudio: safeOpts.enableAudio,
+    createAudioContext: safeOpts.createAudioContext,
+    createAudioHandle: safeOpts.createAudioHandle,
   });
 
   const emitRenderTelemetry = (payload: TransitRenderBridgePayload | null): void => {
     try {
-      opts.onRenderTelemetry?.(payload);
+      safeOpts.onRenderTelemetry?.(payload);
     } catch {
       // Isolate telemetry observer errors.
     }
@@ -806,7 +905,7 @@ export function attachTransitBoot(
     }
 
     // Ensure players testing `?flags=transit` at any spawn have an origin hub + starter trunk.
-    if (!opts.strictProximityOnly && cachedNearby.length > 0) {
+    if (!safeOpts.strictProximityOnly && cachedNearby.length > 0) {
       const anchor = cachedNearby.find((s) => s.accessibleFromSurface) ?? cachedNearby[0];
       if (anchor) {
         if (!currentStationId) currentStationId = anchor.id;
@@ -1131,7 +1230,14 @@ export function attachTransitBoot(
   };
 
   const handleAction = (detail: TransitRideActionDetail | null | undefined): void => {
-    if (stopped || !activeSpec || !detail || typeof detail !== 'object' || Array.isArray(detail)) {
+    if (
+      stopped ||
+      !activeSpec ||
+      !detail ||
+      typeof detail !== 'object' ||
+      Array.isArray(detail) ||
+      !Object.hasOwn(detail, 'action')
+    ) {
       return;
     }
     const c = getCtx(activeSpec);
@@ -1150,16 +1256,25 @@ export function attachTransitBoot(
         break;
       }
       case 'select-station': {
-        if (typeof detail.stationId === 'string' && detail.stationId.length > 0) {
-          selectedStationId = detail.stationId;
+        const cleanStationId = Object.hasOwn(detail, 'stationId')
+          ? sanitizeTransitStationId(detail.stationId)
+          : undefined;
+        if (cleanStationId) {
+          selectedStationId = cleanStationId;
           statusMessage = undefined;
           refreshAndPublish(false);
         }
         break;
       }
       case 'repair-segment': {
-        if (typeof detail.fromId !== 'string' || typeof detail.toId !== 'string') break;
-        const route = findTransitRoute(c, detail.fromId, detail.toId, { allowBroken: true });
+        const fromId = Object.hasOwn(detail, 'fromId')
+          ? sanitizeTransitStationId(detail.fromId)
+          : undefined;
+        const toId = Object.hasOwn(detail, 'toId')
+          ? sanitizeTransitStationId(detail.toId)
+          : undefined;
+        if (!fromId || !toId) break;
+        const route = findTransitRoute(c, fromId, toId, { allowBroken: true });
         if (!route) break;
         let repaired = 0;
         for (const hop of route.hops) {
@@ -1176,8 +1291,8 @@ export function attachTransitBoot(
             ? `Repaired ${repaired} degraded/broken transit segment${repaired === 1 ? '' : 's'}.`
             : 'Transit corridor is already intact.';
         obs.event('transit.segment.repaired', {
-          fromId: detail.fromId,
-          toId: detail.toId,
+          fromId,
+          toId,
           repaired,
         });
         stationListDirty = true;
@@ -1185,11 +1300,16 @@ export function attachTransitBoot(
         break;
       }
       case 'board-route': {
-        if (ride || typeof detail.fromId !== 'string' || typeof detail.toId !== 'string') break;
+        const fromId = Object.hasOwn(detail, 'fromId')
+          ? sanitizeTransitStationId(detail.fromId)
+          : undefined;
+        const toId = Object.hasOwn(detail, 'toId')
+          ? sanitizeTransitStationId(detail.toId)
+          : undefined;
+        if (ride || !fromId || !toId) break;
         flushProgressiveTrunkScan(activeSpec);
-        const fromSt =
-          stationById(c, detail.fromId) ?? cachedNearby.find((s) => s.id === detail.fromId);
-        const toSt = stationById(c, detail.toId) ?? cachedNearby.find((s) => s.id === detail.toId);
+        const fromSt = stationById(c, fromId) ?? cachedNearby.find((s) => s.id === fromId);
+        const toSt = stationById(c, toId) ?? cachedNearby.find((s) => s.id === toId);
         if (!fromSt || !toSt || fromSt.id === toSt.id) break;
         if (!discoveredIds.has(toSt.id)) {
           statusMessage = 'Discover destination station before boarding.';
@@ -1220,9 +1340,11 @@ export function attachTransitBoot(
         );
         const isRimExpress = fromSt.kind === 'rim-terminal' || toSt.kind === 'rim-terminal';
         const preRideMode = app.readCurrentView?.()?.mode === 'fly' ? 'fly' : 'walk';
+        const rawDir = Object.hasOwn(detail, 'direction') ? detail.direction : undefined;
         const direction =
-          detail.direction ??
-          computeTransitDirection(activeSpec, fromSt.surfacePos, toSt.surfacePos);
+          rawDir === 'spinward' || rawDir === 'antispin' || rawDir === 'cross-ring'
+            ? rawDir
+            : computeTransitDirection(activeSpec, fromSt.surfacePos, toSt.surfacePos);
 
         ride = {
           route,
@@ -1410,12 +1532,13 @@ export function attachTransitBoot(
       restoreRelayInternal();
       return;
     }
-    const stationId =
-      typeof detail.stationId === 'string' && detail.stationId.length > 0
-        ? detail.stationId
-        : undefined;
-    const stage = parseRelayStage(detail.stage);
-    restoreRelayInternal(stationId, stage, detail.worldPos, detail.radiusM);
+    const stationId = Object.hasOwn(detail, 'stationId')
+      ? sanitizeTransitStationId(detail.stationId)
+      : undefined;
+    const stage = Object.hasOwn(detail, 'stage') ? parseRelayStage(detail.stage) : undefined;
+    const worldPos = Object.hasOwn(detail, 'worldPos') ? detail.worldPos : undefined;
+    const radiusM = Object.hasOwn(detail, 'radiusM') ? detail.radiusM : undefined;
+    restoreRelayInternal(stationId, stage, worldPos, radiusM);
   };
 
   const onKeyDown = (ev: Event): void => {
@@ -1439,7 +1562,7 @@ export function attachTransitBoot(
   };
 
   const startProgressiveTrunkScan = (spec: RingSpec, pos: RingPos): void => {
-    if (!opts.progressiveTrunkScan) {
+    if (!safeOpts.progressiveTrunkScan) {
       progressiveTrunkPending = false;
       progressiveQueue = [];
       return;
@@ -1511,14 +1634,14 @@ export function attachTransitBoot(
   startProgressiveTrunkScan(activeSpec, readPlayerPos());
   refreshAndPublish(true);
 
-  const rawInterval = opts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
+  const rawInterval = safeOpts.intervalMs ?? TRANSIT_RIDE_STEP_MS;
   const intervalMs =
     rawInterval === 0
       ? 0
       : Number.isFinite(rawInterval) && rawInterval > 0
         ? Math.min(2_147_483_647, Math.max(16, rawInterval))
         : TRANSIT_RIDE_STEP_MS;
-  const nowFn = opts.nowMs ?? (() => Date.now());
+  const nowFn = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
   const initialNow = nowFn();
   let lastWallMs = Number.isFinite(initialNow) ? initialNow : 0;
   let idleAccumMs = 0;
@@ -1541,6 +1664,7 @@ export function attachTransitBoot(
           }
         }, intervalMs)
       : undefined;
+  (timerId as { unref?: () => void } | undefined)?.unref?.();
 
   return {
     tick,

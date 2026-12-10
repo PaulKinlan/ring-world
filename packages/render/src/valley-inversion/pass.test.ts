@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -8,10 +9,12 @@ import {
   createValleyInversionPass,
   flag,
   VALLEY_INVERSION_PASS_ORDER,
+  VALLEY_INVERSION_SHADER_F16_WGSL,
   VALLEY_INVERSION_SHADER_WGSL,
 } from './pass.ts';
 import {
   isValleyInversionInOneillWindow,
+  isValleyInversionPosInOneillWindow,
   packValleyInversionInto,
   VALLEY_INVERSION_FLAG,
   VALLEY_INVERSION_INSTANCE_FLOATS,
@@ -19,9 +22,11 @@ import {
   VALLEY_INVERSION_VERTS_PER_INSTANCE,
   ValleyInversionCellCache,
   type ValleyInversionHeightSampler,
+  valleyInversionOneillBandPairCount,
   valleyInversionSkipReason,
   valleyInversionTwilightStrength,
   wrapDeltaS,
+  wrapValleyInversionAbsS,
 } from './placement.ts';
 
 /** Smooth enclosed parabolic inland mountain valley (floor 60 m at u=0, ridges 200 m at |u|>=125 m). */
@@ -269,6 +274,11 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
     const f16Wgsl = buildValleyInversionShaderWgsl(true);
 
     expect(VALLEY_INVERSION_SHADER_WGSL).toBe(f32Wgsl);
+    expect(VALLEY_INVERSION_SHADER_F16_WGSL).toBe(f16Wgsl);
+    const rawWgsl = readFileSync(new URL('./valley-inversion.wgsl', import.meta.url), 'utf8');
+    expect(rawWgsl).not.toMatch(/\bdiscard\b/);
+    expect(rawWgsl).toContain('fn clampValleyInversionHdr(');
+    expect(rawWgsl).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('alias vif16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
@@ -417,5 +427,146 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
     await initPromise;
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
+  });
+
+  it('guards missing standalone encoder/colorView before queue.writeBuffer and rejects post-destroy encode()', async () => {
+    const ring: RingSpec = { ...debugRing(), generator: 'karst-towers-v1' };
+    const { device, writeBuffer } = makeMockDevice(true);
+    const pass = createValleyInversionPass({
+      heightSampler: inlandValleySampler,
+      packOptions: { spawnChance: 1 },
+    });
+    pass.setDebugOverride({
+      sunDir: [Math.cos(0.1), 0, Math.sin(0.1)],
+      sunVisible: 1,
+      skyLight: 0.9,
+    });
+    await pass.init(device, ring);
+
+    const baseCtx = {
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: { label: 'color' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: { label: 'frameUniforms' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      ring,
+      view: baseView(),
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+    });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+
+    pass.destroy();
+    pass.encode({
+      ...baseCtx,
+      encoder: {
+        beginRenderPass: vi.fn(() => makeMockPassEncoder()),
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('normalizes Option B pairs, wraps extreme ts0 = 1e305, falls back f16 -> f32, supports viewless read-only-depth coalescing, and deduplicates steady-state GPU uploads to 0 bytes', async () => {
+    expect(valleyInversionOneillBandPairCount({ ends: 'rim', bands: 6 })).toBe(0);
+    expect(valleyInversionOneillBandPairCount({ ends: 'caps', bands: 1 })).toBe(0);
+    expect(valleyInversionOneillBandPairCount({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(valleyInversionOneillBandPairCount({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(valleyInversionOneillBandPairCount({ ends: 'caps', bands: 100 })).toBe(12);
+    expect(
+      valleyInversionOneillBandPairCount({ ends: 'caps', generator: '  Oneill-Banded-V1 ' }),
+    ).toBe(3);
+    expect(
+      valleyInversionOneillBandPairCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    const defaultedCyl: RingSpec = {
+      ...debugRing(),
+      ends: 'caps',
+      bands: undefined,
+      generator: '  oneill-banded-v1 ',
+      radiusM: 3200,
+      circumferenceM: 2 * Math.PI * 3200,
+      widthM: 24000,
+    };
+    expect(
+      isValleyInversionInOneillWindow(defaultedCyl, defaultedCyl.circumferenceM * (3 / 12), 100),
+    ).toBe(true);
+    expect(
+      isValleyInversionInOneillWindow(defaultedCyl, defaultedCyl.circumferenceM * (1 / 12), 100),
+    ).toBe(false);
+
+    const wrappedExtreme = wrapValleyInversionAbsS({ ts0: 1e305, s: 12.5 }, 20_480);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(20_480);
+    expect(
+      typeof isValleyInversionPosInOneillWindow(defaultedCyl, { ts0: 1e305, s: 12.5 }, 80),
+    ).toBe('boolean');
+
+    // shader-f16 -> f32 compile fallback when f16 pipeline compilation rejects.
+    const mock = makeMockDevice(true);
+    let attempts = 0;
+    const fallbackDevice = {
+      ...mock.device,
+      createRenderPipeline: undefined,
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        attempts++;
+        if (attempts === 1) throw new Error('f16 unsupported');
+        return { label: desc.label ?? 'f32-pipe' };
+      }),
+    } as unknown as GPUDevice;
+
+    const ring: RingSpec = { ...debugRing(), generator: 'karst-towers-v1' };
+    const pass = createValleyInversionPass({
+      reducedMotion: true,
+      heightSampler: inlandValleySampler,
+      packOptions: { spawnChance: 1 },
+    });
+    pass.setDebugOverride({
+      sunDir: [Math.cos(0.1), 0, Math.sin(0.1)],
+      sunVisible: 1,
+      skyLight: 0.9,
+    });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.stats.usedF16).toBe(false);
+    expect(attempts).toBe(2);
+
+    // Coalescing with hasReadOnlyDepth: true succeeds even without colorView, depthView, or ctx.encoder!
+    const sharedEnc = makeMockPassEncoder();
+    const roCtx = {
+      frameUniforms: { label: 'frameUniforms' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: baseView({ timeS: 10 }),
+      sharedColorPass: {
+        encoder: sharedEnc as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(roCtx);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = mock.writeBuffer.mock.calls.length;
+
+    // Repeated steady-state reducedMotion frame uploads 0 bytes even across large timeS jump.
+    pass.encode({ ...roCtx, timeS: 999, view: baseView({ timeS: 999 }) });
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(mock.writeBuffer.mock.calls.length).toBe(writesAfterFirst);
+    pass.destroy();
   });
 });

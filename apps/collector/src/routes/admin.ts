@@ -33,11 +33,14 @@ export async function adminIdentity(
 ): Promise<AccessIdentity | undefined> {
   if (!request || !env) return undefined;
   if (env.ENV === 'dev') return { email: 'local dev', serviceToken: '', sub: 'dev' };
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return undefined;
-  const token = request.headers.get(ACCESS_JWT_HEADER);
+  const teamDomain =
+    typeof env.ACCESS_TEAM_DOMAIN === 'string' ? env.ACCESS_TEAM_DOMAIN.trim() : '';
+  const aud = typeof env.ACCESS_AUD === 'string' ? env.ACCESS_AUD.trim() : '';
+  if (!teamDomain || !aud) return undefined;
+  const token = request.headers.get(ACCESS_JWT_HEADER)?.trim() ?? '';
   if (!token) return undefined;
   try {
-    return await verify(token, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD });
+    return await verify(token, { teamDomain, aud });
   } catch (e) {
     if (e instanceof AccessDenied) {
       console.warn(JSON.stringify({ arcward: 'admin-denied', reason: e.message }));
@@ -50,7 +53,14 @@ export async function adminIdentity(
 export async function handleAdmin(request: Request, env: Env): Promise<Response> {
   const who = await adminIdentity(request, env);
   if (!who) return json({ error: 'not found' }, 404);
-  const { pathname } = new URL(request.url);
+  let pathname: string;
+  try {
+    pathname = new URL(request.url).pathname;
+  } catch {
+    const bad = json({ error: 'invalid url' }, 400);
+    bad.headers.set('X-Robots-Tag', 'noindex');
+    return bad;
+  }
   let res: Response;
   if (pathname === `${API_PREFIX}/world/rollback`) {
     try {
@@ -86,9 +96,22 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   } else if (pathname === ADMIN_PREFIX || pathname === `${ADMIN_PREFIX}/`) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       res = methodNotAllowed();
+    } else if (request.method === 'HEAD') {
+      res = new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
     } else {
       res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
   } else {
@@ -96,5 +119,6 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   }
   res.headers.set('X-Robots-Tag', 'noindex');
   res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
 }

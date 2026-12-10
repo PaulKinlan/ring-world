@@ -5,6 +5,7 @@ export const TOOL_DOCK_FLAG = 'ui-tool-dock';
 export const TOOL_DOCK_EVENT = 'arcward:tool-dock';
 export const TOOL_DOCK_ACTION_EVENT = 'arcward:tool-dock-action';
 export const TOOL_DOCK_READY_EVENT = 'arcward:tool-dock-ready';
+export const MAX_TOOL_DOCK_ITEMS = 256;
 
 export type ToolDockCategory = 'explore' | 'build' | 'craft' | 'settings';
 
@@ -43,35 +44,59 @@ export interface ToolDockActionDetail {
   readonly active: boolean;
 }
 
+function stripControlChars(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += s[i];
+  }
+  return out;
+}
+
+function sliceSafe(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const end =
+    max > 0 && s.charCodeAt(max - 1) >= 0xd800 && s.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return s.slice(0, end);
+}
+
 function cleanString(v: unknown, maxLen: number): string {
   if (typeof v !== 'string') return '';
-  return v.trim().slice(0, maxLen);
+  return sliceSafe(stripControlChars(v).trim(), maxLen);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 /** Validates and normalizes an incoming `TOOL_DOCK_EVENT` payload safely. */
 export function normalizeToolDockDetail(raw: unknown): ToolDockDetail {
-  if (!raw || typeof raw !== 'object') return { active: false, items: [] };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { active: false, items: [] };
   const obj = raw as Record<string, unknown>;
-  const active = obj.active === true;
-  const open = typeof obj.open === 'boolean' ? obj.open : undefined;
-  const rawItems = Array.isArray(obj.items) ? obj.items : [];
+  const active = ownProp(obj, 'active') === true;
+  const rawOpen = ownProp(obj, 'open');
+  const open = typeof rawOpen === 'boolean' ? rawOpen : undefined;
+  const maybeItems = ownProp(obj, 'items');
+  const rawItems = Array.isArray(maybeItems) ? maybeItems : [];
   const items: ToolDockItem[] = [];
   const seen = new Set<string>();
   for (const entry of rawItems) {
-    if (!entry || typeof entry !== 'object') continue;
+    if (items.length >= MAX_TOOL_DOCK_ITEMS) break;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const e = entry as Record<string, unknown>;
-    const id = cleanString(e.id, 64);
-    const label = cleanString(e.label, 80);
+    const id = cleanString(ownProp(e, 'id'), 64);
+    const label = cleanString(ownProp(e, 'label'), 80);
     if (!id || !label || seen.has(id)) continue;
     seen.add(id);
-    const cat = cleanString(e.category, 32);
+    const cat = cleanString(ownProp(e, 'category'), 32).toLowerCase();
     const category: ToolDockCategory = VALID_CATEGORIES.has(cat)
       ? (cat as ToolDockCategory)
       : 'explore';
-    const description = cleanString(e.description, 160);
-    const shortcut = cleanString(e.shortcut, 16) || undefined;
-    const flag = cleanString(e.flag, 64) || undefined;
-    const badge = cleanString(e.badge, 24) || undefined;
+    const description = cleanString(ownProp(e, 'description'), 160);
+    const shortcut = cleanString(ownProp(e, 'shortcut'), 16) || undefined;
+    const flag = cleanString(ownProp(e, 'flag'), 64) || undefined;
+    const badge = cleanString(ownProp(e, 'badge'), 24) || undefined;
     items.push({
       id,
       label,
@@ -79,7 +104,7 @@ export function normalizeToolDockDetail(raw: unknown): ToolDockDetail {
       category,
       ...(shortcut ? { shortcut } : {}),
       ...(flag ? { flag } : {}),
-      active: e.active === true,
+      active: ownProp(e, 'active') === true,
       ...(badge ? { badge } : {}),
     });
   }
@@ -91,14 +116,23 @@ export function filterToolDockItems(
   items: readonly ToolDockItem[],
   query: string,
 ): readonly ToolDockItem[] {
-  const q = query.trim().toLowerCase();
+  if (!Array.isArray(items)) return [];
+  const q = typeof query === 'string' ? stripControlChars(query).trim().toLowerCase() : '';
   if (!q) return items;
-  return items.filter(
-    (item) =>
-      item.label.toLowerCase().includes(q) ||
-      item.description.toLowerCase().includes(q) ||
-      item.id.toLowerCase().includes(q) ||
-      (item.flag?.toLowerCase().includes(q) ?? false) ||
-      (item.shortcut?.toLowerCase().includes(q) ?? false),
-  );
+  return items.filter((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const obj = item as unknown as Record<string, unknown>;
+    const label = ownProp(obj, 'label');
+    const description = ownProp(obj, 'description');
+    const id = ownProp(obj, 'id');
+    const flag = ownProp(obj, 'flag');
+    const shortcut = ownProp(obj, 'shortcut');
+    return (
+      (typeof label === 'string' && label.toLowerCase().includes(q)) ||
+      (typeof description === 'string' && description.toLowerCase().includes(q)) ||
+      (typeof id === 'string' && id.toLowerCase().includes(q)) ||
+      (typeof flag === 'string' && flag.toLowerCase().includes(q)) ||
+      (typeof shortcut === 'string' && shortcut.toLowerCase().includes(q))
+    );
+  });
 }

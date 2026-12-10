@@ -20,6 +20,27 @@ import { createWorkerFrameCapture } from '../postcard/worker-capture.ts';
 import { addressFromView } from '../world.ts';
 
 export const LIVE_SHARE_FLAGS = ['live-presence', 'shared-edits'] as const;
+export const MAX_SHARE_FLAGS = 128;
+export const MAX_SHARE_FLAG_CHARS = 64;
+export const MAX_SHARE_LABEL_CHARS = 96;
+
+const VALID_SHARE_FLAG_RE = /^[a-z0-9-]+$/;
+
+function stripShareControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += raw[i] ?? '';
+  }
+  return out;
+}
+
+function sanitizeShareLabel(raw: unknown, fallback = 'arcward'): string {
+  if (typeof raw !== 'string') return fallback;
+  const clean = stripShareControlChars(raw).trim().slice(0, MAX_SHARE_LABEL_CHARS);
+  return clean.length > 0 ? clean : fallback;
+}
 
 export interface ShareNavigatorLike {
   share?(data: ShareData): Promise<void>;
@@ -54,16 +75,75 @@ function isAbortError(err: unknown): boolean {
   );
 }
 
-function resolveOrigin(explicit?: string): string {
-  if (typeof explicit === 'string' && explicit && explicit !== 'null') return explicit;
+function parseSafeHttpOrigin(candidate: unknown): string | null {
+  if (typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed === 'null') return null;
   try {
-    if (typeof location !== 'undefined' && location.origin && location.origin !== 'null') {
-      return location.origin;
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function resolveOrigin(explicit?: string): string {
+  const safeExplicit = parseSafeHttpOrigin(explicit);
+  if (safeExplicit) return safeExplicit;
+  try {
+    if (typeof location !== 'undefined') {
+      const safeLoc = parseSafeHttpOrigin(location.origin);
+      if (safeLoc) return safeLoc;
     }
   } catch {
     // Ignore non-browser location access.
   }
   return 'https://arcward.app';
+}
+
+function isFiniteLiveView(view: unknown): view is {
+  pos: { ts0: number; s: number; u: number; h: number };
+  look: readonly [number, number];
+  timeS: number;
+} {
+  if (!view || typeof view !== 'object' || Array.isArray(view)) return false;
+  if (
+    !Object.hasOwn(view, 'pos') ||
+    !Object.hasOwn(view, 'look') ||
+    !Object.hasOwn(view, 'timeS')
+  ) {
+    return false;
+  }
+  const v = view as { pos?: unknown; look?: unknown; timeS?: unknown };
+  if (!v.pos || typeof v.pos !== 'object' || Array.isArray(v.pos)) return false;
+  if (
+    !Object.hasOwn(v.pos, 'ts0') ||
+    !Object.hasOwn(v.pos, 's') ||
+    !Object.hasOwn(v.pos, 'u') ||
+    !Object.hasOwn(v.pos, 'h')
+  ) {
+    return false;
+  }
+  const p = v.pos as Record<string, unknown>;
+  return (
+    typeof p.ts0 === 'number' &&
+    Number.isFinite(p.ts0) &&
+    typeof p.s === 'number' &&
+    Number.isFinite(p.s) &&
+    typeof p.u === 'number' &&
+    Number.isFinite(p.u) &&
+    typeof p.h === 'number' &&
+    Number.isFinite(p.h) &&
+    Array.isArray(v.look) &&
+    v.look.length >= 2 &&
+    typeof v.look[0] === 'number' &&
+    Number.isFinite(v.look[0]) &&
+    typeof v.look[1] === 'number' &&
+    Number.isFinite(v.look[1]) &&
+    typeof v.timeS === 'number' &&
+    Number.isFinite(v.timeS)
+  );
 }
 
 function resolveLiveAddress(
@@ -74,7 +154,7 @@ function resolveLiveAddress(
   if (app.spec && typeof app.readCurrentView === 'function') {
     try {
       const view = app.readCurrentView();
-      if (view) {
+      if (isFiniteLiveView(view)) {
         return addressFromView(app.spec, base, {
           pos: view.pos,
           look: [view.look[0], view.look[1]],
@@ -93,14 +173,37 @@ export function buildLiveLocationLink(
   origin: string,
   address: WorldAddress,
 ): { readonly path: string; readonly url: string; readonly liveAddress: WorldAddress } {
-  const existingFlags = Array.isArray(address.flags) ? address.flags : [];
-  const mergedFlags = [...new Set([...existingFlags, ...LIVE_SHARE_FLAGS])];
+  const safeAddr: WorldAddress =
+    address && typeof address === 'object' && !Array.isArray(address)
+      ? address
+      : { ring: 'amber-hollow', overrides: {}, flags: [] };
+  const rawFlags =
+    Object.hasOwn(safeAddr, 'flags') && Array.isArray(safeAddr.flags) ? safeAddr.flags : [];
+  const merged = new Set<string>();
+  const maxExisting = Math.max(0, MAX_SHARE_FLAGS - LIVE_SHARE_FLAGS.length);
+  for (let i = 0; i < rawFlags.length && merged.size < maxExisting; i++) {
+    const item = rawFlags[i];
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().toLowerCase();
+    if (
+      clean.length > 0 &&
+      clean.length <= MAX_SHARE_FLAG_CHARS &&
+      VALID_SHARE_FLAG_RE.test(clean)
+    ) {
+      merged.add(clean);
+    }
+  }
+  for (const liveFlag of LIVE_SHARE_FLAGS) {
+    merged.add(liveFlag);
+  }
+  const mergedFlags = Array.from(merged);
   const liveAddress: WorldAddress = {
-    ...address,
+    ...safeAddr,
     shared: true,
     flags: mergedFlags,
   };
-  const path = formatAddress(liveAddress);
+  const rawPath = formatAddress(liveAddress);
+  const path = rawPath.startsWith('/') && !rawPath.startsWith('//') ? rawPath : '/';
   const url = new URL(path, resolveOrigin(origin)).href;
   return { path, url, liveAddress };
 }
@@ -114,7 +217,7 @@ function defaultDownloadBlob(
   const href = URL.createObjectURL(blob);
   const link = doc.createElement('a') as HTMLAnchorElement;
   link.href = href;
-  link.download = filename;
+  link.download = sanitizeShareLabel(filename, 'arcward-screenshot.png');
   link.rel = 'noopener';
   link.style.display = 'none';
   try {
@@ -126,9 +229,14 @@ function defaultDownloadBlob(
     } catch {
       // Ignore detached DOM errors.
     }
-    setTimeout(() => {
-      if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(href);
+    const timer = setTimeout(() => {
+      try {
+        if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(href);
+      } catch {
+        // Ignore revokeObjectURL errors in stub environments.
+      }
     }, 1000);
+    (timer as { unref?: () => void }).unref?.();
   }
 }
 
@@ -158,12 +266,20 @@ async function defaultCapturePngBlob(
         });
         return { blob: composed.blob, filename };
       } finally {
-        frame.release?.();
+        try {
+          frame.release?.();
+        } catch {
+          // Ignore frame release errors.
+        }
       }
     } catch {
       // Fall through to canvas.toBlob fallback below.
     } finally {
-      capture.dispose();
+      try {
+        capture.dispose();
+      } catch {
+        // Ignore capture disposal errors.
+      }
     }
   }
 
@@ -172,10 +288,14 @@ async function defaultCapturePngBlob(
     (app as { canvas?: HTMLCanvasElement }).canvas ??
     (typeof document !== 'undefined' ? document.querySelector('canvas') : null);
   if (canvas && typeof canvas.toBlob === 'function') {
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/png'),
-    );
-    if (blob) return { blob, filename };
+    try {
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png'),
+      );
+      if (blob) return { blob, filename };
+    } catch {
+      // Tainted or detached canvas; fall through to error below.
+    }
   }
 
   throw new Error('Unable to capture screenshot from live canvas');
@@ -183,21 +303,7 @@ async function defaultCapturePngBlob(
 
 async function defaultActivateLiveSync(app: App, livePath: string): Promise<() => void> {
   const cleanups: Array<() => void> = [];
-  const [{ attachSharedWorldSync }, { attachLivePresence }] = await Promise.all([
-    import('../shared-world/boot.ts'),
-    import('../live-presence/boot.ts'),
-  ]);
-  const syncCtrl = attachSharedWorldSync(app, { pathname: livePath });
-  cleanups.push(() => syncCtrl.stop());
-  const presenceCtrl = attachLivePresence(app, { pathname: livePath });
-  // Make the sharing player visible right away so friends opening the invite link see them.
-  try {
-    presenceCtrl.setVisibility('public');
-  } catch {
-    // Keep going even if visibility toggle fails before socket opens.
-  }
-  cleanups.push(() => presenceCtrl.stop());
-  return () => {
+  const runCleanups = () => {
     for (const fn of cleanups.splice(0).reverse()) {
       try {
         fn();
@@ -206,6 +312,26 @@ async function defaultActivateLiveSync(app: App, livePath: string): Promise<() =
       }
     }
   };
+  try {
+    const [{ attachSharedWorldSync }, { attachLivePresence }] = await Promise.all([
+      import('../shared-world/boot.ts'),
+      import('../live-presence/boot.ts'),
+    ]);
+    const syncCtrl = attachSharedWorldSync(app, { pathname: livePath });
+    cleanups.push(() => syncCtrl.stop());
+    const presenceCtrl = attachLivePresence(app, { pathname: livePath });
+    // Make the sharing player visible right away so friends opening the invite link see them.
+    try {
+      presenceCtrl.setVisibility('public');
+    } catch {
+      // Keep going even if visibility toggle fails before socket opens.
+    }
+    cleanups.push(() => presenceCtrl.stop());
+    return runCleanups;
+  } catch (err) {
+    runCleanups();
+    throw err;
+  }
 }
 
 /**
@@ -218,24 +344,48 @@ export async function captureAndShareScreenshot(
   address: WorldAddress,
   deps: ShareActionDeps = {},
 ): Promise<ShareScreenshotResult> {
-  const origin = resolveOrigin(deps.origin);
+  const safeDeps: ShareActionDeps =
+    deps && typeof deps === 'object' && !Array.isArray(deps) ? deps : {};
+  const origin = resolveOrigin(safeDeps.origin);
   const currentAddress = resolveLiveAddress(app, address);
-  const url = new URL(formatAddress(currentAddress), origin).href;
+  const rawAddrPath = formatAddress(currentAddress);
+  const safeAddrPath =
+    rawAddrPath.startsWith('/') && !rawAddrPath.startsWith('//') ? rawAddrPath : '/';
+  const url = new URL(safeAddrPath, origin).href;
   const nav =
-    deps.navigator ??
+    safeDeps.navigator ??
     (typeof navigator !== 'undefined' ? (navigator as unknown as ShareNavigatorLike) : undefined);
-  const doc = deps.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const download = deps.downloadBlob ?? ((blob, name) => defaultDownloadBlob(blob, name, doc));
-  const capture = deps.capturePngBlob ?? defaultCapturePngBlob;
+  const doc = safeDeps.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const download = safeDeps.downloadBlob ?? ((blob, name) => defaultDownloadBlob(blob, name, doc));
+  const capture = safeDeps.capturePngBlob ?? defaultCapturePngBlob;
 
-  const { blob, filename } = await capture(app, currentAddress, origin);
-  const title = `Arcward — ${currentAddress.ring}`;
-  const text = `Exploring ${currentAddress.ring} on Arcward`;
+  const captured = await capture(app, currentAddress, origin);
+  const blob = captured.blob;
+  const filename = sanitizeShareLabel(captured.filename, 'arcward-screenshot.png');
+  const safeRing = sanitizeShareLabel(currentAddress.ring, 'ring');
+  const title = `Arcward — ${safeRing}`;
+  const text = `Exploring ${safeRing} on Arcward`;
+
+  const safeDownload = () => {
+    try {
+      download(blob, filename);
+    } catch {
+      // Isolate download DOM/popup errors so clipboard URL copy still runs.
+    }
+  };
 
   if (nav && typeof nav.share === 'function') {
     const pngFile =
       typeof File === 'function' ? new File([blob], filename, { type: 'image/png' }) : null;
-    if (pngFile && typeof nav.canShare === 'function' && nav.canShare({ files: [pngFile] })) {
+    let canShareFile = false;
+    if (pngFile && typeof nav.canShare === 'function') {
+      try {
+        canShareFile = Boolean(nav.canShare({ files: [pngFile] }));
+      } catch {
+        canShareFile = false;
+      }
+    }
+    if (pngFile && canShareFile) {
       try {
         await nav.share({ files: [pngFile], title, text, url });
         return { outcome: 'shared-file', filename, url };
@@ -247,7 +397,7 @@ export async function captureAndShareScreenshot(
       }
     }
 
-    download(blob, filename);
+    safeDownload();
     try {
       await nav.share({ title, text, url });
       return { outcome: 'shared-link', filename, url };
@@ -257,7 +407,7 @@ export async function captureAndShareScreenshot(
       }
     }
   } else {
-    download(blob, filename);
+    safeDownload();
   }
 
   let copiedUrl = false;
@@ -284,12 +434,15 @@ export async function activateAndShareLiveLocation(
   state: LiveLocationState,
   deps: ShareActionDeps = {},
 ): Promise<ShareLiveLocationResult> {
-  const origin = resolveOrigin(deps.origin);
+  const safeDeps: ShareActionDeps =
+    deps && typeof deps === 'object' && !Array.isArray(deps) ? deps : {};
+  const alreadyActivated = Boolean(state?.alreadyActivated);
+  const origin = resolveOrigin(safeDeps.origin);
   const currentAddress = resolveLiveAddress(app, address);
   const { path, url, liveAddress } = buildLiveLocationLink(origin, currentAddress);
 
   // Update browser URL in place without reloading so the player stays at their exact vista.
-  const hist = deps.history ?? (typeof history !== 'undefined' ? history : undefined);
+  const hist = safeDeps.history ?? (typeof history !== 'undefined' ? history : undefined);
   try {
     hist?.replaceState(null, '', path);
   } catch {
@@ -301,12 +454,16 @@ export async function activateAndShareLiveLocation(
     // Ignore read-only test app stubs.
   }
 
-  let liveSyncActivated = state.alreadyActivated || Boolean(currentAddress.shared);
-  if (!state.alreadyActivated) {
+  let liveSyncActivated = alreadyActivated || Boolean(currentAddress.shared);
+  if (!alreadyActivated) {
     try {
-      const activator = deps.activateLiveSync ?? defaultActivateLiveSync;
+      const activator = safeDeps.activateLiveSync ?? defaultActivateLiveSync;
       const cleanup = await activator(app, path);
-      state.onActivated(cleanup);
+      try {
+        state?.onActivated?.(cleanup);
+      } catch {
+        // Isolate callback errors while preserving liveSyncActivated status.
+      }
       liveSyncActivated = true;
     } catch {
       // Even if sync activation fails offline, still share the canonical /w/ link.
@@ -314,14 +471,15 @@ export async function activateAndShareLiveLocation(
   }
 
   const nav =
-    deps.navigator ??
+    safeDeps.navigator ??
     (typeof navigator !== 'undefined' ? (navigator as unknown as ShareNavigatorLike) : undefined);
+  const safeRing = sanitizeShareLabel(liveAddress.ring, 'ring');
 
   if (nav && typeof nav.share === 'function') {
     try {
       await nav.share({
-        title: `Join me live on Arcward — ${liveAddress.ring}`,
-        text: `Meet me at my live location in /w/${liveAddress.ring} on Arcward`,
+        title: `Join me live on Arcward — ${safeRing}`,
+        text: `Meet me at my live location in /w/${safeRing} on Arcward`,
         url,
       });
       return { outcome: 'shared', url, liveSyncActivated };

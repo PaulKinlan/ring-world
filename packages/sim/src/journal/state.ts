@@ -7,6 +7,7 @@ import { ringKeyForSpec } from '../atlas/state.ts';
 import type { World } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { FieldJournalLog } from './log.ts';
+import { isJournalPosOnOptionBWindow } from './option-b.ts';
 import {
   FIELD_JOURNAL_FLAG,
   type FieldJournalEntry,
@@ -30,8 +31,10 @@ interface FieldJournalRuntime {
 const runtimes = new WeakMap<World, FieldJournalRuntime>();
 
 /** True when `?flags=field-journal` is enabled for `world`. */
-export function fieldJournalEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(FIELD_JOURNAL_FLAG);
+export function fieldJournalEnabled(
+  world: { flags?: ReadonlySet<string> } | null | undefined,
+): boolean {
+  return Boolean(world?.flags?.has(FIELD_JOURNAL_FLAG));
 }
 
 function getOrCreateRuntime(world: World): FieldJournalRuntime {
@@ -80,8 +83,8 @@ function posClose(a: RingPos, b: RingPos, C: number): boolean {
 
 /** Per-tick system hook (`order: 224`): O(1) zero-alloc no-op when flag is off. */
 export function stepFieldJournal(world: World): void {
-  if (!world.flags.has(FIELD_JOURNAL_FLAG)) {
-    const existing = runtimes.get(world);
+  if (!world?.flags?.has(FIELD_JOURNAL_FLAG)) {
+    const existing = world ? runtimes.get(world) : undefined;
     if (existing) existing.hasLastPos = false;
     return;
   }
@@ -153,6 +156,7 @@ export function recordWorldJournalEntry(
 ): RecordJournalEntryOutcome {
   const log = getWorldFieldJournal(world);
   if (!log) return { ok: false, reason: 'disabled' };
+  if (!req || typeof req !== 'object') return { ok: false, reason: 'invalid-kind' };
   const outcome = log.recordEntry({
     ...req,
     simTimeS: req.simTimeS ?? world.clock.timeS,
@@ -170,11 +174,13 @@ export function recordWorldJournalEntry(
 export function recordWorldProvinceVisit(
   world: World,
   provinceId: number,
-  pos: RingPos = world.view.pos,
+  pos: RingPos = world?.view?.pos,
   extra?: Omit<RecordJournalEntryRequest, 'kind' | 'provinceId' | 'pos' | 'simTimeS'>,
 ): RecordJournalEntryOutcome | null {
   const log = getWorldFieldJournal(world);
-  if (!log) return null;
+  if (!log || !world.ring) return null;
+  // Option B transparent glass bays have no terrestrial provinces.
+  if (isJournalPosOnOptionBWindow(world.ring, pos)) return null;
   const outcome = log.recordProvinceVisit(provinceId, pos, world.clock.timeS, extra);
   if (outcome?.ok) {
     obs.event('journal.entry.add', {

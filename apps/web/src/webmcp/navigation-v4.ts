@@ -2,7 +2,6 @@
 // (`arcward_navigate_habitat`) in-browser agent tools (`?flags=webmcp`).
 // Zero DOM / WebGPU dependencies; 100% deterministic and Option B even/odd band safe.
 import {
-  DEFAULT_RING_BANDS,
   DEFAULT_RING_ENDS,
   DEFAULT_WORLD_GENERATOR,
   floorMod,
@@ -13,7 +12,11 @@ import {
 } from '@arcward/core';
 import { listWorldGenerators, type WorldGenerator } from '@arcward/worldgen';
 import type { App } from '../app.ts';
-import { classifyWebMcpHabitatStrip, safeWebMcpAbsS } from './habitat.ts';
+import {
+  classifyWebMcpHabitatStrip,
+  resolveWebMcpOptionBBands,
+  safeWebMcpAbsS,
+} from './habitat.ts';
 import type {
   WebMcpHabitatClass,
   WebMcpNavigateHabitatResponse,
@@ -45,19 +48,17 @@ export function resolveWebMcpHabitatClass(spec: Readonly<RingSpec>): WebMcpHabit
 }
 
 /**
- * Normalizes Option B cylinder bands (both even `6` and odd `3` -> `6` alternating `3L+3W` strips).
- * Returns `{ stripCount: 1, landStripCount: 1, windowStripCount: 0 }` on non-banded worlds.
+ * Normalizes Option B cylinder bands (even `6`, odd `3`, and defaulted `oneill-banded-v1` ->
+ * `6` alternating `3L+3W` strips). Returns `{ stripCount: 1, landStripCount: 1, windowStripCount: 0 }`
+ * on non-banded worlds.
  */
-export function normalizeOptionBStrips(spec: Pick<RingSpec, 'ends' | 'bands'>): {
+export function normalizeOptionBStrips(spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'>): {
   readonly stripCount: number;
   readonly landStripCount: number;
   readonly windowStripCount: number;
 } {
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands)
-      ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
+  const rawBands = resolveWebMcpOptionBBands(spec);
   if (ends !== 'caps' || rawBands <= 1) {
     return { stripCount: 1, landStripCount: 1, windowStripCount: 0 };
   }
@@ -91,13 +92,22 @@ export function buildWebMcpDetailedWorldCatalog(
   let activeWorld: WebMcpWorldCatalogActiveWorld | null = null;
 
   if (spec) {
-    const view = app?.readLiveView?.() ?? app?.readCurrentView?.() ?? null;
+    let view: { readonly pos?: RingPos } | null = null;
+    try {
+      view = app?.readLiveView?.() ?? null;
+    } catch {
+      view = null;
+    }
+    if (!view) {
+      try {
+        view = app?.readCurrentView?.() ?? null;
+      } catch {
+        view = null;
+      }
+    }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
     const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-    const bands =
-      typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1
-        ? Math.floor(spec.bands)
-        : DEFAULT_RING_BANDS;
+    const bands = resolveWebMcpOptionBBands(spec);
     const strips = normalizeOptionBStrips(spec);
     const { stripStatus, stripIndex } = classifyWebMcpHabitatStrip(spec, pos);
     activeWorld = {
@@ -186,9 +196,22 @@ export function planWebMcpHabitatNavigation(
     const targetStripIdx = isBanded ? input.landStripIndex * 2 : 0;
     targetAbsS = floorMod((targetStripIdx + 0.5) * stripWidthM, circ);
   } else if (input.s !== undefined) {
+    if (typeof input.s !== 'number' || !Number.isFinite(input.s)) {
+      return { ok: false, error: 's must be a finite number.' };
+    }
     targetAbsS = floorMod(input.s, circ);
   } else {
     targetAbsS = safeWebMcpAbsS(currentPos, circ);
+  }
+
+  if (input.u !== undefined && (typeof input.u !== 'number' || !Number.isFinite(input.u))) {
+    return { ok: false, error: 'u must be a finite number.' };
+  }
+  if (
+    input.altitudeM !== undefined &&
+    (typeof input.altitudeM !== 'number' || !Number.isFinite(input.altitudeM))
+  ) {
+    return { ok: false, error: 'altitudeM must be a finite number.' };
   }
 
   let snappedFromWindow = false;
@@ -207,12 +230,21 @@ export function planWebMcpHabitatNavigation(
 
   const marginM = Math.min(200, spec.widthM * 0.1);
   const maxAbsU = Math.max(0, spec.widthM * 0.5 - marginM);
-  const requestedU = input.u !== undefined ? input.u : currentPos.u;
+  const safeCurU = Number.isFinite(currentPos.u) ? currentPos.u : 0;
+  const safeCurH = Number.isFinite(currentPos.h) ? currentPos.h : 0;
+  const requestedU = input.u !== undefined ? input.u : safeCurU;
   const targetU = round2(Math.max(-maxAbsU, Math.min(maxAbsU, requestedU)));
   const clampedU = input.u !== undefined && Math.abs(targetU - input.u) > 0.01;
 
   const { ts0, s: localS } = absSToTileAndLocal(targetAbsS, circ);
-  const rawGround = sampleGroundH ? sampleGroundH(ts0, localS, targetU) : currentPos.h;
+  let rawGround = safeCurH;
+  if (sampleGroundH) {
+    try {
+      rawGround = sampleGroundH(ts0, localS, targetU);
+    } catch {
+      rawGround = safeCurH;
+    }
+  }
   const groundH = Number.isFinite(rawGround) ? rawGround : 0;
 
   const mode: 'walk' | 'fly' =
@@ -235,7 +267,7 @@ export function planWebMcpHabitatNavigation(
     const desiredH =
       input.altitudeM !== undefined
         ? Math.max(groundH + 2, input.altitudeM)
-        : Math.max(currentPos.h, groundH + 20);
+        : Math.max(safeCurH, groundH + 20);
     if (desiredH > maxFlyH) {
       targetH = round2(maxFlyH);
       clampedAltitude = true;

@@ -39,6 +39,19 @@ struct VsOut {
 const TAU: f32 = 6.28318530718;
 const INV_TAU: f32 = 0.15915494309;
 const PI: f32 = 3.14159265359;
+const SS_MAX_HDR: f32 = 32.0;
+
+// Metal-3-fast-math-safe ordered-comparison f32 hue-preserving HDR cap (maps NaN/neg -> 0, +Inf -> cap).
+fn clampSystemSpaceHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(SS_MAX_HDR, maxHdr, maxHdr >= 0.0 && maxHdr <= 64.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 65504.0), rgb.r >= 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 65504.0), rgb.g >= 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 65504.0), rgb.b >= 0.0);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
 
 @vertex
 fn vs(@builtin(vertex_index) idx: u32) -> VsOut {
@@ -212,7 +225,7 @@ fn shadeRingHit(
       let bandPairs = sys.habitatExt.y;
       let hullRibs = 0.84 + 0.16 * (0.5 + 0.5 * cos(zNorm * 36.0));
       let rimEdge = smoothstep(0.86, 0.99, abs(zNorm));
-      let sunSide = max(0.0, dot(normalize(p.xy), vec2<f32>(0.82, 0.57)));
+      let sunSide = max(0.0, dot(safeNormalize2(p.xy, vec2<f32>(1.0, 0.0)), vec2<f32>(0.82, 0.57)));
       if (bandPairs >= 0.5) {
         let sNorm = fract(theta * INV_TAU);
         let bandPhase = fract(sNorm * bandPairs);
@@ -254,8 +267,12 @@ fn shadeRingHit(
   let azn = ssf16(abs(zNorm));
   let rimAtmo = smoothstep(ssf16(0.75), ssf16(0.98), azn);
   let occH = ssf16(occ);
+  let starR = select(1.0, min(starCol.r, 64.0), starCol.r >= 0.0);
+  let starG = select(1.0, min(starCol.g, 64.0), starCol.g >= 0.0);
+  let starB = select(1.0, min(starCol.b, 64.0), starCol.b >= 0.0);
+  let safeStarCol = ssvec3(ssf16(starR), ssf16(starG), ssf16(starB));
   let dayColor =
-    surf * ssvec3(starCol) * (ssf16(1.35) * occH) +
+    surf * safeStarCol * (ssf16(1.35) * occH) +
     ssvec3(ssf16(0.16), ssf16(0.28), ssf16(0.48)) * (rimAtmo * ssf16(0.42) * occH);
   let nightColor =
     ssvec3(ssf16(0.008), ssf16(0.012), ssf16(0.022)) +
@@ -637,7 +654,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  return vec4<f32>(max(color, vec3<f32>(0.0)), blendAlpha);
+  return vec4<f32>(clampSystemSpaceHdr(color, SS_MAX_HDR), blendAlpha);
 }
 
 // Instanced additive beacon quad pass (`draw(6, 8)` in the same render pass): projects each active
@@ -742,5 +759,5 @@ fn fsBeacon(in: BeaconVsOut) -> @location(0) vec4<f32> {
   if (g <= 0.0) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(in.colAlpha.xyz * g, 0.0);
+  return vec4<f32>(clampSystemSpaceHdr(in.colAlpha.xyz * g, SS_MAX_HDR), 0.0);
 }

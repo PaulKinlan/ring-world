@@ -1,4 +1,5 @@
 // TypeScript loader, origin-wrapping utility, and reference mirrors for `wind.wgsl` (#162).
+import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import windWgslRaw from './wind.wgsl?raw';
 
 /** Raw WGSL source providing `windAt`, `windOffset`, `windTreeDisplacement`, and `windBladeDisplacement`. */
@@ -29,8 +30,11 @@ function safeFinite(v: number, fallback = 0): number {
 function wrapPeriod(v: number, period: number, invPeriod: number): number {
   if (!Number.isFinite(v)) return 0;
   const w = v - Math.floor(v * invPeriod) * period;
-  return Number.isFinite(w) && w >= 0 && w < period ? w : 0;
+  if (!Number.isFinite(w) || w < 0 || w >= period) return 0;
+  return w === 0 ? 0 : w;
 }
+
+const TILES_PER_WIND_PERIOD = WIND_PERIOD_M / TILE_BASE_M;
 
 /**
  * Wraps the floating origin's ring coordinates `(originS, originU)` in float64 modulo
@@ -40,6 +44,26 @@ function wrapPeriod(v: number, period: number, invPeriod: number): number {
 export function wrapWindOriginSU(originS: number, originU: number, out: Vec2Tuple): Vec2Tuple {
   out[0] = wrapPeriod(originS, WIND_PERIOD_M, INV_WIND_PERIOD_M);
   out[1] = wrapPeriod(originU, WIND_PERIOD_M, INV_WIND_PERIOD_M);
+  return out;
+}
+
+/**
+ * Overflow-safe `RingPos` wrapper modulo `WIND_PERIOD_M` (1,024 m) using `TILE_BASE_M` modular
+ * arithmetic so extreme tile indices (`ts0 = 5 * 2 ** 1018`) stay exact without `ts0 * TILE_BASE_M` overflow.
+ */
+export function wrapWindOriginPos(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>> & { readonly u: number },
+  out: Vec2Tuple,
+): Vec2Tuple {
+  const tileOffset =
+    Number.isFinite(pos.ts0) && Number.isInteger(TILES_PER_WIND_PERIOD) && TILES_PER_WIND_PERIOD > 0
+      ? floorMod(pos.ts0, TILES_PER_WIND_PERIOD) * TILE_BASE_M
+      : 0;
+  const sMod = Number.isFinite(pos.s)
+    ? wrapPeriod(tileOffset + pos.s, WIND_PERIOD_M, INV_WIND_PERIOD_M)
+    : 0;
+  out[0] = sMod;
+  out[1] = wrapPeriod(pos.u, WIND_PERIOD_M, INV_WIND_PERIOD_M);
   return out;
 }
 

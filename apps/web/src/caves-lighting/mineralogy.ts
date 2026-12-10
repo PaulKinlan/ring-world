@@ -1,7 +1,7 @@
 // M3/M5 Cavern Mineralogy Catalog (`26` curated generators + future `27+` fallback)
 // and O'Neill Option B `3L+3W` multi-tile `absS(pos)` glass-bay exclusion aligned 1:1
 // with `@arcward/worldgen` (`#3519`, `#5265`).
-import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   type CaveTheme,
   isCavePosInOneillWindow,
@@ -266,6 +266,59 @@ function humanizeGeneratorSlug(slug: string): string {
   return parts.map(titleCaseWord).join(' ');
 }
 
+function mulModFinite(a: number, b: number, mod: number): number {
+  const m = Math.abs(mod);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  const sign = a < 0 !== b < 0 ? -1 : 1;
+  const x = Math.abs(a) % m;
+  const y = Math.abs(b) % m;
+  if (x === 0 || y === 0) return 0;
+  if (x * y < 9e15) {
+    const r = (x * y) % m;
+    return r === 0 ? 0 : sign * r;
+  }
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/** Overflow-safe wrap of `pos` into `[0, circ)`, finite at `ts0 = 1e305`/`s = 1e308`, `-0 -> 0`. */
+export function wrapCaveMineralogyAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circ: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circ) ||
+    circ <= 0
+  ) {
+    return 0;
+  }
+  const safeTs0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  let wrapped: number;
+  if (Math.abs(safeTs0) <= 1e10 && Math.abs(safeS) <= 1e12) {
+    wrapped = floorMod(safeTs0 * TILE_BASE_M + safeS, circ);
+  } else {
+    const tileMod = floorMod(TILE_BASE_M, circ);
+    const tsPart = mulModFinite(safeTs0 % circ, tileMod, circ);
+    const sPart = safeS % circ;
+    wrapped = floorMod(tsPart + sPart, circ);
+  }
+  return !Number.isFinite(wrapped) || wrapped === 0 ? 0 : wrapped;
+}
+
 /**
  * Resolves curated cavern mineralogy & subterranean headlamp tint for all 24+ live
  * `@arcward/worldgen` generators (aligned with `#3519` `resolveCaveProfileForSpec`)
@@ -274,13 +327,17 @@ function humanizeGeneratorSlug(slug: string): string {
 export function resolveCaveMineralogy(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): CaveMineralogyProfile {
-  const worldgenProfile = resolveCaveProfileForSpec(spec);
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const worldgenProfile = resolveCaveProfileForSpec(safeSpec);
   const rawId =
-    typeof spec?.generator === 'string' && spec.generator.trim().length > 0
-      ? spec.generator.trim()
+    typeof safeSpec?.generator === 'string' && safeSpec.generator.trim().length > 0
+      ? safeSpec.generator.trim()
       : worldgenProfile.generatorId;
-  const exact = CAVE_MINERALOGY_PROFILES[rawId];
-  if (exact) return exact;
+  const normalizedKey = rawId.toLowerCase();
+  if (Object.hasOwn(CAVE_MINERALOGY_PROFILES, normalizedKey)) {
+    const exact = CAVE_MINERALOGY_PROFILES[normalizedKey];
+    if (exact) return exact;
+  }
   const biomeName = humanizeGeneratorSlug(rawId);
   return {
     generator: rawId,
@@ -299,6 +356,7 @@ export function resolveCaveMineralogy(
 export function resolveCavesOptionBPairCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 0;
   return optionBCaveWindowPairCount(spec);
 }
 
@@ -310,49 +368,50 @@ export function isCavePosOnOptionBWindow(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
   pos: Readonly<RingPos> | null | undefined,
 ): boolean {
-  if (!spec || !pos) return false;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos)
+  ) {
+    return false;
+  }
   return isCavePosInOneillWindow(spec, pos.ts0, pos.s);
 }
 
 /**
  * Classifies subterranean habitat context across O'Neill Option B `3L+3W` strips using
- * multi-tile `absS(pos)` + `floorMod`.
+ * overflow-safe multi-tile `wrapCaveMineralogyAbsS`.
  */
 export function classifyCaveOptionBHabitat(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
   pos: Readonly<RingPos> | null | undefined,
 ): CaveOptionBHabitatInfo {
-  const pairs = resolveCavesOptionBPairCount(spec);
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const pairs = resolveCavesOptionBPairCount(safeSpec);
   const circ =
-    typeof spec?.circumferenceM === 'number' &&
-    Number.isFinite(spec.circumferenceM) &&
-    spec.circumferenceM > 0
-      ? spec.circumferenceM
+    typeof safeSpec?.circumferenceM === 'number' &&
+    Number.isFinite(safeSpec.circumferenceM) &&
+    safeSpec.circumferenceM > 0
+      ? safeSpec.circumferenceM
       : 0;
-  if (pairs <= 0 || circ <= 0 || !pos) {
+  if (pairs <= 0 || circ <= 0 || !pos || typeof pos !== 'object' || Array.isArray(pos)) {
     return {
       optionBPairs: pairs,
       landStripIndex: 0,
       onOptionBWindow: false,
       anchorLabel:
-        spec?.ends === 'caps' && pairs === 0
+        safeSpec?.ends === 'caps' && pairs === 0
           ? "O'Neill Option A · Full-Hull Undercroft"
           : 'Open Ring Subterranean',
     };
   }
-  const sAbs = absS(pos);
-  if (!Number.isFinite(sAbs)) {
-    return {
-      optionBPairs: pairs,
-      landStripIndex: 1,
-      onOptionBWindow: false,
-      anchorLabel: `O'Neill ${pairs}L+${pairs}W · Land Strip 1/${pairs} Undercroft`,
-    };
-  }
-  const wrapped = floorMod(sAbs, circ);
+  const wrapped = wrapCaveMineralogyAbsS(pos, circ);
   const pairIdx = Math.floor((wrapped / circ) * pairs) % pairs;
   const landStripIndex = pairIdx + 1;
-  const onWindow = isCavePosOnOptionBWindow(spec, pos);
+  const onWindow = isCavePosOnOptionBWindow(safeSpec, pos);
   return {
     optionBPairs: pairs,
     landStripIndex,

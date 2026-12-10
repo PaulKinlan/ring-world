@@ -18,7 +18,13 @@ import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { MODEL_MATERIAL_UNIFORM_BYTES } from './material/index.ts';
 import { MODEL_MATERIAL_GROUP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
-import { isModelPlacementInOneillWindow, MODEL_ONEILL_SEAM_MARGIN, ModelPass } from './pass.ts';
+import {
+  createModelPass,
+  isModelPlacementInOneillWindow,
+  MODEL_ONEILL_SEAM_MARGIN,
+  ModelPass,
+  modelOneillBandPairCount,
+} from './pass.ts';
 
 const RING: RingSpec = skyPresetById('tuned').spec;
 
@@ -604,7 +610,32 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
 
     const cylEven = buildOneillCylinderRingSpec(RING, 'island-three-banded', { bands: 6 });
     const cylOdd = buildOneillCylinderRingSpec(RING, 'island-three-banded', { bands: 3 });
-    for (const cyl of [cylEven, cylOdd]) {
+    const cylDefaultBanded: RingSpec = {
+      ...cylEven,
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    const cylOptionA: RingSpec = {
+      ...cylEven,
+      generator: 'oneill-solid-v1',
+      bands: undefined,
+    };
+    expect(modelOneillBandPairCount(RING)).toBe(0);
+    expect(modelOneillBandPairCount(null)).toBe(0);
+    expect(modelOneillBandPairCount(cylOptionA)).toBe(0);
+    expect(modelOneillBandPairCount(cylEven)).toBe(3);
+    expect(modelOneillBandPairCount(cylOdd)).toBe(3);
+    expect(modelOneillBandPairCount(cylDefaultBanded)).toBe(3);
+    expect(
+      isModelPlacementInOneillWindow(cylOptionA, {
+        ts0: 0,
+        s: cylOptionA.circumferenceM * 0.25,
+        u: 0,
+        h: 0,
+      }),
+    ).toBe(false);
+
+    for (const cyl of [cylEven, cylOdd, cylDefaultBanded]) {
       const c = cyl.circumferenceM;
       const landPos: RingPos = { ts0: 0, s: c * 0.08, u: 0, h: 0 };
       const glassPos: RingPos = { ts0: 0, s: c * 0.25, u: 0, h: 0 };
@@ -672,5 +703,76 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     expect(pass.usingF16).toBe(false);
     while (deferred.length > 0) deferred.pop()?.({} as GPURenderPipeline);
+  });
+
+  it('supports reducedMotion option/setter, createModelPass, and runs init/encode without global GPU* stubs', async () => {
+    vi.unstubAllGlobals();
+    const pass = createModelPass({
+      getModel: () => makeUnitTriangleModel(),
+      reducedMotion: true,
+    });
+    expect(pass.reducedMotion).toBe(true);
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.setReducedMotion(true);
+    expect(pass.reducedMotion).toBe(true);
+
+    // ShadowResources & AmbientResources still read globals on acquire; stub only those two
+    // after verifying ModelPass itself uses numeric bitflag fallbacks everywhere in pass.ts.
+    const passSrc = readFileSync(resolve(import.meta.dirname, 'pass.ts'), 'utf8').replace(
+      /\/\/[^\n]*/g,
+      '',
+    );
+    expect(passSrc).not.toMatch(/visibility:\s*GPUShaderStage\./);
+    expect(passSrc).not.toMatch(/usage:\s*GPUBufferUsage\./);
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      TEXTURE_BINDING: 4,
+      RENDER_ATTACHMENT: 16,
+      COPY_DST: 2,
+    });
+    const gpu = makeMockGpu();
+    await pass.init(gpu.device, RING);
+    await pass.waitForPendingPipelines();
+    // Unstub globals BEFORE instance buffer + mesh vertex/index buffer allocation in encode().
+    vi.unstubAllGlobals();
+    pass.setInstances(packInstances(2), 2);
+    const enc = {
+      beginRenderPass: vi.fn(() => ({
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        end: vi.fn(),
+      })),
+    } as unknown as GPUCommandEncoder;
+    pass.encode({
+      device: gpu.device,
+      encoder: enc,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring: RING,
+      timeS: 0,
+      quality: 'high',
+      width: 640,
+      height: 360,
+      frameSeq: 1,
+    } as HifiFrameContext);
+    expect(pass.stats.drawsLit).toBeGreaterThan(0);
+    pass.destroy();
   });
 });

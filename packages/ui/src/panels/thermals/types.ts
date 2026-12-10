@@ -172,26 +172,31 @@ export function formatThermalSourceLabel(
 
 /** Compact secondary readout for glider soaring, vertical climb, or vacuum state. */
 export function formatAloftSubline(detail: RingThermalsHudDetail): string {
-  if (!detail || typeof detail !== 'object') return '';
-  if (detail.airDensity !== undefined && detail.airDensity <= 0) {
-    return detail.effectiveG !== undefined
-      ? `Vacuum · ${detail.effectiveG.toFixed(2)} g`
-      : 'Vacuum · no lift';
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return '';
+  const r = detail as unknown as Record<string, unknown>;
+  const airDensity = optionalClamped(own(r, 'airDensity'), 0, MAX_HUD_MAGNITUDE);
+  const effectiveG = optionalClamped(own(r, 'effectiveG'), 0, MAX_HUD_MAGNITUDE);
+  const gliding = own(r, 'gliding') === true;
+  const airspeedMps = optionalClamped(own(r, 'airspeedMps'), 0, MAX_HUD_MAGNITUDE);
+  const climbMps = optionalClamped(own(r, 'climbMps'), -100, 100);
+
+  if (airDensity !== undefined && airDensity <= 0) {
+    return effectiveG !== undefined ? `Vacuum · ${effectiveG.toFixed(2)} g` : 'Vacuum · no lift';
   }
-  if (detail.gliding) {
+  if (gliding) {
     const parts: string[] = ['Gliding'];
-    if (detail.airspeedMps !== undefined) {
-      parts.push(`${Math.round(detail.airspeedMps)} m/s`);
+    if (airspeedMps !== undefined) {
+      parts.push(`${Math.round(airspeedMps)} m/s`);
     }
-    if (detail.effectiveG !== undefined) {
-      parts.push(`${detail.effectiveG.toFixed(2)} g`);
+    if (effectiveG !== undefined) {
+      parts.push(`${effectiveG.toFixed(2)} g`);
     }
     return parts.join(' · ');
   }
-  if (detail.climbMps !== undefined && Math.abs(detail.climbMps) >= 0.2) {
-    const sign = detail.climbMps > 0 ? '+' : '';
-    const gPart = detail.effectiveG !== undefined ? ` · ${detail.effectiveG.toFixed(2)} g` : '';
-    return `Climb ${sign}${detail.climbMps.toFixed(1)} m/s${gPart}`;
+  if (climbMps !== undefined && Math.abs(climbMps) >= 0.2) {
+    const sign = climbMps > 0 ? '+' : '';
+    const gPart = effectiveG !== undefined ? ` · ${effectiveG.toFixed(2)} g` : '';
+    return `Climb ${sign}${climbMps.toFixed(1)} m/s${gPart}`;
   }
   return '';
 }

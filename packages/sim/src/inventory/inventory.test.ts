@@ -20,11 +20,16 @@ import {
   importWorldInventorySnapshot,
   inventoryEnabled,
   system as inventorySystem,
+  isInventoryPosOnOptionBWindow,
+  isInventoryRingBarren,
+  MAX_INVENTORY_IMPORT_SLOTS,
   resolveDugMaterialItemId,
+  resolveInventoryOptionBBandPairs,
   SIM_SURVIVAL_FLAG,
   salvageBuildersRuins,
   setInventoryEnabled,
   setInventorySheltered,
+  wrapInventoryAbsS,
 } from './index.ts';
 
 function makeRing() {
@@ -348,5 +353,92 @@ describe('sim/inventory (#1349)', () => {
     const totalW = recomputePackWeight(pack);
     expect(Number.isFinite(totalW)).toBe(true);
     expect(countPackItem(pack, 'soil')).toBe(0);
+  });
+
+  it('excludes Option B glass bays from digging/flora, blocks barren vacuum flora, and guards snapshot prototype/DoS/nullish inputs', async () => {
+    const { importInventorySnapshot } = await import('./pack.ts');
+    const base = makeRing();
+    const optionB = {
+      ...base,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionBDefaulted = { ...optionB, bands: undefined };
+    const optionBNaN = { ...optionB, bands: Number.NaN };
+    const optionA = { ...optionB, bands: 1, generator: 'oneill-banded-v1' as const };
+    const vacuumRing = { ...base, atmosphere: { ...base.atmosphere, density: 0 } };
+    const wreckedRing = { ...base, condition: 'wrecked' as const };
+
+    expect(resolveInventoryOptionBBandPairs(optionB)).toBe(3);
+    expect(resolveInventoryOptionBBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolveInventoryOptionBBandPairs(optionBNaN)).toBe(3);
+    expect(resolveInventoryOptionBBandPairs(optionA)).toBe(0);
+    expect(resolveInventoryOptionBBandPairs(base)).toBe(0);
+    expect(resolveInventoryOptionBBandPairs(null)).toBe(0);
+
+    expect(isInventoryRingBarren(vacuumRing)).toBe(true);
+    expect(isInventoryRingBarren(wreckedRing)).toBe(true);
+    expect(isInventoryRingBarren(base)).toBe(false);
+
+    const C = optionB.circumferenceM;
+    const periodM = C / 3;
+    const landAbsS = periodM * 0.25;
+    const glassAbsS = periodM * 0.75;
+    const landPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 0, h: 10 };
+    const glassPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 10 };
+
+    // 1. Standing on Option B glass bay blocks soil digging (foundation-unbreakable) & flora harvesting.
+    const wGlass = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wGlass, optionB, glassPos, [0, 0]);
+    expect(grantDugMaterial(wGlass, 'soil', 3)).toEqual({
+      granted: 0,
+      remainder: 3,
+      reason: 'foundation-unbreakable',
+    });
+    expect(harvestNativeFlora(wGlass, 'reed-fibre', 2)).toEqual({
+      granted: 0,
+      remainder: 2,
+      reason: 'unknown-item',
+    });
+
+    // Moving onto solid land strip restores digging & harvesting cleanly.
+    wGlass.view.pos = { ...landPos };
+    expect(grantDugMaterial(wGlass, 'soil', 3).granted).toBe(3);
+    expect(harvestNativeFlora(wGlass, 'reed-fibre', 2).granted).toBe(2);
+
+    // 2. Barren vacuum / wrecked rings block living flora harvesting while allowing builders' salvage.
+    const wVac = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wVac, vacuumRing, landPos, [0, 0]);
+    expect(harvestNativeFlora(wVac, 'native-fruit', 2)).toEqual({
+      granted: 0,
+      remainder: 2,
+      reason: 'unknown-item',
+    });
+    expect(salvageBuildersRuins(wVac, 'builder-alloy', 1).granted).toBe(1);
+
+    // 3. Overflow-safe wrap on huge safe-integer ts0 preserves exact Option B classification.
+    const tilesPerRing = Math.round(C / 64);
+    const hugeGlass = {
+      ts0: glassPos.ts0 + tilesPerRing * 1_000_000,
+      s: glassPos.s,
+      u: 0,
+      h: 10,
+    };
+    expect(Math.abs(wrapInventoryAbsS(hugeGlass, C) - glassAbsS)).toBeLessThan(1e-6);
+    expect(isInventoryPosOnOptionBWindow(optionB, hugeGlass)).toBe(true);
+
+    // 4. Snapshot import rejects prototype-inherited envelopes/entries and caps DoS slot scans.
+    const pack = createInventoryPack();
+    const inheritedSnap = Object.create({ v: 1, slots: [{ itemId: 'soil', count: 1 }] }) as unknown;
+    expect(importInventorySnapshot(pack, inheritedSnap)).toBe(false);
+    const inheritedSlot = Object.create({ itemId: 'soil', count: 2 }) as unknown;
+    expect(importInventorySnapshot(pack, { v: 1, slots: [inheritedSlot] })).toBe(true);
+    expect(pack.slots).toHaveLength(0);
+    const hugeSlots = new Array(MAX_INVENTORY_IMPORT_SLOTS + 50).fill(null);
+    hugeSlots[MAX_INVENTORY_IMPORT_SLOTS + 10] = { itemId: 'soil', count: 1 };
+    expect(importInventorySnapshot(pack, { v: 1, slots: hugeSlots })).toBe(true);
+    expect(pack.slots).toHaveLength(0);
+    expect(inventoryEnabled(null)).toBe(false);
   });
 });

@@ -108,21 +108,33 @@ function computeBounds(positions: Float32Array): ModelBounds {
   }
   if (positions.length === 0) return { min: [0, 0, 0], max: [0, 0, 0], radius: 0 };
   return {
-    min: [min[0] ?? 0, min[1] ?? 0, min[2] ?? 0],
-    max: [max[0] ?? 0, max[1] ?? 0, max[2] ?? 0],
+    min: [(min[0] ?? 0) + 0, (min[1] ?? 0) + 0, (min[2] ?? 0) + 0],
+    max: [(max[0] ?? 0) + 0, (max[1] ?? 0) + 0, (max[2] ?? 0) + 0],
     // Rounded up to float32 so the sphere surely holds every vertex.
     radius: Math.fround(maxR * (1 + 1e-6)),
   };
 }
 
 function checkLods(lods: readonly ModelLodRange[], indexCount: number, fail: (m: string) => never) {
+  if (!Array.isArray(lods)) fail('lods must be an array');
   if (lods.length < 1 || lods.length > MODEL_LOD_COUNT) {
     fail(`lods: expected 1 to ${MODEL_LOD_COUNT} levels, got ${lods.length}`);
   }
   lods.forEach((lod, i) => {
-    const { firstIndex: f, indexCount: c } = lod;
-    if (!Number.isInteger(f) || !Number.isInteger(c) || f < 0 || c <= 0 || f + c > indexCount) {
-      fail(`lod ${i}: range ${f}+${c} is outside the ${indexCount} indices`);
+    if (!isObject(lod)) fail(`lod ${i}: must be an object`);
+    const rec = lod as Record<string, unknown>;
+    const f = rec.firstIndex;
+    const c = rec.indexCount;
+    if (
+      typeof f !== 'number' ||
+      typeof c !== 'number' ||
+      !Number.isInteger(f) ||
+      !Number.isInteger(c) ||
+      f < 0 ||
+      c <= 0 ||
+      f + c > indexCount
+    ) {
+      fail(`lod ${i}: range ${String(f)}+${String(c)} is outside the ${indexCount} indices`);
     }
     if (f % 3 !== 0 || c % 3 !== 0) fail(`lod ${i}: range ${f}+${c} does not hold whole triangles`);
   });
@@ -141,8 +153,10 @@ export function encodeModelGlb(
   const fail = (message: string): never => {
     throw new RangeError(`encodeModelGlb: ${message}`);
   };
-  if (!mesh || typeof mesh !== 'object') fail('mesh must be an object');
+  if (!isObject(mesh)) fail('mesh must be an object');
   if (!(masks instanceof Uint8Array)) fail('masks must be a Uint8Array');
+  if (options !== undefined && !isObject(options)) fail('options must be an object');
+  const safeOpts = options ?? {};
   const { positions, normals, uvs, indices } = mesh;
   if (
     !(positions instanceof Float32Array) ||
@@ -180,7 +194,10 @@ export function encodeModelGlb(
       if (!Number.isFinite(arr[i])) fail(`${name}: value at ${i} is not finite`);
     }
   }
-  const lods = options.lods ?? [{ firstIndex: 0, indexCount: indices.length }];
+  const lods =
+    Object.hasOwn(safeOpts, 'lods') && safeOpts.lods !== undefined
+      ? safeOpts.lods
+      : [{ firstIndex: 0, indexCount: indices.length }];
   checkLods(lods, indices.length, fail);
 
   const stride = MODEL_VERTEX_LAYOUT.strideBytes;
@@ -218,6 +235,7 @@ export function encodeModelGlb(
   }
 
   const bounds = computeBounds(positions);
+  if (!Number.isFinite(bounds.radius)) fail('positions bounds radius overflows float32');
   const attributes: Record<string, number> = {};
   const accessors: Record<string, unknown>[] = MODEL_VERTEX_LAYOUT.attributes.map((a, i) => {
     const shape = ATTRIBUTE[a.name];
@@ -361,47 +379,65 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
   if (!isObject(json)) fail('JSON chunk is not an object');
   const gltf = json as Record<string, unknown>;
 
-  const asset = gltf.asset;
-  if (!isObject(asset) || asset.version !== '2.0') fail('asset.version is not "2.0"');
-  if (Array.isArray(gltf.extensionsRequired) && gltf.extensionsRequired.length > 0) {
-    fail(`required extension ${String(gltf.extensionsRequired[0])} is not supported`);
+  const asset = Object.hasOwn(gltf, 'asset') ? gltf.asset : undefined;
+  if (!isObject(asset) || !Object.hasOwn(asset, 'version') || asset.version !== '2.0') {
+    fail('asset.version is not "2.0"');
+  }
+  const extReq = Object.hasOwn(gltf, 'extensionsRequired') ? gltf.extensionsRequired : undefined;
+  if (Array.isArray(extReq) && extReq.length > 0) {
+    fail(`required extension ${String(extReq[0])} is not supported`);
   }
   for (const key of FORBIDDEN_TOP_LEVEL) {
-    if (Array.isArray(gltf[key]) && (gltf[key] as unknown[]).length > 0) {
+    const val = Object.hasOwn(gltf, key) ? gltf[key] : undefined;
+    if (Array.isArray(val) && val.length > 0) {
       fail(`has ${key}; the runtime subset has none (looks come from material ids and palettes)`);
     }
   }
-  const buffers = gltf.buffers;
+  const buffers = Object.hasOwn(gltf, 'buffers') ? gltf.buffers : undefined;
   if (!Array.isArray(buffers) || buffers.length !== 1) fail('expected exactly one buffer');
-  const buffer0 = (buffers as unknown[])[0];
-  if (!isObject(buffer0)) fail('buffer 0 is not an object');
-  if ((buffer0 as Record<string, unknown>).uri !== undefined)
+  const buffer0Raw = (buffers as unknown[])[0];
+  if (!isObject(buffer0Raw)) fail('buffer 0 is not an object');
+  const buffer0 = buffer0Raw as Record<string, unknown>;
+  if (Object.hasOwn(buffer0, 'uri') && buffer0.uri !== undefined) {
     fail('buffer 0 is external (has a uri)');
-  const buffer0ByteLength = (buffer0 as Record<string, unknown>).byteLength;
+  }
+  const buffer0ByteLengthRaw = Object.hasOwn(buffer0, 'byteLength')
+    ? buffer0.byteLength
+    : undefined;
   if (
-    typeof buffer0ByteLength !== 'number' ||
-    !Number.isInteger(buffer0ByteLength) ||
-    buffer0ByteLength < 0 ||
-    buffer0ByteLength > binLength
+    typeof buffer0ByteLengthRaw !== 'number' ||
+    !Number.isInteger(buffer0ByteLengthRaw) ||
+    buffer0ByteLengthRaw < 0 ||
+    buffer0ByteLengthRaw > binLength
   ) {
     fail('buffer 0 byteLength is invalid or longer than the BIN chunk');
   }
+  const buffer0ByteLength = buffer0ByteLengthRaw as number;
 
-  const meshes = gltf.meshes;
+  const meshes = Object.hasOwn(gltf, 'meshes') ? gltf.meshes : undefined;
   if (!Array.isArray(meshes) || meshes.length !== 1) fail('expected exactly one mesh');
-  const mesh = (meshes as unknown[])[0] as Record<string, unknown>;
-  const primitives = mesh.primitives;
+  const meshRaw = (meshes as unknown[])[0];
+  if (!isObject(meshRaw)) fail('mesh 0 is not an object');
+  const mesh = meshRaw as Record<string, unknown>;
+  const primitives = Object.hasOwn(mesh, 'primitives') ? mesh.primitives : undefined;
   if (!Array.isArray(primitives) || primitives.length !== 1) fail('expected exactly one primitive');
-  const prim = (primitives as unknown[])[0] as Record<string, unknown>;
-  if (prim.mode !== undefined && prim.mode !== TRIANGLES)
-    fail(`primitive mode ${prim.mode}, expected triangles (4)`);
-  if (prim.targets !== undefined) fail('morph targets are not supported');
-  if (prim.material !== undefined) fail('primitive has a material');
-  const attributes = prim.attributes as Record<string, unknown> | undefined;
-  if (!isObject(attributes)) fail('primitive has no attributes');
+  const primRaw = (primitives as unknown[])[0];
+  if (!isObject(primRaw)) fail('primitive 0 is not an object');
+  const prim = primRaw as Record<string, unknown>;
+  if (Object.hasOwn(prim, 'mode') && prim.mode !== undefined && prim.mode !== TRIANGLES)
+    fail(`primitive mode ${String(prim.mode)}, expected triangles (4)`);
+  if (Object.hasOwn(prim, 'targets') && prim.targets !== undefined)
+    fail('morph targets are not supported');
+  if (Object.hasOwn(prim, 'material') && prim.material !== undefined)
+    fail('primitive has a material');
+  const attributesRaw = Object.hasOwn(prim, 'attributes') ? prim.attributes : undefined;
+  if (!isObject(attributesRaw)) fail('primitive has no attributes');
+  const attributes = attributesRaw as Record<string, unknown>;
 
-  const accessors = (Array.isArray(gltf.accessors) ? gltf.accessors : []) as Accessor[];
-  const views = (Array.isArray(gltf.bufferViews) ? gltf.bufferViews : []) as BufferView[];
+  const rawAccessors = Object.hasOwn(gltf, 'accessors') ? gltf.accessors : undefined;
+  const rawViews = Object.hasOwn(gltf, 'bufferViews') ? gltf.bufferViews : undefined;
+  const accessors = (Array.isArray(rawAccessors) ? rawAccessors : []) as Accessor[];
+  const views = (Array.isArray(rawViews) ? rawViews : []) as BufferView[];
   const getView = (index: unknown, what: string): BufferView => {
     const v =
       typeof index === 'number' && Number.isInteger(index) && index >= 0 ? views[index] : undefined;
@@ -417,6 +453,7 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
       typeof len !== 'number' ||
       !Number.isInteger(len) ||
       len < 0 ||
+      off + len > buffer0ByteLength ||
       off + len > binLength
     ) {
       fail(`${what}: bufferView runs outside the BIN chunk`);
@@ -425,7 +462,7 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
   };
 
   const expected = new Set(MODEL_VERTEX_LAYOUT.attributes.map((a) => ATTRIBUTE[a.name].gltf));
-  for (const name of Object.keys(attributes as object)) {
+  for (const name of Object.keys(attributes)) {
     if (!expected.has(name)) fail(`unexpected attribute ${name}`);
   }
   const stride = MODEL_VERTEX_LAYOUT.strideBytes;
@@ -434,8 +471,10 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
   let count = -1;
   for (const a of MODEL_VERTEX_LAYOUT.attributes) {
     const shape = ATTRIBUTE[a.name];
-    const idx = (attributes as Record<string, unknown>)[shape.gltf];
-    if (typeof idx !== 'number') fail(`missing attribute ${shape.gltf}`);
+    const idx = Object.hasOwn(attributes, shape.gltf) ? attributes[shape.gltf] : undefined;
+    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0) {
+      fail(`missing attribute ${shape.gltf}`);
+    }
     const acc = accessors[idx as number];
     if (!isObject(acc)) fail(`${shape.gltf}: no such accessor ${String(idx)}`);
     const ac = acc as Accessor;
@@ -468,13 +507,20 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
   if (vBase % 4 !== 0) fail('vertex bufferView is not 4-byte aligned');
 
   // Levels of detail: from extras when present, else the primitive's own index accessor.
+  const meshExtras = Object.hasOwn(mesh, 'extras') ? mesh.extras : undefined;
   const extras =
-    isObject(mesh.extras) && isObject(mesh.extras.arcward) ? mesh.extras.arcward : undefined;
-  const firstIdx = prim.indices;
-  if (typeof firstIdx !== 'number') fail('primitive has no indices');
+    isObject(meshExtras) && Object.hasOwn(meshExtras, 'arcward') && isObject(meshExtras.arcward)
+      ? meshExtras.arcward
+      : undefined;
+  const firstIdx = Object.hasOwn(prim, 'indices') ? prim.indices : undefined;
+  if (typeof firstIdx !== 'number' || !Number.isInteger(firstIdx) || firstIdx < 0) {
+    fail('primitive has no indices');
+  }
   const indexAcc = accessors[firstIdx as number];
   if (!isObject(indexAcc)) fail(`indices: no such accessor ${String(firstIdx)}`);
   const ia = indexAcc as Accessor;
+  if (ia.sparse !== undefined) fail('indices: sparse accessors are not supported');
+  if (ia.normalized) fail('indices accessor must not be normalized');
   const wide = ia.componentType === COMPONENT.uint;
   if (!wide && ia.componentType !== COMPONENT.ushort) fail('indices are not uint16 or uint32');
   if (ia.type !== 'SCALAR') fail('indices accessor is not SCALAR');
@@ -495,11 +541,17 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
     fail('indices accessor byteOffset is invalid or unaligned');
   }
   let lods: ModelLodRange[];
-  if (extras && Array.isArray(extras.lods)) {
-    lods = (extras.lods as unknown[]).map((l, i) => {
+  const rawExtrasLods = extras && Object.hasOwn(extras, 'lods') ? extras.lods : undefined;
+  if (Array.isArray(rawExtrasLods)) {
+    lods = (rawExtrasLods as unknown[]).map((l, i) => {
       if (!isObject(l)) fail(`lod ${i} is not an object`);
-      const r = l as Record<string, unknown>;
-      return { firstIndex: Number(r.firstIndex), indexCount: Number(r.indexCount) };
+      const lr = l as Record<string, unknown>;
+      const f = Object.hasOwn(lr, 'firstIndex') ? lr.firstIndex : undefined;
+      const c = Object.hasOwn(lr, 'indexCount') ? lr.indexCount : undefined;
+      if (typeof f !== 'number' || typeof c !== 'number') {
+        fail(`lod ${i}: firstIndex and indexCount must be numbers`);
+      }
+      return { firstIndex: f as number, indexCount: c as number };
     });
   } else {
     lods = [{ firstIndex: iaByteOffset / indexSize, indexCount: ia.count ?? 0 }];
@@ -541,5 +593,7 @@ export function decodeModelGlb(input: Uint8Array | ArrayBuffer): DecodedModel {
     indices[i] = v;
   }
 
-  return { positions, normalsOct, uvs, masks, indices, lods, boundsM: computeBounds(positions) };
+  const boundsM = computeBounds(positions);
+  if (!Number.isFinite(boundsM.radius)) fail('positions bounds radius overflows float32');
+  return { positions, normalsOct, uvs, masks, indices, lods, boundsM };
 }

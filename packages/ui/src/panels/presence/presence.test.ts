@@ -33,7 +33,16 @@ describe('ui/panels/presence helpers', () => {
     expect(formatChordDistance(Number.NaN)).toBe('—');
 
     expect(formatActivityLabel('rally')).toBe('Rally Beacon');
+    expect(formatActivityLabel('unknown' as unknown as 'walking')).toBe('Exploring');
     expect(formatVisibilityLabel('stealth')).toBe('Stealth (hidden)');
     expect(formatVisibilityLabel('public')).toBe('Visible on ring');
+    expect(formatVisibilityLabel('unknown' as unknown as 'public')).toBe('Stealth (hidden)');
+
+    // Extreme angular offset and chord distance edge cases never emit Infinity or NaN.
+    expect(formatAngularOffsetDeg(1e308)).toBe('0°');
+    expect(formatAngularOffsetDeg(-1e308)).toBe('0°');
+    expect(formatChordDistance(999.9)).toBe('1.0 km');
+    expect(formatChordDistance(1e308)).not.toContain('NaN');
+    expect(formatChordDistance(1e308)).not.toContain('Infinity');
   });
 });

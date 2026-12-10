@@ -43,13 +43,46 @@ struct VOut {
 
 const LC_TAU: f32 = 6.283185307179586;
 const LC_SPOKES: u32 = 16u;
+const LC_HDR_CAP: f32 = 1.45;
+
+fn safeLenticularUnit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  if (!(len2 > 1e-8 && len2 <= 1e20)) {
+    return fallback;
+  }
+  return v * inverseSqrt(max(len2, 1e-8));
+}
+
+fn clampLenticularHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let cap = select(LC_HDR_CAP, maxHdr, maxHdr > 0.0 && maxHdr <= 16.0);
+  if (!(peak >= 0.0 && peak <= 1e6)) {
+    return vec3<f32>(0.0);
+  }
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return clean * scale;
+}
 
 @vertex
 fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) iid: u32,
 ) -> VOut {
+  var out: VOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.camRelPos = vec3<f32>(0.0);
+  out.normalAndRadius = lcvec4(lcf16(0.0));
+  out.uvAlphaPhase = lcvec4(lcf16(0.0));
+
   let inst = lcTiers[iid];
+  if (
+    !(inst.style.x > 0.003 && inst.style.x <= 2.0) ||
+    !(inst.radiiYaw.x > 0.0 && inst.radiiYaw.x <= 1e5) ||
+    !(inst.radiiYaw.y > 0.0 && inst.radiiYaw.y <= 1e5)
+  ) {
+    return out;
+  }
 
   let spoke = vid / 15u;
   let local = vid % 15u;
@@ -122,20 +155,19 @@ fn vs(
   let nZ = sqrt(max(0.12, 1.0 - r * r * 0.52));
   let nLen = inverseSqrt(max(1e-6, nS * nS + nU * nU + nZ * nZ));
 
-  var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.camRelPos = camRel;
   out.normalAndRadius = lcvec4(
-    lcf16(nS * nLen),
-    lcf16(nU * nLen),
-    lcf16(nZ * nLen),
-    lcf16(r),
+    lcf16(clamp(nS * nLen, -1.0, 1.0)),
+    lcf16(clamp(nU * nLen, -1.0, 1.0)),
+    lcf16(clamp(nZ * nLen, -1.0, 1.0)),
+    lcf16(clamp(r, 0.0, 1.0)),
   );
   out.uvAlphaPhase = lcvec4(
-    lcf16(cx),
-    lcf16(cy),
-    lcf16(inst.style.x),
-    lcf16(inst.style.y),
+    lcf16(clamp(cx, -1.0, 1.0)),
+    lcf16(clamp(cy, -1.0, 1.0)),
+    lcf16(clamp(inst.style.x, 0.0, 1.0)),
+    lcf16(fract(inst.style.y / LC_TAU) * LC_TAU),
   );
   return out;
 }
@@ -163,15 +195,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let normal = normalize(vec3<f32>(in.normalAndRadius.xyz));
-  let sunDir = lc.sunDir.xyz;
-  let sunVis = lc.sunDir.w;
-  let skyLight = lc.sunTintSky.w;
-  let alpenglow = lc.params.w;
+  let normal = safeLenticularUnit(vec3<f32>(in.normalAndRadius.xyz), vec3<f32>(0.0, 0.0, 1.0));
+  let sunDir = safeLenticularUnit(lc.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
+  let sunVis = clamp(lc.sunDir.w, 0.0, 1.0);
+  let skyLight = clamp(lc.sunTintSky.w, 0.0, 2.0);
+  let alpenglow = clamp(lc.params.w, 0.0, 1.0);
 
   // Algebraic Henyey-Greenstein forward Mie scatter (g = 0.62, zero power calls).
-  let viewLen2 = max(1e-6, dot(in.camRelPos, in.camRelPos));
-  let viewDir = in.camRelPos * inverseSqrt(viewLen2);
+  let viewDir = safeLenticularUnit(in.camRelPos, vec3<f32>(1.0, 0.0, 0.0));
   let cosSun = clamp(dot(viewDir, sunDir), -1.0, 1.0);
   let hgDenom = max(0.08, 1.3844 - 1.24 * cosSun);
   let hg = 0.6156 / (hgDenom * sqrt(hgDenom));
@@ -196,13 +227,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     lcvec3(lcf16(1.30), lcf16(0.64), lcf16(0.40)),
     aMix,
   );
-  let scatterAdd = scatterCol * lcf16(forwardScatter * (0.35 + 0.55 * rimWeight));
+  let scatterAdd = scatterCol * lcf16(clamp(forwardScatter * (0.35 + 0.55 * rimWeight), 0.0, 4.0));
 
-  let tint = lcvec3(lcf16(lc.sunTintSky.r), lcf16(lc.sunTintSky.g), lcf16(lc.sunTintSky.b));
-  let litScale = lcf16(0.22 + 0.78 * skyLight);
-  let rgb = min((baseCol + scatterAdd) * tint * litScale, lcvec3(lcf16(1.45)));
-  let a16 = lcf16(alpha);
+  let safeTint = clamp(lc.sunTintSky.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
+  let tint = lcvec3(lcf16(safeTint.r), lcf16(safeTint.g), lcf16(safeTint.b));
+  let litScale = lcf16(clamp(0.22 + 0.78 * skyLight, 0.0, 4.0));
+  let rawRgb = vec3<f32>((baseCol + scatterAdd) * tint * litScale);
+  let rgb = clampLenticularHdr(rawRgb, LC_HDR_CAP);
 
   // Premultiplied alpha output.
-  return vec4<f32>(vec3<f32>(rgb * a16), alpha);
+  return vec4<f32>(rgb * alpha, alpha);
 }

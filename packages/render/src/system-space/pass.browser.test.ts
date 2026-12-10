@@ -154,13 +154,15 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
     expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
     expect(diffPixels(inactiveShot.rgba, spaceShot.rgba)).toBeGreaterThan(2000);
 
-    // 3. Reduced motion freezes shadow-plate orbital phase identically over timeS changes.
+    // 3. Reduced motion freezes shadow-plate orbital phase identically over timeS changes & uploads 0 bytes steady-state.
     pass.setReducedMotion(true);
     view.set({ ts0: 0, s: 100, u: 0, h: 3.0, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 10 }, true);
     const frozenA = await captureFrame(r);
     view.set({ ts0: 0, s: 100, u: 0, h: 3.0, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 600 }, true);
     const frozenB = await captureFrame(r);
     expect(diffPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.stats.lastUsedF16).toBe(pass.usingF16);
 
     // 4. Active CPU render.frame encode budget check via @arcward/perfkit measureBudget.
     pass.setReducedMotion(false);

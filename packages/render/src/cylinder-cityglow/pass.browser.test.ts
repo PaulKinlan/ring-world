@@ -5,7 +5,13 @@ import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import { type CylinderCityglowPass, createCylinderCityglowPass, flag } from './pass.ts';
+import {
+  CYLINDER_CITYGLOW_SHADER_F16_WGSL,
+  CYLINDER_CITYGLOW_SHADER_WGSL,
+  type CylinderCityglowPass,
+  createCylinderCityglowPass,
+  flag,
+} from './pass.ts';
 
 function islandThreeRing(bands: 1 | 6, atmosDensity = 1.0): RingSpec {
   const base = debugRing();
@@ -240,8 +246,9 @@ describe('CylinderCityglowPass (WebGPU, ?flags=cylinder-cityglow)', () => {
       () => {
         renderer.frame();
       },
-      { rounds: 12, warmups: 4, pauseMs: 1 },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 12, warmups: 4, pauseMs: 1 },
     );
+    await renderer.device?.queue.onSubmittedWorkDone();
 
     console.info(
       `[cylinder-cityglow] 1080p high frame: ms=${bench.ms.toFixed(4)} ms, normalised=${bench.normalisedMs.toFixed(4)} ms, f16=${pass.usingF16}, software=${isSoftware}`,
@@ -249,5 +256,75 @@ describe('CylinderCityglowPass (WebGPU, ?flags=cylinder-cityglow)', () => {
     // Real Metal 3 budget: < 0.5 ms frame; generous 10x CI cap = 5.0 ms (50 ms on software WebGPU CI).
     expect(pass.lastDrawCalls).toBe(1);
     expect(bench.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
+  });
+
+  it('compiles prebuilt f32 & f16 WGSL cleanly on Metal 3, classifies defaulted Option B 3L+3W, and uploads 0 B on steady-state reducedMotion', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const hasF16 = adapter.features.has('shader-f16');
+    const device = await adapter.requestDevice({
+      requiredFeatures: hasF16 ? ['shader-f16'] : [],
+    });
+    try {
+      const f32Info = await device
+        .createShaderModule({ code: CYLINDER_CITYGLOW_SHADER_WGSL })
+        .getCompilationInfo();
+      expect(f32Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
+      if (hasF16) {
+        const f16Info = await device
+          .createShaderModule({ code: CYLINDER_CITYGLOW_SHADER_F16_WGSL })
+          .getCompilationInfo();
+        expect(f16Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
+      }
+    } finally {
+      device.destroy();
+    }
+
+    const defaultedOptB = {
+      ...islandThreeRing(6),
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    } as unknown as RingSpec;
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 20_480 / 12,
+        u: 0,
+        h: 40,
+        yaw: Math.PI * 0.45,
+        pitch: 0.35,
+        fovRad: 1.05,
+        timeS: 10,
+      },
+      true,
+    );
+
+    const pass = createCylinderCityglowPass({ reducedMotion: true });
+    pass.setDebugOverride({ daylight: 0.05, strength: 1.0 });
+    const renderer = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'cylinder-cityglow', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(renderer);
+    renderer.setRing(defaultedOptB);
+    await renderer.start();
+
+    const frame1 = await captureFrame(renderer);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastMode).toBe('option-b');
+    expect(pass.lastUsedF16).toBe(hasF16);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(sumFrame(frame1.rgba).lit).toBeGreaterThan(20);
+
+    view.set({ timeS: 5000 }, true);
+    const frame2 = await captureFrame(renderer);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(sumFrame(frame2.rgba).lit).toBe(sumFrame(frame1.rgba).lit);
   });
 });

@@ -1,6 +1,6 @@
 // Pure habitat-aware spatial cue radar, O'Neill Option B acoustic indicator, and category
 // filtering for Audio Compass v2 (`apps/web/src/audio-compass/`).
-import { absS, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   describeRelativeDirection,
   findNearestRingLandmark,
@@ -62,33 +62,101 @@ export function listAudioCompassGeneratorIds(): readonly string[] {
 
 /** Returns true when `id` has a curated soundscape profile (prototype-key safe). */
 export function hasCuratedAudioCompassGenerator(id: string | null | undefined): boolean {
-  return typeof id === 'string' && id.length > 0 && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, id);
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (trimmed.length === 0) return false;
+  return (
+    Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, trimmed) ||
+    Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, trimmed.toLowerCase())
+  );
 }
 
 /**
  * Normalizes O'Neill Option B land/window pair count (`even 6 -> 3`, `odd 3 -> 3`,
- * omitted `bands` on `ends: 'caps'` + `generator: 'oneill-banded-v1'` -> `3`; explicit
- * `bands: 1` Option A or open `ends !== 'caps'` rings -> `0`).
+ * omitted `bands` on `ends: 'caps'` + case-insensitive `generator: 'oneill-banded-v1'` -> `3`;
+ * explicit `bands: 1` Option A or open `ends !== 'caps'` rings -> `0`).
  */
 export function resolveAudioCompassOptionBBandPairs(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
     const n = Math.floor(spec.bands);
     if (n < 2) return 0;
-    return n % 2 === 0 ? Math.floor(n / 2) : n;
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
   }
-  return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/** Overflow-safe wrap of `pos` into `[0, circ)`, finite even at `ts0 = 1e305`, `-0 -> 0`. */
+export function wrapAudioCompassAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circ: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circ) ||
+    circ <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circ);
+    return w === 0 ? 0 : w;
+  }
+  const tileMod = floorMod(TILE_BASE_M, circ);
+  const tsPart = mulModFinite(ts0 % circ, tileMod, circ);
+  const sPart = s % circ;
+  const w = floorMod(tsPart + sPart, circ);
+  return !Number.isFinite(w) || w === 0 ? 0 : w;
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 /** Resolves a concise acoustic soundscape class label for any pluggable generator ID. */
 export function resolveAudioCompassSoundscapeClass(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): string {
-  const gen = typeof spec?.generator === 'string' ? spec.generator : '';
-  if (hasCuratedAudioCompassGenerator(gen)) {
-    return GENERATOR_SOUNDSCAPE_CLASSES[gen] as string;
+  const rawGen = typeof spec?.generator === 'string' ? spec.generator.trim() : '';
+  if (rawGen.length > 0 && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, rawGen)) {
+    return GENERATOR_SOUNDSCAPE_CLASSES[rawGen] as string;
+  }
+  const lowerGen = rawGen.toLowerCase();
+  if (lowerGen.length > 0 && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, lowerGen)) {
+    return GENERATOR_SOUNDSCAPE_CLASSES[lowerGen] as string;
   }
   if (spec?.ends === 'caps') {
     return resolveAudioCompassOptionBBandPairs(spec) > 0
@@ -210,20 +278,18 @@ export function parseAudioCompassShelterDetail(
   detail: Record<string, unknown> | null | undefined,
 ): AudioCompassShelterSignal | null {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const rawEnc = own(detail, 'enclosure');
+  const rawWarmth = own(detail, 'hearthWarmth');
+  const rawLit = own(detail, 'hearthLit');
   const enclosure =
-    typeof detail.enclosure === 'number' && Number.isFinite(detail.enclosure)
-      ? Math.max(0, Math.min(1, detail.enclosure))
-      : 0;
+    typeof rawEnc === 'number' && Number.isFinite(rawEnc) ? Math.max(0, Math.min(1, rawEnc)) : 0;
   const hearthWarmth =
-    typeof detail.hearthWarmth === 'number' && Number.isFinite(detail.hearthWarmth)
-      ? Math.max(0, Math.min(1, detail.hearthWarmth))
+    typeof rawWarmth === 'number' && Number.isFinite(rawWarmth)
+      ? Math.max(0, Math.min(1, rawWarmth))
       : 0;
-  const hearthLit =
-    typeof detail.hearthLit === 'boolean'
-      ? detail.hearthLit
-      : enclosure > 0.02 && hearthWarmth > 0.05;
+  const hearthLit = typeof rawLit === 'boolean' ? rawLit : enclosure > 0.02 && hearthWarmth > 0.05;
   if (enclosure <= 0.02 && !hearthLit) return null;
-  const rawMat = detail.dominantMaterial ?? detail.material;
+  const rawMat = own(detail, 'dominantMaterial') ?? own(detail, 'material');
   const material: 'timber' | 'stone' | 'composite' =
     rawMat === 'stone' || rawMat === 'composite' || rawMat === 'timber' ? rawMat : 'timber';
   return {
@@ -231,7 +297,7 @@ export function parseAudioCompassShelterDetail(
     hearthWarmth,
     hearthLit,
     material,
-    pressurized: Boolean(detail.pressurized),
+    pressurized: Boolean(own(detail, 'pressurized')),
   };
 }
 
@@ -242,17 +308,18 @@ export function parseAudioCompassBeaconDetail(
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) {
     return { active: true, distanceM: null, bearingRad: null };
   }
-  const active = typeof detail.active === 'boolean' ? detail.active : true;
+  const rawActive = own(detail, 'active');
+  const active = typeof rawActive === 'boolean' ? rawActive : true;
   if (!active) return null;
+  const rawDist = own(detail, 'distanceM');
+  const rawBearing = own(detail, 'bearingRad');
   const distanceM =
-    typeof detail.distanceM === 'number' &&
-    Number.isFinite(detail.distanceM) &&
-    detail.distanceM >= 0
-      ? Math.round(detail.distanceM)
+    typeof rawDist === 'number' && Number.isFinite(rawDist) && rawDist >= 0
+      ? Math.round(rawDist)
       : null;
   const bearingRad =
-    typeof detail.bearingRad === 'number' && Number.isFinite(detail.bearingRad)
-      ? normalizeAngleRad(detail.bearingRad)
+    typeof rawBearing === 'number' && Number.isFinite(rawBearing)
+      ? normalizeAngleRad(rawBearing)
       : null;
   return { active: true, distanceM, bearingRad };
 }
@@ -263,33 +330,32 @@ export function parseAudioCompassFaunaCallDetail(
   nowMs = 0,
 ): AudioCompassFaunaCallSignal | null {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
-  const rawKind = detail.kind;
+  const rawKind = own(detail, 'kind');
   const kind: 'beckon' | 'soothe' | 'scatter' | null =
     rawKind === 'beckon' || rawKind === 'soothe' || rawKind === 'scatter' ? rawKind : null;
   if (!kind) return null;
+  const rawResp = own(detail, 'responders');
+  const rawAffected = own(detail, 'affectedCount');
   const responders =
-    typeof detail.responders === 'number' &&
-    Number.isFinite(detail.responders) &&
-    detail.responders >= 0
-      ? Math.floor(detail.responders)
-      : typeof detail.affectedCount === 'number' &&
-          Number.isFinite(detail.affectedCount) &&
-          detail.affectedCount >= 0
-        ? Math.floor(detail.affectedCount)
+    typeof rawResp === 'number' && Number.isFinite(rawResp) && rawResp >= 0
+      ? Math.floor(rawResp)
+      : typeof rawAffected === 'number' && Number.isFinite(rawAffected) && rawAffected >= 0
+        ? Math.floor(rawAffected)
         : 0;
+  const rawDist = own(detail, 'distanceM');
   const distanceM =
-    typeof detail.distanceM === 'number' &&
-    Number.isFinite(detail.distanceM) &&
-    detail.distanceM >= 0
-      ? Math.round(detail.distanceM)
+    typeof rawDist === 'number' && Number.isFinite(rawDist) && rawDist >= 0
+      ? Math.round(rawDist)
       : null;
+  const rawBearing = own(detail, 'bearingRad');
   const bearingRad =
-    typeof detail.bearingRad === 'number' && Number.isFinite(detail.bearingRad)
-      ? normalizeAngleRad(detail.bearingRad)
+    typeof rawBearing === 'number' && Number.isFinite(rawBearing)
+      ? normalizeAngleRad(rawBearing)
       : null;
+  const rawTs = own(detail, 'tsMs');
   const tsMs =
-    typeof detail.tsMs === 'number' && Number.isFinite(detail.tsMs)
-      ? detail.tsMs
+    typeof rawTs === 'number' && Number.isFinite(rawTs)
+      ? rawTs
       : Number.isFinite(nowMs)
         ? nowMs
         : 0;
@@ -301,22 +367,22 @@ export function parseAudioCompassTransitRelayDetail(
   detail: Record<string, unknown> | null | undefined,
 ): AudioCompassTransitRelaySignal | null {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
-  const rawStage = detail.stage;
+  const rawStage = own(detail, 'stage');
   const stage: 'damaged' | 'salvaged' | 'online' =
     rawStage === 'online' || rawStage === 'salvaged' || rawStage === 'damaged'
       ? rawStage
       : 'online';
   const corridorKind: 'tube' | 'rim-wall' =
-    detail.corridorKind === 'rim-wall' ? 'rim-wall' : 'tube';
+    own(detail, 'corridorKind') === 'rim-wall' ? 'rim-wall' : 'tube';
+  const rawDist = own(detail, 'distanceM');
   const distanceM =
-    typeof detail.distanceM === 'number' &&
-    Number.isFinite(detail.distanceM) &&
-    detail.distanceM >= 0
-      ? Math.round(detail.distanceM)
+    typeof rawDist === 'number' && Number.isFinite(rawDist) && rawDist >= 0
+      ? Math.round(rawDist)
       : null;
+  const rawBearing = own(detail, 'bearingRad');
   const bearingRad =
-    typeof detail.bearingRad === 'number' && Number.isFinite(detail.bearingRad)
-      ? normalizeAngleRad(detail.bearingRad)
+    typeof rawBearing === 'number' && Number.isFinite(rawBearing)
+      ? normalizeAngleRad(rawBearing)
       : null;
   return { stage, corridorKind, distanceM, bearingRad };
 }
@@ -342,33 +408,36 @@ export function resolveAudioCompassHabitatStatus(
     | undefined,
   pos: Pick<RingPos, 'ts0' | 's' | 'u' | 'h'> | null | undefined,
 ): AudioCompassHabitatStatus {
-  const rawDensity = spec?.atmosphere?.density;
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const safePos = pos && typeof pos === 'object' && !Array.isArray(pos) ? pos : undefined;
+  const rawDensity = safeSpec?.atmosphere?.density;
   const airDensity =
     typeof rawDensity === 'number' && Number.isFinite(rawDensity)
       ? Math.max(0, Math.min(4, rawDensity))
       : 1;
   const isAirless = airDensity <= AUDIO_COMPASS_VACUUM_DENSITY;
-  const isWrecked = spec?.condition === 'wrecked';
+  const isWrecked =
+    typeof safeSpec?.condition === 'string' &&
+    safeSpec.condition.trim().toLowerCase() === 'wrecked';
   const isSilent = isAirless || isWrecked;
   const modeLabel = isAirless
     ? 'Airless Vacuum — Silent'
     : isWrecked
       ? 'Wrecked Hulk — Silent'
       : 'Atmospheric';
-  const soundscapeClass = resolveAudioCompassSoundscapeClass(spec);
+  const soundscapeClass = resolveAudioCompassSoundscapeClass(safeSpec);
 
-  const isCaps = spec?.ends === 'caps';
-  const bandPairs = resolveAudioCompassOptionBBandPairs(spec);
+  const isCaps = safeSpec?.ends === 'caps';
+  const bandPairs = resolveAudioCompassOptionBBandPairs(safeSpec);
   const hasBands =
     bandPairs > 0 &&
-    typeof spec?.circumferenceM === 'number' &&
-    Number.isFinite(spec.circumferenceM) &&
-    spec.circumferenceM > 0;
+    typeof safeSpec?.circumferenceM === 'number' &&
+    Number.isFinite(safeSpec.circumferenceM) &&
+    safeSpec.circumferenceM > 0;
 
-  if (hasBands && pos) {
-    const circ = spec.circumferenceM as number;
-    const rawS = absS(pos);
-    const wrappedS = ((rawS % circ) + circ) % circ;
+  if (hasBands && safePos) {
+    const circ = safeSpec.circumferenceM as number;
+    const wrappedS = wrapAudioCompassAbsS(safePos, circ);
     const stripCount = bandPairs * 2;
     const stripIdx = Math.floor((wrappedS / circ) * stripCount) % stripCount;
     const isWindow = stripIdx % 2 === 1;
@@ -420,24 +489,26 @@ export function parseAudioCompassWeatherDetail(
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) {
     return { ...EMPTY_AUDIO_COMPASS_WEATHER };
   }
+  const rawWind = own(detail, 'windSpeedMps');
   const windSpeedMps =
-    typeof detail.windSpeedMps === 'number' && Number.isFinite(detail.windSpeedMps)
-      ? Math.max(0, detail.windSpeedMps)
-      : 0;
+    typeof rawWind === 'number' && Number.isFinite(rawWind) ? Math.max(0, rawWind) : 0;
   let stormIntensity = 0;
-  if (typeof detail.stormIntensity === 'number' && Number.isFinite(detail.stormIntensity)) {
-    stormIntensity = Math.max(0, Math.min(1, detail.stormIntensity));
-  } else if (typeof detail.intensity === 'number' && Number.isFinite(detail.intensity)) {
-    stormIntensity = Math.max(0, Math.min(1, detail.intensity));
-  } else if (typeof detail.severity === 'string') {
-    const s = detail.severity.toLowerCase();
+  const rawStorm = own(detail, 'stormIntensity');
+  const rawInt = own(detail, 'intensity');
+  const rawSev = own(detail, 'severity');
+  if (typeof rawStorm === 'number' && Number.isFinite(rawStorm)) {
+    stormIntensity = Math.max(0, Math.min(1, rawStorm));
+  } else if (typeof rawInt === 'number' && Number.isFinite(rawInt)) {
+    stormIntensity = Math.max(0, Math.min(1, rawInt));
+  } else if (typeof rawSev === 'string') {
+    const s = rawSev.trim().toLowerCase();
     if (s === 'storm' || s === 'warning' || s === 'severe') stormIntensity = 0.85;
     else if (s === 'gale' || s === 'watch') stormIntensity = 0.5;
     else if (s === 'rain' || s === 'squall' || s === 'breeze') stormIntensity = 0.25;
   }
   const severity =
-    typeof detail.severity === 'string' && detail.severity.trim().length > 0
-      ? detail.severity.trim().toLowerCase()
+    typeof rawSev === 'string' && rawSev.trim().length > 0
+      ? rawSev.trim().toLowerCase()
       : stormIntensity >= 0.65
         ? 'storm'
         : stormIntensity >= 0.3
@@ -445,17 +516,18 @@ export function parseAudioCompassWeatherDetail(
           : windSpeedMps >= 12
             ? 'breeze'
             : 'clear';
+  const rawDist = own(detail, 'stormCellDistM');
   const stormCellDistM =
-    typeof detail.stormCellDistM === 'number' &&
-    Number.isFinite(detail.stormCellDistM) &&
-    detail.stormCellDistM >= 0
-      ? Math.round(detail.stormCellDistM)
+    typeof rawDist === 'number' && Number.isFinite(rawDist) && rawDist >= 0
+      ? Math.round(rawDist)
       : null;
+  const rawStormAz = own(detail, 'stormAzRad');
+  const rawWindDir = own(detail, 'windDirectionRad');
   const stormBearingRad =
-    typeof detail.stormAzRad === 'number' && Number.isFinite(detail.stormAzRad)
-      ? normalizeAngleRad(detail.stormAzRad)
-      : typeof detail.windDirectionRad === 'number' && Number.isFinite(detail.windDirectionRad)
-        ? normalizeAngleRad(detail.windDirectionRad)
+    typeof rawStormAz === 'number' && Number.isFinite(rawStormAz)
+      ? normalizeAngleRad(rawStormAz)
+      : typeof rawWindDir === 'number' && Number.isFinite(rawWindDir)
+        ? normalizeAngleRad(rawWindDir)
         : null;
 
   return {

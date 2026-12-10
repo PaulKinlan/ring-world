@@ -224,6 +224,7 @@ describe('LagoonMantaPass (WebGPU, ?flags=lagoon-manta)', () => {
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(60);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
 
     // 4. Night -> strict 0-draw skip & 0 changed pixels!
     pass.setReducedMotion(false);
@@ -304,6 +305,15 @@ describe('LagoonMantaPass (WebGPU, ?flags=lagoon-manta)', () => {
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-lagoon');
     expect(diffPixels(bare, winShot, 0)).toBe(0);
+
+    // Defaulted capped `oneill-banded-v1` (omitted `bands`) also excludes window strips with 0 draws
+    const { bands: _omitted, ...cylNoBands } = cyl;
+    r.setRing({ ...cylNoBands, generator: 'oneill-banded-v1' });
+    const defWinShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-lagoon');
+    expect(diffPixels(bare, defWinShot, 0)).toBe(0);
+    r.setRing(cyl);
 
     // High altitude (> 1200 m) -> exact 0 draws / 0 changed pixels
     view.set({ s: landCenterS, h: 1350 }, true);

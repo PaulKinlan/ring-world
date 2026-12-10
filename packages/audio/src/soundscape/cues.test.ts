@@ -167,4 +167,56 @@ describe('soundscape semantic cues', () => {
     // Clock rewinds below 10_000 -> cue must still emit cleanly instead of stalling until t >= 12_500.
     expect(evaluateSoundscapeCues(tracker, active, 500)).toHaveLength(1);
   });
+
+  it('suppresses phantom water-rush captions in dry vacuum while keeping underwater conduction and guarding Infinity/malformed inputs', () => {
+    const dryVacTracker = createSoundscapeCueTracker();
+    expect(
+      evaluateSoundscapeCues(
+        dryVacTracker,
+        { ...emptySoundscapeParams(), airDensity: 0, submerged: 0, waterProximity: 0.9 },
+        1_000,
+      ),
+    ).toHaveLength(0);
+
+    // Submerged water conduction still emits water-rush even without air above.
+    const subVacTracker = createSoundscapeCueTracker();
+    const subEvents = evaluateSoundscapeCues(
+      subVacTracker,
+      { ...emptySoundscapeParams(), airDensity: 0, submerged: 0.8, waterProximity: 0.9 },
+      1_000,
+    );
+    expect(subEvents.map((e) => e.kind)).toEqual(['water-rush']);
+
+    // Poisoned +Infinity fields never emit phantom cues.
+    const infTracker = createSoundscapeCueTracker();
+    expect(
+      evaluateSoundscapeCues(
+        infTracker,
+        {
+          ...emptySoundscapeParams(),
+          rimProximity: Number.POSITIVE_INFINITY,
+          enclosure: Number.POSITIVE_INFINITY,
+          dripActivity: Number.POSITIVE_INFINITY,
+          waterProximity: Number.POSITIVE_INFINITY,
+          waterfallProximity: Number.POSITIVE_INFINITY,
+          craftAirspeed: Number.POSITIVE_INFINITY,
+        },
+        1_000,
+      ),
+    ).toHaveLength(0);
+
+    // Malformed tracker or array params fail closed, and corrupted NaN lastEmittedMs self-heals.
+    expect(evaluateSoundscapeCues({} as never, emptySoundscapeParams(), 1_000)).toEqual([]);
+    expect(evaluateSoundscapeCues([] as never, emptySoundscapeParams(), 1_000)).toEqual([]);
+    expect(evaluateSoundscapeCues(infTracker, [] as never, 1_000)).toEqual([]);
+
+    const nanTracker = createSoundscapeCueTracker();
+    nanTracker.lastEmittedMs['rim-shear'] = Number.NaN;
+    const healed = evaluateSoundscapeCues(
+      nanTracker,
+      { ...emptySoundscapeParams(), rimProximity: 0.8 },
+      2_000,
+    );
+    expect(healed.map((e) => e.kind)).toContain('rim-shear');
+  });
 });

@@ -2,7 +2,13 @@
 // `packages/ui/src/panels/controls-hint/panel.ts` (#1955).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
-import panel, { CONTROLS_HINT_CSS, CONTROLS_HINT_STYLE_ID } from './panel.ts';
+import panel, {
+  CONTROLS_HINT_CSS,
+  CONTROLS_HINT_STYLE_ID,
+  HINTS_DISMISSED_KEY,
+  MAX_DISMISSED_STORAGE_CHARS,
+  parseDismissedHints,
+} from './panel.ts';
 
 class FakeNode {
   readonly ownerDocument: FakeDocument;
@@ -155,6 +161,8 @@ describe('controls-hint/panel (#1955)', () => {
     expect(CONTROLS_HINT_CSS).toContain('body.aw-clean .aw-panel.aw-p-controls-hint');
     expect(CONTROLS_HINT_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-controls-hint');
     expect(CONTROLS_HINT_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-controls-hint');
+    expect(CONTROLS_HINT_CSS).toContain('.aw-clean .aw-panel.aw-p-controls-hint');
+    expect(CONTROLS_HINT_CSS).toContain('overflow-wrap: anywhere');
     expect(CONTROLS_HINT_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = CONTROLS_HINT_CSS.slice(
       CONTROLS_HINT_CSS.indexOf('@media (forced-colors: active)'),
@@ -219,6 +227,94 @@ describe('controls-hint/panel (#1955)', () => {
     instA.destroy?.();
     expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).not.toBeNull();
     instB.destroy?.();
+    expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).toBeNull();
+  });
+
+  it('allow-lists dismissed hint IDs, rejects oversized storage payloads, and isolates throwing matchMedia', () => {
+    expect([...parseDismissedHints('look-up, bogus, __proto__, move , look-up')]).toEqual([
+      'look-up',
+      'move',
+    ]);
+    expect([...parseDismissedHints(null)]).toEqual([]);
+    expect([...parseDismissedHints('x'.repeat(MAX_DISMISSED_STORAGE_CHARS + 10))]).toEqual([]);
+
+    const doc = new FakeDocument();
+    doc.defaultView.matchMedia = () => {
+      throw new Error('matchMedia blocked');
+    };
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const store = new Map<string, string>([[HINTS_DISMISSED_KEY, 'look-up,unknown-garbage']]);
+    const el = doc.createElement('section');
+    doc.body.append(el);
+
+    const inst = panel.mount({
+      api: {
+        presets: [],
+        initial: BASE_STATE,
+        dev: false,
+        mobileLayout: true,
+        storage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => void store.set(k, v),
+        },
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+      },
+      state: BASE_STATE,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+
+    // Dismissing the next hint writes back only allow-listed IDs (drops unknown-garbage).
+    const dismiss = el.findAll((n) => n.getAttribute('data-action') === 'dismiss')[0];
+    dismiss?.click();
+    expect(store.get(HINTS_DISMISSED_KEY)).toBe('look-up,move');
+
+    expect(() => inst.destroy?.()).not.toThrow();
+    expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).toBeNull();
+  });
+
+  it('isolates throwing window addEventListener/removeEventListener without leaking ref-counted styles', () => {
+    const doc = new FakeDocument();
+    doc.defaultView.addEventListener = () => {
+      throw new Error('detached win addEventListener');
+    };
+    doc.defaultView.removeEventListener = () => {
+      throw new Error('detached win removeEventListener');
+    };
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const store = new Map<string, string>();
+    const el = doc.createElement('section');
+    doc.body.append(el);
+
+    const inst = panel.mount({
+      api: {
+        presets: [],
+        initial: BASE_STATE,
+        dev: false,
+        mobileLayout: true,
+        storage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => void store.set(k, v),
+        },
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+      },
+      state: BASE_STATE,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+
+    expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).not.toBeNull();
+    expect(() => inst.destroy?.()).not.toThrow();
     expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).toBeNull();
   });
 });

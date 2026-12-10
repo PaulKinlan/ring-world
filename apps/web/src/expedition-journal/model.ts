@@ -1,7 +1,7 @@
 // Pure wrap-safe odometer math, deterministic journey milestones, per-ring localStorage sync,
 // habitat/generator auto-stamped journal entries, 18-generator naming, search/filter, Markdown
 // export, and collision-free `Alt+Shift+1` hotkey guards (#3540, v2 #3927, v3).
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 
@@ -13,8 +13,106 @@ export const EXPEDITION_JOURNAL_STORAGE_KEY = 'arcward.journal.v1';
 /** Any single-tick displacement exceeding 500 m is treated as a teleport and ignored. */
 export const MAX_TELEPORT_STEP_M = 500;
 export const MAX_JOURNAL_ENTRIES = 100;
+/** Pre-`JSON.parse` byte/character cap for localStorage journal persistence to prevent DoS. */
+export const MAX_EXPEDITION_JOURNAL_STORAGE_BYTES = 131_072;
+/** Maximum persisted ring records kept in localStorage journal payloads. */
+export const MAX_EXPEDITION_JOURNAL_RINGS = 64;
+/** Maximum sanitized character length for dynamic labels in travelogues & entries. */
+export const MAX_EXPEDITION_JOURNAL_LABEL_CHARS = 96;
 const MAX_TICK_DT_S = 5;
 const MAX_NOTE_LENGTH = 240;
+
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
+export function sanitizeExpeditionText(
+  raw: unknown,
+  maxLen: number = MAX_EXPEDITION_JOURNAL_LABEL_CHARS,
+): string {
+  if (typeof raw !== 'string') return '';
+  let cleaned = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += ' ';
+    } else {
+      cleaned += raw[i];
+    }
+  }
+  const normalized = cleaned.replace(/\s+/g, ' ').trim();
+  return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
+}
+
+/** Validates an origin strictly as `http:` or `https:`, rejecting `javascript:`/`file:`/`data:`. */
+export function resolveExpeditionJournalOrigin(rawOrigin: unknown): string {
+  if (typeof rawOrigin !== 'string') return 'https://arcward.app';
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed === 'null') return 'https://arcward.app';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'https://arcward.app';
+    return parsed.origin === 'null' ? 'https://arcward.app' : parsed.origin;
+  } catch {
+    return 'https://arcward.app';
+  }
+}
+
+/** Validates a stored or supplied deep-link URL as `http(s):` or single-slash relative path. */
+export function sanitizeExpeditionDeepLinkUrl(rawUrl: unknown): string | undefined {
+  if (typeof rawUrl !== 'string') return undefined;
+  const trimmed = sanitizeExpeditionText(rawUrl, 512);
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Wraps `(pos.ts0, pos.s)` into `[0, circumferenceM)` without IEEE-754 overflow on huge `ts0`/`s`. */
+export function wrapExpeditionAbsS(
+  pos: RingPos | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(pos.ts0) && Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? floorMod(pos.ts0, tilesPerRing) * TILE_BASE_M
+      : 0;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circumferenceM) : 0;
+  const sWrapped = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const result = Number.isFinite(sum)
+    ? floorMod(sum, circumferenceM)
+    : floorMod(tileWrapped, circumferenceM);
+  return result === 0 ? 0 : result;
+}
+
+/** Overflow-safe signed delta along `s` preserving canonical `deltaPosS` on normal coordinates. */
+export function wrapExpeditionDeltaS(from: RingPos, to: RingPos, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const maxSafeTile = 1e11;
+  if (
+    Number.isFinite(from.ts0) &&
+    Number.isFinite(to.ts0) &&
+    Number.isFinite(from.s) &&
+    Number.isFinite(to.s) &&
+    Math.abs(from.ts0) <= maxSafeTile &&
+    Math.abs(to.ts0) <= maxSafeTile &&
+    Math.abs(from.s) <= circumferenceM * 4 &&
+    Math.abs(to.s) <= circumferenceM * 4
+  ) {
+    const fast = deltaPosS(from, to, circumferenceM);
+    if (Number.isFinite(fast)) return fast === 0 ? 0 : fast;
+  }
+  const a = wrapExpeditionAbsS(from, circumferenceM);
+  const b = wrapExpeditionAbsS(to, circumferenceM);
+  let d = floorMod(b - a, circumferenceM);
+  if (d > circumferenceM * 0.5) d -= circumferenceM;
+  return d === 0 ? 0 : d;
+}
 
 export type HabitatGeometryClass = 'Ringworld' | 'Island Three' | 'Rama';
 export type JournalFilterMode = 'all' | 'open-ring' | 'oneill' | 'pinned' | 'this-world';
@@ -27,7 +125,7 @@ export const JOURNAL_FILTER_MODES: readonly JournalFilterMode[] = [
   'this-world',
 ];
 
-/** Human-readable titles covering all 20 live `@arcward/worldgen` generators. */
+/** Human-readable titles covering all 26 live `@arcward/worldgen` generators. */
 export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'ring-v1': 'Classic Ringworld',
   'oneill-habitat-v1': "O'Neill Valley",
@@ -49,13 +147,30 @@ export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'cloud-forest-v1': 'Cloud Forest',
   'badlands-hoodoos-v1': 'Painted Badlands & Hoodoos',
   'glacial-lagoons-v1': 'Iceberg Glacial Lagoons',
+  'sea-stacks-v1': 'Sea Stacks',
+  'limestone-cenotes-v1': 'Limestone Cenotes',
+  'mangrove-deltas-v1': 'Mangrove Deltas',
+  'obsidian-steppes-v1': 'Obsidian Steppes',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjords',
+  'redwood-calderas-v1': 'Redwood Calderas',
 };
 
-/** Returns a human-readable generator label for any built-in or custom generator ID. */
+/** Prototype-safe check for whether `id` has a curated Expedition Journal generator label. */
+export function hasCuratedJournalGenerator(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const key = id.trim().toLowerCase();
+  if (!key) return false;
+  return Object.hasOwn(JOURNAL_GENERATOR_LABELS, key);
+}
+
+/** Returns a human-readable generator label for any built-in or custom generator ID (prototype-safe). */
 export function formatJournalGeneratorName(id: string | null | undefined): string {
   const key = typeof id === 'string' && id.trim().length > 0 ? id.trim() : 'ring-v1';
-  const known = JOURNAL_GENERATOR_LABELS[key];
-  if (known) return known;
+  const lowerKey = key.toLowerCase();
+  if (Object.hasOwn(JOURNAL_GENERATOR_LABELS, lowerKey)) {
+    const known = JOURNAL_GENERATOR_LABELS[lowerKey];
+    if (known) return known;
+  }
   const cleaned = key.replace(/-v\d+$/i, '');
   const words = cleaned
     .split(/[-_\s]+/)
@@ -236,18 +351,20 @@ export function resolveJournalGeneratorId(
 
 /**
  * Resolves O'Neill Option B band-pair count normalizing both even (`bands: 6`) and odd (`bands: 3`)
- * specs to `3` pairs (`6` alternating `3L+3W` strips); returns `0` for Open Rings & Option A.
+ * specs to `3` pairs (`6` alternating `3L+3W` strips); honors explicit Option A (`bands: 1` -> `0`)
+ * while defaulting omitted/non-finite `bands` on `oneill-banded-v1` to `3` pairs (`0` for Open Rings).
  */
 export function resolveJournalBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
     const rounded = Math.round(raw);
     return Math.min(12, rounded % 2 === 0 ? rounded / 2 : rounded);
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  if (resolveJournalGeneratorId(spec).toLowerCase() === 'oneill-banded-v1') return 3;
   return 0;
 }
 
@@ -280,16 +397,8 @@ export function resolveJournalStripLabel(
   const totalBands = pairs * 2;
   const circ =
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
-  const safePos: RingPos = {
-    ts0: Number.isFinite(pos?.ts0) ? (pos?.ts0 ?? 0) : 0,
-    s: Number.isFinite(pos?.s) ? (pos?.s ?? 0) : 0,
-    u: Number.isFinite(pos?.u) ? (pos?.u ?? 0) : 0,
-    h: Number.isFinite(pos?.h) ? (pos?.h ?? 0) : 0,
-  };
-  const rawS = absS(safePos);
-  const sAbs = Number.isFinite(rawS) ? rawS : 0;
-  const rawMod = floorMod(sAbs, circ);
-  const frac = Number.isFinite(rawMod) && rawMod >= 0 && rawMod < circ ? rawMod / circ : 0;
+  const wrapped = wrapExpeditionAbsS(pos, circ);
+  const frac = Number.isFinite(wrapped) && wrapped >= 0 && wrapped < circ ? wrapped / circ : 0;
   const idx = Math.floor(frac * totalBands) % totalBands;
   const num = Math.floor(idx / 2) + 1;
   return idx % 2 === 0 ? `Land Strip ${num}/${pairs}` : `Window Strip ${num}/${pairs}`;
@@ -316,23 +425,25 @@ export function createJournalEntry(input: CreateJournalEntryInput): ExpeditionJo
     h: Number.isFinite(pos?.h) ? pos.h : 0,
   };
   const rawAbs = absS(safePos);
-  const posS = Number.isFinite(rawAbs) ? rawAbs : 0;
+  const posS = Number.isFinite(rawAbs)
+    ? rawAbs
+    : Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+      ? wrapExpeditionAbsS(safePos, spec.circumferenceM)
+      : 0;
   const altitudeM = safePos.h;
   const gravityG = computeCylinderGravityG(spec, altitudeM);
   const ringKey = ringJournalKey(spec);
   const worldName =
-    typeof input.worldName === 'string' && input.worldName.trim().length > 0
-      ? input.worldName.trim()
-      : typeof spec.name === 'string' && spec.name.trim().length > 0
-        ? spec.name.trim()
-        : 'Arcward Ring';
-  const rawNote = typeof input.note === 'string' ? input.note.trim().slice(0, MAX_NOTE_LENGTH) : '';
+    sanitizeExpeditionText(input.worldName) || sanitizeExpeditionText(spec.name) || 'Arcward Ring';
+  const rawNote = sanitizeExpeditionText(input.note, MAX_NOTE_LENGTH);
   const note = rawNote.length > 0 ? rawNote : 'Waypoint logged';
   const createdAtMs = Number.isFinite(nowMs) && nowMs > 0 ? Math.trunc(nowMs) : 0;
+  const cleanId = sanitizeExpeditionText(input.id, 64);
   const id =
-    typeof input.id === 'string' && input.id.trim().length > 0
-      ? input.id.trim()
+    cleanId.length > 0
+      ? cleanId
       : `ej-${createdAtMs.toString(36)}-${Math.abs(Math.round(posS)).toString(36)}`;
+  const safeDeepLink = sanitizeExpeditionDeepLinkUrl(input.deepLinkUrl);
   return {
     id,
     ringKey,
@@ -347,10 +458,8 @@ export function createJournalEntry(input: CreateJournalEntryInput): ExpeditionJo
     posU: safePos.u,
     altitudeM,
     gravityG,
-    mode: typeof mode === 'string' && mode.trim() ? mode.trim() : 'walk',
-    ...(typeof input.deepLinkUrl === 'string' && input.deepLinkUrl.trim().length > 0
-      ? { deepLinkUrl: input.deepLinkUrl.trim() }
-      : {}),
+    mode: sanitizeExpeditionText(mode, 32) || 'walk',
+    ...(safeDeepLink ? { deepLinkUrl: safeDeepLink } : {}),
   };
 }
 
@@ -418,7 +527,7 @@ export function stepExpeditionRecord(
   let stepM = 0;
   let teleported = false;
   if (prevPos) {
-    const ds = deltaPosS(prevPos, pos, circ);
+    const ds = wrapExpeditionDeltaS(prevPos, pos, circ);
     const du = (Number.isFinite(pos.u) ? pos.u : 0) - (Number.isFinite(prevPos.u) ? prevPos.u : 0);
     const dh = altM - (Number.isFinite(prevPos.h) ? prevPos.h : 0);
     const dist = Math.hypot(ds, du, dh);
@@ -487,31 +596,32 @@ export function stepExpeditionRecord(
 }
 
 function sanitizeRecord(raw: unknown): ExpeditionRecord {
-  if (!raw || typeof raw !== 'object') return createEmptyExpeditionRecord();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return createEmptyExpeditionRecord();
   const o = raw as Record<string, unknown>;
+  const own = (k: string) => (Object.hasOwn(o, k) ? o[k] : undefined);
   const num = (v: unknown, min = 0) =>
     typeof v === 'number' && Number.isFinite(v) && v >= min ? v : min;
+  const rawMinG = own('minGravityG');
   const minGravityG =
-    typeof o.minGravityG === 'number' && Number.isFinite(o.minGravityG) && o.minGravityG >= 0
-      ? o.minGravityG
-      : null;
+    typeof rawMinG === 'number' && Number.isFinite(rawMinG) && rawMinG >= 0 ? rawMinG : null;
   const milestones: Partial<Record<ExpeditionMilestoneId, number>> = {};
-  if (o.milestones && typeof o.milestones === 'object') {
-    const src = o.milestones as Record<string, unknown>;
+  const rawMs = own('milestones');
+  if (rawMs && typeof rawMs === 'object' && !Array.isArray(rawMs)) {
+    const src = rawMs as Record<string, unknown>;
     for (const def of EXPEDITION_MILESTONES) {
-      const ts = src[def.id];
+      const ts = Object.hasOwn(src, def.id) ? src[def.id] : undefined;
       if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
         milestones[def.id] = ts;
       }
     }
   }
+  const rawPeakAlt = own('peakAltitudeM');
   return {
-    walkDistanceM: num(o.walkDistanceM),
-    flightDistanceM: num(o.flightDistanceM),
-    peakAltitudeM:
-      typeof o.peakAltitudeM === 'number' && Number.isFinite(o.peakAltitudeM) ? o.peakAltitudeM : 0,
-    peakSpeedMps: num(o.peakSpeedMps),
-    timeExploringS: num(o.timeExploringS),
+    walkDistanceM: num(own('walkDistanceM')),
+    flightDistanceM: num(own('flightDistanceM')),
+    peakAltitudeM: typeof rawPeakAlt === 'number' && Number.isFinite(rawPeakAlt) ? rawPeakAlt : 0,
+    peakSpeedMps: num(own('peakSpeedMps')),
+    timeExploringS: num(own('timeExploringS')),
     minGravityG,
     milestones,
   };
@@ -541,53 +651,53 @@ export function mergeExpeditionRecords(a: ExpeditionRecord, b: ExpeditionRecord)
   };
 }
 
+function isSafeRingStoreKey(key: string): boolean {
+  const trimmed = key.trim();
+  return (
+    trimmed.length > 0 &&
+    trimmed.length <= 128 &&
+    trimmed !== '__proto__' &&
+    trimmed !== 'constructor' &&
+    trimmed !== 'prototype'
+  );
+}
+
 function sanitizeEntry(raw: unknown): ExpeditionJournalEntry | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  const id = typeof o.id === 'string' && o.id.trim().length > 0 ? o.id.trim() : '';
-  const ringKey =
-    typeof o.ringKey === 'string' && o.ringKey.trim().length > 0 ? o.ringKey.trim() : '';
+  const own = (k: string) => (Object.hasOwn(o, k) ? o[k] : undefined);
+  const id = sanitizeExpeditionText(own('id'), 64);
+  const ringKey = sanitizeExpeditionText(own('ringKey'), 128);
   if (!id || !ringKey) return null;
+  const rawHab = own('habitatClass');
   const habitatClass: HabitatGeometryClass =
-    o.habitatClass === 'Island Three' || o.habitatClass === 'Rama' ? o.habitatClass : 'Ringworld';
+    rawHab === 'Island Three' || rawHab === 'Rama' ? rawHab : 'Ringworld';
+  const rawGrav = own('gravityG');
   const gravityG =
-    typeof o.gravityG === 'number' && Number.isFinite(o.gravityG) && o.gravityG >= 0
-      ? o.gravityG
-      : null;
-  const deepLinkUrl =
-    typeof o.deepLinkUrl === 'string' && o.deepLinkUrl.trim().length > 0
-      ? o.deepLinkUrl.trim()
-      : undefined;
+    typeof rawGrav === 'number' && Number.isFinite(rawGrav) && rawGrav >= 0 ? rawGrav : null;
+  const deepLinkUrl = sanitizeExpeditionDeepLinkUrl(own('deepLinkUrl'));
+  const rawCreated = own('createdAtMs');
+  const rawPosS = own('posS');
+  const rawPosU = own('posU');
+  const rawAlt = own('altitudeM');
   return {
     id,
     ringKey,
-    worldName:
-      typeof o.worldName === 'string' && o.worldName.trim().length > 0
-        ? o.worldName.trim()
-        : 'Arcward Ring',
+    worldName: sanitizeExpeditionText(own('worldName')) || 'Arcward Ring',
     createdAtMs:
-      typeof o.createdAtMs === 'number' && Number.isFinite(o.createdAtMs) && o.createdAtMs >= 0
-        ? Math.trunc(o.createdAtMs)
+      typeof rawCreated === 'number' && Number.isFinite(rawCreated) && rawCreated >= 0
+        ? Math.trunc(rawCreated)
         : 0,
-    note:
-      typeof o.note === 'string' && o.note.trim().length > 0
-        ? o.note.trim().slice(0, MAX_NOTE_LENGTH)
-        : 'Waypoint logged',
-    pinned: Boolean(o.pinned),
-    generator:
-      typeof o.generator === 'string' && o.generator.trim().length > 0
-        ? o.generator.trim()
-        : 'ring-v1',
+    note: sanitizeExpeditionText(own('note'), MAX_NOTE_LENGTH) || 'Waypoint logged',
+    pinned: own('pinned') === true,
+    generator: sanitizeExpeditionText(own('generator'), 64) || 'ring-v1',
     habitatClass,
-    stripLabel:
-      typeof o.stripLabel === 'string' && o.stripLabel.trim().length > 0
-        ? o.stripLabel.trim()
-        : null,
-    posS: typeof o.posS === 'number' && Number.isFinite(o.posS) ? o.posS : 0,
-    posU: typeof o.posU === 'number' && Number.isFinite(o.posU) ? o.posU : 0,
-    altitudeM: typeof o.altitudeM === 'number' && Number.isFinite(o.altitudeM) ? o.altitudeM : 0,
+    stripLabel: sanitizeExpeditionText(own('stripLabel'), 64) || null,
+    posS: typeof rawPosS === 'number' && Number.isFinite(rawPosS) ? rawPosS : 0,
+    posU: typeof rawPosU === 'number' && Number.isFinite(rawPosU) ? rawPosU : 0,
+    altitudeM: typeof rawAlt === 'number' && Number.isFinite(rawAlt) ? rawAlt : 0,
     gravityG,
-    mode: typeof o.mode === 'string' && o.mode.trim().length > 0 ? o.mode.trim() : 'walk',
+    mode: sanitizeExpeditionText(own('mode'), 32) || 'walk',
     ...(deepLinkUrl ? { deepLinkUrl } : {}),
   };
 }
@@ -619,23 +729,38 @@ export function mergeJournalEntries(
 export function loadJournalStore(
   storage: Pick<Storage, 'getItem'> | null | undefined,
 ): ExpeditionStorePayload {
-  if (!storage || typeof storage.getItem !== 'function') return { v: 1, rings: {}, entries: [] };
+  const emptyRings = Object.create(null) as Record<string, ExpeditionRecord>;
+  if (!storage || typeof storage.getItem !== 'function') {
+    return { v: 1, rings: emptyRings, entries: [] };
+  }
   try {
     const raw = storage.getItem(EXPEDITION_JOURNAL_STORAGE_KEY);
-    if (!raw) return { v: 1, rings: {}, entries: [] };
+    if (!raw || raw.length > MAX_EXPEDITION_JOURNAL_STORAGE_BYTES) {
+      return { v: 1, rings: emptyRings, entries: [] };
+    }
     const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object') return { v: 1, rings: {}, entries: [] };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { v: 1, rings: emptyRings, entries: [] };
+    }
     const rec = parsed as Record<string, unknown>;
-    const ringsRaw = rec.rings;
-    const rings: Record<string, ExpeditionRecord> = {};
-    if (ringsRaw && typeof ringsRaw === 'object') {
+    const ringsRaw = Object.hasOwn(rec, 'rings') ? rec.rings : undefined;
+    const rings: Record<string, ExpeditionRecord> = Object.create(null) as Record<
+      string,
+      ExpeditionRecord
+    >;
+    if (ringsRaw && typeof ringsRaw === 'object' && !Array.isArray(ringsRaw)) {
+      let ringCount = 0;
       for (const [k, val] of Object.entries(ringsRaw as Record<string, unknown>)) {
-        if (k.trim()) rings[k] = sanitizeRecord(val);
+        if (ringCount >= MAX_EXPEDITION_JOURNAL_RINGS) break;
+        if (!Object.hasOwn(ringsRaw, k) || !isSafeRingStoreKey(k)) continue;
+        rings[k] = sanitizeRecord(val);
+        ringCount += 1;
       }
     }
     const entries: ExpeditionJournalEntry[] = [];
-    if (Array.isArray(rec.entries)) {
-      for (const rawEntry of rec.entries) {
+    const rawEntries = Object.hasOwn(rec, 'entries') ? rec.entries : undefined;
+    if (Array.isArray(rawEntries)) {
+      for (const rawEntry of rawEntries) {
         const clean = sanitizeEntry(rawEntry);
         if (clean) entries.push(clean);
         if (entries.length >= MAX_JOURNAL_ENTRIES) break;
@@ -644,7 +769,7 @@ export function loadJournalStore(
     entries.sort((x, y) => y.createdAtMs - x.createdAtMs);
     return { v: 1, rings, entries };
   } catch {
-    return { v: 1, rings: {}, entries: [] };
+    return { v: 1, rings: emptyRings, entries: [] };
   }
 }
 

@@ -4,7 +4,71 @@
 // distant terrain edges.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
-import { windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+
+/** Hue-preserving HDR radiance cap enforced on overview horizon skirt fragments. */
+export const SKIRT_HDR_CAP = 8;
+
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+function isDefaultedBandedOneill(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): boolean {
+  if (!ring || !isCappedCylinder(ring)) return false;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const missingBands =
+    rawBands === undefined ||
+    rawBands === null ||
+    (typeof rawBands === 'number' && !Number.isFinite(rawBands));
+  if (!missingBands) return false;
+  const gen = 'generator' in ring ? ring.generator : undefined;
+  return typeof gen === 'string' && gen.trim().toLowerCase() === 'oneill-banded-v1';
+}
+
+/**
+ * Number of O'Neill Option B `(land + window)` strip pairs for the horizon overview skirt.
+ * Handles explicit `bands` (`6` -> `3` pairs, odd `3` -> `3` pairs) as well as defaulted
+ * `ends: 'caps'` + `generator: 'oneill-banded-v1'` specs where `bands` is omitted or non-finite (`3` pairs).
+ * Returns `0` for open rings and Option A continuous-land cylinders.
+ */
+export function horizonSkirtOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!isCappedCylinder(ring)) return 0;
+  if (isDefaultedBandedOneill(ring)) {
+    return windowBandPairCount(DEFAULT_BANDED_STRIP);
+  }
+  return windowBandPairCount(ring);
+}
+
+/**
+ * Multi-tile wrap-safe and overflow-safe O'Neill Option B glass-bay predicate matching `oneill-banded-v1`
+ * via `ringFraction(pos.ts0, pos.s, ring.circumferenceM)`.
+ */
+export function isHorizonSkirtPosInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = horizonSkirtOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    return false;
+  }
+  const sNorm = ringFraction(pos.ts0, pos.s, C);
+  if (isDefaultedBandedOneill(ring)) {
+    return isOneillWindowStrip(DEFAULT_BANDED_STRIP, sNorm);
+  }
+  return isOneillWindowStrip(ring, sNorm);
+}
 
 /** Feature flag gating OverviewSkirtPass during rollout (`?flags=overview-skirt`). */
 export const SKIRT_FLAG = 'overview-skirt';
@@ -162,7 +226,7 @@ export function packSkirtUniforms(
   out[19] = 1 / range.outerM;
   // band: x = Option B O'Neill window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6)
   //       y = nearFloorH (m), z = nearReleaseM (m), w = 1 when terrain-aware near clamp is active
-  out[20] = windowBandPairCount(ring);
+  out[20] = horizonSkirtOneillBandPairCount(ring);
   const rawFloorH = terrain?.nearFloorH;
   const rawReleaseM = terrain?.nearReleaseM;
   if (

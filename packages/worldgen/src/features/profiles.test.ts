@@ -1,6 +1,6 @@
 // Tests for O'Neill Option B glass-strip + seam-margin landmark exclusion, pluggable generator
 // terrain dispatch, and tailored non-`'ring-v1'` feature profiles (`packages/worldgen/src/features/`).
-import { TILE_BASE_M } from '@arcward/core';
+import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -16,8 +16,10 @@ import {
   isFeaturePosInOneillOptionBWindow,
   isFeatureSpanEntirelyInOptionBWindow,
   listGeneratorFeatureProfiles,
+  MAX_FEATURE_OPTION_B_PAIRS,
   resolveFeatureOptionBBandPairs,
   resolveFeatureProfileForSpec,
+  wrapFeatureAbsS,
 } from './profiles.ts';
 import { sectorFeatures } from './sector.ts';
 import { featuresNear } from './walking.ts';
@@ -304,5 +306,43 @@ describe('pluggable world generator feature grounding & tailored landform profil
       `[worldgen-features-profiles] optionB(4096)=${checkM.normalisedMs.toFixed(4)}ms (factor=${checkM.runnerFactor.toFixed(2)}), glassFeaturesNear=${perCallMs.toFixed(4)}ms/call`,
     );
     expect(perCallMs).toBeLessThan(2.0);
+  });
+
+  it('blocks prototype-key leaks, guards non-finite bandPairs, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    for (const bad of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      expect(getGeneratorFeatureProfile(bad)).toBeNull();
+    }
+    expect(getGeneratorFeatureProfile('  BIOLUMINESCENT-FJORDS-V1  ')?.id).toBe(
+      'bioluminescent-fjords-v1',
+    );
+    expect(resolveFeatureProfileForSpec([] as unknown as RingSpec)).toBeNull();
+
+    expect(MAX_FEATURE_OPTION_B_PAIRS).toBe(12);
+    expect(resolveFeatureOptionBBandPairs({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_FEATURE_OPTION_B_PAIRS,
+    );
+    expect(
+      resolveFeatureOptionBBandPairs({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' }),
+    ).toBe(3);
+    expect(resolveFeatureOptionBBandPairs([] as unknown as RingSpec)).toBe(0);
+    expect(isFeaturePhaseInOptionBWindow(0.75, Number.NaN)).toBe(false);
+    expect(isFeatureSpanEntirelyInOptionBWindow(0, 100, 20_480, Number.POSITIVE_INFINITY)).toBe(
+      false,
+    );
+
+    const spec = ringSpecFromName('feat-extreme-ts0', cylinderPresets.islandThreeBanded).spec;
+    const C = spec.circumferenceM;
+    const wrapped = wrapFeatureAbsS(1e305, 8, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(Object.is(wrapFeatureAbsS(0, -0, C), 0)).toBe(true);
+    expect(isFeaturePosInOneillOptionBWindow(spec, { ts0: 1e305, s: C / 12 - wrapped + 8 })).toBe(
+      false,
+    );
+    expect(
+      isFeaturePosInOneillOptionBWindow(spec, { ts0: 1e305, s: (3 * C) / 12 - wrapped + 8 }),
+    ).toBe(true);
+    expect(isFeaturePosInOneillOptionBWindow(spec, [] as unknown as RingPos)).toBe(true);
   });
 });

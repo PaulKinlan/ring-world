@@ -16,8 +16,11 @@ const STYLE_ATTR = 'data-aw-survival-field-style';
 export const SURVIVAL_FIELD_HUD_CSS = `
 .aw-sf-trigger {
   position: fixed;
-  top: 12px;
-  right: 176px;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
   z-index: 14;
   appearance: none;
   border: 1px solid rgba(148, 163, 184, 0.52);
@@ -30,38 +33,43 @@ export const SURVIVAL_FIELD_HUD_CSS = `
   font-weight: 700;
   cursor: pointer;
   min-height: 32px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .aw-sf-trigger:hover {
   background: rgba(20, 32, 48, 0.98);
   border-color: #7dd3fc;
 }
+:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-first-light:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-live-presence:not([hidden]))) .aw-sf-trigger,
 :where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger {
-  right: 316px;
+  top: 108px;
 }
-:where(body:has(.aw-live-presence:not([hidden]))) .aw-sf-trigger {
-  right: 380px;
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger {
+  top: 152px;
 }
-:where(body:has(.aw-mcpc-trigger:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-sf-trigger {
-  right: 520px;
-}
-@media (max-width: 980px) {
-  .aw-sf-trigger {
-    top: 60px;
-    right: 14px;
-  }
-  :where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger,
-  :where(body:has(.aw-live-presence:not([hidden]))) .aw-sf-trigger,
-  :where(body:has(.aw-mcpc-trigger:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-sf-trigger {
-    right: 14px;
-  }
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger,
+:where(body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-sf-trigger {
+  top: 196px;
 }
 html.aw-clean .aw-sf-trigger,
 body.aw-clean .aw-sf-trigger,
 .aw-clean .aw-sf-trigger,
+.aw-ui.aw-clean .aw-sf-trigger,
 body:has(.aw-ui.aw-clean) .aw-sf-trigger,
 html.aw-clean dialog.aw-sf-dialog,
 body.aw-clean dialog.aw-sf-dialog,
 .aw-clean dialog.aw-sf-dialog,
+.aw-ui.aw-clean dialog.aw-sf-dialog,
 body:has(.aw-ui.aw-clean) dialog.aw-sf-dialog {
   display: none;
 }
@@ -73,7 +81,9 @@ body:has(.aw-ui.aw-clean) dialog.aw-sf-dialog {
   outline-offset: 2px;
 }
 dialog.aw-sf-dialog {
+  box-sizing: border-box;
   width: min(600px, calc(100vw - 28px));
+  max-width: calc(100vw - 20px);
   max-height: calc(100dvh - 140px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -84,6 +94,13 @@ dialog.aw-sf-dialog {
   padding: 16px;
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+}
+@media (max-width: 600px) {
+  dialog.aw-sf-dialog {
+    width: min(600px, calc(100vw - 20px));
+    padding: 12px;
+    max-height: calc(100dvh - 80px);
+  }
 }
 dialog.aw-sf-dialog::backdrop {
   background: rgba(2, 6, 14, 0.68);
@@ -142,6 +159,7 @@ dialog.aw-sf-dialog::backdrop {
   color: #cbd5e1;
   margin: 0 0 10px 0;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 .aw-sf-section {
   margin-top: 12px;
@@ -221,14 +239,20 @@ dialog.aw-sf-dialog::backdrop {
   border: 1px solid rgba(148, 163, 184, 0.28);
   background: #111b2b;
   font-size: 12px;
+  min-width: 0;
+}
+.aw-sf-row > div {
+  min-width: 0;
 }
 .aw-sf-row-label {
   font-weight: 600;
   color: #f8fafc;
+  overflow-wrap: anywhere;
 }
 .aw-sf-row-detail {
   color: #cbd5e1;
   font-size: 11px;
+  overflow-wrap: anywhere;
 }
 .aw-sf-craft-btn {
   appearance: none;
@@ -275,6 +299,15 @@ dialog.aw-sf-dialog::backdrop {
   min-height: 18px;
   font-size: 12px;
   color: #fde68a;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .aw-sf-trigger,
+  .aw-sf-btn,
+  .aw-sf-btn-primary,
+  .aw-sf-craft-btn {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-sf-trigger,

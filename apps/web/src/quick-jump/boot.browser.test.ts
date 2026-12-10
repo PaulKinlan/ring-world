@@ -1,8 +1,9 @@
 import type { MainToSim, RingPos } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { ringSpecFromName } from '../world.ts';
-import { attachQuickJump } from './boot.ts';
+import { attachQuickJump, QUICK_JUMP_STYLE_ID } from './boot.ts';
 import type { QuickJumpLanding, QuickJumpTarget } from './target.ts';
 
 const cleanups: (() => void)[] = [];
@@ -443,5 +444,61 @@ describe('quick-jump interactive overlay (#169)', () => {
     // Dispose unsubscribes onRingChange.
     detach();
     expect(ringListeners.size).toBe(0);
+  });
+
+  it('enforces 4-selector Clean View, bare-/ caption+toast upward yields, 390x844 mobile tap targets & ref-counted style teardown', async () => {
+    await page.viewport(1440, 900);
+    const { app } = mockApp();
+    const detach = attachQuickJump(app, { hoverThrottleMs: 0, fadeMs: 0 });
+    cleanups.push(detach);
+    await app.started;
+    await Promise.resolve();
+
+    const btn = document.querySelector<HTMLButtonElement>('button[data-flag="quick-jump"]');
+    const styleEl = document.getElementById(QUICK_JUMP_STYLE_ID);
+    expect(btn).not.toBeNull();
+    expect(styleEl).not.toBeNull();
+    if (!btn) throw new Error('expected quick-jump button');
+
+    // Standalone bare-/ caption + toast upward yield lifts button cleanly to bottom: 196px.
+    expect(getComputedStyle(btn).bottom).toBe('58px');
+    const capWrap = document.createElement('div');
+    capWrap.className = 'aw-p-audio-captions';
+    const p1 = document.createElement('div');
+    p1.className = 'aw-cap-pill';
+    const p2 = document.createElement('div');
+    p2.className = 'aw-cap-pill';
+    capWrap.append(p1, p2);
+    const toast = document.createElement('div');
+    toast.className = 'aw-toast aw-show';
+    document.body.append(capWrap, toast);
+    cleanups.push(() => {
+      capWrap.remove();
+      toast.remove();
+    });
+    expect(getComputedStyle(btn).bottom).toBe('196px');
+
+    // Mobile 390x844 preserves the 196px upward yield AND meets WCAG 2.2 >= 44px tap target height.
+    try {
+      await page.viewport(390, 844);
+      expect(getComputedStyle(btn).bottom).toBe('196px');
+      const mRect = btn.getBoundingClientRect();
+      expect(mRect.height).toBeGreaterThanOrEqual(43.5);
+      expect(mRect.right).toBeLessThanOrEqual(390.5);
+    } finally {
+      await page.viewport(1440, 900);
+    }
+
+    // body.aw-clean immediately hides standalone Quick-jump button without !important.
+    document.body.classList.add('aw-clean');
+    try {
+      expect(getComputedStyle(btn).display).toBe('none');
+    } finally {
+      document.body.classList.remove('aw-clean');
+    }
+
+    // Teardown removes the ref-counted stylesheet cleanly.
+    detach();
+    expect(document.getElementById(QUICK_JUMP_STYLE_ID)).toBeNull();
   });
 });

@@ -24,13 +24,21 @@ function safePositiveDim(v: number): number {
 }
 
 function isFiniteBox(b: Box | null | undefined): b is Box {
-  return (
-    b != null &&
-    Number.isFinite(b.left) &&
-    Number.isFinite(b.top) &&
-    Number.isFinite(b.right) &&
-    Number.isFinite(b.bottom)
-  );
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return false;
+  try {
+    return (
+      typeof b.left === 'number' &&
+      typeof b.top === 'number' &&
+      typeof b.right === 'number' &&
+      typeof b.bottom === 'number' &&
+      Number.isFinite(b.left) &&
+      Number.isFinite(b.top) &&
+      Number.isFinite(b.right) &&
+      Number.isFinite(b.bottom)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -66,9 +74,15 @@ export function inThumbZone(box: Box, width: number, height: number): boolean {
 
 /** True when the viewport is taller than it is wide. */
 export function isPortrait(win: Window): boolean {
-  if (!win) return false;
-  const w = win.innerWidth;
-  const h = win.innerHeight;
+  if (!win || typeof win !== 'object') return false;
+  let w: number;
+  let h: number;
+  try {
+    w = win.innerWidth;
+    h = win.innerHeight;
+  } catch {
+    return false;
+  }
   if (!Number.isFinite(w) || !Number.isFinite(h)) return false;
   return h > w;
 }
@@ -78,7 +92,7 @@ export function isPortrait(win: Window): boolean {
  * short side of the viewport is under 500 CSS px. Tablets and laptops keep the M1 layout.
  */
 export function phoneLayoutApplies(win: Window): boolean {
-  if (!win) return false;
+  if (!win || typeof win !== 'object') return false;
   let coarse = false;
   try {
     coarse = win.matchMedia?.('(pointer: coarse)')?.matches === true;
@@ -86,8 +100,14 @@ export function phoneLayoutApplies(win: Window): boolean {
     coarse = false;
   }
   if (!coarse) return false;
-  const w = win.innerWidth;
-  const h = win.innerHeight;
+  let w: number;
+  let h: number;
+  try {
+    w = win.innerWidth;
+    h = win.innerHeight;
+  } catch {
+    return false;
+  }
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return false;
   return Math.min(w, h) < PHONE_SHORT_SIDE_MAX_PX;
 }
@@ -110,7 +130,7 @@ export const TOP_CENTRE_PANEL_IDS: readonly string[] = ['survey-readout'];
  * Panels that move to the bottom centre, between the thumbs, on a landscape phone. In
  * portrait the touch pad is wider than the right third, so they join the top centre flow.
  */
-export const BOTTOM_CENTRE_PANEL_IDS: readonly string[] = ['controls-hint'];
+export const BOTTOM_CENTRE_PANEL_IDS: readonly string[] = ['controls-hint', 'audio-captions'];
 
 /**
  * Panels that stay in place on a phone (the Menu trigger itself, thumb touch controls, and
@@ -125,7 +145,6 @@ export const PHONE_STAY_PANEL_IDS: ReadonlySet<string> = new Set([
   'waypoints',
   'survey-callouts',
   'discovery-toast',
-  'audio-captions',
 ]);
 
 const TOP_CENTRE_SET: ReadonlySet<string> = new Set(TOP_CENTRE_PANEL_IDS);
@@ -139,7 +158,7 @@ export type PhonePanelPlacement = 'sheet' | 'top-centre' | 'bottom-centre' | 'st
  * `.aw-sheet` so M2–M6 panels cannot intrude into landscape/portrait thumb zones.
  */
 export function classifyPhonePanel(panelId: string | null | undefined): PhonePanelPlacement {
-  if (!panelId) return 'stay';
+  if (typeof panelId !== 'string' || panelId.length === 0) return 'stay';
   if (TOP_CENTRE_SET.has(panelId)) return 'top-centre';
   if (BOTTOM_CENTRE_SET.has(panelId)) return 'bottom-centre';
   if (PHONE_STAY_PANEL_IDS.has(panelId)) return 'stay';
@@ -240,6 +259,8 @@ export const PHONE_CSS = `
   overflow: auto;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  gap: 6px;
   pointer-events: none;
 }
 .aw-ui.aw-phone .aw-phone-bottom > .aw-panel { max-width: 100%; }
@@ -254,6 +275,12 @@ export const PHONE_CSS = `
   }
 }
 .aw-ui.aw-phone .aw-phone-bottom .aw-row { flex-wrap: wrap; }
+html.aw-clean .aw-ui.aw-phone .aw-phone-top,
+html.aw-clean .aw-ui.aw-phone .aw-phone-bottom,
+body.aw-clean .aw-ui.aw-phone .aw-phone-top,
+body.aw-clean .aw-ui.aw-phone .aw-phone-bottom,
+.aw-clean .aw-ui.aw-phone .aw-phone-top,
+.aw-clean .aw-ui.aw-phone .aw-phone-bottom,
 .aw-ui.aw-phone.aw-clean .aw-phone-top,
 .aw-ui.aw-phone.aw-clean .aw-phone-bottom { display: none; }
 /* Toasts are brief: on a phone they show at the top centre, clear of both thumbs. */
@@ -349,8 +376,34 @@ export const PHONE_CSS = `
   .aw-ui.aw-phone .aw-menu-btn { backdrop-filter: none; background: var(--aw-bg-strong); }
 }
 @media (forced-colors: active) {
+  .aw-ui.aw-phone .aw-sheet {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
   .aw-ui.aw-phone .aw-menu-btn,
-  .aw-ui.aw-phone .aw-sheet { border: 1px solid CanvasText; }
+  .aw-ui.aw-phone .aw-menu-btn:hover:not(:disabled),
+  .aw-ui.aw-phone .aw-sheet button,
+  .aw-ui.aw-phone .aw-sheet button:hover:not(:disabled) {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-ui.aw-phone .aw-menu-btn:disabled,
+  .aw-ui.aw-phone .aw-sheet button:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-ui.aw-phone .aw-menu-btn:focus-visible,
+  .aw-ui.aw-phone .aw-sheet button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
   .aw-ui.aw-phone .aw-menu-dot { background: Highlight; }
 }
 `;

@@ -208,5 +208,25 @@ describe('ambience params', () => {
     expect(readAmbienceParams(views, out, 0)).toBe(false);
     expect(readAmbienceParams(views, out, Number.NaN)).toBe(false);
     expect(readAmbienceParams(null as unknown as typeof views, out)).toBe(false);
+    expect(readAmbienceSeq(null as unknown as typeof views)).toBe(0);
+    expect(() => writeAmbienceParams(null as unknown as typeof views, out)).not.toThrow();
+    // Truncated views never throw RangeError, and huge maxTries is safely capped.
+    const shortViews = { i32: new Int32Array(0), f32: new Float32Array(0) };
+    expect(readAmbienceSeq(shortViews)).toBe(0);
+    expect(() => writeAmbienceParams(shortViews, out)).not.toThrow();
+    expect(readAmbienceParams(shortViews, out)).toBe(false);
+    views.i32[0] = 1;
+    expect(readAmbienceParams(views, out, 1e9)).toBe(false);
+
+    // Non-finite +Infinity speedMps must not spike whistle drive/Q; hard waterPan=±1 zeroes opposite ear cleanly.
+    const infTargets = emptyAmbienceTargets();
+    const zeroSpeedTargets = emptyAmbienceTargets();
+    const hardRight = { ...DEFAULT_AMBIENCE_PARAMS, waterProximity: 1, waterPan: 1 };
+    computeAmbienceTargets(10, Number.POSITIVE_INFINITY, hardRight, infTargets);
+    computeAmbienceTargets(10, 0, hardRight, zeroSpeedTargets);
+    expect(infTargets.windWhistleGain).toBe(zeroSpeedTargets.windWhistleGain);
+    expect(infTargets.windWhistleQ).toBe(zeroSpeedTargets.windWhistleQ);
+    expect(infTargets.waterGainL).toBe(0);
+    expect(infTargets.waterGainR).toBeGreaterThan(0);
   });
 });

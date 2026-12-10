@@ -257,6 +257,84 @@ describe('audio/bus — shared AudioContext singleton & AudioDirector graph', ()
     resetSharedAudioDirector(false);
     expect(s1.disposed).toBe(true);
   });
+
+  it('uses cancelAndHoldAtTime for click-free mid-ramp transitions, clamps out-of-spec limiter configs, isolates partial-init failures, and recreates closed shared directors', async () => {
+    vi.useFakeTimers();
+    const held: number[] = [];
+    const ctx = makeMockAudioContext('running');
+    const dir = createAudioDirector({
+      context: ctx,
+      limiter: {
+        thresholdDb: 18, // out of [-100, 0] -> clamped to 0
+        kneeDb: -12, // out of [0, 40] -> clamped to 0
+        ratio: 0.2, // out of [1, 20] -> clamped to 1
+        attackS: -0.5, // out of [0, 1] -> clamped to 0
+        releaseS: 5, // out of [0, 1] -> clamped to 1
+      },
+    });
+    expect(dir.limiter).not.toBeNull();
+    expect(ctx.compressors[0]?.threshold.value).toBe(0);
+    expect(ctx.compressors[0]?.knee.value).toBe(0);
+    expect(ctx.compressors[0]?.ratio.value).toBe(1);
+    expect(ctx.compressors[0]?.attack.value).toBe(0);
+    expect(ctx.compressors[0]?.release.value).toBe(1);
+
+    const masterParam = (dir.masterOutput as unknown as MockGainNode).gain as MockAudioParam & {
+      cancelAndHoldAtTime?: (t: number) => void;
+    };
+    masterParam.cancelAndHoldAtTime = (t: number) => {
+      held.push(t);
+    };
+    dir.setMasterVolume(0.5, 40);
+    expect(held).toEqual([1.5]);
+
+    // Fractional sub-ms holdMs clamps to >= 1 ms (never 0 ms immediate fire).
+    expect(dir.duck({ id: 'micro', targets: ['ambience'], gainScale: 0.4, holdMs: 0.25 })).toBe(
+      true,
+    );
+    expect(dir.getMixState().duckFactors.ambience).toBeCloseTo(0.4, 5);
+    vi.advanceTimersByTime(1);
+    expect(dir.getMixState().duckFactors.ambience).toBe(1);
+
+    // Nullish constructor options never throw.
+    const nullDir = createAudioDirector(null as unknown as undefined);
+    expect(nullDir.disposed).toBe(false);
+    nullDir.dispose();
+
+    // Partial-init failure disconnects already-created nodes and falls back cleanly to headless mode.
+    const partialNodes: MockGainNode[] = [];
+    let calls = 0;
+    const flakyCtx = {
+      state: 'running' as AudioContextState,
+      currentTime: 0,
+      destination: {},
+      createGain() {
+        calls++;
+        if (calls === 3) throw new Error('context closed mid-init');
+        const node = makeMockAudioContext('running').createGain();
+        partialNodes.push(node as unknown as MockGainNode);
+        return node;
+      },
+    } as unknown as BaseAudioContext;
+    const fallbackDir = createAudioDirector({ context: flakyCtx });
+    expect(fallbackDir.masterOutput).toBeNull();
+    expect(fallbackDir.categoryInput('ambience')).toBeNull();
+    expect(partialNodes.length).toBe(2);
+    expect(partialNodes.every((n) => n.disconnected)).toBe(true);
+    fallbackDir.dispose();
+
+    // Shared director recreates cleanly if its bound context closes externally.
+    const sCtx1 = makeMockAudioContext('running');
+    const sCtx2 = makeMockAudioContext('running');
+    const shared1 = getSharedAudioDirector({ context: sCtx1 });
+    await sCtx1.close();
+    const shared2 = getSharedAudioDirector({ context: sCtx2 });
+    expect(shared2).not.toBe(shared1);
+    expect(shared1.disposed).toBe(true);
+    expect(shared2.context).toBe(sCtx2);
+
+    dir.dispose();
+  });
 });
 
 describe('audio/bus — AcousticCueBus spatial hearing & WCAG caption stream', () => {
@@ -324,6 +402,54 @@ describe('audio/bus — AcousticCueBus spatial hearing & WCAG caption stream', (
     expect(seen.length).toBe(2);
   });
 
+  it('normalizes 359.96 deg bearings to 0 (never 360), strips C1 controls, rejects inherited RingPos, snapshots listeners, and guards nullish args', () => {
+    const bus = createAcousticCueBus(null as unknown as undefined);
+    const edgeCue = bus.emit({
+      kind: 'wind',
+      caption: 'High\u0085ridge\u009bwind',
+      intensity: 0.6,
+      bearingDeg: 359.96,
+      distM: 0.01,
+      pos: Object.create({ ts0: 1, s: 2, u: 3, h: 4 }) as {
+        ts0: number;
+        s: number;
+        u: number;
+        h: number;
+      },
+    });
+    expect(edgeCue).not.toBeNull();
+    expect(edgeCue?.bearingDeg).toBe(0);
+    expect(Object.is(edgeCue?.bearingDeg, -0)).toBe(false);
+    expect(edgeCue?.distM).toBe(0);
+    expect(Object.is(edgeCue?.distM, -0)).toBe(false);
+    expect(edgeCue?.caption).toBe('Highridgewind');
+    expect(edgeCue?.pos).toBeNull();
+
+    const negEdge = bus.emit({
+      kind: 'wind',
+      caption: 'North gust',
+      intensity: 0.5,
+      bearingDeg: -0.04,
+    });
+    expect(negEdge?.bearingDeg).toBe(0);
+
+    // Reject array input and guard nullish query safely.
+    expect(bus.emit([] as unknown as never)).toBeNull();
+    expect(bus.activeCues(undefined, null as unknown as undefined).length).toBe(2);
+
+    // Re-entrant subscribe inside a listener does not fire during the same emission pass.
+    let lateCalls = 0;
+    bus.subscribe(() => {
+      bus.subscribe(() => {
+        lateCalls++;
+      });
+    });
+    bus.emit({ kind: 'chime', caption: 'Snapshot check', intensity: 0.7 });
+    expect(lateCalls).toBe(0);
+    bus.emit({ kind: 'chime', caption: 'Second pass', intensity: 0.7 });
+    expect(lateCalls).toBe(1);
+  });
+
   it('meets Rule-9 CPU budget for 1,000 cue emissions (< 1 ms real budget; 10x CI cap 10 ms)', async () => {
     let t = 0;
     const bus = createAcousticCueBus({ nowMs: () => ++t, maxHistory: 64 });
@@ -343,5 +469,33 @@ describe('audio/bus — AcousticCueBus spatial hearing & WCAG caption stream', (
     );
     expect(bus.recentCues().length).toBe(64);
     expect(m.normalisedMs).toBeLessThan(10);
+  });
+
+  it('rejects prototype-inherited AcousticCueInput fields and array options across bus and director', () => {
+    const dir = createAudioDirector([] as unknown as undefined);
+    expect(dir.duck([] as unknown as Parameters<typeof dir.duck>[0])).toBe(false);
+    dir.dispose();
+
+    const bus = createAcousticCueBus([] as unknown as undefined);
+    const protoInput = Object.create({
+      kind: 'waterfall',
+      caption: 'Spoofed waterfall',
+      intensity: 0.9,
+      bearingDeg: 45,
+      distM: 12,
+    });
+    expect(bus.emit(protoInput)).toBeNull();
+
+    const partialProto = Object.assign(
+      Object.create({ bearingDeg: 90, distM: 15, id: 'spoof-id' }),
+      { kind: 'wind' as const, caption: 'Own wind', intensity: 0.5 },
+    );
+    const emitted = bus.emit(partialProto);
+    expect(emitted).not.toBeNull();
+    expect(emitted?.bearingDeg).toBeNull();
+    expect(emitted?.distM).toBeNull();
+    expect(emitted?.id).toBe('wind:1');
+    expect(bus.activeCues(undefined, [] as unknown as undefined)).toHaveLength(1);
+    bus.dispose();
   });
 });

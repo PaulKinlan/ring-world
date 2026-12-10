@@ -322,4 +322,186 @@ describe('detmath lazy WebAssembly runtime (#342)', () => {
       vi.resetModules();
     }
   });
+
+  it('decodes and compiles all four WASM modules via pure-JS B64_LUT when globalThis.atob is absent', async () => {
+    const origAtob = globalThis.atob;
+    (globalThis as { atob?: typeof atob }).atob = undefined;
+    try {
+      vi.resetModules();
+      const mod = await import('./index.ts');
+      const mods = mod.getDetmathWasmModules();
+      expect(mods.elem).toBeInstanceOf(WebAssembly.Module);
+      expect(mods.pow).toBeInstanceOf(WebAssembly.Module);
+      expect(mods.rempio2).toBeInstanceOf(WebAssembly.Module);
+      expect(mods.trig).toBeInstanceOf(WebAssembly.Module);
+      expect(mod.dsin(0.75)).toBe(tsSin(0.75));
+      expect(mod.dexp(0.5)).toBe(tsExp(0.5));
+      expect(mod.dpow(1.5, 2.5)).toBe(tsPow(1.5, 2.5));
+      expect(mod.datan2(1.2, -0.7)).toBe(tsAtan2(1.2, -0.7));
+    } finally {
+      globalThis.atob = origAtob;
+      vi.resetModules();
+    }
+  });
+
+  it('handles missing globalThis.WebAssembly in seedDetmathWasmModules and falls back cleanly on runtime batch errors', async () => {
+    const origWebAssembly = globalThis.WebAssembly;
+    (globalThis as { WebAssembly?: typeof WebAssembly }).WebAssembly = undefined;
+    try {
+      vi.resetModules();
+      const mod = await import('./index.ts');
+      expect(() =>
+        mod.seedDetmathWasmModules({ elem: {} as unknown as WebAssembly.Module }),
+      ).not.toThrow();
+      expect(mod.dsin(0.5)).toBe(tsSin(0.5));
+      expect(mod.dexp(0.5)).toBe(tsExp(0.5));
+      expect(mod.dpow(2, 5)).toBe(tsPow(2, 5));
+    } finally {
+      globalThis.WebAssembly = origWebAssembly;
+      vi.resetModules();
+    }
+
+    // Runtime error during batch scratch-view construction must fall back bit-identically to TS (incl. forward overlap).
+    const origFloat64Array = globalThis.Float64Array;
+    globalThis.Float64Array = new Proxy(origFloat64Array, {
+      construct(target, args, newTarget) {
+        if (args.length === 3 && args[1] >= 4096 && args[2] === 4096) {
+          throw new RangeError('Simulated scratch view OOM');
+        }
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      vi.resetModules();
+      const mod = await import('./index.ts');
+      const xs = new origFloat64Array([-1.1, 0.25, 0.75, 2.5]);
+      const pos = new origFloat64Array([0.5, 1.5, 2.25, 3.0]);
+      expect(Array.from(mod.dsinBatch(xs))).toEqual(Array.from(xs, tsSin));
+      expect(Array.from(mod.dcosBatch(xs))).toEqual(Array.from(xs, tsCos));
+      expect(Array.from(mod.dtanBatch(xs))).toEqual(Array.from(xs, tsTan));
+      expect(Array.from(mod.dexpBatch(xs))).toEqual(Array.from(xs, tsExp));
+      expect(Array.from(mod.dlogBatch(pos))).toEqual(Array.from(pos, tsLog));
+      expect(Array.from(mod.dpowBatch(pos, xs))).toEqual(
+        Array.from(pos, (v, i) => tsPow(v, xs[i] as number)),
+      );
+      expect(Array.from(mod.datan2Batch(pos, xs))).toEqual(
+        Array.from(pos, (v, i) => tsAtan2(v, xs[i] as number)),
+      );
+      const shared = new origFloat64Array([0.1, 0.2, 0.3, 0.4, 0.5]);
+      mod.dexpBatch(shared.subarray(0, 4), shared.subarray(1, 5));
+      expect(Array.from(shared.subarray(1, 5))).toEqual([0.1, 0.2, 0.3, 0.4].map(tsExp));
+    } finally {
+      globalThis.Float64Array = origFloat64Array;
+      vi.resetModules();
+    }
+  });
+
+  it('recovers live WASM bindings when seedDetmathWasmModules runs after dynamic-compile failure and ignores inherited prototype entries', async () => {
+    const producer = await import('./index.ts');
+    const precompiled = producer.getDetmathWasmModules();
+
+    const origModule = WebAssembly.Module;
+    const origInstance = WebAssembly.Instance;
+    let instancesCreated = 0;
+    WebAssembly.Module = new Proxy(origModule, {
+      construct() {
+        throw new WebAssembly.CompileError('Dynamic Wasm compilation disabled');
+      },
+    });
+    WebAssembly.Instance = new Proxy(origInstance, {
+      construct(target, args, newTarget) {
+        instancesCreated++;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+
+    try {
+      vi.resetModules();
+      const mod = await import('./index.ts');
+      // Dynamic compile fails -> all slots fall back to TS.
+      expect(mod.dexp(0.5)).toBe(tsExp(0.5));
+      expect(mod.dpow(2, 5)).toBe(tsPow(2, 5));
+      expect(mod.dsin(0.5)).toBe(tsSin(0.5));
+      expect(instancesCreated).toBe(0);
+
+      // Inherited prototype entries must be ignored.
+      mod.seedDetmathWasmModules(
+        Object.create(precompiled) as Partial<import('./index.ts').DetmathWasmModules>,
+      );
+      expect(mod.dexp(0.5)).toBe(tsExp(0.5));
+      expect(instancesCreated).toBe(0);
+
+      // Seeding own pre-compiled modules resets failed flags and restores live WASM bindings.
+      mod.seedDetmathWasmModules(precompiled);
+      expect(mod.dexp(0.5)).toBe(tsExp(0.5));
+      expect(mod.dpow(2, 5)).toBe(tsPow(2, 5));
+      expect(mod.dsin(0.5)).toBe(tsSin(0.5));
+      expect(instancesCreated).toBe(4);
+    } finally {
+      WebAssembly.Module = origModule;
+      WebAssembly.Instance = origInstance;
+      vi.resetModules();
+    }
+  });
+
+  it('resumes TS fallback from the failing chunk on mid-batch WASM errors without double-transforming in-place inputs', async () => {
+    const n = 5000;
+    let unaryWrites = 0;
+    let binaryWrites = 0;
+    const origInstance = WebAssembly.Instance;
+    WebAssembly.Instance = new Proxy(origInstance, {
+      construct(target, args, newTarget) {
+        const inst = Reflect.construct(target, args, newTarget) as WebAssembly.Instance;
+        const rawExports = inst.exports as Record<string, unknown>;
+        const wrappedExports: Record<string, unknown> = { ...rawExports };
+        if (typeof rawExports.dsin_batch === 'function') {
+          const origFn = rawExports.dsin_batch as (a: number, b: number, c: number) => void;
+          wrappedExports.dsin_batch = (inPtr: number, outPtr: number, len: number) => {
+            unaryWrites++;
+            if (unaryWrites === 2) throw new Error('Simulated mid-batch WASM trap');
+            return origFn(inPtr, outPtr, len);
+          };
+        }
+        if (typeof rawExports.dpow_batch === 'function') {
+          const origFn = rawExports.dpow_batch as (
+            a: number,
+            b: number,
+            c: number,
+            d: number,
+          ) => void;
+          wrappedExports.dpow_batch = (aPtr: number, bPtr: number, outPtr: number, len: number) => {
+            binaryWrites++;
+            if (binaryWrites === 2) throw new Error('Simulated mid-batch WASM trap');
+            return origFn(aPtr, bPtr, outPtr, len);
+          };
+        }
+        return { exports: wrappedExports } as unknown as WebAssembly.Instance;
+      },
+    });
+
+    try {
+      vi.resetModules();
+      const mod = await import('./index.ts');
+
+      // In-place unary batch (> 4096 chunk): chunk 0 writes [0..4095], chunk 1 throws.
+      const xOrig = Float64Array.from({ length: n }, (_, i) => (i - 2500) * 0.013);
+      const xInPlace = new Float64Array(xOrig);
+      mod.dsinBatch(xInPlace, xInPlace);
+      for (const i of [0, 1, 2048, 4095, 4096, 4097, n - 1]) {
+        expect(xInPlace[i]).toBe(tsSin(xOrig[i] as number));
+      }
+
+      // In-place binary batch (> 4096 chunk): chunk 0 writes a[0..4095], chunk 1 throws.
+      const aOrig = Float64Array.from({ length: n }, (_, i) => 1.1 + (i % 97) * 0.02);
+      const bOrig = Float64Array.from({ length: n }, (_, i) => 0.5 + (i % 13) * 0.15);
+      const aInPlace = new Float64Array(aOrig);
+      mod.dpowBatch(aInPlace, bOrig, aInPlace);
+      for (const i of [0, 1, 2048, 4095, 4096, 4097, n - 1]) {
+        expect(aInPlace[i]).toBe(tsPow(aOrig[i] as number, bOrig[i] as number));
+      }
+    } finally {
+      WebAssembly.Instance = origInstance;
+      vi.resetModules();
+    }
+  });
 });

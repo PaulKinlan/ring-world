@@ -112,37 +112,50 @@ export function listLivingExploreGeneratorIds(): readonly string[] {
   return Object.keys(LIVING_EXPLORE_GENERATOR_PROFILES);
 }
 
+/** Prototype-key-safe check for whether a world generator ID has a curated Living Explore profile. */
+export function hasCuratedLivingExploreGenerator(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = id.trim().toLowerCase();
+  return clean.length > 0 && Object.hasOwn(LIVING_EXPLORE_GENERATOR_PROFILES, clean);
+}
+
 /**
  * Normalizes O'Neill Option B pair count (`even 6 -> 3`, `odd 3 -> 3`, AND defaulted/omitted
- * `bands` on `oneill-banded-v1 -> 3`; `0` on Option A `bands < 2` and open Ringworlds).
+ * `bands` on `ends === 'caps'` + `oneill-banded-v1 -> 3`; explicit `bands < 2` Option A and
+ * open `ends !== 'caps'` Ringworlds -> `0`).
  */
 export function resolveLivingExploreOptionBPairs(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): number {
-  if (!spec) return 0;
-  const isOneillCaps = spec.ends === 'caps';
-  const isBandedGen = spec.generator === 'oneill-banded-v1';
-  if (!isOneillCaps && !isBandedGen) return 0;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 0;
-  const effectiveBands = rawBands >= 2 ? rawBands : isBandedGen ? 6 : 0;
-  if (effectiveBands < 2) return 0;
-  const pairs = effectiveBands % 2 === 0 ? Math.floor(effectiveBands / 2) : effectiveBands;
-  return Math.max(1, Math.min(8, pairs));
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const rawBands = Math.floor(spec.bands);
+    if (rawBands < 2) return 0;
+    const pairs = rawBands % 2 === 0 ? Math.floor(rawBands / 2) : rawBands;
+    return Math.max(1, Math.min(8, pairs));
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /** Classifies habitat geometry & generator biome for any built-in (`>= 24`) or future (`27+`) slug. */
 export function classifyLivingExploreHabitat(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): LivingExploreHabitatSummary {
-  const optionBPairs = resolveLivingExploreOptionBPairs(spec);
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const optionBPairs = resolveLivingExploreOptionBPairs(safeSpec);
   const isOptionB = optionBPairs > 0;
-  const rawGen = typeof spec?.generator === 'string' ? spec.generator.trim() : '';
+  const rawGen = typeof safeSpec?.generator === 'string' ? safeSpec.generator.trim() : '';
   const generatorId =
     rawGen ||
-    (spec?.ends === 'caps' ? (isOptionB ? 'oneill-banded-v1' : 'oneill-habitat-v1') : 'ring-v1');
-  const curated = Object.hasOwn(LIVING_EXPLORE_GENERATOR_PROFILES, generatorId)
-    ? (LIVING_EXPLORE_GENERATOR_PROFILES[generatorId] as Omit<
+    (safeSpec?.ends === 'caps'
+      ? isOptionB
+        ? 'oneill-banded-v1'
+        : 'oneill-habitat-v1'
+      : 'ring-v1');
+  const lookupKey = generatorId.toLowerCase();
+  const curated = Object.hasOwn(LIVING_EXPLORE_GENERATOR_PROFILES, lookupKey)
+    ? (LIVING_EXPLORE_GENERATOR_PROFILES[lookupKey] as Omit<
         LivingExploreGeneratorProfile,
         'generatorId'
       >)
@@ -152,11 +165,11 @@ export function classifyLivingExploreHabitat(
     curated?.recommendedTheme ?? (isOptionB ? 'oneill-solar-optics' : 'all-living');
   const geometryTag = isOptionB
     ? `${optionBPairs}L+${optionBPairs}W`
-    : spec?.ends === 'caps'
+    : safeSpec?.ends === 'caps'
       ? 'Full-Hull'
       : 'Open Ring';
   return {
-    generatorId,
+    generatorId: curated ? lookupKey : generatorId,
     biomeLabel,
     isOptionB,
     optionBPairs,

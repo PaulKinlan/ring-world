@@ -8,8 +8,8 @@
 // and strict `0`-draw fast-skips on inactive, night, frozen-biome (`glacial-icecap-v1` or
 // `luminositySun < 0.25`), airless (`<= 0.02`), wrecked, high-altitude (`AGL > 260 m`),
 // no-cliffs, or zero-viewport.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating wheeling cliff, karst-spire & canyon swift flocks. */
@@ -60,6 +60,9 @@ export const CANYON_SWIFTS_MIN_LUMINOSITY_SUN = 0.25;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const CANYON_SWIFTS_FROZEN_TIME_S = 14.6;
 
+/** WCAG-calm HDR per-channel ceiling (`<= 0.45`). */
+export const CANYON_SWIFTS_HDR_CAP = 0.45;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
@@ -90,6 +93,8 @@ export interface CanyonSwiftsPassStats {
   lastCacheHit: boolean;
   lastSkippedReason: CanyonSwiftsSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable terrain height sampler `(ring, absS, u) -> signedHeightM`. */
@@ -131,22 +136,63 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * Returns the number of O'Neill Option B alternating `(land + window)` strip pairs for `ring`:
+ * explicit `bands >= 2` (even or odd) via `windowBandPairCount`, or `3` for defaulted capped
+ * `oneill-banded-v1` cylinders with omitted/non-finite `bands`; `0` for Option A (`bands <= 1`)
+ * or open rings.
+ */
+export function canyonSwiftsOneillBandPairCount(ring: RingSpec): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const gen = (ring.generator ?? '').trim().toLowerCase();
+  if (gen === 'oneill-banded-v1' && (ring.bands === undefined || !Number.isFinite(ring.bands))) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  const f = floorMod(sNorm, 1);
+  return floorMod(f * pairs, 1) >= 0.5;
+}
+
+/**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
- * Handles both even (`bands: 6`) and odd (`bands: 3`) band counts cleanly via `windowBandPairCount`.
+ * a transparent O'Neill Option B glass window strip (`ends === 'caps'` with explicit `bands >= 2`
+ * or defaulted `oneill-banded-v1`).
  */
 export function isCanyonSwiftsInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  const pairs = windowBandPairCount(ring);
-  if (pairs <= 0) return false;
+  const pairs = canyonSwiftsOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(absSM)) return false;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
   const sNorm = floorMod(absSM, C) / C;
   const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isWindowStripPhase(sNorm, pairs) ||
+    isWindowStripPhase(floorMod(sNorm - margin, 1), pairs) ||
+    isWindowStripPhase(floorMod(sNorm + margin, 1), pairs)
   );
+}
+
+/**
+ * Zero-allocation multi-tile wrapper around `isCanyonSwiftsInOneillWindow` accepting any
+ * `RingPos`-like `{ ts0, s }` coordinate.
+ */
+export function isCanyonSwiftsPosInOneillWindow(
+  ring: RingSpec,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = canyonSwiftsOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
+  if (!Number.isFinite(rawAbsS)) return false;
+  return isCanyonSwiftsInOneillWindow(ring, rawAbsS);
 }
 
 /**
@@ -160,11 +206,13 @@ export function canyonSwiftsStaticSkipReason(
   if (!enabled) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
   const airDensity = ring.atmosphere?.density ?? 1;
-  if (airDensity <= CANYON_SWIFTS_MIN_AIR_DENSITY) return 'airless';
-  const generatorId = ring.generator ?? '';
+  if (!Number.isFinite(airDensity) || airDensity <= CANYON_SWIFTS_MIN_AIR_DENSITY) {
+    return 'airless';
+  }
+  const generatorId = (ring.generator ?? '').trim().toLowerCase();
   if (generatorId === 'glacial-icecap-v1') return 'frozen-biome';
   const lum = ring.star?.luminositySun ?? 1;
-  if (lum < CANYON_SWIFTS_MIN_LUMINOSITY_SUN) return 'frozen-biome';
+  if (!Number.isFinite(lum) || lum < CANYON_SWIFTS_MIN_LUMINOSITY_SUN) return 'frozen-biome';
   return 'none';
 }
 
@@ -290,8 +338,8 @@ function setPackResult(
 
 function syncRingFingerprint(scratch: CanyonSwiftsScratch, ring: RingSpec): void {
   const ends = ring.ends ?? '';
-  const bands = ring.bands ?? 0;
-  const generator = ring.generator ?? '';
+  const bands = canyonSwiftsOneillBandPairCount(ring);
+  const generator = (ring.generator ?? '').trim().toLowerCase();
   const condition = ring.condition ?? '';
   if (
     scratch.cacheRingValid &&
@@ -329,6 +377,9 @@ export function resolveCanyonSwiftsAglM(
   scratch: CanyonSwiftsScratch,
   heightSampler: CanyonSwiftsHeightSampler = defaultCanyonSwiftsHeightSampler,
 ): number {
+  if (!Number.isFinite(camAbsS) || !Number.isFinite(camU) || !Number.isFinite(camHM)) {
+    return Number.POSITIVE_INFINITY;
+  }
   syncRingFingerprint(scratch, ring);
   const circumferenceM = ring.circumferenceM;
   let needsGroundProbe = !scratch.cacheCamGroundValid;
@@ -375,7 +426,12 @@ export function packCanyonSwiftsInto(
   }
 
   const circumferenceM = ring.circumferenceM;
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0
+  ) {
     return setPackResult(scratch, 0, false, 'no-cliffs');
   }
 
@@ -399,7 +455,7 @@ export function packCanyonSwiftsInto(
     const seedBig = (BigInt.asUintN(64, ring.seed) * 0x517cc1b727220a95n) & MASK64;
     const probeStep = 14;
     const invTwoStep = 1 / (2 * probeStep);
-    const isCliffRich = CLIFF_RICH_GENERATORS.has(ring.generator ?? '');
+    const isCliffRich = CLIFF_RICH_GENERATORS.has((ring.generator ?? '').trim().toLowerCase());
     const spawnThreshold = isCliffRich ? 0.8 : 0.62;
     const maxFlockSize = isCliffRich ? 6 : 4;
 

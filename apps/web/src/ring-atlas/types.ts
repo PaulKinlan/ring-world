@@ -2,7 +2,7 @@
 // O'Neill Option B strip geometry & safe teleport planner, landmark catalog & filter,
 // 1-click pin link builder, JSON import/export validation, and collision-free `Alt+Shift+Z`
 // guards for `?flags=ring-atlas` (v3, #4173, Refs #2219).
-import { floorMod, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Canonical query flag enabling the Arcward World Atlas & Bookmark Warp Launcher. */
 export const RING_ATLAS_FLAG = 'ring-atlas';
@@ -13,6 +13,15 @@ export const RING_ATLAS_STORAGE_KEY = 'arcward.atlas.v1';
 /** Maximum number of retained personal waypoint bookmarks. */
 export const RING_ATLAS_MAX_BOOKMARKS = 50;
 
+/** Upper bound on alternating Option B strips (`12` land + `12` window = `24`) preventing DOM DoS. */
+export const MAX_ATLAS_OPTION_B_STRIPS = 24;
+
+/** Pre-`JSON.parse` byte/character cap for `localStorage` & imported JSON bookmark payloads. */
+export const MAX_RING_ATLAS_STORAGE_BYTES = 131_072;
+
+/** Maximum raw array items scanned in `normalizeBookmarkList` to bound malformed-payload work. */
+export const MAX_RING_ATLAS_SCAN_ITEMS = 512;
+
 /** Collision-free keyboard shortcut (`Alt+Shift+Z`) toggling the World Atlas dialog. */
 export const RING_ATLAS_TOGGLE_KEY = 'KeyZ';
 
@@ -21,6 +30,37 @@ export const RING_ATLAS_STATUS_EVENT = 'arcward:ring-atlas-status';
 
 const MAX_LABEL_CHARS = 64;
 const RING_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** Validates an origin strictly as `http:` or `https:`, returning `''` for unsafe/invalid origins. */
+export function resolveRingAtlasOrigin(rawOrigin: unknown): string {
+  if (typeof rawOrigin !== 'string') return '';
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed === 'null') return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin === 'null' ? '' : parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+/** Wraps `(pos.ts0, pos.s)` into `[0, circumferenceM)` without IEEE-754 overflow on huge `ts0`/`s`. */
+export function wrapAtlasAbsS(pos: RingPos | null | undefined, circumferenceM: number): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(pos.ts0) && Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? floorMod(pos.ts0, tilesPerRing) * TILE_BASE_M
+      : 0;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circumferenceM) : 0;
+  const sWrapped = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const result = Number.isFinite(sum)
+    ? floorMod(sum, circumferenceM)
+    : floorMod(tileWrapped, circumferenceM);
+  return result === 0 ? 0 : result;
+}
 
 export type AtlasPathKind = '/r' | '/w';
 
@@ -108,13 +148,60 @@ export function resolveAtlasGeneratorId(spec: RingSpec | null | undefined): stri
   return raw || 'ring-v1';
 }
 
-/** Computes total alternating Option B strip count (handles both even `bands: 6` & odd `bands: 3` -> `6` strips = 3L+3W). */
+/**
+ * Computes total alternating Option B strip count (handles even `bands: 6` & odd `bands: 3` -> `6`
+ * strips = 3L+3W; honors explicit Option A `bands < 2` -> `0`, while defaulting omitted/non-finite
+ * `bands` on `ends === 'caps'` + `oneill-banded-v1` to `6` strips = 3L+3W).
+ */
 export function resolveOptionBStripCount(spec: RingSpec | null | undefined): number {
   if (spec?.ends !== 'caps') return 0;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
-  if (rawBands < 2) return 0;
-  return rawBands % 2 === 0 ? rawBands : rawBands * 2;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const rawBands = Math.floor(spec.bands);
+    if (rawBands < 2) return 0;
+    const total = rawBands % 2 === 0 ? rawBands : rawBands * 2;
+    return Math.min(MAX_ATLAS_OPTION_B_STRIPS, total);
+  }
+  return resolveAtlasGeneratorId(spec) === 'oneill-banded-v1' ? 6 : 0;
+}
+
+/** Curated peak & coast landmark titles covering all 26 live registered world generators. */
+const ATLAS_GENERATOR_LANDMARK_TITLES: Readonly<
+  Record<string, { readonly peak: string; readonly coast: string }>
+> = {
+  'ring-v1': { peak: 'High Arch Summit', coast: 'Spinward Coastal Bay' },
+  'oneill-habitat-v1': { peak: 'Cylinder Ridge Crest', coast: 'Axial Reservoir Shore' },
+  'oneill-banded-v1': { peak: 'Land-Strip Ridge', coast: 'Mullion Cove Basin' },
+  'archipelago-v1': { peak: 'Volcanic Island Peak', coast: 'Archipelago Reef Sound' },
+  'canyon-rift-v1': { peak: 'Rift Rim Escarpment', coast: 'Sunken Gorge Confluence' },
+  'alpine-fjord-v1': { peak: 'Glacial Horn Summit', coast: 'Deep Fjord Anchorage' },
+  'terraced-garden-v1': { peak: 'Upper Terrace Overlook', coast: 'Irrigated Delta Basin' },
+  'volcanic-caldera-v1': { peak: 'Caldera Rim Overlook', coast: 'Obsidian Thermal Cove' },
+  'coral-atoll-v1': { peak: 'Coral Cay Highpoint', coast: 'Turquoise Lagoon Atoll' },
+  'desert-dunes-v1': { peak: 'Star-Dune Crest', coast: 'Oasis Salt-Pan Edge' },
+  'glacial-icecap-v1': { peak: 'Nunatak Ice Spire', coast: 'Ice-Shelf Calving Bay' },
+  'fist-of-god-v1': { peak: 'Fist-of-God Crown', coast: 'Impact Sea Shoreline' },
+  'karst-towers-v1': { peak: 'Karst Spire Ridge', coast: 'Limestone River Bend' },
+  'braided-delta-v1': { peak: 'Alluvial Bluff Overlook', coast: 'Braided Delta Estuary' },
+  'mesa-buttes-v1': { peak: 'Sunlit Mesa Crown', coast: 'Redrock Wash Basin' },
+  'basalt-columns-v1': { peak: 'Hexagonal Basalt Headland', coast: 'Columnar Sea Terrace' },
+  'salt-flats-v1': { peak: 'Evaporite Rim Ridge', coast: 'Salar Mirror Brine Pan' },
+  'cloud-forest-v1': { peak: 'Tepui Emerald Tableland', coast: 'Misty Waterfall Basin' },
+  'badlands-hoodoos-v1': { peak: 'Hoodoo Amphitheater Crest', coast: 'Ochre Arroyo Wash' },
+  'glacial-lagoons-v1': { peak: 'Moraine Overlook Ridge', coast: 'Iceberg Meltwater Lagoon' },
+  'sea-stacks-v1': { peak: 'Sea-Stack Watch Bluff', coast: 'Surf Needle Inlet' },
+  'limestone-cenotes-v1': { peak: 'Karst Sinkhole Rim', coast: 'Cenote Emerald Pool' },
+  'mangrove-deltas-v1': { peak: 'Tidal Canopy Knoll', coast: 'Mangrove Creek Estuary' },
+  'obsidian-steppes-v1': { peak: 'Obsidian Escarpment Crest', coast: 'Black-Glass Tide Flats' },
+  'bioluminescent-fjords-v1': { peak: 'Auroral Fjord Overlook', coast: 'Luminous Bay Inlet' },
+  'redwood-calderas-v1': { peak: 'Old-Growth Caldera Rim', coast: 'Redwood Mist Tarn' },
+};
+
+/** Prototype-safe check for whether `id` has curated Ring Atlas landmark titles. */
+export function hasCuratedAtlasGenerator(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = id.trim().toLowerCase();
+  if (!clean) return false;
+  return Object.hasOwn(ATLAS_GENERATOR_LANDMARK_TITLES, clean);
 }
 
 /** Formats a concise habitat badge label for the Ring Atlas header. */
@@ -281,8 +368,9 @@ export function buildCurrentCoordShareUrl(
   qs.set('yaw', String(roundCoord(input.yaw, 3) ?? 0));
   qs.set('pitch', String(roundCoord(input.pitch, 3) ?? 0));
   const rel = `${prefix}/${ring}?${qs.toString()}`;
-  if (typeof origin === 'string' && origin.trim().length > 0 && origin !== 'null') {
-    return `${origin.trim().replace(/\/+$/, '')}${rel}`;
+  const safeOrigin = resolveRingAtlasOrigin(origin);
+  if (safeOrigin) {
+    return `${safeOrigin}${rel}`;
   }
   return rel;
 }
@@ -320,24 +408,11 @@ export function buildAtlasLandmarks(spec: RingSpec | null | undefined): AtlasLan
   const landFrac2 = isBanded ? 2.5 / stripCount : 0.42;
   const landFrac3 = isBanded ? 4.5 / stripCount : 0.76;
 
-  const peakTitle =
-    gen === 'cloud-forest-v1'
-      ? 'Tepui Emerald Tableland'
-      : gen === 'volcanic-caldera-v1'
-        ? 'Caldera Rim Overlook'
-        : gen === 'karst-towers-v1'
-          ? 'Karst Spire Ridge'
-          : gen === 'mesa-buttes-v1'
-            ? 'Sunlit Mesa Crown'
-            : 'High Arch Summit';
-  const coastTitle =
-    gen === 'braided-delta-v1'
-      ? 'Braided Delta Estuary'
-      : gen === 'coral-atoll-v1'
-        ? 'Turquoise Lagoon Atoll'
-        : gen === 'salt-flats-v1'
-          ? 'Salar Mirror Brine Pan'
-          : 'Spinward Coastal Bay';
+  const curatedTitles = Object.hasOwn(ATLAS_GENERATOR_LANDMARK_TITLES, gen)
+    ? ATLAS_GENERATOR_LANDMARK_TITLES[gen]
+    : undefined;
+  const peakTitle = curatedTitles?.peak ?? 'High Arch Summit';
+  const coastTitle = curatedTitles?.coast ?? 'Spinward Coastal Bay';
 
   const entries: AtlasLandmarkEntry[] = [
     {
@@ -507,7 +582,7 @@ function stripControlChars(raw: string): string {
   let out = '';
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) out += raw[i];
+    if ((code >= 0x20 && code < 0x7f) || code >= 0xa0) out += raw[i];
     else if (code === 0x09 || code === 0x0a || code === 0x0d) out += ' ';
   }
   return out.trim();
@@ -602,23 +677,27 @@ function roundCoord(value: unknown, decimals = 2): number | null {
 export function sanitizeBookmark(raw: unknown): RingAtlasBookmark | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const id = typeof r.id === 'string' ? stripControlChars(r.id).slice(0, 64) : '';
+  const readOwn = (key: string): unknown => (Object.hasOwn(r, key) ? r[key] : undefined);
+  const rawId = readOwn('id');
+  const id = typeof rawId === 'string' ? stripControlChars(rawId).slice(0, 64) : '';
   if (!id) return null;
-  const ringKey = sanitizeRingSlug(r.ringKey, '');
+  const ringKey = sanitizeRingSlug(readOwn('ringKey'), '');
   if (!ringKey) return null;
-  const pathKind: AtlasPathKind = r.pathKind === '/w' ? '/w' : '/r';
-  const s = roundCoord(r.s, 2);
-  const u = roundCoord(r.u, 2);
-  const h = roundCoord(r.h, 2);
-  const yaw = roundCoord(r.yaw, 3);
-  const pitch = roundCoord(r.pitch, 3);
+  const pathKind: AtlasPathKind = readOwn('pathKind') === '/w' ? '/w' : '/r';
+  const s = roundCoord(readOwn('s'), 2);
+  const u = roundCoord(readOwn('u'), 2);
+  const h = roundCoord(readOwn('h'), 2);
+  const yaw = roundCoord(readOwn('yaw'), 3);
+  const pitch = roundCoord(readOwn('pitch'), 3);
   if (s === null || u === null || h === null || yaw === null || pitch === null) return null;
 
-  const rawLabel = typeof r.label === 'string' ? stripControlChars(r.label) : '';
+  const rawLabelVal = readOwn('label');
+  const rawLabel = typeof rawLabelVal === 'string' ? stripControlChars(rawLabelVal) : '';
   const label = (rawLabel || `${ringKey} (${Math.round(s)}m)`).slice(0, MAX_LABEL_CHARS);
+  const rawCreatedAt = readOwn('createdAt');
   const createdAt =
-    typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) && r.createdAt >= 0
-      ? Math.floor(r.createdAt)
+    typeof rawCreatedAt === 'number' && Number.isFinite(rawCreatedAt) && rawCreatedAt >= 0
+      ? Math.floor(rawCreatedAt)
       : 0;
 
   return { id, ringKey, pathKind, s, u, h, yaw, pitch, label, createdAt };
@@ -638,8 +717,9 @@ export function buildBookmarkShareUrl(bookmark: RingAtlasBookmark, origin?: stri
   qs.set('yaw', String(roundCoord(bookmark.yaw, 3) ?? 0));
   qs.set('pitch', String(roundCoord(bookmark.pitch, 3) ?? 0));
   const rel = `${prefix}/${ring}?${qs.toString()}`;
-  if (typeof origin === 'string' && origin.trim().length > 0 && origin !== 'null') {
-    return `${origin.trim().replace(/\/+$/, '')}${rel}`;
+  const safeOrigin = resolveRingAtlasOrigin(origin);
+  if (safeOrigin) {
+    return `${safeOrigin}${rel}`;
   }
   return rel;
 }
@@ -649,7 +729,8 @@ export function normalizeBookmarkList(raw: unknown): RingAtlasBookmark[] {
   if (!Array.isArray(raw)) return [];
   const out: RingAtlasBookmark[] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < raw.length; i++) {
+  const limit = Math.min(raw.length, MAX_RING_ATLAS_SCAN_ITEMS);
+  for (let i = 0; i < limit; i++) {
     const clean = sanitizeBookmark(raw[i]);
     if (!clean || seen.has(clean.id)) continue;
     seen.add(clean.id);
@@ -674,12 +755,13 @@ export function readStoredBookmarks(
   if (!target || typeof target.getItem !== 'function') return [];
   try {
     const raw = target.getItem(RING_ATLAS_STORAGE_KEY);
-    if (!raw) return [];
+    if (typeof raw !== 'string' || !raw || raw.length > MAX_RING_ATLAS_STORAGE_BYTES) return [];
     const parsed: unknown = JSON.parse(raw);
     if (Array.isArray(parsed)) return normalizeBookmarkList(parsed);
     if (
       parsed &&
       typeof parsed === 'object' &&
+      Object.hasOwn(parsed, 'bookmarks') &&
       Array.isArray((parsed as { bookmarks?: unknown }).bookmarks)
     ) {
       return normalizeBookmarkList((parsed as { bookmarks: unknown[] }).bookmarks);
@@ -729,6 +811,9 @@ export function importBookmarksJson(
   if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
     return { ok: false, error: 'Paste exported Atlas JSON to import.' };
   }
+  if (rawJson.length > MAX_RING_ATLAS_STORAGE_BYTES) {
+    return { ok: false, error: 'Imported Atlas JSON exceeds maximum allowed size.' };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
@@ -742,6 +827,7 @@ export function importBookmarksJson(
   } else if (
     parsed &&
     typeof parsed === 'object' &&
+    Object.hasOwn(parsed, 'bookmarks') &&
     Array.isArray((parsed as { bookmarks?: unknown }).bookmarks)
   ) {
     candidateList = (parsed as { bookmarks: unknown[] }).bookmarks;
@@ -789,15 +875,34 @@ function isEditableNode(node: unknown): boolean {
     tagName?: string;
     isContentEditable?: boolean;
     getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => unknown;
   };
   if (el.isContentEditable) return true;
   const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (typeof el.getAttribute === 'function') {
-    const role = el.getAttribute('role');
-    if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
-    const ce = el.getAttribute('contenteditable');
-    if (ce !== null && ce !== 'false') return true;
+    try {
+      const role = el.getAttribute('role');
+      if (
+        role === 'textbox' ||
+        role === 'searchbox' ||
+        role === 'combobox' ||
+        role === 'spinbutton'
+      ) {
+        return true;
+      }
+      const ce = el.getAttribute('contenteditable');
+      if (ce !== null && ce !== 'false') return true;
+    } catch {
+      // Ignore synthetic node attribute errors.
+    }
+  }
+  if (typeof el.closest === 'function') {
+    try {
+      if (el.closest('[contenteditable]:not([contenteditable="false"])')) return true;
+    } catch {
+      // Ignore synthetic closest errors.
+    }
   }
   return false;
 }
@@ -899,7 +1004,12 @@ export function shouldToggleRingAtlas(
     try {
       if (isEditableNode(doc.activeElement)) return false;
       if (isAtlasCleanView(doc)) return false;
-      if (typeof doc.querySelector === 'function') {
+      if (typeof doc.querySelectorAll === 'function') {
+        const modals = Array.from(
+          doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])'),
+        );
+        if (modals.some((m) => m !== ownDialog)) return false;
+      } else if (typeof doc.querySelector === 'function') {
         const openModal = doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
         if (openModal !== null && openModal !== ownDialog) return false;
       }

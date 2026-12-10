@@ -51,18 +51,39 @@ class AmbienceProcessor extends AudioWorkletProcessor {
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<AmbienceWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts = (
+      rawOpts !== null && rawOpts !== undefined && typeof rawOpts === 'object' ? rawOpts : {}
+    ) as Partial<AmbienceWorkletOptions>;
     const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
     this.#fixedStrength = Number.isFinite(rawFixed)
       ? Math.min(1, Math.max(0, rawFixed))
       : FIXED_STRENGTH;
     if (opts.initialParams) sanitizeAmbienceParams(opts.initialParams, this.#params);
-    this.#viewReader = opts.view
-      ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
-      : null;
-    this.#paramViews = opts.paramsBuffer ? ambienceViews(opts.paramsBuffer) : null;
+    let viewReader: SnapshotReader | null = null;
+    if (opts.view) {
+      try {
+        viewReader = new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES });
+      } catch {
+        viewReader = null;
+      }
+    }
+    this.#viewReader = viewReader;
+    let paramViews: AmbienceViews | null = null;
+    if (opts.paramsBuffer) {
+      try {
+        paramViews = ambienceViews(opts.paramsBuffer);
+      } catch {
+        paramViews = null;
+      }
+    }
+    this.#paramViews = paramViews;
+    const safeSr =
+      typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0
+        ? sampleRate
+        : 48_000;
     this.#voice = new AmbienceVoice(
-      sampleRate,
+      safeSr,
       opts.seed ?? 0x9e37_79b9,
       this.#params,
       0,
@@ -87,6 +108,7 @@ class AmbienceProcessor extends AudioWorkletProcessor {
             : Math.min(1, Math.max(0, m.strength));
         break;
       case 'stats': {
+        if (typeof m.id !== 'number' || !Number.isFinite(m.id)) break;
         const out: AmbienceOut = {
           type: 'stats',
           id: m.id,
@@ -114,11 +136,17 @@ class AmbienceProcessor extends AudioWorkletProcessor {
   }
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
-    if (this.#stopped) return false;
-    const out = outputs[0];
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
+    if (this.#stopped) {
+      if (out) {
+        for (let c = 0; c < out.length; c++) out[c]?.fill(0);
+      }
+      return false;
+    }
     const left = out?.[0];
     if (!left) return true;
     const right = out[1] ?? null;
+    const n = right ? Math.min(left.length, right.length) : left.length;
 
     if (this.#blocks % READ_EVERY_BLOCKS === 0) {
       if (this.#viewReader) {
@@ -128,7 +156,7 @@ class AmbienceProcessor extends AudioWorkletProcessor {
           // Sequence 0 means no snapshot has been committed yet; signed int32 wraps into negative even values.
           if (m.seq !== 0 && Number.isFinite(m.heightM) && Number.isFinite(m.speedMps)) {
             this.#heightM = m.heightM;
-            this.#speedMps = m.speedMps;
+            this.#speedMps = Math.max(0, m.speedMps);
             this.#hasLiveMotion = true;
           }
         } else {
@@ -148,16 +176,19 @@ class AmbienceProcessor extends AudioWorkletProcessor {
 
     const override =
       this.#windOverride >= 0 ? this.#windOverride : this.#hasLiveMotion ? -1 : this.#fixedStrength;
-    this.#voice.render(
-      left,
-      right,
-      left.length,
-      this.#heightM,
-      this.#speedMps,
-      this.#params,
-      override,
-    );
-    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    this.#voice.render(left, right, n, this.#heightM, this.#speedMps, this.#params, override);
+    if (left.length > n) left.fill(0, n);
+    if (right && right.length > n) right.fill(0, n);
+    for (let c = 2; c < out.length; c++) {
+      const ch = out[c];
+      if (!ch) continue;
+      if (ch.length === left.length) ch.set(left);
+      else {
+        const copyLen = Math.min(ch.length, left.length);
+        for (let i = 0; i < copyLen; i++) ch[i] = left[i] ?? 0;
+        if (ch.length > copyLen) ch.fill(0, copyLen);
+      }
+    }
     this.#blocks++;
     return true;
   }

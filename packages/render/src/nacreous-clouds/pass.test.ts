@@ -3,7 +3,11 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createNacreousCloudsScratch, packNacreousCloudsInto } from './model.ts';
+import {
+  createNacreousCloudsScratch,
+  packNacreousCloudsInto,
+  wrapNacreousCloudsAbsS,
+} from './model.ts';
 import {
   createNacreousCloudsPass,
   flag,
@@ -11,7 +15,11 @@ import {
   NACREOUS_CLOUDS_SHADER_F16_WGSL,
   NACREOUS_CLOUDS_SHADER_WGSL,
 } from './pass.ts';
-import { NACREOUS_CLOUDS_MAX_HDR, NACREOUS_CLOUDS_UNIFORM_FLOATS } from './types.ts';
+import {
+  NACREOUS_CLOUDS_MAX_HDR,
+  NACREOUS_CLOUDS_UNIFORM_BYTES,
+  NACREOUS_CLOUDS_UNIFORM_FLOATS,
+} from './types.ts';
 
 function openRing(overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -352,10 +360,15 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
       expect(wgsl).toContain('NC_TAN_12');
       expect(wgsl).toContain('textureDimensions(depthTex, 0)');
       expect(wgsl).toContain('sceneDepth > 1e-6');
+      expect(wgsl).toContain('clampNacreousCloudsHdr');
+      expect(wgsl).toContain('out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);');
+      expect(wgsl).not.toContain('out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);');
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');
       expect(wgsl).not.toContain('fwidth(');
+      expect(wgsl).not.toMatch(/\bdiscard\b/);
+      expect(wgsl).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
       expect(wgsl).toContain('@vertex');
       expect(wgsl).toContain('@fragment');
       if (label === 'f16') {
@@ -558,6 +571,85 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
     expect(capturedDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
     expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
     expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
+  });
+
+  it('handles overflow-safe ts0 wrap, mixed-case wrecked, coalesced without standalone encoder, 0-byte uniform dedup, and async-to-sync + shader-f16 fallback', async () => {
+    const ring = openRing();
+    const wrapped = wrapNacreousCloudsAbsS({ ts0: 1e305, s: 88.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapNacreousCloudsAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    const scratch = createNacreousCloudsScratch();
+    const out = new Float32Array(NACREOUS_CLOUDS_UNIFORM_FLOATS);
+    expect(
+      packNacreousCloudsInto(
+        { ...ring, condition: '  WRecked ' } as unknown as RingSpec,
+        baseView(),
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0.04, sunAzRad: 0 },
+        scratch,
+        out,
+      ),
+    ).toMatchObject({ active: false, reason: 'wrecked' });
+
+    const shaderLabels: string[] = [];
+    let writeCount = 0;
+    let syncAttempts = 0;
+    const fbDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (desc: { label?: string }) => {
+        shaderLabels.push(desc.label ?? '');
+        return {} as GPUShaderModule;
+      },
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async () => {
+        throw new Error('async failed');
+      },
+      createRenderPipeline: () => {
+        syncAttempts += 1;
+        if (syncAttempts === 1) throw new Error('f16 rejected');
+        return {} as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCount += 1;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createNacreousCloudsPass({ reducedMotion: true });
+    await pass.init(fbDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderLabels).toEqual(['nacreous-clouds.f16', 'nacreous-clouds']);
+
+    pass.setDebugOverride({ sunElevRad: 0.04, sunAzRad: 0 });
+    const coalescedA = makeMockCtx(ring, baseView({ timeS: 10 }), { sharedMode: 'readonly-depth' });
+    (coalescedA.ctx as { encoder: unknown }).encoder = undefined;
+    (coalescedA.ctx as { colorView: unknown }).colorView = undefined;
+    pass.encode(coalescedA.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(NACREOUS_CLOUDS_UNIFORM_BYTES);
+    expect(writeCount).toBe(1);
+
+    const coalescedB = makeMockCtx(ring, baseView({ timeS: 600 }), {
+      sharedMode: 'readonly-depth',
+    });
+    (coalescedB.ctx as { encoder: unknown }).encoder = undefined;
+    (coalescedB.ctx as { colorView: unknown }).colorView = undefined;
+    pass.encode(coalescedB.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCount).toBe(1);
     pass.destroy();
   });
 });

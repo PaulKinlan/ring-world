@@ -5,9 +5,10 @@
 // alpine-fjord-v1, 'selective' on cool stars elsewhere, strict 0-draw 'non-polar' skip on
 // desert-dunes-v1 / coral-atoll-v1 / mesa-buttes-v1 / salt-flats-v1 / volcanic-caldera-v1 /
 // cloud-forest-v1 and warm stars on non-polar generators), frigid fjord depth gating
-// (-60 m <= h <= -1.5 m), O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands
-// checked at BOTH center and +-halfWidthM span edges with 1.5% margin), and strict 0-draw skips.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+// (-60 m <= h <= -1.5 m), O'Neill Option B glass window-strip exclusion (even 6, odd 3, and
+// defaulted capped `oneill-banded-v1` bands checked at BOTH center and +-halfWidthM span edges
+// with 1.5% margin), and strict 0-draw skips.
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -53,6 +54,7 @@ export const SEA_SMOKE_GRID_RADIUS = 10;
 export const SEA_SMOKE_FAR_FADE_M = 640;
 
 const WINDOW_STRIP_MARGIN = 0.015;
+const DEFAULT_ONEILL_BAND_PAIRS = 3;
 
 const POLAR_RICH_GENERATORS = new Set<string>(['glacial-icecap-v1', 'alpine-fjord-v1']);
 const NON_POLAR_GENERATORS = new Set<string>([
@@ -85,6 +87,7 @@ export interface SeaSmokePassStats {
   lastCoalesced: boolean;
   lastSkipReason: SeaSmokeSkipReason;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export type SeaSmokeHeightSampler = (ring: RingSpec, sM: number, uM: number) => number;
@@ -189,6 +192,10 @@ export function isSeaSmokeCoolStar(ring: RingSpec | null | undefined): boolean {
   );
 }
 
+function normaliseGenerator(generator: string | undefined): string {
+  return typeof generator === 'string' ? generator.trim().toLowerCase() : '';
+}
+
 /**
  * Classifies generator & stellar climate suitability for Arctic fjord sea-smoke:
  * - `'polar-rich'`: `glacial-icecap-v1`, `alpine-fjord-v1`
@@ -197,32 +204,67 @@ export function isSeaSmokeCoolStar(ring: RingSpec | null | undefined): boolean {
  * - `'selective'`: other generators orbiting a cool star (`red` / `orange` / `luminositySun <= 0.65`)
  */
 export function seaSmokeBiomeMode(ring: RingSpec | null | undefined): SeaSmokeBiomeMode {
-  const gen = ring?.generator ?? '';
+  const gen = normaliseGenerator(ring?.generator);
   if (NON_POLAR_GENERATORS.has(gen)) return 'non-polar';
   if (POLAR_RICH_GENERATORS.has(gen)) return 'polar-rich';
   return isSeaSmokeCoolStar(ring) ? 'selective' : 'non-polar';
 }
 
 /**
+ * Resolves the effective O'Neill Option B land/window band-pair count for sea-smoke placement:
+ * - Open rings (`ends !== 'caps'`) -> `0`
+ * - Explicit finite `bands <= 1` (Option A solid cylinder) -> `0`
+ * - Explicit finite `bands >= 2` -> `windowBandPairCount(ring)` (even `6 -> 3`, odd `3 -> 3`)
+ * - Omitted or non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1` -> `3` (`3L+3W`)
+ */
+export function seaSmokeOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = ring.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    return 0;
+  }
+  return normaliseGenerator(ring.generator) === 'oneill-banded-v1' ? DEFAULT_ONEILL_BAND_PAIRS : 0;
+}
+
+/**
  * True when circumferential coordinate `absSM` (or either ribbon span edge `absSM +- halfSpanM`)
  * falls inside (or within `1.5%` margin of) an O'Neill Option B glass window strip.
- * Handles both even (`6`) and odd (`3`) band counts cleanly.
+ * Handles even (`6`), odd (`3`), and defaulted capped `oneill-banded-v1` band counts cleanly.
  */
 export function isSeaSmokeInOneillWindow(
   ring: RingSpec | null | undefined,
   absSM: number,
   halfSpanM = 0,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  if (!ring) return false;
+  const pairCount = seaSmokeOneillBandPairCount(ring);
+  if (pairCount <= 0) return false;
   const circ = ring.circumferenceM;
-  if (!Number.isFinite(circ) || circ <= 0) return false;
-  const spanNorm = Math.max(0, halfSpanM) / circ;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(absSM)) return false;
+  const effectiveRing = windowBandPairCount(ring) > 0 ? ring : { ...ring, bands: pairCount * 2 };
+  const spanNorm = Math.max(0, Number.isFinite(halfSpanM) ? halfSpanM : 0) / circ;
   const margin = WINDOW_STRIP_MARGIN + spanNorm;
   const sNorm = floorMod(absSM, circ) / circ;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm - margin, 1))) return true;
+  if (isOneillWindowStrip(effectiveRing, sNorm)) return true;
+  if (isOneillWindowStrip(effectiveRing, floorMod(sNorm + margin, 1))) return true;
+  if (isOneillWindowStrip(effectiveRing, floorMod(sNorm - margin, 1))) return true;
   return false;
+}
+
+/**
+ * Multi-tile-safe helper checking whether a `RingPos` position `(ts0, s)` lies inside an O'Neill
+ * Option B glass window strip.
+ */
+export function isSeaSmokePosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  halfSpanM = 0,
+): boolean {
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  return isSeaSmokeInOneillWindow(ring, safeTs0 * TILE_BASE_M + safeS, halfSpanM);
 }
 
 /**
@@ -246,6 +288,12 @@ export function seaSmokeSkipReason(
 /** Warm-frame 0-probe cache storing discovered open frigid fjord sea-smoke ribbon anchors. */
 export class SeaSmokeCellCache {
   #ringRef: RingSpec | null = null;
+  #ringSeed: bigint | number | undefined = undefined;
+  #ringCircM = 0;
+  #ringWidthM = 0;
+  #ringEnds = '';
+  #ringBandPairs = 0;
+  #ringGen = '';
   #samplerRef: SeaSmokeHeightSampler | null = null;
   #centerCellS = Number.NaN;
   #centerCellU = Number.NaN;
@@ -263,6 +311,12 @@ export class SeaSmokeCellCache {
 
   clear(): void {
     this.#ringRef = null;
+    this.#ringSeed = undefined;
+    this.#ringCircM = 0;
+    this.#ringWidthM = 0;
+    this.#ringEnds = '';
+    this.#ringBandPairs = 0;
+    this.#ringGen = '';
     this.#samplerRef = null;
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
@@ -278,8 +332,17 @@ export class SeaSmokeCellCache {
     gridRadius: number,
     spawnChance: number,
   ): SeaSmokeSyncStats {
+    const bandPairs = seaSmokeOneillBandPairCount(ring);
+    const ends = ring.ends ?? '';
+    const gen = normaliseGenerator(ring.generator);
     if (
       this.#ringRef === ring &&
+      this.#ringSeed === ring.seed &&
+      this.#ringCircM === ring.circumferenceM &&
+      this.#ringWidthM === ring.widthM &&
+      this.#ringEnds === ends &&
+      this.#ringBandPairs === bandPairs &&
+      this.#ringGen === gen &&
       this.#samplerRef === sampler &&
       this.#centerCellS === centerCellS &&
       this.#centerCellU === centerCellU &&
@@ -293,6 +356,12 @@ export class SeaSmokeCellCache {
     }
 
     this.#ringRef = ring;
+    this.#ringSeed = ring.seed;
+    this.#ringCircM = ring.circumferenceM;
+    this.#ringWidthM = ring.widthM;
+    this.#ringEnds = ends;
+    this.#ringBandPairs = bandPairs;
+    this.#ringGen = gen;
     this.#samplerRef = sampler;
     this.#centerCellS = centerCellS;
     this.#centerCellU = centerCellU;
@@ -429,6 +498,17 @@ export function packSeaSmokeInto(
   const spawnChance = clamp(options?.spawnChance ?? 0.74, 0.05, 1);
 
   const circ = ring.circumferenceM;
+  const widthM = ring.widthM;
+  if (
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(widthM) ||
+    widthM <= 0 ||
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU)
+  ) {
+    return writeSeaSmokeResult(cache.result, 'no-fjord-water', 0, false, 0);
+  }
   const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
   const centerCellS = floorMod(Math.floor(floorMod(camS, circ) / cellSizeM), totalCellsS);
   const centerCellU = Math.floor(camU / cellSizeM);

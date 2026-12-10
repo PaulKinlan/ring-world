@@ -9,7 +9,6 @@ import type {
   SoundscapeParams,
 } from '@arcward/audio';
 import {
-  absS,
   deltaPosS,
   type LightSample,
   type RingPos,
@@ -20,7 +19,7 @@ import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
 import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
-import { subscribeAudioA11yPreferences } from './a11y-bridge.ts';
+import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
 import {
   type BuildersHallQueries,
   computeBuildersHallResonance,
@@ -29,7 +28,7 @@ import {
   type WorldgenBuildersHallModule,
 } from './builders-hall.ts';
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
-import { computeSlabThicknessM } from './slab.ts';
+import { computeSlabThicknessM, wrapAudioAbsS } from './slab.ts';
 import { computeSoundscapeSnapshotParams } from './soundscape-params.ts';
 import {
   type AcousticWorldQueries,
@@ -49,6 +48,19 @@ const GROUNDED_MAX_AGL_M = 2.6;
 /** Maximum horizontal speed still treated as on-foot movement (craft/flight above this stays silent). */
 const GROUNDED_MAX_SPEED_MPS = 22;
 
+function safeObsError(err: unknown, where: string): void {
+  try {
+    obs.error(err, { where });
+  } catch {
+    // Telemetry errors must never break soundscape teardown.
+  }
+}
+
+function readAtmosphereDensity(spec: RingSpec): number {
+  const raw = spec.atmosphere?.density;
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : 0;
+}
+
 export interface SoundscapeBootHandle {
   onViewTime(timeS: number): void;
   onRepairs(repairedMask: number): void;
@@ -64,8 +76,17 @@ export interface SoundscapeBootInitialState {
 export function attachAudioSoundscape(
   app: App,
   gesture: AudioGestureUnlock,
-  initial: SoundscapeBootInitialState = {},
+  initial: SoundscapeBootInitialState | null = {},
 ): SoundscapeBootHandle {
+  const safeInitial: SoundscapeBootInitialState =
+    initial && typeof initial === 'object' && !Array.isArray(initial) ? initial : {};
+  const initTimeVal = Object.hasOwn(safeInitial, 'initialTimeS')
+    ? safeInitial.initialTimeS
+    : undefined;
+  const initMaskVal = Object.hasOwn(safeInitial, 'initialRepairedMask')
+    ? safeInitial.initialRepairedMask
+    : undefined;
+
   let disposed = false;
   let ctx: AudioContext | null = null;
   let handle: SoundscapeAudioHandle | null = null;
@@ -73,14 +94,18 @@ export function attachAudioSoundscape(
   let timer: ReturnType<typeof setInterval> | undefined;
 
   let lastTimeS =
-    initial.initialTimeS !== undefined && Number.isFinite(initial.initialTimeS)
-      ? initial.initialTimeS
+    typeof initTimeVal === 'number' && Number.isFinite(initTimeVal)
+      ? initTimeVal
       : (() => {
-          const cur = app.readCurrentView?.();
-          return cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+          try {
+            const cur = app.readCurrentView?.();
+            return cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
+          } catch {
+            return 0;
+          }
         })();
-  let hasSimTime = initial.initialTimeS !== undefined;
-  let repairedMask = (initial.initialRepairedMask ?? 0) >>> 0;
+  let hasSimTime = typeof initTimeVal === 'number' && Number.isFinite(initTimeVal);
+  let repairedMask = (typeof initMaskVal === 'number' ? initMaskVal : 0) >>> 0;
   const prevPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   let hasPrev = false;
   let prevTimeMs = 0;
@@ -98,24 +123,67 @@ export function attachAudioSoundscape(
   let cachedHallQueries: BuildersHallQueries | null = null;
   const hallCache = createBuildersHallCache();
 
+  const applyOutputGains = () => {
+    const prefs = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
+    try {
+      handle?.setVolume(SOUNDSCAPE_BASE_VOLUME * prefs.ambienceGain * muteFactor);
+    } catch {
+      // Ignore handle volume update errors.
+    }
+    try {
+      footstepHandle?.setVolume(FOOTSTEP_BASE_VOLUME * prefs.effectsGain * muteFactor);
+    } catch {
+      // Ignore footstep volume update errors.
+    }
+  };
+
   const a11ySub = subscribeAudioA11yPreferences((prefs) => {
     if (disposed) return;
-    handle?.setVolume(SOUNDSCAPE_BASE_VOLUME * prefs.ambienceGain);
-    handle?.setParams({ mono: prefs.monoAudio });
-    footstepHandle?.setVolume(FOOTSTEP_BASE_VOLUME * prefs.effectsGain);
-    footstepHandle?.setParams({ mono: prefs.monoAudio });
+    applyOutputGains();
+    try {
+      handle?.setParams({ mono: prefs.monoAudio });
+    } catch {
+      // Ignore handle errors.
+    }
+    try {
+      footstepHandle?.setParams({ mono: prefs.monoAudio });
+    } catch {
+      // Ignore footstep handle errors.
+    }
+  });
+
+  const muteSub = subscribeAudioMutePreference(() => {
+    if (disposed) return;
+    applyOutputGains();
   });
 
   const releaseAudio = () => {
     const active = handle;
     handle = null;
-    active?.stop();
+    try {
+      active?.stop();
+    } catch {
+      // Ignore soundscape teardown errors.
+    }
     const activeSteps = footstepHandle;
     footstepHandle = null;
-    activeSteps?.stop();
+    try {
+      activeSteps?.stop();
+    } catch {
+      // Ignore footstep teardown errors.
+    }
     const closing = ctx;
     ctx = null;
-    if (closing) void closing.close().catch(() => {});
+    if (closing) {
+      // Close in the same tick as dispose so the device is released at once;
+      // a throwing or non-promise close() must not break teardown.
+      try {
+        void Promise.resolve(closing.close()).catch(() => {});
+      } catch {
+        // Ignore synchronous close() errors on teardown.
+      }
+    }
   };
 
   const onViewTime = (timeS: number) => {
@@ -130,7 +198,7 @@ export function attachAudioSoundscape(
   };
 
   const onRingChange = (next: AppRingUpdate) => {
-    if (disposed) return;
+    if (disposed || !next || typeof next !== 'object') return;
     hasPrev = false;
     lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     hasSimTime = true;
@@ -148,11 +216,17 @@ export function attachAudioSoundscape(
     if (disposed || !audioMod || !lightMod || !lightScratch || !cueTracker || !cueScratch) {
       return;
     }
+    if (typeof document !== 'undefined' && document.hidden) return;
     const spec = app.spec;
     if (!spec) return;
-    const live = app.readLiveView();
+    let live: ReturnType<App['readLiveView']>;
+    try {
+      live = app.readLiveView();
+    } catch {
+      return;
+    }
     if (
-      !live ||
+      !live?.pos ||
       !Number.isFinite(live.pos.ts0) ||
       !Number.isFinite(live.pos.s) ||
       !Number.isFinite(live.pos.u) ||
@@ -174,7 +248,7 @@ export function attachAudioSoundscape(
           : (live.pos.ts0 - prevPos.ts0) * TILE_BASE_M + (live.pos.s - prevPos.s);
       const dU = live.pos.u - prevPos.u;
       const dH = live.pos.h - prevPos.h;
-      const dist = Math.hypot(dS, dU, dH);
+      const dist = Number.isFinite(dS) ? Math.hypot(dS, dU, dH) : Number.POSITIVE_INFINITY;
       if (!Number.isFinite(dist) || dist >= TELEPORT_POLL_M) {
         teleported = true;
       } else if (dtS > 0.005) {
@@ -190,11 +264,20 @@ export function attachAudioSoundscape(
     prevTimeMs = now;
 
     const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
-    const curView = hasSimTime ? null : app.readCurrentView?.();
+    let curView: ReturnType<NonNullable<App['readCurrentView']>> | null = null;
+    if (!hasSimTime) {
+      try {
+        curView = app.readCurrentView?.() ?? null;
+      } catch {
+        curView = null;
+      }
+    }
     const lightTimeS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastTimeS;
-    lightMod.lightAtInto(spec, absS(live.pos), live.pos.u, lightTimeS, lightScratch, repairedMask);
+    const safeAbsS = wrapAudioAbsS(live.pos, spec.circumferenceM);
+    lightMod.lightAtInto(spec, safeAbsS, live.pos.u, lightTimeS, lightScratch, repairedMask);
 
-    const yawRad = Number.isFinite(live.look[0]) ? live.look[0] : 0;
+    const rawYaw = live.look?.[0];
+    const yawRad = typeof rawYaw === 'number' && Number.isFinite(rawYaw) ? rawYaw : 0;
     let probe: WorldAcousticProbe | undefined;
     if (worldgenMod) {
       if (cachedSpec !== spec) {
@@ -219,9 +302,7 @@ export function attachAudioSoundscape(
       }
     }
 
-    const density = Number.isFinite(spec.atmosphere.density)
-      ? Math.max(0, spec.atmosphere.density)
-      : 0;
+    const density = readAtmosphereDensity(spec);
     let hallResonance = 0;
     if (cachedHallQueries) {
       try {
@@ -269,15 +350,23 @@ export function attachAudioSoundscape(
     const events = audioMod.evaluateSoundscapeCues(cueTracker, cueScratch, now);
     if (uiMod && typeof document !== 'undefined' && events.length > 0) {
       for (const ev of events) {
-        document.dispatchEvent(new CustomEvent(uiMod.AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: ev }));
+        try {
+          document.dispatchEvent(new CustomEvent(uiMod.AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: ev }));
+        } catch {
+          // Ignore DOM dispatch errors so audio parameters still stream.
+        }
       }
     }
 
     if (handle) {
       // Stream true altitude & authoritative speed directly into SoundscapeProcessor so
       // upper-slab high-altitude hiss, rim-wall shear, and craft slipstream stay exact (#1131, #331).
-      handle.setMotion(live.pos.h, craftResolved.speedMps);
-      handle.setParams(patch);
+      try {
+        handle.setMotion(live.pos.h, craftResolved.speedMps);
+        handle.setParams(patch);
+      } catch {
+        // Ignore post-teardown handle errors.
+      }
     }
 
     if (footstepHandle && footstepCadence) {
@@ -285,31 +374,35 @@ export function attachAudioSoundscape(
         footstepCadence = audioMod.createFootstepCadence();
       }
       if (!craftResolved.resetFootstepCadence) {
-        footstepHandle.setParams({
-          airDensity: density,
-          airThicknessM,
-          heightM: live.pos.h,
-        });
-        const aglM = probe ? live.pos.h - probe.groundH : Number.POSITIVE_INFINITY;
-        const probeGrounded =
-          probe !== undefined &&
-          aglM <= GROUNDED_MAX_AGL_M &&
-          aglM >= -1.0 &&
-          probe.submerged < 0.7 &&
-          craftResolved.horizontalSpeedMps < GROUNDED_MAX_SPEED_MPS;
-        const grounded =
-          craftResolved.groundedOverride !== undefined
-            ? craftResolved.groundedOverride && (probe ? probe.submerged < 0.7 : true)
-            : probeGrounded;
-        const step = audioMod.advanceFootstepCadence(footstepCadence, {
-          dtS,
-          horizontalSpeedMps: craftResolved.horizontalSpeedMps,
-          heightM: live.pos.h,
-          grounded,
-          material: probe?.surfaceMaterial ?? 'grass',
-        });
-        if (step) {
-          footstepHandle.trigger(step.material, step.kind, step.intensity, step.pan);
+        try {
+          footstepHandle.setParams({
+            airDensity: density,
+            airThicknessM,
+            heightM: live.pos.h,
+          });
+          const aglM = probe ? live.pos.h - probe.groundH : Number.POSITIVE_INFINITY;
+          const probeGrounded =
+            probe !== undefined &&
+            aglM <= GROUNDED_MAX_AGL_M &&
+            aglM >= -1.0 &&
+            probe.submerged < 0.7 &&
+            craftResolved.horizontalSpeedMps < GROUNDED_MAX_SPEED_MPS;
+          const grounded =
+            craftResolved.groundedOverride !== undefined
+              ? craftResolved.groundedOverride && (probe ? probe.submerged < 0.7 : true)
+              : probeGrounded;
+          const step = audioMod.advanceFootstepCadence(footstepCadence, {
+            dtS,
+            horizontalSpeedMps: craftResolved.horizontalSpeedMps,
+            heightM: live.pos.h,
+            grounded,
+            material: probe?.surfaceMaterial ?? 'grass',
+          });
+          if (step) {
+            footstepHandle.trigger(step.material, step.kind, step.intensity, step.pan);
+          }
+        } catch {
+          // Ignore post-teardown footstep handle errors.
         }
       }
     }
@@ -331,10 +424,11 @@ export function attachAudioSoundscape(
     syncFromPose();
     if (timer === undefined) {
       timer = setInterval(syncFromPose, POLL_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
     }
   });
   lazyModules.catch((err: unknown) => {
-    if (!disposed) obs.error(err, { where: 'flag.audio-soundscape.init' });
+    if (!disposed) safeObsError(err, 'flag.audio-soundscape.init');
   });
 
   void import('@arcward/worldgen')
@@ -356,16 +450,20 @@ export function attachAudioSoundscape(
           return;
         }
         const spec = app.spec;
-        const density = Number.isFinite(spec.atmosphere.density)
-          ? Math.max(0, spec.atmosphere.density)
-          : 0;
+        const density = readAtmosphereDensity(spec);
         const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
-        const live = app.readLiveView();
-        const initialH = live && Number.isFinite(live.pos.h) ? live.pos.h : 0;
+        let live: ReturnType<App['readLiveView']> = null;
+        try {
+          live = app.readLiveView();
+        } catch {
+          live = null;
+        }
+        const initialH = live?.pos && Number.isFinite(live.pos.h) ? live.pos.h : 0;
 
         const a11y = a11ySub.get();
+        const muteFactor = muteSub.get() ? 0 : 1;
         const active = audioMod.startSoundscapeAudio(audioCtx, null, {
-          volume: SOUNDSCAPE_BASE_VOLUME * a11y.ambienceGain,
+          volume: SOUNDSCAPE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
           seed: spec.seed ?? 0x9e37_79b9,
           initialHeightM: initialH,
           initialSpeedMps: 0,
@@ -377,7 +475,7 @@ export function attachAudioSoundscape(
         });
         handle = active;
         const activeSteps = audioMod.startFootstepAudio(audioCtx, {
-          volume: FOOTSTEP_BASE_VOLUME * a11y.effectsGain,
+          volume: FOOTSTEP_BASE_VOLUME * a11y.effectsGain * muteFactor,
           seed: spec.seed ?? 0x9e37_79b9,
           initialParams: {
             airDensity: density,
@@ -392,7 +490,11 @@ export function attachAudioSoundscape(
         void activeSteps.ready.catch(() => {
           if (footstepHandle === activeSteps) {
             footstepHandle = null;
-            activeSteps.stop();
+            try {
+              activeSteps.stop();
+            } catch {
+              // Ignore teardown errors.
+            }
           }
         });
         try {
@@ -408,7 +510,7 @@ export function attachAudioSoundscape(
         syncFromPose();
       })
       .catch((err: unknown) => {
-        obs.error(err, { where: 'flag.audio-soundscape' });
+        safeObsError(err, 'flag.audio-soundscape');
         releaseAudio();
       });
   });
@@ -427,6 +529,7 @@ export function attachAudioSoundscape(
       cachedQueries = null;
       cachedHallQueries = null;
       a11ySub.stop();
+      muteSub.stop();
       releaseAudio();
     },
   };

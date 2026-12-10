@@ -81,23 +81,24 @@ function clamp(v: number, lo: number, hi: number): number {
 
 /**
  * Normalizes O'Neill Option B cylinder land/window band pairs so even (`bands: 6`), odd
- * (`bands: 3`), AND omitted `bands` on `generator === 'oneill-banded-v1'` all resolve identically
- * to `3` pairs (`3L+3W`), capped at 12.
+ * (`bands: 3`), AND omitted/non-finite `bands` on `ends === 'caps'` + `generator === 'oneill-banded-v1'`
+ * all resolve identically to `3` pairs (`3L+3W`), capped at 12. Open rings (`ends !== 'caps'`) and
+ * explicit Option A specs (`bands < 2`, e.g. `bands: 1`) always return `0`.
  */
 export function normalizeSystemSpaceOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (!spec) return 0;
+  if (spec?.ends !== 'caps') return 0;
   const isBandedGen =
     typeof spec.generator === 'string' &&
     spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
-  if (spec.ends !== 'caps' && !isBandedGen) return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) {
-    return isBandedGen ? 3 : 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
   }
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  return isBandedGen ? 3 : 0;
 }
 
 /** Computes O'Neill Option B `3L+3W` exterior solar-mirror (45°) & axial zero-G metrics. */
@@ -139,34 +140,36 @@ export function resolveSystemSpaceOneillExterior(
   };
 }
 
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 /** Validates an incoming `arcward:craft-flight-envelope` payload (`#3410`) across all 5 regimes. */
 export function sanitizeSystemSpaceCraftEnvelope(
   detail: unknown,
 ): SystemSpaceCraftEnvelopeSnapshot | null {
-  if (!detail || typeof detail !== 'object') return null;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const d = detail as Record<string, unknown>;
-  const regime = d.regime;
+  const regime = ownField(d, 'regime');
   if (typeof regime !== 'string' || !VALID_CRAFT_REGIMES.has(regime as SystemSpaceCraftRegime)) {
     return null;
   }
-  const altitudeM =
-    typeof d.altitudeM === 'number' && Number.isFinite(d.altitudeM) ? Math.max(0, d.altitudeM) : 0;
+  const rawAlt = ownField(d, 'altitudeM');
+  const altitudeM = typeof rawAlt === 'number' && Number.isFinite(rawAlt) ? Math.max(0, rawAlt) : 0;
+  const rawAero = ownField(d, 'aeroAuthority');
   const aeroAuthority =
-    typeof d.aeroAuthority === 'number' && Number.isFinite(d.aeroAuthority)
-      ? clamp(d.aeroAuthority, 0, 1)
-      : 0;
+    typeof rawAero === 'number' && Number.isFinite(rawAero) ? clamp(rawAero, 0, 1) : 0;
+  const rawRcs = ownField(d, 'rcsAuthority');
   const rcsAuthority =
-    typeof d.rcsAuthority === 'number' && Number.isFinite(d.rcsAuthority)
-      ? clamp(d.rcsAuthority, 0, 1)
+    typeof rawRcs === 'number' && Number.isFinite(rawRcs)
+      ? clamp(rawRcs, 0, 1)
       : clamp(1 - aeroAuthority, 0, 1);
+  const rawGrav = ownField(d, 'localGravityG');
   const localGravityG =
-    typeof d.localGravityG === 'number' && Number.isFinite(d.localGravityG)
-      ? clamp(d.localGravityG, 0, 5)
-      : 1;
+    typeof rawGrav === 'number' && Number.isFinite(rawGrav) ? clamp(rawGrav, 0, 5) : 1;
+  const rawWarn = ownField(d, 'landingWarning');
   const landingWarning =
-    typeof d.landingWarning === 'string' && d.landingWarning.trim().length > 0
-      ? d.landingWarning.trim()
-      : null;
+    typeof rawWarn === 'string' && rawWarn.trim().length > 0 ? rawWarn.trim() : null;
 
   return {
     regime: regime as SystemSpaceCraftRegime,
@@ -174,11 +177,11 @@ export function sanitizeSystemSpaceCraftEnvelope(
     aeroAuthority,
     rcsAuthority,
     localGravityG,
-    orbitalHandoffReady: Boolean(d.orbitalHandoffReady),
-    isOneillCylinder: Boolean(d.isOneillCylinder),
-    ceilingExceeded: Boolean(d.ceilingExceeded),
-    overOptionBWindow: Boolean(d.overOptionBWindow),
-    landingSafe: d.landingSafe !== false,
+    orbitalHandoffReady: Boolean(ownField(d, 'orbitalHandoffReady')),
+    isOneillCylinder: Boolean(ownField(d, 'isOneillCylinder')),
+    ceilingExceeded: Boolean(ownField(d, 'ceilingExceeded')),
+    overOptionBWindow: Boolean(ownField(d, 'overOptionBWindow')),
+    landingSafe: ownField(d, 'landingSafe') !== false,
     landingWarning,
   };
 }

@@ -1,6 +1,13 @@
 // Deterministic craft wingtip slipstream & Mach boost shock ring GPU packer
 // (`?flags=craft-slipstream`, order 346, Refs #736). Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  deltaPosS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
 
 export const CRAFT_SLIPSTREAM_FLAG = 'craft-slipstream';
@@ -9,6 +16,7 @@ export const MAX_SLIPSTREAM_NODES = 16;
 export const SLIPSTREAM_ELEMENTS_PER_NODE = 3; // 0: left wingtip, 1: right wingtip, 2: Mach shock ring
 export const CRAFT_SLIPSTREAM_MIN_SPEED_MPS = 1.5;
 export const CRAFT_SLIPSTREAM_WCAG_MAX_SHIMMER_HZ = 0.3;
+export const CRAFT_SLIPSTREAM_MAX_HDR = 2.5;
 export const CRAFT_SLIPSTREAM_UNIFORM_FLOATS = 12; // 48 bytes (info, craftMeta, tint)
 export const CRAFT_SLIPSTREAM_UNIFORM_BYTES = CRAFT_SLIPSTREAM_UNIFORM_FLOATS * 4;
 export const CRAFT_SLIPSTREAM_FLOATS_PER_NODE = 8; // 32 bytes (2 x vec4f)
@@ -68,9 +76,61 @@ export interface CraftSlipstreamPackResult {
   readonly reason: CraftSlipstreamSkipReason;
 }
 
+export interface MutableCraftSlipstreamPackResult {
+  instances: number;
+  reason: CraftSlipstreamSkipReason;
+}
+
+function writeSlipstreamResult(
+  out: MutableCraftSlipstreamPackResult | undefined,
+  instances: number,
+  reason: CraftSlipstreamSkipReason,
+): CraftSlipstreamPackResult {
+  if (out) {
+    out.instances = instances;
+    out.reason = reason;
+    return out;
+  }
+  return { instances, reason };
+}
+
+/**
+ * Overflow-safe wrapped shortest circumferential delta `to - from` in `[-circM/2, circM/2)`.
+ * Uses exact `deltaPosS` on canonical quantised rings and falls back to modular `TILE_BASE_M`
+ * arithmetic for non-quantised circumferences or huge `ts0` values (`1e305`).
+ */
+export function safeSlipstreamDeltaS(
+  from: Readonly<RingPos>,
+  to: Readonly<RingPos>,
+  circM: number,
+): number {
+  if (!(circM > 0) || !Number.isFinite(circM)) return Number.NaN;
+  const maxSafeTile = 1e12;
+  if (Math.abs(from.ts0) <= maxSafeTile && Math.abs(to.ts0) <= maxSafeTile) {
+    try {
+      const exact = deltaPosS(from, to, circM);
+      if (Number.isFinite(exact)) return exact;
+    } catch {
+      // Fall through to modular fallback for non-quantised cylinder circumferences.
+    }
+  }
+  const tilesPerWrap = circM / TILE_BASE_M;
+  if (!(tilesPerWrap > 0) || !Number.isFinite(tilesPerWrap)) return Number.NaN;
+  const aAbs = floorMod(
+    floorMod(from.ts0, tilesPerWrap) * TILE_BASE_M + floorMod(from.s, circM),
+    circM,
+  );
+  const bAbs = floorMod(
+    floorMod(to.ts0, tilesPerWrap) * TILE_BASE_M + floorMod(to.s, circM),
+    circM,
+  );
+  return floorMod(bAbs - aAbs + circM * 0.5, circM) - circM * 0.5;
+}
+
 /**
  * Wraps and packs up to `MAX_SLIPSTREAM_NODES` wingtip slipstream & Mach shock-ring nodes using
- * `deltaPosS` and `cylinderCamRelPos` without allocating any per-frame heap objects.
+ * `safeSlipstreamDeltaS` and `cylinderCamRelPos` without allocating any per-frame heap objects
+ * when `resultOut` is supplied.
  */
 export function packCraftSlipstreamInto(
   uniformOut: Float32Array,
@@ -81,6 +141,7 @@ export function packCraftSlipstreamInto(
   craft: Readonly<SlipstreamCraftInput>,
   timeS: number,
   reducedMotion: boolean,
+  resultOut?: MutableCraftSlipstreamPackResult,
 ): CraftSlipstreamPackResult {
   if (
     !uniformOut ||
@@ -88,24 +149,24 @@ export function packCraftSlipstreamInto(
     !storageOut ||
     storageOut.length < CRAFT_SLIPSTREAM_STORAGE_FLOATS
   ) {
-    return { instances: 0, reason: 'invalid' };
+    return writeSlipstreamResult(resultOut, 0, 'invalid');
   }
 
   const speedMps = clamp(craft?.speedMps ?? 0, 0, 12000);
   const tierId = slipstreamTierToId(craft?.tier);
   if (tierId === 0 || speedMps < CRAFT_SLIPSTREAM_MIN_SPEED_MPS) {
-    return { instances: 0, reason: 'stationary' };
+    return writeSlipstreamResult(resultOut, 0, 'stationary');
   }
 
   const airDensity = Number.isFinite(ring?.atmosphere?.density)
     ? Math.max(0, ring.atmosphere.density)
     : 0;
   if (airDensity <= 0.005 && !craft?.boostActive) {
-    return { instances: 0, reason: 'vacuum' };
+    return writeSlipstreamResult(resultOut, 0, 'vacuum');
   }
 
   if (!Array.isArray(nodes) || nodes.length === 0) {
-    return { instances: 0, reason: 'empty' };
+    return writeSlipstreamResult(resultOut, 0, 'empty');
   }
 
   const circM =
@@ -120,7 +181,7 @@ export function packCraftSlipstreamInto(
     !Number.isFinite(viewPos.u) ||
     !Number.isFinite(viewPos.h)
   ) {
-    return { instances: 0, reason: 'invalid' };
+    return writeSlipstreamResult(resultOut, 0, 'invalid');
   }
 
   const camH = cleanFinite(viewPos.h, 0);
@@ -140,7 +201,7 @@ export function packCraftSlipstreamInto(
       continue;
     }
 
-    const ds = deltaPosS(viewPos, p, circM);
+    const ds = safeSlipstreamDeltaS(viewPos, p, circM);
     const du = p.u - viewPos.u;
     if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
 
@@ -194,18 +255,19 @@ export function packCraftSlipstreamInto(
   }
 
   if (count === 0) {
-    return { instances: 0, reason: 'empty' };
+    return writeSlipstreamResult(resultOut, 0, 'empty');
   }
 
   const safeTime = cleanFinite(timeS, 0);
+  const animTimeS = reducedMotion ? 0 : floorMod(safeTime, 3_600);
   const starRgb = ring.star?.colorRGB;
   const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.2, 2) : 1;
   const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.2, 2) : 1;
   const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.2, 2) : 1;
 
-  // vec4[0]: info (count, timeS, reducedMotion, shimmerHz <= 0.30 Hz)
+  // vec4[0]: info (count, animTimeS, reducedMotion, shimmerHz <= 0.30 Hz)
   uniformOut[0] = count;
-  uniformOut[1] = safeTime;
+  uniformOut[1] = animTimeS;
   uniformOut[2] = reducedMotion ? 1 : 0;
   uniformOut[3] = reducedMotion ? 0 : CRAFT_SLIPSTREAM_WCAG_MAX_SHIMMER_HZ;
 
@@ -220,5 +282,5 @@ export function packCraftSlipstreamInto(
   uniformOut[9] = starG;
   uniformOut[10] = starB;
 
-  return { instances: count * SLIPSTREAM_ELEMENTS_PER_NODE, reason: 'ok' };
+  return writeSlipstreamResult(resultOut, count * SLIPSTREAM_ELEMENTS_PER_NODE, 'ok');
 }

@@ -11,6 +11,7 @@ export const TICK_HZ = SIM_TICK_HZ;
 export const TICK_S = 1 / TICK_HZ;
 
 export function copyInput(from: InputState, to: InputState): void {
+  if (!from || !to) return;
   to.buttons = from.buttons;
   to.timeMs = from.timeMs;
   to.moveX = from.moveX;
@@ -43,6 +44,7 @@ export function stepWorld(
   consumed: LookConsumed,
   dtS: number = TICK_S,
 ): void {
+  if (!world?.view || !world.input || !input || !consumed) return;
   const { view } = world;
   copyPos(view.pos, view.prev);
   if (!world.input.primed) {
@@ -66,7 +68,12 @@ export function stepWorld(
   if (world.path) stepPath(world, safeDtS);
   else if (dx !== 0 || dy !== 0) applyLook(view.yaw, view.pitch, dx, dy, view);
 
-  for (let i = 0; i < systems.length; i++) (systems[i] as System).tick(world, safeDtS);
+  if (Array.isArray(systems)) {
+    for (let i = 0; i < systems.length; i++) {
+      const sys = systems[i];
+      if (sys && typeof sys.tick === 'function') sys.tick(world, safeDtS);
+    }
+  }
   if (world.path?.done) world.path = null;
-  world.tick++;
+  world.tick = Number.isFinite(world.tick) ? world.tick + 1 : 1;
 }

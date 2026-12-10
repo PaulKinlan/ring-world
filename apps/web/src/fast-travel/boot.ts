@@ -111,10 +111,16 @@ export const FAST_TRAVEL_CSS = `
 }
 html.aw-clean .aw-ft-host,
 body.aw-clean .aw-ft-host,
-body:has(.aw-ui.aw-clean) .aw-ft-host {
+.aw-clean .aw-ft-host,
+body:has(.aw-ui.aw-clean) .aw-ft-host,
+html.aw-clean dialog.aw-ft-dialog,
+body.aw-clean dialog.aw-ft-dialog,
+.aw-clean dialog.aw-ft-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-ft-dialog {
   display: none;
 }
 .aw-ft-pill {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -153,8 +159,11 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   padding: 2px 5px;
 }
 .aw-ft-dialog {
+  box-sizing: border-box;
+  overscroll-behavior: contain;
   width: min(560px, calc(100vw - 28px));
-  max-height: min(620px, calc(100vh - 110px));
+  max-width: calc(100vw - 20px);
+  max-height: min(620px, calc(100dvh - 110px));
   margin: auto;
   padding: 0;
   border-radius: 14px;
@@ -166,21 +175,29 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   overflow-y: auto;
 }
 :where(body:has(.aw-oneill-pill:not([hidden]))) .aw-ft-dialog,
-:where(body:has(.aw-first-light:not([hidden]))) .aw-ft-dialog {
-  max-height: min(540px, calc(100vh - 240px));
+:where(body:has(.aw-first-light:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-live-presence:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-ft-dialog {
+  max-height: min(540px, calc(100dvh - 240px));
 }
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-ft-dialog,
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ft-dialog,
 :where(body:has(.aw-toast.aw-show)) .aw-ft-dialog {
-  max-height: min(500px, calc(100vh - 340px));
+  max-height: min(500px, calc(100dvh - 340px));
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ft-dialog {
-  max-height: min(470px, calc(100vh - 380px));
+  max-height: min(470px, calc(100dvh - 380px));
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ft-dialog {
-  max-height: min(430px, calc(100vh - 430px));
+  max-height: min(430px, calc(100dvh - 430px));
 }
 .aw-ft-surface {
+  box-sizing: border-box;
   padding: 16px;
 }
 .aw-ft-dialog::backdrop {
@@ -232,10 +249,12 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   font-size: 13px;
   font-weight: 700;
   color: #f8fafc;
+  overflow-wrap: anywhere;
 }
 .aw-ft-card-meta {
   font-size: 12px;
   color: #cbd5e1;
+  overflow-wrap: anywhere;
 }
 .aw-ft-row {
   display: flex;
@@ -287,6 +306,7 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   margin-bottom: 8px;
 }
 .aw-ft-input {
+  box-sizing: border-box;
   flex: 1;
   min-width: 0;
   min-height: 32px;
@@ -317,6 +337,7 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   min-height: 18px;
   font-size: 12px;
   color: #bae6fd;
+  overflow-wrap: anywhere;
 }
 .aw-ft-progress {
   display: flex;
@@ -404,6 +425,35 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   font-size: 12px;
   color: #cbd5e1;
 }
+@media (max-width: 600px) {
+  .aw-ft-host {
+    left: 8px;
+    max-width: calc(100vw - 16px);
+  }
+  .aw-ft-pill {
+    min-height: 36px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .aw-ft-dialog {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+  }
+  .aw-ft-surface {
+    padding: 12px;
+  }
+  .aw-ft-grid {
+    grid-template-columns: 1fr;
+  }
+  .aw-ft-form {
+    flex-wrap: wrap;
+  }
+  .aw-ft-btn,
+  .aw-ft-chip,
+  .aw-ft-crumb {
+    min-height: 36px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ft-pill,
   .aw-ft-btn,
@@ -416,13 +466,20 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   .aw-ft-dialog,
   .aw-ft-card,
   .aw-ft-bm,
-  .aw-ft-input,
   .aw-ft-progress,
   .aw-ft-breadcrumb,
   .aw-ft-kbd {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
+  }
+  .aw-ft-input,
+  .aw-ft-input:focus-visible {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border-color: FieldText;
   }
   .aw-ft-pill,
   .aw-ft-pill:hover,

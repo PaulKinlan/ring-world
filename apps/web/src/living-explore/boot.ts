@@ -41,20 +41,40 @@ const styleRefCounts = new WeakMap<Document, number>();
 export const EXPLORE_MODES_CSS = `
 .${WRAP_CLASS} {
   position: fixed;
-  top: 12px;
-  right: 168px;
+  top: 60px;
+  right: 12px;
   z-index: 41;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
+  box-sizing: border-box;
+  max-width: calc(100dvw - 24px);
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
 }
-/* Yield cleanly below .aw-mcpc-trigger (top: 12px; right: 176px) when both flags are active. */
-body:has(.aw-mcpc-trigger:not([hidden])) .${WRAP_CLASS} {
-  top: 52px;
+/* Yield cleanly below the live bare-/ .aw-top-right stack (Share, Help, Options, Tool Dock) + co-mounted overlays. */
+:where(body:has(.aw-p-help:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-options:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-tool-dock:not([hidden]))) .${WRAP_CLASS} {
+  top: 108px;
+}
+:where(body:has(.aw-ac-host:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-postcard-host:not([hidden]))) .${WRAP_CLASS} {
+  top: 148px;
+}
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .${WRAP_CLASS} {
+  top: 156px;
+}
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .${WRAP_CLASS} {
+  top: 204px;
+}
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden])):has(.aw-ac-host:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden])):has(.aw-postcard-host:not([hidden]))) .${WRAP_CLASS} {
+  top: 248px;
 }
 .${WRAP_CLASS}__trigger {
   appearance: none;
@@ -78,8 +98,10 @@ body:has(.aw-mcpc-trigger:not([hidden])) .${WRAP_CLASS} {
   outline-offset: 2px;
 }
 .${WRAP_CLASS}__drawer {
-  width: min(312px, calc(100vw - 24px));
-  max-height: min(76vh, calc(100vh - 72px));
+  box-sizing: border-box;
+  width: min(312px, calc(100dvw - 24px));
+  max-width: calc(100dvw - 24px);
+  max-height: min(72dvh, calc(100dvh - 160px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 10px;
@@ -92,14 +114,27 @@ body:has(.aw-mcpc-trigger:not([hidden])) .${WRAP_CLASS} {
   flex-direction: column;
   gap: 8px;
 }
+@media (max-width: 600px) {
+  .${WRAP_CLASS} {
+    top: 64px;
+    right: 12px;
+    left: 12px;
+    max-width: calc(100dvw - 24px);
+  }
+  .${WRAP_CLASS}__drawer {
+    width: 100%;
+    max-width: calc(100dvw - 24px);
+    max-height: calc(100dvh - 180px);
+  }
+}
 body:has(.aw-toast.aw-show) .${WRAP_CLASS}__drawer {
-  max-height: min(68vh, calc(100vh - 160px));
+  max-height: min(64dvh, calc(100dvh - 220px));
 }
 body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .${WRAP_CLASS}__drawer {
-  max-height: min(66vh, calc(100vh - 180px));
+  max-height: min(62dvh, calc(100dvh - 240px));
 }
 body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show) .${WRAP_CLASS}__drawer {
-  max-height: min(60vh, calc(100vh - 220px));
+  max-height: min(56dvh, calc(100dvh - 280px));
 }
 .${WRAP_CLASS}__drawer[hidden] {
   display: none;
@@ -315,6 +350,7 @@ body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-
 }
 html.aw-clean .${WRAP_CLASS},
 body.aw-clean .${WRAP_CLASS},
+.aw-ui.aw-clean .${WRAP_CLASS},
 body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
 .aw-clean .${WRAP_CLASS} {
   display: none;
@@ -973,7 +1009,8 @@ export function attachLivingExploreDrawer(
   plan: LivingExplorePlan,
   opts: AttachLivingExploreOptions = {},
 ): LivingExploreController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachLivingExploreOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const registeredFlags = safeOpts.registeredFlags ?? discoverSiblingFlags();
@@ -1077,12 +1114,28 @@ export function attachLivingExploreDrawer(
           }
         : undefined,
     );
-    const origin =
-      typeof win?.location?.origin === 'string' &&
-      win.location.origin.length > 0 &&
-      win.location.origin !== 'null'
-        ? win.location.origin
-        : 'https://arcward.app';
+    const parseSafeOrigin = (raw: unknown): string => {
+      if (typeof raw !== 'string') return 'https://arcward.app';
+      const trimmed = raw.trim();
+      for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return 'https://arcward.app';
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          parsed.origin &&
+          parsed.origin !== 'null'
+        ) {
+          return parsed.origin;
+        }
+      } catch {
+        // Fall back to canonical https://arcward.app origin.
+      }
+      return 'https://arcward.app';
+    };
+    const origin = parseSafeOrigin(win?.location?.origin);
     const fullUrl =
       rel.startsWith('http://') || rel.startsWith('https://') ? rel : `${origin}${rel}`;
 

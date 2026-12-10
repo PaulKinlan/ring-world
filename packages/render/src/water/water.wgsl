@@ -634,25 +634,34 @@ fn sampleSmoothWaterReflection(
   let w3 = select(wf16(0.0), wf16(1.0), dot(s3, ones) > wf16(1e-4));
   let wSum = w0 + w1 + w2 + w3;
   if (wSum <= wf16(0.5)) {
-    return sampleReflectionProbe(reflectDir, roughness);
+    let p = sampleReflectionProbe(reflectDir, roughness);
+    return min(select(vec3<f32>(0.0), p, p >= vec3<f32>(0.0)), vec3<f32>(64.0));
   }
   let ssr = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) / wSum;
   let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
   let inBounds = wf16(1.0 - smoothstep(0.92, 1.0, edge));
   let weight = clamp(ssr.a, wf16(0.0), wf16(1.0)) * inBounds;
   if (weight >= wf16(0.999)) {
-    return vec3<f32>(ssr.rgb);
+    let r = vec3<f32>(ssr.rgb);
+    return min(select(vec3<f32>(0.0), r, r >= vec3<f32>(0.0)), vec3<f32>(64.0));
   }
-  let probe = wvec3(sampleReflectionProbe(reflectDir, roughness));
-  return vec3<f32>(mix(probe, ssr.rgb, weight));
+  let pRaw = sampleReflectionProbe(reflectDir, roughness);
+  let probe = wvec3(min(select(vec3<f32>(0.0), pRaw, pRaw >= vec3<f32>(0.0)), vec3<f32>(64.0)));
+  let mixed = vec3<f32>(mix(probe, ssr.rgb, weight));
+  return min(select(vec3<f32>(0.0), mixed, mixed >= vec3<f32>(0.0)), vec3<f32>(64.0));
 }
 
-// Hue-preserving HDR headroom clamp (WATER_HDR_CAP = 6.0) keeping star glints vivid without hue clipping.
-fn waterHdrClamp(rgb: wvec3) -> wvec3 {
-  let clean = max(rgb, wvec3(wf16(0.0)));
+// Hue-preserving NaN/+Inf-safe HDR headroom clamp (WATER_HDR_CAP = 6.0) keeping star glints vivid
+// without Metal 3 f16 +Inf * 0 = NaN overflow or fast-math NaN passthrough.
+const WATER_HDR_CAP: f32 = 6.0;
+
+fn waterHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
   let peak = max(clean.r, max(clean.g, clean.b));
-  let scale = select(wf16(1.0), wf16(6.0) / max(peak, wf16(1e-4)), peak > wf16(6.0));
-  return clean * scale;
+  if (peak > WATER_HDR_CAP) {
+    return clean * (WATER_HDR_CAP / peak);
+  }
+  return clean;
 }
 
 @fragment
@@ -725,15 +734,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let R = reflect(-V, N);
 
   let L = wvec3(safeNormalizeWater(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0)));
-  let sunVis = wf16(clamp(frame.sunDir.w, 0.0, 1.0));
-  let sunCol = wvec3(frame.sunColor.rgb);
+  let sunVisF = select(0.0, min(frame.sunDir.w, 1.0), frame.sunDir.w >= 0.0);
+  let sunVis = wf16(sunVisF);
+  let sunColF = min(
+    select(vec3<f32>(0.0), frame.sunColor.rgb, frame.sunColor.rgb >= vec3<f32>(0.0)),
+    vec3<f32>(64.0),
+  );
+  let sunCol = wvec3(sunColF);
   let ndotl = max(dot(N, L), wf16(0.0));
 
   let absorption = water.absorptionAndRoughness.xyz;
   let baseRough = water.absorptionAndRoughness.w;
-  let scatter = wvec3(water.scatterAndWave.xyz);
-  let foamRgb = wvec3(water.foamAndWind.xyz);
-  let emissive = wvec3(water.emissiveAndTime.xyz);
+  let scatter = wvec3(min(select(vec3<f32>(0.0), water.scatterAndWave.xyz, water.scatterAndWave.xyz >= vec3<f32>(0.0)), vec3<f32>(64.0)));
+  let foamRgb = wvec3(min(select(vec3<f32>(0.0), water.foamAndWind.xyz, water.foamAndWind.xyz >= vec3<f32>(0.0)), vec3<f32>(64.0)));
+  let emissive = wvec3(min(select(vec3<f32>(0.0), water.emissiveAndTime.xyz, water.emissiveAndTime.xyz >= vec3<f32>(0.0)), vec3<f32>(64.0)));
 
   // Optical path lengthens at grazing viewing angles; skip exp() on optically deep water (< 0.4%).
   let minAbs = min(absorption.r, min(absorption.g, absorption.b));
@@ -794,7 +808,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         // Reject refracted samples hitting foreground/dry occluders (reversed-Z: closer >= in.pos.z) or sky (<= 0).
         refractUv = select(candUv, screenUv, refractZ >= in.pos.z || refractZ <= 0.0);
       }
-      var bg = wvec3(textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb);
+      let bgRaw = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
+      var bg = wvec3(min(select(vec3<f32>(0.0), bgRaw, bgRaw >= vec3<f32>(0.0)), vec3<f32>(64.0)));
       // Zero-extra-fetch shallow seabed caustics focused through the animated capillary ripple field (#1194).
       if (distM < 85.0 && f32(sunVis) > 0.01 && f32(L.z) > 0.04) {
         let cRidge = max(wf16(0.0), wf16(1.0) - abs(foamNoise - wf16(0.52)) * wf16(5.2));
@@ -927,7 +942,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let reflUv = clamp(screenUv + vec2<f32>(N.xy) * 0.006, vec2<f32>(0.0), vec2<f32>(1.0));
       reflCol = wvec3(sampleSmoothWaterReflection(reflUv, vec3<f32>(R), baseRough, invInternal));
     } else {
-      reflCol = wvec3(sampleReflectionProbe(vec3<f32>(R), baseRough));
+      let probeRaw = sampleReflectionProbe(vec3<f32>(R), baseRough);
+      reflCol = wvec3(min(select(vec3<f32>(0.0), probeRaw, probeRaw >= vec3<f32>(0.0)), vec3<f32>(64.0)));
     }
 
     // Translucent backlit wave-crest subsurface scattering (energy-conserving, zero extra fetches, #1194).
@@ -1011,5 +1027,5 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     shoreAlpha,
     isHero && hasSceneCopy,
   );
-  return vec4<f32>(vec3<f32>(waterHdrClamp(color)), f32(clamp(opaqueBlend * wf16(farFade), wf16(0.0), wf16(1.0))));
+  return vec4<f32>(waterHdrClamp(vec3<f32>(color)), f32(clamp(opaqueBlend * wf16(farFade), wf16(0.0), wf16(1.0))));
 }

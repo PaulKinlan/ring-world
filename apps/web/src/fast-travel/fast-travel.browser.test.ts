@@ -367,4 +367,134 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
     relayWarpBtn?.click();
     expect(activeCtrl.open).toBe(false);
   });
+
+  it('supports v6 defaulted Option B 3L+3W shortcuts, 0 px overlap vs Live-Presence & 4-panel top-right, 390x844 mobile clamp & body.aw-clean dialog hide', async () => {
+    await page.viewport(1440, 900);
+    const defaultedOptionB: RingSpec = {
+      ...makeSpec(),
+      name: 'island-three-default-v6',
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      bands: undefined,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      rimWallHeightM: 0,
+    };
+
+    const app = {
+      spec: defaultedOptionB,
+      address: { ring: defaultedOptionB.name, overrides: {}, flags: [FAST_TRAVEL_FLAG] },
+      flags: [FAST_TRAVEL_FLAG],
+      sim: {
+        send: () => {},
+        on: () => () => {},
+      },
+      readCurrentView: () => ({
+        pos: { ts0: 26, s: 44, u: 0, h: 32 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    activeCtrl = attachFastTravel(app, {
+      reducedMotion: true,
+      sampleHeightM: () => 22,
+    });
+    activeCtrl.setOpen(true);
+    await activeCtrl.refreshDestinations();
+
+    const host = document.querySelector<HTMLElement>('.aw-ft-host');
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-ft-dialog');
+    expect(host).not.toBeNull();
+    expect(dialog?.open).toBe(true);
+    if (!host || !dialog) {
+      throw new Error('Expected fast-travel host and dialog');
+    }
+
+    // Defaulted Option B renders 3 Land Strip shortcuts even when bands is omitted
+    const stripSection = dialog.querySelector<HTMLElement>('[data-ft-section="oneill-strips"]');
+    expect(stripSection?.hidden).toBe(false);
+    expect(stripSection?.querySelectorAll('[data-kind="land-strip"]').length).toBe(3);
+
+    // 0 px overlap at 1440x900 against live top-right 4-panel cluster + top-center Live-Presence + MCPC
+    const fixtures: HTMLElement[] = [];
+    const mountFixed = (className: string, css: Partial<CSSStyleDeclaration>): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = className;
+      el.style.position = 'fixed';
+      Object.assign(el.style, css);
+      document.body.appendChild(el);
+      fixtures.push(el);
+      return el;
+    };
+
+    try {
+      const share = mountFixed('aw-panel aw-p-share', {
+        top: '12px',
+        right: '12px',
+        width: '340px',
+        height: '44px',
+      });
+      const help = mountFixed('aw-panel aw-p-help', {
+        top: '12px',
+        right: '360px',
+        width: '68px',
+        height: '40px',
+      });
+      const options = mountFixed('aw-panel aw-p-options', {
+        top: '12px',
+        right: '436px',
+        width: '88px',
+        height: '40px',
+      });
+      const presence = mountFixed('aw-live-presence', {
+        top: '64px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '200px',
+        height: '36px',
+      });
+      const mcpc = mountFixed('aw-mcpc-trigger', {
+        top: '108px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '180px',
+        height: '36px',
+      });
+
+      const hostRect = host.getBoundingClientRect();
+      const dialogRect = dialog.getBoundingClientRect();
+      for (const hud of [share, help, options, presence, mcpc]) {
+        const hudRect = hud.getBoundingClientRect();
+        expect(rectsOverlap(hostRect, hudRect)).toBe(false);
+        expect(rectsOverlap(dialogRect, hudRect)).toBe(false);
+      }
+
+      // 390x844 mobile viewport: 0 px horizontal overflow on both host pill and open dialog,
+      // and >= 36px tap height on dialog buttons/chips
+      await page.viewport(390, 844);
+      const mobHostRect = host.getBoundingClientRect();
+      const mobDialogRect = dialog.getBoundingClientRect();
+      expect(mobHostRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobHostRect.right).toBeLessThanOrEqual(390);
+      expect(mobDialogRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobDialogRect.right).toBeLessThanOrEqual(390);
+      const mobBtn = dialog.querySelector<HTMLButtonElement>('.aw-ft-btn');
+      if (mobBtn) {
+        expect(mobBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(35.5);
+      }
+
+      // body.aw-clean hides BOTH .aw-ft-host AND open dialog.aw-ft-dialog cleanly
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(host).display).toBe('none');
+      expect(getComputedStyle(dialog).display).toBe('none');
+    } finally {
+      document.body.classList.remove('aw-clean');
+      for (const el of fixtures) el.remove();
+      await page.viewport(1440, 900);
+    }
+  });
 });

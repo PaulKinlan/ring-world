@@ -165,7 +165,7 @@ describe('SummitAlpenglowPass (WebGPU browser, ?flags=summit-alpenglow)', () => 
       expect(pass.lastCacheHit).toBe(true);
       expect(pass.lastProbes).toBe(0);
 
-      // 3. Exact 0-px reducedMotion freeze across +30 s.
+      // 3. Exact 0-px reducedMotion freeze across +30 s and 0-byte GPU upload.
       pass.setReducedMotion(true);
       view.set({ timeS: 6.0 }, true);
       const rmA = await captureFrame(renderer);
@@ -173,6 +173,7 @@ describe('SummitAlpenglowPass (WebGPU browser, ?flags=summit-alpenglow)', () => 
       const rmB = await captureFrame(renderer);
       expect(sumRgb(rmA.rgba).sum).toBeGreaterThan(3000);
       expect(diffPixels(rmA.rgba, rmB.rgba)).toBe(0);
+      expect(pass.lastUploadedBytes).toBe(0);
       pass.setReducedMotion(false);
 
       // 4. Midday (> 0.18 rad) skip -> 0 draws, 0 px.
@@ -328,8 +329,9 @@ describe('SummitAlpenglowPass (WebGPU browser, ?flags=summit-alpenglow)', () => 
           view.set({ timeS: t }, true);
           r1080.frame();
         },
-        { rounds: 8, warmups: 2, pauseMs: 5 },
+        isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 8, warmups: 2, pauseMs: 5 },
       );
+      await r1080.device?.queue.onSubmittedWorkDone();
 
       const capMs = isSoftware ? 50.0 : 2.5;
       console.info(

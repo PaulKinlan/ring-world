@@ -8,8 +8,10 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   createLunarMoonbowScratch,
   estimateNocturnalHumidity,
+  lunarMoonbowOneillBandPairCount,
   packLunarMoonbowInto,
   resolveMoonbowHabitat,
+  wrapLunarMoonbowAbsS,
 } from './model.ts';
 import {
   buildLunarMoonbowShaderWgsl,
@@ -197,6 +199,10 @@ describe('lunar-moonbow pass & model', () => {
     expect(buildLunarMoonbowShaderWgsl(true)).toBe(f16);
     expect(f32).not.toMatch(/\bpow\s*\(/);
     expect(f32).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+    expect(f32).not.toMatch(/\bdiscard\b/);
+    expect(f32).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
+    expect(f32).toContain('clampLunarMoonbowHdr');
+    expect(f16).toContain('clampLunarMoonbowHdr');
 
     // Angular & horizon early-outs must run BEFORE textureLoad(depthTex) inside fn fs(.
     const fsBody = f32.slice(f32.indexOf('fn fs('));
@@ -323,7 +329,36 @@ describe('lunar-moonbow pass & model', () => {
     pass.setDebugOverride(nightOverride);
     const view = makeView({ yaw: 0, pitch: 0.12 });
 
-    // Reduced motion at t = 10s vs t = 950s must produce byte-identical uniforms.
+    // Reduced motion at t = 10s vs t = 950s must produce byte-identical uniforms and dedup the 2nd GPU upload to 0 bytes.
+    const scratchCheck = createLunarMoonbowScratch();
+    const uCheckA = new Float32Array(LUNAR_MOONBOW_UNIFORM_FLOATS);
+    const uCheckB = new Float32Array(LUNAR_MOONBOW_UNIFORM_FLOATS);
+    packLunarMoonbowInto(
+      ring,
+      view,
+      10,
+      960,
+      540,
+      true,
+      true,
+      nightOverride,
+      scratchCheck,
+      uCheckA,
+    );
+    packLunarMoonbowInto(
+      ring,
+      view,
+      950,
+      960,
+      540,
+      true,
+      true,
+      nightOverride,
+      scratchCheck,
+      uCheckB,
+    );
+    expect(new Uint8Array(uCheckA.buffer)).toEqual(new Uint8Array(uCheckB.buffer));
+
     pass.encode(
       gpu.makeCtx(ring, view, {
         width: 1920,
@@ -339,6 +374,7 @@ describe('lunar-moonbow pass & model', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastHabitatMode).toBe('open-ring');
     expect(pass.lastBandPairs).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(LUNAR_MOONBOW_UNIFORM_BYTES);
     expect(gpu.viewports[0]).toEqual({ w: 960, h: 540 });
 
     pass.encode(
@@ -351,15 +387,11 @@ describe('lunar-moonbow pass & model', () => {
         timeS: 950,
       }),
     );
-    expect(gpu.writeBuffers.length).toBe(2);
+    expect(gpu.writeBuffers.length).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
     const w0 = gpu.writeBuffers[0];
-    const w1 = gpu.writeBuffers[1];
     expect(w0).toBeDefined();
-    expect(w1).toBeDefined();
-    if (!w0 || !w1) return;
-    const b0 = new Uint8Array(w0.data.buffer);
-    const b1 = new Uint8Array(w1.data.buffer);
-    expect(b0).toEqual(b1);
+    if (!w0) return;
     expect(w0.data[19]).toBeCloseTo(LUNAR_MOONBOW_MAX_HDR_CAP, 5);
     expect(w0.data[20]).toBe(0); // animTimeS === 0
     expect(w0.data[22]).toBeCloseTo(LUNAR_MOONBOW_MIN_FOREGROUND_DIST_M, 5);
@@ -383,12 +415,13 @@ describe('lunar-moonbow pass & model', () => {
     expect(pass.lastHabitatMode).toBe('oneill-option-b');
     expect(pass.lastBandPairs).toBe(3);
     expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(LUNAR_MOONBOW_UNIFORM_BYTES);
     expect(gpu.viewports).toEqual([{ w: 960, h: 540 }]);
-    const w2 = gpu.writeBuffers[2];
-    expect(w2).toBeDefined();
-    if (!w2) return;
-    expect(w2.data[30]).toBe(3);
-    expect(w2.data[31]).toBe(1);
+    const w1 = gpu.writeBuffers[1];
+    expect(w1).toBeDefined();
+    if (!w1) return;
+    expect(w1.data[30]).toBe(3);
+    expect(w1.data[31]).toBe(1);
 
     pass.destroy();
   });
@@ -518,6 +551,88 @@ describe('lunar-moonbow pass & model', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(depthlessUsed[0]).toBe(pipelines[0]);
 
+    pass.destroy();
+  });
+
+  it('handles overflow-safe ts0 wrap, defaulted oneill-banded-v1, coalesced path without standalone colorView, and async-to-sync + shader-f16 fallback', async () => {
+    const ring = makeOpenRing();
+    const wrapped = wrapLunarMoonbowAbsS({ ts0: 1e305, s: 75 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapLunarMoonbowAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    const defaultedOptB = makeOpenRing({
+      ends: 'caps',
+      bands: undefined,
+      generator: '  ONeill-Banded-V1 ',
+      radiusM: 4_000,
+      widthM: 32_000,
+      circumferenceM: Math.round(2 * Math.PI * 4_000),
+    });
+    expect(lunarMoonbowOneillBandPairCount(defaultedOptB)).toBe(3);
+    expect(resolveMoonbowHabitat(defaultedOptB)).toEqual({
+      mode: 'oneill-option-b',
+      bandPairs: 3,
+    });
+    expect(lunarMoonbowOneillBandPairCount({ ...defaultedOptB, bands: 40 })).toBeLessThanOrEqual(
+      12,
+    );
+    expect(
+      estimateNocturnalHumidity(
+        { ...ring, generator: '  DESERT-DUNES-V1  ' } as unknown as RingSpec,
+        0.2,
+        0,
+        80,
+      ),
+    ).toBeLessThan(0.12);
+
+    // Async-to-sync and shader-f16 -> f32 fallback in init().
+    const gpu = createFakeGpu();
+    const shaderCodes: string[] = [];
+    gpu.device.createShaderModule = ((desc: { code: string }) => {
+      shaderCodes.push(desc.code);
+      return {};
+    }) as unknown as GPUDevice['createShaderModule'];
+    gpu.device.createRenderPipelineAsync = (async () => {
+      throw new Error('async pipeline failed');
+    }) as unknown as GPUDevice['createRenderPipelineAsync'];
+    let syncAttempts = 0;
+    gpu.device.createRenderPipeline = (() => {
+      syncAttempts += 1;
+      if (syncAttempts === 1) throw new Error('f16 pipeline rejected');
+      return {};
+    }) as unknown as GPUDevice['createRenderPipeline'];
+
+    const pass = createLunarMoonbowPass();
+    await pass.init(gpu.device, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderCodes[0]).toContain('enable f16;');
+    expect(shaderCodes[1]).not.toContain('enable f16;');
+
+    pass.setDebugOverride({
+      sunElevRad: -0.5,
+      archLightDir: [-0.88, 0, 0.47],
+      humidity: 0.85,
+      strength: 0.95,
+    });
+    const view = makeView({ yaw: 0, pitch: 0.12 });
+
+    // Invalid standalone encoder skips BEFORE writeBuffer.
+    const badStandalone = gpu.makeCtx(ring, view, { shared: 'none' });
+    (badStandalone as { encoder: unknown }).encoder = {};
+    pass.encode(badStandalone);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(gpu.writeBuffers.length).toBe(0);
+
+    // Coalesced sharedColorPass succeeds without standalone colorView or encoder.
+    const coalescedNoColor = gpu.makeCtx(ring, view, { shared: 'readonly-depth' });
+    (coalescedNoColor as { colorView: unknown }).colorView = undefined;
+    (coalescedNoColor as { encoder: unknown }).encoder = undefined;
+    pass.encode(coalescedNoColor);
+    expect(pass.lastSkipReason).toBe('active');
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
     pass.destroy();
   });
 });

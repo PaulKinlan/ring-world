@@ -1,4 +1,12 @@
-import type { MainToSim, RingPos, RingSpec, SimToMain, ViewState } from '@arcward/core';
+import {
+  absS,
+  type MainToSim,
+  type RingPos,
+  type RingSpec,
+  type SimToMain,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import type { PresenceFeed, PresenceHeartbeat, PresenceVisibility } from '@arcward/sim';
 import {
@@ -7,7 +15,12 @@ import {
   type SkyArchBeaconsPanelDetail,
 } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
-import { attachSkyArchBeacons, shouldIgnorePresenceHotkey } from './boot.ts';
+import {
+  attachSkyArchBeacons,
+  resolvePresenceOptionBBandPairs,
+  shouldIgnorePresenceHotkey,
+  snapPresenceJumpToLandStrip,
+} from './boot.ts';
 import { createPresencePrefStore } from './store.ts';
 
 function makeMockEventTarget(): {
@@ -406,6 +419,156 @@ describe('apps/web/presence/boot (#1993)', () => {
       h.doc.dispatchEvent(new CustomEvent(SKY_ARCH_BEACONS_ACTION_EVENT, { detail: [] })),
     ).not.toThrow();
     expect(() => ctrl.setVisibility('public')).not.toThrow();
+    ctrl.stop();
+  });
+
+  it('resolves Option B 3L+3W pairs, snaps glass-bay jumps to solid Land Strips, preserves /w/ paths, and guards body.aw-clean & jump bounds', () => {
+    // 1. Canonical Option B pair resolution: defaulted/non-finite oneill-banded-v1 -> 3, explicit bands:1 -> 0, open -> 0.
+    expect(
+      resolvePresenceOptionBBandPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(3);
+    expect(
+      resolvePresenceOptionBBandPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      resolvePresenceOptionBBandPairs({ ends: 'caps', bands: 6, generator: 'standard-v1' }),
+    ).toBe(3);
+    expect(
+      resolvePresenceOptionBBandPairs({ ends: 'caps', bands: 3, generator: 'standard-v1' }),
+    ).toBe(3);
+    expect(
+      resolvePresenceOptionBBandPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolvePresenceOptionBBandPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    // 2. Option B glass-bay jump coordinate snaps onto the adjacent solid Land Strip center.
+    const optionBSpec: RingSpec = {
+      ...specA,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const circ = optionBSpec.circumferenceM;
+    const glassRawS = (1.5 / 6) * circ;
+    const glassTs0 = Math.floor(glassRawS / TILE_BASE_M);
+    const glassPos: RingPos = {
+      ts0: glassTs0,
+      s: glassRawS - glassTs0 * TILE_BASE_M,
+      u: 120,
+      h: 4,
+    };
+    const snapped = snapPresenceJumpToLandStrip(optionBSpec, glassPos);
+    expect(absS(snapped)).toBeCloseTo((0.5 / 6) * circ, 3);
+    expect(snapped.u).toBe(120);
+    expect(snapped.h).toBe(4);
+
+    // Solid Land Strip coordinate passes through unchanged.
+    const landRawS = (0.5 / 6) * circ;
+    const landTs0 = Math.floor(landRawS / TILE_BASE_M);
+    const landPos: RingPos = { ts0: landTs0, s: landRawS - landTs0 * TILE_BASE_M, u: -40, h: 2 };
+    expect(snapPresenceJumpToLandStrip(optionBSpec, landPos)).toEqual(landPos);
+
+    // 3. body.aw-clean suppresses presence hotkey.
+    expect(
+      shouldIgnorePresenceHotkey(
+        { code: 'KeyU' } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: () => null,
+          documentElement: { classList: { contains: () => false } },
+          body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // 4. Jump action on a /w/ shared world preserves /w/ prefix, snaps Option B glass bay, and rejects out-of-bounds/inherited payloads.
+    const h = makeHarness(optionBSpec);
+    const jumps: Array<{ path: string; pos: RingPos }> = [];
+    const ctrl = attachSkyArchBeacons(h.app, {
+      doc: h.doc,
+      win: h.win,
+      pathname: '/w/presence-a/tavu-mirel',
+      prefStore: createPresencePrefStore({ storage: null }),
+      onJump: (path, pos) => {
+        jumps.push({ path, pos });
+      },
+    });
+
+    // Out-of-bounds ts0 (> int32) and extreme h rejected silently.
+    h.doc.dispatchEvent(
+      new CustomEvent(SKY_ARCH_BEACONS_ACTION_EVENT, {
+        detail: {
+          type: 'jump',
+          sector: 'tavu-mirel',
+          repPos: { ts0: 0x80000000, s: 0, u: 0, h: 0 },
+        },
+      }),
+    );
+    h.doc.dispatchEvent(
+      new CustomEvent(SKY_ARCH_BEACONS_ACTION_EVENT, {
+        detail: { type: 'jump', sector: 'tavu-mirel', repPos: { ts0: 0, s: 0, u: 0, h: 1e9 } },
+      }),
+    );
+    // Prototype-inherited action payload rejected silently.
+    h.doc.dispatchEvent(
+      new CustomEvent(SKY_ARCH_BEACONS_ACTION_EVENT, {
+        detail: Object.create({ type: 'jump', sector: 'tavu-mirel', repPos: landPos }),
+      }),
+    );
+    expect(jumps).toHaveLength(0);
+
+    // Valid Option B glass-bay jump snaps to solid Land Strip AND preserves `/w/` prefix.
+    h.doc.dispatchEvent(
+      new CustomEvent(SKY_ARCH_BEACONS_ACTION_EVENT, {
+        detail: { type: 'jump', sector: 'glass-bay', repPos: glassPos, isOverheadArch: true },
+      }),
+    );
+    expect(jumps).toHaveLength(1);
+    expect(jumps[0]?.path.startsWith('/w/')).toBe(true);
+    expect(absS(jumps[0]?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 })).toBeCloseTo((0.5 / 6) * circ, 3);
+
+    // 5. Full composedPath walk, .aw-clean selector, null/array opts, and invalid snap pos guards.
+    expect(
+      shouldIgnorePresenceHotkey(
+        {
+          code: 'KeyU',
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'search' }],
+        } as unknown as KeyboardEvent,
+        h.doc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnorePresenceHotkey(
+        { code: 'KeyU' } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(snapPresenceJumpToLandStrip(optionBSpec, null as unknown as RingPos)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    const nullOptsCtrl = attachSkyArchBeacons(
+      h.app,
+      null as unknown as Parameters<typeof attachSkyArchBeacons>[1],
+    );
+    expect(() => nullOptsCtrl.stop()).not.toThrow();
+
     ctrl.stop();
   });
 });

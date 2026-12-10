@@ -2,9 +2,11 @@
 // - Spatial cardinal crossing ear-cons + on-demand stereo-panned "Ping Nearest Landmark" bell
 // - Optional WCAG-calm airborne glide variometer (`aglM > 15 m`, silent in level cruise)
 // - Collision-free `Alt+Shift+8` (`Digit8`) + paired capture-phase `Escape`, zero-`innerHTML`
-//   WCAG 2.2 AA `#5106`-compliant HUD at `top: 104px; right: 12px` (zero overlap with wide `#3725`
-//   `Share | Photo | Live | Saved | ? | ⚙`, `#3702` `Tools: Dig | Draw | Build`, `.aw-p-compass`,
-//   `.aw-bottom-left`, `PERFORMANCE`, `RING`, `PRIVACY`), and idempotent `stop()`.
+//   WCAG 2.2 AA `#5106`-compliant HUD anchored at `top: 60px; right: 12px` with monotonic
+//   `:where(body:has(...))` downward clearance (`108px / 156px / 204px`) below all four live
+//   `.aw-top-right` panels (`.aw-p-share`, `.aw-p-help`, `.aw-p-options`, `.aw-p-tool-dock`),
+//   narrow-viewport `.aw-oneill-pill`/`.aw-first-light` yields, post-base `<= 600px` mobile
+//   full-width drawer clamp, bottom caption/toast `max-height` yields, and idempotent `stop()`.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
@@ -73,7 +75,7 @@ export const AUDIO_COMPASS_HOTKEY_CODE = 'Digit8';
 export const AUDIO_COMPASS_GLOBAL_KEY = '__arcwardAudioCompass';
 
 const STYLE_ID = 'aw-audio-compass-style';
-let activeStyleRefs = 0;
+const styleRefCounts = new WeakMap<Document, number>();
 
 export interface AttachAudioCompassOptions {
   readonly win?: (Window & Record<string, unknown>) | null;
@@ -288,20 +290,23 @@ export function shouldHandleAudioCompassEscape(
   return true;
 }
 
-/** Scoped zero-`!important` HUD stylesheet for Spatial Audio Compass (desktop + 390×844 mobile + 4-selector Clean View + forced-colors). */
+/** Scoped zero-`!important` HUD stylesheet for Spatial Audio Compass (live 4-panel `.aw-top-right` clearance + 390×844 mobile + 4-selector Clean View + forced-colors). */
 export const AUDIO_COMPASS_HUD_CSS = [
-  '.aw-ac-host{position:fixed;top:104px;right:12px;z-index:26;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;box-sizing:border-box;}',
+  '.aw-ac-host{position:fixed;top:60px;right:12px;z-index:26;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;box-sizing:border-box;}',
   'html.aw-clean .aw-ac-host,body.aw-clean .aw-ac-host,.aw-clean .aw-ac-host,.aw-ui.aw-clean .aw-ac-host,body:has(.aw-ui.aw-clean) .aw-ac-host{display:none;}',
   '.aw-ac-pill,.aw-ac-btn{pointer-events:auto;appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);}',
   '.aw-ac-pill:hover,.aw-ac-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',
   '.aw-ac-pill:focus-visible,.aw-ac-btn:focus-visible{outline:2px solid #93c5fd;outline-offset:2px;}',
   '.aw-ac-btn-primary{background:#1d4ed8;border-color:#93c5fd;color:#ffffff;}',
   '.aw-ac-btn-primary:hover{background:#2563eb;}',
-  '.aw-ac-drawer{pointer-events:auto;box-sizing:border-box;background:rgba(11,16,26,0.95);border:1px solid rgba(158,197,254,0.45);border-radius:12px;padding:12px;width:276px;max-width:calc(100vw - 24px);max-height:calc(100vh - 240px);overflow-y:auto;display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,0.52);}',
-  '@media (max-width: 600px){.aw-ac-host{top:104px;right:12px;left:12px;max-width:calc(100vw - 24px);}.aw-ac-drawer{width:100%;max-width:calc(100vw - 24px);max-height:calc(100vh - 240px);}}',
-  '@media (max-width: 980px){body:where(:has(.aw-oneill-pill:not([hidden]))) .aw-ac-host,body:where(:has(.aw-first-light:not([hidden]))) .aw-ac-host{top:108px;}body:where(:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ac-host{top:152px;}}',
-  'body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ac-drawer,body:where(:has(.aw-toast.aw-show)) .aw-ac-drawer{max-height:calc(100vh - 300px);}',
-  'body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ac-drawer{max-height:calc(100vh - 340px);}',
+  '.aw-ac-drawer{pointer-events:auto;box-sizing:border-box;background:rgba(11,16,26,0.95);border:1px solid rgba(158,197,254,0.45);border-radius:12px;padding:12px;width:276px;max-width:calc(100dvw - 24px);max-height:max(180px,calc(100dvh - 280px));overflow-y:auto;display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,0.52);}',
+  ':where(body:has(.aw-p-help:not([hidden]))) .aw-ac-host{top:108px;}',
+  '@media (max-width: 980px){:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-ac-host,:where(body:has(.aw-first-light:not([hidden]))) .aw-ac-host{top:108px;}:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ac-host{top:152px;}}',
+  ':where(body:has(.aw-p-options:not([hidden]))) .aw-ac-host{top:156px;}',
+  ':where(body:has(.aw-p-tool-dock:not([hidden]))) .aw-ac-host{top:204px;}',
+  '@media (max-width: 600px){.aw-ac-host{right:12px;left:12px;max-width:calc(100dvw - 24px);}.aw-ac-drawer{width:100%;max-width:calc(100dvw - 24px);}}',
+  ':where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ac-drawer{max-height:max(180px,calc(100dvh - 380px));}',
+  ':where(body:has(.aw-toast.aw-show)) .aw-ac-drawer,:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ac-drawer{max-height:max(180px,calc(100dvh - 448px));}',
   '.aw-ac-drawer[hidden]{display:none;}',
   '.aw-ac-filter-meta{font-size:11px;color:#c7d8f7;margin:0;}',
   '.aw-ac-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
@@ -330,7 +335,8 @@ export const AUDIO_COMPASS_HUD_CSS = [
 ].join('\n');
 
 function acquireStyle(doc: Document): void {
-  activeStyleRefs++;
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
   if (doc.getElementById?.(STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
@@ -339,13 +345,17 @@ function acquireStyle(doc: Document): void {
 }
 
 function releaseStyle(doc: Document | null | undefined): void {
-  if (activeStyleRefs > 0) activeStyleRefs--;
-  if (activeStyleRefs === 0 && doc) {
+  if (!doc) return;
+  const prev = styleRefCounts.get(doc) ?? 0;
+  if (prev <= 1) {
+    styleRefCounts.delete(doc);
     try {
       doc.getElementById?.(STYLE_ID)?.remove?.();
     } catch {
       // Ignore teardown errors.
     }
+  } else {
+    styleRefCounts.set(doc, prev - 1);
   }
 }
 
@@ -368,35 +378,46 @@ export function attachAudioCompass(
   app: App,
   opts: AttachAudioCompassOptions = {},
 ): AudioCompassController {
+  const safeOpts: AttachAudioCompassOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const win =
-    opts.win !== undefined
-      ? opts.win
+    safeOpts.win !== undefined
+      ? safeOpts.win
       : typeof window !== 'undefined'
         ? (window as unknown as Window & Record<string, unknown>)
         : null;
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : () => Date.now();
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const nowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
 
   const synth =
-    opts.synth ??
+    safeOpts.synth ??
     createSpatialAudioCompassSynth({
-      context: opts.context,
+      context: safeOpts.context,
     });
 
   const a11ySub = subscribeAudioA11yPreferences(
     () => {
       if (!stopped) renderUi();
     },
-    { doc, storage: opts.storage },
+    { doc, storage: safeOpts.storage },
   );
 
   let reducedMotion = (() => {
     try {
-      const store = opts.storage !== undefined ? opts.storage : win?.localStorage;
+      const store = safeOpts.storage !== undefined ? safeOpts.storage : win?.localStorage;
       const raw = store?.getItem?.(AUDIO_A11Y_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (typeof parsed?.reducedMotion === 'boolean') return parsed.reducedMotion;
+      if (typeof raw === 'string' && raw.length > 0 && raw.length <= 16_384) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          Object.hasOwn(parsed, 'reducedMotion') &&
+          typeof (parsed as Record<string, unknown>).reducedMotion === 'boolean'
+        ) {
+          return (parsed as Record<string, unknown>).reducedMotion as boolean;
+        }
       }
     } catch {
       // Ignore storage read failures.
@@ -479,8 +500,8 @@ export function attachAudioCompass(
   } => {
     const habitat = getCurrentHabitat();
     const landmark =
-      typeof opts.resolveNearestLandmark === 'function'
-        ? opts.resolveNearestLandmark()
+      typeof safeOpts.resolveNearestLandmark === 'function'
+        ? safeOpts.resolveNearestLandmark()
         : findNearestRingLandmark(app.spec, lastPos);
     const all = buildSpatialCueRadar({
       spec: app.spec,
@@ -672,9 +693,9 @@ export function attachAudioCompass(
     if (stopped) return false;
     const text = getAcousticSnapshotText();
     let copied = false;
-    if (typeof opts.copyText === 'function') {
+    if (typeof safeOpts.copyText === 'function') {
       try {
-        await opts.copyText(text);
+        await safeOpts.copyText(text);
         copied = true;
       } catch {
         copied = false;
@@ -722,6 +743,7 @@ export function attachAudioCompass(
             copySnapshotBtn.textContent = 'Copy Acoustic Snapshot';
           }
         }, 1_800);
+        (copyResetTimer as unknown as { unref?: () => void }).unref?.();
       }
     }
     return copied;
@@ -730,8 +752,8 @@ export function attachAudioCompass(
   const pingNearestLandmark = () => {
     synth.unlock();
     const target =
-      typeof opts.resolveNearestLandmark === 'function'
-        ? opts.resolveNearestLandmark()
+      typeof safeOpts.resolveNearestLandmark === 'function'
+        ? safeOpts.resolveNearestLandmark()
         : findNearestRingLandmark(app.spec, lastPos);
     const relAzimuth = normalizeAngleRad(target.bearingRad - lastYawRad);
     const dir = describeRelativeDirection(relAzimuth);
@@ -1031,7 +1053,11 @@ export function attachAudioCompass(
     if (stopped) return;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    if (typeof detail.reducedMotion === 'boolean' && detail.reducedMotion !== reducedMotion) {
+    if (
+      Object.hasOwn(detail, 'reducedMotion') &&
+      typeof detail.reducedMotion === 'boolean' &&
+      detail.reducedMotion !== reducedMotion
+    ) {
       reducedMotion = detail.reducedMotion;
       lastVarioState = synth.updateVariometer(lastAglM, climbMps, varioEnabled, getSynthParams());
       renderUi();

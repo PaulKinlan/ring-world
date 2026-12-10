@@ -28,10 +28,10 @@ import {
   type World,
 } from '@arcward/sim';
 import {
-  baseHeightAt,
   chunkKeyId,
   chunkOriginS,
   fillPaddedChunk,
+  heightAt,
   type PaddedChunkField,
   type RingContext,
   VOLUME_CHUNK_SPAN_M,
@@ -96,6 +96,7 @@ export const DIGGING_HUD_STYLE_ID = 'aw-digging-hud-styles';
 export const DIGGING_HUD_CSS = `
 html.aw-clean .aw-digging-hud,
 body.aw-clean .aw-digging-hud,
+.aw-clean .aw-digging-hud,
 body:has(.aw-ui.aw-clean) .aw-digging-hud,
 .aw-ui.aw-clean .aw-digging-hud {
   display: none;
@@ -116,6 +117,7 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud,
   box-sizing: border-box;
   min-width: 230px;
   max-width: min(300px, calc(100vw - 28px));
+  overflow-wrap: anywhere;
   padding: 9px 11px;
   border-radius: 10px;
   background: rgba(12, 18, 28, 0.94);
@@ -125,14 +127,17 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud,
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
   backdrop-filter: blur(6px);
 }
-@media (max-width: 600px) {
-  .aw-digging-hud {
-    left: 10px;
-    right: 10px;
-    min-width: 0;
-    max-width: calc(100vw - 20px);
-    bottom: 64px;
-  }
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])), body:has(.aw-toast.aw-show)) > .aw-digging-hud {
+  bottom: 116px;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) > .aw-digging-hud {
+  bottom: 148px;
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) > .aw-digging-hud {
+  bottom: 168px;
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) > .aw-digging-hud {
+  bottom: 196px;
 }
 .aw-area .aw-digging-hud {
   position: static;
@@ -218,6 +223,17 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud,
 .aw-digging-status {
   font-size: 11.5px;
   color: #f8fafc;
+}
+@media (max-width: 600px) {
+  .aw-digging-hud {
+    left: 10px;
+    right: 10px;
+    min-width: 0;
+    max-width: calc(100vw - 20px);
+  }
+  .aw-digging-btn {
+    min-height: 32px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-digging-btn {
@@ -805,7 +821,7 @@ export function attachDiggingBridge(
         const centre = outcome.entry.op.centre;
         let surfaceH = centre.h;
         if (digCtx) {
-          const sampled = baseHeightAt(digCtx, centre.ts0, centre.s, centre.u);
+          const sampled = heightAt(digCtx, centre.ts0, centre.s, centre.u);
           if (Number.isFinite(sampled)) surfaceH = sampled;
         }
         const yieldDetail = evaluateWebDigSalvageYield(

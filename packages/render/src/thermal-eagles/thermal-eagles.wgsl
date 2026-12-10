@@ -3,8 +3,22 @@
 // Uses exact `cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x)` from `CYLINDER_MATH_WGSL`.
 // Helical updraft banking trajectory + broad dihedral wingtip silhouette with slotted primary
 // feather notches + warm umber/golden sunlit rim (zero exponential calls, zero derivatives,
-// all smoothstep(lo < hi), premultiplied alpha WCAG-calm HDR clamp <= 0.46, exact 0-px
-// reducedMotion freeze).
+// Early-Z-preserving premultiplied alpha, all smoothstep(lo < hi), hue-preserving WCAG-calm
+// HDR clamp <= 0.46, exact 0-px reducedMotion freeze).
+
+const TE_HDR_CAP: f32 = 0.46;
+
+fn clampThermalEaglesHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(TE_HDR_CAP, clamp(capIn, 0.0, TE_HDR_CAP), capIn >= 0.0);
+  let safeRgb = vec3<f32>(
+    select(0.0, max(0.0, rgbIn.x), rgbIn.x >= 0.0),
+    select(0.0, max(0.0, rgbIn.y), rgbIn.y >= 0.0),
+    select(0.0, max(0.0, rgbIn.z), rgbIn.z >= 0.0),
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return min(safeRgb * scale, vec3<f32>(cap));
+}
 
 struct ThermalEaglesParams {
   // x = simTimeS, y = sunVisible [0, 1], z = hdrCap (0.46), w = daylight [0, 1]
@@ -65,8 +79,15 @@ fn vsMain(
   let phase = inst.flight.z;
   let omega = inst.flight.w;
 
-  let variant = inst.style.x;
-  let distFade = inst.style.y;
+  let variant = clamp(inst.style.x, 0.0, 1.0);
+  let distFade = clamp(inst.style.y, 0.0, 1.0);
+
+  if (distFade <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.wingCoord = tevec4(tef16(0.0), tef16(0.0), tef16(0.0), tef16(0.0));
+    out.lightInfo = tevec4(tef16(0.0), tef16(0.0), tef16(0.0), tef16(0.0));
+    return out;
+  }
 
   let simT = params.anim.x;
   let pRad = phase * 6.2831853;
@@ -125,9 +146,12 @@ fn vsMain(
     camHorizLen > 0.05,
   );
   let signAlign = select(-1.0, 1.0, dot(safeCamRight, bankedRight) >= 0.0);
-  let quadRight = normalize(mix(bankedRight, safeCamRight * signAlign, tiltBlend * 0.72));
-  let camBillboardUp = normalize(cross(toCam, quadRight));
-  let quadFwd = normalize(mix(fwd, camBillboardUp, tiltBlend * 0.85));
+  let rawQuadRight = mix(bankedRight, safeCamRight * signAlign, tiltBlend * 0.72);
+  let quadRight = rawQuadRight / max(1e-4, length(rawQuadRight));
+  let rawBillboardUp = cross(toCam, quadRight);
+  let camBillboardUp = rawBillboardUp / max(1e-4, length(rawBillboardUp));
+  let rawQuadFwd = mix(fwd, camBillboardUp, tiltBlend * 0.85);
+  let quadFwd = rawQuadFwd / max(1e-4, length(rawQuadFwd));
 
   // Broad majestic scale readable from 30..650 m when soaring alongside the player
   let distScale = 1.0 + smoothstep(40.0, 420.0, distCam) * 2.1;
@@ -135,7 +159,11 @@ fn vsMain(
   let halfLen = wingSpan * 0.44 * distScale;
 
   // Characteristic steady soaring dihedral V with rare gentle wingtip thermal-correction flex
-  let glideFlex = 0.18 * sin(simT * 1.15 + pRad * 2.3) * smoothstep(0.45, 0.95, sin(simT * 0.25 + pRad));
+  let glideFlex = clamp(
+    0.18 * sin(simT * 1.15 + pRad * 2.3) * smoothstep(0.45, 0.95, sin(simT * 0.25 + pRad)),
+    -1.0,
+    1.0,
+  );
   let axCorner = abs(corner.x);
   let dihedralLift = (axCorner * axCorner * 0.16 + axCorner * glideFlex * 0.14) * halfSpan;
 
@@ -147,10 +175,10 @@ fn vsMain(
 
   out.clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
 
-  // Sunlit wing-rim & dorsal plumage lighting (pure algebraic, zero pow)
+  // Sunlit wing-rim & dorsal plumage lighting (pure algebraic, zero exponential calls)
   let sunD = params.sunDir.xyz;
-  let dorsalSun = clamp(dot(bankedUp, sunD) * 0.5 + 0.5, 0.0, 1.0) * params.anim.y;
-  let grazingRim = (1.0 - abs(dot(bankedUp, toCam))) * params.anim.y;
+  let dorsalSun = clamp(clamp(dot(bankedUp, sunD) * 0.5 + 0.5, 0.0, 1.0) * params.anim.y, 0.0, 1.0);
+  let grazingRim = clamp((1.0 - abs(dot(bankedUp, toCam))) * params.anim.y, 0.0, 1.0);
   let forwardSun = clamp(dot(-toCam, sunD) * 0.5 + 0.5, 0.0, 1.0);
   let sunRim = clamp(grazingRim * (0.45 + 0.55 * forwardSun) + dorsalSun * 0.4, 0.0, 1.0);
 
@@ -176,7 +204,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let goldenFactor = params.sunDir.w;
 
   if (distFade <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let ax = abs(x);
@@ -215,7 +243,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let silhouette = clamp(max(max(bodyMask, tailMask), wingMask), 0.0, 1.0);
   let alpha = clamp(silhouette * distFade * (0.84 + 0.12 * daylight), 0.0, 0.94);
   if (alpha <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Warm sunlit leading-edge wing rim & golden-eagle nape/wing-bar accents
@@ -234,13 +262,14 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let accentOchre = mix(vec3<f32>(0.46, 0.34, 0.18), vec3<f32>(0.42, 0.42, 0.44), variant);
   let plumage = mix(basePlumage, accentOchre, clamp(covertBar * 0.38 + crownPatch * 0.55, 0.0, 0.65));
 
+  let safeStarRgb = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let sunTint = mix(vec3<f32>(1.0, 0.95, 0.86), vec3<f32>(1.0, 0.78, 0.48), goldenFactor)
-    * params.starRgb.xyz;
+    * safeStarRgb;
   let litBody = plumage * (0.52 + 0.62 * dorsalSun) + sunTint * (dorsalSun * 0.08);
   let rimHighlight = sunTint * (rimGlow * (0.34 + 0.24 * goldenFactor));
 
   let rawRgb = (litBody + rimHighlight) * (0.38 + 0.62 * daylight);
-  let clampedRgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let clampedRgb = clampThermalEaglesHdr(rawRgb, hdrCap);
 
   // Premultiplied alpha output
   return vec4<f32>(clampedRgb * alpha, alpha);

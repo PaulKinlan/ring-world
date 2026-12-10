@@ -166,6 +166,7 @@ describe('CloudGloriesPass (WebGPU, ?flags=cloud-glories)', () => {
     view.set({ timeS: 70.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 4. O'Neill Option B: Land Strip renders humid cloud glory; Glass Window Strip suppresses it cleanly!

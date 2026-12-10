@@ -244,4 +244,101 @@ describe('M6 System Space v3 live craft-envelope bridge, O’Neill 3L+3W 45° mi
     expect(document.getElementById(SYSTEM_SPACE_V3_STYLE_ID)).toBeNull();
     expect(ringListeners.size).toBe(0);
   });
+
+  it('clamps Universe Chart dialog + strip inside 390x844 mobile viewport with 0 px horizontal overflow, HUD yields & Clean View hiding', async () => {
+    await page.viewport(390, 844);
+
+    const { spec: openSpec } = ringSpecFromName('salt-reef', {
+      ringClass: 'small',
+      gravityG: 1,
+      radiusM: 5_000_000,
+    });
+    const oneillSpec: RingSpec = {
+      ...openSpec,
+      name: 'island-three-mobile',
+      ringClass: 'oneill',
+      ends: 'caps',
+      bands: 6,
+      radiusM: 3_259,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      rimWallHeightM: 0,
+      spinMps: 180,
+      rotationS: 114,
+      generator: 'oneill-banded-v1',
+    };
+
+    const app = {
+      spec: oneillSpec,
+      address: { ring: oneillSpec.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+      flags: [SYSTEM_SPACE_FLAG],
+      readLiveView: (): LiveViewPose => ({
+        tick: 1,
+        pos: { ts0: 0, s: 10, u: 0, h: 10 },
+        look: [0, 0],
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 10, u: 0, h: 10 },
+        look: [0, 0],
+        timeS: 4,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+      sim: { send: () => {}, on: () => () => {} },
+    } as unknown as App;
+
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+    const host = document.createElement('div');
+    uiRoot.appendChild(host);
+    document.body.appendChild(uiRoot);
+    panelHandle = mountUniverseChartPanel(host);
+
+    const toolDock = document.createElement('div');
+    toolDock.className = 'aw-panel aw-p-tool-dock';
+    toolDock.style.position = 'fixed';
+    toolDock.style.bottom = '12px';
+    toolDock.style.left = '12px';
+    toolDock.style.right = '12px';
+    toolDock.style.height = '44px';
+    const toast = document.createElement('div');
+    toast.className = 'aw-toast aw-show';
+    toast.style.position = 'fixed';
+    toast.style.bottom = '64px';
+    toast.style.left = '50%';
+    toast.style.transform = 'translateX(-50%)';
+    toast.style.width = '240px';
+    toast.style.height = '32px';
+    document.body.append(toolDock, toast);
+
+    try {
+      ctrl = attachSystemSpace(app, { pollMs: 0, storage: null });
+      document.dispatchEvent(new CustomEvent(UNIVERSE_CHART_READY_EVENT));
+      ctrl.toggleDialog(true);
+
+      const dialog = host.querySelector<HTMLDialogElement>('dialog.aw-uchart-dialog');
+      const strip = dialog?.querySelector<HTMLElement>('[data-ss-telemetry="true"]');
+      expect(dialog?.open).toBe(true);
+      expect(strip?.hidden).toBe(false);
+
+      const dialogRect = (dialog as HTMLDialogElement).getBoundingClientRect();
+      expect(dialogRect.left).toBeGreaterThanOrEqual(0);
+      expect(dialogRect.right).toBeLessThanOrEqual(390.5);
+      expect(dialogRect.height).toBeLessThanOrEqual(844 - 239);
+
+      const stripRect = (strip as HTMLElement).getBoundingClientRect();
+      expect(stripRect.left).toBeGreaterThanOrEqual(dialogRect.left - 0.5);
+      expect(stripRect.right).toBeLessThanOrEqual(dialogRect.right + 0.5);
+
+      // Clean View hides both dialog and strip cleanly
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(dialog as HTMLDialogElement).display).toBe('none');
+      expect(getComputedStyle(strip as HTMLElement).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+      expect(getComputedStyle(dialog as HTMLDialogElement).display).not.toBe('none');
+    } finally {
+      toolDock.remove();
+      toast.remove();
+    }
+  });
 });

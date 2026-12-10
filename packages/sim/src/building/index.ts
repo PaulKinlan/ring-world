@@ -8,6 +8,7 @@ export {
   advanceBuildingWeathering,
   BUILDING_MAX_GRAVITY_G,
   BUILDING_MIN_GRAVITY_G,
+  BUILDING_OPTION_B_WINDOW_MARGIN,
   BUILDING_PART_WEAR_FACTOR,
   BUILDING_WEATHER_WEAR_PER_HOUR,
   type BuildingRepairResult,
@@ -18,10 +19,13 @@ export {
   evaluateBuildingSiteSafety,
   evaluateShelterEnclosureInto,
   isBuildingSiteOnOptionBWindow,
+  normaliseBuildingPosSafe,
   repairBuildingWeathering,
   resolveBuildingOptionBBandPairs,
   type ShelterEnclosureOptions,
   type ShelterEnclosureSample,
+  wrapBuildingAbsS,
+  wrapBuildingDeltaS,
 } from './enclosure.ts';
 export {
   createBuildingInstanceBuffer,

@@ -57,7 +57,9 @@ fn integrateHalfArcTrig(h: f32, n: f32, cosN: f32, sinN: f32) -> f32 {
 }
 
 fn packAoDepth(ao: f32, linZ: f32) -> u32 {
-  return pack2x16float(vec2<f32>(clamp(ao, 0.0, 1.0), clamp(linZ, 0.0, MAX_PACKED_DEPTH_M)));
+  let safeAo = select(1.0, clamp(ao, 0.0, 1.0), ao >= 0.0);
+  let safeZ = select(MAX_PACKED_DEPTH_M, clamp(linZ, 0.0, MAX_PACKED_DEPTH_M), linZ >= 0.0);
+  return pack2x16float(vec2<f32>(safeAo, safeZ));
 }
 
 fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -327,7 +329,7 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   let distFade = smoothstep(fadeStart, fadeEndSafe, linZ);
   let powAo = select(
     0.0,
-    pow(max(rawAo, 1e-6), max(cfg.grading.x, 0.01)),
+    exp2(log2(max(rawAo, 1e-6)) * max(cfg.grading.x, 0.01)),
     rawAo > 1e-6,
   );
   let gradedAo = select(powAo, rawAo, abs(cfg.grading.x - 1.0) < 1e-3 || rawAo >= 0.9999);

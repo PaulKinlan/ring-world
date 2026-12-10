@@ -33,9 +33,16 @@ interface GlobalAudioHost {
   webkitAudioContext?: new () => AudioContext;
 }
 
+const MAX_ACTIVE_DUCKS = 64;
+
 function clampGain(v: number | undefined, fallback: number): number {
   if (v === undefined || !Number.isFinite(v)) return fallback;
   return Math.max(0, Math.min(MAX_BUS_GAIN, v));
+}
+
+function clampRange(v: number | undefined, min: number, max: number, fallback: number): number {
+  if (v === undefined || !Number.isFinite(v)) return fallback;
+  return Math.max(min, Math.min(max, v));
 }
 
 function clampDuckScale(v: number): number {
@@ -54,11 +61,23 @@ function setParamSmooth(
   value: number,
   tauS: number,
 ): void {
-  if (!param) return;
+  if (!param || !Number.isFinite(value) || !Number.isFinite(tauS)) return;
   try {
-    const now = ctx && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    const rawNow = ctx && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    const now = Math.max(0, rawNow);
     if (typeof param.setTargetAtTime === 'function') {
-      if (typeof param.cancelScheduledValues === 'function') {
+      const holdParam = param as AudioParam & {
+        cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+      };
+      if (typeof holdParam.cancelAndHoldAtTime === 'function') {
+        try {
+          holdParam.cancelAndHoldAtTime(now);
+        } catch {
+          if (typeof param.cancelScheduledValues === 'function') {
+            param.cancelScheduledValues(now);
+          }
+        }
+      } else if (typeof param.cancelScheduledValues === 'function') {
         param.cancelScheduledValues(now);
       }
       param.setTargetAtTime(value, now, tauS);
@@ -174,15 +193,19 @@ export class AudioDirector {
   #mono: boolean;
   #disposed = false;
 
-  constructor(opts: AudioDirectorOptions = {}) {
+  constructor(opts?: AudioDirectorOptions | null) {
+    const safeOpts: AudioDirectorOptions =
+      opts !== null && opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+        ? opts
+        : {};
     this.cues = new AcousticCueBus({
-      nowMs: opts.nowMs,
-      maxHistory: opts.maxCueHistory,
-      defaultTtlMs: opts.defaultCueTtlMs,
+      nowMs: safeOpts.nowMs,
+      maxHistory: safeOpts.maxCueHistory,
+      defaultTtlMs: safeOpts.defaultCueTtlMs,
     });
-    this.#masterVolume = clampGain(opts.masterVolume, DEFAULT_MASTER_VOLUME);
-    this.#muted = Boolean(opts.muted);
-    this.#mono = Boolean(opts.mono);
+    this.#masterVolume = clampGain(safeOpts.masterVolume, DEFAULT_MASTER_VOLUME);
+    this.#muted = Boolean(safeOpts.muted);
+    this.#mono = Boolean(safeOpts.mono);
 
     for (const cat of AUDIO_BUS_CATEGORIES) {
       this.#categoryValues.set(cat, DEFAULT_CATEGORY_GAINS[cat]);
@@ -190,11 +213,11 @@ export class AudioDirector {
     }
 
     let ctx: BaseAudioContext | null = null;
-    if (opts.context !== undefined) {
-      ctx = opts.context;
-    } else if (typeof opts.createContext === 'function') {
+    if (safeOpts.context !== undefined) {
+      ctx = safeOpts.context;
+    } else if (typeof safeOpts.createContext === 'function') {
       try {
-        ctx = opts.createContext();
+        ctx = safeOpts.createContext();
       } catch {
         ctx = null;
       }
@@ -211,73 +234,106 @@ export class AudioDirector {
       return;
     }
 
-    const mixBus = this.#ctx.createGain();
-    const monoBus = this.#ctx.createGain();
-    const masterGain = this.#ctx.createGain();
-    masterGain.gain.value = this.#muted ? 0 : this.#masterVolume;
+    const createdNodes: AudioNode[] = [];
+    try {
+      const mixBus = this.#ctx.createGain();
+      createdNodes.push(mixBus);
+      const monoBus = this.#ctx.createGain();
+      createdNodes.push(monoBus);
+      const masterGain = this.#ctx.createGain();
+      createdNodes.push(masterGain);
+      masterGain.gain.value = this.#muted ? 0 : this.#masterVolume;
 
-    let limiter: DynamicsCompressorNode | null = null;
-    if (typeof this.#ctx.createDynamicsCompressor === 'function') {
-      try {
-        limiter = this.#ctx.createDynamicsCompressor();
-        const limCfg: AudioLimiterConfig = {
-          thresholdDb: Number.isFinite(opts.limiter?.thresholdDb)
-            ? (opts.limiter?.thresholdDb as number)
-            : DEFAULT_AUDIO_LIMITER_CONFIG.thresholdDb,
-          kneeDb: Number.isFinite(opts.limiter?.kneeDb)
-            ? (opts.limiter?.kneeDb as number)
-            : DEFAULT_AUDIO_LIMITER_CONFIG.kneeDb,
-          ratio: Number.isFinite(opts.limiter?.ratio)
-            ? (opts.limiter?.ratio as number)
-            : DEFAULT_AUDIO_LIMITER_CONFIG.ratio,
-          attackS: Number.isFinite(opts.limiter?.attackS)
-            ? (opts.limiter?.attackS as number)
-            : DEFAULT_AUDIO_LIMITER_CONFIG.attackS,
-          releaseS: Number.isFinite(opts.limiter?.releaseS)
-            ? (opts.limiter?.releaseS as number)
-            : DEFAULT_AUDIO_LIMITER_CONFIG.releaseS,
-        };
-        if (limiter.threshold) limiter.threshold.value = limCfg.thresholdDb;
-        if (limiter.knee) limiter.knee.value = limCfg.kneeDb;
-        if (limiter.ratio) limiter.ratio.value = limCfg.ratio;
-        if (limiter.attack) limiter.attack.value = limCfg.attackS;
-        if (limiter.release) limiter.release.value = limCfg.releaseS;
-      } catch {
-        limiter = null;
+      let limiter: DynamicsCompressorNode | null = null;
+      if (typeof this.#ctx.createDynamicsCompressor === 'function') {
+        try {
+          limiter = this.#ctx.createDynamicsCompressor();
+          const limCfg: AudioLimiterConfig = {
+            thresholdDb: clampRange(
+              safeOpts.limiter?.thresholdDb,
+              -100,
+              0,
+              DEFAULT_AUDIO_LIMITER_CONFIG.thresholdDb,
+            ),
+            kneeDb: clampRange(
+              safeOpts.limiter?.kneeDb,
+              0,
+              40,
+              DEFAULT_AUDIO_LIMITER_CONFIG.kneeDb,
+            ),
+            ratio: clampRange(safeOpts.limiter?.ratio, 1, 20, DEFAULT_AUDIO_LIMITER_CONFIG.ratio),
+            attackS: clampRange(
+              safeOpts.limiter?.attackS,
+              0,
+              1,
+              DEFAULT_AUDIO_LIMITER_CONFIG.attackS,
+            ),
+            releaseS: clampRange(
+              safeOpts.limiter?.releaseS,
+              0,
+              1,
+              DEFAULT_AUDIO_LIMITER_CONFIG.releaseS,
+            ),
+          };
+          if (limiter.threshold) limiter.threshold.value = limCfg.thresholdDb;
+          if (limiter.knee) limiter.knee.value = limCfg.kneeDb;
+          if (limiter.ratio) limiter.ratio.value = limCfg.ratio;
+          if (limiter.attack) limiter.attack.value = limCfg.attackS;
+          if (limiter.release) limiter.release.value = limCfg.releaseS;
+          createdNodes.push(limiter);
+        } catch {
+          limiter = null;
+        }
       }
+
+      mixBus.connect(monoBus);
+      if (limiter) {
+        monoBus.connect(limiter);
+        limiter.connect(masterGain);
+      } else {
+        monoBus.connect(masterGain);
+      }
+      masterGain.connect(this.#ctx.destination);
+
+      for (const cat of AUDIO_BUS_CATEGORIES) {
+        const catGain = this.#ctx.createGain();
+        createdNodes.push(catGain);
+        const duckGain = this.#ctx.createGain();
+        createdNodes.push(duckGain);
+        catGain.gain.value = DEFAULT_CATEGORY_GAINS[cat];
+        duckGain.gain.value = 1.0;
+        catGain.connect(duckGain);
+        duckGain.connect(mixBus);
+        this.#categoryGains.set(cat, catGain);
+        this.#duckGains.set(cat, duckGain);
+      }
+
+      this.#mixBus = mixBus;
+      this.#monoBus = monoBus;
+      this.#limiter = limiter;
+      this.#masterGain = masterGain;
+      this.#applyMonoMode();
+
+      safeObsEvent('audio.director.init', {
+        hasLimiter: limiter !== null,
+        mono: this.#mono,
+        categories: AUDIO_BUS_CATEGORIES.length,
+      });
+    } catch {
+      for (const node of createdNodes) {
+        try {
+          node.disconnect();
+        } catch {
+          // Ignore partial-init disconnect errors.
+        }
+      }
+      this.#categoryGains.clear();
+      this.#duckGains.clear();
+      this.#mixBus = null;
+      this.#monoBus = null;
+      this.#limiter = null;
+      this.#masterGain = null;
     }
-
-    mixBus.connect(monoBus);
-    if (limiter) {
-      monoBus.connect(limiter);
-      limiter.connect(masterGain);
-    } else {
-      monoBus.connect(masterGain);
-    }
-    masterGain.connect(this.#ctx.destination);
-
-    this.#mixBus = mixBus;
-    this.#monoBus = monoBus;
-    this.#limiter = limiter;
-    this.#masterGain = masterGain;
-    this.#applyMonoMode();
-
-    for (const cat of AUDIO_BUS_CATEGORIES) {
-      const catGain = this.#ctx.createGain();
-      const duckGain = this.#ctx.createGain();
-      catGain.gain.value = DEFAULT_CATEGORY_GAINS[cat];
-      duckGain.gain.value = 1.0;
-      catGain.connect(duckGain);
-      duckGain.connect(mixBus);
-      this.#categoryGains.set(cat, catGain);
-      this.#duckGains.set(cat, duckGain);
-    }
-
-    safeObsEvent('audio.director.init', {
-      hasLimiter: limiter !== null,
-      mono: this.#mono,
-      categories: AUDIO_BUS_CATEGORIES.length,
-    });
   }
 
   /** The underlying shared `BaseAudioContext`, or `null` when running headless. */
@@ -353,7 +409,13 @@ export class AudioDirector {
    * Overlapping duckers compose cleanly via `min(gainScale)` per category.
    */
   duck(req: SidechainDuckRequest): boolean {
-    if (this.#disposed || !req || typeof req !== 'object' || typeof req.id !== 'string') {
+    if (
+      this.#disposed ||
+      !req ||
+      typeof req !== 'object' ||
+      Array.isArray(req) ||
+      typeof req.id !== 'string'
+    ) {
       return false;
     }
     const id = req.id.trim();
@@ -369,6 +431,8 @@ export class AudioDirector {
     const prev = this.#activeDucks.get(id);
     if (prev?.timer !== null && prev?.timer !== undefined) {
       clearTimeout(prev.timer);
+    } else if (!prev && this.#activeDucks.size >= MAX_ACTIVE_DUCKS) {
+      return false;
     }
 
     const gainScale = clampDuckScale(req.gainScale);
@@ -387,12 +451,13 @@ export class AudioDirector {
     };
 
     if (req.holdMs !== undefined && Number.isFinite(req.holdMs) && req.holdMs > 0) {
-      entry.timer = setTimeout(
-        () => {
+      const holdDelayMs = Math.max(1, Math.min(60_000, Math.ceil(req.holdMs)));
+      entry.timer = setTimeout(() => {
+        if (this.#activeDucks.get(id) === entry) {
           this.unduck(id);
-        },
-        Math.min(60_000, Math.floor(req.holdMs)),
-      );
+        }
+      }, holdDelayMs);
+      (entry.timer as unknown as { unref?: () => void }).unref?.();
     }
 
     this.#activeDucks.set(id, entry);
@@ -539,7 +604,11 @@ export function createAudioDirector(opts: AudioDirectorOptions = {}): AudioDirec
  */
 export function getSharedAudioDirector(opts: AudioDirectorOptions = {}): AudioDirector {
   if (sharedDirector && !sharedDirector.disposed) {
-    return sharedDirector;
+    if (sharedDirector.context?.state !== 'closed') {
+      return sharedDirector;
+    }
+    sharedDirector.dispose();
+    sharedDirector = null;
   }
   sharedDirector = new AudioDirector(opts);
   return sharedDirector;
@@ -555,7 +624,7 @@ export function resetSharedAudioDirector(closeContext = false): void {
     const closable = sharedContext as { close?: () => Promise<void> };
     if (typeof closable.close === 'function') {
       try {
-        void closable.close();
+        void Promise.resolve(closable.close()).catch(() => {});
       } catch {
         // Ignore close errors during teardown.
       }

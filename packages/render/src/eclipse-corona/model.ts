@@ -1,6 +1,6 @@
 // Pure CPU fast-skip gates, conservative solar-cone frustum check, analytic O(1) O'Neill Option B
 // barrel window mask, left-handed Arcward camera basis, and uniform packing for `?flags=eclipse-corona`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
@@ -18,12 +18,36 @@ import {
 const TWO_PI = Math.PI * 2;
 const INV_TWO_PI = 1 / TWO_PI;
 
+export interface MutableEclipseCoronaPackResult {
+  active: boolean;
+  reason: EclipseCoronaSkipReason;
+  mode: EclipseCoronaHabitatMode | null;
+  bandPairs: number;
+  sunElevRad: number;
+  sunVisible: number;
+  diamondWeight: number;
+  strength: number;
+}
+
 export interface EclipseCoronaScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: MutableEclipseCoronaPackResult;
 }
 
 export function createEclipseCoronaScratch(): EclipseCoronaScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      mode: null,
+      bandPairs: 0,
+      sunElevRad: 0,
+      sunVisible: 0,
+      diamondWeight: 0,
+      strength: 0,
+    },
+  };
 }
 
 export interface EclipseCoronaPackResult {
@@ -35,6 +59,31 @@ export interface EclipseCoronaPackResult {
   readonly sunVisible: number;
   readonly diamondWeight: number;
   readonly strength: number;
+}
+
+function writeEclipseCoronaOut(
+  target: MutableEclipseCoronaPackResult | undefined,
+  active: boolean,
+  reason: EclipseCoronaSkipReason,
+  mode: EclipseCoronaHabitatMode | null,
+  bandPairs: number,
+  sunElevRad: number,
+  sunVisible: number,
+  diamondWeight: number,
+  strength: number,
+): EclipseCoronaPackResult {
+  if (!target) {
+    return { active, reason, mode, bandPairs, sunElevRad, sunVisible, diamondWeight, strength };
+  }
+  target.active = active;
+  target.reason = reason;
+  target.mode = mode;
+  target.bandPairs = bandPairs;
+  target.sunElevRad = sunElevRad;
+  target.sunVisible = sunVisible;
+  target.diamondWeight = diamondWeight;
+  target.strength = strength;
+  return target;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -56,9 +105,42 @@ function isWreckedRing(ring: RingSpec): boolean {
   return cond === 'wrecked';
 }
 
-function mixSeedPhase(seed: bigint): number {
+function mixSeedPhase(seed: unknown): number {
+  if (typeof seed !== 'bigint') return 0;
   const mixed = BigInt.asUintN(64, (seed ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n);
   return (Number(mixed & 0xffffffn) / 0x1000000) * TWO_PI;
+}
+
+/**
+ * Normalizes O'Neill cylinder band-pair count for `?flags=eclipse-corona`:
+ * - Open rings (`ends !== 'caps'`) -> `0`.
+ * - Explicit finite `bands < 2` -> `0` (Option A closed solid hull -> `'option-a'` skip).
+ * - Explicit finite `bands >= 2` -> `windowBandPairCount(ring)` (even `6` & odd `3` -> `3` pairs).
+ * - Omitted or non-finite `bands` on `'oneill-banded-v1'` -> `3` pairs (defaulted Option B).
+ */
+export function eclipseCoronaBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const rawBands = (ring as RingSpec & { bands?: unknown }).bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    return rawBands < 2 ? 0 : windowBandPairCount(ring);
+  }
+  const rawGen = (ring as RingSpec & { generator?: unknown }).generator;
+  if (typeof rawGen === 'string' && rawGen.trim().toLowerCase() === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+/** Overflow-safe modular circumferential coordinate `absS(view) mod circM` for huge `ts0`. */
+function wrapEclipseCoronaAbsS(view: Readonly<ViewState>, circM: number): number {
+  const sMod = Number.isFinite(view.s) ? floorMod(view.s, circM) : 0;
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  if (ts0 === 0) return sMod;
+  const tilesPerWrap = circM / TILE_BASE_M;
+  if (Number.isFinite(tilesPerWrap) && tilesPerWrap > 0) {
+    return floorMod(floorMod(ts0, tilesPerWrap) * TILE_BASE_M + sMod, circM);
+  }
+  return floorMod(floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM) + sMod, circM);
 }
 
 /**
@@ -175,45 +257,19 @@ export function packEclipseCoronaInto(
   override: EclipseCoronaDebugOverride | null,
   scratch: EclipseCoronaScratch,
   out: Float32Array,
+  resultOut?: MutableEclipseCoronaPackResult,
 ): EclipseCoronaPackResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      sunVisible: 0,
-      diamondWeight: 0,
-      strength: 0,
-    };
+    return writeEclipseCoronaOut(resultOut, false, 'uninitialized', null, 0, 0, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      sunVisible: 0,
-      diamondWeight: 0,
-      strength: 0,
-    };
+    return writeEclipseCoronaOut(resultOut, false, 'wrecked', null, 0, 0, 0, 0, 0);
   }
 
   const capped = isCappedCylinder(ring);
-  const bandPairs = capped ? windowBandPairCount(ring) : 0;
+  const bandPairs = capped ? eclipseCoronaBandPairCount(ring) : 0;
   if (capped && bandPairs <= 0) {
-    return {
-      active: false,
-      reason: 'option-a',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      sunVisible: 0,
-      diamondWeight: 0,
-      strength: 0,
-    };
+    return writeEclipseCoronaOut(resultOut, false, 'option-a', null, 0, 0, 0, 0, 0);
   }
   const mode: EclipseCoronaHabitatMode = capped ? 'oneill-option-b' : 'open-ring';
 
@@ -223,16 +279,7 @@ export function packEclipseCoronaInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      sunVisible: 0,
-      diamondWeight: 0,
-      strength: 0,
-    };
+    return writeEclipseCoronaOut(resultOut, false, 'zero-viewport', mode, bandPairs, 0, 0, 0, 0);
   }
 
   if (
@@ -245,21 +292,12 @@ export function packEclipseCoronaInto(
     !(ring.circumferenceM > 0) ||
     !(ring.widthM > 0)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      sunVisible: 0,
-      diamondWeight: 0,
-      strength: 0,
-    };
+    return writeEclipseCoronaOut(resultOut, false, 'invalid-view', mode, bandPairs, 0, 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  const safeLightTimeS = finiteOr(lightTimeS, 0);
+  const camAbsS = wrapEclipseCoronaAbsS(view, ring.circumferenceM);
+  lightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);
@@ -279,29 +317,31 @@ export function packEclipseCoronaInto(
     sunElevRad <= ECLIPSE_CORONA_MIN_SUN_ELEV_RAD ||
     sunVisible < ECLIPSE_CORONA_MIN_SUN_VISIBLE
   ) {
-    return {
-      active: false,
-      reason: 'total-night',
+    return writeEclipseCoronaOut(
+      resultOut,
+      false,
+      'total-night',
       mode,
       bandPairs,
       sunElevRad,
       sunVisible,
-      diamondWeight: 0,
-      strength: 0,
-    };
+      0,
+      0,
+    );
   }
 
   if (sunVisible > ECLIPSE_CORONA_MAX_SUN_VISIBLE) {
-    return {
-      active: false,
-      reason: 'full-sun',
+    return writeEclipseCoronaOut(
+      resultOut,
+      false,
+      'full-sun',
       mode,
       bandPairs,
       sunElevRad,
       sunVisible,
-      diamondWeight: 0,
-      strength: 0,
-    };
+      0,
+      0,
+    );
   }
 
   // Smooth eclipse drama peaking near second/third contact (`sunVisible ~ 0.04..0.18`).
@@ -327,16 +367,17 @@ export function packEclipseCoronaInto(
   );
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
+    return writeEclipseCoronaOut(
+      resultOut,
+      false,
+      'disabled',
       mode,
       bandPairs,
       sunElevRad,
       sunVisible,
       diamondWeight,
-      strength: 0,
-    };
+      0,
+    );
   }
 
   // Compute unit solar direction (`sunDir` override or light sample aligned to `sunElevRad`).
@@ -388,16 +429,17 @@ export function packEclipseCoronaInto(
   const tanHalfX = tanHalfY * (widthPx / heightPx);
 
   if (!isEclipseCoronaInFrustum(fx, fy, fz, tanHalfX, tanHalfY, sunX, sunY, sunZ)) {
-    return {
-      active: false,
-      reason: 'away',
+    return writeEclipseCoronaOut(
+      resultOut,
+      false,
+      'away',
       mode,
       bandPairs,
       sunElevRad,
       sunVisible,
       diamondWeight,
-      strength: 0,
-    };
+      0,
+    );
   }
 
   // Pole-safe orthonormal solar disc tangent basis `(sunRight, sunUp)` orthogonal to `sunDir`.
@@ -429,7 +471,9 @@ export function packEclipseCoronaInto(
 
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const rawAnimTimeS =
-    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : lightTimeS;
+    override?.timeS !== undefined && Number.isFinite(override.timeS)
+      ? override.timeS
+      : safeLightTimeS;
   // Exact 0-byte freeze under reducedMotion: shimmer phase locks to 0.
   const animPhase = effectiveReducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600) * 0.65;
 
@@ -489,14 +533,15 @@ export function packEclipseCoronaInto(
     out[35] = sunVisible;
   }
 
-  return {
-    active: true,
-    reason: 'active',
+  return writeEclipseCoronaOut(
+    resultOut,
+    true,
+    'active',
     mode,
     bandPairs,
     sunElevRad,
     sunVisible,
     diamondWeight,
     strength,
-  };
+  );
 }

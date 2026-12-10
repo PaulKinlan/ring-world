@@ -28,6 +28,12 @@ import {
   formatMachLabel,
   formatOverdriveLabel,
   HANGAR_CRAFT_OPTIONS,
+  hasForeignModalDialog,
+  isHangarCleanViewActive,
+  MAX_HANGAR_LABEL_CHARS,
+  MAX_HANGAR_OPTION_B_PAIRS,
+  resolveHangarOptionBBandPairs,
+  sanitizeHangarLabel,
   shouldToggleStarshipHangarHotkey,
 } from './model.ts';
 import { STARSHIP_HANGAR_HOTKEY_CODE } from './types.ts';
@@ -312,6 +318,18 @@ describe('starship-hangar (?flags=starship-hangar, #3112)', () => {
     expect(STARSHIP_HANGAR_CSS).toContain(
       'body:has(.aw-sky-patrol-hud:not([hidden])) .aw-hangar-host',
     );
+    expect(STARSHIP_HANGAR_CSS).toContain(
+      'body:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) .aw-hangar-host',
+    );
+    expect(STARSHIP_HANGAR_CSS).toContain(
+      'body:has(.aw-p-controls-hint:not([hidden])) .aw-hangar-host',
+    );
+    expect(STARSHIP_HANGAR_CSS).toContain(
+      'body:has(.aw-p-ring-picker:not([hidden]) [data-tour="bar"]:not([hidden])) .aw-hangar-host',
+    );
+    expect(STARSHIP_HANGAR_CSS).toContain(
+      'body:has(.aw-p-ring-picker:not([hidden]) [data-orrery="panel"]:not([hidden])) .aw-hangar-host',
+    );
     expect(STARSHIP_HANGAR_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-hangar-host');
 
     const fcIdx = STARSHIP_HANGAR_CSS.indexOf('@media (forced-colors: active)');
@@ -454,5 +472,145 @@ describe('starship-hangar (?flags=starship-hangar, #3112)', () => {
     ctrl.stop();
     clearCraftTelemetry(app);
     unreg();
+  });
+
+  it('v2: normalizes defaulted Option B & 12-pair cap, sanitizes labels, checks querySelectorAll foreign ARIA modals & body.aw-clean, guards prototype overdrive events, isolates faults & orders mobile/caption CSS', async () => {
+    // 1) Option B pair normalization (defaulted oneill-banded-v1, odd bands, 12-pair cap, Option A)
+    const banded = makeBandedCylinderSpec();
+    const defaultedBanded: RingSpec = {
+      ...banded,
+      bands: undefined,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    const optionA: RingSpec = { ...banded, bands: 1, generator: 'oneill-habitat-v1' };
+    expect(resolveHangarOptionBBandPairs(banded)).toBe(3);
+    expect(resolveHangarOptionBBandPairs(defaultedBanded)).toBe(3);
+    expect(resolveHangarOptionBBandPairs({ ...banded, bands: 3 })).toBe(3);
+    expect(resolveHangarOptionBBandPairs({ ...banded, bands: 1e9 })).toBe(
+      MAX_HANGAR_OPTION_B_PAIRS,
+    );
+    expect(resolveHangarOptionBBandPairs(optionA)).toBe(0);
+
+    // Defaulted Option B bookmarks land strictly on even (land) strips
+    const defaultedBms = buildHangarBookmarks(defaultedBanded);
+    const stripLen = defaultedBanded.circumferenceM / 6;
+    for (const bm of defaultedBms) {
+      const s = absS(bm.pos);
+      const stripIdx = Math.floor(s / stripLen) % 6;
+      expect(stripIdx % 2).toBe(0);
+    }
+
+    // 2) Label control-char stripping & length cap
+    const hasCtrl = (s: string) => {
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if ((c >= 0 && c <= 0x1f) || (c >= 0x7f && c <= 0x9f)) return true;
+      }
+      return false;
+    };
+    const dirtyName = `solaris\u0000\u001b[31m\n-${'a'.repeat(180)}`;
+    const cleaned = sanitizeHangarLabel(dirtyName);
+    expect(hasCtrl(cleaned)).toBe(false);
+    expect(cleaned.length).toBeLessThanOrEqual(MAX_HANGAR_LABEL_CHARS);
+
+    // 3) hasForeignModalDialog checks ALL [aria-modal="true"] even when ownDialog appears first;
+    //    isHangarCleanViewActive checks body.aw-clean.
+    const ownDlg = {} as Element;
+    const otherAriaModal = {} as Element;
+    const modalDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelectorAll: (sel: string) =>
+        sel.includes('aria-modal') ? [ownDlg, otherAriaModal] : [],
+      querySelector: (sel: string) => (sel.includes('aria-modal') ? ownDlg : null),
+    };
+    expect(hasForeignModalDialog(modalDoc as unknown as Document, ownDlg)).toBe(true);
+    expect(isHangarCleanViewActive(modalDoc as unknown as Document)).toBe(true);
+    expect(
+      shouldToggleStarshipHangarHotkey(
+        { code: STARSHIP_HANGAR_HOTKEY_CODE, altKey: true, shiftKey: true },
+        modalDoc as unknown as Document,
+        ownDlg,
+      ),
+    ).toBe(false);
+
+    // 4) Prototype-inherited overdrive event ignored; throwing readCurrentView & onRingChange unsub isolated
+    const winListeners = new Map<string, Set<(ev: Event) => void>>();
+    const fakeWin = {
+      addEventListener: (type: string, fn: (ev: Event) => void) => {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: Event) => void) => {
+        winListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: vi.fn(),
+      setInterval: vi.fn(() => 1),
+      clearInterval: vi.fn(),
+    } as unknown as Window;
+
+    const faultApp = {
+      spec: defaultedBanded,
+      flags: [STARSHIP_HANGAR_FLAG],
+      readCurrentView: () => {
+        throw new Error('camera fault');
+      },
+      onRingChange: () => () => {
+        throw new Error('unsub fault');
+      },
+    } as unknown as App;
+
+    const ctrl = attachStarshipHangar(faultApp, {
+      doc: undefined,
+      win: fakeWin,
+      copyText: async () => {
+        await Promise.resolve();
+      },
+    });
+    expect(ctrl.telemetry.altAglM).toBe(0);
+
+    // Prototype-inherited overdrive detail must NOT update telemetry
+    const protoDetail = Object.create({
+      active: true,
+      tier: 'flycycle',
+      speedMps: 999,
+      machRatio: 3.1,
+      overdriveTier: 3,
+    });
+    for (const fn of winListeners.get(FLIGHT_OVERDRIVE_EVENT) ?? []) {
+      fn({ detail: protoDetail } as unknown as Event);
+    }
+    expect(ctrl.telemetry.source).not.toBe('live-overdrive');
+    expect(ctrl.telemetry.overdriveTier).toBe(0);
+
+    // Post-stop copyBookmarkUrl returns null cleanly without throwing
+    const pendingCopy = ctrl.copyBookmarkUrl('orbital-gate-zenith', 'untouched');
+    expect(() => ctrl.stop()).not.toThrow();
+    expect(await pendingCopy).toBeNull();
+
+    // 5) CSS cascade order, dvh, mobile 36px touch targets, caption/toast yield & Clean View
+    const searchIdx = STARSHIP_HANGAR_CSS.indexOf(
+      'dialog.aw-hangar-dialog input.aw-hangar-search {',
+    );
+    const mobileIdx = STARSHIP_HANGAR_CSS.indexOf('@media (max-width: 600px)');
+    const captionIdx = STARSHIP_HANGAR_CSS.indexOf(
+      ':where(body:has(.aw-p-audio-captions:not([hidden])), body:has(.aw-toast.aw-show)) dialog.aw-hangar-dialog',
+    );
+    const forcedIdx = STARSHIP_HANGAR_CSS.indexOf('@media (forced-colors: active)');
+    expect(searchIdx).toBeGreaterThan(-1);
+    expect(mobileIdx).toBeGreaterThan(searchIdx);
+    expect(captionIdx).toBeGreaterThan(mobileIdx);
+    expect(forcedIdx).toBeGreaterThan(captionIdx);
+    expect(STARSHIP_HANGAR_CSS).toContain('max-height: calc(100dvh - 36px);');
+    expect(STARSHIP_HANGAR_CSS).toContain('min-height: 36px;');
+    expect(STARSHIP_HANGAR_CSS).toContain('body.aw-clean .aw-hangar-host');
+    expect(STARSHIP_HANGAR_CSS).toContain('body.aw-clean dialog.aw-hangar-dialog');
+    expect(STARSHIP_HANGAR_CSS).toContain('overflow-wrap: anywhere;');
+    expect(STARSHIP_HANGAR_CSS).not.toContain('!important');
   });
 });

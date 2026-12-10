@@ -1,10 +1,64 @@
 // Pure CPU math, smooth interpolation buffer, and zero-allocation packing for the 3D Instanced
 // Remote Explorer & AI-Agent Avatar Pass (`?flags=explorer-avatars`, order 349, Phase 2 Render).
 // Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 export const EXPLORER_AVATARS_FLAG = 'explorer-avatars';
 export const EXPLORER_AVATARS_PASS_ORDER = PASS_ORDER.clouds + 39; // 349, < PASS_ORDER.resolve (800)
+
+/** Hue-preserving HDR ceiling for additive explorer & AI-Agent avatar silhouettes/emblems. */
+export const AVATAR_HDR_CAP = 2.4;
+
+/** O'Neill Option B glass-bay seam clearance (fraction of cylinder circumference). */
+export const AVATAR_ONEILL_SEAM_MARGIN = 0.015;
+
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+/**
+ * Returns the O'Neill Option B glass/land band pair count for `ring`, normalizing defaulted
+ * `oneill-banded-v1` closed cylinders (omitted/non-finite `bands`) to `3` pairs (`3L + 3W`),
+ * while keeping open rings and Option A (`bands <= 1`) at `0`.
+ */
+export function avatarOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || typeof ring !== 'object') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  if (
+    ring.ends === 'caps' &&
+    ring.generator === 'oneill-banded-v1' &&
+    (ring.bands === undefined || !Number.isFinite(ring.bands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Returns `true` when `pos` falls within an O'Neill Option B transparent glass bay (normalizing
+ * explicit even `6`, odd `3`, and defaulted `oneill-banded-v1` omitted/non-finite `bands`,
+ * multi-tile `absS(pos)` + `floorMod` safe, with `AVATAR_ONEILL_SEAM_MARGIN` clearance).
+ */
+export function isAvatarPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+): boolean {
+  if (!ring || typeof ring !== 'object') return false;
+  const explicitPairs = windowBandPairCount(ring);
+  const pairs = avatarOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) return false;
+  const rawS = absS(pos);
+  if (!Number.isFinite(rawS)) return false;
+  const effectiveRing = explicitPairs > 0 ? ring : DEFAULT_BANDED_STRIP;
+  const uNorm = floorMod(rawS, circ) / circ;
+  return (
+    isOneillWindowStrip(effectiveRing, uNorm) ||
+    isOneillWindowStrip(effectiveRing, floorMod(uNorm - AVATAR_ONEILL_SEAM_MARGIN, 1)) ||
+    isOneillWindowStrip(effectiveRing, floorMod(uNorm + AVATAR_ONEILL_SEAM_MARGIN, 1))
+  );
+}
 
 export const AVATAR_MAX_COUNT = 64;
 /** Each avatar emits 1 body silhouette instance + up to 1 elevated AI-Agent diamond/halo emblem. */
@@ -464,7 +518,7 @@ export function packExplorerAvatarsInto(
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
   uniforms[0] = instCount;
-  uniforms[1] = safeTime;
+  uniforms[1] = reducedMotion ? 0 : safeTime;
   uniforms[2] = reducedMotion ? 1 : 0;
   uniforms[3] = reducedMotion ? 0 : AVATAR_PULSE_HZ;
 

@@ -10,8 +10,12 @@ import { CORE_WASM_MAX_BATCH, getCoreMathWasmRuntime } from './wasm/runtime.ts';
 function isValidKeyframe(kf: PathKeyframe | undefined): kf is PathKeyframe {
   return (
     !!kf &&
+    typeof kf === 'object' &&
+    !Array.isArray(kf) &&
     Number.isFinite(kf.atS) &&
     !!kf.pos &&
+    typeof kf.pos === 'object' &&
+    !Array.isArray(kf.pos) &&
     Number.isFinite(kf.pos.ts0) &&
     Number.isFinite(kf.pos.s) &&
     Number.isFinite(kf.pos.u) &&
@@ -23,11 +27,14 @@ function isValidKeyframe(kf: PathKeyframe | undefined): kf is PathKeyframe {
 }
 
 export function startPath(world: World, keyframes: PathKeyframe[]): void {
-  const sorted = keyframes
-    .filter(isValidKeyframe)
-    .sort((a, b) => (a.atS < b.atS ? -1 : a.atS > b.atS ? 1 : 0));
+  if (!world || typeof world !== 'object') return;
+  const sorted = Array.isArray(keyframes)
+    ? keyframes.filter(isValidKeyframe).sort((a, b) => (a.atS < b.atS ? -1 : a.atS > b.atS ? 1 : 0))
+    : [];
   world.path = sorted.length > 0 ? { keyframes: sorted, ticks: 0, done: false } : null;
-  if (sorted.length === 0) world.outbox.push({ v: 1, type: 'pathDone' });
+  if (sorted.length === 0 && Array.isArray(world.outbox)) {
+    world.outbox.push({ v: 1, type: 'pathDone' });
+  }
 }
 
 /** Shortest-way interpolation between two angles (wraps operands first to avoid ±1e308 overflow). */
@@ -45,17 +52,24 @@ function lerpFiniteTs(a: number, b: number, f: number): number {
 
 /** Pure-TS reference for `stepPath`. */
 export function stepPathTs(world: World, dtS: number): void {
+  if (!world?.view?.pos) return;
   const path = world.path;
   const ring = world.ring;
   if (!path || path.done || !ring || !Number.isFinite(dtS) || !(dtS > 0)) return;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || !(C > 0)) return;
   const k = path.keyframes;
+  if (!Array.isArray(k) || k.length === 0 || !Number.isFinite(path.ticks)) {
+    path.done = true;
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
+    return;
+  }
   const t = path.ticks * dtS;
   if (!Number.isFinite(t)) {
     path.done = true;
-    world.outbox.push({ v: 1, type: 'pathDone' });
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
     return;
   }
-  const C = ring.circumferenceM;
   const view = world.view;
   let i = 0;
   while (i < k.length - 1 && (k[i + 1] as PathKeyframe).atS <= t) i++;
@@ -87,7 +101,7 @@ export function stepPathTs(world: World, dtS: number): void {
   const last = k[k.length - 1] as PathKeyframe;
   if (t >= last.atS - 1e-9) {
     path.done = true;
-    world.outbox.push({ v: 1, type: 'pathDone' });
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
     return;
   }
   path.ticks++;
@@ -99,17 +113,24 @@ export function stepPathTs(world: World, dtS: number): void {
  * movement systems still skip this tick) and `pathDone` is queued.
  */
 export function stepPath(world: World, dtS: number): void {
+  if (!world?.view?.pos) return;
   const path = world.path;
   const ring = world.ring;
   if (!path || path.done || !ring || !Number.isFinite(dtS) || !(dtS > 0)) return;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || !(C > 0)) return;
   const k = path.keyframes;
+  if (!Array.isArray(k) || k.length === 0 || !Number.isFinite(path.ticks)) {
+    path.done = true;
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
+    return;
+  }
   const t = path.ticks * dtS;
   if (!Number.isFinite(t)) {
     path.done = true;
-    world.outbox.push({ v: 1, type: 'pathDone' });
+    if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
     return;
   }
-  const C = ring.circumferenceM;
   const view = world.view;
   let i = 0;
   while (i < k.length - 1 && (k[i + 1] as PathKeyframe).atS <= t) i++;
@@ -149,7 +170,7 @@ export function stepPath(world: World, dtS: number): void {
     const last = k[k.length - 1] as PathKeyframe;
     if (t >= last.atS - 1e-9) {
       path.done = true;
-      world.outbox.push({ v: 1, type: 'pathDone' });
+      if (Array.isArray(world.outbox)) world.outbox.push({ v: 1, type: 'pathDone' });
       return;
     }
     path.ticks++;
@@ -179,8 +200,28 @@ export function evalPathTrajectoryBatch(
   circumferenceM: number,
   out: PathTrajectoryOutput,
 ): number {
+  if (
+    !Array.isArray(keyframes) ||
+    !out?.ts0 ||
+    !out.s ||
+    !out.u ||
+    !out.h ||
+    !out.yaw ||
+    !out.pitch
+  ) {
+    return 0;
+  }
   const kfCount = keyframes.length;
-  const n = Math.max(0, stepCount | 0);
+  const safeSteps = Number.isFinite(stepCount) && stepCount > 0 ? Math.floor(stepCount) : 0;
+  const n = Math.min(
+    safeSteps,
+    out.ts0.length,
+    out.s.length,
+    out.u.length,
+    out.h.length,
+    out.yaw.length,
+    out.pitch.length,
+  );
   if (
     kfCount <= 0 ||
     n <= 0 ||
@@ -191,6 +232,9 @@ export function evalPathTrajectoryBatch(
     !(circumferenceM > 0)
   ) {
     return 0;
+  }
+  for (let i = 0; i < kfCount; i++) {
+    if (!isValidKeyframe(keyframes[i])) return 0;
   }
   const rt = getCoreMathWasmRuntime();
   if (rt && kfCount <= CORE_WASM_MAX_BATCH) {

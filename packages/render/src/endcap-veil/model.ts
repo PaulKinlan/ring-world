@@ -1,6 +1,6 @@
 // Pure CPU fast-skip gates, conservative end-cap frustum visibility check, left-handed Arcward
 // camera basis, and uniform packing for `?flags=endcap-veil`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
@@ -83,9 +83,42 @@ function isWreckedRing(ring: RingSpec): boolean {
   return cond === 'wrecked';
 }
 
-function mixSeedPhase(seed: bigint): number {
+function mixSeedPhase(seed: unknown): number {
+  if (typeof seed !== 'bigint') return 0;
   const mixed = BigInt.asUintN(64, (seed ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n);
   return (Number(mixed & 0xffffffn) / 0x1000000) * Math.PI * 2;
+}
+
+/**
+ * Normalizes O'Neill cylinder band-pair count for `?flags=endcap-veil`:
+ * - Open rings (`ends !== 'caps'`) -> `0`.
+ * - Explicit finite `bands < 2` -> `0` (Option A continuous land).
+ * - Explicit finite `bands >= 2` -> `windowBandPairCount(ring)` (even `6` & odd `3` -> `3` pairs).
+ * - Omitted or non-finite `bands` on `'oneill-banded-v1'` -> `3` pairs (defaulted Option B).
+ */
+export function endcapVeilBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const rawBands = (ring as RingSpec & { bands?: unknown }).bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    return rawBands < 2 ? 0 : windowBandPairCount(ring);
+  }
+  const rawGen = (ring as RingSpec & { generator?: unknown }).generator;
+  if (typeof rawGen === 'string' && rawGen.trim().toLowerCase() === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+/** Overflow-safe modular circumferential coordinate `absS(view) mod circM` for huge `ts0`. */
+function wrapEndcapAbsS(view: Readonly<ViewState>, circM: number): number {
+  const sMod = Number.isFinite(view.s) ? floorMod(view.s, circM) : 0;
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  if (ts0 === 0) return sMod;
+  const tilesPerWrap = circM / TILE_BASE_M;
+  if (Number.isFinite(tilesPerWrap) && tilesPerWrap > 0) {
+    return floorMod(floorMod(ts0, tilesPerWrap) * TILE_BASE_M + sMod, circM);
+  }
+  return floorMod(floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM) + sMod, circM);
 }
 
 /**
@@ -191,12 +224,12 @@ export function packEndcapVeilInto(
     return writeEndcapVeilOut(resultOut, false, 'invalid-view', null, 0, 0, 0);
   }
 
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = endcapVeilBandPairCount(ring);
   const mode: EndcapVeilMode = bandPairs >= 1 ? 'option-b' : 'option-a';
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const safeTimeS = finiteOr(timeS, 0);
+  const camAbsS = wrapEndcapAbsS(view, ring.circumferenceM);
+  lightAtInto(ring, camAbsS, view.u, safeTimeS, scratch.light);
   const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 0));
   const skyLight = clamp01(finiteOr(scratch.light.skyLight, 0));
   const computedDaylight = clamp01(Math.max(sunVis, skyLight * 0.92));
@@ -269,7 +302,7 @@ export function packEndcapVeilInto(
 
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const rawAnimTimeS =
-    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : timeS;
+    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : safeTimeS;
   const animPhase = effectiveReducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600) * 0.45;
   const seedPhase = mixSeedPhase(ring.seed);
   // Subtle boost to the axial-hub sunlight halo on Option B solar-mirrored cylinders while staying

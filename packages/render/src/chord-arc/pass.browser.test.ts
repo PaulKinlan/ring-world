@@ -127,15 +127,20 @@ describe('ChordArcPass (WebGPU, ?flags=chord-arc)', () => {
     expect(await gpuDevice.popErrorScope()).toBeNull();
 
     expect(pass.lastActive).toBe(true);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
     expect(pass.lastSegmentCount).toBe(31);
     expect(pass.lastInstanceCount).toBe(33); // 31 ribbon segments + 1 apex + 1 target ring
     expect(sumRgb(litFrame.rgba)).toBeGreaterThan(2000);
 
-    // 3. Reduced motion still renders cleanly with zero motion flicker.
+    // 3. Reduced motion still renders cleanly with zero motion flicker & 0-byte steady-state upload skip.
     pass.setReducedMotion(true);
     const rmFrame = await captureFrame(r);
     expect(pass.lastActive).toBe(true);
     expect(sumRgb(rmFrame.rgba)).toBeGreaterThan(1500);
+    view.set({ timeS: 64.2 }, true);
+    const rmFrame2 = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(sumRgb(rmFrame2.rgba)).toBe(sumRgb(rmFrame.rgba));
 
     // 4. Dormant setActive(false) emits zero GPU draws and zero pixels.
     pass.setActive(false);

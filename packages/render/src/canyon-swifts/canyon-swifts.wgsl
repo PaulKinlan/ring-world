@@ -2,8 +2,22 @@
 // order 376 = PASS_ORDER.clouds + 66).
 // Uses exact `cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x)` from `CYLINDER_MATH_WGSL`.
 // Pure algebraic swept-crescent wing-flap + banking tilt + sunlit wing-edge highlight
-// (zero exponential calls, zero screen-space derivatives, all smoothstep(lo < hi),
-// premultiplied alpha WCAG-calm HDR clamp <= 0.45, exact 0-px reducedMotion freeze).
+// (zero exponential calls, zero screen-space derivatives, Early-Z-preserving premultiplied alpha,
+// all smoothstep(lo < hi), hue-preserving WCAG-calm HDR clamp <= 0.45, exact 0-px reducedMotion freeze).
+
+const SW_HDR_CAP: f32 = 0.45;
+
+fn clampCanyonSwiftsHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(SW_HDR_CAP, clamp(capIn, 0.0, SW_HDR_CAP), capIn >= 0.0);
+  let safeRgb = vec3<f32>(
+    select(0.0, max(0.0, rgbIn.x), rgbIn.x >= 0.0),
+    select(0.0, max(0.0, rgbIn.y), rgbIn.y >= 0.0),
+    select(0.0, max(0.0, rgbIn.z), rgbIn.z >= 0.0),
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return min(safeRgb * scale, vec3<f32>(cap));
+}
 
 struct CanyonSwiftsParams {
   // x = simTimeS, y = sunVisible [0, 1], z = hdrCap (0.45), w = daylight [0, 1]
@@ -64,10 +78,17 @@ fn vsMain(
   let wingSpan = inst.tangentWing.z;
   let phase = inst.tangentWing.w;
 
-  let circuitMode = inst.flightStyle.x;
+  let circuitMode = clamp(inst.flightStyle.x, 0.0, 1.0);
   let speedDir = inst.flightStyle.y;
-  let distFade = inst.flightStyle.z;
-  let variant = inst.flightStyle.w;
+  let distFade = clamp(inst.flightStyle.z, 0.0, 1.0);
+  let variant = clamp(inst.flightStyle.w, 0.0, 1.0);
+
+  if (distFade <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.wingCoord = swvec4(swf16(0.0), swf16(0.0), swf16(0.0), swf16(0.0));
+    out.lightInfo = swvec4(swf16(0.0), swf16(0.0), swf16(0.0), swf16(0.0));
+    return out;
+  }
 
   let simT = params.anim.x;
   let pRad = phase * 6.2831853;
@@ -139,9 +160,12 @@ fn vsMain(
     camHorizLen > 0.05,
   );
   let signAlign = select(-1.0, 1.0, dot(safeCamRight, bankedRight) >= 0.0);
-  let quadRight = normalize(mix(bankedRight, safeCamRight * signAlign, tiltBlend * 0.78));
-  let camBillboardUp = normalize(cross(toCam, quadRight));
-  let quadFwd = normalize(mix(fwd, camBillboardUp, tiltBlend * 0.88));
+  let rawQuadRight = mix(bankedRight, safeCamRight * signAlign, tiltBlend * 0.78);
+  let quadRight = rawQuadRight / max(1e-4, length(rawQuadRight));
+  let rawBillboardUp = cross(toCam, quadRight);
+  let camBillboardUp = rawBillboardUp / max(1e-4, length(rawBillboardUp));
+  let rawQuadFwd = mix(fwd, camBillboardUp, tiltBlend * 0.88);
+  let quadFwd = rawQuadFwd / max(1e-4, length(rawQuadFwd));
 
   // Gentle distance-aware visual scaling so wheeling swifts stay crisp & readable from 20..360 m
   let distScale = 1.0 + smoothstep(25.0, 260.0, distCam) * 2.15;
@@ -151,7 +175,7 @@ fn vsMain(
   // Rapid scything wingbeats alternating with taut crescent glides
   let glideWindow = 0.32 + 0.68 * smoothstep(-0.25, 0.55, sin(simT * 1.45 + pRad * 1.3));
   let flapFreq = 9.2 + variant * 3.4;
-  let flapAmp = sin(simT * flapFreq + pRad * 3.0) * glideWindow;
+  let flapAmp = clamp(sin(simT * flapFreq + pRad * 3.0) * glideWindow, -1.0, 1.0);
   // Subtle physical wingtip heave in 3D during downstroke/upstroke
   let tipHeave = abs(corner.x) * flapAmp * halfSpan * 0.24;
 
@@ -163,10 +187,10 @@ fn vsMain(
 
   out.clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
 
-  // Sunlit wing-edge highlight & dorsal illumination (algebraic, zero pow)
+  // Sunlit wing-edge highlight & dorsal illumination (algebraic, zero exponential calls)
   let sunD = params.sunDir.xyz;
-  let dorsalSun = clamp(dot(bankedUp, sunD) * 0.5 + 0.5, 0.0, 1.0) * params.anim.y;
-  let grazingRim = (1.0 - abs(dot(bankedUp, toCam))) * params.anim.y;
+  let dorsalSun = clamp(clamp(dot(bankedUp, sunD) * 0.5 + 0.5, 0.0, 1.0) * params.anim.y, 0.0, 1.0);
+  let grazingRim = clamp((1.0 - abs(dot(bankedUp, toCam))) * params.anim.y, 0.0, 1.0);
   let forwardSun = clamp(dot(-toCam, sunD) * 0.5 + 0.5, 0.0, 1.0);
   let sunRim = clamp(grazingRim * (0.45 + 0.55 * forwardSun) + dorsalSun * 0.35, 0.0, 1.0);
 
@@ -197,7 +221,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let goldenFactor = params.sunDir.w;
 
   if (distFade <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let ax = abs(x);
@@ -234,7 +258,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let silhouette = clamp(max(max(bodyMask, tailMask), wingMask), 0.0, 1.0);
   let alpha = clamp(silhouette * distFade * (0.78 + 0.18 * daylight), 0.0, 0.92);
   if (alpha <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Warm sunlit leading-edge wing highlight & subtle bank sheen
@@ -248,13 +272,14 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let umberPlumage = vec3<f32>(0.18, 0.14, 0.11);
   let basePlumage = mix(slatePlumage, umberPlumage, variant);
 
+  let safeStarRgb = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let sunTint = mix(vec3<f32>(0.98, 0.95, 0.88), vec3<f32>(1.0, 0.78, 0.52), goldenFactor)
-    * params.starRgb.xyz;
+    * safeStarRgb;
   let dorsalLift = basePlumage * (0.55 + 0.65 * dorsalSun) + sunTint * (dorsalSun * 0.10);
   let wingEdgeGlow = sunTint * (edgeSpec * (0.36 + 0.24 * goldenFactor));
 
   let rawRgb = (dorsalLift + wingEdgeGlow) * (0.35 + 0.65 * daylight);
-  let clampedRgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let clampedRgb = clampCanyonSwiftsHdr(rawRgb, hdrCap);
 
   // Premultiplied alpha output
   return vec4<f32>(clampedRgb * alpha, alpha);

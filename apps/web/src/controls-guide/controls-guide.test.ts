@@ -1,3 +1,4 @@
+import { obs } from '@arcward/obs';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import controlsGuideFlag, { CONTROLS_GUIDE_FLAG } from '../flags/controls-guide.ts';
@@ -10,6 +11,7 @@ import {
   detectInitialInputMode,
   filterControlGroups,
   formatControlsMarkdownCheatSheet,
+  MAX_CONTROLS_A11Y_BYTES,
   mergeControlsA11yDetail,
   readControlsA11ySnapshot,
   shouldToggleControlsGuideKey,
@@ -686,5 +688,98 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     expect(copied[0]).toContain('**Device Filter:** Mouse & Trackpad');
     expect(copied[0]).toContain('Alt+Shift+0');
     handle.stop();
+  });
+
+  it('bounds arcward.a11y.v1 bytes before JSON.parse, enforces Object.hasOwn, and hardens mobile CSS & 4-selector Clean View', () => {
+    expect(MAX_CONTROLS_A11Y_BYTES).toBe(16_384);
+
+    // Oversized ASCII (> 16 KiB) and multibyte UTF-8 (> 16 KiB bytes, < 16K UTF-16 units) reject BEFORE JSON.parse.
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const hugeAscii = `{"oneHandedPreset":"left-hand","pad":"${'a'.repeat(MAX_CONTROLS_A11Y_BYTES)}"}`;
+      expect(readControlsA11ySnapshot({ getItem: () => hugeAscii })).toEqual(DEFAULT_CONTROLS_A11Y);
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // 6,000 CJK chars = 6,000 UTF-16 code units (< 16,384) but 18,000 UTF-8 bytes (> 16,384).
+      const hugeUtf8 = `{"oneHandedPreset":"left-hand","pad":"${'あ'.repeat(6_000)}"}`;
+      expect(hugeUtf8.length).toBeLessThan(MAX_CONTROLS_A11Y_BYTES);
+      expect(readControlsA11ySnapshot({ getItem: () => hugeUtf8 })).toEqual(DEFAULT_CONTROLS_A11Y);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    // Prototype-inherited keys are ignored in both mergeControlsA11yDetail and readControlsA11ySnapshot.
+    const inherited = Object.create({
+      oneHandedPreset: 'left-hand',
+      holdToToggleInput: true,
+    }) as Record<string, unknown>;
+    expect(mergeControlsA11yDetail(DEFAULT_CONTROLS_A11Y, inherited)).toBe(DEFAULT_CONTROLS_A11Y);
+
+    const proto = Object.prototype as Record<string, unknown>;
+    const hadPreset = Object.hasOwn(proto, 'oneHandedPreset');
+    const hadToggle = Object.hasOwn(proto, 'holdToToggleInput');
+    try {
+      proto.oneHandedPreset = 'right-hand';
+      proto.holdToToggleInput = true;
+      expect(readControlsA11ySnapshot({ getItem: () => '{}' })).toEqual(DEFAULT_CONTROLS_A11Y);
+    } finally {
+      if (!hadPreset) delete proto.oneHandedPreset;
+      if (!hadToggle) delete proto.holdToToggleInput;
+    }
+
+    // CSS contract: zero !important, zero .aw-ui[hidden], 4-selector Clean View on BOTH trigger & dialog,
+    // mobile trigger clearance & yield stack, and mobile dialog clamp BEFORE caption/toast max-height yields.
+    expect(CONTROLS_GUIDE_CSS).not.toContain('!important');
+    expect(CONTROLS_GUIDE_CSS).not.toContain('.aw-ui[hidden]');
+    expect(CONTROLS_GUIDE_CSS).toContain('box-sizing: border-box;');
+    expect(CONTROLS_GUIDE_CSS).toContain('overscroll-behavior: contain;');
+
+    for (const sel of [
+      'html.aw-clean button.aw-cg-trigger',
+      'body.aw-clean button.aw-cg-trigger',
+      '.aw-clean button.aw-cg-trigger',
+      'body:has(.aw-ui.aw-clean) button.aw-cg-trigger',
+      'html.aw-clean dialog.aw-cg-dialog',
+      'body.aw-clean dialog.aw-cg-dialog',
+      '.aw-clean dialog.aw-cg-dialog',
+      'body:has(.aw-ui.aw-clean) dialog.aw-cg-dialog',
+    ]) {
+      expect(CONTROLS_GUIDE_CSS).toContain(sel);
+    }
+
+    const mobile720Idx = CONTROLS_GUIDE_CSS.indexOf('@media (max-width: 720px)');
+    const mobile600Idx = CONTROLS_GUIDE_CSS.indexOf('@media (max-width: 600px)');
+    const yieldCapIdx = CONTROLS_GUIDE_CSS.indexOf(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-cg-dialog',
+    );
+    expect(mobile720Idx).toBeGreaterThan(-1);
+    expect(mobile600Idx).toBeGreaterThan(mobile720Idx);
+    expect(yieldCapIdx).toBeGreaterThan(mobile600Idx);
+    expect(CONTROLS_GUIDE_CSS).toContain(
+      'top: max(64px, calc(env(safe-area-inset-top, 0px) + 52px));',
+    );
+    expect(CONTROLS_GUIDE_CSS).toContain(
+      'top: max(196px, calc(env(safe-area-inset-top, 0px) + 184px));',
+    );
+    expect(CONTROLS_GUIDE_CSS).toContain('max-height: calc(100dvh - 300px);');
+    expect(CONTROLS_GUIDE_CSS).toContain('calc(100dvw - 2rem)');
+    expect(CONTROLS_GUIDE_CSS).not.toContain('100vw');
+
+    // Nullish opts and throwing obs.event do not crash attachControlsGuide.
+    const obsSpy = vi.spyOn(obs, 'event').mockImplementation(() => {
+      throw new Error('obs boom');
+    });
+    try {
+      const h = attachControlsGuide(
+        {} as unknown as App,
+        null as unknown as Parameters<typeof attachControlsGuide>[1],
+      );
+      expect(() => h.open()).not.toThrow();
+      expect(() => h.close()).not.toThrow();
+      expect(() => h.stop()).not.toThrow();
+    } finally {
+      obsSpy.mockRestore();
+    }
   });
 });

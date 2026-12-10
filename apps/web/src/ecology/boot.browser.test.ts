@@ -217,4 +217,79 @@ describe('ecology/boot HUD placement (#1399)', () => {
     expect(document.querySelector('.aw-eco-pill')).toBeNull();
     expect(document.getElementById('aw-ecology-hud-style')).toBeNull();
   });
+
+  it('v4: yields standalone pill upward clear of bare-/ audio-captions & toast (64 -> 116 -> 168 -> 196px) and clamps cleanly on 390x844 mobile', async () => {
+    await page.viewport(1440, 900);
+    const ctrl = attachEcologyHud(makeBrowserApp(), {
+      intervalMs: 0,
+      maxCells: 64,
+      warmupSteps: 1,
+    });
+    cleanups.push(() => ctrl.stop());
+
+    const pill = document.querySelector<HTMLElement>('.aw-eco-pill');
+    expect(pill).not.toBeNull();
+    if (!pill) throw new Error('expected standalone ecology pill');
+
+    const fixtures: HTMLElement[] = [];
+    const mountFixed = (cls: string, css: Partial<CSSStyleDeclaration>): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.style.position = 'fixed';
+      Object.assign(el.style, css);
+      document.body.appendChild(el);
+      fixtures.push(el);
+      return el;
+    };
+
+    try {
+      // Standalone baseline: bottom 64px
+      expect(getComputedStyle(pill).bottom).toBe('64px');
+
+      // Bare-/ audio-captions pill present -> yields upward to 116px (0 px overlap)
+      const captions = mountFixed('aw-panel aw-p-audio-captions', {
+        left: '12px',
+        bottom: '12px',
+        width: '320px',
+        height: '44px',
+      });
+      const cap1 = document.createElement('div');
+      cap1.className = 'aw-cap-pill';
+      cap1.textContent = 'Wind across highland rim';
+      captions.append(cap1);
+      expect(getComputedStyle(pill).bottom).toBe('116px');
+      expect(pill.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        captions.getBoundingClientRect().top + 0.5,
+      );
+
+      // Stacked with live toast -> yields upward to 196px (0 px overlap)
+      const toast = mountFixed('aw-toast aw-show', {
+        left: '12px',
+        bottom: '110px',
+        width: '260px',
+        height: '36px',
+      });
+      expect(getComputedStyle(pill).bottom).toBe('196px');
+      expect(pill.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        toast.getBoundingClientRect().top + 0.5,
+      );
+
+      captions.remove();
+      toast.remove();
+
+      // 390x844 mobile clamp: 0 px horizontal overflow & >= 32px action button height
+      await page.viewport(390, 844);
+      const mobRect = pill.getBoundingClientRect();
+      expect(mobRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobRect.right).toBeLessThanOrEqual(390);
+      const actionBtn = pill.querySelector<HTMLButtonElement>('.aw-eco-btn');
+      expect(actionBtn).not.toBeNull();
+      if (actionBtn) {
+        expect(actionBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(32);
+      }
+    } finally {
+      for (const f of fixtures) f.remove();
+      await page.viewport(1440, 900);
+    }
+  });
 });

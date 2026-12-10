@@ -399,6 +399,7 @@ describe('RimAuroraPass (WebGPU, ?flags=rim-aurora)', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(benchPass.lastInstanceCount).toBe(8 * AURORA_SEGMENTS_PER_CURTAIN);
+    expect(benchPass.usingF16).toBe(benchPass.lastUsedF16);
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);

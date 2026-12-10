@@ -99,7 +99,10 @@ const CRAFT_GHOST_TIERS = new Set<string>(['flycycle', 'ship']);
 
 const RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,95}$/;
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const AGENT_ID_RE = /^agent:[a-z0-9][a-z0-9_-]{0,23}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
 const COURSE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
 
 export interface ValidatedRingPos {
   readonly ts0: number;
@@ -139,6 +142,14 @@ export interface ValidatedWorldOpInput {
   readonly simTimeS: number;
   readonly payload: Record<string, unknown>;
   readonly isCreateAction: boolean;
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function normZero(n: number): number {
+  return Object.is(n, -0) ? 0 : n;
 }
 
 function isPlainObj(v: unknown): v is Record<string, unknown> {
@@ -189,16 +200,24 @@ export function parseAuthorId(raw: unknown): string | null {
 
 function validatePos(raw: unknown): ValidatedRingPos | null {
   if (!isPlainObj(raw)) return null;
-  const { ts0, s, u, h } = raw;
-  if (!isFiniteNum(ts0) || !Number.isSafeInteger(ts0)) return null;
+  const ts0 = own(raw, 'ts0');
+  const s = own(raw, 's');
+  const u = own(raw, 'u');
+  const h = own(raw, 'h');
+  if (!isFiniteNum(ts0) || !Number.isSafeInteger(ts0) || ts0 < INT32_MIN || ts0 > INT32_MAX) {
+    return null;
+  }
   if (!isFiniteNum(s) || !isFiniteNum(u) || !isFiniteNum(h)) return null;
   if (Math.abs(s) > 1e6 || Math.abs(u) > 1e10 || Math.abs(h) > 1e7) return null;
-  return { ts0: ts0 === 0 ? 0 : ts0, s, u, h };
+  return { ts0: normZero(ts0), s: normZero(s), u: normZero(u), h: normZero(h) };
 }
 
 function validatePhrase(raw: unknown): ValidatedCairnPhrase | null {
   if (!isPlainObj(raw)) return null;
-  const { direction, subject, distance, glyph } = raw;
+  const direction = own(raw, 'direction');
+  const subject = own(raw, 'subject');
+  const distance = own(raw, 'distance');
+  const glyph = own(raw, 'glyph');
   if (typeof direction !== 'string' || !CAIRN_DIRECTIONS.has(direction)) return null;
   if (typeof subject !== 'string' || !CAIRN_SUBJECTS.has(subject)) return null;
   if (typeof distance !== 'string' || !CAIRN_DISTANCES.has(distance)) return null;
@@ -212,12 +231,20 @@ function validateVec3(raw: unknown): readonly [number, number, number] | null {
   if (!isFiniteNum(x) || !isFiniteNum(y) || !isFiniteNum(z)) return null;
   const magSq = x * x + y * y + z * z;
   if (!Number.isFinite(magSq) || magSq < 1e-6 || magSq > 4) return null;
-  return [x, y, z];
+  return [normZero(x), normZero(y), normZero(z)];
 }
 
 function validateGhostSample(raw: unknown): ValidatedGhostSample | null {
   if (!isPlainObj(raw)) return null;
-  const { tMs, sM, uM, hM, yaw, pitch, roll, speed, boostActive } = raw;
+  const tMs = own(raw, 'tMs');
+  const sM = own(raw, 'sM');
+  const uM = own(raw, 'uM');
+  const hM = own(raw, 'hM');
+  const yaw = own(raw, 'yaw');
+  const pitch = own(raw, 'pitch');
+  const roll = own(raw, 'roll');
+  const speed = own(raw, 'speed');
+  const boostActive = own(raw, 'boostActive');
   if (
     !isFiniteNum(tMs) ||
     tMs < 0 ||
@@ -238,7 +265,17 @@ function validateGhostSample(raw: unknown): ValidatedGhostSample | null {
   ) {
     return null;
   }
-  return { tMs, sM, uM, hM, yaw, pitch, roll, speed, boostActive };
+  return {
+    tMs: normZero(tMs),
+    sM: normZero(sM),
+    uM: normZero(uM),
+    hM: normZero(hM),
+    yaw: normZero(yaw),
+    pitch: normZero(pitch),
+    roll: normZero(roll),
+    speed: normZero(speed),
+    boostActive,
+  };
 }
 
 function validatePayload(
@@ -252,17 +289,18 @@ function validatePayload(
   switch (kind) {
     case 'cairn': {
       if (action === 'place') {
-        if (typeof payload.cairnKind !== 'string' || !CAIRN_KINDS.has(payload.cairnKind)) {
+        const cairnKind = own(payload, 'cairnKind');
+        if (typeof cairnKind !== 'string' || !CAIRN_KINDS.has(cairnKind)) {
           return { ok: false, error: 'payload.cairnKind invalid' };
         }
-        const pos = validatePos(payload.pos);
+        const pos = validatePos(own(payload, 'pos'));
         if (!pos) return { ok: false, error: 'payload.pos invalid' };
-        const phrase = validatePhrase(payload.phrase);
+        const phrase = validatePhrase(own(payload, 'phrase'));
         if (!phrase) return { ok: false, error: 'payload.phrase invalid' };
         return {
           ok: true,
           value: {
-            payload: { cairnKind: payload.cairnKind, pos, phrase },
+            payload: { cairnKind, pos, phrase },
             isCreateAction: true,
           },
         };
@@ -275,20 +313,22 @@ function validatePayload(
 
     case 'echo-stone': {
       if (action === 'place') {
-        const pos = validatePos(payload.pos);
+        const pos = validatePos(own(payload, 'pos'));
         if (!pos) return { ok: false, error: 'payload.pos invalid' };
-        if (typeof payload.timbre !== 'string' || !ECHO_TIMBRES.has(payload.timbre)) {
+        const timbre = own(payload, 'timbre');
+        if (typeof timbre !== 'string' || !ECHO_TIMBRES.has(timbre)) {
           return { ok: false, error: 'payload.timbre invalid' };
         }
-        if (typeof payload.cadence !== 'string' || !ECHO_CADENCES.has(payload.cadence)) {
+        const cadence = own(payload, 'cadence');
+        if (typeof cadence !== 'string' || !ECHO_CADENCES.has(cadence)) {
           return { ok: false, error: 'payload.cadence invalid' };
         }
-        const phrase = validatePhrase(payload.phrase);
+        const phrase = validatePhrase(own(payload, 'phrase'));
         if (!phrase) return { ok: false, error: 'payload.phrase invalid' };
         return {
           ok: true,
           value: {
-            payload: { pos, timbre: payload.timbre, cadence: payload.cadence, phrase },
+            payload: { pos, timbre, cadence, phrase },
             isCreateAction: true,
           },
         };
@@ -301,23 +341,26 @@ function validatePayload(
 
     case 'marking': {
       if (action === 'stamp') {
-        const pos = validatePos(payload.pos);
+        const pos = validatePos(own(payload, 'pos'));
         if (!pos) return { ok: false, error: 'payload.pos invalid' };
-        const normal = validateVec3(payload.normal);
+        const normal = validateVec3(own(payload, 'normal'));
         if (!normal) return { ok: false, error: 'payload.normal invalid' };
-        const tangent = validateVec3(payload.tangent);
+        const tangent = validateVec3(own(payload, 'tangent'));
         if (!tangent) return { ok: false, error: 'payload.tangent invalid' };
-        const radiusM = payload.radiusM;
+        const radiusM = own(payload, 'radiusM');
         if (!isFiniteNum(radiusM) || radiusM < 0.2 || radiusM > 1.5) {
           return { ok: false, error: 'payload.radiusM invalid' };
         }
-        if (typeof payload.stampId !== 'string' || !MARKING_STAMPS.has(payload.stampId)) {
+        const stampId = own(payload, 'stampId');
+        if (typeof stampId !== 'string' || !MARKING_STAMPS.has(stampId)) {
           return { ok: false, error: 'payload.stampId invalid' };
         }
-        if (typeof payload.pigment !== 'string' || !MARKING_PIGMENTS.has(payload.pigment)) {
+        const pigment = own(payload, 'pigment');
+        if (typeof pigment !== 'string' || !MARKING_PIGMENTS.has(pigment)) {
           return { ok: false, error: 'payload.pigment invalid' };
         }
-        if (typeof payload.sheltered !== 'boolean') {
+        const sheltered = own(payload, 'sheltered');
+        if (typeof sheltered !== 'boolean') {
           return { ok: false, error: 'payload.sheltered invalid' };
         }
         return {
@@ -327,10 +370,10 @@ function validatePayload(
               pos,
               normal,
               tangent,
-              radiusM,
-              stampId: payload.stampId,
-              pigment: payload.pigment,
-              sheltered: payload.sheltered,
+              radiusM: normZero(radiusM),
+              stampId,
+              pigment,
+              sheltered,
             },
             isCreateAction: true,
           },
@@ -344,30 +387,33 @@ function validatePayload(
 
     case 'craft-ghost': {
       if (action === 'publish') {
-        if (typeof payload.craftTier !== 'string' || !CRAFT_GHOST_TIERS.has(payload.craftTier)) {
+        const craftTier = own(payload, 'craftTier');
+        if (typeof craftTier !== 'string' || !CRAFT_GHOST_TIERS.has(craftTier)) {
           return { ok: false, error: 'payload.craftTier invalid' };
         }
-        const durationMs = payload.durationMs;
+        const durationMs = own(payload, 'durationMs');
         if (!isFiniteNum(durationMs) || durationMs <= 0 || durationMs > 600_000) {
           return { ok: false, error: 'payload.durationMs invalid' };
         }
         let courseId: string | undefined;
-        if (payload.courseId !== undefined) {
-          if (typeof payload.courseId !== 'string' || !COURSE_ID_RE.test(payload.courseId)) {
+        const rawCourseId = own(payload, 'courseId');
+        if (rawCourseId !== undefined) {
+          if (typeof rawCourseId !== 'string' || !COURSE_ID_RE.test(rawCourseId)) {
             return { ok: false, error: 'payload.courseId invalid' };
           }
-          courseId = payload.courseId;
+          courseId = rawCourseId;
         }
+        const rawSamples = own(payload, 'samples');
         if (
-          !Array.isArray(payload.samples) ||
-          payload.samples.length < 2 ||
-          payload.samples.length > WORLD_MAX_GHOST_SAMPLES
+          !Array.isArray(rawSamples) ||
+          rawSamples.length < 2 ||
+          rawSamples.length > WORLD_MAX_GHOST_SAMPLES
         ) {
           return { ok: false, error: 'payload.samples invalid' };
         }
         const samples: ValidatedGhostSample[] = [];
-        for (let i = 0; i < payload.samples.length; i++) {
-          const s = validateGhostSample(payload.samples[i]);
+        for (let i = 0; i < rawSamples.length; i++) {
+          const s = validateGhostSample(rawSamples[i]);
           if (!s) return { ok: false, error: `payload.samples[${i}] invalid` };
           if (i > 0 && s.tMs < (samples[i - 1]?.tMs ?? 0)) {
             return { ok: false, error: `payload.samples[${i}].tMs non-monotonic` };
@@ -378,8 +424,8 @@ function validatePayload(
           ok: true,
           value: {
             payload: {
-              craftTier: payload.craftTier,
-              durationMs,
+              craftTier,
+              durationMs: normZero(durationMs),
               ...(courseId !== undefined ? { courseId } : {}),
               samples,
             },
@@ -398,33 +444,37 @@ function validatePayload(
 /** Validates and canonicalizes a `POST /_/w/:ringKey/ops` submission (strict MP2, zero free text). */
 export function checkWorldOpInput(data: unknown): Check<ValidatedWorldOpInput> {
   if (!isPlainObj(data)) return { ok: false, error: 'op body must be an object' };
-  const rs = parseRegionCoord(data.rs);
-  const ru = parseRegionCoord(data.ru);
+  const rs = parseRegionCoord(own(data, 'rs'));
+  const ru = parseRegionCoord(own(data, 'ru'));
   if (rs === null || ru === null) return { ok: false, error: 'rs or ru invalid' };
-  if (!isWorldOpKind(data.kind)) return { ok: false, error: 'kind invalid' };
-  if (typeof data.action !== 'string' || !ID_RE.test(data.action)) {
+  const kind = own(data, 'kind');
+  if (!isWorldOpKind(kind)) return { ok: false, error: 'kind invalid' };
+  const action = own(data, 'action');
+  if (typeof action !== 'string' || !ID_RE.test(action)) {
     return { ok: false, error: 'action invalid' };
   }
-  const entityId = parseAuthorId(data.entityId);
+  const entityId = parseAuthorId(own(data, 'entityId'));
   if (!entityId) return { ok: false, error: 'entityId invalid' };
-  const clientOpId = parseAuthorId(data.clientOpId);
+  const clientOpId = parseAuthorId(own(data, 'clientOpId'));
   if (!clientOpId) return { ok: false, error: 'clientOpId invalid' };
-  const authorId = parseAuthorId(data.authorId);
+  const authorId = parseAuthorId(own(data, 'authorId'));
   if (!authorId) return { ok: false, error: 'authorId invalid' };
-  if (typeof data.authorKind !== 'string' || !AUTHOR_KIND_SET.has(data.authorKind)) {
+  const rawAuthorKind = own(data, 'authorKind');
+  if (typeof rawAuthorKind !== 'string' || !AUTHOR_KIND_SET.has(rawAuthorKind)) {
     return { ok: false, error: 'authorKind invalid' };
   }
-  const authorKind = data.authorKind as WorldAuthorKind;
-  if (authorKind === 'agent' && !authorId.startsWith('agent:')) {
-    return { ok: false, error: 'agent authorId must start with "agent:"' };
+  const authorKind = rawAuthorKind as WorldAuthorKind;
+  if (authorKind === 'agent' && !AGENT_ID_RE.test(authorId)) {
+    return { ok: false, error: 'agent authorId must match "agent:<provider>:<slug>"' };
   }
   if (authorKind === 'human' && authorId.toLowerCase().startsWith('agent:')) {
     return { ok: false, error: 'human authorId cannot use "agent:" prefix' };
   }
-  if (!isFiniteNum(data.simTimeS) || data.simTimeS < 0 || data.simTimeS > 1e12) {
+  const simTimeS = own(data, 'simTimeS');
+  if (!isFiniteNum(simTimeS) || simTimeS < 0 || simTimeS > 1e12) {
     return { ok: false, error: 'simTimeS invalid' };
   }
-  const checkedPayload = validatePayload(data.kind, data.action, data.payload);
+  const checkedPayload = validatePayload(kind, action, own(data, 'payload'));
   if (!checkedPayload.ok) return checkedPayload;
 
   return {
@@ -432,13 +482,13 @@ export function checkWorldOpInput(data: unknown): Check<ValidatedWorldOpInput> {
     value: {
       rs,
       ru,
-      kind: data.kind,
-      action: data.action,
+      kind,
+      action,
       entityId,
       clientOpId,
       authorId,
       authorKind,
-      simTimeS: data.simTimeS === 0 ? 0 : data.simTimeS,
+      simTimeS: normZero(simTimeS),
       payload: checkedPayload.value.payload,
       isCreateAction: checkedPayload.value.isCreateAction,
     },

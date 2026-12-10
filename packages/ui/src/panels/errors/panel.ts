@@ -1,12 +1,46 @@
 // Errors: the most recent errors from every thread, in development builds only.
-import type { ObsRecord } from '@arcward/core';
 import { h, setText } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 
 /** Errors kept; older ones are dropped. */
 export const ERRORS_KEPT = 20;
+export const MAX_ERROR_THREAD_LEN = 32;
+export const MAX_ERROR_MSG_LEN = 320;
 
-type ErrorRecord = Extract<ObsRecord, { k: 'error' }>;
+export interface NormalizedErrorEntry {
+  readonly th: string;
+  readonly msg: string;
+}
+
+function sanitizeErrorText(raw: unknown, maxLen: number, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      out += ' ';
+      continue;
+    }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    if (code >= 0xd800 && code <= 0xdbff && out.length + 1 >= maxLen) break;
+    out += raw[i];
+  }
+  const trimmed = out.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+/** Validates and sanitizes an incoming observation error record without prototype leakage. */
+export function normalizeErrorRecord(raw: unknown): NormalizedErrorEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (!Object.hasOwn(rec, 'k') || rec.k !== 'error') return null;
+  const rawTh = Object.hasOwn(rec, 'th') ? rec.th : undefined;
+  const rawMsg = Object.hasOwn(rec, 'msg') ? rec.msg : undefined;
+  return {
+    th: sanitizeErrorText(rawTh, MAX_ERROR_THREAD_LEN, 'unknown'),
+    msg: sanitizeErrorText(rawMsg, MAX_ERROR_MSG_LEN, 'Unknown error'),
+  };
+}
 
 export const ERRORS_STYLE_ID = 'aw-errors-style';
 
@@ -15,8 +49,12 @@ export const ERRORS_CSS = `
 html.aw-clean .aw-panel.aw-p-errors,
 body.aw-clean .aw-panel.aw-p-errors,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-errors,
-.aw-ui.aw-clean .aw-panel.aw-p-errors {
+.aw-ui.aw-clean .aw-panel.aw-p-errors,
+.aw-clean .aw-panel.aw-p-errors {
   display: none;
+}
+.aw-p-errors li {
+  overflow-wrap: anywhere;
 }
 .aw-p-errors button:focus-visible {
   outline: 2px solid #9be6ff;
@@ -97,18 +135,25 @@ const panel: Panel = {
       if (need) acquireStyle(doc);
       else releaseStyle(doc);
     };
-    const kept: ErrorRecord[] = [];
+    const kept: NormalizedErrorEntry[] = [];
     let total = 0;
     let shown = -1;
     const heading = h('h2', {});
     const list = h('ol', {});
+    const safeInvalidate = () => {
+      try {
+        invalidate();
+      } catch {
+        // ignore host invalidation callback failures
+      }
+    };
     const clear = h('button', { type: 'button' }, 'Clear');
     clear.addEventListener('click', () => {
       if (destroyed) return;
       kept.length = 0;
       total = 0;
       shown = -1;
-      invalidate();
+      safeInvalidate();
     });
     const body = h(
       'div',
@@ -119,19 +164,20 @@ const panel: Panel = {
     );
     return {
       records(records) {
-        if (destroyed) return;
+        if (destroyed || !Array.isArray(records)) return;
         let added = false;
         for (const r of records) {
-          if (r.k !== 'error') continue;
-          kept.push(r);
+          const entry = normalizeErrorRecord(r);
+          if (!entry) continue;
+          if (kept.length >= ERRORS_KEPT) kept.shift();
+          kept.push(entry);
           total++;
           added = true;
         }
-        if (kept.length > ERRORS_KEPT) kept.splice(0, kept.length - ERRORS_KEPT);
-        if (added) invalidate();
+        if (added) safeInvalidate();
       },
       render(changed) {
-        if (destroyed || changed.size > 0) return;
+        if (destroyed || (changed && changed.size > 0)) return;
         if (total === shown) return;
         shown = total;
         if (total === 0) {

@@ -1,8 +1,17 @@
-import type { LightKind, RingOverrides, WorldAddress } from '@arcward/core';
+import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  type LightKind,
+  type RingEnds,
+  type RingOverrides,
+  type WorldAddress,
+} from '@arcward/core';
 import { normaliseRingName } from './names.ts';
 import { decodeSector } from './sector.ts';
 
 const LIGHT_KINDS: readonly LightKind[] = ['squares', 'orbital', 'artificial'];
+const RING_ENDS: readonly RingEnds[] = ['rim', 'caps'];
+const MAX_CYLINDER_BANDS = 12;
 
 const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const GEN = /^[a-z0-9][a-z0-9.-]*$/;
@@ -18,9 +27,13 @@ const MAX_FLAGS = 128;
 function hasControlChars(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
     const code = s.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
   }
   return false;
+}
+
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 /** Rounds to `dp` decimal places; -0 becomes 0. */
@@ -98,6 +111,23 @@ function parseDay(s: string | null): number | undefined {
   return Number.isFinite(v) && v > 0 && v <= MAX_ABS ? v : undefined;
 }
 
+/**
+ * Parses `bands` override: `1` (continuous land, default) or an even integer in `[2, MAX_CYLINDER_BANDS]`
+ * (alternating land and window strips). Invalid or out-of-range values return `undefined`.
+ */
+function parseBands(s: string | null): number | undefined {
+  const n = parseNum(s);
+  if (
+    n === undefined ||
+    !Number.isInteger(n) ||
+    n < 1 ||
+    (n > 1 && (n % 2 !== 0 || n > MAX_CYLINDER_BANDS))
+  ) {
+    return undefined;
+  }
+  return n;
+}
+
 /** The largest unit that divides the day length exactly. */
 function formatDay(s: number): string {
   const v = Math.round(s);
@@ -136,8 +166,12 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (hasControlChars(input)) {
     return { error: 'not a ring address: invalid control characters' };
   }
-  const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(input);
+  const origin = /^https?:\/\/[^/?#]+/i.exec(input);
   if (origin) input = input.slice(origin[0].length);
+  else {
+    const protoRel = /^\/\/[^/?#]+(?=\/[rw](?:\/|$))/i.exec(input);
+    if (protoRel) input = input.slice(protoRel[0].length);
+  }
   const hash = input.indexOf('#');
   if (hash >= 0) input = input.slice(0, hash);
   const q = input.indexOf('?');
@@ -155,6 +189,9 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (segs.length > 4) return { error: 'too many path segments' };
 
   const rawRing = decodeSegment(segs[1] ?? '');
+  if (rawRing !== null && hasControlChars(rawRing)) {
+    return { error: 'not a ring address: invalid control characters' };
+  }
   const ring = rawRing === null ? '' : normaliseRingName(rawRing);
   if (ring === '') return { error: 'missing ring name' };
 
@@ -163,12 +200,20 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
     : { ring, overrides: {}, flags: [] };
 
   if (segs[2] !== undefined) {
-    const sector = (decodeSegment(segs[2]) ?? '').trim().toLowerCase();
+    const rawSector = decodeSegment(segs[2]);
+    if (rawSector !== null && hasControlChars(rawSector)) {
+      return { error: 'not a ring address: invalid control characters' };
+    }
+    const sector = (rawSector ?? '').trim().toLowerCase();
     if (decodeSector(sector) === null) return { error: `unknown sector: ${sector}` };
     a.sector = sector;
   }
   if (segs[3] !== undefined) {
-    const xy = (decodeSegment(segs[3]) ?? '').split(',');
+    const rawXY = decodeSegment(segs[3]);
+    if (rawXY !== null && hasControlChars(rawXY)) {
+      return { error: 'not a ring address: invalid control characters' };
+    }
+    const xy = (rawXY ?? '').split(',');
     const x = parseNum(xy[0]);
     const y = parseNum(xy[1]);
     if (xy.length !== 2 || x === undefined || y === undefined) {
@@ -213,6 +258,10 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (ocean !== undefined && ocean >= 0 && ocean <= 1) o.oceanFraction = round(ocean, 3);
   const star = className(query.get('star'));
   if (star) o.starClass = star;
+  const ends = oneOf(RING_ENDS, query.get('ends'));
+  if (ends && ends !== DEFAULT_RING_ENDS) o.ends = ends;
+  const bands = parseBands(query.get('bands'));
+  if (bands !== undefined && bands !== DEFAULT_RING_BANDS) o.bands = bands;
 
   const flagTokens: string[] = [];
   for (const rawParam of query.getAll('flags')) {
@@ -242,79 +291,106 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
 /**
  * The canonical link for an address: path, then only the parameters that are present, in
  * the fixed order t, look, alt, gen, then overrides (class, radius, width, light, day, g,
- * ocean, star), then flags (sorted). Leaving a field out is how a caller says "default":
- * for example the app shell omits `gen` when it is the latest version.
+ * ocean, star, ends, bands), then flags (sorted). Leaving a field out is how a caller says
+ * "default": for example the app shell omits `gen` when it is the latest version, and
+ * `ends: 'rim'` / `bands: 1` are omitted when equal to their defaults.
  */
 export function formatAddress(a: WorldAddress): string {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('formatAddress: address must be an object');
   }
-  const ring = normaliseRingName(a.ring);
+  const ownRing = ownProp(a, 'ring');
+  const ring = typeof ownRing === 'string' ? normaliseRingName(ownRing) : '';
   if (ring === '') {
     throw new RangeError('formatAddress: invalid or empty ring name');
   }
-  const prefix = a.shared === true ? 'w' : 'r';
+  const prefix = ownProp(a, 'shared') === true ? 'w' : 'r';
   let path = `/${prefix}/${encodeURIComponent(ring)}`;
-  const rawSector = typeof a.sector === 'string' ? a.sector.trim().toLowerCase() : undefined;
-  const sector = rawSector && SECTOR_TOKEN.test(rawSector) ? rawSector : undefined;
+  const ownSector = ownProp(a, 'sector');
+  const rawSector = typeof ownSector === 'string' ? ownSector.trim().toLowerCase() : undefined;
+  const sector =
+    rawSector && rawSector.length <= MAX_TOKEN_LENGTH && SECTOR_TOKEN.test(rawSector)
+      ? rawSector
+      : undefined;
   if (sector) {
     path += `/${sector}`;
+    const ownX = ownProp(a, 'x');
+    const ownY = ownProp(a, 'y');
     if (
-      a.x !== undefined &&
-      a.y !== undefined &&
-      Number.isFinite(a.x) &&
-      Number.isFinite(a.y) &&
-      Math.abs(a.x) <= MAX_ABS &&
-      Math.abs(a.y) <= MAX_ABS
+      typeof ownX === 'number' &&
+      typeof ownY === 'number' &&
+      Number.isFinite(ownX) &&
+      Number.isFinite(ownY) &&
+      Math.abs(ownX) <= MAX_ABS &&
+      Math.abs(ownY) <= MAX_ABS
     ) {
-      path += `/${num(a.x, 3)},${num(a.y, 3)}`;
+      path += `/${num(ownX, 3)},${num(ownY, 3)}`;
     }
   }
 
   const q: string[] = [];
-  if (a.t !== undefined && Number.isFinite(a.t) && Math.abs(a.t) <= MAX_ABS) {
-    q.push(`t=${num(wrapT(a.t), 3)}`);
+  const ownT = ownProp(a, 't');
+  if (typeof ownT === 'number' && Number.isFinite(ownT) && Math.abs(ownT) <= MAX_ABS) {
+    q.push(`t=${num(wrapT(ownT), 3)}`);
   }
+  const ownLook = ownProp(a, 'look');
   if (
-    Array.isArray(a.look) &&
-    Number.isFinite(a.look[0]) &&
-    Math.abs(a.look[0]) <= MAX_ABS &&
-    Number.isFinite(a.look[1])
+    Array.isArray(ownLook) &&
+    ownLook.length === 2 &&
+    typeof ownLook[0] === 'number' &&
+    Number.isFinite(ownLook[0]) &&
+    Math.abs(ownLook[0]) <= MAX_ABS &&
+    typeof ownLook[1] === 'number' &&
+    Number.isFinite(ownLook[1])
   ) {
-    const pitch = Math.min(90, Math.max(-90, a.look[1]));
-    q.push(`look=${num(wrapHeading(a.look[0]), 1)},${num(pitch, 1)}`);
+    const pitch = Math.min(90, Math.max(-90, ownLook[1]));
+    q.push(`look=${num(wrapHeading(ownLook[0]), 1)},${num(pitch, 1)}`);
   }
-  if (a.alt !== undefined && Number.isFinite(a.alt) && a.alt >= 0 && a.alt <= MAX_ABS) {
-    q.push(`alt=${num(a.alt, 1)}`);
+  const ownAlt = ownProp(a, 'alt');
+  if (typeof ownAlt === 'number' && Number.isFinite(ownAlt) && ownAlt >= 0 && ownAlt <= MAX_ABS) {
+    q.push(`alt=${num(ownAlt, 1)}`);
   }
-  const gen = normaliseGen(a.gen);
+  const gen = normaliseGen(ownProp(a, 'gen'));
   if (gen) q.push(`gen=${gen}`);
-  const o: RingOverrides = a.overrides && typeof a.overrides === 'object' ? a.overrides : {};
-  const ringClass = className(o.ringClass ?? null);
+  const ownOverrides = ownProp(a, 'overrides');
+  const o: RingOverrides =
+    ownOverrides && typeof ownOverrides === 'object' && !Array.isArray(ownOverrides)
+      ? ownOverrides
+      : {};
+  const ringClass = className(ownProp(o, 'ringClass') ?? null);
   if (ringClass) q.push(`class=${ringClass}`);
-  const radiusStr = formatPositiveOverride(o.radiusM, 3, 1000);
+  const radiusStr = formatPositiveOverride(ownProp(o, 'radiusM'), 3, 1000);
   if (radiusStr !== null) q.push(`radius=${radiusStr}`);
-  const widthStr = formatPositiveOverride(o.widthM, 3, 1000);
+  const widthStr = formatPositiveOverride(ownProp(o, 'widthM'), 3, 1000);
   if (widthStr !== null) q.push(`width=${widthStr}`);
-  const light = oneOf(LIGHT_KINDS, o.light ?? null);
+  const light = oneOf(LIGHT_KINDS, ownProp(o, 'light') ?? null);
   if (light) q.push(`light=${light}`);
-  if (o.dayLengthS !== undefined && Number.isFinite(o.dayLengthS)) {
-    const dayS = Math.round(o.dayLengthS);
+  const ownDayLengthS = ownProp(o, 'dayLengthS');
+  if (typeof ownDayLengthS === 'number' && Number.isFinite(ownDayLengthS)) {
+    const dayS = Math.round(ownDayLengthS);
     if (dayS > 0 && dayS <= MAX_ABS) q.push(`day=${formatDay(dayS)}`);
   }
-  const gravityStr = formatPositiveOverride(o.gravityG, 3);
+  const gravityStr = formatPositiveOverride(ownProp(o, 'gravityG'), 3);
   if (gravityStr !== null) q.push(`g=${gravityStr}`);
-  if (
-    o.oceanFraction !== undefined &&
-    Number.isFinite(o.oceanFraction) &&
-    o.oceanFraction >= 0 &&
-    o.oceanFraction <= 1
-  ) {
-    q.push(`ocean=${num(o.oceanFraction, 3)}`);
+  const ownOcean = ownProp(o, 'oceanFraction');
+  if (typeof ownOcean === 'number' && Number.isFinite(ownOcean) && ownOcean >= 0 && ownOcean <= 1) {
+    q.push(`ocean=${num(ownOcean, 3)}`);
   }
-  const starClass = className(o.starClass ?? null);
+  const starClass = className(ownProp(o, 'starClass') ?? null);
   if (starClass) q.push(`star=${starClass}`);
-  const flags = normaliseFlags(a.flags);
+  const ends = oneOf(RING_ENDS, ownProp(o, 'ends') ?? null);
+  if (ends && ends !== DEFAULT_RING_ENDS) q.push(`ends=${ends}`);
+  const ownBands = ownProp(o, 'bands');
+  if (
+    typeof ownBands === 'number' &&
+    Number.isInteger(ownBands) &&
+    ownBands >= 2 &&
+    ownBands <= MAX_CYLINDER_BANDS &&
+    ownBands % 2 === 0
+  ) {
+    q.push(`bands=${ownBands}`);
+  }
+  const flags = normaliseFlags(ownProp(a, 'flags'));
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 
   return q.length > 0 ? `${path}?${q.join('&')}` : path;
@@ -322,12 +398,12 @@ export function formatAddress(a: WorldAddress): string {
 
 /** Returns `true` when `a` addresses a ring's canonical shared world (`/w/`). */
 export function isSharedAddress(a: WorldAddress | null | undefined): boolean {
-  return Boolean(a && typeof a === 'object' && a.shared === true);
+  return Boolean(a && typeof a === 'object' && !Array.isArray(a) && ownProp(a, 'shared') === true);
 }
 
 /** Returns a shallow copy of `a` addressing the ring's canonical shared world (`/w/`). */
 export function toSharedAddress(a: WorldAddress): WorldAddress {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('toSharedAddress: address must be an object');
   }
   return { ...a, shared: true };
@@ -338,7 +414,7 @@ export function toSharedAddress(a: WorldAddress): WorldAddress {
  * omitting `shared` so the object matches canonical `parseAddress('/r/...')` output.
  */
 export function toUntouchedAddress(a: WorldAddress): WorldAddress {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('toUntouchedAddress: address must be an object');
   }
   const { shared: _shared, ...rest } = a;
@@ -347,8 +423,8 @@ export function toUntouchedAddress(a: WorldAddress): WorldAddress {
 
 /** Switches an address between untouched (`/r/`) and shared-world (`/w/`) at the same spot. */
 export function toggleSharedAddress(a: WorldAddress): WorldAddress {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('toggleSharedAddress: address must be an object');
   }
-  return a.shared === true ? toUntouchedAddress(a) : toSharedAddress(a);
+  return isSharedAddress(a) ? toUntouchedAddress(a) : toSharedAddress(a);
 }

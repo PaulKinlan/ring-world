@@ -87,6 +87,8 @@ export class EndcapVeilPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(ENDCAP_VEIL_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(ENDCAP_VEIL_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createEndcapVeilScratch();
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -105,6 +107,8 @@ export class EndcapVeilPass implements RenderPass {
   lastSkipReason: EndcapVeilSkipReason = 'uninitialized';
   lastMode: EndcapVeilMode | null = null;
   lastBandPairs = 0;
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   constructor(opts: EndcapVeilOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -132,16 +136,16 @@ export class EndcapVeilPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
+    this.#hasUploadedUniforms = false;
+    this.#usingF16 = false;
+    this.lastUploadedBytes = 0;
+    this.lastUsedF16 = false;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'endcap-veil-f16' : 'endcap-veil-f32',
-        code: hasF16 ? ENDCAP_VEIL_SHADER_F16_WGSL : ENDCAP_VEIL_SHADER_WGSL,
-      });
       const layout = device.createBindGroupLayout({
         label: 'endcap-veil',
         entries: [
@@ -162,6 +166,7 @@ export class EndcapVeilPass implements RenderPass {
           },
         ],
       });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
       const colorTarget: GPUColorTargetState = {
         format: SCENE_COLOR_FORMAT,
         blend: {
@@ -169,46 +174,73 @@ export class EndcapVeilPass implements RenderPass {
           alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
         },
       };
-      const baseDesc: GPURenderPipelineDescriptor = {
-        label: 'endcap-veil',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs_main' },
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          constants: { EV_HW_DEPTH: 0 },
-          targets: [colorTarget],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
-
       const createPipeline = (desc: GPURenderPipelineDescriptor) =>
         typeof device.createRenderPipelineAsync === 'function'
           ? device.createRenderPipelineAsync(desc)
           : device.createRenderPipeline(desc);
 
-      const depthless = await createPipeline(baseDesc);
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+      const compilePipelines = async (
+        useF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'endcap-veil-f16' : 'endcap-veil-f32',
+          code: useF16 ? ENDCAP_VEIL_SHADER_F16_WGSL : ENDCAP_VEIL_SHADER_WGSL,
+        });
+        const baseDesc: GPURenderPipelineDescriptor = {
+          label: 'endcap-veil',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main' },
+          fragment: {
+            module,
+            entryPoint: 'fs_main',
+            constants: { EV_HW_DEPTH: 0 },
+            targets: [colorTarget],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const depthless = await createPipeline(baseDesc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        const roDesc: GPURenderPipelineDescriptor = {
+          ...baseDesc,
+          label: 'endcap-veil (ro-depth)',
+          fragment: {
+            module,
+            entryPoint: 'fs_main',
+            constants: { EV_HW_DEPTH: 1 },
+            targets: [colorTarget],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        const readOnlyDepth = await createPipeline(roDesc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return { depthless, readOnlyDepth };
+      };
+
+      let usedF16 = hasF16;
+      let compiled: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      if (hasF16) {
+        try {
+          compiled = await compilePipelines(true);
+        } catch {
+          if (this.#initToken !== token || this.#destroyed) {
+            return;
+          }
+          usedF16 = false;
+          compiled = await compilePipelines(false);
+        }
+      } else {
+        compiled = await compilePipelines(false);
       }
 
-      const roDesc: GPURenderPipelineDescriptor = {
-        ...baseDesc,
-        label: 'endcap-veil (ro-depth)',
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          constants: { EV_HW_DEPTH: 1 },
-          targets: [colorTarget],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      };
-      const readOnlyDepth = await createPipeline(roDesc);
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!compiled || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -217,13 +249,18 @@ export class EndcapVeilPass implements RenderPass {
         size: ENDCAP_VEIL_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = compiled.depthless;
+      this.#readOnlyDepthPipeline = compiled.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usedF16;
+      this.lastUsedF16 = usedF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -242,22 +279,23 @@ export class EndcapVeilPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastMode = null;
     this.lastBandPairs = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder
+      !ctx.depthView
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -266,7 +304,10 @@ export class EndcapVeilPass implements RenderPass {
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (!sharedPipe && typeof ctx.encoder.beginRenderPass !== 'function') {
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -302,25 +343,36 @@ export class EndcapVeilPass implements RenderPass {
     this.lastMode = packed.mode;
     this.lastBandPairs = packed.bandPairs;
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      ENDCAP_VEIL_UNIFORM_BYTES,
-    );
+    let dirty = !this.#hasUploadedUniforms;
+    if (!dirty) {
+      for (let i = 0; i < ENDCAP_VEIL_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          dirty = true;
+          break;
+        }
+      }
+    }
+    if (dirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ENDCAP_VEIL_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ENDCAP_VEIL_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'endcap-veil',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -373,6 +425,9 @@ export class EndcapVeilPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
+    this.lastUsedF16 = false;
   }
 }
 

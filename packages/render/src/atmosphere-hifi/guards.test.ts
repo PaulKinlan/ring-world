@@ -494,4 +494,156 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(dispatches[1]).toEqual([32, 32, 1]);
     pass.destroy();
   });
+
+  it('guards Metal 3 fast-math NaN/HDR in apply & hifi-sky WGSL, runs with zero global WebGPU stubs, falls back from f16 to f32, applies standalone dynres viewport, and skips steady-state reducedMotion uploads', async () => {
+    // 1. Metal-3-fast-math-safe ordered-comparison NaN & HDR guards in apply.wgsl and hifi-sky.wgsl.
+    expect(applyWgsl).toContain('rawFroxel.rgb >= vec3<f32>(0.0)');
+    expect(applyWgsl).toContain('rawTotalRgb >= vec3<f32>(0.0)');
+    expect(hifiSkyWgsl).toContain('col >= vec3<f32>(0.0)');
+    expect(hifiSkyWgsl).toContain('42.0 / max(peak, 1e-4)');
+
+    // 2. Remove all global WebGPU enums to prove zero bare GPU* references across all 3 passes.
+    const g = globalThis as Record<string, unknown>;
+    const saved = {
+      GPUShaderStage: g.GPUShaderStage,
+      GPUBufferUsage: g.GPUBufferUsage,
+      GPUTextureUsage: g.GPUTextureUsage,
+      GPUMapMode: g.GPUMapMode,
+    };
+    delete g.GPUShaderStage;
+    delete g.GPUBufferUsage;
+    delete g.GPUTextureUsage;
+    delete g.GPUMapMode;
+
+    try {
+      const viewports: Array<[number, number, number, number, number, number]> = [];
+      let totalWrites = 0;
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        limits: { maxTextureDimension2D: 4096 },
+        createBuffer: ({ label }: { label?: string }) => ({ label, destroy() {} }),
+        createTexture: ({ label }: { label?: string }) => ({
+          label,
+          createView: () => ({}),
+          destroy() {},
+        }),
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createBindGroup: () => ({}),
+        createShaderModule: (desc: GPUShaderModuleDescriptor) =>
+          ({
+            label: desc.label,
+            isF16: desc.code.includes('enable f16;'),
+          }) as unknown as GPUShaderModule,
+        createComputePipelineAsync: async ({ label }: { label?: string }) => ({ label }),
+        createRenderPipeline: () => ({}) as GPURenderPipeline,
+        createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+          const mod = desc.vertex.module as unknown as { isF16?: boolean };
+          if (mod.isF16) throw new Error('simulated f16 compile failure');
+          return {} as GPURenderPipeline;
+        },
+        queue: {
+          writeBuffer() {
+            totalWrites++;
+          },
+          writeTexture() {},
+          onSubmittedWorkDone: async () => {},
+        },
+      } as unknown as GPUDevice;
+
+      const ring = debugRing();
+      const prepare = new AtmosphereHifiPass({ reducedMotion: true });
+      const sky = new HifiSkyPass(prepare, { reducedMotion: true });
+      const apply = new AtmosphereHifiApplyPass(prepare);
+      await prepare.init(device, ring);
+      await sky.init(device, ring);
+      await apply.init(device, ring);
+
+      // Rejected f16 compile falls back cleanly to f32 across both render passes.
+      expect(sky.usingF16).toBe(false);
+      expect(sky.lastUsedF16).toBe(false);
+      expect(apply.usingF16).toBe(false);
+      expect(apply.lastUsedF16).toBe(false);
+      expect(prepare.reducedMotion).toBe(true);
+      expect(sky.reducedMotion).toBe(true);
+
+      const makeCtx = (timeS: number) =>
+        ({
+          device,
+          encoder: {
+            beginComputePass: () => ({
+              setPipeline() {},
+              setBindGroup() {},
+              dispatchWorkgroups() {},
+              end() {},
+            }),
+            beginRenderPass: () => ({
+              setViewport(x: number, y: number, w: number, h: number, mn: number, mx: number) {
+                viewports.push([x, y, w, h, mn, mx]);
+              },
+              setScissorRect() {},
+              setPipeline() {},
+              setBindGroup() {},
+              draw() {},
+              end() {},
+            }),
+            copyBufferToBuffer() {},
+          } as unknown as GPUCommandEncoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1280,
+          height: 720,
+          targets: { internalWidth: 640, internalHeight: 360 },
+          quality: 'high' as const,
+          timeS,
+          dtS: 1 / 60,
+          frameIndex: 1,
+          origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+          view: { ...emptyViewState(), timeS },
+          ring,
+        }) as unknown as FrameContext;
+
+      // Frame 1 uploads uniforms and applies 5-arg TAA dynres viewport on standalone sky & apply passes.
+      prepare.encode(makeCtx(100));
+      sky.encode(makeCtx(100));
+      apply.encode(makeCtx(100));
+      expect(prepare.lastUploadedBytes).toBeGreaterThan(0);
+      expect(sky.lastUploadedBytes).toBe(256);
+      expect(viewports).toEqual([
+        [0, 0, 640, 360, 0, 1],
+        [0, 0, 640, 360, 0, 1],
+      ]);
+
+      // Frame 2 (+3600 s under reducedMotion) performs 0 total uniform writes across prepare & sky!
+      const writesBeforeSteady = totalWrites;
+      prepare.encode(makeCtx(3700));
+      sky.encode(makeCtx(3700));
+      expect(prepare.lastUploadedBytes).toBe(0);
+      expect(sky.lastUploadedBytes).toBe(0);
+      expect(totalWrites - writesBeforeSteady).toBe(0);
+
+      // Disabling reducedMotion resumes live time evolution and uploads updated uniforms.
+      prepare.setReducedMotion(false);
+      sky.setReducedMotion(false);
+      prepare.encode(makeCtx(3700));
+      sky.encode(makeCtx(3700));
+      expect(prepare.lastUploadedBytes).toBeGreaterThan(0);
+      expect(sky.lastUploadedBytes).toBe(256);
+
+      apply.destroy();
+      sky.destroy();
+      prepare.destroy();
+      expect(sky.lastUploadedBytes).toBe(0);
+      expect(sky.lastUsedF16).toBe(false);
+      expect(apply.lastUsedF16).toBe(false);
+      expect(prepare.lastUploadedBytes).toBe(0);
+    } finally {
+      if (saved.GPUShaderStage !== undefined) g.GPUShaderStage = saved.GPUShaderStage;
+      if (saved.GPUBufferUsage !== undefined) g.GPUBufferUsage = saved.GPUBufferUsage;
+      if (saved.GPUTextureUsage !== undefined) g.GPUTextureUsage = saved.GPUTextureUsage;
+      if (saved.GPUMapMode !== undefined) g.GPUMapMode = saved.GPUMapMode;
+    }
+  });
 });

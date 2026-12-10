@@ -1,8 +1,24 @@
 // Open-ocean wind-aligned Langmuir foam lanes & cresting whitecaps shader (`?flags=langmuir-foam`).
 // Single instanced horizontal windrow ribbon draw (`draw(6, visible)`), exact `cylinderCamRelPos`,
-// algebraic parallel convergence windrows + sunlit breaking whitecap crests (zero power calls,
-// zero screen-space derivatives, strict `smoothstep(lo < hi)` ordering), premultiplied alpha
-// WCAG-calm `<= 0.36` HDR cap, and exact `0`-px `reducedMotion` freeze when `animTimeS == 0`.
+// algebraic parallel convergence windrows + sunlit breaking whitecap crests (zero `discard;` so
+// Metal TBDR Early-Z stays active via premultiplied zero output, zero power calls, zero
+// screen-space derivatives, strict `smoothstep(lo < hi)` ordering), hue-preserving NaN/+Inf-safe
+// f32 WCAG-calm `<= 0.36` HDR cap, and exact `0`-px `reducedMotion` freeze when `animTimeS == 0`.
+
+const LF_HDR_CAP: f32 = 0.36;
+
+fn clampLangmuirFoamHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(LF_HDR_CAP, clamp(capIn, 0.05, 4.0), capIn > 0.0 && capIn < 1e9);
+  let r = select(0.0, max(0.0, rgbIn.x), rgbIn.x >= 0.0 && rgbIn.x < 1e9);
+  let g = select(0.0, max(0.0, rgbIn.y), rgbIn.y >= 0.0 && rgbIn.y < 1e9);
+  let b = select(0.0, max(0.0, rgbIn.z), rgbIn.z >= 0.0 && rgbIn.z < 1e9);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.x, max(safe.y, safe.z));
+  if (peak > cap) {
+    return safe * (cap / peak);
+  }
+  return safe;
+}
 
 struct LangmuirFoamUniforms {
   // (animTimeS, windSpeedMps, altFade, hdrCap)
@@ -69,6 +85,11 @@ fn vsMain(
   var out: VsOut;
   if (alphaGain <= 0.004) {
     out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uvAlphaFreq = vec4<f32>(0.0);
+    out.phases03 = vec4<f32>(0.0);
+    out.phaseCrestMisc = vec4<f32>(0.0);
+    out.foamLit = lfvec4(lff16(0.0));
+    out.specLit = lfvec4(lff16(0.0));
     return out;
   }
 
@@ -102,7 +123,7 @@ fn vsMain(
     (0.76 + 0.24 * inst.attrib.z);
   let crestSpec = vec3<f32>(0.88, 0.92, 0.94) * u.skyStar.yzw * (0.28 * skyLight + 0.72 * sunFactor);
 
-  out.uvAlphaFreq = vec4<f32>(along, across, alphaGain, inst.shape.w);
+  out.uvAlphaFreq = vec4<f32>(along, across, clamp(alphaGain, 0.0, 2.0), inst.shape.w);
   out.phases03 = vec4<f32>(
     phaseTau - drift * 0.7,
     seedTau - drift * 1.15,
@@ -110,8 +131,10 @@ fn vsMain(
     seedTau - drift * 2.3,
   );
   out.phaseCrestMisc = vec4<f32>(seedTau - drift * 1.9, u.motion.w, 0.0, 0.0);
-  out.foamLit = lfvec4(lfvec3(baseFoam * litMul), lff16(0.0));
-  out.specLit = lfvec4(lfvec3(crestSpec * litMul), lff16(0.0));
+  let safeFoamLit = clamp(baseFoam * litMul, vec3<f32>(0.0), vec3<f32>(64.0));
+  let safeSpecLit = clamp(crestSpec * litMul, vec3<f32>(0.0), vec3<f32>(64.0));
+  out.foamLit = lfvec4(lfvec3(safeFoamLit), lff16(0.0));
+  out.specLit = lfvec4(lfvec3(safeSpecLit), lff16(0.0));
   return out;
 }
 
@@ -152,14 +175,15 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let alpha = clamp(foamShape * alphaGain, 0.0, 0.56);
 
   if alpha <= 0.002 {
-    discard;
+    return vec4<f32>(0.0);
   }
 
-  let hdrCap = lff16(in.phaseCrestMisc.y);
+  let hdrCap = in.phaseCrestMisc.y;
   let crestWeight = clamp(crestMask * 0.85, 0.0, 1.0);
-  let rawRgb = mix(in.foamLit.rgb, in.specLit.rgb, crestWeight);
-  let rgb = min(rawRgb, lfvec3(hdrCap));
+  let rawRgb = vec3<f32>(mix(in.foamLit.rgb, in.specLit.rgb, crestWeight));
+  let rgb = clampLangmuirFoamHdr(rawRgb, hdrCap);
+  let a = clamp(f32(alpha), 0.0, 0.56);
 
   // Premultiplied alpha output for `one` / `one-minus-src-alpha` compositing.
-  return vec4<f32>(vec3<f32>(rgb * alpha), f32(alpha));
+  return vec4<f32>(rgb * a, a);
 }

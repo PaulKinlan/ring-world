@@ -12,6 +12,7 @@ export {
 export {
   buildShadowSquaresShaderWgsl,
   createShadowSquaresPass,
+  SHADOW_SQUARES_SHADER_F16_WGSL,
   SHADOW_SQUARES_SHADER_WGSL,
   ShadowSquaresPass,
 } from './pass.ts';

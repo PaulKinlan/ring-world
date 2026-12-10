@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Env } from './env.ts';
-import { hasOptedOut, securityHeaders, withHeaders } from './headers.ts';
+import {
+  hasOptedOut,
+  isStaticSubresourcePath,
+  securityHeaders,
+  staticAssetHeaders,
+  withHeaders,
+} from './headers.ts';
 
 const env = { ISOLATION_MODE: 'enforce', ENV: 'dev' } as Env;
 
@@ -45,6 +51,24 @@ describe('hasOptedOut', () => {
     expect(hasOptedOut(req({ Cookie: 'arcward_telemetry=on' }))).toBe(false);
     expect(hasOptedOut(req({ Cookie: 'xarcward_telemetry=off' }))).toBe(false);
     expect(hasOptedOut(req({ 'Sec-GPC': '1' }))).toBe(true);
+    // Multiple cookies or uppercase OFF must fail closed (privacy-safe), and nullish requests must not throw.
+    expect(hasOptedOut(req({ Cookie: 'arcward_telemetry=on; arcward_telemetry=off' }))).toBe(true);
+    expect(hasOptedOut(req({ Cookie: 'arcward_telemetry=OFF' }))).toBe(true);
+    expect(hasOptedOut(null as unknown as Request)).toBe(false);
+  });
+
+  it('sanitizes quotes and control characters out of Reporting-Endpoints origin', () => {
+    const h = new Map(
+      securityHeaders({
+        origin: 'https://a.test"\r\nX-Injected: 1',
+        mode: 'enforce',
+        optedOut: false,
+      }),
+    );
+    const rep = h.get('Reporting-Endpoints') ?? '';
+    expect(rep).toBe('default="https://a.testX-Injected: 1/_/reports"');
+    expect(rep).not.toContain('\r');
+    expect(rep).not.toContain('\n');
   });
 });
 
@@ -72,5 +96,74 @@ describe('withHeaders', () => {
     expect(out.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(out.headers.get('Vary')).toBeNull();
     expect(out.headers.get('Cross-Origin-Opener-Policy')).toBeNull();
+  });
+
+  it('omits Vary: Cookie, COOP, Reporting-Endpoints and Document-Policy on static subresources while keeping COEP/CORP', () => {
+    expect(isStaticSubresourcePath('/assets/main-Ab12Cd34.js')).toBe(true);
+    expect(isStaticSubresourcePath('/assets/models/ruin/plinth.deadbeef.glb')).toBe(true);
+    expect(isStaticSubresourcePath('/assets/surfaces/1k/bc/rock.ktx2')).toBe(true);
+    expect(isStaticSubresourcePath('/icon.svg')).toBe(true);
+    expect(isStaticSubresourcePath('/manifest.webmanifest')).toBe(true);
+    expect(isStaticSubresourcePath('/sw.js')).toBe(true);
+    expect(isStaticSubresourcePath('/')).toBe(false);
+    expect(isStaticSubresourcePath('/r/amber-hollow')).toBe(false);
+    expect(isStaticSubresourcePath('/_/health')).toBe(false);
+
+    const staticCases = [
+      ['https://a.test/assets/main-Ab12Cd34.js', 'application/javascript; charset=utf-8'],
+      ['https://a.test/assets/models/ruin/plinth.deadbeef.glb', 'model/gltf-binary'],
+      ['https://a.test/assets/models/manifest.json', 'application/json; charset=utf-8'],
+      ['https://a.test/assets/surfaces/1k/bc/rock.ktx2', 'image/ktx2'],
+      ['https://a.test/icon.svg', 'image/svg+xml'],
+      ['https://a.test/manifest.webmanifest', 'application/manifest+json'],
+      ['https://a.test/sw.js', 'application/javascript; charset=utf-8'],
+    ] as const;
+
+    for (const [url, ct] of staticCases) {
+      const out = withHeaders(
+        new Response('ok', { status: 200, headers: { 'Content-Type': ct } }),
+        new Request(url, { headers: { Cookie: 'arcward_telemetry=off', 'Sec-GPC': '1' } }),
+        env,
+      );
+      expect(out.headers.get('Cross-Origin-Embedder-Policy'), url).toBe('require-corp');
+      expect(out.headers.get('Cross-Origin-Resource-Policy'), url).toBe('same-origin');
+      expect(out.headers.get('X-Content-Type-Options'), url).toBe('nosniff');
+      expect(out.headers.get('Vary'), url).toBeNull();
+      expect(out.headers.get('Cross-Origin-Opener-Policy'), url).toBeNull();
+      expect(out.headers.get('Reporting-Endpoints'), url).toBeNull();
+      expect(out.headers.get('Document-Policy'), url).toBeNull();
+    }
+
+    // Report-only isolation mode uses COEP-Report-Only for static subresources too.
+    const reportOnly = new Map(staticAssetHeaders('report-only'));
+    expect(reportOnly.get('Cross-Origin-Embedder-Policy-Report-Only')).toBe('require-corp');
+    expect(reportOnly.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(reportOnly.has('Cross-Origin-Embedder-Policy')).toBe(false);
+  });
+
+  it('sets Cache-Control: no-cache on HTML document navigations unless already explicitly set', () => {
+    const htmlOut = withHeaders(
+      new Response('<!doctype html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+      new Request('https://a.test/r/amber-hollow'),
+      env,
+    );
+    expect(htmlOut.headers.get('Cache-Control')).toBe('no-cache');
+    expect(htmlOut.headers.get('Cross-Origin-Opener-Policy')).toBe(
+      'same-origin; report-to="default"',
+    );
+    expect(htmlOut.headers.get('Vary')).toBe('Cookie, Sec-GPC');
+
+    const explicit = withHeaders(
+      new Response('<!doctype html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      }),
+      new Request('https://a.test/admin'),
+      env,
+    );
+    expect(explicit.headers.get('Cache-Control')).toBe('no-store');
   });
 });

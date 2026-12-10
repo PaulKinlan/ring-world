@@ -7,6 +7,7 @@ import {
   floorMod,
   type RingPos,
   type SurveyResult,
+  TILE_BASE_M,
   type WorldAddress,
 } from '@arcward/core';
 import { formatDuration, formatLength } from '../../format.ts';
@@ -14,6 +15,71 @@ import { ringCircumferenceM } from '../waypoints/project.ts';
 
 /** Number of recent non-sky survey hits retained in memory for span / Δh comparisons. */
 export const MAX_SURVEY_PINS = 3;
+
+/** Hard upper bound for `pushSurveyPin(..., max)` to prevent unbounded allocation. */
+export const MAX_SURVEY_PINS_LIMIT = 64;
+
+const FAST_TS0_LIMIT = 1e12;
+
+function parseHttpOrigin(origin: unknown): string | null {
+  if (typeof origin !== 'string') return null;
+  const trimmed = origin.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.origin === 'null') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isFiniteRingPos(pos: unknown): pos is RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+  const p = pos as Record<string, unknown>;
+  return (
+    Object.hasOwn(p, 'ts0') &&
+    Object.hasOwn(p, 's') &&
+    Object.hasOwn(p, 'u') &&
+    Object.hasOwn(p, 'h') &&
+    typeof p.ts0 === 'number' &&
+    typeof p.s === 'number' &&
+    typeof p.u === 'number' &&
+    typeof p.h === 'number' &&
+    Number.isFinite(p.ts0) &&
+    Number.isFinite(p.s) &&
+    Number.isFinite(p.u) &&
+    Number.isFinite(p.h)
+  );
+}
+
+/**
+ * Overflow-safe wrapped `s` delta between two `RingPos` values. Uses exact `deltaPosS` on
+ * canonical quantised rings within safe float64 tile-index range, falling back cleanly when
+ * `C` is non-quantised or `|ts0|` would overflow `ts0 * TILE_BASE_M`.
+ */
+function safeDeltaPosS(from: RingPos, to: RingPos, C: number): number {
+  if (!isFiniteRingPos(from) || !isFiniteRingPos(to) || !Number.isFinite(C) || !(C > 0)) {
+    return Number.NaN;
+  }
+  if (Math.abs(from.ts0) < FAST_TS0_LIMIT && Math.abs(to.ts0) < FAST_TS0_LIMIT) {
+    try {
+      const fast = deltaPosS(from, to, C);
+      if (Number.isFinite(fast)) return fast;
+    } catch {
+      // Non-quantised circumference: fall back to modular tile wrap below.
+    }
+  }
+  const tiles = C / TILE_BASE_M;
+  if (!(tiles > 0) || !Number.isFinite(tiles)) return Number.NaN;
+  const aTile = floorMod(from.ts0, tiles);
+  const bTile = floorMod(to.ts0, tiles);
+  const dTile = floorMod(bTile - aTile + tiles * 0.5, tiles) - tiles * 0.5;
+  const raw = dTile * TILE_BASE_M + (to.s - from.s);
+  if (!Number.isFinite(raw)) return Number.NaN;
+  return floorMod(raw + C * 0.5, C) - C * 0.5;
+}
 
 // Physical & design reference constants (IAU/SI + docs/design/13-fast-travel.md).
 const WALK_SPEED_MPS = 5_000 / 3_600; // 5 km/h
@@ -89,9 +155,16 @@ function tangentRangeM(radiusM: number, circumferenceM?: number): number {
  * `api.readViewSnapshot` is not wired on the host.
  */
 export function lookToRadians(look: WorldAddress['look']): { yaw: number; pitch: number } | null {
-  if (!look) return null;
+  if (!Array.isArray(look) || look.length < 2) return null;
   const [yawDeg, pitchDeg] = look;
-  if (!Number.isFinite(yawDeg) || !Number.isFinite(pitchDeg)) return null;
+  if (
+    typeof yawDeg !== 'number' ||
+    typeof pitchDeg !== 'number' ||
+    !Number.isFinite(yawDeg) ||
+    !Number.isFinite(pitchDeg)
+  ) {
+    return null;
+  }
   return { yaw: yawDeg * DEG_TO_RAD, pitch: pitchDeg * DEG_TO_RAD };
 }
 
@@ -226,7 +299,19 @@ export function buildSurveyPointUrl(
   circumferenceM?: number,
   localPos?: LocalSectorPinPos | null,
 ): string | null {
-  if (survey.kind === 'sky' || !survey.sector) return null;
+  if (
+    !address ||
+    typeof address !== 'object' ||
+    !survey ||
+    typeof survey !== 'object' ||
+    survey.kind === 'sky' ||
+    typeof survey.sector !== 'string' ||
+    !survey.sector
+  ) {
+    return null;
+  }
+  const safeOrigin = parseHttpOrigin(origin);
+  if (!safeOrigin) return null;
   const sector = survey.sector.trim().toLowerCase();
   if (decodeSector(sector) === null) return null;
 
@@ -236,33 +321,45 @@ export function buildSurveyPointUrl(
     overrides: address.overrides,
     flags: address.flags,
   };
+  if (address.shared === true) next.shared = true;
   if (address.t !== undefined) next.t = address.t;
   if (address.gen !== undefined) next.gen = address.gen;
 
   if (
-    address.sector?.trim().toLowerCase() === sector &&
+    typeof address.sector === 'string' &&
+    address.sector.trim().toLowerCase() === sector &&
     address.x !== undefined &&
     address.y !== undefined &&
     Number.isFinite(address.x) &&
     Number.isFinite(address.y) &&
-    viewPos &&
-    hitPos
+    isFiniteRingPos(viewPos) &&
+    isFiniteRingPos(hitPos)
   ) {
     const C = ringCircumferenceM(radiusM, circumferenceM);
     if (C > 0) {
-      const dsM = deltaPosS(viewPos, hitPos, C);
+      const dsM = safeDeltaPosS(viewPos, hitPos, C);
       const duM = hitPos.u - viewPos.u;
       if (Number.isFinite(dsM) && Number.isFinite(duM)) {
         next.x = address.x + dsM / 1000;
         next.y = address.y + duM / 1000;
       }
     }
-  } else if (localPos && localPos.sector === sector) {
+  } else if (
+    localPos &&
+    typeof localPos === 'object' &&
+    localPos.sector === sector &&
+    Number.isFinite(localPos.xM) &&
+    Number.isFinite(localPos.yM)
+  ) {
     next.x = localPos.xM / 1000;
     next.y = localPos.yM / 1000;
   }
 
-  return new URL(formatAddress(next), origin).href;
+  try {
+    return new URL(formatAddress(next), safeOrigin).href;
+  } catch {
+    return null;
+  }
 }
 
 /** Prepends `pin` to the newest-first survey pin list, capping length at `max`. */
@@ -272,9 +369,10 @@ export function pushSurveyPin(
   max = MAX_SURVEY_PINS,
 ): SurveyPin[] {
   if (!Number.isFinite(max) || max <= 0) return [];
-  const cap = Math.floor(max);
+  const cap = Math.min(MAX_SURVEY_PINS_LIMIT, Math.floor(max));
   if (cap <= 0) return [];
-  return [pin, ...history.slice(0, cap - 1)];
+  const prev = Array.isArray(history) ? history : [];
+  return [pin, ...prev.slice(0, cap - 1)];
 }
 
 function formatPinDelta(rawSpanM: number, rawDeltaHM: number | null): PinDelta {
@@ -306,9 +404,10 @@ export function computePinDelta(
   radiusM: number,
   circumferenceM?: number,
 ): PinDelta | null {
+  if (!isFiniteRingPos(from) || !isFiniteRingPos(to)) return null;
   const C = ringCircumferenceM(radiusM, circumferenceM);
   if (!(C > 0)) return null;
-  const dsM = deltaPosS(from, to, C);
+  const dsM = safeDeltaPosS(from, to, C);
   const duM = to.u - from.u;
   const rawDeltaHM = to.h - from.h;
   if (!Number.isFinite(dsM) || !Number.isFinite(duM) || !Number.isFinite(rawDeltaHM)) return null;
@@ -324,6 +423,7 @@ export function computeLocalSectorPinDelta(
   from: LocalSectorPinPos,
   to: LocalSectorPinPos,
 ): PinDelta | null {
+  if (!from || !to || typeof from !== 'object' || typeof to !== 'object') return null;
   if (from.sector !== to.sector) return null;
   const spanM = Math.hypot(to.xM - from.xM, to.yM - from.yM);
   if (!Number.isFinite(spanM)) return null;

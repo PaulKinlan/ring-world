@@ -320,6 +320,10 @@ describe('M5 Modular Shelter Building v3 Chromium 1440x900 Verification (#5185)'
       const ctrlRect = controlsEl.getBoundingClientRect();
       expect(hintRect.right).toBeLessThanOrEqual(390);
       expect(rectsOverlap(hintRect, ctrlRect)).toBe(false);
+      const presetBtn = hintEl.querySelector<HTMLButtonElement>('.aw-bld-v4-preset');
+      if (presetBtn) {
+        expect(presetBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      }
     }
   });
 });

@@ -5,7 +5,6 @@
 // `applySharedColorViewport(shared.encoder, targets?.internalWidth, targets?.internalHeight, ctx.width, ctx.height)`,
 // `depthWriteEnabled: false`, `shader-f16` + `f32` fallback, zero per-frame allocations, and strict 0-draw skips.
 import {
-  absS,
   emptyViewState,
   type FrameContext,
   type RenderPass,
@@ -33,6 +32,7 @@ import {
   type HaloSundogsPassStats,
   type HaloSundogsSkipReason,
   packHaloSundogsInto,
+  wrapHaloSundogsAbsS,
 } from './model.ts';
 
 /** Feature flag gating 22-degree solar ice halo & twin parhelia sun dogs (`?flags=halo-sundogs`). */
@@ -54,6 +54,9 @@ export function buildHaloSundogsShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const HALO_SUNDOGS_SHADER_WGSL = buildHaloSundogsShaderWgsl(false);
+
+/** Full composed WGSL source (`shader-f16` variant exported for unit/static checks). */
+export const HALO_SUNDOGS_SHADER_F16_WGSL = buildHaloSundogsShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -104,6 +107,13 @@ export class HaloSundogsPass implements RenderPass {
   readonly #lightSample = createLightSample();
   readonly #sunDirScratch: [number, number, number] = [1, 0, 0.3];
   readonly #uniforms = new Float32Array(HALO_SUNDOGS_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    HALO_SUNDOGS_UNIFORM_FLOATS,
+  );
+  readonly #uploadedUniforms = new Uint32Array(HALO_SUNDOGS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #packInput: HaloSundogsPackInput = {
     ring: null,
     view: emptyViewState(),
@@ -126,6 +136,7 @@ export class HaloSundogsPass implements RenderPass {
     lastSkipReason: 'uninitialized',
     lastStrength: 0,
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -201,7 +212,8 @@ export class HaloSundogsPass implements RenderPass {
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'halo-sundogs.bgl',
         entries: [
@@ -221,40 +233,55 @@ export class HaloSundogsPass implements RenderPass {
         label: 'halo-sundogs.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'halo-sundogs.shader',
-        code: buildHaloSundogsShaderWgsl(useF16),
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'halo-sundogs.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
+      const buildPipes = async (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'halo-sundogs.shader.f16' : 'halo-sundogs.shader',
+          code: useF16 ? HALO_SUNDOGS_SHADER_F16_WGSL : HALO_SUNDOGS_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'halo-sundogs.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        return createSharedColorPipelines(device, desc, () => token !== this.#initToken);
       };
 
-      const pipes = await createSharedColorPipelines(device, desc, () => token !== this.#initToken);
-      if (!pipes) return;
+      let usedF16 = wantsF16;
+      let pipes: Awaited<ReturnType<typeof createSharedColorPipelines>>;
+      if (wantsF16) {
+        try {
+          pipes = await buildPipes(true);
+        } catch {
+          if (token !== this.#initToken) return;
+          usedF16 = false;
+          pipes = await buildPipes(false);
+        }
+      } else {
+        pipes = await buildPipes(false);
+      }
+      if (!pipes || token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
         label: 'halo-sundogs.uniforms',
@@ -271,8 +298,10 @@ export class HaloSundogsPass implements RenderPass {
       this.#depthlessPipeline = pipes.depthless;
       this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
       this.#uniformBuffer = uniformBuffer;
-      this.#usedF16 = useF16;
-      this.#stats.usedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.#usedF16 = usedF16;
+      this.#stats.usedF16 = usedF16;
+      this.#stats.lastUploadedBytes = 0;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -289,15 +318,20 @@ export class HaloSundogsPass implements RenderPass {
     const device = this.#device;
     const depthless = this.#depthlessPipeline;
     const uniformBuf = this.#uniformBuffer;
+    const shared = ctx?.sharedColorPass;
+    const sharedPipe = depthless
+      ? resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline)
+      : null;
+    const canCoalesce = Boolean(shared && sharedPipe);
     if (
       !device ||
       !depthless ||
       !uniformBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!canCoalesce &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized');
       return;
@@ -334,8 +368,10 @@ export class HaloSundogsPass implements RenderPass {
       this.#sunDirScratch[2] = this.#sunDirOverride[2];
       sunVis = this.#sunVisOverride;
     } else {
-      const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-      lightAtInto(ring, absS(ctx.view), ctx.view.u, safeViewTime, this.#lightSample);
+      const safeViewTime =
+        this.#reducedMotion || !Number.isFinite(ctx.view.timeS) ? 0 : ctx.view.timeS;
+      const camAbsS = wrapHaloSundogsAbsS(ctx.view, ring.circumferenceM);
+      lightAtInto(ring, camAbsS, ctx.view.u, safeViewTime, this.#lightSample);
       if (this.#sunDirOverride !== null) {
         this.#sunDirScratch[0] = this.#sunDirOverride[0];
         this.#sunDirScratch[1] = this.#sunDirOverride[1];
@@ -367,7 +403,22 @@ export class HaloSundogsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < HALO_SUNDOGS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#uploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    let uploadedBytes = 0;
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+      this.#uploadedUniforms.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes = HALO_SUNDOGS_UNIFORM_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundDepthView !== ctx.depthView) {
       this.#bindGroup = device.createBindGroup({
@@ -381,9 +432,7 @@ export class HaloSundogsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = ctx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (canCoalesce && shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -399,6 +448,7 @@ export class HaloSundogsPass implements RenderPass {
       this.#stats.lastSkipReason = 'ok';
       this.#stats.lastStrength = packed.strength;
       this.#stats.usedF16 = this.#usedF16;
+      this.#stats.lastUploadedBytes = uploadedBytes;
       return;
     }
 
@@ -429,6 +479,7 @@ export class HaloSundogsPass implements RenderPass {
     this.#stats.lastSkipReason = 'ok';
     this.#stats.lastStrength = packed.strength;
     this.#stats.usedF16 = this.#usedF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -442,6 +493,7 @@ export class HaloSundogsPass implements RenderPass {
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.lastStrength = 0;
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: HaloSundogsSkipReason): void {
@@ -449,11 +501,13 @@ export class HaloSundogsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
     this.#stats.lastStrength = 0;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
     safeDestroy(this.#uniformBuffer);
     this.#uniformBuffer = null;
+    this.#hasUploadedUniforms = false;
     this.#bindGroup = null;
     this.#boundDepthView = null;
     this.#depthlessPipeline = null;

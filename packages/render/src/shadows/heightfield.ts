@@ -62,6 +62,17 @@ const BLIT_FLOATS = 8;
 const PARAM_FLOATS = 8 + MAX_HF_LEVELS * 4;
 const MAX_H_FLOATS = 16;
 
+const STAGE_FRAGMENT = 0x2;
+const STAGE_COMPUTE = 0x4;
+const BUF_VERTEX_COPY_DST = 0x0020 | 0x0008;
+const BUF_UNIFORM_COPY_DST = 0x0040 | 0x0008;
+const BUF_STORAGE_COPY_DST = 0x0080 | 0x0008;
+const BUF_STORAGE_COPY_SRC = 0x0080 | 0x0004;
+const TEX_BINDING_COPY_DST_SRC = 0x04 | 0x02 | 0x01;
+const TEX_BINDING_COPY_DST = 0x04 | 0x02;
+const TEX_RENDER_BINDING_SRC = 0x10 | 0x04 | 0x01;
+const TEX_STORAGE_COPY_SRC = 0x08 | 0x01;
+
 /**
  * Builds the HeightfieldPart compute march WGSL, enabling `shader-f16` for `[0, 1]`
  * visibility accumulation when supported while keeping all heights, ray coordinates,
@@ -240,6 +251,11 @@ export class HeightfieldPart implements ShadowPart {
     return this.#usingF16;
   }
 
+  /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
   /** Hands in the terrain heights, or null to stop. Call again if the source object changes. */
   setTerrainSource(source: ShadowTerrainSource | null): void {
     this.#source = source;
@@ -254,6 +270,44 @@ export class HeightfieldPart implements ShadowPart {
     this.#device = device;
     this.#ring = ring;
     const useShaderF16 = Boolean(device.features?.has('shader-f16'));
+    const stageFragment =
+      typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : STAGE_FRAGMENT;
+    const stageCompute =
+      typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : STAGE_COMPUTE;
+    const texBindingCopyDstSrc =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC
+        : TEX_BINDING_COPY_DST_SRC;
+    const texBindingCopyDst =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+        : TEX_BINDING_COPY_DST;
+    const texRenderBindingSrc =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_SRC
+        : TEX_RENDER_BINDING_SRC;
+    const texStorageCopySrc =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC
+        : TEX_STORAGE_COPY_SRC;
+    const bufVertexCopyDst =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
+        : BUF_VERTEX_COPY_DST;
+    const bufUniformCopyDst =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        : BUF_UNIFORM_COPY_DST;
+    const bufStorageCopyDst =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+        : BUF_STORAGE_COPY_DST;
+    const bufStorageCopySrc =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+        : BUF_STORAGE_COPY_SRC;
     try {
       const size = { width: HF_TEXELS, height: HF_TEXELS, depthOrArrayLayers: MAX_HF_LEVELS };
       this.#heights = device.createTexture({
@@ -261,42 +315,37 @@ export class HeightfieldPart implements ShadowPart {
         size,
         format: 'r32float',
         // COPY_SRC so tests and debug views can read a level back.
-        usage:
-          GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+        usage: texBindingCopyDstSrc,
       });
       this.#shadows = device.createTexture({
         label: 'hf shadows',
         size,
         format: HF_SHADOW_FORMAT,
-        usage:
-          GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+        usage: texBindingCopyDstSrc,
       });
       this.#farShadows = device.createTexture({
         label: 'hf far shadows',
         size,
         format: HF_SHADOW_FORMAT,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBindingCopyDst,
       });
       this.#newHeights = device.createTexture({
         label: 'hf heights (building)',
         size: { width: HF_TEXELS, height: HF_TEXELS },
         format: 'r32float',
-        usage:
-          GPUTextureUsage.RENDER_ATTACHMENT |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC,
+        usage: texRenderBindingSrc,
       });
       this.#newShadow = device.createTexture({
         label: 'hf shadow (building)',
         size: { width: HF_TEXELS, height: HF_TEXELS },
         format: HF_SHADOW_FORMAT,
-        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+        usage: texStorageCopySrc,
       });
       this.#newFarShadow = device.createTexture({
         label: 'hf far shadow (building)',
         size: { width: HF_TEXELS, height: HF_TEXELS },
         format: HF_SHADOW_FORMAT,
-        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+        usage: texStorageCopySrc,
       });
       this.#shadowsView = this.#shadows.createView({ dimension: '2d-array' });
 
@@ -306,7 +355,7 @@ export class HeightfieldPart implements ShadowPart {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: stageFragment,
             texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
           },
         ],
@@ -334,7 +383,7 @@ export class HeightfieldPart implements ShadowPart {
       this.#blitBuffer = device.createBuffer({
         label: 'hf blits',
         size: this.#blitData.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: bufVertexCopyDst,
       });
       this.#blitPass = {
         label: 'hf blit',
@@ -348,71 +397,98 @@ export class HeightfieldPart implements ShadowPart {
         ],
       };
 
-      const marchModule = device.createShaderModule({
-        label: 'hf march',
-        code: useShaderF16 ? HEIGHTFIELD_MARCH_F16_WGSL : HEIGHTFIELD_MARCH_WGSL,
-      });
       const marchLayout = device.createBindGroupLayout({
         label: 'hf march',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
           {
             binding: 1,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 4, visibility: stageCompute, sampler: { type: 'filtering' } },
           {
             binding: 5,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
           },
           {
             binding: 6,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
           {
             binding: 7,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             storageTexture: { access: 'write-only', format: HF_SHADOW_FORMAT, viewDimension: '2d' },
           },
           {
             binding: 8,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             buffer: { type: 'read-only-storage' },
           },
         ],
       });
-      this.#marchPipeline = device.createComputePipeline({
-        label: 'hf march',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [marchLayout] }),
-        compute: { module: marchModule, entryPoint: 'march' },
-      });
+      const marchPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [marchLayout] });
+      let usingF16 = useShaderF16;
+      if (useShaderF16) {
+        try {
+          const marchModule = device.createShaderModule({
+            label: 'hf march',
+            code: HEIGHTFIELD_MARCH_F16_WGSL,
+          });
+          this.#marchPipeline = device.createComputePipeline({
+            label: 'hf march',
+            layout: marchPipeLayout,
+            compute: { module: marchModule, entryPoint: 'march' },
+          });
+        } catch {
+          usingF16 = false;
+          const marchModule = device.createShaderModule({
+            label: 'hf march',
+            code: HEIGHTFIELD_MARCH_WGSL,
+          });
+          this.#marchPipeline = device.createComputePipeline({
+            label: 'hf march',
+            layout: marchPipeLayout,
+            compute: { module: marchModule, entryPoint: 'march' },
+          });
+        }
+      } else {
+        const marchModule = device.createShaderModule({
+          label: 'hf march',
+          code: HEIGHTFIELD_MARCH_WGSL,
+        });
+        this.#marchPipeline = device.createComputePipeline({
+          label: 'hf march',
+          layout: marchPipeLayout,
+          compute: { module: marchModule, entryPoint: 'march' },
+        });
+      }
       this.#paramBuffer = device.createBuffer({
         label: 'hf march params',
         size: PARAM_FLOATS * 4,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniformCopyDst,
       });
       this.#maxHBuffer = device.createBuffer({
         label: 'hf level max heights',
         size: MAX_H_FLOATS * 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: bufStorageCopyDst,
       });
       this.#newMaxHBuffer = device.createBuffer({
         label: 'hf level max height (building)',
         size: 16,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+        usage: bufStorageCopySrc,
       });
       const maxModule = device.createShaderModule({
         label: 'hf max reduce',
@@ -423,12 +499,12 @@ export class HeightfieldPart implements ShadowPart {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             buffer: { type: 'storage' },
           },
         ],
@@ -469,7 +545,7 @@ export class HeightfieldPart implements ShadowPart {
           { binding: 8, resource: { buffer: this.#maxHBuffer } },
         ],
       });
-      this.#usingF16 = useShaderF16;
+      this.#usingF16 = usingF16;
     } catch (err) {
       this.destroy();
       throw err;

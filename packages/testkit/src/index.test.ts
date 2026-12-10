@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BROWSER_CONNECT_TIMEOUT_MS,
   BROWSER_LAUNCH_TIMEOUT_MS,
@@ -11,6 +11,16 @@ import {
 } from './index.ts';
 
 describe('browserTest', () => {
+  // `pnpm check` runs dependent packages with ARCWARD_NODE_ONLY=1, which drops the Chromium
+  // project. These tests describe the full config, so they run with it unset; the last test
+  // covers the node-only switch itself.
+  beforeEach(() => {
+    vi.stubEnv('ARCWARD_NODE_ONLY', '');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('sends isolation headers by default and none when asked not to', () => {
     expect(browserTest().server?.headers).toMatchObject({
       'Cross-Origin-Opener-Policy': 'same-origin',
@@ -94,5 +104,26 @@ describe('browserTest', () => {
     const custom = browserTest({ maxWorkers: 2 });
     const browserProject = (custom.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
     expect(browserProject.test?.maxWorkers).toBe(2);
+
+    // Whitespace-only executablePath falls back to native channel, and invalid maxWorkers falls back to default.
+    expect(webgpuLaunchOptions('   ', 'darwin')).toEqual({
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+    const badWorkers = browserTest({ maxWorkers: Number.NaN });
+    const badProject = (badWorkers.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
+    expect(badProject.test?.maxWorkers).toBe(defaultBrowserMaxWorkers());
+    const arrayOpts = browserTest([] as unknown as import('./index.ts').BrowserTestOptions);
+    expect(arrayOpts.server?.headers).toMatchObject({
+      'Cross-Origin-Opener-Policy': 'same-origin',
+    });
+  });
+
+  it('drops the Chromium project when ARCWARD_NODE_ONLY=1', () => {
+    vi.stubEnv('ARCWARD_NODE_ONLY', '1');
+    const names = (browserTest().test?.projects ?? []).map(
+      (p) => (p as { test?: { name?: string } }).test?.name,
+    );
+    expect(names).toEqual(['node']);
   });
 });

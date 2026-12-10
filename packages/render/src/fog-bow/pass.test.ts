@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createFogBowScratch, packFogBowInto } from './model.ts';
+import { createFogBowScratch, packFogBowInto, wrapFogBowAbsS } from './model.ts';
 import {
   createFogBowPass,
   FOG_BOW_PASS_ORDER,
@@ -11,7 +11,12 @@ import {
   FOG_BOW_SHADER_WGSL,
   flag,
 } from './pass.ts';
-import { FOG_BOW_MAX_HDR, FOG_BOW_MIN_DISTANCE_M, FOG_BOW_UNIFORM_FLOATS } from './types.ts';
+import {
+  FOG_BOW_MAX_HDR,
+  FOG_BOW_MIN_DISTANCE_M,
+  FOG_BOW_UNIFORM_BYTES,
+  FOG_BOW_UNIFORM_FLOATS,
+} from './types.ts';
 
 function openDayRing(overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -460,5 +465,78 @@ describe('FogBowPass (Node unit & contract tests)', () => {
       `[fog-bow] packFogBowInto normalised=${(perFrameMs * 1e6).toFixed(1)} ns/frame (${perFrameMs.toFixed(5)} ms)`,
     );
     expect(perFrameMs).toBeLessThan(0.5);
+  });
+
+  it('enforces hue-preserving Metal-3 WGSL, overflow-safe wrap, f16->f32 fallback, coalesced target freedom & 0-byte uniform dedup', async () => {
+    for (const src of [FOG_BOW_SHADER_WGSL, FOG_BOW_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).toContain('clampFogBowHdr');
+      expect(src).not.toContain('normalize(cross(refV, a))');
+    }
+
+    const ring = openDayRing();
+    const wrapped = wrapFogBowAbsS({ ts0: 1e305, s: 29 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    // f16 -> f32 compile fallback + coalesced draw without standalone colorView/encoder + 0-byte uniform dedup.
+    let writeCalls = 0;
+    let firstPipeFail = true;
+    const fbDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        if (firstPipeFail) {
+          firstPipeFail = false;
+          throw new Error('f16 fail');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createFogBowPass({ reducedMotion: true });
+    await pass.init(fbDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    pass.setDebugOverride({ sunElevRad: 0.5, sunAzRad: 0 });
+
+    const sharedEnc = {
+      setViewport() {},
+      setScissorRect() {},
+      setPipeline() {},
+      setBindGroup() {},
+      draw() {},
+    };
+    const coalescedOnlyCtx = {
+      ring,
+      view: baseView({ timeS: 10 }),
+      timeS: 10,
+      width: 1920,
+      height: 1080,
+      frameUniforms: { id: 'frame-u' } as unknown as GPUBuffer,
+      depthView: { id: 'depth-v' } as unknown as GPUTextureView,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: false },
+    } as unknown as FrameContext;
+
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(FOG_BOW_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    pass.encode({ ...coalescedOnlyCtx, timeS: 70, view: baseView({ timeS: 70 }) } as never);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
+    pass.destroy();
   });
 });

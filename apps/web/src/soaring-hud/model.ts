@@ -1,6 +1,6 @@
 // Pure deterministic IEEE-754 Total-Energy variometer, thermal-core centering, O'Neill low-g
 // glide-ratio boost, cross-country distance tracking, and hotkey guards for `?flags=soaring-hud`.
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** CustomEvent name emitted on `document` whenever the soaring HUD updates. */
 export const SOARING_HUD_EVENT = 'arcward:soaring-hud';
@@ -240,22 +240,127 @@ export function formatSoaringVario(teClimbMps: number, unit: SoaringSpeedUnit = 
   return `${sign}${scaled.toFixed(1)} ${suffix}`;
 }
 
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  const m = Math.abs(mod);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  const sign = a < 0 !== b < 0 ? -1 : 1;
+  const x = Math.abs(a) % m;
+  const y = Math.abs(b) % m;
+  if (x === 0 || y === 0) return 0;
+  if (x * y < 9e15) {
+    const r = (x * y) % m;
+    return r === 0 ? 0 : sign * r;
+  }
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circ)`, finite at `ts0 = 1e305`, `-0 -> 0`. */
+export function wrapSoaringAbsS(pos: Readonly<RingPos> | null | undefined, circ: number): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circ) ||
+    circ <= 0
+  ) {
+    return 0;
+  }
+  const safeTs0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  let wrapped: number;
+  if (Math.abs(safeTs0) <= 1e10 && Math.abs(safeS) <= 1e12) {
+    wrapped = floorMod(safeTs0 * TILE_BASE_M + safeS, circ);
+  } else {
+    const tileMod = floorMod(TILE_BASE_M, circ);
+    const tsPart = mulModFinite(safeTs0 % circ, tileMod, circ);
+    const sPart = safeS % circ;
+    wrapped = floorMod(tsPart + sPart, circ);
+  }
+  return !Number.isFinite(wrapped) || wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Overflow-safe shortest signed displacement along the ring circumference `(-circ/2, circ/2]`.
+ * Remains finite even at extreme tile indices (`ts0 = 1e305`) where raw `deltaPosS` overflows.
+ */
+export function safeSoaringDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circ: number,
+): number {
+  if (
+    !from ||
+    !to ||
+    typeof from !== 'object' ||
+    typeof to !== 'object' ||
+    Array.isArray(from) ||
+    Array.isArray(to) ||
+    !Number.isFinite(circ) ||
+    circ <= 0
+  ) {
+    return 0;
+  }
+  const fromTs0 = typeof from.ts0 === 'number' && Number.isFinite(from.ts0) ? from.ts0 : 0;
+  const toTs0 = typeof to.ts0 === 'number' && Number.isFinite(to.ts0) ? to.ts0 : 0;
+  const fromS = typeof from.s === 'number' && Number.isFinite(from.s) ? from.s : 0;
+  const toS = typeof to.s === 'number' && Number.isFinite(to.s) ? to.s : 0;
+  const dTs = toTs0 - fromTs0;
+  const dS = toS - fromS;
+  let rem: number;
+  if (
+    Number.isFinite(dTs) &&
+    Number.isFinite(dS) &&
+    Math.abs(dTs) <= 1e10 &&
+    Math.abs(dS) <= 1e12
+  ) {
+    rem = (dTs * TILE_BASE_M + dS) % circ;
+  } else {
+    const tileMod = floorMod(TILE_BASE_M, circ);
+    const fTs = mulModFinite(fromTs0 % circ, tileMod, circ);
+    const tTs = mulModFinite(toTs0 % circ, tileMod, circ);
+    rem = (tTs - fTs + ((toS % circ) - (fromS % circ))) % circ;
+  }
+  const half = circ * 0.5;
+  if (rem > half) rem -= circ;
+  if (rem <= -half) rem += circ;
+  return !Number.isFinite(rem) || rem === 0 ? 0 : rem;
+}
+
 /**
  * Normalizes O'Neill Option B cylinder band pairs so even (`bands: 6`), odd (`bands: 3`),
- * and defaulted/omitted `bands` on `generator === 'oneill-banded-v1'` map identically to
- * `3` pairs (`3L+3W`), capped at 12 (`0` on Option A `bands < 2` and open rings).
+ * and defaulted/omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase
+ * `generator === 'oneill-banded-v1'` map identically to `3` pairs (`3L+3W`), capped at 12
+ * (`0` on explicit Option A `bands < 2` and open rings).
  */
 export function resolveSoaringOneillBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (raw === undefined || raw === null) {
-    return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  const isBandedGen =
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
+  return isBandedGen ? 3 : 0;
 }
 
 /**
@@ -280,7 +385,7 @@ export function resolveSoaringOneillStrip(
   }
   const C =
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 64 ? spec.circumferenceM : 20_480;
-  const f = floorMod(absS(pos), C) / C;
+  const f = wrapSoaringAbsS(pos, C) / C;
   const pairFloat = f * bandPairs;
   const pairIdx = Math.floor(pairFloat) % bandPairs;
   const phase = pairFloat - Math.floor(pairFloat);
@@ -502,7 +607,7 @@ export function stepSoaringTracker(
   } else {
     const dtS = (nowMs - state.anchorTimeMs) / 1_000;
     if (dtS >= SOARING_MIN_DT_S && dtS <= SOARING_MAX_DT_S) {
-      const ds = deltaPosS(state.anchorPos, pos, C);
+      const ds = safeSoaringDeltaS(state.anchorPos, pos, C);
       const du = pos.u - state.anchorPos.u;
       const dh = safeH - state.anchorPos.h;
       const horizStepM = Math.hypot(ds, du);
@@ -792,29 +897,25 @@ function isValidCraftRegime(raw: unknown): raw is SoaringCraftRegime {
 export function parseCraftEnvelopeEventDetail(raw: unknown): SoaringCraftEnvelopeSignal | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  if (!isValidCraftRegime(r.regime)) return null;
-  const aeroAuthority = clamp(typeof r.aeroAuthority === 'number' ? r.aeroAuthority : 1, 0, 1);
-  const rcsAuthority = clamp(
-    typeof r.rcsAuthority === 'number' ? r.rcsAuthority : 1 - aeroAuthority,
-    0,
-    1,
-  );
-  const lateralNudgeSM =
-    typeof r.lateralNudgeSM === 'number' && Number.isFinite(r.lateralNudgeSM)
-      ? r.lateralNudgeSM
-      : 0;
+  const regime = ownField(r, 'regime');
+  if (!isValidCraftRegime(regime)) return null;
+  const rawAero = ownField(r, 'aeroAuthority');
+  const aeroAuthority = clamp(typeof rawAero === 'number' ? rawAero : 1, 0, 1);
+  const rawRcs = ownField(r, 'rcsAuthority');
+  const rcsAuthority = clamp(typeof rawRcs === 'number' ? rawRcs : 1 - aeroAuthority, 0, 1);
+  const rawNudge = ownField(r, 'lateralNudgeSM');
+  const lateralNudgeSM = typeof rawNudge === 'number' && Number.isFinite(rawNudge) ? rawNudge : 0;
+  const rawWarn = ownField(r, 'landingWarning');
   const landingWarning =
-    typeof r.landingWarning === 'string' && r.landingWarning.trim().length > 0
-      ? r.landingWarning.trim()
-      : null;
+    typeof rawWarn === 'string' && rawWarn.trim().length > 0 ? rawWarn.trim() : null;
   return {
-    regime: r.regime,
+    regime,
     aeroAuthority,
     rcsAuthority,
-    orbitalHandoffReady: Boolean(r.orbitalHandoffReady),
-    ceilingExceeded: Boolean(r.ceilingExceeded),
-    overOptionBWindow: Boolean(r.overOptionBWindow),
-    landingSafe: r.landingSafe !== false,
+    orbitalHandoffReady: Boolean(ownField(r, 'orbitalHandoffReady')),
+    ceilingExceeded: Boolean(ownField(r, 'ceilingExceeded')),
+    overOptionBWindow: Boolean(ownField(r, 'overOptionBWindow')),
+    landingSafe: ownField(r, 'landingSafe') !== false,
     landingWarning,
     lateralNudgeSM,
   };
@@ -896,46 +997,58 @@ export interface SoaringSystemSpaceSignal {
 export function parseSystemSpaceRenderDetail(raw: unknown): SoaringSystemSpaceSignal | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.active !== 'boolean') return null;
+  const active = ownField(r, 'active');
+  if (typeof active !== 'boolean') return null;
+  const rawPlumePhase = ownField(r, 'plumeClimbPhase');
+  const rawJumpPhase = ownField(r, 'jumpPhase');
+  const rawJumpStage = ownField(r, 'jumpStage');
   const jumpPhase =
-    typeof r.plumeClimbPhase === 'string' && r.plumeClimbPhase.trim().length > 0
-      ? r.plumeClimbPhase.trim()
-      : typeof r.jumpPhase === 'string' && r.jumpPhase.trim().length > 0
-        ? r.jumpPhase.trim()
-        : typeof r.jumpStage === 'string' && r.jumpStage.trim().length > 0
-          ? r.jumpStage.trim()
+    typeof rawPlumePhase === 'string' && rawPlumePhase.trim().length > 0
+      ? rawPlumePhase.trim()
+      : typeof rawJumpPhase === 'string' && rawJumpPhase.trim().length > 0
+        ? rawJumpPhase.trim()
+        : typeof rawJumpStage === 'string' && rawJumpStage.trim().length > 0
+          ? rawJumpStage.trim()
           : 'idle';
+  const rawTargetRing = ownField(r, 'targetRingName');
   const targetRingName =
-    typeof r.targetRingName === 'string' && r.targetRingName.trim().length > 0
-      ? r.targetRingName.trim()
+    typeof rawTargetRing === 'string' && rawTargetRing.trim().length > 0
+      ? rawTargetRing.trim()
       : null;
+  const rawRingPos = ownField(r, 'ringPos');
   const ringPos =
-    r.ringPos && typeof r.ringPos === 'object' && !Array.isArray(r.ringPos)
-      ? (r.ringPos as Record<string, unknown>)
+    rawRingPos && typeof rawRingPos === 'object' && !Array.isArray(rawRingPos)
+      ? (rawRingPos as Record<string, unknown>)
       : null;
+  const rawRingPosH = ringPos ? ownField(ringPos, 'h') : undefined;
   const ringPosH =
-    ringPos && typeof ringPos.h === 'number' && Number.isFinite(ringPos.h) && ringPos.h > 0
-      ? ringPos.h
+    typeof rawRingPosH === 'number' && Number.isFinite(rawRingPosH) && rawRingPosH > 0
+      ? rawRingPosH
       : 0;
+  const rawOrbitalAltKm = ownField(r, 'orbitalAltitudeKm');
+  const rawCameraDistKm = ownField(r, 'cameraDistanceKm');
   const orbitalAltitudeKm =
-    typeof r.orbitalAltitudeKm === 'number' && Number.isFinite(r.orbitalAltitudeKm)
-      ? Math.max(0, round1(r.orbitalAltitudeKm))
-      : typeof r.cameraDistanceKm === 'number' && Number.isFinite(r.cameraDistanceKm)
-        ? Math.max(0, round1(r.cameraDistanceKm))
+    typeof rawOrbitalAltKm === 'number' && Number.isFinite(rawOrbitalAltKm)
+      ? Math.max(0, round1(rawOrbitalAltKm))
+      : typeof rawCameraDistKm === 'number' && Number.isFinite(rawCameraDistKm)
+        ? Math.max(0, round1(rawCameraDistKm))
         : ringPosH > 0
           ? Math.max(0, round1(ringPosH / 1000))
           : 0;
+  const rawBandPairs = ownField(r, 'oneillBandPairs');
   const hasOneillBands =
-    typeof r.oneillBandPairs === 'number' &&
-    Number.isFinite(r.oneillBandPairs) &&
-    r.oneillBandPairs > 0;
+    typeof rawBandPairs === 'number' && Number.isFinite(rawBandPairs) && rawBandPairs > 0;
+  const rawMirrorDeploy = ownField(r, 'mirrorDeploy');
   const hasMirrorDeploy =
-    typeof r.mirrorDeploy === 'number' && Number.isFinite(r.mirrorDeploy) && r.mirrorDeploy > 0;
+    typeof rawMirrorDeploy === 'number' && Number.isFinite(rawMirrorDeploy) && rawMirrorDeploy > 0;
   return {
-    active: r.active,
+    active,
     jumpPhase,
     isOneillOptionB: Boolean(
-      hasOneillBands || hasMirrorDeploy || r.isOneillOptionB || r.optionBMirrorsActive,
+      hasOneillBands ||
+        hasMirrorDeploy ||
+        ownField(r, 'isOneillOptionB') ||
+        ownField(r, 'optionBMirrorsActive'),
     ),
     targetRingName,
     orbitalAltitudeKm,

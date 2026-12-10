@@ -39,6 +39,7 @@ import {
 } from './compose.ts';
 import {
   classifyLivingExploreHabitat,
+  hasCuratedLivingExploreGenerator,
   LIVING_EXPLORE_GENERATOR_PROFILES,
   listLivingExploreGeneratorIds,
   resolveLivingExploreOptionBPairs,
@@ -912,6 +913,22 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(resolveLivingExploreOptionBPairs(banded)).toBe(3);
     expect(resolveLivingExploreOptionBPairs({ ...banded, bands: 3 })).toBe(3);
     expect(resolveLivingExploreOptionBPairs(omittedBands)).toBe(3);
+    // Explicit Option A (bands: 1) or open ring (ends: 'rim') must resolve to 0 pairs even on oneill-banded-v1.
+    expect(
+      resolveLivingExploreOptionBPairs({ ...banded, bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveLivingExploreOptionBPairs({
+        ...banded,
+        ends: 'rim',
+        bands: 6,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(hasCuratedLivingExploreGenerator('bioluminescent-fjords-v1')).toBe(true);
+    expect(hasCuratedLivingExploreGenerator('redwood-calderas-v1')).toBe(true);
+    expect(hasCuratedLivingExploreGenerator('constructor')).toBe(false);
+    expect(hasCuratedLivingExploreGenerator('toString')).toBe(false);
     expect(classifyLivingExploreHabitat(omittedBands)).toMatchObject({
       isOptionB: true,
       optionBPairs: 3,
@@ -933,13 +950,15 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     ).toBe(false);
     expect(EXPLORE_MODES_CSS).not.toContain('!important');
     expect(ctrl.getHabitatSummary().summaryLabel).toContain('Open Ring');
-    expect(styleNode?.textContent).toContain('top: 12px;');
-    expect(styleNode?.textContent).toContain('right: 168px;');
-    expect(styleNode?.textContent).not.toContain('right: 12px;');
+    // v9 bare-/ full 4-panel .aw-top-right stack clearance (Share, Help, Options, Tool Dock) + mobile 600px clamp + 4-selector Clean View.
+    expect(styleNode?.textContent).toContain('top: 60px;');
+    expect(styleNode?.textContent).toContain('right: 12px;');
+    expect(styleNode?.textContent).toContain('@media (max-width: 600px)');
+    expect(styleNode?.textContent).toContain('.aw-ui.aw-clean .aw-explore-modes');
     expect(styleNode?.textContent).toContain(
-      'body:has(.aw-mcpc-trigger:not([hidden])) .aw-explore-modes',
+      ':where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .aw-explore-modes',
     );
-    expect(styleNode?.textContent).toContain('top: 52px;');
+    expect(styleNode?.textContent).toContain('top: 204px;');
 
     // v6 selectTheme & copyShareUrl controller methods.
     const copiedUrls: string[] = [];
@@ -970,6 +989,53 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(copiedUrls[0]).toContain('https://arcward.app/r/amber-hollow');
     expect(copiedUrls[0]).toContain('flags=living-explore');
     copyCtrl.stop();
+
+    // v10: case-insensitive curated generator lookup, array spec/opts guards, 100dvw/100dvh CSS, and safe origin validation.
+    const mixedCaseProfile = classifyLivingExploreHabitat({
+      ...app.spec,
+      generator: '  REDWOOD-CALDERAS-V1  ',
+    } as unknown as RingSpec);
+    expect(mixedCaseProfile.generatorId).toBe('redwood-calderas-v1');
+    expect(mixedCaseProfile.biomeLabel).toBe(
+      LIVING_EXPLORE_GENERATOR_PROFILES['redwood-calderas-v1']?.biomeLabel,
+    );
+    expect(resolveLivingExploreOptionBPairs([] as unknown as RingSpec)).toBe(0);
+    expect(classifyLivingExploreHabitat([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    expect(EXPLORE_MODES_CSS).toContain('calc(100dvw - 24px)');
+    expect(EXPLORE_MODES_CSS).toContain('calc(100dvh - 160px)');
+    expect(EXPLORE_MODES_CSS).not.toContain('100vw');
+    expect(EXPLORE_MODES_CSS).not.toContain('100vh');
+
+    const badOriginUrls: string[] = [];
+    const badOriginCtrl = attachLivingExploreDrawer(app, plan, {
+      doc: dom.doc as unknown as Document,
+      win: {
+        ...dom.win,
+        location: {
+          origin: 'javascript:alert(1)',
+          pathname: '/r/amber-hollow',
+          search: '?flags=living-explore',
+          hash: '',
+        },
+      } as unknown as Window,
+      registeredFlags: allFlags(),
+      copyText: async (text) => {
+        badOriginUrls.push(text);
+      },
+    });
+    expect(await badOriginCtrl.copyShareUrl()).toBe(true);
+    expect(badOriginUrls[0]).toMatch(/^https:\/\/arcward\.app\/r\/amber-hollow/);
+    badOriginCtrl.stop();
+
+    expect(() => {
+      const safeNullCtrl = attachLivingExploreDrawer(
+        app,
+        plan,
+        null as unknown as Parameters<typeof attachLivingExploreDrawer>[2],
+      );
+      safeNullCtrl.stop();
+    }).not.toThrow();
 
     ctrl.stop();
     expect(dom.isRemoved).toBe(true);

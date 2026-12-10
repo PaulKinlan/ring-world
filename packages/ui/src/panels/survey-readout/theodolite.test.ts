@@ -12,6 +12,7 @@ import {
   formatSurveyOrientation,
   lookToRadians,
   MAX_SURVEY_PINS,
+  MAX_SURVEY_PINS_LIMIT,
   pushSurveyPin,
   type SurveyPin,
 } from './theodolite.ts';
@@ -241,5 +242,85 @@ describe('survey-readout Pocket Theodolite helpers (#211)', () => {
     };
     expect(pushSurveyPin([samplePin], samplePin, Number.NaN)).toEqual([]);
     expect(pushSurveyPin([samplePin], samplePin, 0)).toEqual([]);
+  });
+
+  it('preserves /w/ shared worlds, blocks unsafe origins, handles non-quantised/extreme ts0 wrap, and bounds pin caps', () => {
+    const sector = encodeSector(7, -2);
+    const C = CIRC_QUANTUM_M * 4;
+    const R = C / (Math.PI * 2);
+    const sharedAddr: WorldAddress = {
+      ring: 'amber-hollow',
+      shared: true,
+      sector,
+      x: 1,
+      y: 2,
+      overrides: {},
+      flags: [],
+    };
+
+    const sharedUrl = buildSurveyPointUrl(
+      'https://arcward.app',
+      sharedAddr,
+      { kind: 'ground', sector, distanceM: 200 },
+      { ts0: 10, s: 0, u: 0, h: 5 },
+      { ts0: 14, s: 0, u: 100, h: 15 },
+      R,
+      C,
+    );
+    expect(sharedUrl).toBe(`https://arcward.app/w/amber-hollow/${sector}/1.256,2.1`);
+    expect(parseAddress(sharedUrl ?? '')).toMatchObject({ shared: true });
+
+    // Reject javascript:/data:/file:/opaque/invalid origins without throwing.
+    for (const badOrigin of [
+      'javascript:alert(1)',
+      'data:text/html,hi',
+      'file:///tmp',
+      'null',
+      'not a url',
+    ]) {
+      expect(
+        buildSurveyPointUrl(
+          badOrigin,
+          sharedAddr,
+          { kind: 'ground', sector, distanceM: 100 },
+          null,
+          null,
+          R,
+          C,
+        ),
+      ).toBeNull();
+    }
+
+    // Non-quantised circumference & extreme ts0 = 1e305 never throw or return NaN.
+    const nonQuantisedC = CIRC_QUANTUM_M * 4 + 123.45;
+    const nqDelta = computePinDelta(
+      { ts0: 10, s: 0, u: 0, h: 10 },
+      { ts0: 10, s: 300, u: 400, h: 60 },
+      nonQuantisedC / (Math.PI * 2),
+      nonQuantisedC,
+    );
+    expect(nqDelta?.spanM).toBeCloseTo(500, 5);
+    expect(nqDelta?.deltaHM).toBeCloseTo(50, 5);
+
+    const extremeDelta = computePinDelta(
+      { ts0: 1e305, s: 0, u: 0, h: 10 },
+      { ts0: 1e305, s: 300, u: 400, h: 35 },
+      R,
+      C,
+    );
+    expect(extremeDelta?.spanM).toBeCloseTo(500, 5);
+    expect(extremeDelta?.deltaHM).toBeCloseTo(25, 5);
+
+    // Non-array history and huge max cap are safely bounded.
+    const pin: SurveyPin = {
+      survey: { kind: 'ground', sector },
+      label: 'p',
+      distance: '10 m',
+      pos: null,
+    };
+    expect(pushSurveyPin(null as unknown as SurveyPin[], pin)).toEqual([pin]);
+    const bigHistory = Array.from({ length: 100 }, () => pin);
+    expect(pushSurveyPin(bigHistory, pin, 10_000)).toHaveLength(MAX_SURVEY_PINS_LIMIT);
+    expect(lookToRadians('bad' as unknown as [number, number])).toBeNull();
   });
 });

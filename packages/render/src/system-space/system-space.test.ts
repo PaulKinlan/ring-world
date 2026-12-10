@@ -1,4 +1,4 @@
-import { emptyViewState, type FrameContext } from '@arcward/core';
+import { emptyViewState, type FrameContext, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -14,6 +14,8 @@ import {
   buildSystemSpaceUniformsInto,
   computeSystemSpaceTransition,
   resolveSystemSpaceHabitatMode,
+  systemSpaceBandPairCount,
+  wrapSystemSpaceAbsS,
 } from './scene.ts';
 import {
   SYSTEM_SPACE_FLAG,
@@ -242,6 +244,9 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize2(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize3(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeAtan2(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn clampSystemSpaceHdr(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('const SS_MAX_HDR: f32 = 32.0;');
+      expect(SYSTEM_SPACE_SHADER_WGSL).not.toMatch(/\bnormalize\s*\(/);
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('atan2(y, select(1.0, x, ok))');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('clamp(sys.shadowRing.z, 0.04, 0.96)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('max(sys.shadowRing.x, 1e-4)');
@@ -584,11 +589,47 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
     };
     const optionB6 = { ...optionA, bands: 6 };
     const optionB3 = { ...optionA, bands: 3 };
+    const defaultedOptionB = {
+      ...optionA,
+      bands: undefined,
+      generator: ' Oneill-Banded-V1 ',
+    };
 
     expect(resolveSystemSpaceHabitatMode(openRing)).toBe('open-ring');
     expect(resolveSystemSpaceHabitatMode(optionA)).toBe('oneill-option-a');
     expect(resolveSystemSpaceHabitatMode(optionB6)).toBe('oneill-option-b');
     expect(resolveSystemSpaceHabitatMode(optionB3)).toBe('oneill-option-b');
+    expect(resolveSystemSpaceHabitatMode(defaultedOptionB)).toBe('oneill-option-b');
+    expect(systemSpaceBandPairCount(defaultedOptionB)).toBe(3);
+    expect(systemSpaceBandPairCount({ ...defaultedOptionB, bands: Number.NaN })).toBe(3);
+    expect(systemSpaceBandPairCount({ ...defaultedOptionB, bands: 1 })).toBe(0);
+
+    // Overflow-safe `ts0` wrap parity & reducedMotion shadow-plate orbital phase freeze.
+    const tilesPerWrap = Math.round(openRing.circumferenceM / TILE_BASE_M);
+    expect(
+      wrapSystemSpaceAbsS(tilesPerWrap * 1_000_000_000, 120, openRing.circumferenceM),
+    ).toBeCloseTo(wrapSystemSpaceAbsS(0, 120, openRing.circumferenceM), 6);
+    const outRmA = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const outRmB = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    buildSystemSpaceUniformsInto(
+      openRing,
+      { ...emptyViewState(), timeS: 10 },
+      1920,
+      1080,
+      { active: true },
+      true,
+      outRmA,
+    );
+    buildSystemSpaceUniformsInto(
+      openRing,
+      { ...emptyViewState(), timeS: 43_200 },
+      1920,
+      1080,
+      { active: true },
+      true,
+      outRmB,
+    );
+    expect(Array.from(outRmA)).toEqual(Array.from(outRmB));
 
     // Seamless C1 Hermite surface-to-space transition on open Ringworld & O'Neill cylinder
     expect(computeSystemSpaceTransition(openRing, 5_000).active).toBe(false);
@@ -691,5 +732,135 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('initializes without WebGPU globals and guards invalid standalone encoders before writeBuffer', async () => {
+    const ring = debugRing();
+    const view = emptyViewState();
+    const writeBuffer = vi.fn();
+    const device = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label }) as unknown as GPURenderPipeline,
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new SystemSpacePass();
+    await pass.init(device, ring);
+    pass.setSystemState({
+      active: true,
+      blendAlpha: 1,
+      camStarPosM: [ring.radiusM * 1.8, 0, ring.radiusM * 0.65],
+      camForward: [-0.94, 0, -0.34],
+      camRight: [0, 1, 0],
+      camUp: [-0.34, 0, 0.94],
+    });
+
+    const baseCtx = {
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 0,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    const draw = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBe(SYSTEM_SPACE_UNIFORM_FLOATS * 4);
+    expect(pass.stats.lastUsedF16).toBe(false);
+    expect(draw).toHaveBeenCalledWith(3);
+
+    // Steady-state reducedMotion frame deduplicates uniform upload -> 0 bytes written!
+    pass.setReducedMotion(true);
+    pass.encode({
+      ...baseCtx,
+      view: { ...view, timeS: 10 },
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    const writesAfterFreeze = writeBuffer.mock.calls.length;
+    pass.encode({
+      ...baseCtx,
+      view: { ...view, timeS: 43_200 },
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(writesAfterFreeze);
+    pass.destroy();
+
+    // shader-f16 pipeline compile failure falls back cleanly to f32 without leaking buffers.
+    let fbLastCode = '';
+    let fbDestroyed = 0;
+    const fbDevice = {
+      ...device,
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: (d: { code: string }) => {
+        fbLastCode = d.code;
+        return {};
+      },
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        if (fbLastCode.includes('enable f16;')) {
+          throw new Error('simulated f16 failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({
+        destroy() {
+          fbDestroyed++;
+        },
+      }),
+    } as unknown as GPUDevice;
+    const fbPass = new SystemSpacePass();
+    await fbPass.init(fbDevice, ring);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.stats.lastUsedF16).toBe(false);
+    fbPass.destroy();
+    expect(fbDestroyed).toBe(1);
   });
 });

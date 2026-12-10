@@ -1,7 +1,30 @@
 // Aviation anti-solar cloud glory & concentric Mie diffraction corona math & uniform packing
 // (`?flags=cloud-glory`, order 344). Zero GPU API dependencies; zero per-frame heap allocations.
-import { absS, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+
+/**
+ * Overflow-safe wrapped along-ring coordinate in `[0, circM)` for `CloudGloryPass`.
+ * Uses the exact `ts0 * TILE_BASE_M + s` fast path when finite and falls back to modular
+ * `TILE_BASE_M` reduction so extreme tile indices (`ts0 = 1e305`) stay finite without NaN/Inf.
+ */
+export function wrapCloudGloryAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(tilesPerCirc) && tilesPerCirc > 0
+      ? floorMod(ts0, tilesPerCirc) * TILE_BASE_M
+      : floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM);
+  const wrapped = floorMod(tilePart + floorMod(s, circM), circM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 export const CLOUD_GLORY_FLAG = 'cloud-glory';
 export const CLOUD_GLORY_PASS_ORDER = PASS_ORDER.clouds + 34; // 344: after sun-shafts (343), before avatars (349) / resolve
@@ -179,7 +202,9 @@ export function packCloudGloryUniformsInto(
     }
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    lightAtInto(ring, absS(view), view.u, safeTime, scratch.light);
+    const camS = wrapCloudGloryAbsS(view, ring.circumferenceM);
+    const camU = Number.isFinite(view.u) ? view.u : 0;
+    lightAtInto(ring, camS, camU, safeTime, scratch.light);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];
@@ -282,10 +307,11 @@ export function packCloudGloryUniformsInto(
   out[7] = aspect;
 
   // vec4[2]: camUp + frozen timeS under reducedMotion
+  const wrappedTime = reducedMotion ? 0 : floorMod(safeTime, 3600);
   out[8] = ux;
   out[9] = uy;
   out[10] = uz;
-  out[11] = reducedMotion ? 0 : safeTime % 3600;
+  out[11] = wrappedTime === 0 ? 0 : wrappedTime;
 
   // vec4[3]: antiSunDir + gloryStrength
   out[12] = asX;

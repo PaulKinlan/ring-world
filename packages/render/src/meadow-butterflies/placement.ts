@@ -9,8 +9,7 @@
 // (`luminositySun < 0.25`), night (`sunElevRad < 0.08`), airless (`<= 0.02`), wrecked, high
 // altitude (`AGL > 45 m`), and O'Neill Option B glass window strips (even `6` & odd `3` bands,
 // `1.5%` margin checked at both cell center & butterfly anchor + wander radius).
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating daytime lowland meadow & cloud-forest fluttering butterfly swarms. */
@@ -62,6 +61,9 @@ export const MEADOW_BUTTERFLIES_MIN_LUMINOSITY_SUN = 0.25;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const MEADOW_BUTTERFLIES_FROZEN_TIME_S = 18.2;
 
+/** WCAG-calm HDR luminance ceiling (hue-preserving, <= 0.55). */
+export const MEADOW_BUTTERFLIES_HDR_CAP = 0.55;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
@@ -100,6 +102,8 @@ export interface MeadowButterfliesPassStats {
   lastCacheHit: boolean;
   lastSkippedReason: MeadowButterfliesSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable terrain height sampler `(ring, absS, u) -> signedHeightM`. */
@@ -144,23 +148,73 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function normalizeGeneratorId(generator: string | undefined): string {
+  return (generator ?? '').trim().toLowerCase();
+}
+
+/**
+ * Resolves the active O'Neill Option B land/window band-pair count for `ring`.
+ * Matches `windowBandPairCount` for explicit even (`6` -> `3`) and odd (`3` -> `3`) `bands >= 2`
+ * (capped at `12`), normalizes defaulted capped `oneill-banded-v1` (omitted/non-finite `bands` -> `3`),
+ * and returns `0` for Option A (`bands <= 1`) or open `'rim'` worlds.
+ */
+export function meadowButterfliesOneillBandPairCount(ring: RingSpec): number {
+  if (ring?.ends !== 'caps') return 0;
+  const rawBands = ring.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    const n = Math.floor(rawBands);
+    if (n < 2) return 0;
+    return Math.min(12, Math.max(1, n % 2 === 0 ? n / 2 : n));
+  }
+  return normalizeGeneratorId(ring.generator) === 'oneill-banded-v1' ? 3 : 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  return floorMod(floorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
 /**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
- * Handles both even (`bands: 6`) and odd (`bands: 3`) band counts cleanly via `windowBandPairCount`.
+ * a transparent O'Neill Option B glass window strip (`ends === 'caps'` with explicit `bands >= 2`
+ * or defaulted `oneill-banded-v1`).
  */
 export function isMeadowButterfliesInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  const pairs = windowBandPairCount(ring);
+  const pairs = meadowButterfliesOneillBandPairCount(ring);
   if (pairs <= 0) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return false;
   const sNorm = floorMod(absSM, C) / C;
   const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isWindowStripPhase(sNorm, pairs) ||
+    isWindowStripPhase(sNorm - margin, pairs) ||
+    isWindowStripPhase(sNorm + margin, pairs)
   );
+}
+
+/**
+ * Multi-tile-safe zero-alloc O'Neill Option B window-strip check for a `RingPos` (`ts0`, `s`).
+ */
+export function isMeadowButterfliesPosInOneillWindow(
+  ring: RingSpec,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = meadowButterfliesOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const C = ring.circumferenceM;
+  if (
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return false;
+  }
+  const tiles = C / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  const absSM = floorMod(tileS + floorMod(pos.s, C), C);
+  return isMeadowButterfliesInOneillWindow(ring, absSM);
 }
 
 /**
@@ -172,11 +226,13 @@ export function meadowButterfliesStaticSkipReason(
 ): MeadowButterfliesSkipReason {
   if (!enabled) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
-  const airDensity = ring.atmosphere?.density ?? 1;
+  const rawDensity = ring.atmosphere?.density;
+  const airDensity = rawDensity === undefined ? 1 : Number.isFinite(rawDensity) ? rawDensity : 0;
   if (airDensity <= MEADOW_BUTTERFLIES_MIN_AIR_DENSITY) return 'airless';
-  const generatorId = ring.generator ?? '';
+  const generatorId = normalizeGeneratorId(ring.generator);
   if (BARREN_BIOME_GENERATORS.has(generatorId)) return 'barren-biome';
-  const lum = ring.star?.luminositySun ?? 1;
+  const rawLum = ring.star?.luminositySun;
+  const lum = rawLum === undefined ? 1 : Number.isFinite(rawLum) ? rawLum : 0;
   if (lum < MEADOW_BUTTERFLIES_MIN_LUMINOSITY_SUN) return 'barren-biome';
   return 'none';
 }
@@ -327,8 +383,8 @@ function sameGroundRing(scratch: MeadowButterfliesScratch, ring: RingSpec): bool
     scratch.cacheGroundCircM === ring.circumferenceM &&
     scratch.cacheGroundWidthM === ring.widthM &&
     scratch.cacheGroundEnds === (ring.ends ?? '') &&
-    scratch.cacheGroundBands === (ring.bands ?? 0) &&
-    scratch.cacheGroundGenerator === (ring.generator ?? '') &&
+    scratch.cacheGroundBands === meadowButterfliesOneillBandPairCount(ring) &&
+    scratch.cacheGroundGenerator === normalizeGeneratorId(ring.generator) &&
     scratch.cacheGroundCondition === (ring.condition ?? '')
   );
 }
@@ -339,8 +395,8 @@ function sameCellRing(scratch: MeadowButterfliesScratch, ring: RingSpec): boolea
     scratch.cacheCellCircM === ring.circumferenceM &&
     scratch.cacheCellWidthM === ring.widthM &&
     scratch.cacheCellEnds === (ring.ends ?? '') &&
-    scratch.cacheCellBands === (ring.bands ?? 0) &&
-    scratch.cacheCellGenerator === (ring.generator ?? '') &&
+    scratch.cacheCellBands === meadowButterfliesOneillBandPairCount(ring) &&
+    scratch.cacheCellGenerator === normalizeGeneratorId(ring.generator) &&
     scratch.cacheCellCondition === (ring.condition ?? '')
   );
 }
@@ -357,6 +413,9 @@ export function resolveMeadowButterfliesAglM(
   scratch: MeadowButterfliesScratch,
   heightSampler: MeadowButterfliesHeightSampler = defaultMeadowButterfliesHeightSampler,
 ): number {
+  if (!Number.isFinite(camAbsS) || !Number.isFinite(camU) || !Number.isFinite(camHM)) {
+    return Number.POSITIVE_INFINITY;
+  }
   const circumferenceM = ring.circumferenceM;
   let needsGroundProbe = !scratch.cacheCamGroundValid || !sameGroundRing(scratch, ring);
   if (!needsGroundProbe && Number.isFinite(circumferenceM) && circumferenceM > 0) {
@@ -375,8 +434,8 @@ export function resolveMeadowButterfliesAglM(
     scratch.cacheGroundCircM = ring.circumferenceM;
     scratch.cacheGroundWidthM = ring.widthM;
     scratch.cacheGroundEnds = ring.ends ?? '';
-    scratch.cacheGroundBands = ring.bands ?? 0;
-    scratch.cacheGroundGenerator = ring.generator ?? '';
+    scratch.cacheGroundBands = meadowButterfliesOneillBandPairCount(ring);
+    scratch.cacheGroundGenerator = normalizeGeneratorId(ring.generator);
     scratch.cacheGroundCondition = ring.condition ?? '';
     scratch.cacheCamGroundValid = true;
   }
@@ -410,7 +469,12 @@ export function packMeadowButterfliesInto(
   }
 
   const circumferenceM = ring.circumferenceM;
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0
+  ) {
     return writeMbPackResult(resultOut, 0, false, 'no-meadow');
   }
 
@@ -427,12 +491,13 @@ export function packMeadowButterfliesInto(
     scratch.cacheCellU === camCellU;
 
   if (!cacheHit) {
+    const genId = normalizeGeneratorId(ring.generator);
     scratch.cacheCellSeed = ring.seed;
     scratch.cacheCellCircM = ring.circumferenceM;
     scratch.cacheCellWidthM = ring.widthM;
     scratch.cacheCellEnds = ring.ends ?? '';
-    scratch.cacheCellBands = ring.bands ?? 0;
-    scratch.cacheCellGenerator = ring.generator ?? '';
+    scratch.cacheCellBands = meadowButterfliesOneillBandPairCount(ring);
+    scratch.cacheCellGenerator = genId;
     scratch.cacheCellCondition = ring.condition ?? '';
     scratch.cacheCellS = camCellS;
     scratch.cacheCellU = camCellU;
@@ -444,7 +509,6 @@ export function packMeadowButterfliesInto(
     const seedBig = (BigInt.asUintN(64, ring.seed) * 0x2545f4914f6cdd1dn) & MASK64;
     const probeStep = 4.0;
     const invTwoStep = 1 / (2 * probeStep);
-    const genId = ring.generator ?? 'ring-v1';
     const isLush = LUSH_MEADOW_GENERATORS.has(genId) || genId === '';
     const spawnThreshold = isLush ? 0.78 : 0.62;
     const maxPerCell = isLush ? 4 : 3;

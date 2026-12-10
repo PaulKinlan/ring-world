@@ -61,8 +61,10 @@ function mix32(x: number): number {
 }
 
 function initState(nameSeed: number): number {
-  // Collapse -0 and NaN to +0 so equivalent/non-numeric seeds map deterministically.
-  seedView.setFloat64(0, nameSeed === 0 || Number.isNaN(nameSeed) ? 0 : nameSeed, true);
+  // Collapse -0, NaN, and non-numeric seeds to +0 so equivalent/non-numeric seeds map deterministically.
+  const normalized =
+    typeof nameSeed !== 'number' || nameSeed === 0 || Number.isNaN(nameSeed) ? 0 : nameSeed;
+  seedView.setFloat64(0, normalized, true);
   const lo = seedView.getUint32(0, true);
   const hi = seedView.getUint32(4, true);
   return mix32(lo ^ Math.imul(hi ^ 0x9e3779b9, 0x85ebca6b) ^ 0x517cc1b7);

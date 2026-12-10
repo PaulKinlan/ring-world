@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
-import { buildWorldGeneratorCatalog } from './catalog.ts';
+import {
+  buildSignedSharedWorldJoinUrl,
+  buildWorldGeneratorCatalog,
+  CURATED_MCP_GENERATOR_PROFILES,
+  extractSafeSharedWorldCoordinateTail,
+  hasCuratedMcpGeneratorProfile,
+  resolveMcpGeneratorProfile,
+} from './catalog.ts';
 import { normalizeOptionBBandPairs } from './compare-brief.ts';
 import {
   classifyHabitatStrip,
@@ -10,6 +17,7 @@ import {
 } from './habitat.ts';
 import { handleMcp } from './handler.ts';
 import { buildHabitatProfile } from './profile.ts';
+import { recommendRenderFlagsForSpec } from './vista-profile.ts';
 import { classifyWorldActivityMilestone, resolveOptionBSafePos } from './world-activity.ts';
 import { resolveRingRuntime } from './world-session.ts';
 
@@ -611,6 +619,115 @@ describe('Remote MCP v5 — list_world_activity tool, activity resource & join-l
     expect(templatesBody.result.resourceTemplates).toHaveLength(5);
     expect(templatesBody.result.resourceTemplates.some((t) => t.description.includes('22+'))).toBe(
       false,
+    );
+  });
+
+  it('v11 covers 26/26 curated WASM generators + 27+ fallback, hosted /health build metadata on GET /mcp & initialize, and signed /w/<ring>/<sector>/<x>,<y> join URLs', async () => {
+    // 1. 100% (26/26) curated WASM coverage + prototype-safe Object.hasOwn + 27+ fallback.
+    const catalog = buildWorldGeneratorCatalog();
+    expect(catalog.generators.length).toBeGreaterThanOrEqual(26);
+    expect(Object.keys(CURATED_MCP_GENERATOR_PROFILES).length).toBe(26);
+    for (const entry of catalog.generators) {
+      expect(hasCuratedMcpGeneratorProfile(entry.id)).toBe(true);
+      expect(entry.curated).toBe(true);
+      expect(entry.wasmAccelerated).toBe(true);
+      expect(entry.recommendedRenderFlags.length).toBeGreaterThanOrEqual(2);
+    }
+    expect(hasCuratedMcpGeneratorProfile('bioluminescent-fjords-v1')).toBe(true);
+    expect(hasCuratedMcpGeneratorProfile('redwood-calderas-v1')).toBe(true);
+    expect(hasCuratedMcpGeneratorProfile('toString')).toBe(false);
+    expect(hasCuratedMcpGeneratorProfile('__proto__')).toBe(false);
+
+    const custom27 = resolveMcpGeneratorProfile('custom-ring-27-v1');
+    expect(custom27.curated).toBe(false);
+    expect(custom27.wasmAccelerated).toBe(false);
+    expect(custom27.archetype).toBe('custom-worldgen');
+    expect(custom27.recommendedRenderFlags).toEqual(['living-explore']);
+
+    // Curated render flags cover newest 26/26 generators cleanly.
+    expect(recommendRenderFlagsForSpec('bioluminescent-fjords-v1', 'rim', 0)).toContain(
+      'kelp-forest',
+    );
+    expect(recommendRenderFlagsForSpec('redwood-calderas-v1', 'rim', 0)).toContain('canopy-mist');
+
+    // 2. Signed-coordinate `/w/<ring>/<sector>/<x>,<y>` preservation (incl. negative x & x,y) + traversal/`--` rejection.
+    expect(extractSafeSharedWorldCoordinateTail('/r/delvor-furraszen/ba-bil/-2.5,1')).toBe(
+      '/ba-bil/-2.5,1',
+    );
+    expect(extractSafeSharedWorldCoordinateTail('/w/kulnon-berosrus/ba-bil/-127.501,-11.763')).toBe(
+      '/ba-bil/-127.501,-11.763',
+    );
+    expect(extractSafeSharedWorldCoordinateTail('/r/amber-hollow/../admin')).toBe('');
+    expect(extractSafeSharedWorldCoordinateTail('/r/amber-hollow/--flag-inject')).toBe('');
+    expect(
+      buildSignedSharedWorldJoinUrl({
+        origin: 'https://arcward.app',
+        ringKey: 'delvor-furraszen',
+        pathname: '/r/delvor-furraszen/ba-bil/-2.5,1',
+        search: '?gen=bioluminescent-fjords-v1&flags=live-presence,shared-edits',
+      }),
+    ).toBe(
+      'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1?gen=bioluminescent-fjords-v1&flags=live-presence,shared-edits',
+    );
+    expect(buildSignedSharedWorldJoinUrl({ ringKey: '../evil' })).toBeNull();
+
+    // 3. Hosted build/commit metadata (matching #3699 GET /health) exposed on GET /mcp and initialize.
+    const commit = 'ecdebb60b86525779050b9d293c031ca3094b61f';
+    const env = {
+      ...makeEnv(makeMockActivityDb({ sharedEdits: [], worldOps: [] })),
+      BUILD_COMMIT_SHA: commit,
+      BUILD_BRANCH: 'main',
+      BUILD_BUILT_AT: '2026-12-10T05:15:00Z',
+    } as Env;
+
+    const getRes = await handleMcp(new Request('https://arcward.app/mcp', { method: 'GET' }), env);
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as {
+      healthEndpoint: string;
+      build: {
+        commit: string | null;
+        shortCommit: string | null;
+        commitUrl: string | null;
+        branch: string | null;
+        builtAt: string | null;
+      };
+      worldgen: {
+        registeredGeneratorsCount: number;
+        curatedProfileCount: number;
+        allRegisteredCurated: boolean;
+        wasmAcceleratedCount: number;
+      };
+    };
+    expect(getBody.healthEndpoint).toBe('/health');
+    expect(getBody.build).toEqual({
+      commit,
+      shortCommit: 'ecdebb60',
+      commitUrl: `https://github.com/PaulKinlan/ring-world/commit/${commit}`,
+      branch: 'main',
+      builtAt: '2026-12-10T05:15:00Z',
+    });
+    expect(getBody.worldgen.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
+    expect(getBody.worldgen.curatedProfileCount).toBe(26);
+    expect(getBody.worldgen.allRegisteredCurated).toBe(true);
+    expect(getBody.worldgen.wasmAcceleratedCount).toBeGreaterThanOrEqual(26);
+
+    const initRes = await handleMcp(
+      rpcReq('initialize', { clientInfo: { name: 'test-client', version: '1.0' } }),
+      env,
+    );
+    expect(initRes.status).toBe(200);
+    const initBody = (await initRes.json()) as {
+      result: {
+        serverInfo: {
+          name: string;
+          version: string;
+          build: { shortCommit: string | null; commitUrl: string | null };
+        };
+      };
+    };
+    expect(initBody.result.serverInfo.build.shortCommit).toBe('ecdebb60');
+    expect(initBody.result.serverInfo.build.commitUrl).toBe(
+      `https://github.com/PaulKinlan/ring-world/commit/${commit}`,
     );
   });
 });

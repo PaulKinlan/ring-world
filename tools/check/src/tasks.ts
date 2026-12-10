@@ -18,6 +18,10 @@ export interface Task {
 
 const REQUIRED_SECTIONS = ['## Goal'];
 
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 export function readTasks(root: string): { tasks: Task[]; errors: string[] } {
   const dir = join(root, 'docs', 'tasks');
   const errors: string[] = [];
@@ -27,7 +31,7 @@ export function readTasks(root: string): { tasks: Task[]; errors: string[] } {
     if (!file.endsWith('.md') || file === 'README.md') continue;
     const where = `docs/tasks/${file}`;
     const raw = readFileSync(join(dir, file), 'utf8');
-    const m = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(raw);
+    const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(raw);
     if (!m) {
       errors.push(`${where}: missing front matter between --- lines`);
       continue;
@@ -45,30 +49,62 @@ export function readTasks(root: string): { tasks: Task[]; errors: string[] } {
       errors.push(`${where}: front matter must be a list of key: value fields`);
       continue;
     }
-    const t = fm as unknown as Task;
     const id = file.slice(0, -3);
-    if (t.id !== id) errors.push(`${where}: id '${String(t.id)}' must match the file name '${id}'`);
+    const rawId = ownField(fm, 'id');
+    const rawTitle = ownField(fm, 'title');
+    const rawMilestone = ownField(fm, 'milestone');
+    const rawWave = ownField(fm, 'wave');
+    const rawPkg = ownField(fm, 'package');
+    const rawOwns = ownField(fm, 'owns');
+    const rawDeps = ownField(fm, 'depends_on');
+    const rawCritical = ownField(fm, 'critical_path');
+    const rawSize = ownField(fm, 'size');
+    const rawDesign = ownField(fm, 'design');
+
+    if (rawId !== id)
+      errors.push(`${where}: id '${String(rawId)}' must match the file name '${id}'`);
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) errors.push(`${where}: id must be kebab-case`);
-    if (typeof t.title !== 'string' || !t.title) errors.push(`${where}: title is required`);
-    if (typeof t.milestone !== 'string') errors.push(`${where}: milestone is required`);
-    if (!Number.isInteger(t.wave) || t.wave < 0)
+    if (typeof rawTitle !== 'string' || !rawTitle.trim())
+      errors.push(`${where}: title is required`);
+    if (typeof rawMilestone !== 'string' || !rawMilestone.trim())
+      errors.push(`${where}: milestone is required`);
+    if (typeof rawWave !== 'number' || !Number.isInteger(rawWave) || rawWave < 0)
       errors.push(`${where}: wave must be a whole number`);
-    if (typeof t.package !== 'string') errors.push(`${where}: package is required`);
-    if (!Array.isArray(t.owns) || t.owns.length === 0)
-      errors.push(`${where}: owns must list files or folders`);
-    if (!Array.isArray(t.depends_on) || t.depends_on.some((d) => typeof d !== 'string')) {
+    if (typeof rawPkg !== 'string' || !rawPkg.trim()) errors.push(`${where}: package is required`);
+    const validOwns =
+      Array.isArray(rawOwns) &&
+      rawOwns.length > 0 &&
+      rawOwns.every((o): o is string => typeof o === 'string' && o.trim().length > 0);
+    if (!validOwns) errors.push(`${where}: owns must list files or folders`);
+    let dependsOn: string[] = [];
+    if (!Array.isArray(rawDeps) || rawDeps.some((d) => typeof d !== 'string')) {
       errors.push(`${where}: depends_on must be a list of task ids (may be empty)`);
-      t.depends_on = [];
+    } else {
+      dependsOn = rawDeps as string[];
     }
-    if (typeof t.critical_path !== 'boolean')
+    if (typeof rawCritical !== 'boolean')
       errors.push(`${where}: critical_path must be true or false`);
-    if (!['S', 'M', 'L'].includes(t.size)) errors.push(`${where}: size must be S, M or L`);
-    if ('status' in fm)
+    if (rawSize !== 'S' && rawSize !== 'M' && rawSize !== 'L')
+      errors.push(`${where}: size must be S, M or L`);
+    if (Object.hasOwn(fm, 'status'))
       errors.push(`${where}: no status field; status lives on the issue and the PR`);
     for (const s of REQUIRED_SECTIONS) {
       if (!(m[2] ?? '').includes(s)) errors.push(`${where}: missing section '${s}'`);
     }
-    tasks.push(t);
+    tasks.push({
+      id: typeof rawId === 'string' ? rawId : id,
+      title: typeof rawTitle === 'string' ? rawTitle : '',
+      milestone: typeof rawMilestone === 'string' ? rawMilestone : '',
+      wave: typeof rawWave === 'number' && Number.isInteger(rawWave) ? rawWave : 0,
+      package: typeof rawPkg === 'string' ? rawPkg : '',
+      owns: validOwns ? (rawOwns as string[]) : [],
+      depends_on: dependsOn,
+      critical_path: rawCritical === true,
+      size: rawSize === 'S' || rawSize === 'M' || rawSize === 'L' ? rawSize : 'M',
+      design: Array.isArray(rawDesign)
+        ? rawDesign.filter((d): d is string => typeof d === 'string')
+        : [],
+    });
   }
   const ids = new Set(tasks.map((t) => t.id));
   for (const t of tasks) {

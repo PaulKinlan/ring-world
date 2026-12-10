@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { GEAR_HUD_CSS } from './panel.ts';
 import {
   formatGearPillLabel,
   GEAR_ACTIONS,
@@ -107,5 +108,44 @@ describe('ui-gear types & helpers', () => {
     expect(weird.beacons[0]?.radiusM).toBe(1);
     expect(weird.beacons[0]?.deployedAtTimeS).toBe(0);
     expect(formatGearPillLabel(weird)).toBe('Gear · Jacket · 1/16');
+
+    // Reject prototype-inherited keys & control chars.
+    const protoDetail = Object.create({
+      active: true,
+      equippedSuit: 'pressurized-rim-suit',
+      unlockedSuitTiers: ['pressurized-rim-suit'],
+      beacons: [{ id: 'proto-b', label: 'Proto' }],
+    });
+    const normProto = normalizeGearHudDetail(protoDetail);
+    expect(normProto.active).toBe(false);
+    expect(normProto.equippedSuit).toBe('none');
+    expect(normProto.beacons).toEqual([]);
+    expect(formatGearPillLabel(protoDetail)).toBe('Gear · Gear');
+    expect(formatGearPillLabel([] as never)).toBe('Gear · Jacket');
+
+    const ctrlBeacons = normalizeGearHudDetail({
+      active: true,
+      activeBeaconId: `${String.fromCharCode(0x00)}b-1\n`,
+      beacons: [
+        {
+          id: `${String.fromCharCode(0x00)}b-1\n`,
+          label: `Camp${String.fromCharCode(0x7f, 0x85)}North`,
+          ringKey: `R1${String.fromCharCode(0x07)}`,
+        },
+      ],
+    });
+    expect(ctrlBeacons.activeBeaconId).toBe('b-1');
+    expect(ctrlBeacons.beacons[0]?.label).toBe('CampNorth');
+    expect(ctrlBeacons.beacons[0]?.ringKey).toBe('R1');
+  });
+
+  it('ships complete 5-selector Clean View & 100dvw clamp CSS without !important', () => {
+    expect(GEAR_HUD_CSS).not.toContain('!important');
+    expect(GEAR_HUD_CSS).toContain('html.aw-clean .aw-panel.aw-p-gear');
+    expect(GEAR_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-gear');
+    expect(GEAR_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-gear');
+    expect(GEAR_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-gear');
+    expect(GEAR_HUD_CSS).toContain('.aw-clean .aw-panel.aw-p-gear');
+    expect(GEAR_HUD_CSS).toContain('100dvw');
   });
 });

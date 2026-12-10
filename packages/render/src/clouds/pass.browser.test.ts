@@ -264,11 +264,17 @@ function writeTestFrameUniforms(
   sunDir: readonly [number, number, number],
   frameIndex: number,
   prevVpOverride?: Float64Array,
+  overrides?: {
+    sunVis?: number;
+    sunColor?: readonly [number, number, number];
+  },
 ): Float64Array {
   const vp = viewProjection(0, pitch, Math.PI / 3, width / height, mat4());
   const invVp = mat4();
   invert(vp, invVp);
   const f32 = new Float32Array(FRAME_UNIFORM_FLOATS);
+  const sunVis = overrides?.sunVis ?? 1;
+  const sc = overrides?.sunColor ?? [1, 0.9, 0.84];
   writeFrameUniforms(
     {
       viewProj: vp,
@@ -277,8 +283,8 @@ function writeTestFrameUniforms(
       originToCamera: [0, 0, 0, 50],
       ring: [ring.radiusM, ring.widthM, ring.rimWallHeightM, ring.gravityG],
       cameraRing: [0, 0, 50, 0],
-      sunDir: [sunDir[0], sunDir[1], sunDir[2], 1],
-      sunColor: [1, 0.9, 0.84, ring.star.angularRadiusRad],
+      sunDir: [sunDir[0], sunDir[1], sunDir[2], sunVis],
+      sunColor: [sc[0], sc[1], sc[2], ring.star.angularRadiusRad],
       light: new Float32Array(LIGHT_BLOCK_FLOATS),
       viewport: [width, height, 1 / width, 1 / height],
       time: [43_200, 0.5, frameIndex, 1],
@@ -901,7 +907,7 @@ fn main() {
     const prevCamPitch = ctx.view.pitch;
     ctx.view.h = 4500;
     ctx.view.pitch = -0.45;
-    ctx.quality = 'high';
+    ctx.quality = software ? 'low' : 'high';
     pass.resetHistory();
     writeTestFrameUniforms(device, harness.frameBuf, ring, W, H, -0.45, [0.2, 0.0, 0.98], 280);
     {
@@ -928,7 +934,7 @@ fn main() {
 
     // Explicit null pins standalone fallback even while atmosphere-hifi remains in ctx.passes.
     pass.setAtmosphereResources(null);
-    ctx.quality = 'high';
+    ctx.quality = software ? 'low' : 'high';
     ctx.timeS = prevTimeS;
     renderOne(29, [0, W, 0, 0], [0, 0]);
     expect(pass.stats.usingHifiAtmosphere).toBe(false);
@@ -979,6 +985,7 @@ fn main() {
 
     const terrain = new TerrainPass({ initialQuality: 'low' });
     const clouds = new CloudsPass({
+      ...(tier.software ? { noise: { shapeSize: 32, detailSize: 16, weatherSize: 64 } } : {}),
       layer: { baseM: 1500, topM: 4000, coverage: 1, density: 1 },
     });
     clouds.enabled = false;
@@ -1100,7 +1107,9 @@ fn main() {
     const gpu = await createGpu();
     const software = isSoftwareWebGpuAdapter(gpu);
     const { device } = gpu;
-    const pass = new CloudsPass();
+    const pass = new CloudsPass(
+      software ? { noise: { shapeSize: 32, detailSize: 16, weatherSize: 64 } } : {},
+    );
     const ring = skyPresetById('tuned').spec;
     const wA = software ? 64 : 128;
     const hA = software ? 36 : 72;
@@ -1349,6 +1358,7 @@ fn main() {
       device.pushErrorScope('validation');
       await pass.init(device, ring);
       expect(pass.usingF16).toBe(supportsF16);
+      expect(pass.lastUsedF16).toBe(supportsF16);
       expect(pass.reducedMotion).toBe(true);
 
       // Look directly toward the star through thin sunlit cloud rims (high forward scatter mu -> 1).
@@ -1401,6 +1411,74 @@ fn main() {
       renderFrame(43_260, 3);
       const frameB = await readRgba16fTex(device, targets.color, width, height);
 
+      // Steady-state reducedMotion frame skips uniform writeBuffer cleanly (0 bytes uploaded).
+      renderFrame(43_260.016, 4);
+      renderFrame(43_260.032, 5);
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // Extreme 1e6 star radiance + poisoned NaN/+Inf sunColor & sunDir.w must never produce NaN/Inf
+      // or f16 +Inf * 0 black squares on Apple Metal 3 fast-math.
+      for (const [label, overrides] of [
+        ['extreme-1e6', { sunColor: [1e6, 8e5, 6e5] as const, sunVis: 1 }],
+        [
+          'poisoned-nan-inf',
+          {
+            sunColor: [Number.NaN, Number.POSITIVE_INFINITY, -10] as const,
+            sunVis: Number.NaN,
+          },
+        ],
+      ] as const) {
+        writeTestFrameUniforms(
+          device,
+          targets.frameBuf,
+          ring,
+          width,
+          height,
+          pitch,
+          sunForward,
+          6,
+          undefined,
+          overrides,
+        );
+        const enc = device.createCommandEncoder();
+        targets.fill(enc, [0.05, 0.1, 0.24, 1], [0, 0, 0, 0], [0, 0]);
+        pass.encode({
+          encoder: enc,
+          colorView: targets.colorView,
+          depthView: targets.depthView,
+          frameUniforms: targets.frameBuf,
+          ring,
+          view: { ...emptyViewState(), h: 50, pitch, fovRad: Math.PI / 3 },
+          origin: { absS: 0, u: 0, h: 50 },
+          width,
+          height,
+          timeS: 43_260.048,
+          quality: qualityTier,
+          frameSeq: 6,
+        } as never);
+        device.queue.submit([enc.finish()]);
+        const px = await readRgba16fTex(device, targets.color, width, height);
+        let maxP = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          const r = px[i] ?? 0;
+          const g = px[i + 1] ?? 0;
+          const b = px[i + 2] ?? 0;
+          expect(Number.isFinite(r) && r >= 0, `${label} r@${i}=${r}`).toBe(true);
+          expect(Number.isFinite(g) && g >= 0, `${label} g@${i}=${g}`).toBe(true);
+          expect(Number.isFinite(b) && b >= 0, `${label} b@${i}=${b}`).toBe(true);
+          if (r > maxP) maxP = r;
+          if (g > maxP) maxP = g;
+          if (b > maxP) maxP = b;
+        }
+        expect(maxP, `${label} maxChan=${maxP}`).toBeLessThanOrEqual(CLOUD_HDR_CAP + 0.3);
+        if (label === 'extreme-1e6') {
+          expect(
+            maxP,
+            'extreme-1e6 must preserve sunlit HDR clouds rather than black-bleed',
+          ).toBeGreaterThan(1.0);
+        }
+      }
+
       let frozenDiffs = 0;
       let maxChan = 0;
       let brightSum = 0;
@@ -1449,6 +1527,8 @@ fn main() {
     } finally {
       pass.destroy();
       expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
       targets.destroy();
       device.destroy();

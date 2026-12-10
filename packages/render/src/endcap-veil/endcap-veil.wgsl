@@ -45,17 +45,28 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   out.ray = ev.camFwd.xyz
     + ev.camRight.xyz * (p.x * ev.camRight.w)
     + ev.camUp.xyz * (p.y * ev.camFwd.w);
-  let animPhase = ev.params.x;
-  let seedPhase = ev.params.y;
+  let animPhase = select(0.0, ev.params.x, ev.params.x >= -1e9 && ev.params.x <= 1e9);
+  let seedPhase = select(0.0, ev.params.y, ev.params.y >= -1e9 && ev.params.y <= 1e9);
+  let safeStrength = select(0.0, clamp(ev.sunDir.w, 0.0, 4.0), ev.sunDir.w >= 0.0);
   let spokeOff = animPhase * 0.25 + seedPhase;
   let mistOff = fract((-animPhase * 0.35 + seedPhase) * EV_INV_TWO_PI) * EV_TWO_PI;
   out.animData = vec4<ev_f>(
     ev_f(cos(spokeOff)),
     ev_f(sin(spokeOff)),
     ev_f(mistOff),
-    ev_f(ev.sunDir.w),
+    ev_f(safeStrength),
   );
   return out;
+}
+
+// Metal-3-fast-math-safe ordered-comparison NaN/Inf stripping + hue-preserving HDR peak cap.
+fn clampEndcapVeilHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.0, min(maxHdr, 64.0), maxHdr >= 0.0);
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let safe = min(nonNeg, vec3<f32>(1e20));
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
 }
 
 struct EvEndcapHit {
@@ -179,14 +190,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let atmoDensity = ev.cyl1.y;
-  let goldenFactor = ev.cyl1.w;
+  let atmoDensity = clamp(select(0.0, ev.cyl1.y, ev.cyl1.y >= 0.0), 0.0, 4.0);
+  let goldenFactor = clamp(select(0.0, ev.cyl1.w, ev.cyl1.w >= 0.0), 0.0, 1.0);
   let maxHdr = ev.params.z;
-  let hubGain = ev.screen.z;
+  let hubGain = clamp(select(0.0, ev.screen.z, ev.screen.z >= 0.0), 0.0, 4.0);
 
   // 1. Long-axis Rayleigh/Mie atmospheric depth veil across the end-cap hemisphere.
-  let rimBias = ev_f(smoothstep(0.12, 0.96, hit.rNorm));
-  let opticalDepth = clamp(ev_f(hit.tRadius * atmoDensity) * (ev_f(0.14) + ev_f(0.24) * rimBias), ev_f(0.0), ev_f(5.5));
+  // Compute optical depth in f32 before casting to ev_f so extreme tRadius never overflows f16 (>65504).
+  let rimBiasF = smoothstep(0.12, 0.96, hit.rNorm);
+  let rimBias = ev_f(rimBiasF);
+  let opticalDepthF = clamp(hit.tRadius * atmoDensity * (0.14 + 0.24 * rimBiasF), 0.0, 5.5);
+  let opticalDepth = ev_f(opticalDepthF);
   let veilTrans = ev_f(1.0) - exp2(-opticalDepth * ev_f(EV_LOG2E));
   let strata = ev_f(0.91 + 0.09 * sin(hit.rNorm * 16.0 + f32(in.animData.z)));
 
@@ -203,22 +217,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let veilLum = ev_f(0.105) * veilTrans * strata * sunSideBoost;
 
   // 2. Concentric axial-hub sunlight glow centered on the spin axis (`rNorm = 0`).
-  let r16 = ev_f(hit.rNorm);
-  let r2 = r16 * r16;
-  let hubAureole = exp2(-r2 * ev_f(5.0 * EV_LOG2E));
+  // Clamp high-gain exp2 exponents in f32 before ev_f casts to prevent f16 overflow / precision loss.
+  let rF = hit.rNorm;
+  let r2F = rF * rF;
+  let hubAureole = exp2(ev_f(-min(r2F * (5.0 * EV_LOG2E), 40.0)));
   var hubCore: ev_f = ev_f(0.0);
-  if (r2 < ev_f(0.48)) {
-    hubCore = exp2(-r2 * ev_f(30.0 * EV_LOG2E));
+  if (r2F < 0.48) {
+    hubCore = exp2(ev_f(-min(r2F * (30.0 * EV_LOG2E), 40.0)));
   }
-  let dr1 = r16 - ev_f(0.14);
+  let dr1F = rF - 0.14;
   var hubRing1: ev_f = ev_f(0.0);
-  if (abs(dr1) < ev_f(0.13)) {
-    hubRing1 = exp2(-(dr1 * dr1) * ev_f(850.0 * EV_LOG2E));
+  if (abs(dr1F) < 0.13) {
+    hubRing1 = exp2(ev_f(-min((dr1F * dr1F) * (850.0 * EV_LOG2E), 40.0)));
   }
-  let dr2 = r16 - ev_f(0.26);
+  let dr2F = rF - 0.26;
   var hubRing2: ev_f = ev_f(0.0);
-  if (abs(dr2) < ev_f(0.20)) {
-    hubRing2 = exp2(-(dr2 * dr2) * ev_f(380.0 * EV_LOG2E));
+  if (abs(dr2F) < 0.20) {
+    hubRing2 = exp2(ev_f(-min((dr2F * dr2F) * (380.0 * EV_LOG2E), 40.0)));
   }
 
   // Exact cos(6 * atan2(qx, -qz) + off) via complex 6th power (eliminates atan2 and FS cos).
@@ -233,7 +248,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let spokeCos = c6 * in.animData.x - s6 * in.animData.y;
   let hubSpokes = ev_f(0.84) + ev_f(0.16) * spokeCos;
 
-  let hubPathFactor = ev_f(0.45) + ev_f(0.55) * (ev_f(1.0) - exp2(ev_f(-hit.tRadius * (0.32 * EV_LOG2E * atmoDensity))));
+  let hubPathExpF = min(max(hit.tRadius * (0.32 * EV_LOG2E * atmoDensity), 0.0), 40.0);
+  let hubPathFactor = ev_f(0.45) + ev_f(0.55) * (ev_f(1.0) - exp2(ev_f(-hubPathExpF)));
   let hubLum =
     ev_f(hubGain) *
     hubPathFactor *
@@ -246,7 +262,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   );
 
   let combined16 = veilTint * veilLum + hubTint * hubLum;
-  let scaled = combined16 * (in.animData.w * ev_f(edgeFade));
-  let capped = min(max(scaled, ev_vec3(ev_f(0.0))), ev_vec3(ev_f(maxHdr)));
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  let scaledF = vec3<f32>(combined16) * (f32(in.animData.w) * edgeFade);
+  let capped = clampEndcapVeilHdr(scaledF, maxHdr);
+  return vec4<f32>(capped, 0.0);
 }

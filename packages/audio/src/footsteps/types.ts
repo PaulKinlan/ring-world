@@ -134,6 +134,9 @@ export function advanceFootstepCadence(
   state: FootstepCadenceState,
   input: FootstepCadenceInput,
 ): FootstepTrigger | null {
+  if (!state || typeof state !== 'object' || !input || typeof input !== 'object') {
+    return null;
+  }
   const dtS = Number.isFinite(input.dtS) && input.dtS > 0 ? Math.min(input.dtS, 0.5) : 0;
   const speed = Number.isFinite(input.horizontalSpeedMps)
     ? Math.min(1e6, Math.max(0, input.horizontalSpeedMps))
@@ -171,7 +174,7 @@ export function advanceFootstepCadence(
       if (state.distanceAccumM >= strideM) {
         const rem = state.distanceAccumM % strideM;
         state.distanceAccumM = Number.isFinite(rem) ? rem : 0;
-        const foot = state.nextFoot;
+        const foot = state.nextFoot === 1 ? 1 : -1;
         state.nextFoot = foot === -1 ? 1 : -1;
         const intensity = clamp01(0.24 + 0.66 * clamp01(speed / 10));
         trigger = {

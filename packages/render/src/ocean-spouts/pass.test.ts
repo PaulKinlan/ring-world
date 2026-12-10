@@ -4,14 +4,17 @@
 // deep-ocean `bedH <= -14.0 m` vs shallow reef & dry land exclusion, periodic 12-22 s surfacing
 // cycle progression, wrap-safety across `s = 0 / C`, O'Neill Option B window-strip exclusion,
 // HiFi-TAA `640×360` coalesced viewport, warm-frame `0`-probe per-cell cache, and Rule-9 CPU budget.
-import { emptyViewState, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { emptyViewState, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createOceanSpoutsPass, {
   buildOceanSpoutsShaderWgsl,
+  deviceHasShaderF16,
   flag,
+  OCEAN_SPOUTS_HDR_CAP,
+  OCEAN_SPOUTS_SHADER_F16_WGSL,
   OCEAN_SPOUTS_SHADER_WGSL,
   OceanSpoutsPass,
 } from './pass.ts';
@@ -20,10 +23,12 @@ import {
   createOceanSpoutsScratch,
   evaluatePodCyclePhase,
   isSpoutInOneillWindow,
+  isSpoutPosInOneillWindow,
   OCEAN_SPOUTS_FLAG,
   OCEAN_SPOUTS_FROZEN_TIME_S,
   OCEAN_SPOUTS_INSTANCE_FLOATS,
   OCEAN_SPOUTS_PASS_ORDER,
+  oceanSpoutsOneillBandPairCount,
   oceanSpoutsSkipReason,
   packOceanSpoutsInto,
 } from './placement.ts';
@@ -100,16 +105,33 @@ describe('OceanSpoutsPass (Node)', () => {
     expect(pass.order).toBe(288);
 
     const f32Wgsl = OCEAN_SPOUTS_SHADER_WGSL;
-    const f16Wgsl = buildOceanSpoutsShaderWgsl(true);
+    const f16Wgsl = OCEAN_SPOUTS_SHADER_F16_WGSL;
+    expect(f16Wgsl).toBe(buildOceanSpoutsShaderWgsl(true));
+    expect(OCEAN_SPOUTS_HDR_CAP).toBe(1.45);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('@location(3) animPhase: f32');
     expect(f16Wgsl).toContain('let phasePeriod = 31.41592653589793;');
-    expect(f32Wgsl).toContain('cylinderCamRelPos(');
-    expect(f32Wgsl).not.toContain('discard;');
-    expect(f16Wgsl).not.toContain('discard;');
-    expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
-    expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      const code = src.replace(/\/\/[^\n]*/g, '');
+      expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('const OS_HDR_CAP: f32 = 1.45;');
+      expect(code).toContain('fn clampOceanSpoutHdr(');
+      expect(code).toContain('vec3<f32>(64.0)');
+      expect(code).not.toContain('discard;');
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(code).not.toMatch(/\bmeta\s*:/);
+      const smoothsteps = code.matchAll(
+        /\bsmoothstep\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      );
+      for (const m of smoothsteps) {
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        expect(lo).toBeLessThan(hi);
+      }
+    }
   });
 
   it('maintains smooth phase progression at high session timeS = 43_200 without f16 quantization freeze', async () => {
@@ -262,6 +284,55 @@ describe('OceanSpoutsPass (Node)', () => {
     expect(
       packOceanSpoutsInto(cyl, landCenterS, 0, OCEAN_SPOUTS_FROZEN_TIME_S, deepOcean, scratch),
     ).toBeGreaterThanOrEqual(4);
+
+    // Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted `bands`)
+    // normalizes to 3 land+window pairs and invalidates cached Option A pods cleanly.
+    const defaultedCyl: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const oddCyl: RingSpec = { ...cyl, bands: 3 };
+    const optionACyl: RingSpec = { ...cyl, bands: 1, generator: 'oneill-banded-v1' };
+    expect(oceanSpoutsOneillBandPairCount(cyl)).toBe(3);
+    expect(oceanSpoutsOneillBandPairCount(oddCyl)).toBe(3);
+    expect(oceanSpoutsOneillBandPairCount(defaultedCyl)).toBe(3);
+    expect(oceanSpoutsOneillBandPairCount(optionACyl)).toBe(0);
+    expect(oceanSpoutsOneillBandPairCount(ring)).toBe(0);
+    expect(isSpoutInOneillWindow(defaultedCyl, windowCenterS)).toBe(true);
+    expect(isSpoutInOneillWindow(defaultedCyl, landCenterS)).toBe(false);
+
+    const winTile = Math.floor(windowCenterS / TILE_BASE_M);
+    const winRem = windowCenterS - winTile * TILE_BASE_M;
+    expect(isSpoutPosInOneillWindow(defaultedCyl, { ts0: winTile, s: winRem, u: 0, h: 0 })).toBe(
+      true,
+    );
+    expect(isSpoutPosInOneillWindow(optionACyl, { ts0: winTile, s: winRem, u: 0, h: 0 })).toBe(
+      false,
+    );
+
+    const cacheScratch = createOceanSpoutsScratch();
+    expect(
+      packOceanSpoutsInto(
+        optionACyl,
+        windowCenterS,
+        0,
+        OCEAN_SPOUTS_FROZEN_TIME_S,
+        deepOcean,
+        cacheScratch,
+      ),
+    ).toBeGreaterThanOrEqual(4);
+    expect(
+      packOceanSpoutsInto(
+        defaultedCyl,
+        windowCenterS,
+        0,
+        OCEAN_SPOUTS_FROZEN_TIME_S,
+        deepOcean,
+        cacheScratch,
+      ),
+    ).toBe(0);
+    expect(cacheScratch.lastCacheHit).toBe(false);
   });
 
   it('coalesces into sharedColorPass with HiFi-TAA internal viewport and meets CPU pack budget', async () => {
@@ -376,5 +447,85 @@ describe('OceanSpoutsPass (Node)', () => {
     standalonePass.destroy();
 
     pass.destroy();
+  });
+
+  it('guards missing standalone targets before writeBuffer, coalesces read-only depth, falls back on async rejection, and resets f16 on destroy', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice();
+    let syncCreated = 0;
+    const f16Device = {
+      ...mock.device,
+      features: new Set<string>(['shader-f16']),
+      createRenderPipeline: () => {
+        syncCreated++;
+        return {} as GPURenderPipeline;
+      },
+      createRenderPipelineAsync: async () => {
+        throw new Error('async pipeline unavailable');
+      },
+    } as unknown as GPUDevice;
+    const f32Device = { ...mock.device, features: new Set<string>() } as unknown as GPUDevice;
+
+    expect(deviceHasShaderF16(f16Device)).toBe(true);
+    expect(deviceHasShaderF16(f32Device)).toBe(false);
+    expect(deviceHasShaderF16(null)).toBe(false);
+
+    const writeSpy = vi.spyOn(f16Device.queue, 'writeBuffer');
+    const pass = createOceanSpoutsPass({
+      enabled: false,
+      reducedMotion: true,
+      heightSampler: () => -45.0,
+    });
+    expect(pass.enabled).toBe(false);
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    pass.setEnabled(true);
+    pass.setReducedMotion(false);
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.6, 0.2, 0.72] });
+    await pass.init(f16Device, ring);
+    expect(syncCreated).toBe(1);
+    expect(pass.usingF16).toBe(true);
+
+    const view = emptyViewState();
+    view.s = 4000;
+    view.u = 0;
+    view.h = 42;
+
+    const incompleteCtx: HifiFrameContext = {
+      device: f16Device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 4000, u: 0, h: 0 },
+      ring,
+      timeS: OCEAN_SPOUTS_FROZEN_TIME_S,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+    };
+
+    // Missing standalone targets/beginRenderPass skips BEFORE any GPU writeBuffer!
+    pass.encode(incompleteCtx);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-deep-water');
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    // Coalescing into read-only depth (`hasDepth: false, hasReadOnlyDepth: true`) succeeds without standalone views.
+    pass.encode({
+      ...incompleteCtx,
+      sharedColorPass: { encoder: mock.passEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(writeSpy).toHaveBeenCalled();
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

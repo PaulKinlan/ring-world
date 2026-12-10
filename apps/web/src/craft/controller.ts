@@ -39,7 +39,37 @@ export interface CraftController {
 }
 
 function isObjectRef(value: unknown): value is object {
-  return value !== null && typeof value === 'object';
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isFiniteRingPos(pos: unknown): pos is RingPos {
+  if (!isObjectRef(pos)) return false;
+  const r = pos as Record<string, unknown>;
+  return (
+    Object.hasOwn(r, 'ts0') &&
+    Object.hasOwn(r, 's') &&
+    Object.hasOwn(r, 'u') &&
+    Object.hasOwn(r, 'h') &&
+    typeof r.ts0 === 'number' &&
+    Number.isFinite(r.ts0) &&
+    typeof r.s === 'number' &&
+    Number.isFinite(r.s) &&
+    typeof r.u === 'number' &&
+    Number.isFinite(r.u) &&
+    typeof r.h === 'number' &&
+    Number.isFinite(r.h)
+  );
+}
+
+function safeReadCurrentView(
+  app: App,
+): ReturnType<NonNullable<App['readCurrentView']>> | undefined {
+  if (typeof app.readCurrentView !== 'function') return undefined;
+  try {
+    return app.readCurrentView();
+  } catch {
+    return undefined;
+  }
 }
 
 function isValidCraftTier(tier: unknown): tier is CraftTier {
@@ -96,7 +126,7 @@ export function createCraftController(app: App): CraftController {
             if (m.mode === 'walk' || m.mode === 'fly') {
               lastSimMode = m.mode;
             }
-            if (m.pos && isObjectRef(m.pos) && Number.isFinite(m.pos.h)) {
+            if (isFiniteRingPos(m.pos)) {
               lastPos = m.pos;
             }
           }
@@ -135,10 +165,7 @@ export function createCraftController(app: App): CraftController {
           lastMountedCraft = Boolean(telemetry.mounted);
           publishCraftTelemetry(app, telemetry);
 
-          const pos =
-            lastPos ??
-            (typeof app.readCurrentView === 'function' ? app.readCurrentView()?.pos : undefined) ??
-            null;
+          const pos = lastPos ?? safeReadCurrentView(app)?.pos ?? null;
           sampleWebCraftEnvelopeInto(app.spec, pos, telemetry, envelopeScratch);
           hasEnvelope = true;
           dispatchDocEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, envelopeScratch);
@@ -176,10 +203,14 @@ export function createCraftController(app: App): CraftController {
   }
 
   // Sync system reduced-motion setting on boot and on live OS preference changes.
-  const mql =
-    win && typeof win.matchMedia === 'function'
-      ? win.matchMedia('(prefers-reduced-motion: reduce)')
-      : null;
+  let mql: MediaQueryList | null = null;
+  if (win && typeof win.matchMedia === 'function') {
+    try {
+      mql = win.matchMedia('(prefers-reduced-motion: reduce)');
+    } catch {
+      mql = null;
+    }
+  }
   if (mql) {
     sendSim(app, {
       v: PROTOCOL_VERSION,
@@ -196,20 +227,24 @@ export function createCraftController(app: App): CraftController {
       }
     };
     if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', onChange);
-      stops.push(() => {
-        if (typeof mql.removeEventListener === 'function') {
-          mql.removeEventListener('change', onChange);
-        }
-      });
+      try {
+        mql.addEventListener('change', onChange);
+        const targetMql = mql;
+        stops.push(() => {
+          if (typeof targetMql.removeEventListener === 'function') {
+            targetMql.removeEventListener('change', onChange);
+          }
+        });
+      } catch {
+        // Ignore matchMedia listener failures on restricted host environments.
+      }
     }
   }
 
   return {
     setCraftTier(tier) {
       if (stopped || !isValidCraftTier(tier)) return;
-      const currentMode =
-        typeof app.readCurrentView === 'function' ? app.readCurrentView()?.mode : undefined;
+      const currentMode = safeReadCurrentView(app)?.mode;
       if (tier !== 'none' && (lastSimMode === 'fly' || currentMode === 'fly')) {
         lastSimMode = 'walk';
         sendSim(app, { v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });

@@ -15,7 +15,20 @@ import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import { setWorldWater } from '../water/state.ts';
-import { computeEchoPatina, RingEchoStoneLog, replayEchoStoneOps } from './log.ts';
+import {
+  computeEchoPatina,
+  RingEchoStoneLog,
+  replayEchoStoneOps,
+  validateEchoStonePlacement,
+} from './log.ts';
+import {
+  isEchoStonePosOnOptionBWindow,
+  isEchoStoneRingVacuum,
+  normaliseEchoStonePosSafe,
+  resolveEchoStoneOptionBBandPairs,
+  snapEchoStonePosToLandStripInto,
+  wrapEchoStoneAbsS,
+} from './option-b.ts';
 import {
   echoStonesEnabled,
   exportWorldEchoStoneSnapshot,
@@ -681,5 +694,230 @@ describe('audio-echo-stones PR 2/3 — auto-discovered system & CPU budgets (#19
     const hugeOps = new Array(ECHO_STONE_MAX_OP_HISTORY * 8 + 1).fill(baseSnap.ops[0]);
     expect(guardLog.importSnapshot({ ...baseSnap, ops: hugeOps }, C)).toBe(false);
     expect(guardLog.count).toBe(0);
+  });
+
+  it("enforces O'Neill Option B (3L+3W) glass-bay exclusion, vacuum helper, overflow-safe wrapping, throwing providers & NaN cooldown guards", () => {
+    const largeC = 20_000 * CIRC_QUANTUM_M;
+    const base = testRing(largeC);
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      bands: undefined,
+    };
+    const oneillOptionA = {
+      ...base,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      bands: 1,
+    };
+
+    // 1. Canonical Option B band-pair normalization & vacuum acoustic helper.
+    expect(resolveEchoStoneOptionBBandPairs(base)).toBe(0);
+    expect(resolveEchoStoneOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveEchoStoneOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveEchoStoneOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+    expect(resolveEchoStoneOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveEchoStoneOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+    expect(isEchoStoneRingVacuum(base)).toBe(false);
+    expect(isEchoStoneRingVacuum({ atmosphere: { ...base.atmosphere, density: 0 } })).toBe(true);
+    expect(isEchoStoneRingVacuum({ atmosphere: { ...base.atmosphere, density: Number.NaN } })).toBe(
+      true,
+    );
+
+    // 2. Glass bay (p = 0.75 of first period) vs land strip (p = 0.25 of first period).
+    const periodM = oneillDefaulted.circumferenceM / 3;
+    const glassAbsS = periodM * 0.75;
+    const landAbsS = periodM * 0.25;
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / TILE_BASE_M),
+      s: glassAbsS - Math.floor(glassAbsS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 0,
+    };
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / TILE_BASE_M),
+      s: landAbsS - Math.floor(landAbsS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 0,
+    };
+    expect(isEchoStonePosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isEchoStonePosOnOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(isEchoStonePosOnOptionBWindow(oneillOptionA, glassPos)).toBe(false);
+
+    const snapped: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(snapEchoStonePosToLandStripInto(oneillDefaulted, glassPos, snapped)).toBe(true);
+    expect(isEchoStonePosOnOptionBWindow(oneillDefaulted, snapped)).toBe(false);
+    expect(snapEchoStonePosToLandStripInto(oneillDefaulted, landPos, snapped)).toBe(false);
+
+    // 3. Rejects placement on Option B glass bay with 0 waterAt/featuresNear calls; allows land strip.
+    const world = createWorld([ECHO_STONES_FLAG]);
+    setRing(world, oneillDefaulted, { ...glassPos, h: 1.65 }, [0, 0]);
+    let waterCalls = 0;
+    let featureCalls = 0;
+    setWorldWater(world, {
+      waterAt() {
+        waterCalls++;
+        return { kind: 'none', surfaceM: 0, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    });
+    setWorldEchoStonesFeatureSource(world, {
+      featuresNear() {
+        featureCalls++;
+        return [];
+      },
+    });
+    const onGlass = placeWorldEchoStone(world, {
+      pos: glassPos,
+      timbre: 'crystal',
+      cadence: 'beacon',
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(onGlass.ok).toBe(false);
+    expect(onGlass.reason).toBe('out-of-bounds');
+    expect(waterCalls).toBe(0);
+    expect(featureCalls).toBe(0);
+
+    teleport(world, { ...landPos, h: 1.65 }, [0, 0]);
+    const onLand = placeWorldEchoStone(world, {
+      pos: landPos,
+      timbre: 'crystal',
+      cadence: 'beacon',
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(onLand.ok).toBe(true);
+    expect(waterCalls).toBe(1);
+    expect(featureCalls).toBe(1);
+
+    // 4. queryNearby filters glass-bay stones & importWorldEchoStoneSnapshot rejects tampered glass-bay snapshots atomically.
+    const validSnap = exportWorldEchoStoneSnapshot(world);
+    if (!validSnap) throw new Error('expected echo-stone snapshot');
+    const tamperedGlassSnap = {
+      ...validSnap,
+      stones: validSnap.stones.map((s) => ({ ...s, pos: glassPos })),
+    };
+    expect(importWorldEchoStoneSnapshot(world, tamperedGlassSnap)).toBe(false);
+    expect(listWorldEchoStones(world)).toHaveLength(1);
+    expect(listWorldEchoStones(world)[0]?.pos.ts0).toBe(landPos.ts0);
+
+    const directLog = new RingEchoStoneLog(validSnap.ringKey);
+    directLog.applyPlace(
+      glassPos,
+      'crystal',
+      'beacon',
+      DEFAULT_CAIRN_PHRASE,
+      100,
+      oneillDefaulted.circumferenceM,
+    );
+    expect(
+      directLog.queryNearby(oneillDefaulted, glassPos, ECHO_STONE_AUDIBLE_RANGE_M, 8, 100),
+    ).toHaveLength(0);
+
+    // 5. Overflow-safe wrapping on huge safe-integer ts0 works across wrapEchoStoneAbsS, normalise & queryNearby.
+    const tilesPerRing = oneillDefaulted.circumferenceM / TILE_BASE_M;
+    const hugeTs0Pos: RingPos = {
+      ts0: landPos.ts0 + tilesPerRing * 1_000_000,
+      s: landPos.s,
+      u: 0,
+      h: 0,
+    };
+    expect(wrapEchoStoneAbsS(hugeTs0Pos, oneillDefaulted.circumferenceM)).toBeCloseTo(landAbsS, 3);
+    const normHuge = normaliseEchoStonePosSafe(hugeTs0Pos, oneillDefaulted.circumferenceM);
+    expect(normHuge.ts0).toBe(landPos.ts0);
+    teleport(world, { ...hugeTs0Pos, h: 1.65 }, [0, 0]);
+    expect(queryNearbyWorldEchoStones(world, ECHO_STONE_AUDIBLE_RANGE_M, 8)).toHaveLength(1);
+
+    // 6. Throwing waterAt fails closed as 'in-water'; throwing featureSource degrades safely without throwing.
+    setWorldWater(world, {
+      waterAt() {
+        throw new Error('water provider boom');
+      },
+    });
+    teleport(world, { ...landPos, h: 1.65 }, [0, 0]);
+    const throwingWaterRes = placeWorldEchoStone(world, {
+      pos: { ...landPos, s: landPos.s + 1 },
+      timbre: 'brass',
+      cadence: 'welcome',
+      phrase: DEFAULT_CAIRN_PHRASE,
+      ignoreCooldown: true,
+    });
+    expect(throwingWaterRes.ok).toBe(false);
+    expect(throwingWaterRes.reason).toBe('in-water');
+    setWorldWater(world, null);
+    setWorldEchoStonesFeatureSource(world, {
+      featuresNear() {
+        throw new Error('worldgen boom');
+      },
+    });
+    const throwingFeatureRes = placeWorldEchoStone(world, {
+      pos: { ...landPos, s: landPos.s + 1 },
+      timbre: 'brass',
+      cadence: 'welcome',
+      phrase: DEFAULT_CAIRN_PHRASE,
+      ignoreCooldown: true,
+    });
+    expect(throwingFeatureRes.ok).toBe(true);
+
+    // 7. NaN world.tick during ignoreCooldown placement does NOT poison cooldown; NaN lastPlaceTick is rejected as 'cooldown'.
+    const { world: coolWorld, ring: coolRing } = makeWorld(C, true);
+    coolWorld.tick = 100;
+    expect(
+      placeWorldEchoStone(coolWorld, {
+        pos: { ts0: 0, s: 11, u: 0, h: 1.65 },
+        timbre: 'crystal',
+        cadence: 'beacon',
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).ok,
+    ).toBe(true);
+    coolWorld.tick = Number.NaN;
+    expect(
+      placeWorldEchoStone(coolWorld, {
+        pos: { ts0: 0, s: 11.5, u: 0, h: 1.65 },
+        timbre: 'crystal',
+        cadence: 'beacon',
+        phrase: DEFAULT_CAIRN_PHRASE,
+        ignoreCooldown: true,
+      }).ok,
+    ).toBe(true);
+    coolWorld.tick = 150;
+    expect(
+      placeWorldEchoStone(coolWorld, {
+        pos: { ts0: 0, s: 12, u: 0, h: 1.65 },
+        timbre: 'crystal',
+        cadence: 'beacon',
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('cooldown');
+
+    const nanLastTickReject = validateEchoStonePlacement(
+      new RingEchoStoneLog('r:test'),
+      {
+        pos: { ts0: 0, s: 11, u: 0, h: 1.65 },
+        timbre: 'crystal',
+        cadence: 'beacon',
+        phrase: DEFAULT_CAIRN_PHRASE,
+      },
+      {
+        spec: coolRing,
+        playerPos: { ts0: 0, s: 10, u: 0, h: 1.65 },
+        tick: 1000,
+        lastPlaceTick: Number.NaN,
+      },
+    );
+    expect(nanLastTickReject).toBe('cooldown');
+
+    // 8. Nullish inputs & array ops are safely rejected without throwing.
+    expect(computeEchoPatina(null, 500)).toBe(0);
+    expect(
+      placeWorldEchoStone(coolWorld, null as unknown as Parameters<typeof placeWorldEchoStone>[1])
+        .reason,
+    ).toBe('invalid-timbre');
+    expect(
+      replayEchoStoneOps('r:test', null as unknown as Parameters<typeof replayEchoStoneOps>[1], C)
+        .count,
+    ).toBe(0);
+    expect(
+      directLog.importSnapshot({ ...validSnap, ops: [[]] }, oneillDefaulted.circumferenceM),
+    ).toBe(false);
   });
 });

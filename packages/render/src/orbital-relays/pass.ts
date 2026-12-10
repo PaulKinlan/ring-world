@@ -103,6 +103,8 @@ export class OrbitalRelaysPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(ORBITAL_RELAYS_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(ORBITAL_RELAYS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createOrbitalRelaysScratch();
   readonly #packResult = createOrbitalRelaysPackResult();
 
@@ -119,6 +121,8 @@ export class OrbitalRelaysPass implements RenderPass {
 
   lastDrawCalls = 0;
   lastCoalesced = false;
+  lastUsedF16 = false;
+  lastUploadedBytes = 0;
   lastSkipReason: OrbitalRelaysSkipReason = 'uninitialized';
   lastHabitatMode: OrbitalRelaysHabitatMode | null = null;
   lastBandPairs = 0;
@@ -131,6 +135,10 @@ export class OrbitalRelaysPass implements RenderPass {
 
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
   }
 
   setReducedMotion(reduced: boolean): void {
@@ -246,6 +254,8 @@ export class OrbitalRelaysPass implements RenderPass {
       this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
+      this.lastUsedF16 = hasF16;
+      this.#hasUploadedUniforms = false;
       paramsBuffer = null;
     } finally {
       safeDestroy(paramsBuffer);
@@ -259,6 +269,7 @@ export class OrbitalRelaysPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const layout = this.#layout;
@@ -303,18 +314,38 @@ export class OrbitalRelaysPass implements RenderPass {
     }
 
     const depthView = ctx.depthView;
-    if (!depthView || !ctx.frameUniforms || !ctx.colorView || !ctx.encoder) {
+    const shared = hifi.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (!depthView || !ctx.frameUniforms) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    if (!sharedPipe && (!ctx.colorView || !ctx.encoder)) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      ORBITAL_RELAYS_UNIFORM_BYTES,
-    );
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < ORBITAL_RELAYS_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ORBITAL_RELAYS_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ORBITAL_RELAYS_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
@@ -334,10 +365,14 @@ export class OrbitalRelaysPass implements RenderPass {
       this.#boundDepthView = depthView;
     }
 
-    const shared = hifi.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(
+        shared.encoder,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6, 1, 0, 0);
@@ -350,7 +385,13 @@ export class OrbitalRelaysPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(
+        rp,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, 1, 0, 0);
@@ -378,6 +419,9 @@ export class OrbitalRelaysPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
   }
 }
 

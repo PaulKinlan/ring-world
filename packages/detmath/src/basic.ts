@@ -25,7 +25,13 @@ export function lerp(a: number, b: number, t: number): number {
 
 /** Hermite smoothstep: 0 below edge0, 1 above edge1, 3t^2 - 2t^3 between (as GLSL). */
 export function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  const span = edge1 - edge0;
+  // If edge1 - edge0 overflows f64 for huge finite endpoints of opposite sign,
+  // halve all three inputs once (exact exponent shift) so the ratio stays finite.
+  const t =
+    span === Number.POSITIVE_INFINITY || span === Number.NEGATIVE_INFINITY
+      ? clamp((x * 0.5 - edge0 * 0.5) / (edge1 * 0.5 - edge0 * 0.5), 0, 1)
+      : clamp((x - edge0) / span, 0, 1);
   return t * t * (3 - 2 * t);
 }
 

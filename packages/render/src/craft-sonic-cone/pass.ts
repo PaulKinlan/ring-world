@@ -69,6 +69,8 @@ export function buildSonicConeShaderWgsl(useF16 = false): string {
 
 /** Composed `f32` fallback WGSL source exported for inspection & testing. */
 export const CRAFT_SONIC_CONE_SHADER_WGSL = buildSonicConeShaderWgsl(false);
+/** Composed `shader-f16` WGSL source exported for inspection & testing. */
+export const CRAFT_SONIC_CONE_SHADER_F16_WGSL = buildSonicConeShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -109,7 +111,9 @@ export class CraftSonicConePass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #uniforms = new Float32Array(SONIC_CONE_UNIFORM_FLOATS);
-  readonly #uploadedUniforms = new Float32Array(SONIC_CONE_UNIFORM_FLOATS).fill(Number.NaN);
+  readonly #uniformBits = new Uint32Array(this.#uniforms.buffer);
+  readonly #uploadedUniformBits = new Uint32Array(SONIC_CONE_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #packResult = {
     active: false,
     reason: 'uninitialized' as SonicConeSkipReason,
@@ -133,6 +137,8 @@ export class CraftSonicConePass implements RenderPass {
   lastSkipReason: SonicConeSkipReason = 'uninitialized';
   lastSinAlpha = 0.82;
   lastUniformUploads = 0;
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   constructor() {
     this.#passDesc = {
@@ -214,12 +220,7 @@ export class CraftSonicConePass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'craft-sonic-cone',
-        code: hasF16 ? buildSonicConeShaderWgsl(true) : CRAFT_SONIC_CONE_SHADER_WGSL,
-      });
+      let useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
 
       const layout = device.createBindGroupLayout({
         label: 'craft-sonic-cone',
@@ -242,50 +243,65 @@ export class CraftSonicConePass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'craft-sonic-cone',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsSonicCone',
-          buffers: [
-            {
-              arrayStride: SONIC_CONE_VERTEX_BYTES,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-              ],
-            },
-          ],
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsSonicCone',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      const createPipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'craft-sonic-cone-f16' : 'craft-sonic-cone',
+          code: f16 ? CRAFT_SONIC_CONE_SHADER_F16_WGSL : CRAFT_SONIC_CONE_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: f16 ? 'craft-sonic-cone-f16' : 'craft-sonic-cone',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsSonicCone',
+            buffers: [
+              {
+                arrayStride: SONIC_CONE_VERTEX_BYTES,
+                attributes: [
+                  { shaderLocation: 0, offset: 0, format: 'float32x4' },
+                  { shaderLocation: 1, offset: 16, format: 'float32x4' },
+                ],
               },
-            },
-          ],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none',
-        },
-      };
-
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
+            ],
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsSonicCone',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'none',
+          },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(pipelineDesc)
           : device.createRenderPipeline(pipelineDesc);
+      };
+
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await createPipeline(useF16);
+      } catch (err) {
+        if (!useF16 || this.#destroyed || token !== this.#initToken) {
+          throw err;
+        }
+        useF16 = false;
+        pipeline = await createPipeline(false);
+      }
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -342,8 +358,10 @@ export class CraftSonicConePass implements RenderPass {
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#indexCount = mesh.indexCount;
-      this.#usingF16 = hasF16;
-      this.#uploadedUniforms.fill(Number.NaN);
+      this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(vertexBuffer);
       safeDestroy(indexBuffer);
@@ -355,9 +373,11 @@ export class CraftSonicConePass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const vertexBuffer = this.#vertexBuffer;
     const indexBuffer = this.#indexBuffer;
     const uniformBuffer = this.#uniformBuffer;
@@ -366,15 +386,13 @@ export class CraftSonicConePass implements RenderPass {
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !vertexBuffer ||
       !indexBuffer ||
       !uniformBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.frameUniforms ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder
+      !ctx.frameUniforms
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -389,8 +407,14 @@ export class CraftSonicConePass implements RenderPass {
     const shared = hifiCtx.sharedColorPass;
     // depthWriteEnabled: false allows safe coalescing into any sharedColorPass with depth attached
     // (both writable depth and depthReadOnly: true).
-    const coalesced = Boolean(shared?.encoder && shared.hasDepth);
-    if (!coalesced && typeof ctx.encoder.beginRenderPass !== 'function') {
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (
+      !coalesced &&
+      (!ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -428,27 +452,30 @@ export class CraftSonicConePass implements RenderPass {
       return;
     }
 
-    let changed = false;
-    for (let i = 0; i < SONIC_CONE_UNIFORM_FLOATS; i++) {
-      if (this.#uniforms[i] !== this.#uploadedUniforms[i]) {
-        changed = true;
-        break;
+    let changed = !this.#hasUploadedUniforms;
+    if (!changed) {
+      for (let i = 0; i < SONIC_CONE_UNIFORM_FLOATS; i++) {
+        if (this.#uniformBits[i] !== this.#uploadedUniformBits[i]) {
+          changed = true;
+          break;
+        }
       }
     }
     if (changed) {
-      for (let i = 0; i < SONIC_CONE_UNIFORM_FLOATS; i++) {
-        this.#uploadedUniforms[i] = this.#uniforms[i] as number;
-      }
-      device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+      this.#uploadedUniformBits.set(this.#uniformBits);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(
+        uniformBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        SONIC_CONE_UNIFORM_BYTES,
+      );
       this.lastUniformUploads++;
+      this.lastUploadedBytes = SONIC_CONE_UNIFORM_BYTES;
     }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) {
-        this.lastSkipReason = 'uninitialized';
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'craft-sonic-cone',
         layout,
@@ -464,19 +491,19 @@ export class CraftSonicConePass implements RenderPass {
     try {
       if (coalesced && shared) {
         rp = shared.encoder;
-        applySharedColorViewport(
-          rp,
-          targets?.internalWidth,
-          targets?.internalHeight,
-          ctx.width,
-          ctx.height,
-        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         rp = ctx.encoder.beginRenderPass(this.#passDesc);
       }
 
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.setVertexBuffer(0, vertexBuffer);
@@ -515,11 +542,13 @@ export class CraftSonicConePass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#indexCount = 0;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
-    this.#uploadedUniforms.fill(Number.NaN);
+    this.#hasUploadedUniforms = false;
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(vertexBuffer);
     safeDestroy(indexBuffer);

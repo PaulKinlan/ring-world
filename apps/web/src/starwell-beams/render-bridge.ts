@@ -7,6 +7,29 @@ import { ringKey } from '@arcward/ringspec';
 import type { StarwellBeamKind, StarwellBeamSpawnInput } from './shafts.ts';
 
 export const STARWELL_BEAMS_MAX_BRIDGE_ITEMS = 12;
+export const MAX_STARWELL_BEAMS_RING_KEY_CHARS = 256;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function sanitizeRingKey(value: unknown): RingKey | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_STARWELL_BEAMS_RING_KEY_CHARS) return null;
+  return value;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Never let telemetry failures disrupt worker hooks.
+  }
+}
 
 const VALID_KINDS: Readonly<Record<StarwellBeamKind, true>> = {
   skylight: true,
@@ -69,7 +92,8 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
   return clamped === 0 ? 0 : clamped;
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -77,51 +101,57 @@ function safeRingKey(spec: RingSpec): RingKey | null {
   }
 }
 
-function sanitizeBeam(raw: unknown): StarwellBeamSpawnInput | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const b = raw as Partial<StarwellBeamSpawnInput>;
-  const pos = b.pos;
-  if (!pos || typeof pos !== 'object') return null;
+export function sanitizeStarwellBeam(raw: unknown): StarwellBeamSpawnInput | null {
+  if (!isPlainRecord(raw)) return null;
+  const pos = ownProp(raw, 'pos');
+  if (!isPlainRecord(pos)) return null;
+  const ts0 = ownProp(pos, 'ts0');
+  const s = ownProp(pos, 's');
+  const u = ownProp(pos, 'u');
+  const h = ownProp(pos, 'h');
   if (
-    typeof pos.ts0 !== 'number' ||
-    !Number.isFinite(pos.ts0) ||
-    typeof pos.s !== 'number' ||
-    !Number.isFinite(pos.s) ||
-    typeof pos.u !== 'number' ||
-    !Number.isFinite(pos.u) ||
-    typeof pos.h !== 'number' ||
-    !Number.isFinite(pos.h)
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
+  const rawKind = ownProp(raw, 'kind');
   const kind: StarwellBeamKind =
-    typeof b.kind === 'string' && Object.hasOwn(VALID_KINDS, b.kind)
-      ? (b.kind as StarwellBeamKind)
+    typeof rawKind === 'string' && Object.hasOwn(VALID_KINDS, rawKind)
+      ? (rawKind as StarwellBeamKind)
       : 'skylight';
 
+  const cleanTs0 = Math.trunc(ts0);
   return {
     pos: {
-      ts0: Math.trunc(pos.ts0),
-      s: pos.s === 0 ? 0 : pos.s,
-      u: clampFinite(pos.u, -500_000, 500_000, 0),
-      h: clampFinite(pos.h, -5000, 12000, 0),
+      ts0: cleanTs0 === 0 ? 0 : cleanTs0,
+      s: s === 0 ? 0 : s,
+      u: clampFinite(u, -500_000, 500_000, 0),
+      h: clampFinite(h, -5000, 12000, 0),
     },
-    radiusM: clampFinite(b.radiusM, 4, 240, 24),
-    heightM: clampFinite(b.heightM, 20, 4500, 640),
-    intensity: clampFinite(b.intensity, 0, 1.5, 0.8),
+    radiusM: clampFinite(ownProp(raw, 'radiusM'), 4, 240, 24),
+    heightM: clampFinite(ownProp(raw, 'heightM'), 20, 4500, 640),
+    intensity: clampFinite(ownProp(raw, 'intensity'), 0, 1.5, 0.8),
     kind,
-    phaseOffset: clampFinite(b.phaseOffset, 0, 1, 0),
+    phaseOffset: clampFinite(ownProp(raw, 'phaseOffset'), 0, 1, 0),
   };
 }
 
-function isStarwellPortMessage(data: unknown): data is StarwellBeamsPortMessage {
+export function isStarwellPortMessage(data: unknown): data is StarwellBeamsPortMessage {
+  if (!isPlainRecord(data)) return false;
+  if (ownProp(data, '__arcwardStarwellBeamsPort') !== true) return false;
+  const port = ownProp(data, 'port');
   return (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as Partial<StarwellBeamsPortMessage>).__arcwardStarwellBeamsPort === true &&
-    typeof (data as Partial<StarwellBeamsPortMessage>).port === 'object' &&
-    (data as Partial<StarwellBeamsPortMessage>).port !== null &&
-    typeof (data as Partial<StarwellBeamsPortMessage>).port?.postMessage === 'function'
+    typeof port === 'object' &&
+    port !== null &&
+    !Array.isArray(port) &&
+    typeof (port as MessagePort).postMessage === 'function'
   );
 }
 
@@ -130,19 +160,34 @@ export function createStarwellBeamsSender(port: MessagePort): StarwellBeamsSende
   return {
     send(key, beams, skyLight, opts) {
       if (closed) return;
-      const list = Array.isArray(beams) ? beams.slice(0, STARWELL_BEAMS_MAX_BRIDGE_ITEMS) : [];
+      const cleanKey = sanitizeRingKey(key);
+      if (!cleanKey) return;
+      const cleanBeams: StarwellBeamSpawnInput[] = [];
+      if (Array.isArray(beams)) {
+        for (
+          let i = 0;
+          i < beams.length && cleanBeams.length < STARWELL_BEAMS_MAX_BRIDGE_ITEMS;
+          i++
+        ) {
+          const clean = sanitizeStarwellBeam(beams[i]);
+          if (clean) cleanBeams.push(clean);
+        }
+      }
+      const safeOpts = isPlainRecord(opts) ? opts : null;
+      const rawActive = safeOpts ? ownProp(safeOpts, 'active') : undefined;
+      const rawReduced = safeOpts ? ownProp(safeOpts, 'reducedMotion') : undefined;
       const payload: StarwellBeamsPortPayload = {
         type: 'setStarwellBeams',
-        ringKey: key,
-        beams: list,
+        ringKey: cleanKey,
+        beams: cleanBeams,
         skyLight: clampFinite(skyLight, 0, 1.5, 0.85),
-        active: opts?.active,
-        reducedMotion: opts?.reducedMotion,
+        active: typeof rawActive === 'boolean' ? rawActive : undefined,
+        reducedMotion: typeof rawReduced === 'boolean' ? rawReduced : undefined,
       };
       try {
         port.postMessage(payload);
       } catch (err) {
-        obs.error(err, { kind: 'starwell-beams.bridge.send' });
+        safeObsError(err, { kind: 'starwell-beams.bridge.send' });
       }
     },
     setReducedMotion(reduced) {
@@ -150,15 +195,16 @@ export function createStarwellBeamsSender(port: MessagePort): StarwellBeamsSende
       try {
         port.postMessage({ type: 'setReducedMotion', reducedMotion: Boolean(reduced) });
       } catch (err) {
-        obs.error(err, { kind: 'starwell-beams.bridge.reduced-motion' });
+        safeObsError(err, { kind: 'starwell-beams.bridge.reduced-motion' });
       }
     },
     clear(key) {
       if (closed) return;
+      const cleanKey = sanitizeRingKey(key);
       try {
-        port.postMessage({ type: 'clear', ringKey: key });
+        port.postMessage({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
       } catch (err) {
-        obs.error(err, { kind: 'starwell-beams.bridge.clear' });
+        safeObsError(err, { kind: 'starwell-beams.bridge.clear' });
       }
     },
     close() {
@@ -181,6 +227,9 @@ export function attachStarwellBeamsRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBaseHooks: RenderWorkerHooks = isPlainRecord(baseHooks)
+    ? (baseHooks as RenderWorkerHooks)
+    : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestReducedMotion = false;
@@ -205,7 +254,7 @@ export function attachStarwellBeamsRenderBridge(
         taker.setActive?.(active);
         taker.setBeams(beams);
       } catch (err) {
-        obs.error(err, { kind: 'render.starwell-beams.set' });
+        safeObsError(err, { kind: 'render.starwell-beams.set' });
       }
     }
   };
@@ -225,12 +274,14 @@ export function attachStarwellBeamsRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const msg = ev?.data as Partial<StarwellBeamsPortPayload> | null | undefined;
-    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+    const msg = ev?.data;
+    if (!isPlainRecord(msg)) return;
+    const type = ownProp(msg, 'type');
 
-    if (msg.type === 'setReducedMotion') {
-      if (typeof msg.reducedMotion === 'boolean') {
-        latestReducedMotion = msg.reducedMotion;
+    if (type === 'setReducedMotion') {
+      const rawReduced = ownProp(msg, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(latestReducedMotion);
@@ -242,40 +293,37 @@ export function attachStarwellBeamsRenderBridge(
       return;
     }
 
-    if (msg.type === 'clear') {
-      if (typeof msg.ringKey !== 'string' || latestBatch?.ringKey === msg.ringKey) {
+    if (type === 'clear') {
+      const rawKey = ownProp(msg, 'ringKey');
+      if (rawKey !== undefined && typeof rawKey !== 'string') return;
+      if (typeof rawKey !== 'string' || latestBatch?.ringKey === rawKey) {
         latestBatch = null;
       }
-      if (
-        typeof msg.ringKey !== 'string' ||
-        activeRingKey === null ||
-        msg.ringKey === activeRingKey
-      ) {
+      if (typeof rawKey !== 'string' || activeRingKey === null || rawKey === activeRingKey) {
         pushToTakers([], 0, false, latestReducedMotion);
       }
       return;
     }
 
-    if (
-      msg.type === 'setStarwellBeams' &&
-      typeof msg.ringKey === 'string' &&
-      msg.ringKey.length > 0 &&
-      Array.isArray(msg.beams)
-    ) {
-      if (activeRingKey !== null && msg.ringKey !== activeRingKey) return;
-      const rawList = msg.beams.slice(0, STARWELL_BEAMS_MAX_BRIDGE_ITEMS);
+    if (type === 'setStarwellBeams') {
+      const cleanKey = sanitizeRingKey(ownProp(msg, 'ringKey'));
+      const rawBeams = ownProp(msg, 'beams');
+      if (!cleanKey || !Array.isArray(rawBeams)) return;
+      if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+      const rawList = rawBeams.slice(0, STARWELL_BEAMS_MAX_BRIDGE_ITEMS);
       const cleanBeams: StarwellBeamSpawnInput[] = [];
       for (const item of rawList) {
-        const clean = sanitizeBeam(item);
+        const clean = sanitizeStarwellBeam(item);
         if (clean) cleanBeams.push(clean);
       }
-      const cleanSky = clampFinite(msg.skyLight, 0, 1.5, 0.85);
-      const cleanActive = msg.active !== false;
-      if (typeof msg.reducedMotion === 'boolean') {
-        latestReducedMotion = msg.reducedMotion;
+      const cleanSky = clampFinite(ownProp(msg, 'skyLight'), 0, 1.5, 0.85);
+      const cleanActive = ownProp(msg, 'active') !== false;
+      const rawReduced = ownProp(msg, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
       }
       latestBatch = {
-        ringKey: msg.ringKey as RingKey,
+        ringKey: cleanKey,
         beams: cleanBeams,
         skyLight: cleanSky,
         active: cleanActive,
@@ -303,29 +351,49 @@ export function attachStarwellBeamsRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isStarwellPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  if (scope && typeof scope.addEventListener === 'function') {
+    scope.addEventListener('message', (ev: MessageEvent) => {
+      if (isStarwellPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBaseHooks.onInit;
+  const baseOnRing = safeBaseHooks.onRing;
+  const baseOnPasses = safeBaseHooks.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBaseHooks,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch (err) {
+              safeObsError(err, { kind: 'render.starwell-beams.base-init' });
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       replayActive();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.starwell-beams.base-ring' });
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       takers = Array.isArray(passes) ? passes.filter(takesStarwellBeams) : [];
       replayActive();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.starwell-beams.base-passes' });
+      }
     },
   };
 }

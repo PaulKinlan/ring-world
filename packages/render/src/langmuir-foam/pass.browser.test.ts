@@ -194,6 +194,14 @@ describe('LangmuirFoamPass (WebGPU, ?flags=langmuir-foam)', () => {
     expect(pass.getStats().drawCalls).toBe(0);
     expect(rgbTotals(winFrame.rgba).total).toBe(0);
 
+    // Defaulted capped `oneill-banded-v1` (omitted `bands`) also excludes recessed -8 m glass strips
+    const { bands: _omittedBands, ...oneillNoBands } = oneillRing;
+    r.setRing({ ...oneillNoBands, generator: 'oneill-banded-v1' });
+    const defWinFrame = await captureFrame(r);
+    expect(pass.getStats().drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
+    r.setRing(oneillRing);
+
     view.set({ s: circ * (1 / 12), u: 0, h: 160, timeS: 10.0 }, true);
     const landFrame = await captureFrame(r);
     expect(pass.getStats().drawCalls).toBe(1);
@@ -228,6 +236,7 @@ describe('LangmuirFoamPass (WebGPU, ?flags=langmuir-foam)', () => {
     view.set({ timeS: 45.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     const validationErr = await device?.popErrorScope();

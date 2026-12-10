@@ -20,11 +20,41 @@ export interface DetmathWasmModules {
   readonly trig: WebAssembly.Module;
 }
 
+const B64_LUT = /* @__PURE__ */ (() => {
+  const lut = new Int16Array(128).fill(-1);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  for (let i = 0; i < chars.length; i++) {
+    lut[chars.charCodeAt(i)] = i;
+  }
+  return lut;
+})();
+
+function decodeBase64Pure(b64: string): Uint8Array<ArrayBuffer> {
+  let end = b64.length;
+  while (end > 0 && b64.charCodeAt(end - 1) === 61) end--;
+  const out = new Uint8Array(new ArrayBuffer((end * 3) >>> 2));
+  let p = 0;
+  for (let i = 0; i < end; ) {
+    const a = B64_LUT[b64.charCodeAt(i++) & 127] ?? -1;
+    const b = B64_LUT[b64.charCodeAt(i++) & 127] ?? -1;
+    const c = i < end ? (B64_LUT[b64.charCodeAt(i++) & 127] ?? -1) : -1;
+    const d = i < end ? (B64_LUT[b64.charCodeAt(i++) & 127] ?? -1) : -1;
+    if (a < 0 || b < 0) break;
+    out[p++] = (a << 2) | (b >> 4);
+    if (c >= 0) out[p++] = ((b & 15) << 4) | (c >> 2);
+    if (d >= 0) out[p++] = ((c & 3) << 6) | d;
+  }
+  return out.subarray(0, p) as Uint8Array<ArrayBuffer>;
+}
+
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+  if (typeof atob === 'function') {
+    const bin = atob(b64);
+    const out = new Uint8Array(new ArrayBuffer(bin.length));
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  return decodeBase64Pure(b64);
 }
 
 let elemBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -168,7 +198,7 @@ function matchesModuleSignature(
   requiredExports: readonly ExportSpec[],
   allowedImports: readonly ImportSpec[] = [],
 ): mod is WebAssembly.Module {
-  if (!(mod instanceof WebAssembly.Module)) return false;
+  if (!hasWasmRuntime() || !(mod instanceof WebAssembly.Module)) return false;
   try {
     const imports = WebAssembly.Module.imports(mod);
     if (imports.length !== allowedImports.length) return false;
@@ -197,17 +227,58 @@ function matchesModuleSignature(
  */
 export function seedDetmathWasmModules(modules: Partial<DetmathWasmModules>): void {
   if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return;
-  if (elemModule === null && matchesModuleSignature(modules.elem, ELEM_EXPORTS)) {
+  if (
+    elemModule === null &&
+    Object.hasOwn(modules, 'elem') &&
+    matchesModuleSignature(modules.elem, ELEM_EXPORTS)
+  ) {
     elemModule = modules.elem;
+    elemFailed = false;
+    if (elemExports === null) {
+      dexp = lazyDexp;
+      dlog = lazyDlog;
+      dhypot = lazyDhypot;
+      datan = lazyDatan;
+      datan2 = lazyDatan2;
+    }
   }
-  if (powModule === null && matchesModuleSignature(modules.pow, POW_EXPORTS)) {
+  if (
+    powModule === null &&
+    Object.hasOwn(modules, 'pow') &&
+    matchesModuleSignature(modules.pow, POW_EXPORTS)
+  ) {
     powModule = modules.pow;
+    powFailed = false;
+    if (powExports === null) {
+      dpow = lazyDpow;
+    }
   }
-  if (rempio2Module === null && matchesModuleSignature(modules.rempio2, REMPIO2_EXPORTS)) {
+  if (
+    rempio2Module === null &&
+    Object.hasOwn(modules, 'rempio2') &&
+    matchesModuleSignature(modules.rempio2, REMPIO2_EXPORTS)
+  ) {
     rempio2Module = modules.rempio2;
+    remFailed = false;
+    if (trigExports === null) {
+      trigFailed = false;
+      dsin = lazyDsin;
+      dcos = lazyDcos;
+      dtan = lazyDtan;
+    }
   }
-  if (trigModule === null && matchesModuleSignature(modules.trig, TRIG_EXPORTS, TRIG_IMPORTS)) {
+  if (
+    trigModule === null &&
+    Object.hasOwn(modules, 'trig') &&
+    matchesModuleSignature(modules.trig, TRIG_EXPORTS, TRIG_IMPORTS)
+  ) {
     trigModule = modules.trig;
+    trigFailed = false;
+    if (trigExports === null) {
+      dsin = lazyDsin;
+      dcos = lazyDcos;
+      dtan = lazyDtan;
+    }
   }
 }
 
@@ -326,18 +397,26 @@ function getTrig(): TrigExports | null {
   return trigExports;
 }
 
+const lazyDexp = (x: number): number => getElem()?.dexp(x) ?? tsExp(x);
+const lazyDlog = (x: number): number => getElem()?.dlog(x) ?? tsLog(x);
+const lazyDhypot = (x: number, y: number): number => getElem()?.dhypot(x, y) ?? tsHypot(x, y);
+const lazyDatan = (x: number): number => getElem()?.datan(x) ?? tsAtan(x);
+const lazyDatan2 = (y: number, x: number): number => getElem()?.datan2(y, x) ?? tsAtan2(y, x);
+const lazyDpow = (x: number, y: number): number => getPow()?.dpow(x, y) ?? tsPow(x, y);
+const lazyDsin = (x: number): number => getTrig()?.dsin(x) ?? tsSin(x);
+const lazyDcos = (x: number): number => getTrig()?.dcos(x) ?? tsCos(x);
+const lazyDtan = (x: number): number => getTrig()?.dtan(x) ?? tsTan(x);
+
 // Live bindings replaced with direct Wasm exports (or bit-exact TS fallbacks on OOM) on first call.
-export let dexp: (x: number) => number = (x) => getElem()?.dexp(x) ?? tsExp(x);
-export let dlog: (x: number) => number = (x) => getElem()?.dlog(x) ?? tsLog(x);
-export let dhypot: (x: number, y: number) => number = (x, y) =>
-  getElem()?.dhypot(x, y) ?? tsHypot(x, y);
-export let datan: (x: number) => number = (x) => getElem()?.datan(x) ?? tsAtan(x);
-export let datan2: (y: number, x: number) => number = (y, x) =>
-  getElem()?.datan2(y, x) ?? tsAtan2(y, x);
-export let dpow: (x: number, y: number) => number = (x, y) => getPow()?.dpow(x, y) ?? tsPow(x, y);
-export let dsin: (x: number) => number = (x) => getTrig()?.dsin(x) ?? tsSin(x);
-export let dcos: (x: number) => number = (x) => getTrig()?.dcos(x) ?? tsCos(x);
-export let dtan: (x: number) => number = (x) => getTrig()?.dtan(x) ?? tsTan(x);
+export let dexp: (x: number) => number = lazyDexp;
+export let dlog: (x: number) => number = lazyDlog;
+export let dhypot: (x: number, y: number) => number = lazyDhypot;
+export let datan: (x: number) => number = lazyDatan;
+export let datan2: (y: number, x: number) => number = lazyDatan2;
+export let dpow: (x: number, y: number) => number = lazyDpow;
+export let dsin: (x: number) => number = lazyDsin;
+export let dcos: (x: number) => number = lazyDcos;
+export let dtan: (x: number) => number = lazyDtan;
 
 // Bulk scratch layout (all modules allocate 2 pages = 131,072 bytes; 0..4095 reserved for static data):
 //   [4096 .. 36864):   bufA (4096 f64s)
@@ -410,9 +489,10 @@ function runUnaryTsBatch(
   xs: Float64Array,
   dst: Float64Array,
   fn: (x: number) => number,
+  startIndex = 0,
 ): Float64Array {
   const safe = overlapsForward(xs, dst, 0) ? new Float64Array(xs) : xs;
-  for (let i = 0; i < safe.length; i++) {
+  for (let i = startIndex; i < safe.length; i++) {
     dst[i] = fn(safe[i] as number);
   }
   return dst;
@@ -423,10 +503,11 @@ function runBinaryTsBatch(
   b: Float64Array,
   dst: Float64Array,
   fn: (x: number, y: number) => number,
+  startIndex = 0,
 ): Float64Array {
   const safeA = overlapsForward(a, dst, 0) ? new Float64Array(a) : a;
   const safeB = overlapsForward(b, dst, 0) ? new Float64Array(b) : b;
-  for (let i = 0; i < safeA.length; i++) {
+  for (let i = startIndex; i < safeA.length; i++) {
     dst[i] = fn(safeA[i] as number, safeB[i] as number);
   }
   return dst;
@@ -438,18 +519,24 @@ function runUnaryBatch(
   bufIn: Float64Array,
   bufOut: Float64Array,
   fn: (inPtr: number, outPtr: number, n: number) => void,
+  tsFn: (x: number) => number,
 ): Float64Array {
   if (dst.length < src.length) {
     throw new RangeError(`output buffer length ${dst.length} < input length ${src.length}`);
   }
   const safeSrc = overlapsForward(src, dst) ? new Float64Array(src) : src;
-  for (let offset = 0; offset < safeSrc.length; offset += CHUNK) {
-    const n = Math.min(CHUNK, safeSrc.length - offset);
-    bufIn.set(safeSrc.subarray(offset, offset + n));
-    fn(PTR_A, PTR_OUT, n);
-    dst.set(bufOut.subarray(0, n), offset);
+  let offset = 0;
+  try {
+    for (; offset < safeSrc.length; offset += CHUNK) {
+      const n = Math.min(CHUNK, safeSrc.length - offset);
+      bufIn.set(safeSrc.subarray(offset, offset + n));
+      fn(PTR_A, PTR_OUT, n);
+      dst.set(bufOut.subarray(0, n), offset);
+    }
+    return dst;
+  } catch {
+    return runUnaryTsBatch(safeSrc, dst, tsFn, offset);
   }
-  return dst;
 }
 
 function runBinaryBatch(
@@ -460,6 +547,7 @@ function runBinaryBatch(
   bufB: Float64Array,
   bufOut: Float64Array,
   fn: (inAPtr: number, inBPtr: number, outPtr: number, n: number) => void,
+  tsFn: (x: number, y: number) => number,
 ): Float64Array {
   if (a.length !== b.length) {
     throw new RangeError(`input buffer lengths differ (${a.length} !== ${b.length})`);
@@ -469,14 +557,19 @@ function runBinaryBatch(
   }
   const safeA = overlapsForward(a, dst) ? new Float64Array(a) : a;
   const safeB = overlapsForward(b, dst) ? new Float64Array(b) : b;
-  for (let offset = 0; offset < safeA.length; offset += CHUNK) {
-    const n = Math.min(CHUNK, safeA.length - offset);
-    bufA.set(safeA.subarray(offset, offset + n));
-    bufB.set(safeB.subarray(offset, offset + n));
-    fn(PTR_A, PTR_B, PTR_OUT, n);
-    dst.set(bufOut.subarray(0, n), offset);
+  let offset = 0;
+  try {
+    for (; offset < safeA.length; offset += CHUNK) {
+      const n = Math.min(CHUNK, safeA.length - offset);
+      bufA.set(safeA.subarray(offset, offset + n));
+      bufB.set(safeB.subarray(offset, offset + n));
+      fn(PTR_A, PTR_B, PTR_OUT, n);
+      dst.set(bufOut.subarray(0, n), offset);
+    }
+    return dst;
+  } catch {
+    return runBinaryTsBatch(safeA, safeB, dst, tsFn, offset);
   }
-  return dst;
 }
 
 function resolveUnaryOut(xs: Float64Array, out: Float64Array | undefined): Float64Array {
@@ -525,8 +618,13 @@ export function dsinBatch(xs: Float64Array, out?: Float64Array): Float64Array {
   const trig = getTrig();
   const rem = trig ? getRem() : null;
   if (!trig || !rem) return runUnaryTsBatch(xs, dst, tsSin);
-  const views = getTrigViews(rem);
-  return runUnaryBatch(xs, dst, views.a, views.out, trig.dsin_batch);
+  let views: UnaryBatchViews;
+  try {
+    views = getTrigViews(rem);
+  } catch {
+    return runUnaryTsBatch(xs, dst, tsSin);
+  }
+  return runUnaryBatch(xs, dst, views.a, views.out, trig.dsin_batch, tsSin);
 }
 
 /** Bulk deterministic cosine over a Float64Array inside WebAssembly linear memory. */
@@ -536,8 +634,13 @@ export function dcosBatch(xs: Float64Array, out?: Float64Array): Float64Array {
   const trig = getTrig();
   const rem = trig ? getRem() : null;
   if (!trig || !rem) return runUnaryTsBatch(xs, dst, tsCos);
-  const views = getTrigViews(rem);
-  return runUnaryBatch(xs, dst, views.a, views.out, trig.dcos_batch);
+  let views: UnaryBatchViews;
+  try {
+    views = getTrigViews(rem);
+  } catch {
+    return runUnaryTsBatch(xs, dst, tsCos);
+  }
+  return runUnaryBatch(xs, dst, views.a, views.out, trig.dcos_batch, tsCos);
 }
 
 /** Bulk deterministic tangent over a Float64Array inside WebAssembly linear memory. */
@@ -547,8 +650,13 @@ export function dtanBatch(xs: Float64Array, out?: Float64Array): Float64Array {
   const trig = getTrig();
   const rem = trig ? getRem() : null;
   if (!trig || !rem) return runUnaryTsBatch(xs, dst, tsTan);
-  const views = getTrigViews(rem);
-  return runUnaryBatch(xs, dst, views.a, views.out, trig.dtan_batch);
+  let views: UnaryBatchViews;
+  try {
+    views = getTrigViews(rem);
+  } catch {
+    return runUnaryTsBatch(xs, dst, tsTan);
+  }
+  return runUnaryBatch(xs, dst, views.a, views.out, trig.dtan_batch, tsTan);
 }
 
 /** Bulk deterministic exp over a Float64Array inside WebAssembly linear memory. */
@@ -557,8 +665,13 @@ export function dexpBatch(xs: Float64Array, out?: Float64Array): Float64Array {
   if (xs.length === 0) return dst;
   const elem = getElem();
   if (!elem) return runUnaryTsBatch(xs, dst, tsExp);
-  const views = getElemViews(elem);
-  return runUnaryBatch(xs, dst, views.a, views.out, elem.dexp_batch);
+  let views: BinaryBatchViews;
+  try {
+    views = getElemViews(elem);
+  } catch {
+    return runUnaryTsBatch(xs, dst, tsExp);
+  }
+  return runUnaryBatch(xs, dst, views.a, views.out, elem.dexp_batch, tsExp);
 }
 
 /** Bulk deterministic natural log over a Float64Array inside WebAssembly linear memory. */
@@ -567,8 +680,13 @@ export function dlogBatch(xs: Float64Array, out?: Float64Array): Float64Array {
   if (xs.length === 0) return dst;
   const elem = getElem();
   if (!elem) return runUnaryTsBatch(xs, dst, tsLog);
-  const views = getElemViews(elem);
-  return runUnaryBatch(xs, dst, views.a, views.out, elem.dlog_batch);
+  let views: BinaryBatchViews;
+  try {
+    views = getElemViews(elem);
+  } catch {
+    return runUnaryTsBatch(xs, dst, tsLog);
+  }
+  return runUnaryBatch(xs, dst, views.a, views.out, elem.dlog_batch, tsLog);
 }
 
 /** Bulk deterministic pow(x, y) over Float64Arrays inside WebAssembly linear memory. */
@@ -577,8 +695,13 @@ export function dpowBatch(xs: Float64Array, ys: Float64Array, out?: Float64Array
   if (xs.length === 0) return dst;
   const pow = getPow();
   if (!pow) return runBinaryTsBatch(xs, ys, dst, tsPow);
-  const views = getPowViews(pow);
-  return runBinaryBatch(xs, ys, dst, views.a, views.b, views.out, pow.dpow_batch);
+  let views: BinaryBatchViews;
+  try {
+    views = getPowViews(pow);
+  } catch {
+    return runBinaryTsBatch(xs, ys, dst, tsPow);
+  }
+  return runBinaryBatch(xs, ys, dst, views.a, views.b, views.out, pow.dpow_batch, tsPow);
 }
 
 /** Bulk deterministic atan2(y, x) over Float64Arrays inside WebAssembly linear memory. */
@@ -587,6 +710,11 @@ export function datan2Batch(ys: Float64Array, xs: Float64Array, out?: Float64Arr
   if (ys.length === 0) return dst;
   const elem = getElem();
   if (!elem) return runBinaryTsBatch(ys, xs, dst, tsAtan2);
-  const views = getElemViews(elem);
-  return runBinaryBatch(ys, xs, dst, views.a, views.b, views.out, elem.datan2_batch);
+  let views: BinaryBatchViews;
+  try {
+    views = getElemViews(elem);
+  } catch {
+    return runBinaryTsBatch(ys, xs, dst, tsAtan2);
+  }
+  return runBinaryBatch(ys, xs, dst, views.a, views.b, views.out, elem.datan2_batch, tsAtan2);
 }

@@ -31,15 +31,25 @@ export function yieldAnimationFrame(): Promise<void> {
       }
       resolve();
     };
+    const scheduleTimeout = (fn: () => void, ms: number): ReturnType<typeof setTimeout> => {
+      const id = setTimeout(fn, ms);
+      (id as { unref?: () => void }).unref?.();
+      return id;
+    };
     if (typeof requestAnimationFrame === 'function') {
-      fallbackTimer = setTimeout(finish, 32);
-      rafId = requestAnimationFrame(() => {
+      fallbackTimer = scheduleTimeout(finish, 32);
+      try {
+        rafId = requestAnimationFrame(() => {
+          rafId = undefined;
+          if (settled) return;
+          postRafTimer = scheduleTimeout(finish, 0);
+        });
+      } catch {
         rafId = undefined;
-        if (settled) return;
-        postRafTimer = setTimeout(finish, 0);
-      });
+        postRafTimer = scheduleTimeout(finish, 0);
+      }
     } else {
-      fallbackTimer = setTimeout(finish, 0);
+      fallbackTimer = scheduleTimeout(finish, 0);
     }
   });
 }

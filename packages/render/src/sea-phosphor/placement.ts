@@ -3,9 +3,9 @@
 // Wrap-safe 48 m coastal shelf grid (`~480 m` radius) with warm-frame `0`-probe cache, zero
 // per-frame heap allocations, local shoreline-tangent alignment, steep-free coastal shelf check
 // (`-14 m <= h <= +2.5 m`), strict O'Neill Option B glass window-strip exclusion (`bands >= 2`,
-// even & odd band counts), and strict `0`-draw skips in bright daylight (`sunElev >= 0.08 rad`),
-// airless, wrecked, high-altitude (`> 1400 m`), or non-shoreline terrain.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+// even, odd, and defaulted `oneill-banded-v1`), and strict `0`-draw skips in bright daylight
+// (`sunElev >= 0.08 rad`), airless, wrecked, high-altitude (`> 1400 m`), or non-shoreline terrain.
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -59,8 +59,14 @@ export const SEA_PHOSPHOR_MIN_AIR_DENSITY = 0.02;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const SEA_PHOSPHOR_FROZEN_TIME_S = 24.6;
 
+/** WCAG-calm hue-preserving HDR ceiling (`<= 0.42`) for nocturnal shoreline bioluminescence. */
+export const SEA_PHOSPHOR_HDR_CAP = 0.42;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
+
+/** Default land/window band-pair count on capped `oneill-banded-v1` rings when `bands` is omitted. */
+const DEFAULT_ONEILL_BAND_PAIRS = 3;
 
 export type SeaPhosphorSkipReason =
   | 'none'
@@ -79,6 +85,8 @@ export interface SeaPhosphorPassStats {
   lastNightGain: number;
   lastSkippedReason: SeaPhosphorSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable signed bathymetry/elevation sampler `(ring, absS, u) -> signedHeightM`. */
@@ -119,21 +127,59 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function normaliseGenerator(generator: string | undefined): string {
+  return typeof generator === 'string' ? generator.trim().toLowerCase() : '';
+}
+
+/**
+ * Resolves the effective O'Neill Option B land/window band-pair count for shoreline placement:
+ * - Open rings (`ends !== 'caps'`) -> `0`
+ * - Explicit finite `bands <= 1` (Option A solid cylinder) -> `0`
+ * - Explicit finite `bands >= 2` -> `windowBandPairCount(ring)` (even `6 -> 3`, odd `3 -> 3`)
+ * - Omitted or non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1` -> `3` (`3L+3W`)
+ */
+export function seaPhosphorOneillBandPairCount(ring: RingSpec): number {
+  if (ring.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = ring.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    return 0;
+  }
+  return normaliseGenerator(ring.generator) === 'oneill-banded-v1' ? DEFAULT_ONEILL_BAND_PAIRS : 0;
+}
+
 /**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
+ * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`, or defaulted
+ * capped `oneill-banded-v1`).
  */
 export function isSeaPhosphorInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+  const pairCount = seaPhosphorOneillBandPairCount(ring);
+  if (pairCount <= 0) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return false;
+  const effectiveRing = windowBandPairCount(ring) > 0 ? ring : { ...ring, bands: pairCount * 2 };
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairCount;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isOneillWindowStrip(effectiveRing, sNorm) ||
+    isOneillWindowStrip(effectiveRing, floorMod(sNorm - margin, 1)) ||
+    isOneillWindowStrip(effectiveRing, floorMod(sNorm + margin, 1))
   );
+}
+
+/**
+ * Multi-tile-safe helper checking whether a `RingPos` position `(ts0, s)` lies inside an O'Neill
+ * Option B glass window strip.
+ */
+export function isSeaPhosphorPosInOneillWindow(
+  ring: RingSpec,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  return isSeaPhosphorInOneillWindow(ring, safeTs0 * TILE_BASE_M + safeS);
 }
 
 /**
@@ -170,9 +216,13 @@ export function seaPhosphorSkipReason(
 ): SeaPhosphorSkipReason {
   if (!enabled) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
-  if (ring.atmosphere.density <= SEA_PHOSPHOR_MIN_AIR_DENSITY) return 'airless';
+  const airDensity = ring.atmosphere?.density;
+  if (!Number.isFinite(airDensity) || (airDensity ?? 0) <= SEA_PHOSPHOR_MIN_AIR_DENSITY) {
+    return 'airless';
+  }
   if (!Number.isFinite(camH) || camH > SEA_PHOSPHOR_MAX_ALT_M) return 'high-altitude';
-  if (ring.oceanFraction <= 0.005) return 'no-shoreline';
+  const oceanFrac = ring.oceanFraction;
+  if (!Number.isFinite(oceanFrac) || oceanFrac <= 0.005) return 'no-shoreline';
   if (computePhosphorNightGain(sunElevRad, sunVisible) <= 0.001) return 'daylight';
   return 'none';
 }
@@ -401,7 +451,7 @@ function rebuildPhosphorCache(
   scratch.cacheCircumferenceM = C;
   scratch.cacheHalfWidthM = halfWidthM;
   scratch.cacheEnds = ring.ends ?? '';
-  scratch.cacheBands = ring.bands ?? 0;
+  scratch.cacheBands = seaPhosphorOneillBandPairCount(ring);
   scratch.cacheCellS = camCellS;
   scratch.cacheCellU = camCellU;
   scratch.cacheSampler = heightSampler;
@@ -427,7 +477,15 @@ export function packSeaPhosphorInto(
   scratch: SeaPhosphorScratch,
 ): PackSeaPhosphorResult {
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) {
+  const widthM = ring.widthM;
+  if (
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !Number.isFinite(widthM) ||
+    widthM <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU)
+  ) {
     scratch.result.visibleCount = 0;
     scratch.result.cacheHit = false;
     return scratch.result;
@@ -437,10 +495,17 @@ export function packSeaPhosphorInto(
   const wrappedCamS = floorMod(camAbsS, C);
   const camCellS = floorMod(Math.floor(wrappedCamS / SEA_PHOSPHOR_CELL_M), totalCellsS);
   const camCellU = Math.floor(camU / SEA_PHOSPHOR_CELL_M);
-  const cappedMax = Math.max(0, Math.min(SEA_PHOSPHOR_MAX_INSTANCES, Math.floor(maxInstances)));
-  const halfWidthM = ring.widthM * 0.5;
+  const cappedMax = Math.max(
+    0,
+    Math.min(
+      SEA_PHOSPHOR_MAX_INSTANCES,
+      Math.floor(Number.isFinite(maxInstances) ? maxInstances : 0),
+    ),
+  );
+  const halfWidthM = widthM * 0.5;
   const ends = ring.ends ?? '';
-  const bands = ring.bands ?? 0;
+  const bands = seaPhosphorOneillBandPairCount(ring);
+  const safeCamH = Number.isFinite(camH) ? camH : 0;
 
   const cacheHit =
     scratch.cacheValid &&
@@ -470,7 +535,7 @@ export function packSeaPhosphorInto(
   const out = scratch.packed;
   const maxR2 = SEA_PHOSPHOR_MAX_RADIUS_M * SEA_PHOSPHOR_MAX_RADIUS_M;
   // Subtle altitude-aware lift prevents reversed-Z depth quantization flicker when viewed from high altitude.
-  const altLift = Math.min(0.45, Math.max(0, camH - 30) * 0.0005);
+  const altLift = Math.min(0.45, Math.max(0, safeCamH - 30) * 0.0005);
 
   let visible = 0;
   for (let i = 0; i < scratch.anchorCount && visible < cappedMax; i++) {

@@ -13,6 +13,18 @@ export const ATLAS_DB_VERSION = 1;
 export const ATLAS_STORE_NAME = 'rings';
 /** Coalescing delay between debounced IndexedDB writes, milliseconds. */
 export const DEFAULT_SAVE_DEBOUNCE_MS = 5_000;
+/** Maximum coalescing delay so `setTimeout` never wraps 32-bit signed int limits. */
+const MAX_SAVE_DEBOUNCE_MS = 3_600_000;
+/** Maximum distinct ring snapshots held in the pending write map while IDB is unavailable/blocked. */
+export const MAX_PENDING_RINGS = 128;
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return true;
+  }
+  return false;
+}
 
 export interface AtlasStore {
   load(ringKey: RingKey): Promise<AtlasSnapshot | null>;
@@ -85,15 +97,27 @@ function reportRejected(
  * with an in-visit atlas only, and nothing leaves the browser.
  */
 export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
-  const dbName = opts.dbName ?? ATLAS_DB_NAME;
+  const safeOpts: AtlasStoreOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const rawDbName = typeof safeOpts.dbName === 'string' ? safeOpts.dbName.trim() : '';
+  const dbName =
+    rawDbName.length > 0 && rawDbName.length <= 128 && !hasControlChar(rawDbName)
+      ? rawDbName
+      : ATLAS_DB_NAME;
   const debounceMs =
-    opts.debounceMs !== undefined && Number.isFinite(opts.debounceMs)
-      ? Math.max(0, opts.debounceMs)
+    typeof safeOpts.debounceMs === 'number' && Number.isFinite(safeOpts.debounceMs)
+      ? Math.min(MAX_SAVE_DEBOUNCE_MS, Math.max(0, safeOpts.debounceMs))
       : DEFAULT_SAVE_DEBOUNCE_MS;
-  const idb = opts.indexedDB === undefined ? defaultIndexedDb() : opts.indexedDB;
-  const eventTarget = opts.eventTarget === undefined ? defaultEventTarget() : opts.eventTarget;
-  const now = opts.now ?? (() => Date.now());
-  const perfNow = opts.perfNow ?? (() => performance.now());
+  const rawIdb = safeOpts.indexedDB === undefined ? defaultIndexedDb() : safeOpts.indexedDB;
+  const idb =
+    rawIdb && typeof rawIdb === 'object' && typeof rawIdb.open === 'function' ? rawIdb : null;
+  const eventTarget =
+    safeOpts.eventTarget === undefined ? defaultEventTarget() : safeOpts.eventTarget;
+  const now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
+  const perfNow =
+    typeof safeOpts.perfNow === 'function' ? safeOpts.perfNow : () => performance.now();
+  const sliceBudgetMs = safeOpts.sliceBudgetMs;
+  const onRejected = typeof safeOpts.onRejected === 'function' ? safeOpts.onRejected : undefined;
 
   const pending = new Map<RingKey, AtlasSnapshot>();
   const inFlightSnapshots = new Map<RingKey, AtlasSnapshot>();
@@ -152,7 +176,14 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
         }
       };
       req.onsuccess = () => {
-        const db = req.result;
+        let db: IDBDatabase;
+        try {
+          db = req.result;
+        } catch {
+          openPromise = null;
+          resolve(null);
+          return;
+        }
         if (disposed) {
           try {
             db.close();
@@ -278,7 +309,11 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
   const onPageHide = (): void => {
     void flush();
   };
-  eventTarget?.addEventListener('pagehide', onPageHide);
+  try {
+    eventTarget?.addEventListener('pagehide', onPageHide);
+  } catch {
+    // Isolate restricted eventTarget environments so persistence still works.
+  }
 
   return {
     async load(ringKey: RingKey): Promise<AtlasSnapshot | null> {
@@ -293,14 +328,21 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
       if (queuedAfterOpen !== undefined) return queuedAfterOpen;
       if (db === null) return null;
       const raw = await new Promise<unknown>((resolve) => {
+        let settled = false;
+        const finish = (value: unknown): void => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
         try {
           const tx = db.transaction(ATLAS_STORE_NAME, 'readonly');
           const req = tx.objectStore(ATLAS_STORE_NAME).get(ringKey);
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(undefined);
-          tx.onabort = () => resolve(undefined);
+          req.onsuccess = () => finish(req.result);
+          req.onerror = () => finish(undefined);
+          tx.onerror = () => finish(undefined);
+          tx.onabort = () => finish(undefined);
         } catch {
-          resolve(undefined);
+          finish(undefined);
         }
       });
       if (disposed) return null;
@@ -308,22 +350,35 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
       if (queuedAfterRead !== undefined) return queuedAfterRead;
       if (raw === undefined) return null;
       const checked = await validateAtlasRecord(raw, ringKey, {
-        sliceBudgetMs: opts.sliceBudgetMs,
+        sliceBudgetMs,
         now: perfNow,
       });
       if (disposed) return null;
       const queuedAfterValidate = latestBuffered(ringKey);
       if (queuedAfterValidate !== undefined) return queuedAfterValidate;
       if (!checked.ok) {
-        reportRejected(ringKey, checked.info, opts.onRejected);
+        reportRejected(ringKey, checked.info, onRejected);
         return null;
       }
       return checked.snapshot;
     },
 
     save(snapshot: AtlasSnapshot): void {
-      if (unavailable || disposed || !snapshot || typeof snapshot !== 'object') return;
+      if (
+        unavailable ||
+        disposed ||
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        Array.isArray(snapshot) ||
+        !Object.hasOwn(snapshot, 'ringKey')
+      ) {
+        return;
+      }
       if (typeof snapshot.ringKey !== 'string' || snapshot.ringKey.length === 0) return;
+      if (!pending.has(snapshot.ringKey) && pending.size >= MAX_PENDING_RINGS) {
+        const oldestKey = pending.keys().next().value;
+        if (oldestKey !== undefined) pending.delete(oldestKey);
+      }
       pending.set(snapshot.ringKey, snapshot);
       if (openDb === null && openPromise === null) void ensureOpen();
       if (timer === undefined) {
@@ -339,14 +394,21 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
       const db = await ensureOpen();
       if (db === null || disposed) return [];
       const rows = await new Promise<unknown[]>((resolve) => {
+        let settled = false;
+        const finish = (value: unknown[]): void => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
         try {
           const tx = db.transaction(ATLAS_STORE_NAME, 'readonly');
           const req = tx.objectStore(ATLAS_STORE_NAME).getAll();
-          req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
-          req.onerror = () => resolve([]);
-          tx.onabort = () => resolve([]);
+          req.onsuccess = () => finish(Array.isArray(req.result) ? req.result : []);
+          req.onerror = () => finish([]);
+          tx.onerror = () => finish([]);
+          tx.onabort = () => finish([]);
         } catch {
-          resolve([]);
+          finish([]);
         }
       });
       const summaries: AtlasRingSummary[] = [];
@@ -355,7 +417,7 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
         const summary = readRingSummary(row);
         if (summary === null) continue;
         const checked = await validateAtlasRecord(row, summary.ringKey, {
-          sliceBudgetMs: opts.sliceBudgetMs,
+          sliceBudgetMs,
           now: perfNow,
         });
         if (disposed) return [];

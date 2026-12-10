@@ -235,7 +235,10 @@ describe('?flags=starship-docks and ?flags=boost-overdrive flag registration & b
     expect(byName.get(BOOST_OVERDRIVE_FLAG)).toBe(boostOverdriveFlag);
 
     const activated = flagsOn(parsed, registered);
-    expect(activated.map((f) => f.name)).toEqual([BOOST_OVERDRIVE_FLAG, STARSHIP_DOCKS_FLAG]);
+    expect(activated.filter((f) => !f.defaultEnabled).map((f) => f.name)).toEqual([
+      BOOST_OVERDRIVE_FLAG,
+      STARSHIP_DOCKS_FLAG,
+    ]);
 
     // Strictly OFF by default on bare `/` (0 extra cold-boot JS or DOM cost).
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(STARSHIP_DOCKS_FLAG);

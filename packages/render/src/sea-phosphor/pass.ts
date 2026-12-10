@@ -1,15 +1,17 @@
 // Auto-discovered nocturnal bioluminescent shoreline & shallow-reef phosphorescence pass
 // (`?flags=sea-phosphor`, order 309 = PASS_ORDER.atmosphere + 9).
-// Coalesces directly into depth-attached `ctx.sharedColorPass` with HiFi-TAA-safe
-// `applySharedColorViewport`, reversed-Z `depthCompare: 'greater-equal'` (`depthWriteEnabled: false`,
-// never sampling writable depth), `shader-f16` + `f32`, strict `0`-draw fast-skips in bright daylight
-// (`sunElev >= 0.08 rad`), airless, wrecked, high-altitude (`> 1400 m`), inland/open-deep-ocean, or
-// O'Neill Option B glass window strips, zero per-frame heap allocations, and exact `0`-px
-// `prefers-reduced-motion` freeze.
+// Coalesces directly into depth-attached or read-only-depth `ctx.sharedColorPass` with
+// HiFi-TAA-safe `applySharedColorViewport`, reversed-Z `depthCompare: 'greater-equal'`
+// (`depthWriteEnabled: false`, never sampling writable depth), `shader-f16` + `f32`, strict
+// `0`-draw fast-skips in bright daylight (`sunElev >= 0.08 rad`), airless, wrecked, high-altitude
+// (`> 1400 m`), inland/open-deep-ocean, or O'Neill Option B glass window strips (including
+// defaulted `oneill-banded-v1`), zero per-frame heap allocations, `0`-byte steady-state
+// `reducedMotion` upload deduplication, and exact `0`-px `prefers-reduced-motion` freeze.
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -28,6 +30,7 @@ import {
   SEA_PHOSPHOR_CAPS,
   SEA_PHOSPHOR_FLAG,
   SEA_PHOSPHOR_FROZEN_TIME_S,
+  SEA_PHOSPHOR_HDR_CAP,
   SEA_PHOSPHOR_INSTANCE_BYTES,
   SEA_PHOSPHOR_INSTANCE_FLOATS,
   SEA_PHOSPHOR_MAX_INSTANCES,
@@ -37,6 +40,8 @@ import {
   seaPhosphorSkipReason,
 } from './placement.ts';
 import seaPhosphorBodyWgsl from './sea-phosphor.wgsl?raw';
+
+export { SEA_PHOSPHOR_HDR_CAP, SEA_PHOSPHOR_PASS_ORDER };
 
 /** Feature flag gating nocturnal bioluminescent shoreline & shallow-reef phosphorescence. */
 export const flag = SEA_PHOSPHOR_FLAG;
@@ -72,10 +77,21 @@ export function buildSeaPhosphorShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const SEA_PHOSPHOR_SHADER_WGSL = buildSeaPhosphorShaderWgsl(false);
 
+/** Full composed WGSL shader source (`shader-f16` variant prebuilt at module load). */
+export const SEA_PHOSPHOR_SHADER_F16_WGSL = buildSeaPhosphorShaderWgsl(true);
+
+/** Returns true when the WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  return Boolean(
+    device?.features &&
+      typeof device.features.has === 'function' &&
+      device.features.has('shader-f16'),
+  );
+}
+
 const SP_PARAMS_FLOATS = 8;
 const SP_PARAMS_BYTES = SP_PARAMS_FLOATS * 4;
-/** WCAG-calm HDR per-channel ceiling (`<= 0.42`). */
-export const SEA_PHOSPHOR_HDR_CAP = 0.42;
+const SP_SIM_TIME_WRAP_S = 8192;
 
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
@@ -90,6 +106,20 @@ export interface SeaPhosphorDebugOverride {
   readonly archlight?: number;
 }
 
+export interface SeaPhosphorPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: SeaPhosphorHeightSampler | null;
+  readonly debugOverride?: SeaPhosphorDebugOverride | null;
+}
+
+function floatsEqual(a: Float32Array, b: Float32Array, count: number): boolean {
+  for (let i = 0; i < count; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export class SeaPhosphorPass implements RenderPass {
   readonly name = 'sea-phosphor';
   readonly order = SEA_PHOSPHOR_PASS_ORDER;
@@ -102,10 +132,13 @@ export class SeaPhosphorPass implements RenderPass {
     lastNightGain: 0,
     lastSkippedReason: 'no-shoreline',
     lastBindGroupRebuilds: 0,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -122,6 +155,12 @@ export class SeaPhosphorPass implements RenderPass {
 
   readonly #scratch = createSeaPhosphorScratch();
   readonly #paramsData = new Float32Array(SP_PARAMS_FLOATS);
+  readonly #uploadedParams = new Float32Array(SP_PARAMS_FLOATS);
+  #hasUploadedParams = false;
+  readonly #uploadedInstances = new Float32Array(
+    SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -134,7 +173,13 @@ export class SeaPhosphorPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts?: SeaPhosphorPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) {
+      this.#heightSampler = opts.heightSampler ?? defaultSeaPhosphorHeightSampler;
+    }
+    if (opts?.debugOverride !== undefined) this.#debugOverride = opts.debugOverride;
     this.#passDesc = {
       label: 'sea-phosphor-pass',
       colorAttachments: [this.#colorAttachment],
@@ -160,16 +205,17 @@ export class SeaPhosphorPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
     this.#scratch.cacheValid = false;
 
-    const useF16 = device.features?.has('shader-f16') ?? false;
+    const useF16 = deviceHasShaderF16(device);
     const module = device.createShaderModule({
       label: 'sea-phosphor-wgsl',
-      code: buildSeaPhosphorShaderWgsl(useF16),
+      code: useF16 ? SEA_PHOSPHOR_SHADER_F16_WGSL : SEA_PHOSPHOR_SHADER_WGSL,
     });
 
     const layout = device.createBindGroupLayout({
@@ -198,7 +244,7 @@ export class SeaPhosphorPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'sea-phosphor-pipeline',
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vsMain' },
@@ -229,26 +275,44 @@ export class SeaPhosphorPass implements RenderPass {
         depthWriteEnabled: false,
         depthCompare: 'greater-equal',
       },
-    });
+    };
+
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device
+            .createRenderPipelineAsync(pipelineDesc)
+            .catch(() => device.createRenderPipeline(pipelineDesc))
+        : device.createRenderPipeline(pipelineDesc);
 
     if (this.#destroyed || token !== this.#initToken) {
       return;
     }
 
-    const paramsBuffer = device.createBuffer({
-      label: 'sea-phosphor-params',
-      size: SP_PARAMS_BYTES,
-      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
-    });
+    let paramsBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      paramsBuffer = device.createBuffer({
+        label: 'sea-phosphor-params',
+        size: SP_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
 
-    const instanceBuffer = device.createBuffer({
-      label: 'sea-phosphor-instances',
-      size: SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_BYTES,
-      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
-    });
+      instanceBuffer = device.createBuffer({
+        label: 'sea-phosphor-instances',
+        size: SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
 
-    this.#paramsBuffer?.destroy();
-    this.#instanceBuffer?.destroy();
+      if (this.#destroyed || token !== this.#initToken) {
+        paramsBuffer.destroy();
+        instanceBuffer.destroy();
+        return;
+      }
+    } catch (err) {
+      paramsBuffer?.destroy();
+      instanceBuffer?.destroy();
+      throw err;
+    }
 
     this.#layout = layout;
     this.#pipeline = pipeline;
@@ -256,6 +320,10 @@ export class SeaPhosphorPass implements RenderPass {
     this.#instanceBuffer = instanceBuffer;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedParams = false;
+    this.#uploadedInstanceCount = -1;
+    this.#usingF16 = useF16;
+    this.stats.lastUsedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -269,6 +337,8 @@ export class SeaPhosphorPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
     this.stats.lastNightGain = 0;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastUsedF16 = this.#usingF16;
 
     if (
       this.#destroyed ||
@@ -276,7 +346,23 @@ export class SeaPhosphorPass implements RenderPass {
       !this.#device ||
       !this.#layout ||
       !this.#paramsBuffer ||
-      !this.#instanceBuffer
+      !this.#instanceBuffer ||
+      !ctx?.view ||
+      !ctx.frameUniforms
+    ) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (
+      !canCoalesce &&
+      (!ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -352,8 +438,13 @@ export class SeaPhosphorPass implements RenderPass {
     this.stats.lastSkippedReason = 'none';
     this.stats.lastVisibleCount = packed.visibleCount;
 
-    const simT = this.#reducedMotion ? SEA_PHOSPHOR_FROZEN_TIME_S : safeTimeS;
-    const archBoost = Math.min(0.25, Math.max(0, archlight) * 0.25);
+    const simT = this.#reducedMotion
+      ? SEA_PHOSPHOR_FROZEN_TIME_S
+      : floorMod(safeTimeS, SP_SIM_TIME_WRAP_S);
+    const archBoost = Math.min(
+      0.25,
+      Math.max(0, Number.isFinite(archlight) ? archlight : 0) * 0.25,
+    );
 
     this.#paramsData[0] = simT;
     this.#paramsData[1] = nightGain;
@@ -364,22 +455,43 @@ export class SeaPhosphorPass implements RenderPass {
     this.#paramsData[6] = 0;
     this.#paramsData[7] = 0;
 
-    this.#device.queue.writeBuffer(
-      this.#paramsBuffer,
-      0,
-      this.#paramsData.buffer,
-      this.#paramsData.byteOffset,
-      SP_PARAMS_BYTES,
-    );
+    let uploadedBytes = 0;
+    if (
+      !this.#hasUploadedParams ||
+      !floatsEqual(this.#paramsData, this.#uploadedParams, SP_PARAMS_FLOATS)
+    ) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        this.#paramsData.buffer,
+        this.#paramsData.byteOffset,
+        SP_PARAMS_BYTES,
+      );
+      this.#uploadedParams.set(this.#paramsData);
+      this.#hasUploadedParams = true;
+      uploadedBytes += SP_PARAMS_BYTES;
+    }
 
     const instanceFloats = packed.visibleCount * SEA_PHOSPHOR_INSTANCE_FLOATS;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.packed.buffer,
-      this.#scratch.packed.byteOffset,
-      instanceFloats * 4,
-    );
+    if (
+      this.#uploadedInstanceCount !== packed.visibleCount ||
+      !floatsEqual(this.#scratch.packed, this.#uploadedInstances, instanceFloats)
+    ) {
+      const instanceBytes = instanceFloats * 4;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.packed.buffer,
+        this.#scratch.packed.byteOffset,
+        instanceBytes,
+      );
+      for (let i = 0; i < instanceFloats; i++) {
+        this.#uploadedInstances[i] = this.#scratch.packed[i] ?? 0;
+      }
+      this.#uploadedInstanceCount = packed.visibleCount;
+      uploadedBytes += instanceBytes;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -394,10 +506,6 @@ export class SeaPhosphorPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
       this.stats.lastBindGroupRebuilds++;
     }
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const canCoalesce = Boolean(shared?.hasDepth);
 
     if (canCoalesce && shared) {
       applySharedColorViewport(
@@ -444,6 +552,7 @@ export class SeaPhosphorPass implements RenderPass {
 
   destroy(): void {
     this.#destroyed = true;
+    this.#usingF16 = false;
     this.#initToken++;
     this.#paramsBuffer?.destroy();
     this.#instanceBuffer?.destroy();
@@ -451,13 +560,23 @@ export class SeaPhosphorPass implements RenderPass {
     this.#instanceBuffer = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedParams = false;
+    this.#uploadedInstanceCount = -1;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
     this.#ring = null;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
-export const createSeaPhosphorPass: RenderPassFactory = () => new SeaPhosphorPass();
+export function createSeaPhosphorPass(opts?: SeaPhosphorPassOptions): SeaPhosphorPass {
+  return new SeaPhosphorPass(opts);
+}
 
-export default createSeaPhosphorPass;
+const seaPhosphorPassFactory: RenderPassFactory = () => createSeaPhosphorPass();
+
+export default seaPhosphorPassFactory;
