@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-overlap placement', () => {
-  it('mounts accessible pill/drawer at 1440x900 & 820x820 clear of Share, O’Neill pill, First Light, captions & toasts, filters Habitat/Nature cues, copies snapshot, and cleans up on stop()', async () => {
+  it('mounts accessible pill/drawer at 1440x900, 820x820 & 390x844 clear of all 4 live .aw-top-right panels (Share, Help, Options, Tool Dock), Compass, O’Neill pill, First Light, captions & toasts, filters Habitat/Nature cues, copies snapshot, and cleans up on stop()', async () => {
     await page.viewport(1440, 900);
     const copied: string[] = [];
     const app = {
@@ -85,21 +85,42 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
       'position:fixed;top:108px;left:50%;transform:translateX(-50%);width:240px;height:36px;';
     document.body.appendChild(firstLight);
 
+    // Mount all 4 live `.aw-top-right` panels (`Share`, `Help`, `Options`, `Tool Dock`) at their
+    // exact live vertical stack positions (`12..50`, `58..96`, `104..142`, `150..190`) + `.aw-p-compass`.
     const sharePill = document.createElement('div');
+    sharePill.className = 'aw-panel aw-p-share';
     sharePill.setAttribute('data-test-hud-sibling', 'share');
     sharePill.setAttribute('data-panel', 'share');
-    sharePill.textContent = 'Share | Photo | Live | Saved | ? | Options';
-    sharePill.style.cssText = 'position:fixed;top:12px;right:12px;width:340px;height:36px;';
+    sharePill.textContent = 'Share | Photo | Live | Saved';
+    sharePill.style.cssText = 'position:fixed;top:12px;right:12px;width:290px;height:38px;';
     document.body.appendChild(sharePill);
 
-    const toolsPill = document.createElement('div');
-    toolsPill.setAttribute('data-test-hud-sibling', 'tools');
-    toolsPill.setAttribute('data-panel', 'tools');
-    toolsPill.textContent = 'Tools · Dig | Draw | Build';
-    toolsPill.style.cssText = 'position:fixed;top:56px;right:12px;width:220px;height:36px;';
-    document.body.appendChild(toolsPill);
+    const helpPill = document.createElement('div');
+    helpPill.className = 'aw-panel aw-p-help';
+    helpPill.setAttribute('data-test-hud-sibling', 'help');
+    helpPill.setAttribute('data-panel', 'help');
+    helpPill.textContent = '? Help';
+    helpPill.style.cssText = 'position:fixed;top:58px;right:12px;width:96px;height:38px;';
+    document.body.appendChild(helpPill);
+
+    const optionsPill = document.createElement('div');
+    optionsPill.className = 'aw-panel aw-p-options';
+    optionsPill.setAttribute('data-test-hud-sibling', 'options');
+    optionsPill.setAttribute('data-panel', 'options');
+    optionsPill.textContent = '⚙ Options';
+    optionsPill.style.cssText = 'position:fixed;top:104px;right:12px;width:118px;height:38px;';
+    document.body.appendChild(optionsPill);
+
+    const toolDockPill = document.createElement('div');
+    toolDockPill.className = 'aw-panel aw-p-tool-dock';
+    toolDockPill.setAttribute('data-test-hud-sibling', 'tool-dock');
+    toolDockPill.setAttribute('data-panel', 'tool-dock');
+    toolDockPill.textContent = 'Tools · Dig | Draw | Build';
+    toolDockPill.style.cssText = 'position:fixed;top:150px;right:12px;width:220px;height:40px;';
+    document.body.appendChild(toolDockPill);
 
     const compassPill = document.createElement('div');
+    compassPill.className = 'aw-panel aw-p-compass';
     compassPill.setAttribute('data-test-hud-sibling', 'compass');
     compassPill.setAttribute('data-panel', 'compass');
     compassPill.textContent = 'N 0° · Spinward';
@@ -147,10 +168,11 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     expect(host).not.toBeNull();
     expect(document.getElementById('aw-audio-compass-style')).not.toBeNull();
 
-    // Desktop 1440x900: sits cleanly at top: 104px; right: 12px; below wide Share (340px) + Tools, clear of Compass, O'Neill pill, First Light, captions & toast.
+    // Desktop 1440x900: sits cleanly at top: 204px; right: 12px; below all 4 live `.aw-top-right`
+    // panels (Share, Help, Options, Tool Dock), clear of Compass, O'Neill pill, First Light, captions & toast.
     const desktopStyle = window.getComputedStyle(host as HTMLElement);
     expect(desktopStyle.position).toBe('fixed');
-    expect(desktopStyle.top).toBe('104px');
+    expect(desktopStyle.top).toBe('204px');
     expect(desktopStyle.right).toBe('12px');
 
     // Alt+Shift+8 opens drawer; verify v4 Habitat/Option-B + Soundscape badge + 5 Cue Category Filter chips + Radar list.
@@ -178,26 +200,67 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     );
     expect(document.querySelectorAll('[data-ac-radar] li[data-ac-cue]').length).toBe(4);
 
-    // 1440x900 bounding-box zero-overlap check against wide Share, Tools, Compass, O'Neill pill, First Light, captions & toast.
+    // 1440x900 bounding-box zero-overlap check against all 4 live `.aw-top-right` panels, Compass, O'Neill pill, First Light, captions & toast.
     const drawer = document.querySelector<HTMLElement>('.aw-ac-drawer') as HTMLElement;
     const hostRect1440 = (host as HTMLElement).getBoundingClientRect();
     const drawerRect1440 = drawer.getBoundingClientRect();
-    expect(rectsOverlap(hostRect1440, sharePill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect1440, sharePill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(hostRect1440, toolsPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect1440, toolsPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(hostRect1440, compassPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect1440, compassPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(hostRect1440, oneillPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect1440, oneillPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(hostRect1440, firstLight.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect1440, firstLight.getBoundingClientRect())).toBe(false);
+    for (const panel of [
+      sharePill,
+      helpPill,
+      optionsPill,
+      toolDockPill,
+      compassPill,
+      oneillPill,
+      firstLight,
+    ]) {
+      expect(rectsOverlap(hostRect1440, panel.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect1440, panel.getBoundingClientRect())).toBe(false);
+    }
     expect(rectsOverlap(drawerRect1440, captionsBox.getBoundingClientRect())).toBe(false);
     expect(rectsOverlap(drawerRect1440, toastBox.getBoundingClientRect())).toBe(false);
 
-    // Narrow 820x820 viewport: yields to top: 152px when BOTH .aw-oneill-pill & .aw-first-light are visible,
-    // drops to 108px with single pill, and restores to 12px when hidden — 0 px overlap throughout!
+    // Progressive desktop step-down as `.aw-top-right` panels hide: 204 -> 156 -> 108 -> 60px.
+    toolDockPill.hidden = true;
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('156px');
+    expect(
+      rectsOverlap(
+        (host as HTMLElement).getBoundingClientRect(),
+        optionsPill.getBoundingClientRect(),
+      ),
+    ).toBe(false);
+    optionsPill.hidden = true;
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('108px');
+    expect(
+      rectsOverlap((host as HTMLElement).getBoundingClientRect(), helpPill.getBoundingClientRect()),
+    ).toBe(false);
+    helpPill.hidden = true;
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('60px');
+    expect(
+      rectsOverlap(
+        (host as HTMLElement).getBoundingClientRect(),
+        sharePill.getBoundingClientRect(),
+      ),
+    ).toBe(false);
+    helpPill.hidden = false;
+    optionsPill.hidden = false;
+    toolDockPill.hidden = false;
+
+    // Narrow 820x820 viewport: stays at top: 204px when all 4 `.aw-top-right` panels are visible
+    // (never pulled up onto Options/Tool Dock by O'Neill/First Light!), and when Options/Tool Dock
+    // hide, yields cleanly to 152px (both center pills) -> 108px (single pill / Help) -> 60px (Share only).
     await page.viewport(820, 820);
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('204px');
+    expect(
+      rectsOverlap(
+        (host as HTMLElement).getBoundingClientRect(),
+        toolDockPill.getBoundingClientRect(),
+      ),
+    ).toBe(false);
+    expect(rectsOverlap(drawer.getBoundingClientRect(), toastBox.getBoundingClientRect())).toBe(
+      false,
+    );
+    toolDockPill.hidden = true;
+    optionsPill.hidden = true;
     expect(window.getComputedStyle(host as HTMLElement).top).toBe('152px');
     expect(
       rectsOverlap(
@@ -214,12 +277,16 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
       ),
     ).toBe(false);
     oneillPill.hidden = true;
-    expect(window.getComputedStyle(host as HTMLElement).top).toBe('104px');
+    helpPill.hidden = true;
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('60px');
 
-    // Mobile 390x844 viewport: pill + open drawer stay strictly on-screen (0 px left/right/vertical overflow)
-    // and clear of wide Share, Tools, O'Neill pill & First Light!
+    // Mobile 390x844 viewport: full-width drawer (`width > 340px`, 0 px horizontal/vertical overflow)
+    // stays 0 px clear of ALL FOUR live `.aw-top-right` panels (`top: 204px`) + captions + toast!
+    helpPill.hidden = false;
+    optionsPill.hidden = false;
+    toolDockPill.hidden = false;
     await page.viewport(390, 844);
-    expect(window.getComputedStyle(host as HTMLElement).top).toBe('104px');
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('204px');
     const hostRect390 = (host as HTMLElement).getBoundingClientRect();
     const drawerRect390 = drawer.getBoundingClientRect();
     expect(hostRect390.left).toBeGreaterThanOrEqual(0);
@@ -229,11 +296,18 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     expect(drawerRect390.width).toBeGreaterThan(340);
     expect(drawerRect390.top).toBeGreaterThanOrEqual(0);
     expect(drawerRect390.bottom).toBeLessThanOrEqual(844.5);
-    expect(rectsOverlap(hostRect390, sharePill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect390, sharePill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(hostRect390, toolsPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect390, toolsPill.getBoundingClientRect())).toBe(false);
+    for (const panel of [sharePill, helpPill, optionsPill, toolDockPill]) {
+      expect(rectsOverlap(hostRect390, panel.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect390, panel.getBoundingClientRect())).toBe(false);
+    }
+    expect(rectsOverlap(drawerRect390, captionsBox.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect390, toastBox.getBoundingClientRect())).toBe(false);
 
+    // When secondary `.aw-top-right` panels hide on mobile, collapses cleanly to 60px (or 108px with O'Neill pill).
+    toolDockPill.hidden = true;
+    optionsPill.hidden = true;
+    helpPill.hidden = true;
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('60px');
     oneillPill.hidden = false;
     expect(window.getComputedStyle(host as HTMLElement).top).toBe('108px');
     expect(
@@ -243,6 +317,9 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
       ),
     ).toBe(false);
     oneillPill.hidden = true;
+    helpPill.hidden = false;
+    optionsPill.hidden = false;
+    toolDockPill.hidden = false;
 
     await page.viewport(1440, 900);
 

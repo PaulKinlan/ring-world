@@ -62,13 +62,19 @@ export function listAudioCompassGeneratorIds(): readonly string[] {
 
 /** Returns true when `id` has a curated soundscape profile (prototype-key safe). */
 export function hasCuratedAudioCompassGenerator(id: string | null | undefined): boolean {
-  return typeof id === 'string' && id.length > 0 && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, id);
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (trimmed.length === 0) return false;
+  return (
+    Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, trimmed) ||
+    Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, trimmed.toLowerCase())
+  );
 }
 
 /**
  * Normalizes O'Neill Option B land/window pair count (`even 6 -> 3`, `odd 3 -> 3`,
- * omitted `bands` on `ends: 'caps'` + `generator: 'oneill-banded-v1'` -> `3`; explicit
- * `bands: 1` Option A or open `ends !== 'caps'` rings -> `0`).
+ * omitted `bands` on `ends: 'caps'` + case-insensitive `generator: 'oneill-banded-v1'` -> `3`;
+ * explicit `bands: 1` Option A or open `ends !== 'caps'` rings -> `0`).
  */
 export function resolveAudioCompassOptionBBandPairs(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
@@ -79,16 +85,21 @@ export function resolveAudioCompassOptionBBandPairs(
     if (n < 2) return 0;
     return n % 2 === 0 ? Math.floor(n / 2) : n;
   }
-  return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /** Resolves a concise acoustic soundscape class label for any pluggable generator ID. */
 export function resolveAudioCompassSoundscapeClass(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): string {
-  const gen = typeof spec?.generator === 'string' ? spec.generator : '';
-  if (hasCuratedAudioCompassGenerator(gen)) {
-    return GENERATOR_SOUNDSCAPE_CLASSES[gen] as string;
+  const rawGen = typeof spec?.generator === 'string' ? spec.generator.trim() : '';
+  if (rawGen.length > 0 && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, rawGen)) {
+    return GENERATOR_SOUNDSCAPE_CLASSES[rawGen] as string;
+  }
+  const lowerGen = rawGen.toLowerCase();
+  if (lowerGen.length > 0 && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, lowerGen)) {
+    return GENERATOR_SOUNDSCAPE_CLASSES[lowerGen] as string;
   }
   if (spec?.ends === 'caps') {
     return resolveAudioCompassOptionBBandPairs(spec) > 0
