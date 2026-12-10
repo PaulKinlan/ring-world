@@ -35,10 +35,10 @@ fn vs(@builtin(vertex_index) vid: u32) -> SgVOut {
   var zFar = 0.0;
 
   let R = max(sg.params0.y, 1.0);
-  if (fwdLen > 1e-6) {
-    let pFar = (row3Fwd / fwdLen) * R;
+  if (fwdLen > 1e-6 && fwdLen <= 1e20) {
+    let pFar = (row3Fwd * inverseSqrt(max(dot(row3Fwd, row3Fwd), 1e-12))) * R;
     let clipFar = frame.viewProj * vec4<f32>(pFar, 1.0);
-    if (clipFar.w > 1e-6) {
+    if (clipFar.w > 1e-6 && clipFar.w <= 1e20) {
       zFar = clamp((clipFar.z / clipFar.w) * 0.99, 1e-7, 1.0);
     }
     let sagMax = (R * R) / (2.0 * max(sg.env.z, 1000.0));
@@ -92,7 +92,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> SgVOut {
       }
     }
     if (!anyFront) {
-      out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
       out.farZ = zFar;
       return out;
     }
@@ -100,7 +100,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> SgVOut {
     minNdc = max(lo - pad, vec2<f32>(-1.0));
     maxNdc = min(hi + pad, vec2<f32>(1.0));
     if (maxNdc.x <= minNdc.x || maxNdc.y <= minNdc.y) {
-      out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
       out.farZ = zFar;
       return out;
     }
@@ -136,9 +136,28 @@ fn sgVnoise2(p: vec2<f32>, salt: u32) -> f32 {
   return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
+fn sgFinitePos(v: f32) -> f32 {
+  return select(0.0, v, v >= 0.0 && v <= 1e20);
+}
+
+fn sgSafeF16Vec3(v: vec3<f32>) -> sgvec3 {
+  let clean = clamp(
+    vec3<f32>(sgFinitePos(v.x), sgFinitePos(v.y), sgFinitePos(v.z)),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
+  return sgvec3(clean);
+}
+
 fn sgClampHdr(rawCol: sgvec3, cap: sgf16) -> sgvec3 {
-  let peak = max(rawCol.r, max(rawCol.g, rawCol.b));
-  return select(rawCol, rawCol * (cap / max(peak, sgf16(1e-4))), peak > cap);
+  let raw32 = vec3<f32>(rawCol);
+  let clean = vec3<f32>(sgFinitePos(raw32.x), sgFinitePos(raw32.y), sgFinitePos(raw32.z));
+  let cap32 = f32(cap);
+  let safeCap = select(1.25, cap32, cap32 > 0.0 && cap32 <= 64.0);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  let clamped = clamp(clean * scale, vec3<f32>(0.0), vec3<f32>(64.0));
+  return sgvec3(clamped);
 }
 
 @fragment
@@ -229,12 +248,12 @@ fn fs(in: SgVOut) -> @location(0) vec4<f32> {
   // Calm HDR bioluminescent cyan-teal emission with luminous core shift and hue-preserving cap.
   let crestLift = sgf16(clamp(surfRibbon * 0.35 + sandSparkle * 0.5, 0.0, 0.5));
   let bioCol = mix(
-    sgvec3(sg.accent.xyz),
+    sgSafeF16Vec3(sg.accent.xyz),
     sgvec3(sgf16(0.36), sgf16(0.98), sgf16(1.0)),
     crestLift,
   );
-  let maxLuma = sgf16(sg.accent.w);
-  let rawRgb = bioCol * sgf16(totalGlow * 0.85);
+  let maxLuma = sgf16(clamp(select(1.25, sg.accent.w, sg.accent.w > 0.0 && sg.accent.w <= 64.0), 0.0, 64.0));
+  let rawRgb = bioCol * sgf16(clamp(totalGlow * 0.85, 0.0, 64.0));
   let rgb = sgClampHdr(rawRgb, maxLuma);
   return vec4<f32>(vec3<f32>(rgb), 0.0);
 }

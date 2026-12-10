@@ -1,6 +1,6 @@
 // Pure CPU model & uniform packing for Nocturnal Bioluminescent Shoreline Surf (`?flags=shore-glow`).
-import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   SHORE_GLOW_HDR_CAP,
   SHORE_GLOW_MAX_ALT_M,
@@ -27,9 +27,58 @@ function smoothstepSG(lo: number, hi: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function addModSafe(x: number, y: number, mod: number): number {
+  const rem = mod - x;
+  return y >= rem ? y - rem : x + y;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  const ma = floorMod(a, mod);
+  const mb = floorMod(b, mod);
+  const prod = ma * mb;
+  if (Number.isFinite(prod) && prod < Number.MAX_SAFE_INTEGER) {
+    return floorMod(prod, mod);
+  }
+  if (Number.isSafeInteger(mb) && mb >= 0) {
+    let acc = 0;
+    let base = ma;
+    let k = mb;
+    while (k > 0) {
+      if ((k & 1) === 1) acc = addModSafe(acc, base, mod);
+      base = addModSafe(base, base, mod);
+      k = Math.floor(k / 2);
+    }
+    return acc === 0 ? 0 : acc;
+  }
+  return floorMod(ma * mb, mod);
+}
+
+/**
+ * Overflow-safe wrapped circumferential coordinate in `[0, circumferenceM)` from `(ts0, s)`.
+ * Exact even when `ts0 * TILE_BASE_M` would overflow IEEE-754 float64 (`-0 -> 0`).
+ */
+export function wrapShoreGlowAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilePart = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const remPart = floorMod(s, circumferenceM);
+  const wrapped = addModSafe(tilePart, remPart, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 /** Deterministic `[0, 1)` seed unit derived from `ring.seed`. */
-export function shoreGlowSeedUnit(seed: bigint): number {
-  const mixed = BigInt.asUintN(64, (seed ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n);
+export function shoreGlowSeedUnit(seed: bigint | number | undefined): number {
+  let s = 0n;
+  if (typeof seed === 'bigint') {
+    s = seed;
+  } else if (typeof seed === 'number' && Number.isFinite(seed)) {
+    s = BigInt(Math.trunc(seed));
+  }
+  const mixed = BigInt.asUintN(64, (s ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n);
   return Number(mixed & 0xffffffn) / 0x1000000;
 }
 
@@ -82,13 +131,7 @@ export function shoreGlowOneillBandPairCount(
     | null
     | undefined,
 ): number {
-  if (!ring || !isCappedCylinder(ring)) return 0;
-  const pairs = windowBandPairCount(ring);
-  if (pairs > 0) return pairs;
-  if ('generator' in ring && ring.generator === 'oneill-banded-v1') {
-    return 3;
-  }
-  return 0;
+  return windowBandPairCount(ring);
 }
 
 /**
@@ -115,10 +158,8 @@ export function isShoreGlowOnOneillWindow(
   const circ = ring.circumferenceM;
   if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
-  const sNorm = floorMod(absS(pos) / circ, 1);
-  const stripRing =
-    windowBandPairCount(ring) > 0 ? ring : ({ ends: 'caps', bands: pairs * 2 } as const);
-  return isOneillWindowStrip(stripRing, sNorm);
+  const sNorm = wrapShoreGlowAbsS(pos, circ) / circ;
+  return isOneillWindowStrip(ring, sNorm);
 }
 
 /**
@@ -132,7 +173,7 @@ export function isShoreGlowOnOneillWindow(
 export function shouldSkipShoreGlow(
   ring:
     | (Pick<RingSpec, 'atmosphere' | 'oceanFraction'> &
-        Partial<Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>>)
+        Partial<Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator' | 'condition'>>)
     | null
     | undefined,
   sunVis: number,
@@ -141,6 +182,9 @@ export function shouldSkipShoreGlow(
   pos?: RingPos | null,
 ): boolean {
   if (!ring || !Number.isFinite(camH) || camH > SHORE_GLOW_MAX_ALT_M) return true;
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
+    return true;
+  }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= 0.01) return true;
   if (isShoreGlowOnOneillWindow(ring, pos)) return true;

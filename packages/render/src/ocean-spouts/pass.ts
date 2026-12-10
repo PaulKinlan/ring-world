@@ -7,13 +7,12 @@
 // high-altitude (> 950 m) / no-deep-water / O'Neill Option B window strips, zero per-frame heap
 // allocations, and exact `0`-px `prefers-reduced-motion` freeze.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
-  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -36,6 +35,7 @@ import {
   type OceanSpoutsPassStats,
   oceanSpoutsSkipReason,
   packOceanSpoutsInto,
+  wrapOceanSpoutsAbsS,
 } from './placement.ts';
 
 /** Feature flag gating deep-ocean surfacing whale flukes & sunlit blow-spout mist plumes. */
@@ -113,6 +113,7 @@ export class OceanSpoutsPass implements RenderPass {
     lastDaylight: 0,
     lastSkippedReason: 'no-deep-water',
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -135,6 +136,12 @@ export class OceanSpoutsPass implements RenderPass {
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createOceanSpoutsScratch(OCEAN_SPOUTS_MAX_INSTANCES);
   readonly #paramsData = new Float32Array(OS_PARAMS_FLOATS);
+  readonly #paramsBits = new Uint32Array(this.#paramsData.buffer);
+  readonly #uploadedParamsBits = new Uint32Array(OS_PARAMS_FLOATS);
+  #hasUploadedParams = false;
+  readonly #instanceBits = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #uploadedInstanceBits = new Uint32Array(this.#scratch.instances.length);
+  #uploadedInstanceCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -204,12 +211,6 @@ export class OceanSpoutsPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 = deviceHasShaderF16(device);
-      const module = device.createShaderModule({
-        label: 'ocean-spouts',
-        code: hasF16 ? OCEAN_SPOUTS_SHADER_F16_WGSL : OCEAN_SPOUTS_SHADER_WGSL,
-      });
-
       const layout = device.createBindGroupLayout({
         label: 'ocean-spouts',
         entries: [
@@ -236,51 +237,75 @@ export class OceanSpoutsPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'ocean-spouts',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsOceanSpout',
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsOceanSpout',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
+      const buildPipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'ocean-spouts-f16' : 'ocean-spouts',
+          code: useF16 ? OCEAN_SPOUTS_SHADER_F16_WGSL : OCEAN_SPOUTS_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: useF16 ? 'ocean-spouts-f16' : 'ocean-spouts',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsOceanSpout',
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsOceanSpout',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
                 },
               },
-            },
-          ],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none',
-        },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'none',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(pipelineDesc);
+          } catch {
+            return device.createRenderPipeline(pipelineDesc);
+          }
+        }
+        return device.createRenderPipeline(pipelineDesc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device
-              .createRenderPipelineAsync(pipelineDesc)
-              .catch(() => device.createRenderPipeline(pipelineDesc))
-          : device.createRenderPipeline(pipelineDesc);
+      const wantF16 = deviceHasShaderF16(device);
+      let usedF16 = wantF16;
+      let pipeline: GPURenderPipeline;
+      if (wantF16) {
+        try {
+          pipeline = await buildPipeline(true);
+        } catch {
+          if (this.#destroyed || token !== this.#initToken) {
+            return;
+          }
+          usedF16 = false;
+          pipeline = await buildPipeline(false);
+        }
+      } else {
+        pipeline = await buildPipeline(false);
+      }
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -309,10 +334,12 @@ export class OceanSpoutsPass implements RenderPass {
       this.#layout = layout;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usedF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      this.#paramsData.fill(Number.NaN);
+      this.#hasUploadedParams = false;
+      this.#uploadedInstanceCount = -1;
+      this.stats.lastUploadedBytes = 0;
     } catch (err) {
       try {
         instanceBuffer?.destroy();
@@ -330,6 +357,7 @@ export class OceanSpoutsPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUploadedBytes = 0;
     this.lastUsedF16 = false;
 
     if (!this.#enabled) {
@@ -382,11 +410,7 @@ export class OceanSpoutsPass implements RenderPass {
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camU = halfW > 0 ? Math.min(halfW, Math.max(-halfW, rawU)) : rawU;
-    const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS)
-      ? rawAbsS
-      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
-        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
+    const camAbsS = wrapOceanSpoutsAbsS(ctx.view, ring.circumferenceM);
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const simTimeS = this.#reducedMotion ? OCEAN_SPOUTS_FROZEN_TIME_S : safeTimeS;
 
@@ -436,56 +460,64 @@ export class OceanSpoutsPass implements RenderPass {
     const sunLen = Math.hypot(sunX, sunY, sunZ) || 1;
     // Exact 200 * (10*PI / 2.1) s period preserves f32 phase precision with zero trig seam at wrap.
     const trigPeriodS = (200 * 10 * Math.PI) / 2.1;
-    const wrappedTimeS = ((safeTimeS % trigPeriodS) + trigPeriodS) % trigPeriodS;
-    const p0 = Math.fround(this.#reducedMotion ? OCEAN_SPOUTS_FROZEN_TIME_S : wrappedTimeS);
-    const p1 = this.#reducedMotion ? 0 : 1;
-    const p2 = Math.fround(daylight);
-    const p3 = Math.fround(OCEAN_SPOUTS_HDR_CAP);
-    const p4 = Math.fround(sunX / sunLen);
-    const p5 = Math.fround(sunY / sunLen);
-    const p6 = Math.fround(sunZ / sunLen);
-    const p7 = 0;
-    const p8 = Math.fround(Math.min(1.2, Math.max(0.4, sunR)));
-    const p9 = Math.fround(Math.min(1.2, Math.max(0.4, sunG)));
-    const p10 = Math.fround(Math.min(1.2, Math.max(0.4, sunB)));
-    const p11 = 0;
+    const wrappedTimeS = floorMod(safeTimeS, trigPeriodS);
+    this.#paramsData[0] = Math.fround(
+      this.#reducedMotion ? OCEAN_SPOUTS_FROZEN_TIME_S : wrappedTimeS,
+    );
+    this.#paramsData[1] = this.#reducedMotion ? 0 : 1;
+    this.#paramsData[2] = Math.fround(daylight);
+    this.#paramsData[3] = Math.fround(OCEAN_SPOUTS_HDR_CAP);
+    this.#paramsData[4] = Math.fround(sunX / sunLen);
+    this.#paramsData[5] = Math.fround(sunY / sunLen);
+    this.#paramsData[6] = Math.fround(sunZ / sunLen);
+    this.#paramsData[7] = 0;
+    this.#paramsData[8] = Math.fround(Math.min(1.2, Math.max(0.4, sunR)));
+    this.#paramsData[9] = Math.fround(Math.min(1.2, Math.max(0.4, sunG)));
+    this.#paramsData[10] = Math.fround(Math.min(1.2, Math.max(0.4, sunB)));
+    this.#paramsData[11] = 0;
 
-    if (
-      this.#paramsData[0] !== p0 ||
-      this.#paramsData[1] !== p1 ||
-      this.#paramsData[2] !== p2 ||
-      this.#paramsData[3] !== p3 ||
-      this.#paramsData[4] !== p4 ||
-      this.#paramsData[5] !== p5 ||
-      this.#paramsData[6] !== p6 ||
-      this.#paramsData[7] !== p7 ||
-      this.#paramsData[8] !== p8 ||
-      this.#paramsData[9] !== p9 ||
-      this.#paramsData[10] !== p10 ||
-      this.#paramsData[11] !== p11
-    ) {
-      this.#paramsData[0] = p0;
-      this.#paramsData[1] = p1;
-      this.#paramsData[2] = p2;
-      this.#paramsData[3] = p3;
-      this.#paramsData[4] = p4;
-      this.#paramsData[5] = p5;
-      this.#paramsData[6] = p6;
-      this.#paramsData[7] = p7;
-      this.#paramsData[8] = p8;
-      this.#paramsData[9] = p9;
-      this.#paramsData[10] = p10;
-      this.#paramsData[11] = p11;
+    let uploadedBytes = 0;
+    let paramsDirty = !this.#hasUploadedParams;
+    if (!paramsDirty) {
+      for (let i = 0; i < OS_PARAMS_FLOATS; i++) {
+        if (this.#paramsBits[i] !== this.#uploadedParamsBits[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      this.#uploadedParamsBits.set(this.#paramsBits);
+      this.#hasUploadedParams = true;
+      uploadedBytes += OS_PARAMS_BYTES;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * OCEAN_SPOUTS_INSTANCE_FLOATS,
-    );
+    const instFloats = visible * OCEAN_SPOUTS_INSTANCE_FLOATS;
+    let instDirty = this.#uploadedInstanceCount !== visible;
+    if (!instDirty) {
+      for (let i = 0; i < instFloats; i++) {
+        if (this.#instanceBits[i] !== this.#uploadedInstanceBits[i]) {
+          instDirty = true;
+          break;
+        }
+      }
+    }
+    if (instDirty) {
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instances,
+        0,
+        instFloats,
+      );
+      for (let i = 0; i < instFloats; i++) {
+        this.#uploadedInstanceBits[i] = this.#instanceBits[i] ?? 0;
+      }
+      this.#uploadedInstanceCount = visible;
+      uploadedBytes += instFloats * 4;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -556,6 +588,9 @@ export class OceanSpoutsPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedParams = false;
+    this.#uploadedInstanceCount = -1;
+    this.stats.lastUploadedBytes = 0;
 
     try {
       this.#instanceBuffer?.destroy();

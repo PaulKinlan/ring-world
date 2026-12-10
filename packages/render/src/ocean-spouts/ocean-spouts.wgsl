@@ -18,14 +18,32 @@ struct OceanSpoutsParams {
 
 const OS_HDR_CAP: f32 = 1.45;
 
+fn osFinitePos(v: f32) -> f32 {
+  return select(0.0, v, v >= 0.0 && v <= 1e20);
+}
+
+fn osSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let lenSq = dot(v, v);
+  if (lenSq > 1e-12 && lenSq <= 1e20) {
+    return v * inverseSqrt(max(lenSq, 1e-12));
+  }
+  return fallback;
+}
+
+fn osSafeF16Vec3(v: vec3<f32>) -> osvec3 {
+  let clean = clamp(
+    vec3<f32>(osFinitePos(v.x), osFinitePos(v.y), osFinitePos(v.z)),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
+  return osvec3(clean);
+}
+
 fn clampOceanSpoutHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
-  let cap = select(OS_HDR_CAP, capIn, capIn == capIn && capIn > 0.0);
-  let r = select(0.0, rgb.x, rgb.x == rgb.x && rgb.x > 0.0);
-  let g = select(0.0, rgb.y, rgb.y == rgb.y && rgb.y > 0.0);
-  let b = select(0.0, rgb.z, rgb.z == rgb.z && rgb.z > 0.0);
-  let clean = vec3<f32>(r, g, b);
+  let cap = select(OS_HDR_CAP, capIn, capIn > 0.0 && capIn <= 64.0);
+  let clean = vec3<f32>(osFinitePos(rgb.x), osFinitePos(rgb.y), osFinitePos(rgb.z));
   let peak = max(clean.x, max(clean.y, clean.z));
-  let scale = select(1.0, cap / peak, peak > cap);
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
   return clean * scale;
 }
 
@@ -54,6 +72,16 @@ struct VsOut {
   @location(3) animPhase: f32,
 }
 
+fn osCulledVOut() -> VsOut {
+  var out: VsOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.uv = osvec2(vec2<f32>(0.0, 0.0));
+  out.traits = osvec4(vec4<f32>(0.0, 0.0, 0.0, 0.0));
+  out.optics = osvec3(vec3<f32>(0.0, 0.0, 0.0));
+  out.animPhase = 0.0;
+  return out;
+}
+
 @vertex
 fn vsOceanSpout(
   @builtin(vertex_index) vid: u32,
@@ -79,27 +107,25 @@ fn vsOceanSpout(
 
   let basePos = cylinderCamRelPos(ds, du, 0.08, frame.cameraRing.z, frame.ring.x);
   let topPos = cylinderCamRelPos(ds, du, 0.08 + spoutH, frame.cameraRing.z, frame.ring.x);
-  let upAxis = normalize(topPos - basePos);
+  let upAxis = osSafeNorm3(topPos - basePos, vec3<f32>(0.0, 0.0, 1.0));
   let midPos = 0.5 * (basePos + topPos);
   let dist = max(1e-3, length(midPos));
-  let viewDir = midPos / dist;
+  let viewDir = osSafeNorm3(midPos, vec3<f32>(1.0, 0.0, 0.0));
+
+  let nearFade = smoothstep(10.0, 28.0, dist);
+  let farFade = 1.0 - smoothstep(1400.0, 1920.0, dist);
+  let distFade = nearFade * farFade;
+  if (!(distFade > 0.005 && distFade <= 1e20)) {
+    return osCulledVOut();
+  }
 
   // Algebraic Henyey-Greenstein forward Mie scatter toward sun (`g = 0.58`, zero power calls).
-  let sunLenSq = dot(osParams.sunDir.xyz, osParams.sunDir.xyz);
-  let sunDir = select(
-    vec3<f32>(0.0, 0.0, 1.0),
-    osParams.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
-    sunLenSq > 1e-12,
-  );
+  let sunDir = osSafeNorm3(osParams.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
   let cosTheta = clamp(dot(viewDir, sunDir), -1.0, 1.0);
   let g = 0.58;
   let denom = 1.0 + g * g - 2.0 * g * cosTheta;
   let hgRaw = (1.0 - g * g) / (denom * sqrt(max(1e-4, denom)));
   let mieBoost = clamp(hgRaw * 0.34, 0.14, 1.45);
-
-  let nearFade = smoothstep(10.0, 28.0, dist);
-  let farFade = 1.0 - smoothstep(1400.0, 1920.0, dist);
-  let distFade = nearFade * farFade;
 
   var quadUv = vec2<f32>(0.0, 0.0);
   var worldPos = basePos;
@@ -120,9 +146,7 @@ fn vsOceanSpout(
       quadUv = vec2<f32>(-1.0, 1.0);
     }
 
-    let rawRight = cross(viewDir, upAxis);
-    let rightLen = length(rawRight);
-    let rightAxis = select(vec3<f32>(0.0, 1.0, 0.0), rawRight / max(1e-5, rightLen), rightLen > 1e-4);
+    let rightAxis = osSafeNorm3(cross(viewDir, upAxis), vec3<f32>(0.0, 1.0, 0.0));
     let halfW = spoutH * 0.62;
     worldPos = mix(basePos, topPos, quadUv.y) + rightAxis * (quadUv.x * halfW);
   } else {
@@ -154,7 +178,16 @@ fn vsOceanSpout(
   let phasePeriod = 31.41592653589793;
   let wrappedPhase = rawPhase - floor(rawPhase * (1.0 / phasePeriod)) * phasePeriod;
 
-  out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  let clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  let clipFinite =
+    clipPos.x >= -1e20 && clipPos.x <= 1e20 &&
+    clipPos.y >= -1e20 && clipPos.y <= 1e20 &&
+    clipPos.z >= -1e20 && clipPos.z <= 1e20 &&
+    clipPos.w >= -1e20 && clipPos.w <= 1e20;
+  if (!clipFinite) {
+    return osCulledVOut();
+  }
+  out.clipPos = clipPos;
   out.uv = osvec2(clamp(quadUv, vec2<f32>(-1.0), vec2<f32>(1.0)));
   out.traits = osvec4(
     clamp(vec4<f32>(kind, lifeU, hueSeed, distFade), vec4<f32>(0.0), vec4<f32>(1.0)),
@@ -189,7 +222,7 @@ fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
   let flukeScale = optics.z;
   let animPhase = in.animPhase;
   let lightLevel = osf16(clamp(0.20 + 0.80 * osParams.timing.z, 0.0, 4.0));
-  let sunTint = osvec3(clamp(osParams.sunTint.xyz, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let sunTint = osSafeF16Vec3(osParams.sunTint.xyz);
 
   if (kind >= 0.5) {
     // Horizontal expanding pale-turquoise splash & foam ring on the ocean surface.

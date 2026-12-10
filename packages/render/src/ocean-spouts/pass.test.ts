@@ -31,6 +31,7 @@ import {
   oceanSpoutsOneillBandPairCount,
   oceanSpoutsSkipReason,
   packOceanSpoutsInto,
+  wrapOceanSpoutsAbsS,
 } from './placement.ts';
 
 function bandedCylinderRing(): RingSpec {
@@ -527,5 +528,75 @@ describe('OceanSpoutsPass (Node)', () => {
     pass.destroy();
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
+  });
+
+  it('hardens WGSL finiteness, overflow-safe wrapping, f16 fallback, and bit-exact steady-frame upload dedup', async () => {
+    for (const src of [OCEAN_SPOUTS_SHADER_WGSL, OCEAN_SPOUTS_SHADER_F16_WGSL]) {
+      const code = src.replace(/\/\/[^\n]*/g, '');
+      expect(code).not.toMatch(/\bnormalize\s*\(/);
+      expect(code).not.toMatch(/\b([A-Za-z_]\w*(?:\.[xyzwrgba]+)?)\s*==\s*\1\b/);
+      expect(code).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(code).toContain('cap / max(peak, 1e-6)');
+    }
+
+    const hugeWrap = wrapOceanSpoutsAbsS({ ts0: 5 * 2 ** 1018, s: 123.5 }, 20_480);
+    expect(Number.isFinite(hugeWrap)).toBe(true);
+    expect(hugeWrap).toBeGreaterThanOrEqual(0);
+    expect(hugeWrap).toBeLessThan(20_480);
+    expect(Object.is(wrapOceanSpoutsAbsS({ ts0: 0, s: -0 }, 20_480), 0)).toBe(true);
+    expect(oceanSpoutsSkipReason({ ...debugRing(), condition: ' WRECKED ' as 'wrecked' }, 40)).toBe(
+      'wrecked',
+    );
+
+    const ring = debugRing();
+    const mock = makeMockDevice();
+    let f16Rejected = false;
+    const fallbackDevice = {
+      ...mock.device,
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        if (desc.code.includes('enable f16;')) {
+          f16Rejected = true;
+          throw new Error('f16 unsupported at compile time');
+        }
+        return {} as GPUShaderModule;
+      },
+    } as unknown as GPUDevice;
+    const writeSpy = vi.spyOn(fallbackDevice.queue, 'writeBuffer');
+    const pass = new OceanSpoutsPass({ heightSampler: () => -45.0 });
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.6, 0.2, 0.72] });
+    await pass.init(fallbackDevice, ring);
+    expect(f16Rejected).toBe(true);
+    expect(pass.usingF16).toBe(false);
+
+    const view = emptyViewState();
+    view.s = 4000;
+    view.u = 0;
+    view.h = 42;
+    const ctx: HifiFrameContext = {
+      device: fallbackDevice,
+      encoder: mock.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 4000, u: 0, h: 0 },
+      ring,
+      timeS: OCEAN_SPOUTS_FROZEN_TIME_S,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    };
+
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    const firstWrites = writeSpy.mock.calls.length;
+
+    // Identical steady frame deduplicates BOTH params and instance uploads (0 bytes uploaded).
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeSpy.mock.calls.length).toBe(firstWrites);
+    pass.destroy();
   });
 });

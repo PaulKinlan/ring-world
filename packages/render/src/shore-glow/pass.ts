@@ -3,7 +3,6 @@
 // directly into `ctx.sharedColorPass` with additive blending, zero extra textures, and zero
 // per-frame heap allocations.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
@@ -26,6 +25,7 @@ import {
   shoreGlowHueAccent,
   shoreGlowSeedUnit,
   shouldSkipShoreGlow,
+  wrapShoreGlowAbsS,
 } from './model.ts';
 import shoreGlowBodyWgsl from './shore-glow.wgsl?raw';
 import {
@@ -42,11 +42,19 @@ const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_BUF_COPY_DST = 0x8;
 const GPU_BUF_UNIFORM = 0x40;
 
-function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
   try {
     return Boolean(device?.features?.has?.('shader-f16'));
   } catch {
     return false;
+  }
+}
+
+function safeDestroy(buf: GPUBuffer | null | undefined): void {
+  try {
+    buf?.destroy();
+  } catch {
+    // Ignore already-destroyed buffers during rollback/teardown.
   }
 }
 
@@ -90,6 +98,9 @@ export class ShoreGlowPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(SHORE_GLOW_UNIFORM_FLOATS);
+  readonly #uniformsBits = new Uint32Array(this.#uniforms.buffer);
+  readonly #uploadedUniformsBits = new Uint32Array(SHORE_GLOW_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratchLight = createLightSample();
   readonly #accentRGB: [number, number, number] = [0.06, 0.88, 0.96];
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -105,6 +116,8 @@ export class ShoreGlowPass implements RenderPass {
   lastCoalesced = false;
   /** True when the last drawn frame ran on the hardware `shader-f16` pipeline. */
   lastUsedF16 = false;
+  /** Bytes uploaded to the GPU uniform buffer during the last `encode()` call (`0` when unchanged). */
+  lastUploadedBytes = 0;
 
   /** True when the active pipeline was compiled with hardware `shader-f16`. */
   get usingF16(): boolean {
@@ -143,11 +156,6 @@ export class ShoreGlowPass implements RenderPass {
     this.#seedUnit = shoreGlowSeedUnit(ring.seed);
     shoreGlowHueAccent(this.#seedUnit, this.#accentRGB);
 
-    const useF16 = deviceHasShaderF16(device);
-    const module = device.createShaderModule({
-      label: useF16 ? 'shore-glow-f16' : 'shore-glow',
-      code: useF16 ? SHORE_GLOW_SHADER_F16_WGSL : SHORE_GLOW_SHADER_WGSL,
-    });
     const layout = device.createBindGroupLayout({
       label: 'shore-glow',
       entries: [
@@ -164,28 +172,52 @@ export class ShoreGlowPass implements RenderPass {
         { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
-    const desc: GPURenderPipelineDescriptor = {
-      label: useF16 ? 'shore-glow-f16' : 'shore-glow',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+    const buildPipes = async (useF16: boolean) => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'shore-glow-f16' : 'shore-glow',
+        code: useF16 ? SHORE_GLOW_SHADER_F16_WGSL : SHORE_GLOW_SHADER_WGSL,
+      });
+      const desc: GPURenderPipelineDescriptor = {
+        label: useF16 ? 'shore-glow-f16' : 'shore-glow',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      return createSharedColorPipelines(device, desc, () => token !== this.#initToken);
     };
 
-    const pipes = await createSharedColorPipelines(device, desc, () => token !== this.#initToken);
-    if (!pipes) {
+    const wantF16 = deviceHasShaderF16(device);
+    let usedF16 = wantF16;
+    let pipes: Awaited<ReturnType<typeof createSharedColorPipelines>>;
+    if (wantF16) {
+      try {
+        pipes = await buildPipes(true);
+      } catch {
+        if (token !== this.#initToken) {
+          return;
+        }
+        usedF16 = false;
+        pipes = await buildPipes(false);
+      }
+    } else {
+      pipes = await buildPipes(false);
+    }
+    if (!pipes || token !== this.#initToken) {
       return;
     }
 
@@ -194,13 +226,19 @@ export class ShoreGlowPass implements RenderPass {
       size: SHORE_GLOW_UNIFORM_BYTES,
       usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
     });
+    if (token !== this.#initToken) {
+      safeDestroy(paramsBuffer);
+      return;
+    }
 
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
-    this.#usingF16 = useF16;
+    this.#usingF16 = usedF16;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 
   setRing(ring: RingSpec): void {
@@ -213,18 +251,36 @@ export class ShoreGlowPass implements RenderPass {
     this.lastDrawn = false;
     this.lastCoalesced = false;
     this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
     if (
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !layout ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.frameUniforms ||
-      !ctx.encoder
+      !ctx.frameUniforms
+    ) {
+      return;
+    }
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width < 1 ||
+      ctx.height < 1
+    ) {
+      return;
+    }
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const coalesced = Boolean(shared && sharedPipe);
+    if (
+      !coalesced &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       return;
     }
@@ -234,11 +290,7 @@ export class ShoreGlowPass implements RenderPass {
     }
 
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : Number.NaN;
-    const rawAbsS = absS(ctx.view);
-    const camAbsS =
-      Number.isFinite(rawAbsS) && Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
-        ? floorMod(rawAbsS, ring.circumferenceM)
-        : 0;
+    const camAbsS = wrapShoreGlowAbsS(ctx.view, ring.circumferenceM);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const lightTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     lightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight);
@@ -288,17 +340,27 @@ export class ShoreGlowPass implements RenderPass {
       seedUnit,
       reducedMotion: this.#reducedMotion,
     });
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < SHORE_GLOW_UNIFORM_FLOATS; i++) {
+        if (this.#uniformsBits[i] !== this.#uploadedUniformsBits[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+      this.#uploadedUniformsBits.set(this.#uniformsBits);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = SHORE_GLOW_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'shore-glow',
         layout,
@@ -312,9 +374,7 @@ export class ShoreGlowPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (coalesced && shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -358,7 +418,7 @@ export class ShoreGlowPass implements RenderPass {
 
   destroy(): void {
     ++this.#initToken;
-    this.#paramsBuffer?.destroy();
+    safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
@@ -368,7 +428,9 @@ export class ShoreGlowPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
     this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
     this.#device = null;
   }
 }

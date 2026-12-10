@@ -4,14 +4,7 @@
 //
 // Zero per-frame heap allocations on warm frames (cached per 16 m camera cell; wrap-safe across
 // s = 0 / C via `floorMod` / `deltaAlong`), zero `Math.random` / `Date.now`.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -74,6 +67,7 @@ export interface MeadowFirefliesPassStats {
   lastDayFloraGain: number;
   lastSkippedReason: MeadowFirefliesSkipReason;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes?: number;
 }
 
 /** Injectable terrain height sampler `(ring, absS, u) -> heightM` (zero allocations). */
@@ -131,6 +125,49 @@ export function computeMeadowSnowlineM(ring: RingSpec): number {
   return baseSnowline;
 }
 
+function addModSafe(x: number, y: number, mod: number): number {
+  const rem = mod - x;
+  return y >= rem ? y - rem : x + y;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  const ma = floorMod(a, mod);
+  const mb = floorMod(b, mod);
+  const prod = ma * mb;
+  if (Number.isFinite(prod) && prod < Number.MAX_SAFE_INTEGER) {
+    return floorMod(prod, mod);
+  }
+  if (Number.isSafeInteger(mb) && mb >= 0) {
+    let acc = 0;
+    let base = ma;
+    let k = mb;
+    while (k > 0) {
+      if ((k & 1) === 1) acc = addModSafe(acc, base, mod);
+      base = addModSafe(base, base, mod);
+      k = Math.floor(k / 2);
+    }
+    return acc === 0 ? 0 : acc;
+  }
+  return floorMod(ma * mb, mod);
+}
+
+/**
+ * Overflow-safe wrapped circumferential coordinate in `[0, circumferenceM)` from `(ts0, s)`.
+ * Exact even when `ts0 * TILE_BASE_M` would overflow IEEE-754 float64 (`-0 -> 0`).
+ */
+export function wrapMeadowFirefliesAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilePart = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const remPart = floorMod(s, circumferenceM);
+  const wrapped = addModSafe(tilePart, remPart, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 /**
  * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
  * and Option A continuous land). Normalizes even (`bands: 6` -> 3), odd (`bands: 3` -> 3), and
@@ -143,17 +180,7 @@ export function meadowFirefliesOneillBandPairCount(
     | null
     | undefined,
 ): number {
-  if (ring?.ends !== 'caps') return 0;
-  const pairs = windowBandPairCount(ring);
-  if (pairs > 0) return pairs;
-  const rawBands = 'bands' in ring ? ring.bands : undefined;
-  if (
-    ring.generator === 'oneill-banded-v1' &&
-    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
-  ) {
-    return 3;
-  }
-  return 0;
+  return windowBandPairCount(ring);
 }
 
 function isSNormOnOneillWindowPair(sNorm: number, pairs: number): boolean {
@@ -182,15 +209,15 @@ export function isMeadowInOneillWindow(ring: RingSpec, absSM: number): boolean {
   );
 }
 
-/** Multi-tile `absS(pos)` O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+/** Multi-tile O'Neill Option B glass-bay exclusion helper for any `RingPos` without float64 overflow. */
 export function isMeadowPosInOneillWindow(
   ring: RingSpec | null | undefined,
   pos: RingPos | null | undefined,
 ): boolean {
-  if (!ring || !pos) return false;
-  const sAbs = absS(pos);
-  if (!Number.isFinite(sAbs)) return false;
-  return isMeadowInOneillWindow(ring, sAbs);
+  if (!ring || !pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  return isMeadowInOneillWindow(ring, wrapMeadowFirefliesAbsS(pos, C));
 }
 
 /**
@@ -226,7 +253,9 @@ export function meadowFirefliesSkipReason(
   enabled = true,
 ): MeadowFirefliesSkipReason {
   if (!enabled) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
+    return 'wrecked';
+  }
   const air = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   if (air <= MEADOW_FIREFLIES_MIN_AIR_DENSITY) return 'airless';
   if (!Number.isFinite(camAglM) || camAglM > MEADOW_FIREFLIES_MAX_AGL_M || camAglM < -15) {
@@ -315,7 +344,7 @@ export function packMeadowFirefliesInto(
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
-  if (C <= 0) {
+  if (C <= 0 || !Number.isFinite(camAbsS) || !Number.isFinite(camU)) {
     scratch.lastCacheHit = false;
     scratch.lastProbeCount = 0;
     return 0;

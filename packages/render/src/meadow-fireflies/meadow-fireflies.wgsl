@@ -26,12 +26,25 @@ struct MeadowInstance {
 
 const MF_HDR_CAP: f32 = 2.4;
 
+fn mfFinitePos(v: f32) -> f32 {
+  return select(0.0, v, v >= 0.0 && v <= 1e20);
+}
+
+fn mfSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let lenSq = dot(v, v);
+  if (lenSq > 1e-12 && lenSq <= 1e20) {
+    return v * inverseSqrt(max(lenSq, 1e-12));
+  }
+  return fallback;
+}
+
 fn mfClampHdr(rgb: vec3<f32>) -> mfvec3 {
-  // Pre-cast clamp to [0, 64] guarantees finite f16 arithmetic even under extreme radiance.
-  let finite = clamp(max(rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  // Ordered finite sanitization + hue-preserving HDR cap (Metal-3 fast-math safe).
+  let finite = vec3<f32>(mfFinitePos(rgb.x), mfFinitePos(rgb.y), mfFinitePos(rgb.z));
   let peak = max(finite.x, max(finite.y, finite.z));
-  let scaled = select(finite, finite * (MF_HDR_CAP / max(peak, 1e-5)), peak > MF_HDR_CAP);
-  return mfvec3(mff16(scaled.x), mff16(scaled.y), mff16(scaled.z));
+  let scaled = select(finite, finite * (MF_HDR_CAP / max(peak, 1e-6)), peak > MF_HDR_CAP);
+  let clamped = clamp(scaled, vec3<f32>(0.0), vec3<f32>(64.0));
+  return mfvec3(clamped);
 }
 
 struct VsOut {
@@ -40,6 +53,14 @@ struct VsOut {
   @location(0) uv: vec2<f32>,
   // x: kind, y: hueSeed, z: firefly/pollen envelope or invWingSpread for butterfly, w: distFade * roleWeight
   @location(1) @interpolate(flat) traits: mfvec4,
+}
+
+fn mfCulledVOut() -> VsOut {
+  var out: VsOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.uv = vec2<f32>(0.0, 0.0);
+  out.traits = mfvec4(vec4<f32>(0.0, 0.0, 0.0, 0.0));
+  return out;
 }
 
 @vertex
@@ -78,9 +99,8 @@ fn vsMeadowFirefly(
   let nearFade = smoothstep(0.55, 2.0, dist);
   let farFade = 1.0 - smoothstep(58.0, 84.0, dist);
   let vis = roleWeight * nearFade * farFade;
-  if (vis <= 0.005) {
-    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-    return out;
+  if (!(vis > 0.005 && vis <= 1e20)) {
+    return mfCulledVOut();
   }
 
   // Compute organic temporal envelope:
@@ -103,12 +123,8 @@ fn vsMeadowFirefly(
   // Camera right & up extracted directly from rows 0 & 1 of `frame.viewProj` so billboards stay
   // accurately oriented for any yaw/pitch/roll in Arcward's left-handed frame.
   let vp = frame.viewProj;
-  let rawRight = vec3<f32>(vp[0][0], vp[1][0], vp[2][0]);
-  let rawUp = vec3<f32>(vp[0][1], vp[1][1], vp[2][1]);
-  let rightLen = max(1e-5, length(rawRight));
-  let upLen = max(1e-5, length(rawUp));
-  let camRight = rawRight / rightLen;
-  let camUp = rawUp / upLen;
+  let camRight = mfSafeNorm3(vec3<f32>(vp[0][0], vp[1][0], vp[2][0]), vec3<f32>(1.0, 0.0, 0.0));
+  let camUp = mfSafeNorm3(vec3<f32>(vp[0][1], vp[1][1], vp[2][1]), vec3<f32>(0.0, 0.0, 1.0));
 
   // Slight distance-aware floor on radius so far fireflies/butterflies stay readable without aliasing.
   let minAngularRadius = dist * 0.0042;
@@ -133,7 +149,16 @@ fn vsMeadowFirefly(
   }
 
   let worldPos = centerCamRel + (axisR * quadUv.x + axisU * quadUv.y) * sizeM;
-  out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  let clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  let clipFinite =
+    clipPos.x >= -1e20 && clipPos.x <= 1e20 &&
+    clipPos.y >= -1e20 && clipPos.y <= 1e20 &&
+    clipPos.z >= -1e20 && clipPos.z <= 1e20 &&
+    clipPos.w >= -1e20 && clipPos.w <= 1e20;
+  if (!clipFinite) {
+    return mfCulledVOut();
+  }
+  out.clipPos = clipPos;
   out.uv = quadUv;
   out.traits = mfvec4(
     mff16(clamp(kind, 0.0, 4.0)),

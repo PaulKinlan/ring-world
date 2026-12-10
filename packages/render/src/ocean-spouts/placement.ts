@@ -2,14 +2,7 @@
 // (`?flags=ocean-spouts`, order 288 = PASS_ORDER.water + 8). Zero per-frame heap allocations on
 // warm frames (cached per 384 m camera cell; wrap-safe across s = 0 / C via `floorMod`/`wrapDeltaS`),
 // strictly excludes dry land, shallow reefs (`bedH > -14 m`), and O'Neill Option B window strips.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -79,6 +72,7 @@ export interface OceanSpoutsPassStats {
   lastDaylight: number;
   lastSkippedReason: OceanSpoutsSkipReason;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes?: number;
 }
 
 /** Injectable signed raw bathymetry sampler `(ring, absS, u) -> signedHeightM` (`< 0` underwater). */
@@ -119,6 +113,49 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function addModSafe(x: number, y: number, mod: number): number {
+  const rem = mod - x;
+  return y >= rem ? y - rem : x + y;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  const ma = floorMod(a, mod);
+  const mb = floorMod(b, mod);
+  const prod = ma * mb;
+  if (Number.isFinite(prod) && prod < Number.MAX_SAFE_INTEGER) {
+    return floorMod(prod, mod);
+  }
+  if (Number.isSafeInteger(mb) && mb >= 0) {
+    let acc = 0;
+    let base = ma;
+    let k = mb;
+    while (k > 0) {
+      if ((k & 1) === 1) acc = addModSafe(acc, base, mod);
+      base = addModSafe(base, base, mod);
+      k = Math.floor(k / 2);
+    }
+    return acc === 0 ? 0 : acc;
+  }
+  return floorMod(ma * mb, mod);
+}
+
+/**
+ * Overflow-safe wrapped circumferential coordinate in `[0, circumferenceM)` from `(ts0, s)`.
+ * Exact even when `ts0 * TILE_BASE_M` would overflow IEEE-754 float64 (`-0 -> 0`).
+ */
+export function wrapOceanSpoutsAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilePart = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const remPart = floorMod(s, circumferenceM);
+  const wrapped = addModSafe(tilePart, remPart, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 /**
  * Normalizes O'Neill Option B land+window pair count for deep-ocean whale spouts:
  * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) -> `0`
@@ -126,16 +163,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
  * - Defaulted Option B (`ends === 'caps'`, `generator === 'oneill-banded-v1'`, omitted/non-finite `bands`) -> `3` (`3L+3W`).
  */
 export function oceanSpoutsOneillBandPairCount(ring: RingSpec | null | undefined): number {
-  if (ring?.ends !== 'caps') return 0;
-  const explicitPairs = windowBandPairCount(ring);
-  if (explicitPairs > 0) return explicitPairs;
-  if (
-    ring.generator === 'oneill-banded-v1' &&
-    (ring.bands === undefined || !Number.isFinite(ring.bands))
-  ) {
-    return 3;
-  }
-  return 0;
+  return windowBandPairCount(ring);
 }
 
 function isSNormInOptionBWindow(pairs: number, sNorm: number): boolean {
@@ -162,9 +190,15 @@ export function isSpoutInOneillWindow(ring: RingSpec, absSM: number): boolean {
   );
 }
 
-/** Multi-tile `RingPos` helper resolving `absS(pos)` across `ts0 * TILE_BASE_M + s`. */
-export function isSpoutPosInOneillWindow(ring: RingSpec, pos: RingPos): boolean {
-  return isSpoutInOneillWindow(ring, absS(pos));
+/** Multi-tile `RingPos` helper resolving `(ts0, s)` modulo `circumferenceM` without float64 overflow. */
+export function isSpoutPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  if (!ring || !pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  return isSpoutInOneillWindow(ring, wrapOceanSpoutsAbsS(pos, C));
 }
 
 /**
@@ -185,7 +219,9 @@ export function oceanSpoutsSkipReason(
   enabled = true,
 ): OceanSpoutsSkipReason {
   if (!enabled) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
+    return 'wrecked';
+  }
   const air = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   if (air <= OCEAN_SPOUTS_MIN_AIR_DENSITY) return 'airless';
   const oceanFrac = Number.isFinite(ring.oceanFraction) ? ring.oceanFraction : 0;
@@ -295,7 +331,7 @@ export function packOceanSpoutsInto(
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
-  if (C <= 0) {
+  if (C <= 0 || !Number.isFinite(camAbsS) || !Number.isFinite(camU)) {
     scratch.lastCacheHit = false;
     scratch.lastProbeCount = 0;
     scratch.lastActivePods = 0;

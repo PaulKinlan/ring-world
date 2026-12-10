@@ -14,6 +14,7 @@ import {
   shoreGlowOneillBandPairCount,
   shoreGlowSeedUnit,
   shouldSkipShoreGlow,
+  wrapShoreGlowAbsS,
 } from './model.ts';
 import createShoreGlowPass, {
   buildShoreGlowShaderWgsl,
@@ -581,5 +582,125 @@ describe('ShoreGlowPass lifecycle, coalescing, and WGSL safety (Node mock GPU)',
     expect(pass.usingF16).toBe(false);
     expect(shaderCodes.at(-1)).toBe(SHORE_GLOW_SHADER_WGSL);
     pass.destroy();
+  });
+
+  it('hardens WGSL finiteness, overflow-safe wrapping, explicit bands=0, f16 fallback, coalesced target guards, and steady-frame upload dedup', async () => {
+    for (const src of [SHORE_GLOW_SHADER_WGSL, SHORE_GLOW_SHADER_F16_WGSL]) {
+      const code = src.replace(/\/\/[^\n]*/g, '');
+      expect(code).not.toMatch(/\bnormalize\s*\(/);
+      expect(code).not.toMatch(/\b([A-Za-z_]\w*(?:\.[xyzwrgba]+)?)\s*==\s*\1\b/);
+      expect(code).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(code).not.toContain('vec4<f32>(0.0, 0.0, 2.0, 1.0)');
+      expect(code).toContain('safeCap / max(peak, 1e-6)');
+    }
+
+    const hugeWrap = wrapShoreGlowAbsS({ ts0: 5 * 2 ** 1018, s: 91.5 }, 20_480);
+    expect(Number.isFinite(hugeWrap)).toBe(true);
+    expect(hugeWrap).toBeGreaterThanOrEqual(0);
+    expect(hugeWrap).toBeLessThan(20_480);
+    expect(Object.is(wrapShoreGlowAbsS({ ts0: 0, s: -0 }, 20_480), 0)).toBe(true);
+
+    // Explicit bands: 0 / bands: 1 on oneill-banded-v1 honors Option A (0 pairs), not 3.
+    expect(
+      shoreGlowOneillBandPairCount({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      shoreGlowOneillBandPairCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(shoreGlowOneillBandPairCount({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(
+      3,
+    );
+    expect(shoreGlowSeedUnit(undefined)).toBeGreaterThanOrEqual(0);
+    expect(shoreGlowSeedUnit(42)).toBeLessThan(1);
+    expect(shouldSkipShoreGlow({ ...makeSpec(), condition: ' WRECKED ' as 'wrecked' }, 0, 10)).toBe(
+      true,
+    );
+
+    const ring = makeSpec();
+    let f16Rejected = false;
+    let writeCount = 0;
+    const rpMock = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {},
+      end: () => {},
+    } as unknown as GPURenderPassEncoder;
+    const fallbackDevice = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        if (desc.code.includes('enable f16;')) {
+          f16Rejected = true;
+          throw new Error('f16 compile failure');
+        }
+        return {} as GPUShaderModule;
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createShoreGlowPass() as ShoreGlowPass;
+    pass.setDebugOverride({ nightStrength: 0.9, timeS: 12 });
+    await pass.init(fallbackDevice, ring);
+    expect(f16Rejected).toBe(true);
+    expect(pass.usingF16).toBe(false);
+
+    // Incomplete standalone encoder skips BEFORE writeBuffer.
+    const view = { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.2, fovRad: 1, timeS: 0 } as never;
+    pass.encode({
+      device: fallbackDevice,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: null as never,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 12 },
+      ring,
+      timeS: 12,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    });
+    expect(pass.lastDrawn).toBe(false);
+    expect(writeCount).toBe(0);
+
+    // Coalesced sharedColorPass succeeds WITHOUT standalone colorView/encoder, and deduplicates steady uploads.
+    const coalescedCtx = {
+      device: fallbackDevice,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: null as never,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 12 },
+      ring,
+      timeS: 12,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      sharedColorPass: { encoder: rpMock, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.encode(coalescedCtx);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(80);
+    expect(writeCount).toBe(1);
+
+    pass.encode(coalescedCtx);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCount).toBe(1);
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

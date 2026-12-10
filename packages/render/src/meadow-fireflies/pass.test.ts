@@ -32,6 +32,7 @@ import {
   meadowFirefliesOneillBandPairCount,
   meadowFirefliesSkipReason,
   packMeadowFirefliesInto,
+  wrapMeadowFirefliesAbsS,
 } from './placement.ts';
 
 function bandedCylinderRing(): RingSpec {
@@ -509,5 +510,84 @@ describe('MeadowFirefliesPass (Node)', () => {
     pass.destroy();
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
+  });
+
+  it('hardens WGSL finiteness, overflow-safe wrapping, negative timeS, f16 fallback, and steady-frame upload dedup', async () => {
+    for (const src of [MEADOW_FIREFLIES_SHADER_WGSL, MEADOW_FIREFLIES_SHADER_F16_WGSL]) {
+      const code = src.replace(/\/\/[^\n]*/g, '');
+      expect(code).not.toMatch(/\bnormalize\s*\(/);
+      expect(code).not.toMatch(/\b([A-Za-z_]\w*(?:\.[xyzwrgba]+)?)\s*==\s*\1\b/);
+      expect(code).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(code).toContain('MF_HDR_CAP / max(peak, 1e-6)');
+    }
+
+    const hugeWrap = wrapMeadowFirefliesAbsS({ ts0: 5 * 2 ** 1018, s: 77.25 }, 20_480);
+    expect(Number.isFinite(hugeWrap)).toBe(true);
+    expect(hugeWrap).toBeGreaterThanOrEqual(0);
+    expect(hugeWrap).toBeLessThan(20_480);
+    expect(Object.is(wrapMeadowFirefliesAbsS({ ts0: 0, s: -0 }, 20_480), 0)).toBe(true);
+    expect(
+      meadowFirefliesSkipReason({ ...debugRing(), condition: ' WRECKED ' as 'wrecked' }, 5),
+    ).toBe('wrecked');
+
+    const ring = debugRing();
+    const mock = makeMockDevice();
+    let f16Rejected = false;
+    const writes: Float32Array[] = [];
+    const fallbackDevice = {
+      ...mock.device,
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        if (desc.code.includes('enable f16;')) {
+          f16Rejected = true;
+          throw new Error('f16 unsupported');
+        }
+        return {} as GPUShaderModule;
+      },
+      queue: {
+        writeBuffer: (_buf: GPUBuffer, _off: number, data: Float32Array) => {
+          writes.push(new Float32Array(data));
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new MeadowFirefliesPass({ heightSampler: () => 30 });
+    pass.setDebugOverride({ sunVisible: 0, sunDirZ: -0.2 });
+    await pass.init(fallbackDevice, ring);
+    expect(f16Rejected).toBe(true);
+    expect(pass.usingF16).toBe(false);
+
+    const view = emptyViewState();
+    view.s = 1200;
+    view.u = 0;
+    view.h = 32;
+    const ctx: HifiFrameContext = {
+      device: fallbackDevice,
+      encoder: mock.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 1200, u: 0, h: 0 },
+      ring,
+      timeS: -10.5,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    };
+
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    // Negative timeS wraps cleanly into [0, 2048) via floorMod instead of negative remainder.
+    expect(writes[0]?.[0]).toBeGreaterThanOrEqual(0);
+    expect(writes[0]?.[0]).toBeLessThan(2048);
+    const firstWriteCount = writes.length;
+
+    // Identical steady frame deduplicates BOTH params and instance uploads (0 bytes uploaded).
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writes.length).toBe(firstWriteCount);
+    pass.destroy();
   });
 });

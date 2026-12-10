@@ -7,13 +7,12 @@
 // non-meadow / O'Neill Option B window strips, zero per-frame heap allocations, and exact `0`-px
 // `prefers-reduced-motion` freeze.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
-  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -38,6 +37,7 @@ import {
   type MeadowHeightSampler,
   meadowFirefliesSkipReason,
   packMeadowFirefliesInto,
+  wrapMeadowFirefliesAbsS,
 } from './placement.ts';
 
 /** Feature flag gating twilight fireflies & daytime sunlit meadow butterflies/pollen. */
@@ -115,6 +115,7 @@ export class MeadowFirefliesPass implements RenderPass {
     lastDayFloraGain: 0,
     lastSkippedReason: 'no-meadow',
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -139,6 +140,12 @@ export class MeadowFirefliesPass implements RenderPass {
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createMeadowFirefliesScratch(MEADOW_FIREFLIES_MAX_INSTANCES);
   readonly #paramsData = new Float32Array(MF_PARAMS_FLOATS);
+  readonly #paramsBits = new Uint32Array(this.#paramsData.buffer);
+  readonly #uploadedParamsBits = new Uint32Array(MF_PARAMS_FLOATS);
+  #hasUploadedParams = false;
+  readonly #instanceBits = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #uploadedInstanceBits = new Uint32Array(this.#scratch.instances.length);
+  #uploadedInstanceCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -208,12 +215,6 @@ export class MeadowFirefliesPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 = deviceHasShaderF16(device);
-      const module = device.createShaderModule({
-        label: hasF16 ? 'meadow-fireflies-f16' : 'meadow-fireflies',
-        code: hasF16 ? MEADOW_FIREFLIES_SHADER_F16_WGSL : MEADOW_FIREFLIES_SHADER_WGSL,
-      });
-
       const layout = device.createBindGroupLayout({
         label: 'meadow-fireflies',
         entries: [
@@ -240,51 +241,75 @@ export class MeadowFirefliesPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'meadow-fireflies',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsMeadowFirefly',
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsMeadowFirefly',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
+      const buildPipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'meadow-fireflies-f16' : 'meadow-fireflies',
+          code: useF16 ? MEADOW_FIREFLIES_SHADER_F16_WGSL : MEADOW_FIREFLIES_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: useF16 ? 'meadow-fireflies-f16' : 'meadow-fireflies',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsMeadowFirefly',
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsMeadowFirefly',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
                 },
               },
-            },
-          ],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none',
-        },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'none',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(pipelineDesc);
+          } catch {
+            return device.createRenderPipeline(pipelineDesc);
+          }
+        }
+        return device.createRenderPipeline(pipelineDesc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device
-              .createRenderPipelineAsync(pipelineDesc)
-              .catch(() => device.createRenderPipeline(pipelineDesc))
-          : device.createRenderPipeline(pipelineDesc);
+      const wantF16 = deviceHasShaderF16(device);
+      let usedF16 = wantF16;
+      let pipeline: GPURenderPipeline;
+      if (wantF16) {
+        try {
+          pipeline = await buildPipeline(true);
+        } catch {
+          if (this.#destroyed || token !== this.#initToken) {
+            return;
+          }
+          usedF16 = false;
+          pipeline = await buildPipeline(false);
+        }
+      } else {
+        pipeline = await buildPipeline(false);
+      }
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -313,10 +338,12 @@ export class MeadowFirefliesPass implements RenderPass {
       this.#layout = layout;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usedF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      this.#paramsData.fill(Number.NaN);
+      this.#hasUploadedParams = false;
+      this.#uploadedInstanceCount = -1;
+      this.stats.lastUploadedBytes = 0;
     } catch (err) {
       try {
         instanceBuffer?.destroy();
@@ -333,6 +360,7 @@ export class MeadowFirefliesPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUploadedBytes = 0;
     this.lastUsedF16 = false;
 
     if (!this.#enabled) {
@@ -378,11 +406,7 @@ export class MeadowFirefliesPass implements RenderPass {
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camU = halfW > 0 ? Math.min(halfW, Math.max(-halfW, rawU)) : rawU;
-    const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS)
-      ? rawAbsS
-      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
-        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
+    const camAbsS = wrapMeadowFirefliesAbsS(ctx.view, ring.circumferenceM);
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const groundAtCam = this.#heightSampler(ring, camAbsS, camU);
     const camAglM = camH - (Number.isFinite(groundAtCam) ? Math.max(0, groundAtCam) : 0);
@@ -436,43 +460,59 @@ export class MeadowFirefliesPass implements RenderPass {
 
     // Smooth sunlit tint for daytime butterflies/pollen (warm golden at dusk, bright ivory at noon).
     const tintScale = 0.65 + 0.35 * daylight;
-    const p0 = Math.fround(this.#reducedMotion ? MEADOW_FIREFLIES_FROZEN_TIME_S : safeTimeS % 2048);
-    const p1 = this.#reducedMotion ? 0 : 1;
-    const p2 = Math.fround(fireflyGain);
-    const p3 = Math.fround(dayFloraGain);
-    const p4 = Math.fround(Math.min(1.2, Math.max(0.35, sunR * tintScale)));
-    const p5 = Math.fround(Math.min(1.2, Math.max(0.35, sunG * tintScale)));
-    const p6 = Math.fround(Math.min(1.2, Math.max(0.35, sunB * tintScale)));
-    const p7 = Math.fround(daylight);
+    this.#paramsData[0] = Math.fround(
+      this.#reducedMotion ? MEADOW_FIREFLIES_FROZEN_TIME_S : floorMod(safeTimeS, 2048),
+    );
+    this.#paramsData[1] = this.#reducedMotion ? 0 : 1;
+    this.#paramsData[2] = Math.fround(fireflyGain);
+    this.#paramsData[3] = Math.fround(dayFloraGain);
+    this.#paramsData[4] = Math.fround(Math.min(1.2, Math.max(0.35, sunR * tintScale)));
+    this.#paramsData[5] = Math.fround(Math.min(1.2, Math.max(0.35, sunG * tintScale)));
+    this.#paramsData[6] = Math.fround(Math.min(1.2, Math.max(0.35, sunB * tintScale)));
+    this.#paramsData[7] = Math.fround(daylight);
 
-    if (
-      this.#paramsData[0] !== p0 ||
-      this.#paramsData[1] !== p1 ||
-      this.#paramsData[2] !== p2 ||
-      this.#paramsData[3] !== p3 ||
-      this.#paramsData[4] !== p4 ||
-      this.#paramsData[5] !== p5 ||
-      this.#paramsData[6] !== p6 ||
-      this.#paramsData[7] !== p7
-    ) {
-      this.#paramsData[0] = p0;
-      this.#paramsData[1] = p1;
-      this.#paramsData[2] = p2;
-      this.#paramsData[3] = p3;
-      this.#paramsData[4] = p4;
-      this.#paramsData[5] = p5;
-      this.#paramsData[6] = p6;
-      this.#paramsData[7] = p7;
+    let uploadedBytes = 0;
+    let paramsDirty = !this.#hasUploadedParams;
+    if (!paramsDirty) {
+      for (let i = 0; i < MF_PARAMS_FLOATS; i++) {
+        if (this.#paramsBits[i] !== this.#uploadedParamsBits[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      this.#uploadedParamsBits.set(this.#paramsBits);
+      this.#hasUploadedParams = true;
+      uploadedBytes += MF_PARAMS_BYTES;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * MEADOW_FIREFLIES_INSTANCE_FLOATS,
-    );
+    const instFloats = visible * MEADOW_FIREFLIES_INSTANCE_FLOATS;
+    let instDirty = this.#uploadedInstanceCount !== visible;
+    if (!instDirty) {
+      for (let i = 0; i < instFloats; i++) {
+        if (this.#instanceBits[i] !== this.#uploadedInstanceBits[i]) {
+          instDirty = true;
+          break;
+        }
+      }
+    }
+    if (instDirty) {
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instances,
+        0,
+        instFloats,
+      );
+      for (let i = 0; i < instFloats; i++) {
+        this.#uploadedInstanceBits[i] = this.#instanceBits[i] ?? 0;
+      }
+      this.#uploadedInstanceCount = visible;
+      uploadedBytes += instFloats * 4;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -542,7 +582,10 @@ export class MeadowFirefliesPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#usingF16 = false;
+    this.#hasUploadedParams = false;
+    this.#uploadedInstanceCount = -1;
     this.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
 
     try {
       this.#instanceBuffer?.destroy();
