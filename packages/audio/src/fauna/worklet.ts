@@ -6,6 +6,7 @@ import {
   type FaunaWorkletOptions,
   type FaunaWorkletOut,
 } from './protocol.ts';
+import { type FaunaViews, faunaViews, readFaunaParams, readFaunaSeq } from './shared.ts';
 import { emptyFaunaAudioParams, mergeFaunaAudioParams, sanitizeFaunaAudioParams } from './types.ts';
 import { FaunaVoice } from './voice.ts';
 
@@ -19,9 +20,13 @@ declare class AudioWorkletProcessor {
   constructor(options?: AudioWorkletNodeOptions);
 }
 
+const READ_EVERY_BLOCKS = 4;
+
 class FaunaProcessor extends AudioWorkletProcessor {
   readonly #voice: FaunaVoice;
+  readonly #paramViews: FaunaViews | null;
   readonly #params = emptyFaunaAudioParams();
+  #lastSeq = 0;
   #stopped = false;
   #blocks = 0;
 
@@ -31,6 +36,17 @@ class FaunaProcessor extends AudioWorkletProcessor {
     const opts =
       rawOpts && typeof rawOpts === 'object' ? (rawOpts as Partial<FaunaWorkletOptions>) : {};
     if (opts.initialParams) sanitizeFaunaAudioParams(opts.initialParams, this.#params);
+    let paramViews: FaunaViews | null = null;
+    if (opts.paramsBuffer) {
+      try {
+        paramViews = faunaViews(opts.paramsBuffer);
+        readFaunaParams(paramViews, this.#params);
+        this.#lastSeq = readFaunaSeq(paramViews);
+      } catch {
+        paramViews = null;
+      }
+    }
+    this.#paramViews = paramViews;
     const sr =
       typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0
         ? sampleRate
@@ -58,6 +74,7 @@ class FaunaProcessor extends AudioWorkletProcessor {
           blocks: this.#blocks,
           activeVoices: this.#voice.activeVoices,
           totalCalls: this.#voice.totalCalls,
+          sharedParams: this.#paramViews !== null,
         };
         try {
           this.port.postMessage(out);
@@ -83,6 +100,14 @@ class FaunaProcessor extends AudioWorkletProcessor {
     const left = out?.[0];
     if (!left) return true;
     const right = out[1] ?? null;
+    if (this.#paramViews && (this.#blocks & (READ_EVERY_BLOCKS - 1)) === 0) {
+      const seq = readFaunaSeq(this.#paramViews);
+      if (seq !== 0 && (seq & 1) === 0 && seq !== this.#lastSeq) {
+        if (readFaunaParams(this.#paramViews, this.#params)) {
+          this.#lastSeq = seq;
+        }
+      }
+    }
     const n = right ? Math.min(left.length, right.length) : left.length;
     this.#voice.render(left, right, n, this.#params);
     if (left.length > n) left.fill(0, n);

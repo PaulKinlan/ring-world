@@ -13,6 +13,7 @@ import { ringKey } from '@arcward/ringspec';
 import type { UiCraftState } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import {
   createWarpStreaksSender,
   type WarpStreaksMotionInput,
@@ -144,7 +145,7 @@ export function attachWarpStreaks(
   let prevPos: RingPos | null = null;
   let prevRafMs: number | null = null;
   let smoothedSpeedMps = 0;
-  let rafId: number | null = null;
+  let rafHandle: SharedRafHandle | null = null;
 
   const isDocHidden = (): boolean => {
     try {
@@ -339,39 +340,24 @@ export function attachWarpStreaks(
   sampleNow(undefined, true);
 
   const cancelLoop = (): void => {
-    if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-      try {
-        win.cancelAnimationFrame(rafId);
-      } catch {
-        // Isolate cancel errors.
-      }
-      rafId = null;
-    }
+    rafHandle?.dispose();
+    rafHandle = null;
   };
 
   const tick = (nowMs: number): void => {
-    rafId = null;
     if (stopped || isDocHidden()) return;
     sampleNow(nowMs, false);
-    if (!stopped && !isDocHidden() && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
   };
 
   const scheduleLoop = (): void => {
-    if (stopped || isDocHidden() || rafId !== null) return;
-    if (typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
+    if (stopped || rafHandle !== null) return;
+    rafHandle = subscribeSharedRaf(tick, { win, doc });
   };
 
   const onVisibilityChange = (): void => {
     if (stopped) return;
     if (isDocHidden()) {
-      cancelLoop();
       prevRafMs = null;
-    } else {
-      scheduleLoop();
     }
   };
   try {
