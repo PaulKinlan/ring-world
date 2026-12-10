@@ -264,15 +264,27 @@ describe('mobile-menu/panel (#1923)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, HUD-yield, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+    expect(MOBILE_MENU_CSS).not.toContain('!important');
     expect(MOBILE_MENU_CSS).toContain(':focus-visible');
     expect(MOBILE_MENU_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(MOBILE_MENU_CSS).toContain('html.aw-clean .aw-panel.aw-p-mobile-menu');
+    expect(MOBILE_MENU_CSS).toContain('body.aw-clean .aw-panel.aw-p-mobile-menu');
+    expect(MOBILE_MENU_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mobile-menu');
+    expect(MOBILE_MENU_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-mobile-menu');
+    expect(MOBILE_MENU_CSS).toContain('calc(100dvh - 328px)');
     expect(MOBILE_MENU_CSS).toContain('@media (forced-colors: active)');
-    expect(MOBILE_MENU_CSS).toContain('forced-color-adjust: auto');
-    expect(MOBILE_MENU_CSS).toContain('ButtonFace');
-    expect(MOBILE_MENU_CSS).toContain('ButtonText');
-    expect(MOBILE_MENU_CSS).toContain('Highlight');
-    expect(MOBILE_MENU_CSS).toContain('HighlightText');
+    const fcBlock = MOBILE_MENU_CSS.slice(
+      MOBILE_MENU_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('Field');
+    expect(fcBlock).toContain('FieldText');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('stays inert when mobileLayout is disabled and releases pointer lock + ref-counts styles when active', () => {
