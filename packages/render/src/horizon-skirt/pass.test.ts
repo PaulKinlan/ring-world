@@ -988,7 +988,9 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     for (const wgsl of [OVERVIEW_SKIRT_SHADER_WGSL, OVERVIEW_SKIRT_SHADER_F16_WGSL]) {
       expect(wgsl).toContain('fn skirtOctEncodeH(n: skvec3) -> vec2<skf16> {');
       expect(wgsl).toContain('fn skirtWorldNormalFromSlopesH(');
-      expect(wgsl).toContain('let sunColLitH = skvec3(min(sunCol, vec3<f32>(1024.0)));');
+      expect(wgsl).toContain(
+        'let sunColLitH = skvec3(sunCol * select(1.0, 1024.0 / max(sunPeak, 1024.0), sunPeak > 1024.0));',
+      );
       expect(wgsl).toContain('let fresnelH = skf16(0.02) + skf16(0.98) * (omv2H * omv2H * omvH);');
       expect(wgsl).toContain('return vec4<f32>(skirtClampHdr(vec3<f32>(colourH)), 1.0);');
     }

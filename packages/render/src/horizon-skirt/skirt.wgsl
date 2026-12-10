@@ -305,7 +305,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
   );
   let sunColH = skvec3(min(sunCol, vec3<f32>(16.0)));
-  let sunColLitH = skvec3(min(sunCol, vec3<f32>(1024.0)));
+  let sunPeak = max(sunCol.r, max(sunCol.g, sunCol.b));
+  let sunColLitH = skvec3(sunCol * select(1.0, 1024.0 / max(sunPeak, 1024.0), sunPeak > 1024.0));
   let rawTint = skirt.tint.xyz;
   let safeTint = select(
     select(vec3<f32>(0.0), vec3<f32>(16.0), rawTint > vec3<f32>(16.0)),
