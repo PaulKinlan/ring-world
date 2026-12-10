@@ -16,8 +16,10 @@ import {
   flag,
   isWorldMarkingInOneillWindow,
   packVisibleMarkingsInto,
+  safeWorldMarkingDeltaS,
   WORLD_MARKINGS_SHADER_F16_WGSL,
   WORLD_MARKINGS_SHADER_WGSL,
+  wrapWorldMarkingAbsS,
 } from './pass.ts';
 
 beforeAll(() => {
@@ -950,5 +952,115 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     pass.destroy();
     await destroyWaiter;
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
+  });
+
+  it('initializes with zero browser WebGPU globals, falls back f16->f32, deduplicates steady-state uploads, handles extreme ts0, and uses Metal-3 ordered WGSL guards', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevBuf = globalThis.GPUBufferUsage;
+    const prevTex = globalThis.GPUTextureUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = undefined;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = undefined;
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = undefined;
+    try {
+      const ring = fakeRing();
+      // 1. Overflow-safe wrapWorldMarkingAbsS / safeWorldMarkingDeltaS / Option B exclusion at extreme ts0.
+      const hugeExactMultiple = 5 * 2 ** 1018;
+      expect(
+        wrapWorldMarkingAbsS({ ts0: hugeExactMultiple, s: 12.5, u: 0, h: 0 }, 320),
+      ).toBeCloseTo(12.5, 6);
+      expect(
+        safeWorldMarkingDeltaS(
+          { ts0: hugeExactMultiple, s: 10, u: 0, h: 0 },
+          { ts0: hugeExactMultiple, s: 25, u: 0, h: 0 },
+          320,
+        ),
+      ).toBeCloseTo(15, 6);
+
+      const oneillRing = {
+        ...ring,
+        circumferenceM: 320 * TILE_BASE_M,
+        ends: 'caps',
+        generator: 'oneill-banded-v1',
+        bands: 6,
+      } as unknown as RingSpec;
+      // Window strip in 3L+3W covers [1/6, 2/6) -> 0.25 * circ is dead-center of window strip 1.
+      expect(
+        isWorldMarkingInOneillWindow(
+          oneillRing,
+          { ts0: hugeExactMultiple, s: oneillRing.circumferenceM * 0.25, u: 0, h: 0 },
+          1,
+        ),
+      ).toBe(true);
+
+      // 2. Headless init + shader-f16 -> f32 compile fallback with all browser WebGPU globals undefined.
+      const fake = makeFakeDevice({ hasF16: true });
+      let pipelineAttempts = 0;
+      const origCreateAsync = fake.device.createRenderPipelineAsync;
+      fake.device.createRenderPipelineAsync = async (desc: GPURenderPipelineDescriptor) => {
+        pipelineAttempts++;
+        if (pipelineAttempts === 1) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return origCreateAsync(desc);
+      };
+
+      const pass = createWorldMarkingsPass();
+      await pass.init(fake.device, ring);
+      expect(pass.usingF16).toBe(false);
+      expect(fake.shaderSources[0]).toContain('enable f16;');
+      expect(fake.shaderSources[1]).not.toContain('enable f16;');
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // 3. Steady-state upload deduplication: frame 1 uploads decal + params; frame 2 uploads 0 bytes.
+      const item: WorldMarkingRenderItem = {
+        id: 'dedup-mark',
+        pos: { ts0: 0, s: 12, u: 0, h: 2 },
+        normal: [-1, 0, 0],
+        tangent: [0, 1, 0],
+        radiusM: 0.6,
+        stampId: 'arrow',
+        pigment: 'ochre',
+        weathering: 0.1,
+      };
+      pass.setMarkings([item]);
+      const ctx: FrameContext = {
+        device: fake.device,
+        encoder: fake.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        view: fakeView(),
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        quality: 'high',
+        timeS: 10,
+      };
+
+      pass.encode(ctx);
+      expect(pass.lastUploadedBytes).toBe(96 + 16);
+      const writesAfterFirst = fake.stats().writeBufferCalls;
+
+      pass.encode(ctx);
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(fake.stats().writeBufferCalls).toBe(writesAfterFirst);
+
+      pass.destroy();
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // 4. Metal-3 fast-math ordered finite guards in decal.wgsl (zero self-equality NaN checks).
+      expect(decalBodyWgsl).toContain('if (!(depth > 0.0) || !(depth <= 1.0))');
+      expect(decalBodyWgsl).toContain('if (!(lenSq > 1e-12) || !(lenSq <= 1e30))');
+      expect(decalBodyWgsl).toContain(
+        'if (!(abs(lx) <= 1.0) || !(abs(ly) <= 1.0) || !(abs(lz) <= 1.0))',
+      );
+      expect(decalBodyWgsl).toContain('(rawIn >= vec3<f32>(0.0)) & (rawIn <= vec3<f32>(1e20))');
+      expect(decalBodyWgsl).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBuf;
+      (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTex;
+    }
   });
 });

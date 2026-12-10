@@ -18,7 +18,7 @@ interface TerrainSurfaceTarget extends RenderPass {
 function findTerrainSurfaceTarget(
   passes: readonly RenderPass[] | undefined,
 ): TerrainSurfaceTarget | null {
-  if (!passes) return null;
+  if (!Array.isArray(passes)) return null;
   for (let i = 0; i < passes.length; i++) {
     const p = passes[i] as Partial<TerrainSurfaceTarget> | undefined;
     if (p && typeof p.setSurfacesEnabled === 'function') {
@@ -59,8 +59,12 @@ export class TerrainSurfacesPass implements RenderPass {
       }
     }
     if (target) {
-      target.setSurfacesEnabled(true);
-      this.#bound = target;
+      try {
+        target.setSurfacesEnabled(true);
+        this.#bound = target;
+      } catch {
+        // Ignore faulty target toggle hooks so encode() never aborts the frame.
+      }
     }
   }
 

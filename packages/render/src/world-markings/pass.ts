@@ -13,6 +13,7 @@ import {
   type RenderPassFactory,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -124,6 +125,44 @@ const FS_CONSTANTS: readonly Record<string, number>[] = Array.from(
   }),
 );
 
+// Spec-defined WebGPU bitflag fallbacks for headless Node runtimes without browser globals.
+const GPU_SHADER_STAGE_VERTEX = 0x1;
+const GPU_SHADER_STAGE_FRAGMENT = 0x2;
+const GPU_BUFFER_USAGE_COPY_DST = 0x8;
+const GPU_BUFFER_USAGE_UNIFORM = 0x40;
+const GPU_BUFFER_USAGE_STORAGE = 0x80;
+const GPU_TEXTURE_USAGE_COPY_DST = 0x2;
+const GPU_TEXTURE_USAGE_TEXTURE_BINDING = 0x4;
+
+function gpuShaderStageBits(): { VERTEX: number; FRAGMENT: number } {
+  const s = (globalThis as { GPUShaderStage?: { VERTEX?: number; FRAGMENT?: number } })
+    .GPUShaderStage;
+  return {
+    VERTEX: s?.VERTEX ?? GPU_SHADER_STAGE_VERTEX,
+    FRAGMENT: s?.FRAGMENT ?? GPU_SHADER_STAGE_FRAGMENT,
+  };
+}
+
+function gpuBufferUsageBits(): { STORAGE: number; UNIFORM: number; COPY_DST: number } {
+  const u = (
+    globalThis as { GPUBufferUsage?: { STORAGE?: number; UNIFORM?: number; COPY_DST?: number } }
+  ).GPUBufferUsage;
+  return {
+    STORAGE: u?.STORAGE ?? GPU_BUFFER_USAGE_STORAGE,
+    UNIFORM: u?.UNIFORM ?? GPU_BUFFER_USAGE_UNIFORM,
+    COPY_DST: u?.COPY_DST ?? GPU_BUFFER_USAGE_COPY_DST,
+  };
+}
+
+function gpuTextureUsageBits(): { TEXTURE_BINDING: number; COPY_DST: number } {
+  const u = (globalThis as { GPUTextureUsage?: { TEXTURE_BINDING?: number; COPY_DST?: number } })
+    .GPUTextureUsage;
+  return {
+    TEXTURE_BINDING: u?.TEXTURE_BINDING ?? GPU_TEXTURE_USAGE_TEXTURE_BINDING,
+    COPY_DST: u?.COPY_DST ?? GPU_TEXTURE_USAGE_COPY_DST,
+  };
+}
+
 function isFiniteVec3(v: readonly [number, number, number]): boolean {
   return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
 }
@@ -134,6 +173,57 @@ function clamp01(x: number): number {
 }
 
 const ONEILL_WINDOW_EDGE_PAD_M = 2;
+
+/**
+ * Wraps `RingPos` onto `[0, circumferenceM)` without float64 `ts0 * TILE_BASE_M` overflow
+ * (e.g. `ts0 = 1e305`) or non-tile-quantized circumference loss.
+ */
+export function wrapWorldMarkingAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (
+    !pos ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return Number.NaN;
+  }
+  const raw = absS(pos);
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circumferenceM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesPerCirc = circumferenceM / TILE_BASE_M;
+  let tsPart: number;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0) {
+    tsPart = floorMod(pos.ts0, tilesPerCirc) * TILE_BASE_M;
+  } else {
+    tsPart = floorMod(pos.ts0, circumferenceM) * floorMod(TILE_BASE_M, circumferenceM);
+  }
+  const wrapped = floorMod(tsPart + floorMod(pos.s, circumferenceM), circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Signed shortest distance along the ring circumference from `from` to `to`, falling back to
+ * overflow-safe modular `TILE_BASE_M` arithmetic when `deltaPosS` overflows at extreme `ts0`.
+ */
+export function safeWorldMarkingDeltaS(
+  from: Readonly<RingPos>,
+  to: Readonly<RingPos>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return Number.NaN;
+  const direct = deltaPosS(from, to, circumferenceM);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapWorldMarkingAbsS(from, circumferenceM);
+  const b = wrapWorldMarkingAbsS(to, circumferenceM);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  const half = circumferenceM * 0.5;
+  let d = floorMod(b - a + half, circumferenceM) - half;
+  if (d === 0) d = 0;
+  return d;
+}
 
 /**
  * Returns true when a world marking falls inside (or overlaps the edge pad of) an O'Neill
@@ -148,9 +238,9 @@ export function isWorldMarkingInOneillWindow(
   if (!ring || !Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) return false;
   const pairs = windowBandPairCount(ring);
   if (pairs <= 0) return false;
-  const sM = absS(pos);
-  if (!Number.isFinite(sM)) return false;
   const circ = ring.circumferenceM;
+  const sM = wrapWorldMarkingAbsS(pos, circ);
+  if (!Number.isFinite(sM)) return false;
   const sCenter = floorMod(sM / circ, 1);
   const safeRadius = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
   const margin = Math.min(0.25 / pairs, (safeRadius + ONEILL_WINDOW_EDGE_PAD_M) / circ);
@@ -222,7 +312,7 @@ export function packVisibleMarkingsInto(
       continue;
     }
 
-    const ds = deltaPosS(camPos, pos, circumferenceM);
+    const ds = safeWorldMarkingDeltaS(camPos, pos, circumferenceM);
     const du = pos.u - camPos.u;
     const dh = pos.h - camPos.h;
     const distSq = ds * ds + du * du + dh * dh;
@@ -290,7 +380,7 @@ export function packVisibleMarkingsInto(
     const by = tz * nx - tx * nz;
     const bz = tx * ny - ty * nx;
 
-    const ds = deltaPosS(camPos, item.pos, circumferenceM);
+    const ds = safeWorldMarkingDeltaS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
     const dh = item.pos.h - camPos.h;
     const radiusM = Math.max(MIN_RADIUS_M, Math.min(MAX_RADIUS_M, item.radiusM));
@@ -380,6 +470,9 @@ export class WorldMarkingsPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #instanceData = new Float32Array(MAX_VISIBLE_DECALS * DECAL_INSTANCE_FLOATS);
+  readonly #instanceU32 = new Uint32Array(this.#instanceData.buffer);
+  readonly #uploadedInstanceU32 = new Uint32Array(MAX_VISIBLE_DECALS * DECAL_INSTANCE_FLOATS);
+  #uploadedInstanceCount = -1;
   readonly #selIdx = new Int32Array(MAX_VISIBLE_DECALS);
   readonly #selDistSq = new Float64Array(MAX_VISIBLE_DECALS);
   readonly #paramsData = new Float32Array(4);
@@ -409,6 +502,7 @@ export class WorldMarkingsPass implements RenderPass {
   lastDrawCalls = 0;
   lastBindGroupRebuilds = 0;
   lastSpecKey = DEFAULT_SPEC_KEY;
+  lastUploadedBytes = 0;
 
   /** True when the active device enabled `shader-f16` for half-precision lighting math. */
   get usingF16(): boolean {
@@ -471,51 +565,50 @@ export class WorldMarkingsPass implements RenderPass {
     try {
       shadows = ShadowResources.acquire(device);
       ambient = AmbientResources.acquire(device);
-      const useF16 = Boolean(device.features?.has('shader-f16'));
-      const module = device.createShaderModule({
-        label: 'world-markings',
-        code: useF16 ? WORLD_MARKINGS_SHADER_F16_WGSL : WORLD_MARKINGS_SHADER_WGSL,
-      });
+      const stage = gpuShaderStageBits();
+      const bufUsage = gpuBufferUsageBits();
+      const texUsage = gpuTextureUsageBits();
+      const vfStage = stage.VERTEX | stage.FRAGMENT;
 
       const layout = device.createBindGroupLayout({
         label: 'world-markings',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: vfStage,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: vfStage,
             buffer: { type: 'read-only-storage' },
           },
           {
             binding: 2,
             // VERTEX | FRAGMENT visibility allows the #5060 TBDR vertex fence to order vs
             // cleanly behind upstream opaque/prepass writes to depthTex.
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: vfStage,
             texture: { sampleType: 'depth' },
           },
           {
             binding: 3,
             // VERTEX | FRAGMENT visibility orders vs behind normalRoughTex when WM_HAS_NR = true.
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: vfStage,
             texture: { sampleType: 'float' },
           },
           {
             binding: 4,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: stage.FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 5,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: stage.FRAGMENT,
             sampler: { type: 'filtering' },
           },
           {
             binding: 6,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: stage.FRAGMENT,
             buffer: { type: 'uniform' },
           },
         ],
@@ -524,12 +617,37 @@ export class WorldMarkingsPass implements RenderPass {
       const pipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
-      const desc = this.#buildPipelineDescriptor(module, pipelineLayout, DEFAULT_SPEC_KEY);
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
+      const compileDefaultPipeline = async (
+        tryF16: boolean,
+      ): Promise<{ module: GPUShaderModule; pipeline: GPURenderPipeline; usedF16: boolean }> => {
+        const shaderModule = device.createShaderModule({
+          label: 'world-markings',
+          code: tryF16 ? WORLD_MARKINGS_SHADER_F16_WGSL : WORLD_MARKINGS_SHADER_WGSL,
+        });
+        const desc = this.#buildPipelineDescriptor(shaderModule, pipelineLayout, DEFAULT_SPEC_KEY);
+        const compiled =
+          typeof device.createRenderPipelineAsync === 'function'
+            ? await device.createRenderPipelineAsync(desc)
+            : device.createRenderPipeline(desc);
+        return { module: shaderModule, pipeline: compiled, usedF16: tryF16 };
+      };
+
+      let useF16 = Boolean(device.features?.has('shader-f16'));
+      let module: GPUShaderModule;
+      let pipeline: GPURenderPipeline;
+      try {
+        const res = await compileDefaultPipeline(useF16);
+        module = res.module;
+        pipeline = res.pipeline;
+        useF16 = res.usedF16;
+      } catch (err) {
+        if (!useF16 || this.#initToken !== token || this.#destroyed) throw err;
+        const fallbackRes = await compileDefaultPipeline(false);
+        module = fallbackRes.module;
+        pipeline = fallbackRes.pipeline;
+        useF16 = false;
+      }
 
       if (this.#initToken !== token || this.#destroyed) {
         try {
@@ -544,13 +662,13 @@ export class WorldMarkingsPass implements RenderPass {
       decalBuffer = device.createBuffer({
         label: 'world-markings-decals',
         size: DECAL_STORAGE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: bufUsage.STORAGE | bufUsage.COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'world-markings-params',
         size: PASS_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUsage.UNIFORM | bufUsage.COPY_DST,
       });
 
       const atlas = buildStampAtlasTexture(MARKING_ATLAS_SIZE);
@@ -558,7 +676,7 @@ export class WorldMarkingsPass implements RenderPass {
         label: 'world-markings-atlas',
         size: { width: atlas.width, height: atlas.height },
         format: 'r8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texUsage.TEXTURE_BINDING | texUsage.COPY_DST,
       });
       device.queue.writeTexture(
         { texture: atlasTex },
@@ -571,7 +689,7 @@ export class WorldMarkingsPass implements RenderPass {
         label: 'world-markings-fallback-nr',
         size: { width: 1, height: 1 },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texUsage.TEXTURE_BINDING | texUsage.COPY_DST,
       });
       device.queue.writeTexture(
         { texture: fallbackNrTex },
@@ -633,6 +751,8 @@ export class WorldMarkingsPass implements RenderPass {
       this.#boundDepthView = null;
       this.#boundNrView = null;
       this.#lastHasNr = -1;
+      this.#uploadedInstanceCount = -1;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       try {
         decalBuffer?.destroy();
@@ -663,6 +783,7 @@ export class WorldMarkingsPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastVisibleCount = 0;
     this.lastDrawCalls = 0;
+    this.lastUploadedBytes = 0;
 
     const ring = this.#ring ?? ctx.ring;
     if (
@@ -774,14 +895,31 @@ export class WorldMarkingsPass implements RenderPass {
       this.lastBindGroupRebuilds++;
     }
 
-    // Upload only the active packed decals (96 bytes * visible).
-    this.#device.queue.writeBuffer(
-      this.#decalBuffer,
-      0,
-      this.#instanceData.buffer,
-      this.#instanceData.byteOffset,
-      visible * DECAL_INSTANCE_BYTES,
-    );
+    // Upload packed decals (96 bytes * visible) only when bit-exact contents or visible count changed.
+    const activeWords = visible * DECAL_INSTANCE_FLOATS;
+    let decalsDirty = this.#uploadedInstanceCount !== visible;
+    if (!decalsDirty) {
+      for (let w = 0; w < activeWords; w++) {
+        if (this.#instanceU32[w] !== this.#uploadedInstanceU32[w]) {
+          decalsDirty = true;
+          break;
+        }
+      }
+    }
+    let uploadedBytes = 0;
+    if (decalsDirty) {
+      const byteLength = visible * DECAL_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#decalBuffer,
+        0,
+        this.#instanceData.buffer,
+        this.#instanceData.byteOffset,
+        byteLength,
+      );
+      this.#uploadedInstanceU32.set(this.#instanceU32.subarray(0, activeWords), 0);
+      this.#uploadedInstanceCount = visible;
+      uploadedBytes += byteLength;
+    }
 
     if (
       this.#lastHasNr !== hasNr ||
@@ -795,7 +933,9 @@ export class WorldMarkingsPass implements RenderPass {
       this.#paramsData[3] = MARKING_DRAW_DISTANCE_M;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
       this.#lastHasNr = hasNr;
+      uploadedBytes += this.#paramsData.byteLength;
     }
+    this.lastUploadedBytes = uploadedBytes;
 
     this.#shadows.flush();
     let pass: GPURenderPassEncoder | null = null;
@@ -945,6 +1085,8 @@ export class WorldMarkingsPass implements RenderPass {
     this.#layout = null;
     this.#device = null;
     this.#lastHasNr = -1;
+    this.#uploadedInstanceCount = -1;
+    this.lastUploadedBytes = 0;
     this.lastSpecKey = DEFAULT_SPEC_KEY;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;

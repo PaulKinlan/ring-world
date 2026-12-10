@@ -214,7 +214,7 @@ fn reconstructDepthNormal(
 
   let raw = cross(dx, dy);
   let lenSq = dot(raw, raw);
-  if (lenSq <= 1e-12) {
+  if (!(lenSq > 1e-12) || !(lenSq <= 1e30)) {
     return fallbackN;
   }
   let n = raw * inverseSqrt(lenSq);
@@ -238,7 +238,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     dims - vec2<i32>(1, 1),
   );
   let depth = textureLoad(depthTex, pix, 0);
-  if (depth <= 0.0) {
+  if (!(depth > 0.0) || !(depth <= 1.0)) {
     return vec4<f32>(0.0);
   }
 
@@ -253,7 +253,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let ly = dot(rel, d.bitangentTile.xyz) * in.lightInvExtent.z;
   let lz = dot(rel, d.normalWeather.xyz) * in.lightInvExtent.w;
 
-  if (abs(lx) > 1.0 || abs(ly) > 1.0 || abs(lz) > 1.0) {
+  if (!(abs(lx) <= 1.0) || !(abs(ly) <= 1.0) || !(abs(lz) <= 1.0)) {
     return vec4<f32>(0.0);
   }
 
@@ -333,7 +333,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   let sheltered = clamp(d.emissiveShelter.w, 0.0, 1.0);
   let sunVis = in.lightInvExtent.x * (1.0 - sheltered * 0.92);
-  let sunColH = wmvec3(frame.sunColor.rgb);
+  let safeSunRgb = select(
+    vec3<f32>(0.0),
+    min(frame.sunColor.rgb, vec3<f32>(64.0)),
+    (frame.sunColor.rgb >= vec3<f32>(0.0)) & (frame.sunColor.rgb <= vec3<f32>(1e20)),
+  );
+  let sunColH = wmvec3(safeSunRgb);
   let ndotl = max(dot(surfN, frame.sunDir.xyz), 0.0);
   var directLight = wmvec3(wmf16(0.0));
   var mineralSheen = wmvec3(wmf16(0.0));
@@ -384,7 +389,12 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   let pigmentRelief = mix(wmf16(0.90), wmf16(1.10), wmf16(grain));
   let lit = directLight + ambientLight;
-  var litColor = wmvec3(d.albedoRough.rgb) * lit * pigmentRelief + mineralSheen;
+  let safeAlbedo = select(
+    vec3<f32>(0.0),
+    min(d.albedoRough.rgb, vec3<f32>(4.0)),
+    (d.albedoRough.rgb >= vec3<f32>(0.0)) & (d.albedoRough.rgb <= vec3<f32>(1e20)),
+  );
+  var litColor = wmvec3(safeAlbedo) * lit * pigmentRelief + mineralSheen;
   if (WM_HAS_EMISSIVE) {
     if (dot(d.emissiveShelter.rgb, d.emissiveShelter.rgb) > 0.0) {
       // Spore-ink bioluminescence: subtle at noon, clearly luminous in dark caves (feeds HDR bloom).
@@ -398,11 +408,22 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         darkBoost *
         (wmf16(0.75) + wmf16(0.35) * wmf16(sheltered)) *
         mix(wmf16(1.0), wmf16(0.45), wmf16(weather));
-      litColor += wmvec3(d.emissiveShelter.rgb) * emScale;
+      let safeEmissive = select(
+        vec3<f32>(0.0),
+        min(d.emissiveShelter.rgb, vec3<f32>(32.0)),
+        (d.emissiveShelter.rgb >= vec3<f32>(0.0)) & (d.emissiveShelter.rgb <= vec3<f32>(1e20)),
+      );
+      litColor += wmvec3(safeEmissive) * emScale;
     }
   }
-  let rawColor = max(vec3<f32>(litColor), vec3<f32>(0.0));
+  let rawIn = vec3<f32>(litColor);
+  let finiteIn = select(
+    vec3<f32>(0.0),
+    rawIn,
+    (rawIn >= vec3<f32>(0.0)) & (rawIn <= vec3<f32>(1e20)),
+  );
+  let rawColor = select(finiteIn, vec3<f32>(3.0), rawIn > vec3<f32>(1e20));
   let peak = max(rawColor.r, max(rawColor.g, rawColor.b));
-  let hdrScale = select(1.0, 3.0 / peak, peak > 3.0);
+  let hdrScale = select(1.0, 3.0 / max(peak, 1e-6), peak > 3.0);
   return vec4<f32>(rawColor * hdrScale, alpha);
 }

@@ -74,12 +74,20 @@ function mergePreset(
   base: AdapterTierPreset,
   patch: Partial<AdapterTierPreset> | undefined,
 ): AdapterTierPreset {
-  if (!patch) return base;
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return base;
   return {
     width: resolvePosInt(patch.width, base.width),
     height: resolvePosInt(patch.height, base.height),
     frames: resolvePosInt(patch.frames, base.frames),
   };
+}
+
+function safeProp<T>(obj: unknown, key: string): T | undefined {
+  try {
+    return (obj as Record<string, unknown>)[key] as T | undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -89,9 +97,14 @@ function mergePreset(
 export function isSoftwareWebGpuAdapterInfo(
   info: WebGpuAdapterInfoLike | null | undefined,
 ): boolean {
-  if (!info || typeof info !== 'object') return false;
-  if (info.isFallbackAdapter === true) return true;
-  const combined = [info.vendor, info.architecture, info.device, info.description]
+  if (!info || typeof info !== 'object' || Array.isArray(info)) return false;
+  if (safeProp<boolean>(info, 'isFallbackAdapter') === true) return true;
+  const combined = [
+    safeProp<string>(info, 'vendor'),
+    safeProp<string>(info, 'architecture'),
+    safeProp<string>(info, 'device'),
+    safeProp<string>(info, 'description'),
+  ]
     .filter((v): v is string => typeof v === 'string' && v.length > 0)
     .join(' ');
   if (!combined) return false;
@@ -105,13 +118,20 @@ export function isSoftwareWebGpuAdapterInfo(
 export function isSoftwareWebGpuAdapter(
   adapterOrWrapper: WebGpuAdapterLike | { readonly adapter: WebGpuAdapterLike } | null | undefined,
 ): boolean {
-  if (!adapterOrWrapper || typeof adapterOrWrapper !== 'object') return false;
+  if (
+    !adapterOrWrapper ||
+    typeof adapterOrWrapper !== 'object' ||
+    Array.isArray(adapterOrWrapper)
+  ) {
+    return false;
+  }
+  const inner = safeProp<WebGpuAdapterLike>(adapterOrWrapper, 'adapter');
   const adapter =
-    'adapter' in adapterOrWrapper && adapterOrWrapper.adapter
-      ? adapterOrWrapper.adapter
+    inner && typeof inner === 'object' && !Array.isArray(inner)
+      ? inner
       : (adapterOrWrapper as WebGpuAdapterLike);
-  if (adapter.isFallbackAdapter === true) return true;
-  return isSoftwareWebGpuAdapterInfo(adapter.info);
+  if (safeProp<boolean>(adapter, 'isFallbackAdapter') === true) return true;
+  return isSoftwareWebGpuAdapterInfo(safeProp<WebGpuAdapterInfoLike>(adapter, 'info'));
 }
 
 /**
@@ -123,12 +143,17 @@ export function tierForAdapter(
   adapterOrWrapper: WebGpuAdapterLike | { readonly adapter: WebGpuAdapterLike } | null | undefined,
   opts: TierForAdapterOptions = {},
 ): AdapterRenderTier {
+  const safeOpts =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : ({} as TierForAdapterOptions);
   const software = isSoftwareWebGpuAdapter(adapterOrWrapper);
   if (software) {
-    const laptop = mergePreset(DEFAULT_SOFTWARE_LAPTOP_TIER, opts.software);
-    const hero = opts.software
-      ? mergePreset(DEFAULT_SOFTWARE_HERO_TIER, { frames: laptop.frames })
-      : DEFAULT_SOFTWARE_HERO_TIER;
+    const laptop = mergePreset(DEFAULT_SOFTWARE_LAPTOP_TIER, safeOpts.software);
+    const hero =
+      safeOpts.software &&
+      typeof safeOpts.software === 'object' &&
+      !Array.isArray(safeOpts.software)
+        ? mergePreset(DEFAULT_SOFTWARE_HERO_TIER, { frames: laptop.frames })
+        : DEFAULT_SOFTWARE_HERO_TIER;
     return {
       kind: 'software',
       software: true,
@@ -139,8 +164,12 @@ export function tierForAdapter(
       hero,
     };
   }
-  const laptop = mergePreset(DEFAULT_HARDWARE_LAPTOP_TIER, opts.hardware?.laptop);
-  const hero = mergePreset(DEFAULT_HARDWARE_HERO_TIER, opts.hardware?.hero);
+  const hw =
+    safeOpts.hardware && typeof safeOpts.hardware === 'object' && !Array.isArray(safeOpts.hardware)
+      ? safeOpts.hardware
+      : undefined;
+  const laptop = mergePreset(DEFAULT_HARDWARE_LAPTOP_TIER, hw?.laptop);
+  const hero = mergePreset(DEFAULT_HARDWARE_HERO_TIER, hw?.hero);
   return {
     kind: 'hardware',
     software: false,
