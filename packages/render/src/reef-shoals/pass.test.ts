@@ -12,6 +12,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createReefShoalsPass, {
   buildReefShoalsShaderWgsl,
   flag,
+  partitionReefShoalsByKindInPlace,
   REEF_SHOALS_SHADER_WGSL,
   ReefShoalsPass,
 } from './pass.ts';
@@ -225,12 +226,50 @@ describe('ReefShoalsPass (Node)', () => {
     };
 
     pass.encode(ctx);
-    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBe(2);
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(20);
     expect(mock.calls).not.toContain('beginRenderPass');
     expect(mock.getViewports()).toEqual([[0, 0, 640, 360, 0, 1]]);
     expect(mock.getScissors()).toEqual([[0, 0, 640, 360]]);
+
+    // Standalone path also applies 640x360 internal viewport & guards missing frameUniforms/views.
+    mock.reset();
+    const standaloneCtx: HifiFrameContext = { ...ctx, sharedColorPass: undefined };
+    pass.encode({ ...standaloneCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode({ ...standaloneCtx, depthView: undefined as unknown as GPUTextureView });
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode(standaloneCtx);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.lastDrawCalls).toBe(2);
+    expect(mock.getViewports()).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(mock.getScissors()).toEqual([[0, 0, 640, 360]]);
+
+    // Verify specialized fsReefFish has zero per-pixel sin/cos calls & in-place kind partition works.
+    const f32Wgsl = REEF_SHOALS_SHADER_WGSL;
+    const evalFishStart = f32Wgsl.indexOf('fn evalReefFish(');
+    const fsMantaStart = f32Wgsl.indexOf('fn fsReefManta(');
+    expect(evalFishStart).toBeGreaterThan(0);
+    expect(fsMantaStart).toBeGreaterThan(evalFishStart);
+    const fishFragCode = f32Wgsl.slice(evalFishStart, fsMantaStart).replace(/\/\/.*$/gm, '');
+    expect(fishFragCode).not.toMatch(/\b(sin|cos)\s*\(/);
+
+    const stride = REEF_SHOALS_INSTANCE_FLOATS;
+    const kindBuf = new Float32Array(5 * stride);
+    const kinds = [1, 0, 1, 0, 0];
+    for (let i = 0; i < kinds.length; i++) {
+      kindBuf[i * stride] = i + 10;
+      kindBuf[i * stride + 8] = kinds[i] ?? 0;
+    }
+    const fishCount = partitionReefShoalsByKindInPlace(kindBuf, 5);
+    expect(fishCount).toBe(3);
+    for (let i = 0; i < fishCount; i++) {
+      expect(kindBuf[i * stride + 8]).toBeLessThan(0.5);
+    }
+    for (let i = fishCount; i < 5; i++) {
+      expect(kindBuf[i * stride + 8]).toBeGreaterThanOrEqual(0.5);
+    }
 
     // Second frame hits per-cell cache
     mock.reset();

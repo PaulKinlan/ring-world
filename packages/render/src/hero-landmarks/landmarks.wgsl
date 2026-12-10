@@ -88,7 +88,7 @@ fn vsHeroLandmark(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldDu = du0 + lu;
   let worldH = groundH + sz;
 
-  // Curved ringworld / O'Neill cylinder tangent transform matching Terrain/Fauna/Models.
+  // Curved open-ring / O'Neill cylinder tangent transform matching Terrain/Fauna/Models.
   let invR = 1.0 / max(1000.0, frame.ring.x);
   let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;
@@ -149,16 +149,7 @@ fn vsHeroLandmark(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   return out;
 }
 
-@fragment
-fn fsHeroLandmark(in: VOut) -> @location(0) vec4<f32> {
-  // Smooth outer-range (3.5..4.5 km) horizon dither dissolve with zero physical scale shrinking.
-  let distFade = f32(in.beaconFade.w);
-  if (distFade < 0.995) {
-    if (ignDither(in.clipPos.xy) > distFade) {
-      discard;
-    }
-  }
-
+fn hlShadeSurface(in: VOut) -> vec4<f32> {
   let nRaw = vec3<f32>(in.normMat.xyz);
   let nLenSq = dot(nRaw, nRaw);
   let N = select(vec3<f32>(0.0, 0.0, 1.0), nRaw * inverseSqrt(max(nLenSq, 1e-12)), nLenSq > 1e-12);
@@ -168,28 +159,38 @@ fn fsHeroLandmark(in: VOut) -> @location(0) vec4<f32> {
   let distM = distSq * invDist;
   let V = -in.camRelPos * invDist;
 
-  let matZone = f32(in.normMat.w);
-  let beaconEmit = f32(in.stoneEmit.w);
-  let stoneBase = vec3<f32>(in.stoneEmit.rgb);
+  let matZone = in.normMat.w;
+  let beaconEmit = in.stoneEmit.w;
+  let stoneBase = in.stoneEmit.rgb;
   let localP = vec3<f32>(in.localRough.xyz) * 10.0;
-  let baseStoneRough = f32(in.localRough.w);
+  let baseStoneRough = in.localRough.w;
 
   // Carved weathered stone vs brushed Builder alloy trim.
-  let isMetal = smoothstep(0.38, 0.66, matZone) * (1.0 - smoothstep(0.78, 0.92, matZone));
+  let isMetal =
+    smoothstep(hlf16(0.38), hlf16(0.66), matZone) *
+    (hlf16(1.0) - smoothstep(hlf16(0.78), hlf16(0.92), matZone));
 
   // Procedural world-anchored stone strata & base plinth patina (zero texture lookups, zero rebase swim).
-  let strata = 0.5 + 0.5 * sin(localP.z * 2.15 + sin(localP.x * 0.45 + localP.y * 0.35) * 1.4);
-  let grain = 0.5 + 0.5 * sin(localP.x * 5.7 + localP.y * 4.3 + localP.z * 3.1);
-  let basePatina = 1.0 - smoothstep(-0.5, 4.2, localP.z);
-  let carvedStone = stoneBase * (0.86 + 0.16 * strata + 0.08 * grain) * mix(1.0, 0.78, basePatina);
+  let strata = hlf16(0.5 + 0.5 * sin(localP.z * 2.15 + sin(localP.x * 0.45 + localP.y * 0.35) * 1.4));
+  let grain = hlf16(0.5 + 0.5 * sin(localP.x * 5.7 + localP.y * 4.3 + localP.z * 3.1));
+  let lpz = hlf16(localP.z);
+  let basePatina = hlf16(1.0) - smoothstep(hlf16(-0.5), hlf16(4.2), lpz);
+  let carvedStone =
+    stoneBase *
+    (hlf16(0.86) + hlf16(0.16) * strata + hlf16(0.08) * grain) *
+    mix(hlf16(1.0), hlf16(0.78), basePatina);
 
   // Brushed gunmetal-bronze Builder alloy trim with anisotropic-feel micro-roughness.
-  let alloyAlbedo = mix(vec3<f32>(0.34, 0.32, 0.29), vec3<f32>(0.48, 0.42, 0.31), strata);
+  let alloyAlbedo = mix(
+    hlvec3(hlf16(0.34), hlf16(0.32), hlf16(0.29)),
+    hlvec3(hlf16(0.48), hlf16(0.42), hlf16(0.31)),
+    strata,
+  );
   let albedo = mix(carvedStone, alloyAlbedo, isMetal);
-  let metalness = isMetal * 0.84;
+  let metalness = isMetal * hlf16(0.84);
   let roughness = mix(
-    clamp(baseStoneRough + (grain - 0.5) * 0.10, 0.55, 0.95),
-    clamp(0.24 + 0.10 * grain, 0.18, 0.42),
+    clamp(baseStoneRough + (grain - hlf16(0.5)) * hlf16(0.10), hlf16(0.55), hlf16(0.95)),
+    clamp(hlf16(0.24) + hlf16(0.10) * grain, hlf16(0.18), hlf16(0.42)),
     isMetal,
   );
 
@@ -200,72 +201,108 @@ fn fsHeroLandmark(in: VOut) -> @location(0) vec4<f32> {
     sunLenSq > 1e-12,
   );
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = frame.sunColor.rgb;
+  let sunCol = hlvec3(frame.sunColor.rgb);
+  let sunVisH = hlf16(sunVis);
 
-  var ao = 1.0;
+  var ao = hlf16(1.0);
   if (distM < 320.0 && ambientSampleParams.x > 0.0) {
     let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
     let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
     let screenUv = in.clipPos.xy * invSize;
-    ao = ambientAt(screenUv, 1.0, distM);
+    ao = hlf16(ambientAt(screenUv, 1.0, distM));
   }
   // Subtle structural cavity darkening at ground-contact plinth & recessed bands.
-  let structAo = mix(0.76, 1.0, smoothstep(-0.5, 3.0, localP.z));
+  let structAo = mix(hlf16(0.76), hlf16(1.0), smoothstep(hlf16(-0.5), hlf16(3.0), lpz));
   let totalAo = ao * structAo;
 
   let ndotv = max(dot(N, V), 0.001);
-  let omv = clamp(1.0 - ndotv, 0.0, 1.0);
+  let omv = hlf16(clamp(1.0 - ndotv, 0.0, 1.0));
   let omv2 = omv * omv;
   let fresnel5 = omv2 * omv2 * omv;
-  let f0 = mix(vec3<f32>(0.04), albedo, metalness);
-  let fresnel = f0 + (vec3<f32>(1.0) - f0) * fresnel5;
+  let f0 = mix(hlvec3(hlf16(0.04)), albedo, metalness);
+  let fresnel = f0 + (hlvec3(hlf16(1.0)) - f0) * fresnel5;
 
   let rawNdotL = dot(N, L);
-  var direct = vec3<f32>(0.0);
+  var direct = hlvec3(hlf16(0.0));
   if (sunVis > 1e-5 && rawNdotL > -0.15) {
     let sh = shadowAt(in.camRelPos, N);
     if (sh > 0.0) {
       let ndotl = max(rawNdotL, 0.0);
-      let diffWeight = (1.0 - metalness) * (1.0 / 3.14159265);
-      // Algebraic GGX microfacet specular (zero pow()).
+      // Algebraic GGX microfacet specular (zero exponential power calls; f32 D/vis for exact specular peaks).
       let hRaw = L + V;
       let hLenSq = dot(hRaw, hRaw);
       let H = select(N, hRaw * inverseSqrt(max(hLenSq, 1e-12)), hLenSq > 1e-12);
       let ndoth = max(dot(N, H), 0.0);
       let vdoth = max(dot(V, H), 0.0);
-      let a = roughness * roughness;
+      let rF = f32(roughness);
+      let a = rF * rF;
       let a2 = max(a * a, 0.0012);
       let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
       let D = a2 / max(3.14159265 * denom * denom, 1e-5);
-      let omh = clamp(1.0 - vdoth, 0.0, 1.0);
+      let omh = hlf16(clamp(1.0 - vdoth, 0.0, 1.0));
       let omh2 = omh * omh;
-      let Fspec = f0 + (vec3<f32>(1.0) - f0) * (omh2 * omh2 * omh);
+      let Fspec = f0 + (hlvec3(hlf16(1.0)) - f0) * (omh2 * omh2 * omh);
       let vis = 0.25 / max(ndotl * ndotv + 0.12, 0.12);
-      let spec = Fspec * (D * vis * 0.45);
-      let diffuse = albedo * (diffWeight * 3.14159265 * (ndotl * 1.65 + max(0.0, rawNdotL + 0.15) * 0.12));
-      direct = (diffuse + spec * (0.35 + 1.45 * ndotl)) * sunCol * (sunVis * sh);
+      let spec = Fspec * hlf16(D * vis * 0.45 * (0.35 + 1.45 * ndotl));
+      let diffuse =
+        albedo *
+        ((hlf16(1.0) - metalness) * hlf16(ndotl * 1.65 + max(0.0, rawNdotL + 0.15) * 0.12));
+      direct = (diffuse + spec) * (sunCol * hlf16(sunVis * sh));
     }
   }
 
   // Analytic hemisphere & horizon sky-bounce IBL so dark metallic trim & shadowed stone stay sculpted.
-  let upFactor = 0.5 + 0.5 * N.z;
-  let zenithSky = max(sunCol * (0.28 * sunVis), vec3<f32>(0.022, 0.034, 0.058));
-  let horizonGlow = max(sunCol * (0.36 * sunVis), vec3<f32>(0.036, 0.044, 0.062));
-  let groundBounce = vec3<f32>(0.055, 0.050, 0.042) * (0.28 + 0.72 * sunVis);
+  let upFactor = hlf16(0.5 + 0.5 * N.z);
+  let zenithSky = max(
+    sunCol * (hlf16(0.28) * sunVisH),
+    hlvec3(hlf16(0.022), hlf16(0.034), hlf16(0.058)),
+  );
+  let horizonGlow = max(
+    sunCol * (hlf16(0.36) * sunVisH),
+    hlvec3(hlf16(0.036), hlf16(0.044), hlf16(0.062)),
+  );
+  let groundBounce =
+    hlvec3(hlf16(0.055), hlf16(0.050), hlf16(0.042)) * (hlf16(0.28) + hlf16(0.72) * sunVisH);
   let hemi = mix(groundBounce, zenithSky, upFactor);
 
-  let reflZ = reflect(-V, N).z;
+  let reflZ = hlf16(reflect(-V, N).z);
   let envReflect = mix(
-    groundBounce * 1.15,
-    mix(horizonGlow, zenithSky, smoothstep(0.0, 0.65, max(reflZ, 0.0))),
-    smoothstep(-0.22, 0.18, reflZ),
+    groundBounce * hlf16(1.15),
+    mix(horizonGlow, zenithSky, smoothstep(hlf16(0.0), hlf16(0.65), max(reflZ, hlf16(0.0)))),
+    smoothstep(hlf16(-0.22), hlf16(0.18), reflZ),
   );
-  let indirectDiff = albedo * (1.0 - metalness) * hemi * totalAo;
-  let indirectSpec = envReflect * fresnel * (1.0 - roughness * 0.65) * mix(0.45, 1.0, totalAo);
+  let indirectDiff = albedo * (hlf16(1.0) - metalness) * hemi * totalAo;
+  let indirectSpec =
+    envReflect *
+    fresnel *
+    (hlf16(1.0) - roughness * hlf16(0.65)) *
+    mix(hlf16(0.45), hlf16(1.0), totalAo);
 
   // Restrained dusk/night waypoint beacon emission on crown crystals, glyph bands, and portal inner ring.
-  let emissive = select(vec3<f32>(0.0), vec3<f32>(in.beaconFade.rgb) * beaconEmit, beaconEmit > 0.02);
+  let emissive = select(
+    hlvec3(hlf16(0.0)),
+    in.beaconFade.rgb * beaconEmit,
+    beaconEmit > hlf16(0.02),
+  );
 
   let color = direct + indirectDiff + indirectSpec + emissive;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  return vec4<f32>(max(vec3<f32>(color), vec3<f32>(0.0)), 1.0);
+}
+
+// Separate zero-discard entry point unlocks full hardware Early-Z for opaque landmarks (< 3.5 km).
+@fragment
+fn fsHeroLandmarkOpaque(in: VOut) -> @location(0) vec4<f32> {
+  return hlShadeSurface(in);
+}
+
+@fragment
+fn fsHeroLandmark(in: VOut) -> @location(0) vec4<f32> {
+  // Smooth outer-range (3.5..4.5 km) horizon dither dissolve with zero physical scale shrinking.
+  let distFade = f32(in.beaconFade.w);
+  if (distFade < 0.995) {
+    if (ignDither(in.clipPos.xy) > distFade) {
+      discard;
+    }
+  }
+  return hlShadeSurface(in);
 }

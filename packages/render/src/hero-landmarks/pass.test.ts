@@ -16,8 +16,10 @@ import { buildAllHeroLandmarkMeshes } from './meshes.ts';
 import createHeroLandmarksPass, {
   buildHeroLandmarksShaderWgsl,
   flag,
+  HERO_LANDMARK_OPAQUE_FADE_THRESHOLD,
   HERO_LANDMARKS_SHADER_WGSL,
   HeroLandmarksPass,
+  partitionOpaqueHeroLandmarksInPlace,
 } from './pass.ts';
 import {
   createHeroLandmarkPackScratch,
@@ -344,11 +346,11 @@ describe('HeroLandmarksPass (Node)', () => {
         prepassRan: false,
       };
 
-      // Active coalesced draw: zero beginRenderPass calls, <= 3 archetype draw calls.
+      // Active coalesced draw: zero beginRenderPass calls, <= 2 * 3 archetype (opaque + dither) draw calls.
       pass.encode(hifiCtx);
       expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
       expect(pass.stats.lastDrawCalls).toBeGreaterThan(0);
-      expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(HERO_LANDMARK_ARCHETYPE_COUNT);
+      expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(HERO_LANDMARK_ARCHETYPE_COUNT * 2);
       expect(pass.stats.lastCoalesced).toBe(true);
       expect(fake.beginPassCount).toBe(0);
 
@@ -483,6 +485,119 @@ describe('HeroLandmarksPass (Node)', () => {
           4,
         );
       }
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('uses zero-discard fsHeroLandmarkOpaque, partitions opaque/dither in-place, and guards standalone dynres viewports', async () => {
+    // Verify separate zero-discard opaque entry point exists and has zero `discard;` in its AST.
+    const wgsl = HERO_LANDMARKS_SHADER_WGSL;
+    const opIdx = wgsl.indexOf('fn fsHeroLandmarkOpaque(');
+    const diIdx = wgsl.indexOf('fn fsHeroLandmark(');
+    expect(opIdx).toBeGreaterThan(0);
+    expect(diIdx).toBeGreaterThan(opIdx);
+    const opaqueFnSlice = wgsl.slice(opIdx, diIdx);
+    expect(opaqueFnSlice).not.toMatch(/\bdiscard\s*;/);
+
+    // Verify in-place opaque/dither partitioning preserves every instance's data cleanly.
+    const stride = HERO_LANDMARK_INSTANCE_FLOATS;
+    const buf = new Float32Array(6 * stride);
+    const fades = [0.4, 1.0, 0.82, 0.995, 0.5, 1.0];
+    for (let i = 0; i < fades.length; i++) {
+      buf[i * stride] = i + 1; // unique tag
+      buf[i * stride + 5] = fades[i] ?? 0;
+    }
+    const opaqueCount = partitionOpaqueHeroLandmarksInPlace(buf, 1, 5);
+    expect(opaqueCount).toBe(3);
+    // Untouched prefix slot 0
+    expect(buf[0]).toBe(1);
+    expect(buf[5]).toBeCloseTo(0.4, 5);
+    for (let i = 1; i < 1 + opaqueCount; i++) {
+      expect(buf[i * stride + 5]).toBeGreaterThanOrEqual(HERO_LANDMARK_OPAQUE_FADE_THRESHOLD);
+    }
+    for (let i = 1 + opaqueCount; i < 6; i++) {
+      expect(buf[i * stride + 5]).toBeLessThan(HERO_LANDMARK_OPAQUE_FADE_THRESHOLD);
+    }
+
+    // Standalone path applies HiFi-TAA internal viewport and skips cleanly on missing frameUniforms/views.
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      RENDER_ATTACHMENT: 16,
+    });
+    try {
+      const ring = debugRing();
+      const viewports: number[][] = [];
+      const scissors: number[][] = [];
+      const fake = makeFakeDevice();
+      const standaloneEnc = {
+        beginRenderPass: () => ({
+          ...fake.makePassEncoder(),
+          setViewport: (...args: number[]) => viewports.push(args),
+          setScissorRect: (...args: number[]) => scissors.push(args),
+        }),
+      } as unknown as GPUCommandEncoder;
+
+      const pass = new HeroLandmarksPass();
+      pass.setGroundSampler(() => 48.0);
+      await pass.init(fake.device, ring);
+
+      const view = emptyViewState();
+      view.h = 65;
+      view.fovRad = 1.2;
+
+      const standaloneCtx: HifiFrameContext = {
+        device: fake.device,
+        encoder: standaloneEnc,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 12.5,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        targets: {
+          internalWidth: 640,
+          internalHeight: 360,
+          outputWidth: 1920,
+          outputHeight: 1080,
+          views: {},
+          textures: {},
+          requestDepthCopy() {},
+        },
+      };
+
+      // Missing frameUniforms -> 0 draws, no throw.
+      pass.encode({ ...standaloneCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(viewports).toHaveLength(0);
+
+      // Missing depthView on standalone path -> 0 draws, no throw.
+      pass.encode({ ...standaloneCtx, depthView: undefined as unknown as GPUTextureView });
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(viewports).toHaveLength(0);
+
+      // Valid standalone path -> applies 640x360 internal viewport/scissor cleanly.
+      pass.encode(standaloneCtx);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(pass.stats.lastDrawCalls).toBeGreaterThan(0);
+      expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+      expect(scissors).toEqual([[0, 0, 640, 360]]);
 
       pass.destroy();
     } finally {

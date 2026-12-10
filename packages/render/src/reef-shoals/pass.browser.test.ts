@@ -183,10 +183,11 @@ describe('ReefShoalsPass (WebGPU, ?flags=reef-shoals)', () => {
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('inactive');
 
-    // 2. Active over shallow lagoon -> coalesced 1 draw rendering clear subsurface shoals & mantas!
+    // 2. Active over shallow lagoon -> coalesced specialized fish/manta draws (1..2 calls).
     pass.setEnabled(true);
     const shotT0 = (await captureFrame(r)).rgba;
-    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(2);
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(20);
     expect(diffPixels(bare, shotT0, 4)).toBeGreaterThan(40);
@@ -265,7 +266,8 @@ describe('ReefShoalsPass (WebGPU, ?flags=reef-shoals)', () => {
     // Land strip -> active subsurface shoals
     pass.setEnabled(true);
     const landShot = (await captureFrame(r)).rgba;
-    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(2);
     expect(diffPixels(bare, landShot, 4)).toBeGreaterThan(40);
 
     // O'Neill Option B Window Strip -> exact 0 draws / 0 changed pixels
@@ -311,7 +313,8 @@ describe('ReefShoalsPass (WebGPU, ?flags=reef-shoals)', () => {
     const occBare = (await captureFrame(rOcc)).rgba;
     occPass.setEnabled(true);
     const occWith = (await captureFrame(rOcc)).rgba;
-    expect(occPass.stats.lastDrawCalls).toBe(1);
+    expect(occPass.stats.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(occPass.stats.lastDrawCalls).toBeLessThanOrEqual(2);
     expect(diffPixels(occBare, occWith, 0)).toBe(0);
     expect(fatalErrors).toEqual([]);
   });

@@ -74,12 +74,43 @@ export const REEF_SHOALS_SHADER_WGSL = buildReefShoalsShaderWgsl(false);
 
 const RS_PARAMS_FLOATS = 8;
 const RS_PARAMS_BYTES = RS_PARAMS_FLOATS * 4;
+const RS_KIND_OFFSET = 8; // style.x (0 = fish shoal, 1 = manta ray)
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
-const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_STORAGE = 0x0080;
+
+/**
+ * Partitions `[0, count)` of `instances` in-place (zero heap allocations) so schooling fish
+ * shoals (`style.x < 0.5`) occupy `[0, fishCount)` and gliding manta rays (`style.x >= 0.5`)
+ * occupy `[fishCount, count)`. Returns `fishCount`.
+ */
+export function partitionReefShoalsByKindInPlace(instances: Float32Array, count: number): number {
+  const stride = REEF_SHOALS_INSTANCE_FLOATS;
+  let lo = 0;
+  let hi = count - 1;
+  while (lo <= hi) {
+    if ((instances[lo * stride + RS_KIND_OFFSET] ?? 0) < 0.5) {
+      lo++;
+      continue;
+    }
+    if ((instances[hi * stride + RS_KIND_OFFSET] ?? 0) >= 0.5) {
+      hi--;
+      continue;
+    }
+    const offA = lo * stride;
+    const offB = hi * stride;
+    for (let k = 0; k < stride; k++) {
+      const tmp = instances[offA + k] ?? 0;
+      instances[offA + k] = instances[offB + k] ?? 0;
+      instances[offB + k] = tmp;
+    }
+    lo++;
+    hi--;
+  }
+  return lo;
+}
 
 export interface ReefShoalsDebugOverride {
   readonly sunVisible?: number;
@@ -104,7 +135,8 @@ export class ReefShoalsPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
-  #pipeline: GPURenderPipeline | null = null;
+  #fishPipeline: GPURenderPipeline | null = null;
+  #mantaPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -190,7 +222,7 @@ export class ReefShoalsPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
@@ -206,49 +238,59 @@ export class ReefShoalsPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'reef-shoals',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsReefShoal',
+      const blend: GPUBlendState = {
+        color: {
+          srcFactor: 'one',
+          dstFactor: 'one-minus-src-alpha',
+          operation: 'add',
         },
-        fragment: {
-          module,
-          entryPoint: 'fsReefShoal',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-              },
-            },
-          ],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none',
+        alpha: {
+          srcFactor: 'one',
+          dstFactor: 'one-minus-src-alpha',
+          operation: 'add',
         },
       };
+      const targets: GPUColorTargetState[] = [{ format: SCENE_COLOR_FORMAT, blend }];
+      const depthStencil: GPUDepthStencilState = {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      };
+      const primitive: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        cullMode: 'none',
+      };
 
-      const pipeline =
+      const fishDesc: GPURenderPipelineDescriptor = {
+        label: 'reef-shoals-fish',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vsReefShoal' },
+        fragment: { module, entryPoint: 'fsReefFish', targets },
+        depthStencil,
+        primitive,
+      };
+      const mantaDesc: GPURenderPipelineDescriptor = {
+        label: 'reef-shoals-manta',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vsReefShoal' },
+        fragment: { module, entryPoint: 'fsReefManta', targets },
+        depthStencil,
+        primitive,
+      };
+
+      const fishPipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+          ? await device.createRenderPipelineAsync(fishDesc)
+          : device.createRenderPipeline(fishDesc);
+
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
+
+      const mantaPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(mantaDesc)
+          : device.createRenderPipeline(mantaDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -273,7 +315,8 @@ export class ReefShoalsPass implements RenderPass {
       }
 
       this.#device = device;
-      this.#pipeline = pipeline;
+      this.#fishPipeline = fishPipeline;
+      this.#mantaPipeline = mantaPipeline;
       this.#layout = layout;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
@@ -305,11 +348,15 @@ export class ReefShoalsPass implements RenderPass {
     if (
       this.#destroyed ||
       !this.#device ||
-      !this.#pipeline ||
+      !this.#fishPipeline ||
+      !this.#mantaPipeline ||
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
       this.stats.lastSkippedReason = 'no-shallows';
       return;
@@ -320,6 +367,17 @@ export class ReefShoalsPass implements RenderPass {
       !Number.isFinite(ctx.height) ||
       ctx.width < 1 ||
       ctx.height < 1
+    ) {
+      this.stats.lastSkippedReason = 'no-shallows';
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(shared?.hasDepth);
+    if (
+      !coalesced &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.stats.lastSkippedReason = 'no-shallows';
       return;
@@ -404,6 +462,11 @@ export class ReefShoalsPass implements RenderPass {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
+    // Partition in-place into schooling fish shoals [0..fishCount) and gliding manta rays
+    // [fishCount..visible) so specialized fragment entry points run with zero dynamic branch.
+    const fishCount = partitionReefShoalsByKindInPlace(this.#scratch.instances, visible);
+    const mantaCount = visible - fishCount;
+
     this.#device.queue.writeBuffer(
       this.#instanceBuffer,
       0,
@@ -426,10 +489,8 @@ export class ReefShoalsPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
     let pass: GPURenderPassEncoder | null = null;
+    let draws = 0;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
@@ -444,11 +505,26 @@ export class ReefShoalsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
-      pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(6, visible, 0, 0);
+      if (fishCount > 0) {
+        pass.setPipeline(this.#fishPipeline);
+        pass.draw(6, fishCount, 0, 0);
+        draws++;
+      }
+      if (mantaCount > 0) {
+        pass.setPipeline(this.#mantaPipeline);
+        pass.draw(6, mantaCount, 0, fishCount);
+        draws++;
+      }
     } finally {
       if (!coalesced) {
         try {
@@ -461,7 +537,7 @@ export class ReefShoalsPass implements RenderPass {
     }
 
     this.stats.lastVisibleCount = visible;
-    this.stats.lastDrawCalls = 1;
+    this.stats.lastDrawCalls = draws;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
   }
@@ -470,7 +546,8 @@ export class ReefShoalsPass implements RenderPass {
     this.#initToken++;
     this.#destroyed = true;
     this.#device = null;
-    this.#pipeline = null;
+    this.#fishPipeline = null;
+    this.#mantaPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

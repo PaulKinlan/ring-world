@@ -12,7 +12,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -73,6 +73,47 @@ export function buildHeroLandmarksShaderWgsl(useF16 = false): string {
 export const HERO_LANDMARKS_SHADER_WGSL = buildHeroLandmarksShaderWgsl(false);
 
 const HL_PARAMS_BYTES = 16;
+const HL_DIST_FADE_OFFSET = 5; // orientStyle.y
+export const HERO_LANDMARK_OPAQUE_FADE_THRESHOLD = 0.995;
+
+/**
+ * Partitions an archetype bucket slice `[firstInstance, firstInstance + instanceCount)` of
+ * `instances` in-place (zero heap allocations) so fully opaque landmarks (`distFade >= 0.995`)
+ * occupy `[firstInstance, firstInstance + opaqueCount)` and outer-range IGN-dithered landmarks
+ * occupy `[firstInstance + opaqueCount, firstInstance + instanceCount)`.
+ */
+export function partitionOpaqueHeroLandmarksInPlace(
+  instances: Float32Array,
+  firstInstance: number,
+  instanceCount: number,
+): number {
+  const stride = HERO_LANDMARK_INSTANCE_FLOATS;
+  const end = firstInstance + instanceCount;
+  let lo = firstInstance;
+  let hi = end - 1;
+  while (lo <= hi) {
+    const fadeLo = instances[lo * stride + HL_DIST_FADE_OFFSET] ?? 0;
+    if (fadeLo >= HERO_LANDMARK_OPAQUE_FADE_THRESHOLD) {
+      lo++;
+      continue;
+    }
+    const fadeHi = instances[hi * stride + HL_DIST_FADE_OFFSET] ?? 0;
+    if (fadeHi < HERO_LANDMARK_OPAQUE_FADE_THRESHOLD) {
+      hi--;
+      continue;
+    }
+    const offA = lo * stride;
+    const offB = hi * stride;
+    for (let k = 0; k < stride; k++) {
+      const tmp = instances[offA + k] ?? 0;
+      instances[offA + k] = instances[offB + k] ?? 0;
+      instances[offB + k] = tmp;
+    }
+    lo++;
+    hi--;
+  }
+  return lo - firstInstance;
+}
 
 export class HeroLandmarksPass implements RenderPass {
   readonly name = 'hero-landmarks';
@@ -89,7 +130,8 @@ export class HeroLandmarksPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
-  #pipeline: GPURenderPipeline | null = null;
+  #opaquePipeline: GPURenderPipeline | null = null;
+  #ditherPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -109,6 +151,7 @@ export class HeroLandmarksPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createHeroLandmarkPackScratch(HERO_LANDMARK_MAX_VISIBLE);
+  readonly #opaqueCounts = new Int32Array(HERO_LANDMARK_ARCHETYPE_COUNT);
   readonly #paramsData = new Float32Array(4);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -212,42 +255,70 @@ export class HeroLandmarksPass implements RenderPass {
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
+      const vertexState: GPUVertexState = {
+        module,
+        entryPoint: 'vsHeroLandmark',
+        buffers: [
+          {
+            arrayStride: HERO_LANDMARK_VERTEX_BYTES,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x4' },
+              { shaderLocation: 1, offset: 16, format: 'float32x4' },
+            ],
+          },
+        ],
+      };
+      const depthStencil: GPUDepthStencilState = {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      };
+      const primitive: GPUPrimitiveState = {
+        topology: 'triangle-list',
+        cullMode: 'back',
+        frontFace: 'cw',
+      };
+
+      const opaqueDesc: GPURenderPipelineDescriptor = {
+        label: 'hero-landmarks-opaque',
+        layout: pipelineLayout,
+        vertex: vertexState,
+        fragment: {
+          module,
+          entryPoint: 'fsHeroLandmarkOpaque',
+          targets: [{ format: SCENE_COLOR_FORMAT }],
+        },
+        depthStencil,
+        primitive,
+      };
+      const ditherDesc: GPURenderPipelineDescriptor = {
         label: 'hero-landmarks',
         layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsHeroLandmark',
-          buffers: [
-            {
-              arrayStride: HERO_LANDMARK_VERTEX_BYTES,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-              ],
-            },
-          ],
-        },
+        vertex: vertexState,
         fragment: {
           module,
           entryPoint: 'fsHeroLandmark',
           targets: [{ format: SCENE_COLOR_FORMAT }],
         },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'back',
-          frontFace: 'cw',
-        },
+        depthStencil,
+        primitive,
       };
-      const pipeline =
+
+      const opaquePipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+          ? await device.createRenderPipelineAsync(opaqueDesc)
+          : device.createRenderPipeline(opaqueDesc);
+
+      if (this.#destroyed || token !== this.#initToken) {
+        shadows.release();
+        ambient.release();
+        return;
+      }
+
+      const ditherPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(ditherDesc)
+          : device.createRenderPipeline(ditherDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
         shadows.release();
@@ -292,7 +363,8 @@ export class HeroLandmarksPass implements RenderPass {
       }
 
       this.#device = device;
-      this.#pipeline = pipeline;
+      this.#opaquePipeline = opaquePipeline;
+      this.#ditherPipeline = ditherPipeline;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
@@ -336,7 +408,8 @@ export class HeroLandmarksPass implements RenderPass {
       !this.#enabled ||
       this.#destroyed ||
       !this.#device ||
-      !this.#pipeline ||
+      !this.#opaquePipeline ||
+      !this.#ditherPipeline ||
       !this.#layout ||
       !this.#vertexBuffer ||
       !this.#indexBuffer ||
@@ -344,7 +417,10 @@ export class HeroLandmarksPass implements RenderPass {
       !this.#paramsBuffer ||
       !this.#shadows ||
       !this.#ambient ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
       return;
     }
@@ -354,6 +430,18 @@ export class HeroLandmarksPass implements RenderPass {
       !Number.isFinite(ctx.height) ||
       ctx.width < 1 ||
       ctx.height < 1
+    ) {
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    // Coalesce into sharedColorPass when depth is writable (prepassRan !== true); otherwise open
+    // a standalone writable-depth pass so landmarks self-occlude and write depth for water/SSR.
+    const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
+    if (
+      !coalesced &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       return;
     }
@@ -373,6 +461,26 @@ export class HeroLandmarksPass implements RenderPass {
       this.#groundSampler,
     );
     if (visible <= 0) return;
+
+    // Partition each archetype bucket in-place into opaque (< 3.5 km, zero-discard Early-Z)
+    // and outer-range IGN-dithered (3.5..4.5 km) sub-ranges before uploading.
+    let anyOpaque = false;
+    let anyDither = false;
+    for (let a = 0; a < HERO_LANDMARK_ARCHETYPE_COUNT; a++) {
+      const bucket = this.#scratch.buckets[a];
+      if (!bucket || bucket.instanceCount <= 0) {
+        this.#opaqueCounts[a] = 0;
+        continue;
+      }
+      const opaqueCount = partitionOpaqueHeroLandmarksInPlace(
+        this.#scratch.instances,
+        bucket.firstInstance,
+        bucket.instanceCount,
+      );
+      this.#opaqueCounts[a] = opaqueCount;
+      if (opaqueCount > 0) anyOpaque = true;
+      if (opaqueCount < bucket.instanceCount) anyDither = true;
+    }
 
     const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     // Wrap time gently while keeping f32 exact cache comparison (zero redundant queue writes).
@@ -409,62 +517,76 @@ export class HeroLandmarksPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    // Coalesce into sharedColorPass when depth is writable (prepassRan !== true); otherwise open
-    // a standalone writable-depth pass so landmarks self-occlude and write depth for water/SSR.
-    const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
     this.#shadows.flush();
     let pass: GPURenderPassEncoder | null = null;
     let draws = 0;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
-      pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
       pass.setBindGroup(2, this.#ambient.bindGroup);
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint32');
 
-      for (let a = 0; a < HERO_LANDMARK_ARCHETYPE_COUNT; a++) {
-        const bucket = this.#scratch.buckets[a];
-        if (!bucket || bucket.instanceCount <= 0) continue;
-        const range = this.#meshRanges[a];
-        if (!range || range.indexCount <= 0) continue;
-        pass.drawIndexed(
-          range.indexCount,
-          bucket.instanceCount,
-          range.firstIndex,
-          0,
-          bucket.firstInstance,
-        );
-        draws++;
+      if (anyOpaque) {
+        pass.setPipeline(this.#opaquePipeline);
+        for (let a = 0; a < HERO_LANDMARK_ARCHETYPE_COUNT; a++) {
+          const bucket = this.#scratch.buckets[a];
+          const opaqueCount = this.#opaqueCounts[a] ?? 0;
+          if (!bucket || opaqueCount <= 0) continue;
+          const range = this.#meshRanges[a];
+          if (!range || range.indexCount <= 0) continue;
+          pass.drawIndexed(
+            range.indexCount,
+            opaqueCount,
+            range.firstIndex,
+            0,
+            bucket.firstInstance,
+          );
+          draws++;
+        }
+      }
+
+      if (anyDither) {
+        pass.setPipeline(this.#ditherPipeline);
+        for (let a = 0; a < HERO_LANDMARK_ARCHETYPE_COUNT; a++) {
+          const bucket = this.#scratch.buckets[a];
+          const opaqueCount = this.#opaqueCounts[a] ?? 0;
+          if (!bucket) continue;
+          const ditherCount = bucket.instanceCount - opaqueCount;
+          if (ditherCount <= 0) continue;
+          const range = this.#meshRanges[a];
+          if (!range || range.indexCount <= 0) continue;
+          pass.drawIndexed(
+            range.indexCount,
+            ditherCount,
+            range.firstIndex,
+            0,
+            bucket.firstInstance + opaqueCount,
+          );
+          draws++;
+        }
       }
     } finally {
       if (!coalesced) {
@@ -486,7 +608,8 @@ export class HeroLandmarksPass implements RenderPass {
     this.#initToken++;
     this.#destroyed = true;
     this.#device = null;
-    this.#pipeline = null;
+    this.#opaquePipeline = null;
+    this.#ditherPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
