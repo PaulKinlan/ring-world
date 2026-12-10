@@ -24,3 +24,8 @@ export {
   type StratumAcousticProfile,
   sanitizeExcavationBedSample,
 } from './types.ts';
+export {
+  isExcavationBedWasmAvailable,
+  isExcavationBedWasmEnabled,
+  setExcavationBedWasmEnabled,
+} from './wasm/index.ts';
