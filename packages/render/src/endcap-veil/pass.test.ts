@@ -6,7 +6,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createEndcapVeilScratch, isAnyEndcapInFrustum, packEndcapVeilInto } from './model.ts';
+import {
+  createEndcapVeilScratch,
+  endcapVeilBandPairCount,
+  isAnyEndcapInFrustum,
+  packEndcapVeilInto,
+} from './model.ts';
 import {
   createEndcapVeilPass,
   ENDCAP_VEIL_PASS_ORDER,
@@ -14,7 +19,12 @@ import {
   ENDCAP_VEIL_SHADER_WGSL,
   flag,
 } from './pass.ts';
-import { ENDCAP_VEIL_FLAG, ENDCAP_VEIL_MAX_HDR, ENDCAP_VEIL_UNIFORM_FLOATS } from './types.ts';
+import {
+  ENDCAP_VEIL_FLAG,
+  ENDCAP_VEIL_MAX_HDR,
+  ENDCAP_VEIL_UNIFORM_BYTES,
+  ENDCAP_VEIL_UNIFORM_FLOATS,
+} from './types.ts';
 
 function islandThreeRing(bands: 1 | 3 | 6, overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -322,6 +332,8 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
       expect(depthIdx).toBeGreaterThan(barrelIdx);
       expect(src).toContain('override EV_HW_DEPTH: bool = false');
       expect(src).toContain('exp2(');
+      expect(src).toContain('fn clampEndcapVeilHdr(');
+      expect(src).toContain('40.0)');
       expect(codeOnly).not.toContain('atan2(');
 
       const smoothstepMatches = src.matchAll(/smoothstep\(\s*([-0-9.]+)\s*,\s*([-0-9.]+)/g);
@@ -500,5 +512,143 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('normalizes defaulted Option B cylinders, wraps huge ts0 safely, deduplicates steady-state reducedMotion uploads (0 bytes), coalesces without standalone views, and falls back from f16 compile failure to f32', async () => {
+    const baseOptA = islandThreeRing(1);
+    const defaultedOptB: RingSpec = {
+      ...baseOptA,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const defaultedOptBTrimmed: RingSpec = {
+      ...baseOptA,
+      bands: Number.NaN,
+      generator: ' ONeill-Banded-V1 ' as RingSpec['generator'],
+    };
+    const explicitOptAOnBandedGen: RingSpec = {
+      ...baseOptA,
+      bands: 1,
+      generator: 'oneill-banded-v1',
+    };
+    const openBanded: RingSpec = {
+      ...debugRing(),
+      generator: 'oneill-banded-v1',
+    };
+
+    expect(endcapVeilBandPairCount(defaultedOptB)).toBe(3);
+    expect(endcapVeilBandPairCount(defaultedOptBTrimmed)).toBe(3);
+    expect(endcapVeilBandPairCount(explicitOptAOnBandedGen)).toBe(0);
+    expect(endcapVeilBandPairCount(openBanded)).toBe(0);
+
+    const out = new Float32Array(ENDCAP_VEIL_UNIFORM_FLOATS);
+    const scratch = createEndcapVeilScratch();
+    const resDefaulted = packEndcapVeilInto(
+      { ...defaultedOptB, seed: undefined as unknown as bigint },
+      baseView({ ts0: 1e12, yaw: Math.PI / 2, pitch: 0.1 }),
+      Number.NaN,
+      1280,
+      720,
+      false,
+      { daylight: 0.9 },
+      scratch,
+      out,
+    );
+    expect(resDefaulted.active).toBe(true);
+    expect(resDefaulted.mode).toBe('option-b');
+    expect(resDefaulted.bandPairs).toBe(3);
+    expect(out[30]).toBeCloseTo(1.0, 6);
+    for (let i = 0; i < ENDCAP_VEIL_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(out[i])).toBe(true);
+    }
+
+    // Coalescing without standalone colorView/encoder + 0-byte steady-state reducedMotion deduplication
+    const { device, writeBuffer } = makeFakeDevice({ hasF16: true });
+    const pass = createEndcapVeilPass({ reducedMotion: true });
+    await pass.init(device);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    pass.setRing(defaultedOptB);
+
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const coalescedOnlyCtx = {
+      width: 1920,
+      height: 1080,
+      timeS: 43_200,
+      view: baseView({ yaw: Math.PI / 2, pitch: 0.1 }),
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: undefined,
+      encoder: undefined,
+      targets: { internalWidth: 1920, internalHeight: 1080 },
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.setDebugOverride({ daylight: 0.9, timeS: 10 });
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastMode).toBe('option-b');
+    expect(pass.lastBandPairs).toBe(3);
+    expect(pass.lastUploadedBytes).toBe(ENDCAP_VEIL_UNIFORM_BYTES);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Steady-state reducedMotion frame with advancing override.timeS skips writeBuffer completely (0 bytes)
+    pass.setDebugOverride({ daylight: 0.9, timeS: 4_000 });
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Turning reducedMotion off resumes animated uniforms and uploads once
+    pass.setReducedMotion(false);
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(ENDCAP_VEIL_UNIFORM_BYTES);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+    pass.destroy();
+
+    // f16 shader/pipeline compile failure falls back cleanly to f32
+    let f16Failed = false;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createBindGroupLayout: vi.fn(() => ({}) as unknown as GPUBindGroupLayout),
+      createShaderModule: vi.fn((desc: GPUShaderModuleDescriptor) => {
+        if (desc.label === 'endcap-veil-f16') {
+          f16Failed = true;
+          throw new Error('simulated f16 compile error');
+        }
+        return { label: desc.label } as unknown as GPUShaderModule;
+      }),
+      createPipelineLayout: vi.fn(() => ({}) as unknown as GPUPipelineLayout),
+      createRenderPipelineAsync: vi.fn(
+        async (desc: GPURenderPipelineDescriptor) =>
+          ({ label: desc.label ?? 'pipe' }) as unknown as GPURenderPipeline,
+      ),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+      createBindGroup: vi.fn(() => ({ label: 'bg' }) as unknown as GPUBindGroup),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const fbPass = createEndcapVeilPass();
+    await fbPass.init(fallbackDevice);
+    expect(f16Failed).toBe(true);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    fbPass.setRing(defaultedOptB);
+    fbPass.setDebugOverride({ daylight: 0.9, timeS: 10 });
+    fbPass.encode(coalescedOnlyCtx);
+    expect(fbPass.lastDrawCalls).toBe(1);
+    fbPass.destroy();
   });
 });
