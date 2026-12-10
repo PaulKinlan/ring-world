@@ -208,10 +208,13 @@ export function resolvePhotoModeGeneratorId(
   return DEFAULT_WORLD_GENERATOR;
 }
 
+/** Maximum O'Neill Option B land/window pair count (`12` pairs = `12L+12W`). */
+export const MAX_PHOTO_MODE_OPTION_B_PAIRS = 12;
+
 /**
  * Resolves O'Neill Option B land/window pair count (`3` pairs for `3L+3W`), honoring explicit
- * `bands >= 2` (even `6 -> 3`, odd `3 -> 3`) and defaulting omitted/non-finite `bands` on
- * `ends === 'caps'` + `oneill-banded-v1` to `3` pairs (`0` on Option A `bands === 1` & open rings).
+ * `bands >= 2` (even `6 -> 3`, odd `3 -> 3`, capped at `12`) and defaulting omitted/non-finite
+ * `bands` on `ends === 'caps'` + `oneill-banded-v1` to `3` pairs (`0` on Option A `bands === 1` & open rings).
  */
 export function resolvePhotoModeOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
@@ -221,9 +224,27 @@ export function resolvePhotoModeOptionBBandPairs(
   if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
     const n = Math.floor(rawBands);
     if (n < 2) return 0;
-    return n >= 4 && n % 2 === 0 ? n / 2 : n;
+    const pairs = n >= 4 && n % 2 === 0 ? n / 2 : n;
+    return Math.min(MAX_PHOTO_MODE_OPTION_B_PAIRS, pairs);
   }
   return resolvePhotoModeGeneratorId(spec) === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** Overflow-safe wrapped along-ring coordinate in `[0, circumferenceM)` using `TILE_BASE_M`. */
+export function wrapPhotoModeAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumferenceM: number): number {
+  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (tiles > 0 && Number.isFinite(tiles)) {
+    const wrapped = floorMod(
+      floorMod(ts0, tiles) * TILE_BASE_M + floorMod(s, circumferenceM),
+      circumferenceM,
+    );
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const raw = ts0 * TILE_BASE_M + s;
+  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
 }
 
 /** Multi-tile wrap-safe check for whether `pos` lies inside an O'Neill Option B skylight bay. */
@@ -236,9 +257,7 @@ export function isPhotoModePosInOptionBWindow(
   if (pairs <= 0) return false;
   const c = spec.circumferenceM;
   if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) return false;
-  const absS =
-    (Number.isFinite(pos.ts0) ? pos.ts0 : 0) * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
-  const frac = floorMod(absS, c) / c;
+  const frac = wrapPhotoModeAbsS(pos, c) / c;
   const phase = floorMod(frac * pairs, 1);
   return phase >= 0.5;
 }
