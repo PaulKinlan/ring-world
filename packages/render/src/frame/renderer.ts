@@ -169,6 +169,7 @@ export class Renderer {
   readonly #opts: RendererOptions;
   readonly #allEntries: readonly PassEntry[];
   readonly #mountedEntries = new Map<RenderPass, PassEntry>();
+  readonly #droppedEntries = new Set<PassEntry>();
   readonly #targets = new SceneTargets();
   readonly #coalescer = new ColorPassCoalescer();
   #latestGpuTotalMs = -1;
@@ -999,6 +1000,7 @@ export class Renderer {
       await gpuErrorScope(device, `pass.init.${pass.name}`, () => pass.init(device, ring));
       return pass;
     } catch (err) {
+      if (!this.#destroyed) this.#droppedEntries.add(entry);
       obs.error(err, { kind: 'render.pass', phase: 'init', pass: p?.name ?? entry.id });
       try {
         p?.destroy();
@@ -1032,10 +1034,14 @@ export class Renderer {
         changed = true;
         continue;
       }
+      const beforeDrop = this.#passes.length;
       this.#guard(p, () => p.setRing(ring), 'setRing');
+      if (this.#passes.length !== beforeDrop) changed = true;
     }
     const alreadyMounted = new Set(this.#mountedEntries.values());
-    const missing = nextEntries.filter((e) => !alreadyMounted.has(e));
+    const missing = nextEntries.filter(
+      (e) => !alreadyMounted.has(e) && !this.#droppedEntries.has(e),
+    );
     const reconcileGen = ++this.#reconcileGen;
     if (changed || forceSync) {
       this.#syncSegments();
@@ -1080,17 +1086,17 @@ export class Renderer {
     const alreadyMounted = new Set(this.#mountedEntries.values());
     let added = false;
     for (const { entry, pass } of made) {
-      if (!activeSet.has(entry) || alreadyMounted.has(entry)) {
+      if (!activeSet.has(entry) || alreadyMounted.has(entry) || this.#droppedEntries.has(entry)) {
         this.#guard(pass, () => pass.destroy(), 'destroy');
         continue;
       }
       this.#passes.push(pass);
       this.#mountedEntries.set(pass, entry);
       alreadyMounted.add(entry);
-      added = true;
       if (activeRing !== ring) {
         this.#guard(pass, () => pass.setRing(activeRing), 'setRing');
       }
+      if (this.#mountedEntries.has(pass)) added = true;
     }
     if (!added) return;
     sortPassesInOrder(this.#passes);
@@ -1191,6 +1197,8 @@ export class Renderer {
 
   #dropPass(p: RenderPass, err: unknown, phase: string): void {
     obs.error(err, { kind: 'render.pass', phase, pass: p.name });
+    const entry = this.#mountedEntries.get(p);
+    if (entry) this.#droppedEntries.add(entry);
     const i = this.#passes.indexOf(p);
     if (i >= 0) this.#passes.splice(i, 1);
     this.#mountedEntries.delete(p);
@@ -1224,6 +1232,7 @@ export class Renderer {
     for (const p of this.#passes) this.#guard(p, () => p.destroy(), 'destroy');
     this.#passes = [];
     this.#mountedEntries.clear();
+    this.#droppedEntries.clear();
     this.#ctx.passes = this.#passes;
     this.stats.passes = [];
     this.#passFrameHooks = null;

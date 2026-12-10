@@ -29,8 +29,8 @@ When opening `/r/solaris?ends=caps&bands=6` (or switching to a closed cylinder v
 - `pnpm --filter @arcward/web build`
 - Clean `6`-file scope check, `expect(` delta (`EXPECT_REM=0`), `0` `#8544` IP additions across diff and log, `0` banned test tokens, and `git merge-tree --write-tree origin/main HEAD` (`MT_MAIN_RC=0`).
 
-## 4. Merge & Local `pnpm check` (`#4566`, `render-terrain`)
+## 4. Merge, Audit Fix & Local `pnpm check` (`#4566`, `render-terrain`)
 
 - Merged `origin/main` (`f5c9aec5bea8`) -> `027626df6` (`pnpm install --frozen-lockfile`: `Already up to date`, `2.3s`).
-- Ran uncached `pnpm check` on `027626df6`: `pnpm check passed on 027626df6 in 269 s` (`repo checks`: `17/17`, `typecheck and lint`: `3 s`, `@arcward/render:test`: `461 passed | 1 skipped (462)` files / `2504 passed | 1 skipped (2505)` tests in `149.30s` (`155 s`), `@arcward/web:test` node: `238 passed (238)` files / `1394 passed (1394)` tests in `97.73s` (`106 s`)).
-- Re-ran cached `pnpm check` on final commit after updating this log file (`0` `.ts`/`.wgsl` changes).
+- Fixed `#10720` pass-revival bug in `packages/render/src/frame/renderer.ts` (`#droppedEntries` recorded in `#dropPass` and failed `#initSinglePass`, cleared only in `#teardown`, excluded from `missing` in `#reconcilePassesForRing` and `#mountAdditionalPasses`, and `changed = true` when `setRing` drops a pass) + added deterministic regression tests in `packages/render/src/frame/renderer.test.ts`.
+- Verified final commit via `pnpm check` (`@arcward/render` browser + Node + `@arcward/web` Node + repo checks + typecheck/lint).

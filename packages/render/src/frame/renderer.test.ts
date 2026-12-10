@@ -856,4 +856,207 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       r3.destroy();
     }
   });
+
+  it('does not revive passes dropped in setRing, encode, failed init, or mid-mount activeRing mismatch', async () => {
+    const flushAsync = async () => {
+      for (let i = 0; i < 20; i++) {
+        await Promise.resolve();
+      }
+    };
+    const openRing = debugRing();
+    const closedRing = { ...openRing, ends: 'caps' as const, bands: 6 };
+    const closedRingAlt = { ...closedRing, radiusM: closedRing.radiusM + 100 };
+
+    // 1. Pass throwing in setRing() + pass throwing in encode() + pass failing async init():
+    //    none are revived immediately or across subsequent setRing() transitions.
+    let setRingFailInits = 0;
+    let encodeFailInits = 0;
+    let initFailAttempts = 0;
+    let setRingFailDestroys = 0;
+    const onPassesHistory: string[][] = [];
+    const passes: PassEntry[] = [
+      {
+        id: 'core-sky',
+        module: {
+          default: () => ({
+            name: 'core-sky',
+            order: 260,
+            async init() {},
+            setRing() {},
+            encode() {},
+            destroy() {},
+          }),
+        },
+      },
+      {
+        id: 'set-ring-fail',
+        module: {
+          default: () => ({
+            name: 'set-ring-fail',
+            order: 270,
+            async init() {
+              setRingFailInits++;
+            },
+            setRing(ring) {
+              if (ring.ends === 'caps') throw new Error('simulated setRing throw');
+            },
+            encode() {},
+            destroy() {
+              setRingFailDestroys++;
+            },
+          }),
+        },
+      },
+      {
+        id: 'encode-fail',
+        module: {
+          default: () => ({
+            name: 'encode-fail',
+            order: 280,
+            async init() {
+              encodeFailInits++;
+            },
+            setRing() {},
+            encode() {
+              throw new Error('simulated encode throw');
+            },
+            destroy() {},
+          }),
+        },
+      },
+      {
+        id: 'init-fail',
+        module: {
+          flag: CLOSED_CYLINDER_AUTO_FLAGS[0],
+          default: () => ({
+            name: 'init-fail',
+            order: 375,
+            async init() {
+              initFailAttempts++;
+              throw new Error('simulated init throw');
+            },
+            setRing() {},
+            encode() {},
+            destroy() {},
+          }),
+        },
+      },
+    ];
+
+    const fake = makeFrameCapableFakeGpu();
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes,
+      gpu: fake.gpu,
+      onPasses(mounted) {
+        onPassesHistory.push(mounted.map((p) => p.name));
+      },
+    });
+
+    try {
+      await r.start();
+      r.setRing(openRing);
+      await flushAsync();
+      expect(r.stats.passes).toEqual(['core-sky', 'set-ring-fail', 'encode-fail']);
+
+      // Encode failure drops encode-fail permanently for this device lifecycle.
+      r.frame(0);
+      expect(r.stats.passes).toEqual(['core-sky', 'set-ring-fail']);
+
+      // Transition to closed ring: set-ring-fail throws & drops; init-fail fails init();
+      // neither set-ring-fail, encode-fail, nor init-fail is revived on this or later setRing() calls.
+      r.setRing(closedRing);
+      await flushAsync();
+      expect(r.stats.passes).toEqual(['core-sky']);
+      expect(setRingFailDestroys).toBe(1);
+      expect(onPassesHistory.at(-1)).toEqual(['core-sky']);
+
+      r.setRing(closedRingAlt);
+      await flushAsync();
+      r.setRing(openRing);
+      await flushAsync();
+      expect(r.stats.passes).toEqual(['core-sky']);
+      expect(setRingFailInits).toBe(1);
+      expect(encodeFailInits).toBe(1);
+      expect(initFailAttempts).toBe(1);
+    } finally {
+      r.destroy();
+    }
+
+    // 2. Pass newly mounted in #mountAdditionalPasses whose setRing(activeRing) throws is
+    //    dropped cleanly, not reported as active, and not revived later.
+    let resolveSlowMount!: () => void;
+    const slowMount = new Promise<void>((res) => {
+      resolveSlowMount = res;
+    });
+    let lateFailInits = 0;
+    let lateFailDestroys = 0;
+    const raceFake = makeFrameCapableFakeGpu();
+    const racePasses: PassEntry[] = [
+      {
+        id: 'core-sky',
+        module: {
+          default: () => ({
+            name: 'core-sky',
+            order: 260,
+            async init() {},
+            setRing() {},
+            encode() {},
+            destroy() {},
+          }),
+        },
+      },
+      {
+        id: 'late-setring-fail',
+        module: {
+          flag: CLOSED_CYLINDER_AUTO_FLAGS[0],
+          default: () => ({
+            name: 'late-setring-fail',
+            order: 375,
+            async init() {
+              lateFailInits++;
+              await slowMount;
+            },
+            setRing(ring) {
+              if (ring.radiusM !== closedRing.radiusM) {
+                throw new Error('simulated activeRing setRing throw');
+              }
+            },
+            encode() {},
+            destroy() {
+              lateFailDestroys++;
+            },
+          }),
+        },
+      },
+    ];
+    const r2 = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: racePasses,
+      gpu: raceFake.gpu,
+    });
+    try {
+      await r2.start();
+      r2.setRing(openRing);
+      await flushAsync();
+      r2.setRing(closedRing);
+      await flushAsync();
+      resolveSlowMount();
+      await flushAsync();
+      r2.setRing(closedRingAlt);
+      await flushAsync();
+      expect(r2.stats.passes).toEqual(['core-sky']);
+      expect(lateFailDestroys).toBe(1);
+      r2.setRing(closedRing);
+      await flushAsync();
+      expect(r2.stats.passes).toEqual(['core-sky']);
+      expect(lateFailInits).toBe(1);
+    } finally {
+      r2.destroy();
+    }
+  });
 });
