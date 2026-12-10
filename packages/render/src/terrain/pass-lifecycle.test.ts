@@ -1710,5 +1710,13 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     }
     expect(maxDecodedDiff).toBeLessThan(1 / 255);
     expect(maxUvDiff).toBeLessThan(1 / 255);
+
+    const prepassStart = f32Wgsl.indexOf('fn surfaceSampleFineNormalPlanar(');
+    const prepassEnd = f32Wgsl.indexOf('fn evaluateTerrainSurface(');
+    expect(prepassStart).toBeGreaterThan(-1);
+    expect(prepassEnd).toBeGreaterThan(prepassStart);
+    const prepassSlice = f32Wgsl.slice(prepassStart, prepassEnd);
+    expect(prepassSlice).toContain('surfaceNormalTex');
+    expect(prepassSlice).not.toContain('surfaceHrTex');
   });
 });
