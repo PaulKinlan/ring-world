@@ -392,7 +392,12 @@ export function caveEntrancesNear(
   radiusM: number,
 ): CaveEntrance[] {
   if (
-    !ctx?.spec ||
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec) ||
     !Number.isFinite(ctx.tilesAround0) ||
     ctx.tilesAround0 <= 0 ||
     !Number.isFinite(ctx.spec.circumferenceM) ||
@@ -400,6 +405,8 @@ export function caveEntrancesNear(
     !Number.isFinite(ctx.halfWidthM) ||
     ctx.halfWidthM <= 0 ||
     !centre ||
+    typeof centre !== 'object' ||
+    Array.isArray(centre) ||
     !Number.isFinite(centre.ts0) ||
     !Number.isFinite(centre.s) ||
     !Number.isFinite(centre.u) ||
@@ -463,14 +470,37 @@ const ringContextBySpec = new WeakMap<RingSpec, RingContext>();
 const scratchQueryHits: Array<{ entrance: CaveEntrance; distSq: number }> = [];
 
 function isRingContextObj(v: RingSpec | RingContext): v is RingContext {
-  return typeof v === 'object' && v !== null && 'spec' in v && 'tilesAround0' in v;
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    !Array.isArray(v) &&
+    Object.hasOwn(v, 'spec') &&
+    Object.hasOwn(v, 'tilesAround0')
+  );
 }
 
-function resolveCaveQueryContext(ring: RingSpec | RingContext): RingContext {
-  if (isRingContextObj(ring)) return ring;
+function resolveCaveQueryContext(ring: RingSpec | RingContext): RingContext | null {
+  if (isRingContextObj(ring)) {
+    if (
+      !ring.spec ||
+      typeof ring.spec !== 'object' ||
+      Array.isArray(ring.spec) ||
+      !Number.isFinite(ring.tilesAround0) ||
+      ring.tilesAround0 <= 0 ||
+      !Number.isFinite(ring.halfWidthM) ||
+      ring.halfWidthM <= 0
+    ) {
+      return null;
+    }
+    return ring;
+  }
   let ctx = ringContextBySpec.get(ring);
   if (!ctx) {
-    ctx = ringContext(ring);
+    try {
+      ctx = ringContext(ring);
+    } catch {
+      return null;
+    }
     ringContextBySpec.set(ring, ctx);
   }
   return ctx;
@@ -488,10 +518,14 @@ export function queryNearbyCaveEntrances(
   radiusM: number,
   out?: NearbyCaveEntrance[],
 ): NearbyCaveEntrance[] {
-  const target: NearbyCaveEntrance[] = out ?? [];
+  const target: NearbyCaveEntrance[] = Array.isArray(out) ? out : [];
   if (
     !ring ||
+    typeof ring !== 'object' ||
+    Array.isArray(ring) ||
     !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
     !Number.isFinite(pos.u) ||
@@ -504,6 +538,10 @@ export function queryNearbyCaveEntrances(
   }
 
   const ctx = resolveCaveQueryContext(ring);
+  if (!ctx) {
+    target.length = 0;
+    return target;
+  }
   const circM = ctx.spec.circumferenceM;
   if (!Number.isFinite(circM) || circM <= 0) {
     target.length = 0;

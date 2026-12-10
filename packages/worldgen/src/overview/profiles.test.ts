@@ -11,13 +11,19 @@ import {
   createOverviewInlandWater,
   createOverviewInlandWaterForSpec,
 } from './inland-water.ts';
-import { generateOverview, generateOverviewTs } from './overview.ts';
+import {
+  generateOverview,
+  generateOverviewTs,
+  overviewSize,
+  overviewTexelCoords,
+} from './overview.ts';
 import {
   DEFAULT_OVERVIEW_OPTION_B_BAND_PAIRS,
   GENERATOR_OVERVIEW_PROFILES,
   hasCuratedOverviewProfile,
   isOverviewPhaseInOptionBWindow,
   isOverviewTexelInOptionBWindow,
+  MAX_OVERVIEW_OPTION_B_PAIRS,
   OVERVIEW_PROFILE_GENERATORS,
   resolveOverviewOptionBBandPairs,
   resolveOverviewProfile,
@@ -208,5 +214,37 @@ describe('overview 26-generator profiles, Option B dry glass bays & WASM ringKey
     );
     // Real budget: <= 2.0 ms for 4,000 profile + Option B texel checks; Rule-9 CI guard 10x (20 ms).
     expect(budget.normalisedMs).toBeLessThan(20);
+  });
+
+  it('normalizes mixed-case generator ids, rejects array specs/contexts, and stays finite on extreme texel widths', () => {
+    expect(MAX_OVERVIEW_OPTION_B_PAIRS).toBe(12);
+    expect(hasCuratedOverviewProfile('  ALPINE-FJORD-V1  ')).toBe(true);
+    expect(resolveOverviewProfile('  ALPINE-FJORD-V1  ').generatorId).toBe('alpine-fjord-v1');
+    expect(
+      resolveOverviewOptionBBandPairs({ ends: 'caps', generator: '  ONEILL-BANDED-V1 ' }),
+    ).toBe(3);
+    expect(resolveOverviewOptionBBandPairs({ ends: 'caps', bands: 1e9 })).toBe(
+      MAX_OVERVIEW_OPTION_B_PAIRS,
+    );
+    expect(resolveOverviewOptionBBandPairs([] as unknown as RingSpec)).toBe(0);
+    expect(resolveOverviewProfileForSpec([] as unknown as RingSpec).generatorId).toBe(
+      DEFAULT_WORLD_GENERATOR,
+    );
+
+    const bandedSpec = { ends: 'caps' as const, bands: 6, generator: 'oneill-banded-v1' as const };
+    expect(isOverviewTexelInOptionBWindow(bandedSpec, 1e308, 120)).toBeTypeOf('boolean');
+    expect(isOverviewTexelInOptionBWindow(bandedSpec, 10, Number.MIN_VALUE)).toBe(false);
+    expect(isOverviewTexelInOptionBWindow([] as unknown as RingSpec, 30, 120)).toBe(false);
+
+    expect(() => overviewSize([] as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => overviewTexelCoords(1e308, 0, Number.MIN_VALUE, 16)).toThrow(RangeError);
+    expect(() => generateOverview([] as unknown as ReturnType<typeof ringContext>, 32, 8)).toThrow(
+      RangeError,
+    );
+    const badCtx = {
+      ...ringContext(makeSpec('ov-bad-spec', presets.small)),
+      spec: [] as unknown as RingSpec,
+    };
+    expect(() => generateOverview(badCtx, 32, 8)).toThrow(RangeError);
   });
 });
