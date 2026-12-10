@@ -1,6 +1,6 @@
 // Nocturnal Galactic Plane Star-Cloud Band & Dark Interstellar Dust Rift
 // (`?flags=galactic-rift`, unused order 382 = PASS_ORDER.clouds + 72).
-// Dual habitat support: Open Ringworlds AND O'Neill Option B 60-deg glass window strips
+// Dual habitat support: Open rings AND O'Neill Option B 60-deg glass window strips
 // (analytic O(1) cylinder-barrel mask emitting exact 0 on land strips & end-caps BEFORE reading depthTex).
 // Fast galactic-latitude (`|galLat| > 0.34`) & open-ring horizon early-outs BEFORE reading depthTex.
 // Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6 -> 0` zero foreground terrain bleed).

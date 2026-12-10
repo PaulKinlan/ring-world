@@ -133,6 +133,20 @@ export class RiverDragonfliesPass implements RenderPass {
   readonly #scratch = createRiverDragonfliesScratch();
   readonly #paramsData = new Float32Array(RD_PARAMS_FLOATS);
   readonly #lightSample = createLightSample();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'river-dragonflies-standalone',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -417,26 +431,28 @@ export class RiverDragonfliesPass implements RenderPass {
       shared.encoder.draw(6, packed.visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
-      const pass = ctx.encoder.beginRenderPass({
-        label: 'river-dragonflies-standalone',
-        colorAttachments: [
-          {
-            view: ctx.colorView,
-            loadOp: 'load',
-            storeOp: 'store',
-          },
-        ],
-        depthStencilAttachment: {
-          view: ctx.depthView,
-          depthReadOnly: true,
-        },
-      });
+      let pass: GPURenderPassEncoder | null = null;
       try {
-        pass.setPipeline(this.#pipeline);
-        pass.setBindGroup(0, this.#bindGroup);
-        pass.draw(6, packed.visibleCount, 0, 0);
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        try {
+          applySharedColorViewport(
+            pass,
+            hifiCtx.targets?.internalWidth,
+            hifiCtx.targets?.internalHeight,
+            ctx.width,
+            ctx.height,
+          );
+          pass.setPipeline(this.#pipeline);
+          pass.setBindGroup(0, this.#bindGroup);
+          pass.draw(6, packed.visibleCount, 0, 0);
+        } finally {
+          pass.end();
+        }
       } finally {
-        pass.end();
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
       this.stats.lastCoalesced = false;
     }

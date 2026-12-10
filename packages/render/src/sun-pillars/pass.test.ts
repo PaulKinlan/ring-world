@@ -300,6 +300,7 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
       expect(src).not.toContain('dpdy(');
       expect(src).not.toContain('fwidth(');
       expect(src).toContain('let isOpenSky = sceneDepth <= 1e-6;');
+      expect(src).toContain('let minCos2 = select(0.1764, 0.7396, czaW <= 1e-4);');
     }
     expect(SUN_PILLARS_SHADER_F16_WGSL).toContain('enable f16;');
     expect(SUN_PILLARS_SHADER_WGSL).not.toContain('enable f16;');
@@ -328,12 +329,31 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
 
-    // Writable depth -> falls back to standalone color-only pass
-    pass.encode(gpuF16.makeCtx(ring, { sharedMode: 'writable-depth' }));
+    // Writable depth -> falls back to standalone color-only pass and applies HiFi-TAA dynres viewport
+    let capturedRp: GPURenderPassEncoder | null = null;
+    const dynCtx = gpuF16.makeCtx(ring, { sharedMode: 'writable-depth' });
+    const origBegin = dynCtx.encoder.beginRenderPass;
+    dynCtx.encoder.beginRenderPass = vi.fn((desc: GPURenderPassDescriptor) => {
+      capturedRp = origBegin(desc);
+      return capturedRp;
+    });
+    (dynCtx as unknown as { targets: { internalWidth: number; internalHeight: number } }).targets =
+      {
+        internalWidth: 960,
+        internalHeight: 540,
+      };
+    pass.encode(dynCtx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
+    expect(gpuF16.draws.at(-1)).toBe(6);
     expect(gpuF16.getPassBegins()).toBe(1);
     expect(gpuF16.getPassEnds()).toBe(1);
+    expect(
+      (capturedRp as unknown as { setViewport: ReturnType<typeof vi.fn> })?.setViewport,
+    ).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(
+      (capturedRp as unknown as { setScissorRect: ReturnType<typeof vi.fn> })?.setScissorRect,
+    ).toHaveBeenCalledWith(0, 0, 960, 540);
 
     pass.destroy();
     expect(gpuF16.destroyed).toContain('sun-pillars-uniforms');

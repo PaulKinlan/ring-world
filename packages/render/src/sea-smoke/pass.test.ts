@@ -259,13 +259,15 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
     expect(coldRes.visibleCount).toBeGreaterThan(16);
     expect(coldRes.cacheHit).toBe(false);
     expect(coldRes.probesThisFrame).toBeGreaterThan(0);
+    const coldVisible = coldRes.visibleCount;
 
     // Warm-frame 0-probe cache hit + concentric 4-quadrant symmetry around camera!
     const warmRes = packSeaSmokeInto(out, cache, base, 1202, 1, 24, fjordWater, true);
+    expect(warmRes).toBe(cache.result);
     expect(warmRes.skipReason).toBe('ok');
     expect(warmRes.cacheHit).toBe(true);
     expect(warmRes.probesThisFrame).toBe(0);
-    expect(warmRes.visibleCount).toBe(coldRes.visibleCount);
+    expect(warmRes.visibleCount).toBe(coldVisible);
 
     let qPP = 0;
     let qPN = 0;
@@ -391,9 +393,16 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
 
     // 3. Standalone depthReadOnly: true fallback when sharedColorPass is absent.
     gpu.resetCounts();
-    pass.encode(makeFrameCtx(gpu.encoder, ring));
+    pass.encode(
+      makeFrameCtx(gpu.encoder, ring, {
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 640, internalHeight: 360 } as HifiFrameContext['targets'],
+      }),
+    );
     expect(pass.getStats().lastCoalesced).toBe(false);
     expect(gpu.counts.beginRenderPassCount).toBe(1);
+    expect(gpu.counts.lastViewport).toEqual([0, 0, 640, 360, 0, 1]);
     expect(gpu.counts.lastRenderPassDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
 
     // 4. Exact reducedMotion freeze: animTimeS === 0 across varying timeS.

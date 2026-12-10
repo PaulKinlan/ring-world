@@ -873,6 +873,52 @@
       ]
     },
     {
+      "id": "ruin/salar-prism-pavilion",
+      "kind": "ruin",
+      "file": "ruin/salar-prism-pavilion/salar-prism-pavilion.ec1d36cc.glb",
+      "bytes": 404888,
+      "vertexCount": 14688,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 14688,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 14688,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 23688,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -3.7585501670837402,
+          0,
+          -4.340000152587891
+        ],
+        "max": [
+          3.7585501670837402,
+          10.600000381469727,
+          4.441895961761475
+        ],
+        "radius": 10.600040435791016
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/sunken-amphitheater",
       "kind": "ruin",
       "file": "ruin/sunken-amphitheater/sunken-amphitheater.2d409c50.glb",
@@ -1475,6 +1521,52 @@
       ]
     },
     {
+      "id": "station/fjord-cable-station",
+      "kind": "station",
+      "file": "station/fjord-cable-station/fjord-cable-station.cde2913f.glb",
+      "bytes": 521312,
+      "vertexCount": 18612,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18612,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18612,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33612,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.599999904632568,
+          0,
+          -4.329999923706055
+        ],
+        "max": [
+          4.599999904632568,
+          13.399999618530273,
+          7.599999904632568
+        ],
+        "radius": 13.405259132385254
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/harbor-pier",
       "kind": "station",
       "file": "station/harbor-pier/harbor-pier.1365ac27.glb",
@@ -1843,6 +1935,52 @@
       ]
     },
     {
+      "id": "station/tepui-sky-bridge",
+      "kind": "station",
+      "file": "station/tepui-sky-bridge/tepui-sky-bridge.9b7b5982.glb",
+      "bytes": 490080,
+      "vertexCount": 17412,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17412,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17412,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32412,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5,
+          0,
+          -4.239999771118164
+        ],
+        "max": [
+          5,
+          14.199999809265137,
+          9.337024688720703
+        ],
+        "radius": 14.441206932067871
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/terrarium-dome",
       "kind": "station",
       "file": "station/terrarium-dome/terrarium-dome.65a5fb69.glb",
@@ -1976,6 +2114,52 @@
         "accent",
         "metal",
         "trim",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/volcanic-forge-vent",
+      "kind": "station",
+      "file": "station/volcanic-forge-vent/volcanic-forge-vent.6a87be30.glb",
+      "bytes": 515680,
+      "vertexCount": 18396,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18396,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18396,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33396,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.416144371032715,
+          0,
+          -4.416144371032715
+        ],
+        "max": [
+          4.416144371032715,
+          14,
+          5.340000152587891
+        ],
+        "radius": 14.065916061401367
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
         "glass"
       ]
     },

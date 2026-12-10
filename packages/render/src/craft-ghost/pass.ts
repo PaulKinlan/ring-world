@@ -10,11 +10,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import ghostBodyWgsl from './ghost.wgsl?raw';
 import {
   CRAFT_GHOST_FLAG,
@@ -43,6 +42,15 @@ export type CraftGhostSkipReason =
   | 'empty'
   | 'out-of-range'
   | 'zero-viewport';
+
+function compileGhostPipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  return typeof device.createRenderPipelineAsync === 'function'
+    ? device.createRenderPipelineAsync(desc)
+    : Promise.resolve(device.createRenderPipeline(desc));
+}
 
 export class CraftGhostPass implements RenderPass {
   readonly name = 'craft-ghost';
@@ -132,37 +140,55 @@ export class CraftGhostPass implements RenderPass {
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const pipelineDesc: GPURenderPipelineDescriptor = {
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          },
+        },
+      ];
+      const depthlessDesc: GPURenderPipelineDescriptor = {
         label: 'craft-ghost',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { GG_HW_DEPTH: 0 } },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              },
-            },
-          ],
+          constants: { GG_HW_DEPTH: 0 },
+          targets,
         },
         primitive: { topology: 'triangle-strip', cullMode: 'none' },
       };
 
-      const pipes = await createSharedColorPipelines(
-        device,
-        pipelineDesc,
-        () => this.#initToken !== token,
-      );
-      if (!pipes || this.#initToken !== token) return;
+      const depthless = await compileGhostPipeline(device, depthlessDesc);
+      if (this.#initToken !== token) return;
+
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...depthlessDesc,
+        label: 'craft-ghost (ro-depth, hw-z)',
+        vertex: { module, entryPoint: 'vs', constants: { GG_HW_DEPTH: 1 } },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { GG_HW_DEPTH: 1 },
+          targets,
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      const readOnlyDepth = await compileGhostPipeline(device, roDesc);
+      if (this.#initToken !== token) return;
 
       paramsBuffer = device.createBuffer({
         label: 'craft-ghost-uniforms',
@@ -173,8 +199,8 @@ export class CraftGhostPass implements RenderPass {
       this.#device = device;
       this.#layout = layout;
       this.#paramsBuffer = paramsBuffer;
-      this.#pipeline = pipes.depthless;
-      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
     } catch (err) {
       try {
         paramsBuffer?.destroy();
@@ -204,7 +230,16 @@ export class CraftGhostPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.encoder || !ctx.view) {
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx.encoder ||
+      !ctx.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -220,10 +255,12 @@ export class CraftGhostPass implements RenderPass {
     }
 
     const targets = (ctx as HifiFrameContext).targets;
+    const targetW = targets?.internalWidth;
+    const targetH = targets?.internalHeight;
     const rawW =
-      targets && Number.isFinite(targets.internalWidth) ? targets.internalWidth : ctx.width;
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
     const rawH =
-      targets && Number.isFinite(targets.internalHeight) ? targets.internalHeight : ctx.height;
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
     const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
     const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
     if (w <= 0 || h <= 0) {
@@ -281,7 +318,7 @@ export class CraftGhostPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instanceCount);
@@ -301,12 +338,16 @@ export class CraftGhostPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instanceCount);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastInstanceCount = packed.instanceCount;
     this.lastActive = true;
