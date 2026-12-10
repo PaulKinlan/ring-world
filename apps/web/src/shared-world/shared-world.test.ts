@@ -24,6 +24,7 @@ import {
   type SharedWorldOpSubmission,
   type SharedWorldRegionHandoffEvent,
   type SharedWorldSyncStatus,
+  wrapSharedWorldAbsS,
 } from './types.ts';
 
 const SMALL_CIRC_M = 262_144; // exact CIRC_QUANTUM_M = 128 * 2048 m
@@ -1534,5 +1535,97 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
     ).toBe(false);
 
     client.stop();
+
+    // 4. Overflow-safe wrapSharedWorldAbsS at extreme ts0/s, non-http origin rejection, missing res.headers on 429,
+    //    and prototype-inherited payload / sparse vec3 rejection in store-bridge.
+    const wrappedExtreme = wrapSharedWorldAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 0 }, SMALL_CIRC_M);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(SMALL_CIRC_M);
+    expect(Object.is(wrapSharedWorldAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, SMALL_CIRC_M), 0)).toBe(
+      true,
+    );
+
+    let capturedUrl = '';
+    const hdrlessClient = createSharedWorldSyncClient({
+      origin: 'javascript:alert(1)',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      fetchFn: (async (input: RequestInfo | URL) => {
+        capturedUrl = String(input);
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({ error: 'slow' }),
+        } as unknown as Response;
+      }) as unknown as typeof fetch,
+      now: () => 20_000,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+    expect(hdrlessClient.enqueueOp(mkOp('op-hdrless'))).toBe(true);
+    const flushRes = await hdrlessClient.flushQueue();
+    expect(capturedUrl.startsWith('/_/w/amber-hollow/ops')).toBe(true);
+    expect(flushRes.remaining).toBe(1);
+    hdrlessClient.stop();
+
+    const inheritedPayload = Object.create({
+      cairnKind: 'trail',
+      pos: makePos(50),
+      phrase: VALID_PHRASE,
+    });
+    expect(
+      applyRemoteOpToCairnLog(
+        {
+          seq: 10,
+          ringKey: 'amber-hollow',
+          rs: 0,
+          ru: 0,
+          kind: 'cairn',
+          action: 'place',
+          entityId: 'c-proto',
+          clientOpId: 'op-c-proto',
+          authorId: 'guest:a',
+          authorKind: 'human',
+          simTimeS: 1,
+          createdAt: 1000,
+          payload: inheritedPayload,
+        },
+        cairnLog,
+        SMALL_CIRC_M,
+      ),
+    ).toBe(false);
+    const sparseVec = new Array(3) as unknown as [number, number, number];
+    expect(
+      applyRemoteOpToMarkingLog(
+        {
+          seq: 11,
+          ringKey: 'amber-hollow',
+          rs: 0,
+          ru: 0,
+          kind: 'marking',
+          action: 'stamp',
+          entityId: 'm-sparse',
+          clientOpId: 'op-m-sparse',
+          authorId: 'guest:a',
+          authorKind: 'human',
+          simTimeS: 1,
+          createdAt: 1000,
+          payload: {
+            pos: makePos(50),
+            normal: sparseVec,
+            tangent: [1, 0, 0],
+            radiusM: 0.6,
+            stampId: 'handprint',
+            pigment: 'ochre',
+            sheltered: false,
+          },
+        },
+        markLog,
+        SMALL_CIRC_M,
+      ),
+    ).toBe(false);
   });
 });

@@ -23,10 +23,25 @@ import {
 } from './types.ts';
 
 const DEFAULT_POLL_MS = 10_000;
+const MAX_POLL_MS = 3_600_000;
 const DEFAULT_MAX_PENDING = 128;
 const DEFAULT_MAX_ATTEMPTS = 6;
 const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
+const MAX_SEEN_SEQS = 10_000;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function addBoundedSeq(set: Set<number>, seq: number): void {
+  if (set.has(seq)) return;
+  if (set.size >= MAX_SEEN_SEQS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(seq);
+}
 
 export interface SharedEditsClientOptions {
   readonly origin?: string;
@@ -73,22 +88,6 @@ interface PendingQueueItem {
   nextAttemptMs: number;
 }
 
-interface RemoteChunkResponse {
-  readonly snapshot?: {
-    readonly upToSeq?: number;
-    readonly payload?: {
-      readonly activeBuilds?: readonly {
-        readonly entityId?: string;
-        readonly authorId?: string;
-        readonly authorKind?: string;
-        readonly part?: Record<string, unknown>;
-      }[];
-    };
-  } | null;
-  readonly ops?: readonly Record<string, unknown>[];
-  readonly nextSeq?: number;
-}
-
 function safeCall(fn: (() => void) | null | undefined): void {
   if (typeof fn !== 'function') return;
   try {
@@ -109,14 +108,25 @@ function safeObsCount(name: string, n: number): void {
 function normalizeOrigin(raw: string | undefined): string {
   if (typeof raw === 'string') {
     const trimmed = raw.trim().replace(/\/+$/, '');
-    return trimmed === 'null' ? '' : trimmed;
+    if (!trimmed || trimmed === 'null') return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    } catch {
+      // Reject non-http(s) origin strings.
+    }
+    return '';
   }
   try {
     const o = globalThis.location?.origin;
-    return typeof o === 'string' && o !== 'null' ? o.replace(/\/+$/, '') : '';
+    if (typeof o === 'string' && o !== 'null') {
+      const parsed = new URL(o);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    }
   } catch {
     return '';
   }
+  return '';
 }
 
 function isPermanentRejectStatus(status: number): boolean {
@@ -235,59 +245,69 @@ export class SharedEditsClient {
   };
 
   constructor(opts: SharedEditsClientOptions = {}) {
-    this.#origin = normalizeOrigin(opts.origin);
-    this.#ringKey = typeof opts.ringKey === 'string' ? opts.ringKey.trim().toLowerCase() : '';
+    const safeOpts: SharedEditsClientOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+    this.#origin = normalizeOrigin(safeOpts.origin);
+    this.#ringKey =
+      typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey.trim().toLowerCase() : '';
     this.#circumferenceM =
-      typeof opts.circumferenceM === 'number' &&
-      Number.isFinite(opts.circumferenceM) &&
-      opts.circumferenceM > 0
-        ? opts.circumferenceM
+      typeof safeOpts.circumferenceM === 'number' &&
+      Number.isFinite(safeOpts.circumferenceM) &&
+      safeOpts.circumferenceM > 0
+        ? safeOpts.circumferenceM
         : 262_144;
-    this.#ends = opts.ends === 'caps' ? 'caps' : 'rim';
+    this.#ends = safeOpts.ends === 'caps' ? 'caps' : 'rim';
     this.#bands =
-      typeof opts.bands === 'number' && Number.isFinite(opts.bands) && opts.bands >= 1
-        ? Math.floor(opts.bands)
+      typeof safeOpts.bands === 'number' && Number.isFinite(safeOpts.bands) && safeOpts.bands >= 1
+        ? Math.floor(safeOpts.bands)
         : undefined;
     this.#generator =
-      typeof opts.generator === 'string' && opts.generator.trim().length > 0
-        ? opts.generator.trim()
+      typeof safeOpts.generator === 'string' && safeOpts.generator.trim().length > 0
+        ? safeOpts.generator.trim()
         : undefined;
     this.#authorId =
-      typeof opts.authorId === 'string' && opts.authorId.trim().length > 0
-        ? opts.authorId.trim()
+      typeof safeOpts.authorId === 'string' && safeOpts.authorId.trim().length > 0
+        ? safeOpts.authorId.trim()
         : 'explorer-local';
-    this.#sharedMode = Boolean(opts.sharedMode);
-    this.#allowOnUntouched = Boolean(opts.allowOnUntouched);
-    this.#hideAgents = Boolean(opts.hideAgents);
+    this.#sharedMode = Boolean(safeOpts.sharedMode);
+    this.#allowOnUntouched = Boolean(safeOpts.allowOnUntouched);
+    this.#hideAgents = Boolean(safeOpts.hideAgents);
     this.#pollIntervalMs =
-      typeof opts.pollIntervalMs === 'number' && Number.isFinite(opts.pollIntervalMs)
-        ? Math.max(0, Math.floor(opts.pollIntervalMs))
+      typeof safeOpts.pollIntervalMs === 'number' && Number.isFinite(safeOpts.pollIntervalMs)
+        ? Math.min(MAX_POLL_MS, Math.max(0, Math.floor(safeOpts.pollIntervalMs)))
         : DEFAULT_POLL_MS;
     this.#maxPendingOps =
-      typeof opts.maxPendingOps === 'number' && opts.maxPendingOps > 0
-        ? Math.min(512, Math.floor(opts.maxPendingOps))
+      typeof safeOpts.maxPendingOps === 'number' &&
+      Number.isFinite(safeOpts.maxPendingOps) &&
+      safeOpts.maxPendingOps > 0
+        ? Math.min(512, Math.floor(safeOpts.maxPendingOps))
         : DEFAULT_MAX_PENDING;
     this.#maxAttempts =
-      typeof opts.maxAttempts === 'number' && opts.maxAttempts > 0
-        ? Math.min(20, Math.floor(opts.maxAttempts))
+      typeof safeOpts.maxAttempts === 'number' &&
+      Number.isFinite(safeOpts.maxAttempts) &&
+      safeOpts.maxAttempts > 0
+        ? Math.min(20, Math.floor(safeOpts.maxAttempts))
         : DEFAULT_MAX_ATTEMPTS;
     this.#baseBackoffMs =
-      typeof opts.baseBackoffMs === 'number' && opts.baseBackoffMs >= 10
-        ? Math.min(MAX_BACKOFF_MS, Math.floor(opts.baseBackoffMs))
+      typeof safeOpts.baseBackoffMs === 'number' &&
+      Number.isFinite(safeOpts.baseBackoffMs) &&
+      safeOpts.baseBackoffMs >= 10
+        ? Math.min(MAX_BACKOFF_MS, Math.floor(safeOpts.baseBackoffMs))
         : DEFAULT_BASE_BACKOFF_MS;
     this.#fetchFn =
-      typeof opts.fetchFn === 'function'
-        ? opts.fetchFn
+      typeof safeOpts.fetchFn === 'function'
+        ? safeOpts.fetchFn
         : typeof globalThis.fetch === 'function'
           ? globalThis.fetch.bind(globalThis)
           : null;
-    this.#now = typeof opts.now === 'function' ? opts.now : () => Date.now();
-    this.#readPos = opts.readPos;
-    this.#doc = opts.doc !== undefined ? opts.doc : (globalThis.document ?? null);
-    this.#win = opts.win !== undefined ? opts.win : (globalThis.window ?? null);
-    this.#nav = opts.nav !== undefined ? opts.nav : (globalThis.navigator ?? null);
-    this.#onStatusChange = opts.onStatusChange;
-    this.#onDelta = opts.onDelta;
+    this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
+    this.#readPos = typeof safeOpts.readPos === 'function' ? safeOpts.readPos : undefined;
+    this.#doc = safeOpts.doc !== undefined ? safeOpts.doc : (globalThis.document ?? null);
+    this.#win = safeOpts.win !== undefined ? safeOpts.win : (globalThis.window ?? null);
+    this.#nav = safeOpts.nav !== undefined ? safeOpts.nav : (globalThis.navigator ?? null);
+    this.#onStatusChange =
+      typeof safeOpts.onStatusChange === 'function' ? safeOpts.onStatusChange : undefined;
+    this.#onDelta = typeof safeOpts.onDelta === 'function' ? safeOpts.onDelta : undefined;
   }
 
   /** True iff network sync is allowed (strictly false on `/r/` untouched rings). */
@@ -546,9 +566,12 @@ export class SharedEditsClient {
           if (res.ok) {
             let seq: number | null = null;
             try {
-              const json = (await res.json()) as { seq?: unknown };
-              if (typeof json?.seq === 'number' && Number.isSafeInteger(json.seq)) {
-                seq = json.seq;
+              const json: unknown = await res.json();
+              if (json && typeof json === 'object' && !Array.isArray(json)) {
+                const rawSeq = own(json as Record<string, unknown>, 'seq');
+                if (typeof rawSeq === 'number' && Number.isSafeInteger(rawSeq)) {
+                  seq = rawSeq;
+                }
               }
             } catch {
               // Tolerate minimal 200 responses.
@@ -556,7 +579,7 @@ export class SharedEditsClient {
             if (this.#stopped || this.#ringKey !== item.ringKey) break;
             const liveIdx = this.#pendingQueue.indexOf(item);
             if (liveIdx === -1) continue;
-            if (seq !== null) this.#seenSeqs.add(seq);
+            if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
             this.#pendingQueue.splice(liveIdx, 1);
             this.#optimistic.delete(item.entry.clientOpId);
             const confirmed: SharedEditOverlayEntry = {
@@ -575,9 +598,14 @@ export class SharedEditsClient {
           let code = '';
           let errMsg = `HTTP ${res.status}`;
           try {
-            const errJson = (await res.json()) as { code?: unknown; error?: unknown };
-            if (typeof errJson?.code === 'string') code = errJson.code;
-            if (typeof errJson?.error === 'string') errMsg = errJson.error;
+            const errJson: unknown = await res.json();
+            if (errJson && typeof errJson === 'object' && !Array.isArray(errJson)) {
+              const rec = errJson as Record<string, unknown>;
+              const rawCode = own(rec, 'code');
+              const rawError = own(rec, 'error');
+              if (typeof rawCode === 'string') code = rawCode;
+              if (typeof rawError === 'string') errMsg = rawError;
+            }
           } catch {
             // Keep HTTP status fallback.
           }
@@ -700,9 +728,9 @@ export class SharedEditsClient {
       return { applied: 0, nextSeq: cursor };
     }
 
-    let data: RemoteChunkResponse;
+    let rawJson: unknown;
     try {
-      data = (await res.json()) as RemoteChunkResponse;
+      rawJson = await res.json();
     } catch {
       this.#lastNotice = 'Invalid chunk JSON';
       this.#emitStatus();
@@ -711,27 +739,45 @@ export class SharedEditsClient {
     if (this.#stopped || this.#ringKey !== pullRingKey) {
       return { applied: 0, nextSeq: cursor };
     }
+    const dataObj =
+      rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson)
+        ? (rawJson as Record<string, unknown>)
+        : null;
+    if (!dataObj) {
+      this.#lastNotice = 'Invalid chunk JSON';
+      this.#emitStatus();
+      return { applied: 0, nextSeq: cursor };
+    }
 
     let applied = 0;
     let nextCursor = cursor;
-    const ops = Array.isArray(data?.ops) ? data.ops : [];
+    const rawOps = own(dataObj, 'ops');
+    const ops = Array.isArray(rawOps) ? rawOps : [];
     for (const raw of ops) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-      const seq = typeof raw.seq === 'number' && Number.isSafeInteger(raw.seq) ? raw.seq : null;
+      const rec = raw as Record<string, unknown>;
+      const rawSeq = own(rec, 'seq');
+      const seq = typeof rawSeq === 'number' && Number.isSafeInteger(rawSeq) ? rawSeq : null;
       if (seq !== null && seq > nextCursor) nextCursor = seq;
       if (seq !== null && this.#seenSeqs.has(seq)) continue;
-      const clientOpId = typeof raw.clientOpId === 'string' ? raw.clientOpId : '';
+      const rawClientOpId = own(rec, 'clientOpId');
+      const clientOpId = typeof rawClientOpId === 'string' ? rawClientOpId : '';
       if (!clientOpId) continue;
+      const rawAuthorId = own(rec, 'authorId');
+      const rawSimTimeS = own(rec, 'simTimeS');
+      const rawRs = own(rec, 'rs');
+      const rawRu = own(rec, 'ru');
+      const rawCreatedAt = own(rec, 'createdAt');
       const validated = validateClientSharedEditOp(
-        raw as unknown as SharedEditOpInput,
+        rec as unknown as SharedEditOpInput,
         this.#circumferenceM,
         {
-          authorId: typeof raw.authorId === 'string' ? raw.authorId : 'remote',
+          authorId: typeof rawAuthorId === 'string' ? rawAuthorId : 'remote',
           clientOpId,
-          simTimeS: typeof raw.simTimeS === 'number' ? raw.simTimeS : 0,
+          simTimeS: typeof rawSimTimeS === 'number' ? rawSimTimeS : 0,
           fallbackChunk: chunk,
-          fallbackRs: typeof raw.rs === 'number' ? raw.rs : this.#activeRs,
-          fallbackRu: typeof raw.ru === 'number' ? raw.ru : this.#activeRu,
+          fallbackRs: typeof rawRs === 'number' ? rawRs : this.#activeRs,
+          fallbackRu: typeof rawRu === 'number' ? rawRu : this.#activeRu,
         },
       );
       if (!validated.ok) continue;
@@ -740,11 +786,11 @@ export class SharedEditsClient {
         state: 'confirmed',
         seq,
         createdAt:
-          typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
-            ? raw.createdAt
+          typeof rawCreatedAt === 'number' && Number.isFinite(rawCreatedAt)
+            ? rawCreatedAt
             : this.#now(),
       };
-      if (seq !== null) this.#seenSeqs.add(seq);
+      if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
       this.#optimistic.delete(entry.clientOpId);
       this.#confirmed.set(entry.clientOpId, entry);
       if (!this.#hideAgents || entry.authorKind !== 'agent') {
@@ -753,8 +799,9 @@ export class SharedEditsClient {
       }
     }
 
-    if (typeof data.nextSeq === 'number' && Number.isSafeInteger(data.nextSeq)) {
-      nextCursor = Math.max(nextCursor, data.nextSeq);
+    const rawNextSeq = own(dataObj, 'nextSeq');
+    if (typeof rawNextSeq === 'number' && Number.isSafeInteger(rawNextSeq)) {
+      nextCursor = Math.max(nextCursor, rawNextSeq);
     }
     this.#chunkCursors.set(key, nextCursor);
     this.#emitStatus();
@@ -814,7 +861,9 @@ export class SharedEditsClient {
   async rollbackAuthorEdits(
     authorId = this.#authorId,
   ): Promise<{ readonly removedLocal: number; readonly serverSynced: boolean }> {
-    if (this.#stopped) return { removedLocal: 0, serverSynced: false };
+    if (this.#stopped || typeof authorId !== 'string') {
+      return { removedLocal: 0, serverSynced: false };
+    }
     const target = authorId.trim();
     if (!target) return { removedLocal: 0, serverSynced: false };
 

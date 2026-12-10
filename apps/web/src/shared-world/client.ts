@@ -20,7 +20,6 @@ import {
   type SharedWorldOpSubmission,
   type SharedWorldRegionCoord,
   type SharedWorldRegionHandoffEvent,
-  type SharedWorldRegionPage,
   type SharedWorldRejectionKind,
   type SharedWorldStripClassification,
   type SharedWorldSyncStatus,
@@ -38,6 +37,16 @@ const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
 const DEFAULT_MAX_TRACKED_CURSORS = 64;
 const MAX_HANDOFF_RESYNC_PASSES = 2;
+const MAX_SEEN_IDS = 10_000;
+
+function addBounded<T>(set: Set<T>, value: T): void {
+  if (set.has(value)) return;
+  if (set.size >= MAX_SEEN_IDS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(value);
+}
 
 export interface SharedWorldRejectedOp {
   readonly op: SharedWorldOpSubmission;
@@ -144,14 +153,25 @@ function clampInt(raw: number | undefined, fallback: number, min: number, max: n
 function normalizeOrigin(raw: string | undefined): string {
   if (typeof raw === 'string') {
     const trimmed = raw.trim().replace(/\/+$/, '');
-    return trimmed === 'null' ? '' : trimmed;
+    if (!trimmed || trimmed === 'null') return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    } catch {
+      // Reject non-http(s) origin strings.
+    }
+    return '';
   }
   try {
     const origin = globalThis.location?.origin;
-    return typeof origin === 'string' && origin !== 'null' ? origin.replace(/\/+$/, '') : '';
+    if (typeof origin === 'string' && origin !== 'null') {
+      const parsed = new URL(origin);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    }
   } catch {
     return '';
   }
+  return '';
 }
 
 function parseRetryAfterMs(headerVal: string | null, nowMs: number): number | null {
@@ -327,7 +347,8 @@ export class SharedWorldSyncClient {
   };
 
   constructor(opts: SharedWorldSyncClientOptions = {}) {
-    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const safeOpts: SharedWorldSyncClientOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
     this.#origin = normalizeOrigin(safeOpts.origin);
     this.#ringKey =
       typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey.trim().toLowerCase() : '';
@@ -642,6 +663,8 @@ export class SharedWorldSyncClient {
     if (
       !op ||
       typeof op !== 'object' ||
+      Array.isArray(op) ||
+      !Object.hasOwn(op, 'clientOpId') ||
       typeof op.clientOpId !== 'string' ||
       !op.clientOpId ||
       !isBoundedRegionCoord(op.rs) ||
@@ -711,8 +734,15 @@ export class SharedWorldSyncClient {
           if (res.ok) {
             let duplicate = false;
             try {
-              const ackJson = (await res.json()) as { duplicate?: unknown };
-              if (ackJson?.duplicate === true) duplicate = true;
+              const ackJson: unknown = await res.json();
+              if (
+                ackJson &&
+                typeof ackJson === 'object' &&
+                !Array.isArray(ackJson) &&
+                own(ackJson as Record<string, unknown>, 'duplicate') === true
+              ) {
+                duplicate = true;
+              }
             } catch {
               // Empty or non-JSON 2xx response still counts as acknowledged.
             }
@@ -721,7 +751,7 @@ export class SharedWorldSyncClient {
             if (liveIdx === -1) continue;
             this.#pending.splice(liveIdx, 1);
             if (this.#ringKey === entry.ringKey) {
-              this.#seenClientOpIds.add(entry.op.clientOpId);
+              addBounded(this.#seenClientOpIds, entry.op.clientOpId);
             }
             this.#lastError = null;
             this.#sentCount += 1;
@@ -733,8 +763,11 @@ export class SharedWorldSyncClient {
           }
           let reason = `HTTP ${res.status}`;
           try {
-            const errJson = (await res.json()) as { error?: unknown };
-            if (typeof errJson?.error === 'string') reason = errJson.error;
+            const errJson: unknown = await res.json();
+            if (errJson && typeof errJson === 'object' && !Array.isArray(errJson)) {
+              const rawErr = own(errJson as Record<string, unknown>, 'error');
+              if (typeof rawErr === 'string') reason = rawErr;
+            }
           } catch {
             // Keep HTTP status fallback.
           }
@@ -774,7 +807,10 @@ export class SharedWorldSyncClient {
             i = liveIdx;
           } else {
             const nowAfterMs = this.#now();
-            const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'), nowAfterMs);
+            const retryAfterMs = parseRetryAfterMs(
+              res.headers?.get?.('retry-after') ?? null,
+              nowAfterMs,
+            );
             const expDelay = Math.min(
               MAX_BACKOFF_MS,
               this.#baseBackoffMs * 2 ** (entry.attempts - 1),
@@ -869,20 +905,30 @@ export class SharedWorldSyncClient {
         this.#emitStatus();
         break;
       }
-      let data: Partial<SharedWorldRegionPage>;
+      let rawData: unknown;
       try {
-        data = (await res.json()) as Partial<SharedWorldRegionPage>;
+        rawData = await res.json();
       } catch {
         this.#lastError = 'invalid region JSON';
         this.#emitStatus();
         break;
       }
       if (this.#ringKey !== pullRingKey || this.#stopped) break;
+      const dataObj =
+        rawData && typeof rawData === 'object' && !Array.isArray(rawData)
+          ? (rawData as Record<string, unknown>)
+          : null;
+      if (!dataObj) {
+        this.#lastError = 'invalid region JSON';
+        this.#emitStatus();
+        break;
+      }
       this.#pullConsecutiveFailures = 0;
       this.#lastPullBackoffMs = 0;
       this.#nextPullAllowedMs = 0;
 
-      const ops = Array.isArray(data.ops) ? data.ops : [];
+      const rawOps = own(dataObj, 'ops');
+      const ops = Array.isArray(rawOps) ? rawOps : [];
       let pageMaxSeq = cursor;
       for (const candidate of ops) {
         if (!isValidRemoteOp(candidate)) continue;
@@ -891,8 +937,8 @@ export class SharedWorldSyncClient {
         if (this.#seenSeqs.has(candidate.seq) || this.#seenClientOpIds.has(candidate.clientOpId)) {
           continue;
         }
-        this.#seenSeqs.add(candidate.seq);
-        this.#seenClientOpIds.add(candidate.clientOpId);
+        addBounded(this.#seenSeqs, candidate.seq);
+        addBounded(this.#seenClientOpIds, candidate.clientOpId);
         this.#appliedCount += 1;
         applied += 1;
         for (const listener of [...this.#listeners]) {
@@ -904,11 +950,12 @@ export class SharedWorldSyncClient {
         }
       }
 
+      const rawNextSeq = own(dataObj, 'nextSeq');
       const nextSeq =
-        typeof data.nextSeq === 'number' &&
-        Number.isSafeInteger(data.nextSeq) &&
-        data.nextSeq > pageMaxSeq
-          ? data.nextSeq
+        typeof rawNextSeq === 'number' &&
+        Number.isSafeInteger(rawNextSeq) &&
+        rawNextSeq > pageMaxSeq
+          ? rawNextSeq
           : pageMaxSeq;
       cursor = Math.max(cursor, nextSeq);
       // Touch cursor entry for LRU ordering and prune distant regions cleanly.
@@ -916,7 +963,7 @@ export class SharedWorldSyncClient {
       this.#cursors.set(coordKey, cursor);
       this.#pruneCursors();
       this.#lastError = null;
-      if (!data.hasMore || ops.length === 0) break;
+      if (!own(dataObj, 'hasMore') || ops.length === 0) break;
     }
 
     if (applied > 0) safeObsCount('shared_world.ops_pulled', applied);
