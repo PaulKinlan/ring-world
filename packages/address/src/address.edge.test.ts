@@ -270,4 +270,53 @@ describe('review edge cases', () => {
     expect(() => toUntouchedAddress(null as unknown as WorldAddress)).toThrow(RangeError);
     expect(() => toggleSharedAddress(null as unknown as WorldAddress)).toThrow(RangeError);
   });
+
+  it('drops invalid or out-of-range ends and bands values on parseAddress and formatAddress (#2219)', () => {
+    for (const bad of ['CAPS', 'dome', 'open', 'rim ', 'caps!']) {
+      expect(ok(`/r/x?ends=${bad}`).overrides).toEqual({});
+    }
+    for (const badBands of ['0', '-2', '3', '5', '11', '14', '2.5', 'abc', '1e30']) {
+      expect(ok(`/r/x?bands=${badBands}`).overrides).toEqual({});
+    }
+
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: {
+          ends: 'dome' as unknown as WorldAddress['overrides']['ends'],
+          bands: 3,
+        },
+        flags: [],
+      }),
+    ).toBe('/r/x');
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: {
+          ends: 123 as unknown as WorldAddress['overrides']['ends'],
+          bands: 14,
+        },
+        flags: [],
+      }),
+    ).toBe('/r/x');
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: {
+          bands: Number.NaN,
+        },
+        flags: [],
+      }),
+    ).toBe('/r/x');
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: {
+          ends: 'caps',
+          bands: 2.5,
+        },
+        flags: [],
+      }),
+    ).toBe('/r/x?ends=caps');
+  });
 });
