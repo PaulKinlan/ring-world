@@ -18,9 +18,14 @@ import {
   writeInput,
 } from '@arcward/core';
 import { flushAll, stopObs } from '@arcward/obs';
-import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { SnapshotReader, SnapshotWriter } from '@arcward/transport';
-import { heightAt, ringContext } from '@arcward/worldgen';
+import {
+  hasWorldGenerator,
+  heightAt,
+  ringContext,
+  unregisterWorldGenerator,
+} from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getCraftReducedMotion,
@@ -1332,5 +1337,72 @@ describe('sim worker telemetry metrics', () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it('lazily loads non-default world generators on setRing while keeping ring-v1 synchronous (#4765)', async () => {
+    const { scope, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    unregisterWorldGenerator('topopolis-v1');
+    expect(hasWorldGenerator('topopolis-v1')).toBe(false);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const topoSpec = ringSpecFromName('sim-lazy-topo', cylinderPresets.heavensRiver).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: topoSpec,
+      spawn: { ts0: 2, s: 16, u: 0, h: 0 },
+      look: [0, 0],
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(hasWorldGenerator('topopolis-v1')).toBe(true);
+        expect(world.ring?.generator).toBe('topopolis-v1');
+      },
+      { timeout: 3_000, interval: 10 },
+    );
+
+    const topoGroundH = getPlayerGround(world, topoSpec).heightAt(
+      world.view.pos.ts0,
+      world.view.pos.s,
+      world.view.pos.u,
+    );
+    const refH = heightAt(
+      ringContext(topoSpec),
+      world.view.pos.ts0,
+      world.view.pos.s,
+      world.view.pos.u,
+    );
+    expect(topoGroundH).toBeCloseTo(refH, 4);
+
+    // Switching back to canonical open ring-v1 applies synchronously with zero async delay.
+    const openSpec = ringSpecFromName('sim-sync-open', presets.small).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: openSpec,
+      spawn: { ts0: 0, s: 16, u: 0, h: 0 },
+      look: [0, 0],
+    });
+    expect(world.ring?.seed).toBe(openSpec.seed);
   });
 });

@@ -33,7 +33,7 @@ Every browser worker and main-thread bundle touching `@arcward/worldgen` duplica
 - **`apps/web/src/{world-lab/boot,ring-minimap/diagram,photo-studio/model,mcp-connect/boot}.ts`:** Switched `listWorldGenerators()` -> `listWorldGeneratorMeta()`.
 - **`apps/web/src/skeleton/bundle-diet.test.ts`:** Locked `packages/worldgen/package.json` `"sideEffects": false`.
 - **`apps/collector/src/mcp/world-session.ts`:** Added explicit `registerAllWorldGenerators()` in `resolveRingRuntime` so cold Cloudflare Worker requests hitting `world-session` directly before `catalog.ts` have all 27 built-in generators available synchronously.
-- *(Follow-up once `PR #4786` merges onto `origin/main` before ready/merge: wire the matching 10-line `needsWorldGeneratorLoad`/`ensureGeneratorForSpec` hook inside `packages/sim/src/worker.ts` `channel.on('setRing')` with zero merge conflict!)*
+- **`packages/sim/src/worker.ts` & `worker.test.ts` (post-`#4786` merge):** Added `needsWorldGeneratorLoad` / `ensureGeneratorForSpec` on `channel.on('setRing')` with a stale-sequence `ringLoadSeq` guard and 100% synchronous fast path on bare `/` `ring-v1`, plus unit test verifying lazy `topopolis-v1` loading and exact ground parity.
 
 ## Exact Bundle Impact (`apps/web/dist/assets`, `420abfdb1` vs branch, `pnpm --filter @arcward/web build`)
 
