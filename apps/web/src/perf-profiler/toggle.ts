@@ -9,6 +9,22 @@ import { PERF_PROFILER_FLAG, PERF_PROFILER_HOTKEY_CODE } from './model.ts';
 
 export type PerfProfilerSource = 'option' | 'hotkey' | 'flag';
 
+/**
+ * DOM event dispatched on `document` whenever the corner FPS counter becomes visible or hidden
+ * (`detail: { active, source, flag }`). Mirrors `@arcward/ui` `OPTIONS_PERF_HUD_EVENT` (kept as a
+ * literal so this eager module never imports `@arcward/ui` at runtime; equality is unit-tested).
+ * The core Options chip and the Options Drawer listen so every control shows the same state (#4741).
+ */
+export const PERF_HUD_CHANGE_EVENT = 'arcward:perf-hud-change';
+
+export interface PerfHudChangeDetail {
+  readonly active: boolean;
+  readonly source: PerfProfilerSource;
+  readonly flag: typeof PERF_PROFILER_FLAG;
+}
+
+type EventDoc = Pick<Document, 'dispatchEvent'>;
+
 export type PerfProfilerBootModule = {
   readonly attachPerfProfiler: (
     app: App,
@@ -26,6 +42,7 @@ interface AppPerfHudState {
   loading?: Promise<void>;
   pendingOpen: boolean;
   epoch: number;
+  doc?: EventDoc;
 }
 
 const appStates = new WeakMap<object, AppPerfHudState>();
@@ -44,6 +61,31 @@ function getOrCreateState(app: App): AppPerfHudState {
   return state;
 }
 
+function emitPerfHudChange(state: AppPerfHudState, active: boolean, source: PerfProfilerSource) {
+  const doc = state.doc ?? (typeof document !== 'undefined' ? (document as EventDoc) : undefined);
+  if (!doc || typeof doc.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
+    return;
+  }
+  try {
+    const detail: PerfHudChangeDetail = { active, source, flag: PERF_PROFILER_FLAG };
+    doc.dispatchEvent(new CustomEvent(PERF_HUD_CHANGE_EVENT, { detail }));
+  } catch {
+    // Listener errors must never break the toggle path.
+  }
+}
+
+/** Unmounts the controller and drops every source; returns `true` if anything was active. */
+function clearAllSources(state: AppPerfHudState): boolean {
+  const wasActive = state.sources.size > 0;
+  state.sources.clear();
+  state.epoch += 1;
+  state.loading = undefined;
+  state.pendingOpen = false;
+  state.ctrl?.stop();
+  state.ctrl = undefined;
+  return wasActive;
+}
+
 /** Guards `Alt+Shift+O` against IME (`isComposing`/`keyCode === 229`), repeats, wrong modifiers, editable targets/composedPath/activeElement, open modals (`dialog[open]`/`[aria-modal="true"]:not([hidden])`), and Clean View (`html.aw-clean`/`.aw-ui.aw-clean`). */
 export function shouldIgnorePerfProfilerHotkey(ev: KeyboardEvent, doc: Document): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return true;
@@ -59,11 +101,33 @@ export function isPerfProfilerMounted(app: App): boolean {
   return Boolean(appStates.get(app as unknown as object)?.ctrl);
 }
 
+/** Returns `true` while any source (option, hotkey, or flag) keeps the FPS counter on for `app`. */
+export function isPerfProfilerActive(app: App): boolean {
+  return (appStates.get(app as unknown as object)?.sources.size ?? 0) > 0;
+}
+
+/**
+ * Silent teardown for app shutdown: unmounts and clears every source without dispatching
+ * `PERF_HUD_CHANGE_EVENT`, so stopping the app never rewrites the player's saved FPS choice.
+ */
+export function disposePerfProfiler(app: App): void {
+  if (!app || typeof app !== 'object') return;
+  const state = appStates.get(app as unknown as object);
+  if (state) clearAllSources(state);
+}
+
 /**
  * Enables or disables one activation source (`'option'`, `'hotkey'`, `'flag'`) for `app`'s
- * corner FPS / GPU profiler HUD. Dynamically loads `./boot.ts` only on transition to active,
- * deduplicates multiple sources onto a single controller, and disposes cleanly when all active
- * sources are cleared (turning `'option'` off also clears any session `'hotkey'` activation).
+ * corner FPS / GPU profiler HUD. Dynamically loads `./boot.ts` only on transition to active and
+ * deduplicates multiple sources onto a single controller.
+ *
+ * Off semantics (#4741):
+ * - Turning off a persistent user source (`'option'` = core Options chip, `'flag'` = Options
+ *   Drawer / `?flags=perf-profiler`) that is currently active is an explicit "hide the FPS
+ *   counter": every source is cleared, the HUD unmounts, and a `PERF_HUD_CHANGE_EVENT` lets the
+ *   other controls mirror the new state.
+ * - Turning off a source that is not active is a no-op, so boot-time / unrelated Options commits
+ *   (which re-apply `showPerfHud: false`) never kill an `Alt+Shift+O` session or Drawer HUD.
  */
 export function setPerfProfilerSource(
   app: App,
@@ -74,23 +138,25 @@ export function setPerfProfilerSource(
   if (!app || typeof app !== 'object') return;
   const state = enabled ? getOrCreateState(app) : appStates.get(app as unknown as object);
   if (!state) return;
+  if (opts.doc) state.doc = opts.doc;
 
   if (!enabled) {
-    state.sources.delete(source);
-    if (source === 'option') {
-      state.sources.delete('hotkey');
+    if (!state.sources.has(source)) return;
+    if (source === 'hotkey') {
+      state.sources.delete(source);
+      if (state.sources.size === 0) {
+        clearAllSources(state);
+        emitPerfHudChange(state, false, source);
+      }
+      return;
     }
-    if (state.sources.size === 0) {
-      state.epoch += 1;
-      state.loading = undefined;
-      state.pendingOpen = false;
-      state.ctrl?.stop();
-      state.ctrl = undefined;
-    }
+    if (clearAllSources(state)) emitPerfHudChange(state, false, source);
     return;
   }
 
+  const wasActive = state.sources.size > 0;
   state.sources.add(source);
+  if (!wasActive) emitPerfHudChange(state, true, source);
   if (opts.defaultOpen) {
     state.pendingOpen = true;
   }

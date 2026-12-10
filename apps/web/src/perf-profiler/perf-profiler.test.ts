@@ -1,6 +1,7 @@
 import { timeForDayFraction } from '@arcward/light';
 import type { Sink } from '@arcward/obs';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { OPTIONS_PERF_HUD_EVENT } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { BenchCollector } from '../bench/collect.ts';
@@ -30,7 +31,11 @@ import {
 } from './model.ts';
 import {
   attachPerfProfilerColdHotkey,
+  disposePerfProfiler,
+  isPerfProfilerActive,
   isPerfProfilerMounted,
+  PERF_HUD_CHANGE_EVENT,
+  type PerfHudChangeDetail,
   setPerfProfilerSource,
 } from './toggle.ts';
 
@@ -780,15 +785,19 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(body.children).toHaveLength(1);
     expect(card?.hidden).toBe(false);
 
-    // Turning Options toggle OFF keeps flag alive while flag is still active, then clearing flag tears down completely.
+    // Turning the Options chip OFF is an explicit "hide the FPS counter" (#4741): it clears the
+    // Drawer/URL flag source too, so the HUD unmounts at once; a late flag stop is then a no-op.
     setPerfProfilerSource(app, 'option', false);
-    expect(isPerfProfilerMounted(app)).toBe(true);
-    setPerfProfilerSource(app, 'flag', false);
     expect(isPerfProfilerMounted(app)).toBe(false);
+    expect(isPerfProfilerActive(app)).toBe(false);
     expect(body.children).toHaveLength(0);
     expect(head.children).toHaveLength(0);
+    setPerfProfilerSource(app, 'flag', false);
+    expect(isPerfProfilerMounted(app)).toBe(false);
 
-    // 4. Cold Alt+Shift+O lazily loads & opens card; turning Options toggle OFF dismisses session hotkey instance cleanly.
+    // 4. Cold Alt+Shift+O lazily loads & opens card. An Options commit that re-applies
+    // `showPerfHud: false` (option never on) must NOT kill the session (#4741); an explicit
+    // chip on -> off dismisses it cleanly.
     win.dispatchKey({ code: PERF_PROFILER_HOTKEY_CODE, altKey: true, shiftKey: true });
     await flushMicrotasks();
     expect(bootLoads).toBe(2);
@@ -797,12 +806,77 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(body.children[0]?.findByClass('aw-pp-card')?.hidden).toBe(false);
 
     setPerfProfilerSource(app, 'option', false);
+    expect(isPerfProfilerMounted(app)).toBe(true);
+    setPerfProfilerSource(app, 'option', true, { doc, win: win as unknown as Window });
+    await flushMicrotasks();
+    expect(body.children).toHaveLength(1);
+    setPerfProfilerSource(app, 'option', false);
     expect(isPerfProfilerMounted(app)).toBe(false);
     expect(body.children).toHaveLength(0);
     expect(head.children).toHaveLength(0);
 
     stopCold();
     expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+  });
+
+  it('syncs the FPS counter across chip, hotkey and Drawer flag with one change event per transition (#4741)', () => {
+    expect(PERF_HUD_CHANGE_EVENT).toBe(OPTIONS_PERF_HUD_EVENT);
+    const events: PerfHudChangeDetail[] = [];
+    const doc = {
+      dispatchEvent(ev: Event) {
+        expect(ev.type).toBe(PERF_HUD_CHANGE_EVENT);
+        events.push((ev as CustomEvent<PerfHudChangeDetail>).detail);
+        return true;
+      },
+    } as unknown as Document;
+    const app = { address: { ring: 'sync', overrides: {}, flags: [] } } as unknown as App;
+    // Never-resolving loader: the source bookkeeping is what is under test, not mounting.
+    const loadBoot = () => new Promise<never>(() => {});
+    const on = (source: 'option' | 'hotkey' | 'flag') =>
+      setPerfProfilerSource(app, source, true, { doc, loadBoot });
+
+    // Off for a source that was never on: no state, no event (boot-time `showPerfHud: false`).
+    setPerfProfilerSource(app, 'option', false);
+    expect(events).toEqual([]);
+
+    // Drawer flag on -> one active event; chip joining is silent; chip Off clears the flag too.
+    on('flag');
+    on('option');
+    expect(events).toEqual([{ active: true, source: 'flag', flag: 'perf-profiler' }]);
+    setPerfProfilerSource(app, 'option', false);
+    expect(isPerfProfilerActive(app)).toBe(false);
+    expect(events.at(-1)).toEqual({ active: false, source: 'option', flag: 'perf-profiler' });
+    setPerfProfilerSource(app, 'flag', false);
+    expect(events).toHaveLength(2);
+
+    // Drawer Off hides a hotkey session as well.
+    on('hotkey');
+    on('flag');
+    setPerfProfilerSource(app, 'flag', false);
+    expect(isPerfProfilerActive(app)).toBe(false);
+    expect(events.slice(2)).toEqual([
+      { active: true, source: 'hotkey', flag: 'perf-profiler' },
+      { active: false, source: 'flag', flag: 'perf-profiler' },
+    ]);
+
+    // Hotkey Off only drops its own session; with the chip still on nothing changes.
+    on('option');
+    on('hotkey');
+    setPerfProfilerSource(app, 'hotkey', false);
+    expect(isPerfProfilerActive(app)).toBe(true);
+    expect(events).toHaveLength(5);
+    setPerfProfilerSource(app, 'option', false);
+    on('hotkey');
+    setPerfProfilerSource(app, 'hotkey', false);
+    expect(events.at(-1)).toEqual({ active: false, source: 'hotkey', flag: 'perf-profiler' });
+    expect(events).toHaveLength(8);
+
+    // App teardown is silent so shutdown never rewrites the saved choice.
+    on('option');
+    const before = events.length;
+    disposePerfProfiler(app);
+    expect(isPerfProfilerActive(app)).toBe(false);
+    expect(events).toHaveLength(before);
   });
 
   it('fixes VSync-quantized fpsEst (fpsMean vs fpsMedian), evicts stale passes, and separates gpu.frame & render.gpu_span', () => {

@@ -47,6 +47,8 @@ export type BareRenderPortToken =
   | '__arcwardWorldMarkingsPort'
   | '__arcwardBuildingRenderPort';
 
+export type BareSimPortToken = '__arcwardDiggingSimPort';
+
 export const BARE_LAUNCHER_STYLE_ID = 'aw-bare-launchers-style';
 
 /** Concise 1-line inline usage hints shown when each bare-`/` lazy tool is activated. */
@@ -284,7 +286,11 @@ export interface BareLauncherLoaders {
       readonly energy: number;
     }) => void,
   ): Promise<CraftRuntimeHandles>;
-  loadDigging?(app: App, renderPort: MessagePort | null): Promise<DiggingController>;
+  loadDigging?(
+    app: App,
+    renderPort: MessagePort | null,
+    simPort?: MessagePort | null,
+  ): Promise<DiggingController>;
   loadWorldMarkings?(app: App, renderPort: MessagePort | null): Promise<WorldMarkingsController>;
   loadBuilding?(app: App, renderPort: MessagePort | null): Promise<BuildingBridgeController>;
 }
@@ -292,6 +298,8 @@ export interface BareLauncherLoaders {
 export interface AttachBareRootLaunchersOptions {
   /** Creates and transfers a dedicated MessagePort to the live render worker on demand. */
   readonly openRenderPort?: (token: BareRenderPortToken) => MessagePort | null;
+  /** Creates and transfers a dedicated MessagePort to the live sim worker on demand. */
+  readonly openSimPort?: (token: BareSimPortToken) => MessagePort | null;
   /** Feature flags already activated via `?flags=...` so clicking toggles existing UI instead of duplicating controllers. */
   readonly activeFlagNames?: ReadonlySet<string>;
   readonly doc?: Document;
@@ -443,9 +451,10 @@ async function defaultLoadCraft(
 async function defaultLoadDigging(
   app: App,
   renderPort: MessagePort | null,
+  simPort: MessagePort | null = null,
 ): Promise<DiggingController> {
   const { attachDiggingBridge } = await import('../digging/boot.ts');
-  return attachDiggingBridge(app, { renderPort });
+  return attachDiggingBridge(app, { renderPort, simPort });
 }
 
 async function defaultLoadWorldMarkings(
@@ -752,11 +761,14 @@ export function attachBareRootLaunchers(
       if (!diggingCtrl) {
         setLoading(id, true);
         let port: MessagePort | null = null;
+        let simPort: MessagePort | null = null;
         try {
           port = safeOpts.openRenderPort?.('__arcwardDiggingRenderPort') ?? null;
+          simPort = safeOpts.openSimPort?.('__arcwardDiggingSimPort') ?? null;
           const load = loaders.loadDigging ?? defaultLoadDigging;
-          const next = await load(app, port);
+          const next = await load(app, port, simPort);
           port = null;
+          simPort = null;
           if (stopped) {
             next.stop();
             return false;
@@ -765,6 +777,7 @@ export function attachBareRootLaunchers(
           markLoaded(id);
         } catch (err) {
           closePortQuietly(port);
+          closePortQuietly(simPort);
           safeObsError(err, { kind: 'bare-launcher.load', id });
           return false;
         } finally {

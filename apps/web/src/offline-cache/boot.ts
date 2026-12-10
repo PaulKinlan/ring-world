@@ -39,7 +39,8 @@ const styleRefsByDoc = new WeakMap<Document, number>();
 
 /** Stylesheet injected for `?flags=offline-cache` with all 5 Clean View selectors and mobile viewport clamps. */
 export const OFFLINE_CACHE_CSS = [
-  '.aw-oc-host{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:26;display:flex;flex-direction:column;align-items:center;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;box-sizing:border-box;max-width:calc(100dvw - 16px);}',
+  '.aw-oc-host{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:var(--aw-z-hud-pill, 15);display:flex;flex-direction:column;align-items:center;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;box-sizing:border-box;max-width:calc(100dvw - 16px);}',
+  '.aw-oc-host[data-open="true"],.aw-oc-host:has([data-open="true"]),.aw-oc-host:has([aria-expanded="true"]){z-index:var(--aw-z-hud-popover, 50);}',
   'html.aw-clean .aw-oc-host,body.aw-clean .aw-oc-host,.aw-ui.aw-clean .aw-oc-host,.aw-clean .aw-oc-host,body:has(.aw-ui.aw-clean) .aw-oc-host{display:none;}',
   '.aw-oc-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;pointer-events:auto;}',
   '.aw-oc-pill,.aw-oc-btn{appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);box-sizing:border-box;}',

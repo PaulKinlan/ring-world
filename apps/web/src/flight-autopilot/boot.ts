@@ -101,7 +101,7 @@ export const FLIGHT_AUTOPILOT_CSS = `
   position: fixed;
   left: 14px;
   top: 374px;
-  z-index: 26;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: inline-flex;
   align-items: center;
   gap: 6px;
