@@ -64,7 +64,8 @@ function makeFakeWorkers() {
 
 let sk: Skeleton | undefined;
 beforeEach(() => setTelemetry(false));
-afterEach(() => {
+afterEach(async () => {
+  await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
   document.body.replaceChildren();

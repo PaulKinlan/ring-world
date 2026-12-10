@@ -17,12 +17,13 @@ export interface SkeletonTestState {
 export function installSkeletonTestLifecycle(): SkeletonTestState {
   const state: SkeletonTestState = { sk: undefined, restorePads: undefined };
   beforeEach(() => setTelemetry(false));
-  afterEach(() => {
+  afterEach(async () => {
     try {
       if (document.pointerLockElement) document.exitPointerLock?.();
     } catch {
       // Ignore if browser already exited pointer lock.
     }
+    await state.sk?.stopAsync?.();
     state.sk?.stop();
     state.sk = undefined;
     state.restorePads?.();
@@ -56,8 +57,9 @@ export function canPresent(): Promise<boolean> {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) return false;
     const device = await adapter.requestDevice();
+    let ctx: GPUCanvasContext | null = null;
     try {
-      const ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
+      ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
       ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
       const enc = device.createCommandEncoder();
       enc
@@ -73,6 +75,11 @@ export function canPresent(): Promise<boolean> {
     } catch {
       return false;
     } finally {
+      try {
+        ctx?.unconfigure();
+      } catch {
+        // Ignore unconfigure errors if context creation or configure failed.
+      }
       device.destroy();
     }
   })();
@@ -182,8 +189,8 @@ export async function runWalkingSkeletonInputTest(
   shared: boolean,
 ): Promise<void> {
   // Gamepad test verifies pad fly-toggle + stick movement/turning, not bare-ring start-view search.
+  const present = await canPresent();
   const p = boot(state, [...flags, ...PLUMBING], `/r/${RING}/ba-bil`);
-  const presentPromise = canPresent();
   expect(await p.sk.app.started).toBe(true);
   expect(await p.sk.applied).toBe(true);
   expect(p.sk.app.shared).toBe(shared);
@@ -223,7 +230,6 @@ export async function runWalkingSkeletonInputTest(
 
   // Where this browser can present (not GitHub's runners), wait for the first frame and
   // keep a picture of it: render must draw sim's moved and turned view, not a still.
-  const present = await presentPromise;
   const shot = () => page.screenshot({ element: p.canvas, save: false });
   let before = '';
   if (present) {

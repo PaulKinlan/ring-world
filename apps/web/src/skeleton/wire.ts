@@ -143,6 +143,7 @@ export interface Skeleton {
   /** Resolves once every flag's `apply` has run, or false if the game could not start. */
   readonly applied: Promise<boolean>;
   stop(): void;
+  stopAsync?(): Promise<void>;
 }
 
 export interface SkeletonOptions extends AppOptions {
@@ -306,6 +307,10 @@ export function startSkeleton(
       } catch (e) {
         obs.error(e, { kind: 'skeleton.stop' });
       }
+    },
+    async stopAsync(): Promise<void> {
+      skeleton.stop();
+      await app.stopAsync?.();
     },
   };
   // Development builds only: tools (tools/bench/gpu-checks/walking-skeleton.ts) reach the
