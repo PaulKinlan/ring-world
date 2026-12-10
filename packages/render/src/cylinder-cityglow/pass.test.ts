@@ -330,7 +330,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
     expect(out[28]).toBeCloseTo(42, 5);
     expect(out[30]).toBe(0);
 
-    // Option A + reducedMotion freeze
+    // Option A + reducedMotion freeze + zero-allocation scratch.result reuse (#2890)
     const optA = packCylinderCityglowInto(
       islandThreeRing(1),
       baseView({ yaw: 0, pitch: 0 }),
@@ -342,6 +342,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(optA).toBe(scratch.result);
     expect(optA.active).toBe(true);
     expect(optA.mode).toBe('option-a');
     expect(optA.bandPairs).toBe(0);
