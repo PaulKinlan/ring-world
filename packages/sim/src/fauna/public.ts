@@ -1,5 +1,12 @@
 // Public exports for packages/sim/src/fauna (#1495, #2049, M3 Living Ring interactive herds).
 export {
+  FAUNA_ONEILL_WINDOW_MARGIN_FRAC,
+  isFaunaPosInOptionBWindow,
+  isFaunaRingSterile,
+  isFaunaWindowStripS,
+  resolveFaunaOptionBBandPairs,
+} from './option-b.ts';
+export {
   faunaEnabled,
   getFaunaState,
   queryNearbyFauna,

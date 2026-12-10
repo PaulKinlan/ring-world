@@ -34,6 +34,12 @@ import { defaultGroundForRing, isFullRingSpec } from '../player/system.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
 import { sharedRingContext } from '../water/state.ts';
 import {
+  isFaunaPosInOptionBWindow,
+  isFaunaRingSterile,
+  isFaunaWindowStripS,
+  resolveFaunaOptionBBandPairs,
+} from './option-b.ts';
+import {
   createFaunaGroundCache,
   type FaunaGroundCache,
   resetSteeringGroundCache,
@@ -63,7 +69,6 @@ export { FAUNA_ACTIVE_RADIUS_M, FAUNA_BEHAVIOR_ID, FAUNA_MAX_CREATURES, SIM_FAUN
 
 const TWO_PI = 2 * Math.PI;
 const TILES_PER_FAUNA_CELL = FAUNA_CELL_SIZE_M / TILE_BASE_M; // 8
-const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 const BEHAVIOR_BY_ID: readonly FaunaBehaviorState[] = [
   'graze',
   'roam',
@@ -75,28 +80,6 @@ const BEHAVIOR_BY_ID: readonly FaunaBehaviorState[] = [
   'burrow',
   'patrol',
 ];
-
-function optionBWindowPairCount(ring: RingSpec): number {
-  if (ring.ends !== 'caps') return 0;
-  const rawBands = ring.bands ?? 0;
-  if (!Number.isFinite(rawBands) || rawBands < 2) return 0;
-  const b = Math.floor(rawBands);
-  return b % 2 === 0 ? b / 2 : b;
-}
-
-function isOneillWindowStripS(ring: RingSpec, absSM: number): boolean {
-  const pairs = optionBWindowPairCount(ring);
-  if (pairs <= 0) return false;
-  const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return false;
-  const sNorm = floorMod(absSM / C, 1);
-  const check = (u: number): boolean => floorMod(floorMod(u, 1) * pairs, 1) >= 0.5;
-  return (
-    check(sNorm) ||
-    check(sNorm - ONEILL_WINDOW_MARGIN_FRAC) ||
-    check(sNorm + ONEILL_WINDOW_MARGIN_FRAC)
-  );
-}
 
 function classifyFaunaSeasonQuarter(phase: number): FaunaSeasonQuarter {
   const p = Number.isFinite(phase) ? floorMod(phase, 1) : 0;
@@ -313,6 +296,7 @@ function reloadLocalHerds(
   const seasonPhase = seasonBucket / 16;
   const herds = rt.herds;
   const totalTs0 = tilesAround(0, ring.circumferenceM);
+  const sterile = isFaunaRingSterile(ring);
 
   for (let du = -1; du <= 1; du++) {
     const cu = centerCellU + du;
@@ -331,11 +315,14 @@ function reloadLocalHerds(
       for (let i = 0; i < tile.herdCount && herds.count < FAUNA_MAX_ACTIVE_HERDS; i++) {
         const spId = tile.speciesId[i] as number;
         const sp = catalog.species[spId];
+        // Airless vacuum rings and wrecked hulks cannot sustain biological surface wildlife
+        // (autonomous Builder 'construct' patrol drones remain permitted).
+        if (sterile && sp && sp.bodyPlan !== 'construct') continue;
         // Never spawn ground- or water-bound herds onto recessed O'Neill Option B glass strips
         // (only aerial 'glider' flocks fly cleanly over sky-window apertures).
         if (sp && sp.bodyPlan !== 'glider') {
           const anchorAbsS = ts0Cell * TILE_BASE_M + (tile.s[i] as number);
-          if (isOneillWindowStripS(ring, anchorAbsS)) continue;
+          if (isFaunaWindowStripS(ring, anchorAbsS)) continue;
         }
         const idx = herds.count++;
         writeNormalizedTileS(
@@ -441,13 +428,20 @@ function materializeAndCull(rt: FaunaRuntime, ring: RingSpec, playerPos: Readonl
     const baseH = herds.baseH[hIdx] as number;
     const spreadM = Math.max(4, sp.bodyLengthM * 2.5);
 
+    const checkCreatureGlass = sp.bodyPlan !== 'glider' && resolveFaunaOptionBBandPairs(ring) > 0;
+    const anchorTs0 = herds.anchorTs0[hIdx] as number;
+    const anchorS = herds.anchorS[hIdx] as number;
+
     for (let m = 0; m < targetN && buf.count < buf.capacity; m++) {
       const slot = buf.count++;
       const cSeed = mixSeed(baseSeed, m + 1);
       const ang = ((cSeed & 0xffff) / 65536) * TWO_PI;
       const rad = (((cSeed >>> 16) & 0xffff) / 65536) * spreadM;
-      const rawS = (herds.anchorS[hIdx] as number) + Math.cos(ang) * rad;
-      writeNormalizedTileS(buf.ts0, buf.s, slot, herds.anchorTs0[hIdx] as number, rawS, totalTs0);
+      let rawS = anchorS + Math.cos(ang) * rad;
+      if (checkCreatureGlass && isFaunaWindowStripS(ring, anchorTs0 * TILE_BASE_M + rawS)) {
+        rawS = anchorS;
+      }
+      writeNormalizedTileS(buf.ts0, buf.s, slot, anchorTs0, rawS, totalTs0);
       const ts0 = buf.ts0[slot] as number;
       const normS = buf.s[slot] as number;
       const cU = (herds.anchorU[hIdx] as number) + Math.sin(ang) * rad;
@@ -614,8 +608,7 @@ export function triggerFaunaCall(
       const sp = rt.catalog.species[rt.herds.speciesId[hIdx] as number];
       // Do not beckon ground- or water-bound herds into an O'Neill Option B glass window strip.
       if (sp && sp.bodyPlan !== 'glider') {
-        const originAbsS = wrappedQueryPos.ts0 * TILE_BASE_M + wrappedQueryPos.s;
-        if (isOneillWindowStripS(world.ring, originAbsS)) continue;
+        if (isFaunaPosInOptionBWindow(world.ring, wrappedQueryPos)) continue;
       }
       rt.herds.fleeTimerS[hIdx] = 0;
       if (rt.herds.beckonTimerS) rt.herds.beckonTimerS[hIdx] = 10.0;
@@ -785,7 +778,7 @@ function steerResidentHerdsSeasonalAndBeckon(
           const nextS = (herds.anchorS[hIdx] as number) + (ds / dist) * stepM;
           const nextU = Math.max(-boundU, Math.min(boundU, tmpAnchorPos.u + (du / dist) * stepM));
           const candAbsS = (herds.anchorTs0[hIdx] as number) * TILE_BASE_M + nextS;
-          if (sp.bodyPlan === 'glider' || !isOneillWindowStripS(ring, candAbsS)) {
+          if (sp.bodyPlan === 'glider' || !isFaunaWindowStripS(ring, candAbsS)) {
             writeNormalizedTileS(
               herds.anchorTs0,
               herds.anchorS,
@@ -807,11 +800,11 @@ function steerResidentHerdsSeasonalAndBeckon(
     const uNorm = Math.max(-1, Math.min(1, (herds.anchorU[hIdx] as number) / safeHalfW));
     let targetS = baseMigS;
     const targetU = -uNorm * baseMigU * 0.65;
-    if (sp.bodyPlan !== 'glider' && optionBWindowPairCount(ring) > 0) {
+    if (sp.bodyPlan !== 'glider' && resolveFaunaOptionBBandPairs(ring) > 0) {
       const curAbsS =
         (herds.anchorTs0[hIdx] as number) * TILE_BASE_M + (herds.anchorS[hIdx] as number);
       const aheadAbsS = curAbsS + (targetS >= 0 ? 96 : -96);
-      if (isOneillWindowStripS(ring, aheadAbsS)) {
+      if (isFaunaWindowStripS(ring, aheadAbsS)) {
         targetS = -targetS;
       }
     }
@@ -937,14 +930,20 @@ export function stepFauna(world: World, dtS: number): void {
     if (hasValidLightConfig(ring.light)) {
       const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
       const absS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, C) : 0;
+      const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
+      const safeU = halfW > 0 ? Math.max(-halfW, Math.min(halfW, pos.u)) : 0;
       const tS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
-      lightAtInto(ring, absS, pos.u, tS, rt.lightSample, getArtificialRepairedMask(world));
-      const rawDot = rt.lightSample.sunDirLocal[2];
-      const vis = rt.lightSample.sunVisible;
-      if (Number.isFinite(rawDot) && Number.isFinite(vis)) {
-        rt.lastSunDotUp =
-          rawDot < 0 ? rawDot : vis >= 0.05 ? rawDot * vis : rawDot * vis - (1 - vis / 0.05);
-      } else {
+      try {
+        lightAtInto(ring, absS, safeU, tS, rt.lightSample, getArtificialRepairedMask(world));
+        const rawDot = rt.lightSample.sunDirLocal[2];
+        const vis = rt.lightSample.sunVisible;
+        if (Number.isFinite(rawDot) && Number.isFinite(vis)) {
+          rt.lastSunDotUp =
+            rawDot < 0 ? rawDot : vis >= 0.05 ? rawDot * vis : rawDot * vis - (1 - vis / 0.05);
+        } else {
+          rt.lastSunDotUp = 1;
+        }
+      } catch {
         rt.lastSunDotUp = 1;
       }
     } else {

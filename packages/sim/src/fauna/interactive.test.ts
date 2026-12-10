@@ -9,7 +9,10 @@ import { ECOLOGY_SIM_FLAG, stepEcologySim } from '../ecology/public.ts';
 import {
   FAUNA_BECKON_STANDOFF_M,
   getFaunaState,
+  isFaunaPosInOptionBWindow,
+  isFaunaRingSterile,
   queryNearbyFauna,
+  resolveFaunaOptionBBandPairs,
   SIM_FAUNA_FLAG,
   stepFauna,
   triggerFaunaCall,
@@ -130,6 +133,100 @@ describe('M3 Living Ring Interactive Non-Combat Herds & Seasonal Alignment (pack
         const herdS = windowCenterS + Math.cos(h.bearingRad) * h.distanceM;
         const pairPhase = floorMod(floorMod(herdS / C, 1) * pairs, 1);
         expect(pairPhase).toBeLessThan(0.5);
+      }
+    }
+  });
+
+  it('enforces defaulted oneill-banded-v1 Option B glass exclusion, overflow-safe ts0 wrap, and vacuum/wrecked biological sterility', () => {
+    const base = ringSpecFromName('m3-oneill-fauna-defaulted', cylinderPresets.islandThree).spec;
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const openRing = ringSpecFromName('m3-open-fauna', { ringClass: 'bishop' }).spec;
+
+    expect(resolveFaunaOptionBBandPairs(openRing)).toBe(0);
+    expect(resolveFaunaOptionBBandPairs({ ...oneillDefaulted, bands: 1 })).toBe(0);
+    expect(resolveFaunaOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveFaunaOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+
+    const C = oneillDefaulted.circumferenceM;
+    const windowCenterS = (3 * C) / 12; // Band 1 Window Strip center
+    const glassPos = {
+      ts0: Math.floor(windowCenterS / TILE_BASE_M),
+      s: windowCenterS - Math.floor(windowCenterS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 12,
+    };
+    const landCenterS = (1 * C) / 12; // Band 0 Land Strip center
+    const landPos = {
+      ts0: Math.floor(landCenterS / TILE_BASE_M),
+      s: landCenterS - Math.floor(landCenterS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 12,
+    };
+    const tiles = C / TILE_BASE_M;
+    const hugeTs0GlassPos = { ts0: tiles * 1e12 + glassPos.ts0, s: glassPos.s, u: 0, h: 12 };
+
+    expect(isFaunaPosInOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isFaunaPosInOptionBWindow(oneillDefaulted, hugeTs0GlassPos)).toBe(true);
+    expect(isFaunaPosInOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(isFaunaPosInOptionBWindow(oneillDefaulted, { ts0: Number.NaN, s: 0, u: 0, h: 0 })).toBe(
+      false,
+    );
+
+    // Defaulted oneill-banded-v1 (bands omitted) must keep all terrestrial/aquatic herds and
+    // materialized creatures off recessed glass strips, and refuse beckoning them onto glass.
+    const wDefaulted = createWorld([SIM_FAUNA_FLAG]);
+    wDefaulted.ring = oneillDefaulted;
+    wDefaulted.view.pos.ts0 = glassPos.ts0;
+    wDefaulted.view.pos.s = glassPos.s;
+    wDefaulted.view.pos.u = 0;
+    wDefaulted.view.pos.h = 12;
+    stepFauna(wDefaulted, 1 / 60);
+
+    const snap = getFaunaState(wDefaulted);
+    expect(snap).not.toBeNull();
+    if (snap?.catalog) {
+      for (let i = 0; i < snap.creatures.count; i++) {
+        const sp = snap.catalog.species[snap.creatures.speciesId[i] as number];
+        if (!sp || sp.bodyPlan === 'glider') continue;
+        const cPos = {
+          ts0: snap.creatures.ts0[i] as number,
+          s: snap.creatures.s[i] as number,
+          u: snap.creatures.u[i] as number,
+          h: snap.creatures.h[i] as number,
+        };
+        expect(isFaunaPosInOptionBWindow(oneillDefaulted, cPos)).toBe(false);
+      }
+    }
+    triggerFaunaCall(wDefaulted, glassPos, 'beckon', 400);
+    for (const h of queryNearbyFauna(wDefaulted, 32)) {
+      if (h.bodyPlan !== 'glider') {
+        expect(h.beckoned).toBe(false);
+      }
+    }
+
+    // Airless vacuum rings & wrecked hulks must suppress all biological fauna while still
+    // permitting autonomous Builder 'construct' patrol drones.
+    const vacuumRing = { ...openRing, atmosphere: { ...openRing.atmosphere, density: 0 } };
+    const wreckedRing = { ...openRing, condition: 'wrecked' as const };
+    expect(isFaunaRingSterile(openRing)).toBe(false);
+    expect(isFaunaRingSterile(vacuumRing)).toBe(true);
+    expect(isFaunaRingSterile(wreckedRing)).toBe(true);
+
+    for (const sterileSpec of [vacuumRing, wreckedRing]) {
+      const wSterile = createWorld([SIM_FAUNA_FLAG]);
+      wSterile.ring = sterileSpec;
+      wSterile.view.pos.ts0 = 20;
+      wSterile.view.pos.s = 16;
+      wSterile.view.pos.u = 0;
+      wSterile.view.pos.h = 12;
+      stepFauna(wSterile, 1 / 60);
+      for (const h of queryNearbyFauna(wSterile, 32)) {
+        expect(h.bodyPlan).toBe('construct');
       }
     }
   });
