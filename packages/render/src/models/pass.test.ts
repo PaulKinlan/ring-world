@@ -775,4 +775,37 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(pass.stats.drawsLit).toBeGreaterThan(0);
     pass.destroy();
   });
+
+  it('falls back to synchronous createRenderPipeline and skips writes when no render pass encoder is available', async () => {
+    const gpu = makeMockGpu();
+    const createRenderPipeline = vi.fn(() => ({}) as GPURenderPipeline);
+    const syncDevice = {
+      ...gpu.device,
+      createRenderPipelineAsync: undefined,
+      createRenderPipeline,
+    } as unknown as GPUDevice;
+
+    const model = makeUnitTriangleModel();
+    const pass = new ModelPass({ getModel: () => model });
+    await pass.init(syncDevice, RING);
+    expect(createRenderPipeline.mock.calls.length).toBeGreaterThan(0);
+    pass.setInstances(packInstances(4), 4);
+    const writesBeforeEncode = gpu.writes.length;
+
+    // No sharedColorPass.encoder and no encoder.beginRenderPass -> skip before #prepare / writeBuffer.
+    const noPassCtx = gpu.makeCtx({ frameSeq: 1 });
+    (noPassCtx as { encoder: unknown }).encoder = {};
+    pass.encode(noPassCtx);
+    expect(gpu.writes).toHaveLength(writesBeforeEncode);
+    expect(gpu.standaloneDescs).toHaveLength(0);
+
+    // sharedColorPass without .encoder -> fall back to standalone beginRenderPass cleanly.
+    const partialSharedCtx = gpu.makeCtx({ frameSeq: 2, sharedHasDepth: true });
+    (partialSharedCtx.sharedColorPass as unknown as { encoder?: unknown }).encoder = undefined;
+    pass.encode(partialSharedCtx);
+    expect(gpu.standaloneDescs).toHaveLength(1);
+    expect(gpu.sharedCalls).toHaveLength(0);
+    expect(gpu.writes.length).toBeGreaterThan(0);
+    pass.destroy();
+  });
 });

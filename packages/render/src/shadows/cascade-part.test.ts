@@ -1,42 +1,37 @@
 import { emptyViewState } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CascadeShadowPart } from './cascade-part.ts';
 import { registerShadowCaster } from './casters.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 
-// Minimal WebGPU constants so unit tests run in Node without a browser.
-const g = globalThis as unknown as {
-  GPUBufferUsage?: Record<string, number>;
-  GPUTextureUsage?: Record<string, number>;
-  GPUShaderStage?: Record<string, number>;
-};
-if (!g.GPUBufferUsage) {
-  g.GPUBufferUsage = {
+// Minimal WebGPU constants so unit tests run in Node without a browser or cross-file leakage.
+beforeAll(() => {
+  vi.stubGlobal('GPUBufferUsage', {
     COPY_SRC: 0x0004,
     COPY_DST: 0x0008,
     VERTEX: 0x0020,
     UNIFORM: 0x0040,
     STORAGE: 0x0080,
-  };
-}
-if (!g.GPUTextureUsage) {
-  g.GPUTextureUsage = {
+  });
+  vi.stubGlobal('GPUTextureUsage', {
     COPY_SRC: 0x01,
     COPY_DST: 0x02,
     TEXTURE_BINDING: 0x04,
     STORAGE_BINDING: 0x08,
     RENDER_ATTACHMENT: 0x10,
-  };
-}
-if (!g.GPUShaderStage) {
-  g.GPUShaderStage = {
+  });
+  vi.stubGlobal('GPUShaderStage', {
     VERTEX: 0x1,
     FRAGMENT: 0x2,
     COMPUTE: 0x4,
-  };
-}
+  });
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 function createMockDevice() {
   let writeBufferCalls = 0;
