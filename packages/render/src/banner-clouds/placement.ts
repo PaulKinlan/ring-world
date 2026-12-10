@@ -1,6 +1,6 @@
 // Deterministic concentric summit probe, warm-frame 0-probe cache, live wind alignment,
 // O'Neill Option B window-strip exclusion, and zero-allocation instance packing for `?flags=banner-clouds`.
-import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import {
@@ -37,8 +37,30 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function isWreckedRing(ring: RingSpec): boolean {
+  if ((ring as RingSpec & { wrecked?: unknown }).wrecked === true) return true;
   const cond = (ring as RingSpec & { condition?: unknown }).condition;
-  return cond === 'wrecked';
+  return typeof cond === 'string' && cond.trim().toLowerCase() === 'wrecked';
+}
+
+function seedLow32(seed: bigint | number | undefined): number {
+  if (typeof seed === 'bigint') return Number(BigInt.asUintN(32, seed)) >>> 0;
+  if (typeof seed === 'number' && Number.isFinite(seed)) return Math.trunc(seed) >>> 0;
+  return 0x6a09e667;
+}
+
+/** Overflow-safe wrapped circumferential position in `[0, circumferenceM)` (`-0 -> 0`). */
+export function wrapBannerCloudsAbsS(
+  view: Readonly<Pick<ViewState, 'ts0' | 's'>> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!view || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  const s = Number.isFinite(view.s) ? view.s : 0;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(ts0Mod * tileMod + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 function hashCell01(seedLo: number, ci: number, cj: number, salt: number): number {
@@ -63,7 +85,7 @@ export function resolveBannerWindInto(
   overrideDirRad?: number,
 ): BannerWindVector {
   const density = finiteOr(ring.atmosphere?.density, 1);
-  const seedLo = Number(BigInt.asUintN(32, ring.seed));
+  const seedLo = seedLow32(ring.seed);
   const baseDirRad =
     overrideDirRad !== undefined && Number.isFinite(overrideDirRad)
       ? overrideDirRad
@@ -104,6 +126,7 @@ export function isBannerCloudInOneillWindow(
   sPeakM: number,
   sTipM: number,
 ): boolean {
+  if (!ring || !Number.isFinite(sPeakM) || !Number.isFinite(sTipM)) return false;
   const pairs = windowBandPairCount(ring);
   if (pairs < 1) return false;
   const circM = ring.circumferenceM;
@@ -116,23 +139,24 @@ export function isBannerCloudInOneillWindow(
   const sMid = floorMod((sPeakM + sTipM) * 0.5 * invC, 1);
   return (
     isOneillWindowStrip(ring, s1) ||
-    isOneillWindowStrip(ring, s1 - eps) ||
-    isOneillWindowStrip(ring, s1 + eps) ||
+    isOneillWindowStrip(ring, floorMod(s1 - eps, 1)) ||
+    isOneillWindowStrip(ring, floorMod(s1 + eps, 1)) ||
     isOneillWindowStrip(ring, sMid) ||
     isOneillWindowStrip(ring, s2) ||
-    isOneillWindowStrip(ring, s2 - eps) ||
-    isOneillWindowStrip(ring, s2 + eps)
+    isOneillWindowStrip(ring, floorMod(s2 - eps, 1)) ||
+    isOneillWindowStrip(ring, floorMod(s2 + eps, 1))
   );
 }
 
 /** Shortest signed wrap-safe distance `(targetS - camS)` around a ring of circumference `circM`. */
 export function shortestDeltaS(targetS: number, camS: number, circM: number): number {
+  if (!Number.isFinite(targetS) || !Number.isFinite(camS)) return 0;
   let d = targetS - camS;
   if (Number.isFinite(circM) && circM > 0) {
     const half = circM * 0.5;
     d = floorMod(d + half, circM) - half;
   }
-  return d;
+  return d === 0 ? 0 : d;
 }
 
 interface CachedSummitPlume {
@@ -217,7 +241,7 @@ export class BannerCloudsCellCache {
   readonly #map = new Map<number, CachedSummitPlume>();
   #ringIdentity = '';
   #hasScalarContext = false;
-  #seed = 0n;
+  #seed: bigint | number = 0n;
   #generator = '';
   #ends = 'rim';
   #bands = 0;
@@ -249,7 +273,7 @@ export class BannerCloudsCellCache {
   }
 
   syncParams(
-    seed: bigint,
+    seed: bigint | number,
     generator: string,
     ends: string,
     bands: number,
@@ -383,24 +407,51 @@ export function packBannerCloudsInto(
     );
   }
 
-  const cellSize = opts.cellSizeM ?? BANNER_CLOUDS_CELL_SIZE_M;
-  const gridRadius = opts.gridRadius ?? BANNER_CLOUDS_GRID_RADIUS;
-  const maxInstances = Math.min(
-    opts.maxInstances ?? BANNER_CLOUDS_MAX_INSTANCES,
-    Math.floor(out.length / BANNER_CLOUDS_INSTANCE_FLOATS),
-  );
-  const probeStep = opts.probeStepM ?? Math.max(24, cellSize * 0.34);
-  const minSummitM = opts.minSummitM ?? BANNER_CLOUDS_MIN_SUMMIT_M;
-  const minProminenceM = opts.minProminenceM ?? BANNER_CLOUDS_MIN_PROMINENCE_M;
+  const rawCell = opts.cellSizeM;
+  const cellSize =
+    typeof rawCell === 'number' && Number.isFinite(rawCell) && rawCell >= 16
+      ? rawCell
+      : BANNER_CLOUDS_CELL_SIZE_M;
+  const rawRadius = opts.gridRadius;
+  const gridRadius =
+    typeof rawRadius === 'number' && Number.isFinite(rawRadius)
+      ? Math.max(1, Math.min(20, Math.floor(rawRadius)))
+      : BANNER_CLOUDS_GRID_RADIUS;
+  const outCapacity = Math.floor(out.length / BANNER_CLOUDS_INSTANCE_FLOATS);
+  const rawMax = opts.maxInstances;
+  const reqMax =
+    typeof rawMax === 'number' && Number.isFinite(rawMax)
+      ? Math.max(0, Math.floor(rawMax))
+      : BANNER_CLOUDS_MAX_INSTANCES;
+  const maxInstances = Math.min(reqMax, outCapacity);
+  if (maxInstances <= 0) {
+    return writeBannerCloudsResult(
+      cache.result,
+      'no-summits',
+      0,
+      false,
+      0,
+      wind.speedMps,
+      wind.dirS,
+      wind.dirU,
+    );
+  }
+  const rawProbe = opts.probeStepM;
+  const probeStep =
+    typeof rawProbe === 'number' && Number.isFinite(rawProbe) && rawProbe > 0
+      ? rawProbe
+      : Math.max(24, cellSize * 0.34);
+  const minSummitM = finiteOr(opts.minSummitM, BANNER_CLOUDS_MIN_SUMMIT_M);
+  const minProminenceM = finiteOr(opts.minProminenceM, BANNER_CLOUDS_MIN_PROMINENCE_M);
   const offsets = cache.getOffsets(gridRadius);
 
   const circM = ring.circumferenceM;
   const halfW = ring.widthM * 0.5;
   const circCells = Math.max(1, Math.round(circM / cellSize));
-  const seedLo = Number(BigInt.asUintN(32, ring.seed));
+  const seedLo = seedLow32(ring.seed);
   const windBucket = Math.round(wind.dirRad * 100);
   cache.syncParams(
-    ring.seed,
+    ring.seed ?? 0n,
     ring.generator ?? '',
     ring.ends ?? 'rim',
     ring.bands ?? 0,

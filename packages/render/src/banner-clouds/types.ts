@@ -96,4 +96,5 @@ export interface BannerCloudsPassStats {
   lastCoalesced: boolean;
   lastSkipReason: BannerCloudsSkipReason;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }

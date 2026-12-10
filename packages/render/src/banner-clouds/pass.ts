@@ -6,9 +6,9 @@
 // warm-frame 0-probe per-cell cache, zero per-frame allocations, stale `#initToken` guard,
 // exact 0-byte `reducedMotion` freeze, and strict 0-draw fast-skips.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -23,6 +23,7 @@ import {
   BannerCloudsCellCache,
   defaultBannerCloudsHeightSampler,
   packBannerCloudsInto,
+  wrapBannerCloudsAbsS,
 } from './placement.ts';
 import {
   BANNER_CLOUDS_FLAG,
@@ -110,9 +111,17 @@ export class BannerCloudsPass implements RenderPass {
   readonly #cache = new BannerCloudsCellCache();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(BANNER_CLOUDS_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(this.#uniforms.buffer);
+  readonly #lastUploadedUniformWords = new Uint32Array(BANNER_CLOUDS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #instances = new Float32Array(
     BANNER_CLOUDS_MAX_INSTANCES * BANNER_CLOUDS_INSTANCE_FLOATS,
   );
+  readonly #instanceWords = new Uint32Array(this.#instances.buffer);
+  readonly #lastUploadedInstanceWords = new Uint32Array(
+    BANNER_CLOUDS_MAX_INSTANCES * BANNER_CLOUDS_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceCount = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -139,6 +148,7 @@ export class BannerCloudsPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(opts: BannerCloudsPassOptions = {}) {
@@ -193,16 +203,14 @@ export class BannerCloudsPass implements RenderPass {
     this.#destroyed = false;
     this.#destroyResources();
     this.#device = null;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
 
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'banner-clouds.f16' : 'banner-clouds.f32',
-        code: hasF16 ? BANNER_CLOUDS_SHADER_F16_WGSL : BANNER_CLOUDS_SHADER_WGSL,
-      });
+      const wantsF16 = device.features?.has('shader-f16') === true;
 
       const layout = device.createBindGroupLayout({
         label: 'banner-clouds.bgl',
@@ -224,39 +232,67 @@ export class BannerCloudsPass implements RenderPass {
           },
         ],
       });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
 
-      const pipeline = await device.createRenderPipelineAsync({
-        label: 'banner-clouds.pipeline',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
+      const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'banner-clouds.f16' : 'banner-clouds.f32',
+          code: f16 ? BANNER_CLOUDS_SHADER_F16_WGSL : BANNER_CLOUDS_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'banner-clouds.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#initToken !== token || this.#destroyed) throw err;
+        usedF16 = false;
+        pipeline = await compilePipeline(false);
+      }
 
       if (this.#initToken !== token || this.#destroyed) {
         return;
@@ -273,13 +309,20 @@ export class BannerCloudsPass implements RenderPass {
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(uniformBuffer);
+        safeDestroy(instanceBuffer);
+        return;
+      }
+
       this.#device = device;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
-      this.#usedF16 = hasF16;
-      this.#stats.usedF16 = hasF16;
+      this.#usedF16 = usedF16;
+      this.#stats.usedF16 = usedF16;
+      this.#stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(instanceBuffer);
@@ -291,6 +334,15 @@ export class BannerCloudsPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
@@ -306,16 +358,13 @@ export class BannerCloudsPass implements RenderPass {
       !this.#layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce && !hasStandalone)
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -330,7 +379,7 @@ export class BannerCloudsPass implements RenderPass {
       override?.strength !== undefined && Number.isFinite(override.strength)
         ? clamp(override.strength, 0, 1)
         : 1;
-    const camAbsS = absS(ctx.view);
+    const camAbsS = wrapBannerCloudsAbsS(ctx.view, ring.circumferenceM);
     const packOpts = ctx.quality === 'low' ? this.#packOptsLow : this.#packOptsHigh;
 
     const packed = packBannerCloudsInto(
@@ -355,28 +404,42 @@ export class BannerCloudsPass implements RenderPass {
       return;
     }
 
-    const lightTimeS = ctx.timeS ?? ctx.view.timeS;
+    const rawLightTime = ctx.view.timeS ?? ctx.timeS;
+    const lightTimeS = Number.isFinite(rawLightTime) ? rawLightTime : 0;
+    const rawAnimClock = ctx.timeS ?? ctx.view.timeS;
     const rawAnimTimeS =
       override?.timeS !== undefined && Number.isFinite(override.timeS)
         ? override.timeS
-        : lightTimeS;
+        : Number.isFinite(rawAnimClock)
+          ? rawAnimClock
+          : 0;
     const reduced = override?.reducedMotion ?? this.#reducedMotion;
-    const animTimeS = reduced ? 0 : rawAnimTimeS % 3_600;
+    const wrappedTimeS = reduced ? 0 : floorMod(rawAnimTimeS, 3_600);
+    const animTimeS = wrappedTimeS === 0 ? 0 : wrappedTimeS;
 
     lightAtInto(ring, camAbsS, ctx.view.u, lightTimeS, this.#lightSample);
-    const sunVis =
+    const rawSunVis =
       override?.sunVisible !== undefined && Number.isFinite(override.sunVisible)
-        ? clamp(override.sunVisible, 0, 1)
-        : clamp(this.#lightSample.sunVisible, 0, 1);
-    const skyLight =
+        ? override.sunVisible
+        : this.#lightSample.sunVisible;
+    const sunVis = Number.isFinite(rawSunVis) ? clamp(rawSunVis, 0, 1) : 0;
+    const rawSkyLight =
       override?.skyLight !== undefined && Number.isFinite(override.skyLight)
-        ? clamp(override.skyLight, 0, 1)
-        : clamp(this.#lightSample.skyLight, 0, 1);
+        ? override.skyLight
+        : this.#lightSample.skyLight;
+    const skyLight = Number.isFinite(rawSkyLight) ? clamp(rawSkyLight, 0, 1) : 0.65;
     const sunDir = this.#lightSample.sunDirLocal;
+    const sunXRaw = Number.isFinite(sunDir?.[0]) ? (sunDir?.[0] ?? 1) : 1;
+    const sunYRaw = Number.isFinite(sunDir?.[1]) ? (sunDir?.[1] ?? 0) : 0;
+    const sunZRaw = Number.isFinite(sunDir?.[2]) ? (sunDir?.[2] ?? 0.35) : 0.35;
+    const sunLen = Math.hypot(sunXRaw, sunYRaw, sunZRaw);
+    const sunX = sunLen > 1e-5 ? sunXRaw / sunLen : 1;
+    const sunY = sunLen > 1e-5 ? sunYRaw / sunLen : 0;
+    const sunZ = sunLen > 1e-5 ? sunZRaw / sunLen : 0.35;
     const sunElevRad =
       override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad)
         ? override.sunElevRad
-        : Math.asin(clamp(sunDir[2] ?? 0.3, -1, 1));
+        : Math.asin(clamp(sunZ, -1, 1));
 
     // Smooth twilight/golden-hour alpenglow warmth on summit banner plumes when the star is low.
     const twilight = clamp(1 - (sunElevRad + 0.04) / 0.28, 0, 1);
@@ -405,19 +468,53 @@ export class BannerCloudsPass implements RenderPass {
     this.#uniforms[10] = shadeB;
     this.#uniforms[11] = 0;
     // vec4[3]: unit sunDir.xyz, reserved
-    this.#uniforms[12] = sunDir[0] ?? 1;
-    this.#uniforms[13] = sunDir[1] ?? 0;
-    this.#uniforms[14] = sunDir[2] ?? 0.35;
+    this.#uniforms[12] = sunX;
+    this.#uniforms[13] = sunY;
+    this.#uniforms[14] = sunZ;
     this.#uniforms[15] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * BANNER_CLOUDS_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < BANNER_CLOUDS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#lastUploadedUniformWords[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+      this.#lastUploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += BANNER_CLOUDS_UNIFORM_BYTES;
+    }
+
+    const activeWords = packed.visibleCount * BANNER_CLOUDS_INSTANCE_FLOATS;
+    let instancesChanged = this.#lastUploadedInstanceCount !== packed.visibleCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < activeWords; i++) {
+        if (this.#instanceWords[i] !== this.#lastUploadedInstanceWords[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      const byteLen = packed.visibleCount * BANNER_CLOUDS_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        byteLen,
+      );
+      for (let i = 0; i < activeWords; i++) {
+        this.#lastUploadedInstanceWords[i] = this.#instanceWords[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = packed.visibleCount;
+      uploadedBytes += byteLen;
+    }
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -432,8 +529,7 @@ export class BannerCloudsPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -451,11 +547,7 @@ export class BannerCloudsPass implements RenderPass {
       this.#stats.lastCoalesced = true;
       this.#stats.lastSkipReason = 'ok';
       this.#stats.usedF16 = this.#usedF16;
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.#recordSkip('uninitialized', false, 0);
+      this.#stats.lastUploadedBytes = uploadedBytes;
       return;
     }
 
@@ -490,6 +582,7 @@ export class BannerCloudsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -502,6 +595,8 @@ export class BannerCloudsPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.cacheHit = false;
@@ -509,6 +604,7 @@ export class BannerCloudsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: BannerCloudsSkipReason, cacheHit: boolean, probes: number): void {
@@ -518,6 +614,7 @@ export class BannerCloudsPass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {

@@ -198,6 +198,7 @@ describe('BannerCloudsPass (WebGPU, ?flags=banner-clouds)', () => {
     });
     const rm2 = await captureFrame(renderer);
     expect(maxByteDiff(rm1.rgba, rm2.rgba)).toBe(0);
+    expect(pass.lastStats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 4. Calm wind & airless vacuum -> strict 0-draw & exact 0 px

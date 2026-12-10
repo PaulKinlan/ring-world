@@ -6,6 +6,7 @@ import createLenticularCapsPass, {
   buildLenticularCapsShaderWgsl,
   flag,
   LENTICULAR_CAPS_PASS_ORDER,
+  LENTICULAR_CAPS_SHADER_F16_WGSL,
   LENTICULAR_CAPS_SHADER_WGSL,
   LENTICULAR_VERTS_PER_TIER,
   LenticularCapsPass,
@@ -21,6 +22,7 @@ import {
   type LenticularCapsSkipReason,
   type LenticularHeightSampler,
   packLenticularCapsInto,
+  wrapLenticularCapsAbsS,
 } from './placement.ts';
 
 function makeView(overrides: Partial<FrameContext['view']> = {}): FrameContext['view'] {
@@ -432,6 +434,161 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
 
+    pass.destroy();
+  });
+
+  it('hardens wrapLenticularCapsAbsS at ts0=1e305, trimmed wrecked & numeric seed, negative timeS, Metal-3 HDR cap, f16->f32 fallback, pre-writeBuffer guard, and 0-byte upload dedup', async () => {
+    const ring = debugRing();
+    const circ = ring.circumferenceM;
+
+    const hugeWrapped = wrapLenticularCapsAbsS({ ts0: 1e305, s: 99.5 }, circ);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(circ);
+    expect(Object.is(wrapLenticularCapsAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+
+    const scratch = createLenticularCapsScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as LenticularCapsSkipReason,
+      peakCount: 0,
+      tierCount: 0,
+      cacheHit: false,
+      probes: 0,
+    };
+    const daySun = { sunDir: [0.4, 0.2, 0.88] as const, sunVisible: 1 };
+    expect(
+      packLenticularCapsInto(
+        scratch,
+        { ...ring, condition: '  WRecked ' as never },
+        makeView(),
+        12,
+        false,
+        alpinePeaksSampler,
+        daySun,
+        res,
+      ).reason,
+    ).toBe('wrecked');
+    expect(
+      packLenticularCapsInto(
+        scratch,
+        { ...ring, wrecked: true } as RingSpec,
+        makeView(),
+        12,
+        false,
+        alpinePeaksSampler,
+        daySun,
+        res,
+      ).reason,
+    ).toBe('wrecked');
+    expect(isLenticularInOneillWindow(ring, Number.NaN, 280)).toBe(false);
+
+    const negTimeRes = packLenticularCapsInto(
+      scratch,
+      { ...ring, seed: 12345 as unknown as bigint },
+      makeView({ ts0: 1e305 }),
+      -25,
+      false,
+      alpinePeaksSampler,
+      daySun,
+      res,
+    );
+    expect(negTimeRes.skip).toBe(false);
+    expect(scratch.uniforms[0]).toBeCloseTo(3575, 4);
+
+    // Static Metal-3 WGSL safety: offscreen cull, safeLenticularUnit, clampLenticularHdr, zero bare normalize/self-equality.
+    expect(LENTICULAR_CAPS_SHADER_F16_WGSL).toBe(buildLenticularCapsShaderWgsl(true));
+    for (const src of [LENTICULAR_CAPS_SHADER_WGSL, LENTICULAR_CAPS_SHADER_F16_WGSL]) {
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).toContain('fn safeLenticularUnit');
+      expect(src).toContain('fn clampLenticularHdr');
+      expect(src).toContain('cap / max(peak, 1e-6)');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+      expect(src).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
+    }
+
+    // shader-f16 -> f32 compile fallback, pre-writeBuffer standalone guard, coalesced-without-standalone, and 0-byte dedup.
+    const compiledCodes: string[] = [];
+    let attempt = 0;
+    const writeBuffer = vi.fn();
+    const fallbackDevice = {
+      features: { has: (feat: string) => feat === 'shader-f16' },
+      createShaderModule: vi.fn(({ code }: { code: string }) => {
+        compiledCodes.push(code);
+        return { code } as unknown as GPUShaderModule;
+      }),
+      createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+      createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+      createRenderPipelineAsync: vi.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('simulated-f16-error');
+        return {} as GPURenderPipeline;
+      }),
+      createRenderPipeline: vi.fn(() => {
+        if (attempt === 1) throw new Error('simulated-f16-sync-error');
+        return {} as GPURenderPipeline;
+      }),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+      createBindGroup: vi.fn(() => ({}) as unknown as GPUBindGroup),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new LenticularCapsPass({ heightSampler: alpinePeaksSampler });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(compiledCodes.length).toBe(2);
+    expect(compiledCodes[0]).toContain('enable f16;');
+    expect(compiledCodes[1]).not.toContain('enable f16;');
+    pass.setDebugOverride(daySun);
+
+    // Missing standalone beginRenderPass skips BEFORE any writeBuffer!
+    pass.encode({
+      view: makeView({ ts0: 1e305 }),
+      width: 1920,
+      height: 1080,
+      timeS: 12,
+      frameUniforms: {} as GPUBuffer,
+      encoder: {} as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(0);
+
+    // Coalesced draw works without standalone views; steady-state reducedMotion uploads 0 bytes!
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const frameUniforms = {} as GPUBuffer;
+    pass.setReducedMotion(true);
+    pass.encode({
+      view: makeView({ ts0: 1e305 }),
+      width: 1920,
+      height: 1080,
+      timeS: 10,
+      frameUniforms,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    writeBuffer.mockClear();
+    pass.encode({
+      view: makeView({ ts0: 1e305 }),
+      width: 1920,
+      height: 1080,
+      timeS: 999,
+      frameUniforms,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(0);
     pass.destroy();
   });
 });

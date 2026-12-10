@@ -3,14 +3,7 @@
 // Works across any pluggable world generator via injectable `LenticularHeightSampler`, strictly
 // excludes O'Neill Option B glass window strips (`bands >= 2`), clamps safely below `0.55 * R`
 // on closed cylinders, and fast-skips airless, wrecked, or flat/ocean frames with 0 GPU work.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -84,7 +77,7 @@ export interface LenticularCapsScratch {
   readonly peakDist2: Float64Array;
   peakCount: number;
   cachedRing: Readonly<RingSpec> | null;
-  cachedRingSeed: bigint;
+  cachedRingSeed: bigint | number;
   cachedRingCirc: number;
   cachedRingBands: number;
   cachedSampler: LenticularHeightSampler | null;
@@ -148,12 +141,40 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/** Overflow-safe wrapped circumferential position in `[0, circumferenceM)` (`-0 -> 0`). */
+export function wrapLenticularCapsAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(ts0Mod * tileMod + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+function isLenticularWrecked(ring: Readonly<RingSpec> | null | undefined): boolean {
+  if (!ring || typeof ring !== 'object') return false;
+  if ((ring as { wrecked?: unknown }).wrecked === true) return true;
+  return typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked';
+}
+
+function seedLow32(seed: bigint | number | undefined): number {
+  if (typeof seed === 'bigint') return Number(BigInt.asUintN(32, seed)) >>> 0;
+  if (typeof seed === 'number' && Number.isFinite(seed)) return Math.trunc(seed) >>> 0;
+  return 0x6a09e667;
+}
+
 function wrapDeltaS(fromS: number, toS: number, circM: number): number {
+  if (!Number.isFinite(fromS) || !Number.isFinite(toS)) return 0;
   let d = toS - fromS;
-  if (circM > 0) {
+  if (Number.isFinite(circM) && circM > 0) {
     d = floorMod(d + circM * 0.5, circM) - circM * 0.5;
   }
-  return d;
+  return d === 0 ? 0 : d;
 }
 
 function cellHash(ix: number, iz: number, seedLo: number): number {
@@ -180,16 +201,18 @@ export function isLenticularInOneillWindow(
   worldS: number,
   footprintM = 280,
 ): boolean {
+  if (!ring || !Number.isFinite(worldS)) return false;
   const pairs = windowBandPairCount(ring);
   if (pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return false;
+  const safeFootprint = Number.isFinite(footprintM) ? Math.max(0, footprintM) : 0;
   const sNorm = floorMod(worldS / circ, 1);
-  const marginNorm = footprintM / circ + 0.015 / (2 * pairs);
+  const marginNorm = safeFootprint / circ + 0.015 / (2 * pairs);
   return (
     isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, sNorm - marginNorm) ||
-    isOneillWindowStrip(ring, sNorm + marginNorm)
+    isOneillWindowStrip(ring, floorMod(sNorm - marginNorm, 1)) ||
+    isOneillWindowStrip(ring, floorMod(sNorm + marginNorm, 1))
   );
 }
 
@@ -224,7 +247,7 @@ function rebuildPeakCache(
   const peakFloorM = computeLenticularPeakFloorM(ring);
   const marginU = 320;
   const maxU = Math.max(0, halfW - marginU);
-  const seedLo = Number(BigInt.asUintN(32, ring.seed ?? 0n));
+  const seedLo = seedLow32(ring.seed);
   const totalCellsS = circ > 0 ? Math.max(1, Math.round(circ / LENTICULAR_CAPS_CELL_M)) : 0;
   const probeStepM = 220;
 
@@ -411,7 +434,7 @@ export function packLenticularCapsInto(
 
   if (!ring || !view) return resultOut;
 
-  if (ring.condition === 'wrecked') {
+  if (isLenticularWrecked(ring)) {
     resultOut.reason = 'wrecked';
     return resultOut;
   }
@@ -422,11 +445,16 @@ export function packLenticularCapsInto(
     return resultOut;
   }
 
-  const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = absS(view);
-  const camU = Number.isFinite(view.u) ? view.u : 0;
   const circ = ring.circumferenceM;
-  const wrappedCamS = circ > 0 ? floorMod(camS, circ) : camS;
+  const widthM = ring.widthM;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(widthM) || widthM <= 0) {
+    resultOut.reason = 'no-peaks';
+    return resultOut;
+  }
+
+  const safeTime = Number.isFinite(timeS) ? timeS : 0;
+  const wrappedCamS = wrapLenticularCapsAbsS(view, circ);
+  const camU = Number.isFinite(view.u) ? view.u : 0;
   const cellS = Math.floor(wrappedCamS / LENTICULAR_CAPS_CELL_M);
   const cellU = Math.floor(camU / LENTICULAR_CAPS_CELL_M);
   const bands = windowBandPairCount(ring);
@@ -487,7 +515,7 @@ export function packLenticularCapsInto(
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
     skyLight = clamp(override.skyLight ?? Math.max(0.2, sunVis), 0.08, 1);
   } else {
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    lightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];
@@ -585,7 +613,8 @@ export function packLenticularCapsInto(
 
   const u = scratch.uniforms;
   // vec4[0]: animTimeS (0 when reducedMotion), motionScale (0 or 1), maxAlpha (0.42), alpenglow
-  u[0] = reducedMotion ? 0 : safeTime % 3600;
+  const wrappedTime = reducedMotion ? 0 : floorMod(safeTime, 3600);
+  u[0] = wrappedTime === 0 ? 0 : wrappedTime;
   u[1] = reducedMotion ? 0 : 1;
   u[2] = LENTICULAR_CAPS_MAX_ALPHA;
   u[3] = alpenglow;
