@@ -4,7 +4,7 @@
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
 import { floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
-import { isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { isCleanViewActive } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   buildFieldGuideNoteText,
@@ -1182,8 +1182,7 @@ export function attachFieldGuide(
           ke.altKey ||
           ke.ctrlKey ||
           ke.metaKey ||
-          ke.shiftKey ||
-          isEditableKeyTarget(ke, doc)
+          ke.shiftKey
         ) {
           return;
         }
