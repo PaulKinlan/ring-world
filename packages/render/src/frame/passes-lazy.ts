@@ -1,0 +1,224 @@
+// Lazy pass discovery for the production Render Worker (#4765 Slice #1):
+// Replaces eager `import.meta.glob("../*/pass.ts", { eager: true })` on the renderer boot
+// path with lightweight static `id -> { flag, supersededBy }` metadata + non-eager dynamic
+// `import()` loaders so dormant optional passes stay in split on-demand chunks off bare `/`.
+//
+// Parity with every `src/*/pass.ts` on disk is enforced statically by `passes-lazy.test.ts`.
+import type { RingSpec } from '@arcward/core';
+import {
+  enabledLazyPasses,
+  isPassEnabled,
+  type LazyPassEntry,
+  type PassEntry,
+  type PassMeta,
+  type PassModule,
+} from './pass-filter.ts';
+
+export { enabledLazyPasses, isPassEnabled, type LazyPassEntry, type PassMeta };
+
+/**
+ * Static flag and supersession metadata for every `src/<id>/pass.ts` module in `@arcward/render`.
+ * Kept in strict 1:1 parity with on-disk `pass.ts` exports by `passes-lazy.test.ts`.
+ */
+export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
+  'airglow-limb': { flag: 'airglow-limb' },
+  'alpine-spindrift': { flag: 'alpine-spindrift' },
+  ambient: { flag: 'render-ambient' },
+  'anticrepuscular-rays': { flag: 'anticrepuscular-rays' },
+  'arch-earthshine': { flag: 'arch-earthshine' },
+  'arch-optics': { flag: 'arch-optics' },
+  'arch-sunbeams': { flag: 'arch-sunbeams' },
+  artifacts: { flag: 'physical-artifacts' },
+  'atmo-hifi-apply': { flag: 'atmo-hifi' },
+  atmosphere: { flag: 'render-atmosphere', supersededBy: ['atmo-hifi'] },
+  'atmosphere-hifi': { flag: 'atmo-hifi' },
+  avatars: { flag: 'explorer-avatars' },
+  'axial-beams': { flag: 'axial-beams' },
+  'banner-clouds': { flag: 'banner-clouds' },
+  'blossom-drift': { flag: 'blossom-drift' },
+  'brash-ice': { flag: 'brash-ice' },
+  'builders-gate': { flag: 'builders-gate' },
+  building: { flag: 'building' },
+  'caldera-glow': { flag: 'caldera-glow' },
+  'canopy-mist': { flag: 'canopy-mist' },
+  'canopy-spores': { flag: 'canopy-spores' },
+  'canyon-shimmer': { flag: 'canyon-shimmer' },
+  'canyon-swifts': { flag: 'canyon-swifts' },
+  'caves-lighting': { flag: 'caves-lighting' },
+  'chord-arc': { flag: 'chord-arc' },
+  'circumzenithal-arc': { flag: 'circumzenithal-arc' },
+  'cirrus-wisps': { flag: 'cirrus-wisps' },
+  'cliff-spray': { flag: 'cliff-spray' },
+  'cloud-glories': { flag: 'cloud-glories' },
+  'cloud-glory': { flag: 'cloud-glory' },
+  'cloud-lightning': { flag: 'cloud-lightning' },
+  'cloud-virga': { flag: 'cloud-virga' },
+  clouds: { flag: 'render-clouds' },
+  'coastal-surf': { flag: 'coastal-surf' },
+  'contact-shadows': { flag: 'render-shadows' },
+  craft: { flag: 'craft' },
+  'craft-boost-gates': { flag: 'craft-boost-gates' },
+  'craft-ghost': { flag: 'craft-ghost' },
+  'craft-slipstream': { flag: 'craft-slipstream' },
+  'craft-sonic-cone': { flag: 'craft-sonic-cone' },
+  'cylinder-cityglow': { flag: 'cylinder-cityglow' },
+  debug: { flag: 'debug-grid' },
+  'diamond-dust': { flag: 'diamond-dust' },
+  digging: { flag: 'digging' },
+  'dune-saltation': { flag: 'dune-saltation' },
+  'echo-stones': { flag: 'echo-stones' },
+  'eclipse-corona': { flag: 'eclipse-corona' },
+  ecology: { flag: 'ecology' },
+  'endcap-veil': { flag: 'endcap-veil' },
+  fauna: { flag: 'fauna' },
+  'fog-bow': { flag: 'fog-bow' },
+  'galactic-band': { flag: 'galactic-band' },
+  'galactic-rift': { flag: 'galactic-rift' },
+  gegenschein: { flag: 'gegenschein' },
+  'geothermal-plumes': { flag: 'geothermal-plumes' },
+  'glacier-calving': { flag: 'glacier-calving' },
+  'gorge-spraybows': { flag: 'gorge-spraybows' },
+  'green-flash': { flag: 'green-flash' },
+  groundcover: { flag: 'render-ground-cover' },
+  'habitat-lights': { flag: 'habitat-lights' },
+  'halo-sundogs': { flag: 'halo-sundogs' },
+  'hero-landmarks': { flag: 'hero-landmarks' },
+  'hifi-sky': { flag: 'atmo-hifi' },
+  'horizon-skirt': { flag: 'overview-skirt' },
+  'ice-halo': { flag: 'ice-halo' },
+  'iceberg-drift': { flag: 'iceberg-drift' },
+  inscriptions: { flag: 'lore-decoder' },
+  'kelp-forest': { flag: 'kelp-forest' },
+  'lagoon-manta': { flag: 'lagoon-manta' },
+  'lagoon-shafts': { flag: 'lagoon-shafts' },
+  'lagoon-turtles': { flag: 'lagoon-turtles' },
+  'landing-beacons': { flag: 'landing-beacons' },
+  'langmuir-foam': { flag: 'langmuir-foam' },
+  'lenticular-caps': { flag: 'lenticular-caps' },
+  'lunar-moonbow': { flag: 'lunar-moonbow' },
+  'meadow-butterflies': { flag: 'meadow-butterflies' },
+  'meadow-fireflies': { flag: 'meadow-fireflies' },
+  'meteor-shower': { flag: 'meteor-shower' },
+  'micro-life': { flag: 'micro-life' },
+  'migration-flocks': { flag: 'migration-flocks' },
+  models: { flag: 'models' },
+  'nacreous-clouds': { flag: 'nacreous-clouds' },
+  noctilucent: { flag: 'noctilucent' },
+  'noctilucent-clouds': { flag: 'noctilucent-clouds' },
+  'ocean-albatross': { flag: 'ocean-albatross' },
+  'ocean-dolphins': { flag: 'ocean-dolphins' },
+  'ocean-spouts': { flag: 'ocean-spouts' },
+  'oneill-mirror-glint': { flag: 'oneill-mirror-glint' },
+  'orbital-relays': { flag: 'orbital-relays' },
+  'parhelic-circle': { flag: 'parhelic-circle' },
+  post: { flag: 'render-post' },
+  prepass: { flag: 'render-hifi' },
+  'reef-jellyfish': { flag: 'reef-jellyfish' },
+  'reef-shoals': { flag: 'reef-shoals' },
+  reflections: { flag: 'render-reflections' },
+  resolve: { flag: 'taa' },
+  'rim-aurora': { flag: 'rim-aurora' },
+  'rim-launch-plumes': { flag: 'rim-launch-plumes' },
+  'rim-lightning': { flag: 'rim-lightning' },
+  'rim-meteors': { flag: 'rim-meteors' },
+  'rim-spires': { flag: 'rim-spires' },
+  'rim-wall-plumes': { flag: 'rim-wall-plumes' },
+  'river-dragonflies': { flag: 'river-dragonflies' },
+  'river-rapids': { flag: 'river-rapids' },
+  'salt-mirage': { flag: 'salt-mirage' },
+  'sand-devils': { flag: 'sand-devils' },
+  'scene-copy': { flag: 'render-hifi' },
+  'sea-phosphor': { flag: 'sea-phosphor' },
+  'sea-smoke': { flag: 'sea-smoke' },
+  'sea-traffic': { flag: 'sea-traffic' },
+  'shader-debug': { flag: 'shader-debug' },
+  'shader-debug-depth': { flag: 'shader-debug-depth' },
+  'shader-debug-distance': { flag: 'shader-debug-distance' },
+  'shader-debug-normals': { flag: 'shader-debug-normals' },
+  'shadow-squares': { flag: 'shadow-squares' },
+  shadows: { flag: 'render-shadows' },
+  'shelter-hearth': { flag: 'shelter-hearth' },
+  'shore-glow': { flag: 'shore-glow' },
+  'signal-cairns': { flag: 'signal-cairns' },
+  sky: { flag: 'render-sky', supersededBy: ['atmo-hifi'] },
+  'sky-delighters': { flag: 'sky-delighters' },
+  'sky-flocks': { flag: 'sky-flocks' },
+  'sky-living-artefact': { flag: 'sky-living-artefact-signals' },
+  'sky-rainbow': { flag: 'sky-rainbow' },
+  'sky-riders': { flag: 'sky-riders' },
+  'sky-trails': { flag: 'sky-trails' },
+  'snow-squalls': { flag: 'snow-squalls' },
+  'solar-corona': { flag: 'solar-corona' },
+  'space-tethers': { flag: 'space-tethers' },
+  'starship-docks': { flag: 'starship-docks' },
+  'starwell-beams': { flag: 'starwell-beams' },
+  'subsun-glint': { flag: 'subsun-glint' },
+  'subsun-glitter': { flag: 'subsun-glitter' },
+  'summit-alpenglow': { flag: 'summit-alpenglow' },
+  'sun-glitter': { flag: 'sun-glitter' },
+  'sun-pillars': { flag: 'sun-pillars' },
+  'sun-shafts': { flag: 'sun-shafts' },
+  surfaces: { flag: 'surfaces' },
+  'survey-lens': { flag: 'gear' },
+  'system-space': { flag: 'system-space' },
+  'tangent-halo': { flag: 'tangent-halo' },
+  terrain: { flag: 'render-terrain' },
+  'thermal-eagles': { flag: 'thermal-eagles' },
+  'thermal-plumes': { flag: 'thermal-plumes' },
+  'transit-ride': { flag: 'transit' },
+  trees: { flag: 'render-trees' },
+  'twilight-arch': { flag: 'twilight-arch' },
+  'underground-caves': { flag: 'underground-caves' },
+  'upper-sprites': { flag: 'upper-sprites' },
+  'valley-inversion': { flag: 'valley-inversion' },
+  'valley-mist': { flag: 'valley-mist' },
+  'volcanic-embers': { flag: 'volcanic-embers' },
+  'warp-streaks': { flag: 'warp-streaks' },
+  water: { flag: 'render-water' },
+  'water-caustics': { flag: 'water-caustics' },
+  waterfalls: { flag: 'render-waterfalls' },
+  weather: { flag: 'weather-precip' },
+  'weather-terminator': { flag: 'terminator-weather' },
+  'wind-ribbons': { flag: 'wind-ribbons' },
+  'wingtip-trails': { flag: 'wingtip-trails' },
+  'world-markings': { flag: 'world-markings' },
+  'zodiacal-band': { flag: 'zodiacal-band' },
+};
+
+const PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
+  import.meta.glob<PassModule>('../*/pass.ts');
+
+/**
+ * Returns sorted lightweight pass descriptors for every `src/<id>/pass.ts` in this package
+ * without eagerly importing any pass module or WGSL shader.
+ */
+export function discoverLazyPasses(
+  loaders: Readonly<Record<string, () => Promise<PassModule>>> = PASS_LOADERS,
+  metadata: Readonly<Record<string, PassMeta>> = PASS_METADATA,
+): LazyPassEntry[] {
+  if (!loaders || typeof loaders !== 'object' || Array.isArray(loaders)) return [];
+  return Object.keys(loaders)
+    .sort()
+    .map((path) => {
+      const id = path.split('/')[1] ?? path;
+      const load = loaders[path] as () => Promise<PassModule>;
+      const meta = Object.hasOwn(metadata, id) ? metadata[id] : undefined;
+      return meta !== undefined ? { id, meta, load } : { id, load };
+    });
+}
+
+/**
+ * Dynamically imports only the passes enabled for `(flags, ring)` in parallel, then verifies
+ * each loaded module against `isPassEnabled` (handling any unlisted fallback passes safely).
+ */
+export async function loadEnabledPasses(
+  flags: ReadonlySet<string>,
+  ring?: Pick<RingSpec, 'ends' | 'bands'> | null,
+  entries: readonly LazyPassEntry[] = discoverLazyPasses(),
+): Promise<PassEntry[]> {
+  const candidates = enabledLazyPasses(entries, flags, ring);
+  const loaded = await Promise.all(
+    candidates.map(async (entry) => ({ id: entry.id, module: await entry.load() })),
+  );
+  return loaded.filter((e) => isPassEnabled(e.module, flags, ring));
+}

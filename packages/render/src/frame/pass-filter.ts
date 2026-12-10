@@ -1,5 +1,6 @@
-// Zero-glob pass metadata types and flag filtering shared by `passes.ts`, `renderer.ts`,
-// and per-pass tests so tests do not eagerly pull all `src/*/pass.ts` modules via `import.meta.glob`.
+// Zero-glob pass metadata types and flag filtering shared by `passes.ts`, `passes-lazy.ts`,
+// `renderer.ts`, and per-pass tests so tests and the render worker do not eagerly pull all
+// `src/*/pass.ts` modules via `import.meta.glob`.
 import type { RenderPassFactory, RingSpec } from '@arcward/core';
 
 /**
@@ -31,18 +32,46 @@ function isFlagDisabled(flags: ReadonlySet<string>, flagName: string): boolean {
   return flags.has(`no-${flagName}`) || flags.has(`-${flagName}`);
 }
 
-export interface PassModule {
-  default: RenderPassFactory;
+export interface PassMeta {
   /** The pass runs only when this flag is set. */
-  flag?: string;
+  readonly flag?: string;
   /** Optional flags that suppress this pass when active (e.g. `atmo-hifi` supersedes M1 sky/atmosphere). */
-  supersededBy?: readonly string[];
+  readonly supersededBy?: readonly string[];
+}
+
+export interface PassModule extends PassMeta {
+  default: RenderPassFactory;
 }
 
 export interface PassEntry {
   /** Folder name, for errors before the pass has a name. */
   id: string;
   module: PassModule;
+}
+
+export interface LazyPassEntry {
+  /** Folder name, for errors before the pass has a name. */
+  readonly id: string;
+  /** Static flag/supersession metadata, or `undefined` when unlisted (falls back to lazy probe). */
+  readonly meta?: PassMeta;
+  /** Dynamically imports this pass's `src/<id>/pass.ts` chunk. */
+  readonly load: () => Promise<PassModule>;
+}
+
+/** True when a pass described by `meta` should run for `(flags, ring)`. */
+export function isPassEnabled(
+  meta: PassMeta,
+  flags: ReadonlySet<string>,
+  ring?: Pick<RingSpec, 'ends' | 'bands'> | null,
+): boolean {
+  if (meta.supersededBy?.some((f) => flags.has(f))) return false;
+  const flagName = meta.flag;
+  if (flagName === undefined || flags.has(flagName)) return true;
+  return (
+    isClosedCylinderRing(ring) &&
+    CLOSED_CYLINDER_AUTO_FLAG_SET.has(flagName) &&
+    !isFlagDisabled(flags, flagName)
+  );
 }
 
 /**
@@ -54,15 +83,18 @@ export function enabledPasses(
   flags: ReadonlySet<string>,
   ring?: Pick<RingSpec, 'ends' | 'bands'> | null,
 ): PassEntry[] {
-  const autoCylinder = isClosedCylinderRing(ring);
-  return entries.filter((e) => {
-    if (e.module.supersededBy?.some((f) => flags.has(f))) return false;
-    const flagName = e.module.flag;
-    if (flagName === undefined || flags.has(flagName)) return true;
-    return (
-      autoCylinder &&
-      CLOSED_CYLINDER_AUTO_FLAG_SET.has(flagName) &&
-      !isFlagDisabled(flags, flagName)
-    );
-  });
+  return entries.filter((e) => isPassEnabled(e.module, flags, ring));
+}
+
+/**
+ * Filters lazy pass descriptors without importing dormant pass chunks. Entries without static
+ * `meta` remain candidates so newly added `src/<feature>/pass.ts` passes still work gracefully
+ * before their metadata entry is registered (caught by `passes-lazy.test.ts`).
+ */
+export function enabledLazyPasses(
+  entries: readonly LazyPassEntry[],
+  flags: ReadonlySet<string>,
+  ring?: Pick<RingSpec, 'ends' | 'bands'> | null,
+): LazyPassEntry[] {
+  return entries.filter((e) => e.meta === undefined || isPassEnabled(e.meta, flags, ring));
 }

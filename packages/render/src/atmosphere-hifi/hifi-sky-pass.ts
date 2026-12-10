@@ -19,6 +19,7 @@ import {
   clampSkyBasinHeightM,
   makeSkyCameraSetup,
   ringAirThicknessM,
+  SKY_PASS_ORDER,
   writeSkyCameraUniforms,
 } from '../sky/geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
@@ -29,7 +30,6 @@ import {
   overviewMipCount,
   prepareOverviewBand,
 } from '../sky/overview.ts';
-import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import commonWgsl from './common.wgsl?raw';
 import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';

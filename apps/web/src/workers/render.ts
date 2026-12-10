@@ -13,26 +13,7 @@ const renderStop = attachRenderWorkerStop(scope, () => {
 
 bootstrapSeededWorker(async () => {
   if (renderStop.isStopped()) return;
-  const [
-    { absS },
-    { startRenderWorker },
-    { attachCraftLookaheadRenderBridge },
-    { linkWorldgen },
-    { attachOverviewPlantsRenderBridge },
-    { composeLazyRenderWorkerBridges },
-  ] = await Promise.all([
-    import('@arcward/core'),
-    import('@arcward/render'),
-    import('../craft/lookahead.ts'),
-    import('../integration/worldgen-link.ts'),
-    import('../overview-plants/tinter.ts'),
-    import('./render-bridges-lazy.ts'),
-  ]);
+  const { bootRenderWorker } = await import('./render-boot.ts');
   if (renderStop.isStopped()) return;
-  const worldgenHooks = linkWorldgen({
-    getFocusS: () => (worker?.renderer ? absS(worker.renderer.view) : 0),
-  });
-  attachCraftLookaheadRenderBridge(scope, worldgenHooks);
-  attachOverviewPlantsRenderBridge(scope, worldgenHooks);
-  worker = startRenderWorker(scope, composeLazyRenderWorkerBridges(scope, worldgenHooks));
+  worker = bootRenderWorker(scope, () => worker);
 });

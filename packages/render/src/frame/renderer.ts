@@ -38,14 +38,12 @@ import {
 } from '@arcward/core';
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
 import {
-  CraftPass,
   copyCraftTelemetry,
   defaultCraftTelemetry,
   type MutableCraftTelemetry,
-} from '../craft/pass.ts';
+} from '../craft/telemetry.ts';
 import { createGpu, type Gpu, NoWebGpuError } from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
-import { ShaderDebugPass } from '../shader-debug/pass.ts';
 import {
   alignedBytesPerRow,
   computeCaptureDimensions,
@@ -66,7 +64,14 @@ import {
 } from './hifi-hooks.ts';
 import { HifiTargets } from './hifi-targets.ts';
 import { CanvasOutput, type Output, TextureOutput } from './output.ts';
-import { enabledPasses, type PassEntry } from './pass-filter.ts';
+import {
+  isPassEnabled,
+  type LazyPassEntry,
+  type PassEntry,
+  type PassMeta,
+  type PassModule,
+} from './pass-filter.ts';
+import { discoverLazyPasses } from './passes-lazy.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
 import { FrameUniformWriter, type UniformInputs } from './uniforms.ts';
@@ -101,8 +106,10 @@ export interface RendererOptions {
   quality: Quality;
   /** Optional 4-tier quality preset (`low | medium | high | ultra`, #4603). */
   preset?: QualityPreset;
-  /** Default: every `src/*\/pass.ts` found in this package, filtered by flags. */
+  /** Default: every `src/*\/pass.ts` found in this package, filtered and loaded lazily by flags. */
   passes?: readonly PassEntry[];
+  /** Optional lazy pass descriptors (overrides package glob discovery when `passes` is omitted). */
+  lazyPasses?: readonly LazyPassEntry[];
   /** Let the canvas texture be copied (screenshots in tests and benches). Default false. */
   readable?: boolean;
   /** For tests: a GPU object other than navigator.gpu. */
@@ -150,8 +157,39 @@ interface CraftLookaheadTarget {
   setCraftLookaheadState(state: CraftTelemetry, enabled: boolean): void;
 }
 
+interface CraftPassTarget {
+  setCraftState(state: CraftTelemetry): void;
+}
+
+interface ShaderDebugPassTarget {
+  setMode(mode: ShaderDebugMode): void;
+  setSplitX(splitX: number): void;
+  requestProbe(normX: number, normY: number): Promise<ShaderDebugProbe | null>;
+}
+
+interface PassSlot {
+  readonly id: string;
+  meta: PassMeta | undefined;
+  module: PassModule | null;
+  readonly load: (() => Promise<PassModule>) | null;
+  loadPromise: Promise<PassModule> | null;
+}
+
 const takesCraftLookahead = (p: RenderPass): p is RenderPass & CraftLookaheadTarget =>
   typeof (p as Partial<CraftLookaheadTarget>).setCraftLookaheadState === 'function';
+
+const isCraftPass = (p: RenderPass | undefined): p is RenderPass & CraftPassTarget =>
+  Boolean(
+    p && p.name === 'craft' && typeof (p as Partial<CraftPassTarget>).setCraftState === 'function',
+  );
+
+const isShaderDebugPass = (p: RenderPass | undefined): p is RenderPass & ShaderDebugPassTarget =>
+  Boolean(
+    p &&
+      typeof (p as Partial<ShaderDebugPassTarget>).setMode === 'function' &&
+      typeof (p as Partial<ShaderDebugPassTarget>).setSplitX === 'function' &&
+      typeof (p as Partial<ShaderDebugPassTarget>).requestProbe === 'function',
+  );
 
 export class Renderer {
   readonly stats: RendererStats = {
@@ -172,9 +210,9 @@ export class Renderer {
   /** Last known good camera, after interpolation and look prediction. */
   readonly view: ViewState = emptyViewState();
   readonly #opts: RendererOptions;
-  #allEntries: readonly PassEntry[] | null;
-  readonly #mountedEntries = new Map<RenderPass, PassEntry>();
-  readonly #droppedEntries = new Set<PassEntry>();
+  #slots: PassSlot[] | null;
+  readonly #mountedSlots = new Map<RenderPass, PassSlot>();
+  readonly #droppedSlots = new Set<PassSlot>();
   readonly #targets = new SceneTargets();
   readonly #coalescer = new ColorPassCoalescer();
   #latestGpuTotalMs = -1;
@@ -256,7 +294,23 @@ export class Renderer {
     const rawH = opts.size?.height ?? 360;
     this.#width = opts.canvas ? 0 : Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 640;
     this.#height = opts.canvas ? 0 : Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 360;
-    this.#allEntries = opts.passes ?? null;
+    this.#slots = opts.passes
+      ? opts.passes.map((e) => ({
+          id: e.id,
+          meta: e.module,
+          module: e.module,
+          load: null,
+          loadPromise: null,
+        }))
+      : opts.lazyPasses
+        ? opts.lazyPasses.map((e) => ({
+            id: e.id,
+            meta: e.meta,
+            module: null,
+            load: e.load,
+            loadPromise: null,
+          }))
+        : null;
     this.#hifiActive = opts.flags.has('render-hifi');
     this.#capInternalPixels = !opts.flags.has(NO_INTERNAL_PIXEL_CAP_FLAG);
     if (opts.artDials) this.setArtDials(opts.artDials);
@@ -417,7 +471,7 @@ export class Renderer {
     if (this.#destroyed) return Promise.resolve(null);
     for (let i = 0; i < this.#passes.length; i++) {
       const p = this.#passes[i];
-      if (p instanceof ShaderDebugPass) {
+      if (isShaderDebugPass(p)) {
         return p.requestProbe(normX, normY);
       }
     }
@@ -1011,23 +1065,61 @@ export class Renderer {
     }
   }
 
+  #ensureSlots(): readonly PassSlot[] {
+    if (this.#slots === null) {
+      this.#slots = discoverLazyPasses().map((e) => ({
+        id: e.id,
+        meta: e.meta,
+        module: null,
+        load: e.load,
+        loadPromise: null,
+      }));
+    }
+    return this.#slots;
+  }
+
+  #candidateSlots(ring: RingSpec | null): PassSlot[] {
+    const all = this.#ensureSlots();
+    const flags = this.#opts.flags;
+    return all.filter((s) => s.meta === undefined || isPassEnabled(s.meta, flags, ring));
+  }
+
+  #loadSlot(slot: PassSlot): Promise<PassModule> {
+    if (slot.module !== null) return Promise.resolve(slot.module);
+    if (slot.loadPromise !== null) return slot.loadPromise;
+    const loader = slot.load;
+    if (!loader) {
+      return Promise.reject(new Error(`pass "${slot.id}" has no module or loader`));
+    }
+    const promise = Promise.resolve()
+      .then(() => loader())
+      .then((mod) => {
+        slot.module = mod;
+        slot.meta = mod;
+        slot.loadPromise = null;
+        return mod;
+      });
+    // Retain a rejected promise until `#teardown()` so `#setup()` pre-warm and `#initPasses()`
+    // share the single load attempt instead of double-fetching a broken chunk; attach a no-op
+    // rejection handler so a pre-warm rejection never triggers `unhandledrejection`.
+    promise.catch(() => {});
+    slot.loadPromise = promise;
+    return promise;
+  }
+
   async #setup(): Promise<Gpu> {
     const gen = ++this.#setupGen;
-    const entriesPromise =
-      this.#allEntries === null ? import('./passes.ts').then((m) => m.discoverPasses()) : null;
-    entriesPromise?.catch(() => {});
+    // Pre-warm only the active pass chunks in parallel with WebGPU device creation so
+    // lazy splitting adds zero serial waterfall latency to first frame (#4765).
+    for (const slot of this.#candidateSlots(this.#ring)) {
+      if (slot.module === null && slot.load !== null) {
+        void this.#loadSlot(slot).catch(() => {});
+      }
+    }
     const gpu = await createGpu(this.#opts.gpu ?? globalThis.navigator?.gpu);
     if (this.#destroyed) {
       gpu.device.destroy();
       throw new Error('renderer destroyed during start');
-    }
-    if (entriesPromise && this.#allEntries === null) {
-      const discovered = await entriesPromise;
-      if (this.#destroyed) {
-        gpu.device.destroy();
-        throw new Error('renderer destroyed during start');
-      }
-      this.#allEntries = discovered;
     }
     const device = gpu.device;
     let out: Output | null = null;
@@ -1126,19 +1218,24 @@ export class Renderer {
   }
 
   async #initSinglePass(
-    entry: PassEntry,
+    slot: PassSlot,
     device: GPUDevice,
     ring: RingSpec,
+    preloaded?: Promise<PassModule>,
+    isStale?: () => boolean,
   ): Promise<RenderPass | null> {
     let p: RenderPass | undefined;
     try {
-      p = entry.module.default();
+      const mod = slot.module ?? (await (preloaded ?? this.#loadSlot(slot)));
+      if (this.#destroyed || isStale?.()) return null;
+      if (!isPassEnabled(mod, this.#opts.flags, ring)) return null;
+      p = mod.default();
       const pass = p;
       await gpuErrorScope(device, `pass.init.${pass.name}`, () => pass.init(device, ring));
       return pass;
     } catch (err) {
-      if (!this.#destroyed) this.#droppedEntries.add(entry);
-      obs.error(err, { kind: 'render.pass', phase: 'init', pass: p?.name ?? entry.id });
+      if (!this.#destroyed) this.#droppedSlots.add(slot);
+      obs.error(err, { kind: 'render.pass', phase: 'init', pass: p?.name ?? slot.id });
       try {
         p?.destroy();
       } catch {
@@ -1157,17 +1254,16 @@ export class Renderer {
   }
 
   #reconcilePassesForRing(ring: RingSpec, forceSync: boolean): void {
-    const allEntries = this.#allEntries ?? [];
-    const nextEntries = enabledPasses(allEntries, this.#opts.flags, ring);
-    const nextSet = new Set(nextEntries);
+    const nextSlots = this.#candidateSlots(ring);
+    const nextSet = new Set(nextSlots);
     let changed = false;
     // Copy before iterating: #guard or removal mutates #passes.
     for (const p of this.#passes.slice()) {
-      const entry = this.#mountedEntries.get(p);
-      if (entry && !nextSet.has(entry)) {
+      const slot = this.#mountedSlots.get(p);
+      if (slot && !nextSet.has(slot)) {
         const idx = this.#passes.indexOf(p);
         if (idx >= 0) this.#passes.splice(idx, 1);
-        this.#mountedEntries.delete(p);
+        this.#mountedSlots.delete(p);
         this.#guard(p, () => p.destroy(), 'destroy');
         changed = true;
         continue;
@@ -1176,10 +1272,8 @@ export class Renderer {
       this.#guard(p, () => p.setRing(ring), 'setRing');
       if (this.#passes.length !== beforeDrop) changed = true;
     }
-    const alreadyMounted = new Set(this.#mountedEntries.values());
-    const missing = nextEntries.filter(
-      (e) => !alreadyMounted.has(e) && !this.#droppedEntries.has(e),
-    );
+    const alreadyMounted = new Set(this.#mountedSlots.values());
+    const missing = nextSlots.filter((s) => !alreadyMounted.has(s) && !this.#droppedSlots.has(s));
     const reconcileGen = ++this.#reconcileGen;
     if (changed || forceSync) {
       this.#syncSegments();
@@ -1191,50 +1285,60 @@ export class Renderer {
   }
 
   async #mountAdditionalPasses(
-    entries: readonly PassEntry[],
+    slots: readonly PassSlot[],
     ring: RingSpec,
     setupGen: number,
     reconcileGen: number,
   ): Promise<void> {
     const gpu = this.#gpu;
-    if (
-      !gpu ||
-      setupGen !== this.#setupGen ||
-      reconcileGen !== this.#reconcileGen ||
-      this.#destroyed
-    ) {
+    const isStale = (): boolean =>
+      setupGen !== this.#setupGen || reconcileGen !== this.#reconcileGen || this.#destroyed;
+    if (!gpu || isStale()) {
       return;
     }
-    const made: Array<{ entry: PassEntry; pass: RenderPass }> = [];
-    for (const e of entries) {
-      if (setupGen !== this.#setupGen || reconcileGen !== this.#reconcileGen || this.#destroyed) {
+    const pendingLoads = new Map<PassSlot, Promise<PassModule>>();
+    for (const s of slots) {
+      if (s.module === null) {
+        const loadPromise = this.#loadSlot(s);
+        loadPromise.catch(() => {});
+        pendingLoads.set(s, loadPromise);
+      }
+    }
+    const made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
+    for (const s of slots) {
+      if (isStale()) {
         for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
         return;
       }
-      const pass = await this.#initSinglePass(e, gpu.device, ring);
-      if (pass) made.push({ entry: e, pass });
+      const pass = await this.#initSinglePass(s, gpu.device, ring, pendingLoads.get(s), isStale);
+      if (pass) made.push({ slot: s, pass });
     }
-    if (setupGen !== this.#setupGen || reconcileGen !== this.#reconcileGen || this.#destroyed) {
+    if (isStale()) {
       for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
       return;
     }
     const activeRing = this.#ring;
     if (!activeRing || made.length === 0) return;
-    const activeSet = new Set(enabledPasses(this.#allEntries ?? [], this.#opts.flags, activeRing));
-    const alreadyMounted = new Set(this.#mountedEntries.values());
+    const activeSet = new Set(this.#candidateSlots(activeRing));
+    const alreadyMounted = new Set(this.#mountedSlots.values());
     let added = false;
-    for (const { entry, pass } of made) {
-      if (!activeSet.has(entry) || alreadyMounted.has(entry) || this.#droppedEntries.has(entry)) {
+    for (const { slot, pass } of made) {
+      if (
+        !activeSet.has(slot) ||
+        (slot.module !== null && !isPassEnabled(slot.module, this.#opts.flags, activeRing)) ||
+        alreadyMounted.has(slot) ||
+        this.#droppedSlots.has(slot)
+      ) {
         this.#guard(pass, () => pass.destroy(), 'destroy');
         continue;
       }
       this.#passes.push(pass);
-      this.#mountedEntries.set(pass, entry);
-      alreadyMounted.add(entry);
+      this.#mountedSlots.set(pass, slot);
+      alreadyMounted.add(slot);
       if (activeRing !== ring) {
         this.#guard(pass, () => pass.setRing(activeRing), 'setRing');
       }
-      if (this.#mountedEntries.has(pass)) added = true;
+      if (this.#mountedSlots.has(pass)) added = true;
     }
     if (!added) return;
     sortPassesInOrder(this.#passes);
@@ -1249,20 +1353,23 @@ export class Renderer {
     const ring = this.#ring;
     if (!gpu || !ring) return;
     this.#initPassesInFlight = true;
-    const made: Array<{ entry: PassEntry; pass: RenderPass }> = [];
+    const made: Array<{ slot: PassSlot; pass: RenderPass }> = [];
+    const isStale = (): boolean =>
+      gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0;
     try {
-      let allEntries = this.#allEntries;
-      if (!allEntries) {
-        const { discoverPasses } = await import('./passes.ts');
-        if (gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0) return;
-        allEntries = discoverPasses();
-        this.#allEntries = allEntries;
+      const candidates = this.#candidateSlots(ring);
+      const pendingLoads = new Map<PassSlot, Promise<PassModule>>();
+      for (const s of candidates) {
+        if (s.module === null) {
+          const loadPromise = this.#loadSlot(s);
+          loadPromise.catch(() => {});
+          pendingLoads.set(s, loadPromise);
+        }
       }
-      const entries = enabledPasses(allEntries, this.#opts.flags, ring);
-      for (const e of entries) {
+      for (const s of candidates) {
         if (gen !== this.#setupGen || this.#destroyed) break;
-        const pass = await this.#initSinglePass(e, gpu.device, ring);
-        if (pass) made.push({ entry: e, pass });
+        const pass = await this.#initSinglePass(s, gpu.device, ring, pendingLoads.get(s), isStale);
+        if (pass) made.push({ slot: s, pass });
       }
     } finally {
       if (gen === this.#setupGen) {
@@ -1270,15 +1377,15 @@ export class Renderer {
       }
     }
     // A device loss or a second setup while we waited: this set is stale.
-    if (gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0) {
+    if (isStale()) {
       for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
       return;
     }
     this.#passes.length = 0;
-    this.#mountedEntries.clear();
-    for (const { entry, pass } of made) {
+    this.#mountedSlots.clear();
+    for (const { slot, pass } of made) {
       this.#passes.push(pass);
-      this.#mountedEntries.set(pass, entry);
+      this.#mountedSlots.set(pass, slot);
     }
     sortPassesInOrder(this.#passes);
     // Install first, so a pass that throws in setRing below is removed from the live list.
@@ -1320,7 +1427,7 @@ export class Renderer {
     const splitX = this.#shaderDebugSplitX;
     for (let i = 0; i < this.#passes.length; i++) {
       const p = this.#passes[i];
-      if (p instanceof ShaderDebugPass) {
+      if (isShaderDebugPass(p)) {
         if (mode !== null) p.setMode(mode);
         if (splitX !== undefined) p.setSplitX(splitX);
       }
@@ -1331,7 +1438,7 @@ export class Renderer {
     const craftEnabled = this.#opts.flags.has(CRAFT_FLAG);
     for (let i = 0; i < this.#passes.length; i++) {
       const p = this.#passes[i];
-      if (p instanceof CraftPass) {
+      if (isCraftPass(p)) {
         p.setCraftState(this.#craftState);
       }
       if (p && takesCraftLookahead(p)) {
@@ -1342,11 +1449,11 @@ export class Renderer {
 
   #dropPass(p: RenderPass, err: unknown, phase: string): void {
     obs.error(err, { kind: 'render.pass', phase, pass: p.name });
-    const entry = this.#mountedEntries.get(p);
-    if (entry) this.#droppedEntries.add(entry);
+    const slot = this.#mountedSlots.get(p);
+    if (slot) this.#droppedSlots.add(slot);
     const i = this.#passes.indexOf(p);
     if (i >= 0) this.#passes.splice(i, 1);
-    this.#mountedEntries.delete(p);
+    this.#mountedSlots.delete(p);
     this.#guard(p, () => p.destroy(), 'destroy');
     this.#syncSegments();
   }
@@ -1376,8 +1483,13 @@ export class Renderer {
     this.#initPassesInFlight = false;
     for (const p of this.#passes) this.#guard(p, () => p.destroy(), 'destroy');
     this.#passes = [];
-    this.#mountedEntries.clear();
-    this.#droppedEntries.clear();
+    this.#mountedSlots.clear();
+    this.#droppedSlots.clear();
+    if (this.#slots) {
+      for (const s of this.#slots) {
+        if (s.module === null) s.loadPromise = null;
+      }
+    }
     this.#ctx.passes = this.#passes;
     this.stats.passes = [];
     this.#passFrameHooks = null;

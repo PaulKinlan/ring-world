@@ -1,0 +1,503 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
+  type RenderPass,
+  type ShaderDebugMode,
+  type ShaderDebugProbe,
+} from '@arcward/core';
+import { flushObs, initObs, stopObs } from '@arcward/obs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import {
+  CLOSED_CYLINDER_AUTO_FLAGS,
+  discoverPasses,
+  enabledLazyPasses,
+  enabledPasses,
+  type LazyPassEntry,
+  type PassModule,
+} from './passes.ts';
+import { discoverLazyPasses, loadEnabledPasses, PASS_METADATA } from './passes-lazy.ts';
+import { Renderer } from './renderer.ts';
+
+const BARE_ROOT_RENDER_FLAGS = new Set<string>([
+  'render-sky',
+  'render-atmosphere',
+  'render-terrain',
+  'render-hifi',
+  'atmo-hifi',
+  'surfaces',
+  'render-shadows',
+  'render-water',
+  'render-reflections',
+  'render-trees',
+  'render-ground-cover',
+  'render-clouds',
+  'render-ambient',
+  'micro-life',
+  'render-waterfalls',
+  'overview-skirt',
+  'sky-delighters',
+  'taa',
+  'render-post',
+  'craft',
+  'digging',
+  'world-markings',
+  'building',
+]);
+
+function makeFakeGpu(): GPU {
+  const device = {
+    features: new Set<string>(),
+    limits: { maxTextureDimension2D: 4096 },
+    lost: new Promise<GPUDeviceLostInfo>(() => {}),
+    queue: { writeBuffer() {}, submit() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    pushErrorScope() {},
+    popErrorScope: () => Promise.resolve(null),
+    createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+    createTexture: (desc: GPUTextureDescriptor) => {
+      const sz = desc.size as GPUExtent3DDict;
+      return {
+        width: sz.width,
+        height: sz.height ?? 1,
+        createView: () => ({}) as GPUTextureView,
+        destroy() {},
+      } as unknown as GPUTexture;
+    },
+    createCommandEncoder: () =>
+      ({
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+        finish: () => ({}),
+      }) as unknown as GPUCommandEncoder,
+    createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+    createBindGroup: () => ({}) as GPUBindGroup,
+    createShaderModule: () => ({}) as GPUShaderModule,
+    createPipelineLayout: () => ({}) as GPUPipelineLayout,
+    createRenderPipeline: () => ({}) as GPURenderPipeline,
+    destroy() {},
+  } as unknown as GPUDevice;
+
+  const adapter = {
+    features: device.features,
+    limits: device.limits,
+    info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+    requestDevice: () => Promise.resolve(device),
+  } as unknown as GPUAdapter;
+
+  return {
+    requestAdapter: () => Promise.resolve(adapter),
+    getPreferredCanvasFormat: () => 'bgra8unorm',
+  } as unknown as GPU;
+}
+
+function makeStubPass(name: string, order: number, log?: string[]): RenderPass {
+  return {
+    name,
+    order,
+    async init() {
+      log?.push(`init:${name}`);
+    },
+    setRing(ring) {
+      log?.push(`setRing:${name}:${ring.ends ?? 'rim'}`);
+    },
+    encode() {},
+    destroy() {
+      log?.push(`destroy:${name}`);
+    },
+  };
+}
+
+describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
+  it('maintains strict 1:1 parity between PASS_METADATA, discoverLazyPasses(), and every on-disk src/*/pass.ts', () => {
+    const srcRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+    const diskIds = readdirSync(srcRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && existsSync(join(srcRoot, d.name, 'pass.ts')))
+      .map((d) => d.name)
+      .sort();
+
+    const eager = discoverPasses();
+    const lazy = discoverLazyPasses();
+    const metaIds = Object.keys(PASS_METADATA).sort();
+
+    const lazyIds = lazy.map((e) => e.id);
+    expect(lazyIds).toEqual(eager.map((e) => e.id));
+    expect([...lazyIds].sort()).toEqual(diskIds);
+    expect(metaIds).toEqual(diskIds);
+    expect(lazy.length).toBeGreaterThan(100);
+
+    const eagerById = new Map(eager.map((e) => [e.id, e.module]));
+    for (const entry of lazy) {
+      const actual = eagerById.get(entry.id);
+      expect(actual, `${entry.id} exists in discoverPasses()`).toBeDefined();
+      expect(entry.meta, `${entry.id} has static metadata`).toBeDefined();
+      expect(typeof entry.load, `${entry.id} has async loader`).toBe('function');
+      expect(entry.meta?.flag, `${entry.id} flag parity`).toBe(actual?.flag);
+      expect(entry.meta?.supersededBy, `${entry.id} supersededBy parity`).toEqual(
+        actual?.supersededBy,
+      );
+    }
+  });
+
+  it('matches enabledPasses() identically across bare-/, M1 fallback, and closed-cylinder flag sets', () => {
+    const eager = discoverPasses();
+    const lazy = discoverLazyPasses();
+    const openRing = { ends: 'rim' as const, bands: 1 };
+    const closedRing = { ends: 'caps' as const, bands: 6 };
+
+    const scenarios: Array<{
+      label: string;
+      flags: ReadonlySet<string>;
+      ring: { ends: 'rim' | 'caps'; bands: number };
+    }> = [
+      { label: 'empty-open', flags: new Set(), ring: openRing },
+      { label: 'bare-root-open', flags: BARE_ROOT_RENDER_FLAGS, ring: openRing },
+      {
+        label: 'm1-fallback',
+        flags: new Set(['render-sky', 'render-atmosphere', 'render-terrain']),
+        ring: openRing,
+      },
+      { label: 'empty-closed', flags: new Set(), ring: closedRing },
+      {
+        label: 'closed-opt-out',
+        flags: new Set(['no-endcap-veil', '-oneill-mirror-glint']),
+        ring: closedRing,
+      },
+    ];
+
+    for (const sc of scenarios) {
+      const expectedIds = enabledPasses(eager, sc.flags, sc.ring).map((e) => e.id);
+      const lazyIds = enabledLazyPasses(lazy, sc.flags, sc.ring).map((e) => e.id);
+      expect(lazyIds, sc.label).toEqual(expectedIds);
+    }
+
+    // Bare `/` selects only the ~25 active passes (leaving >130 dormant passes unloaded) and
+    // keeps superseded legacy M1 `sky` & `atmosphere` unloaded when `atmo-hifi` is active.
+    const bareIds = enabledLazyPasses(lazy, BARE_ROOT_RENDER_FLAGS, openRing).map((e) => e.id);
+    expect(bareIds).toContain('terrain');
+    expect(bareIds).toContain('hifi-sky');
+    expect(bareIds).toContain('atmosphere-hifi');
+    expect(bareIds).not.toContain('sky');
+    expect(bareIds).not.toContain('atmosphere');
+    expect(bareIds).not.toContain('debug');
+    expect(bareIds).not.toContain('shader-debug');
+    expect(lazy.length - bareIds.length).toBeGreaterThan(130);
+  });
+
+  it('loads ONLY enabled pass chunks and handles unlisted fallback entries cleanly', async () => {
+    const loadCounts = new Map<string, number>();
+    const makeSpyEntry = (id: string, actualFlag: string, includeMeta: boolean): LazyPassEntry => ({
+      id,
+      ...(includeMeta ? { meta: { flag: actualFlag } } : {}),
+      load: async (): Promise<PassModule> => {
+        loadCounts.set(id, (loadCounts.get(id) ?? 0) + 1);
+        return {
+          flag: actualFlag,
+          default: () => makeStubPass(id, 200),
+        };
+      },
+    });
+
+    const entries: LazyPassEntry[] = [
+      makeSpyEntry('debug', 'debug-grid', true),
+      makeSpyEntry('dormant-a', 'dormant-a', true),
+      makeSpyEntry('dormant-b', 'dormant-b', true),
+      makeSpyEntry('unlisted-on', 'debug-grid', false),
+      makeSpyEntry('unlisted-off', 'other-flag', false),
+    ];
+
+    const loaded = await loadEnabledPasses(
+      new Set(['debug-grid']),
+      { ends: 'rim', bands: 1 },
+      entries,
+    );
+    expect(loaded.map((e) => e.id)).toEqual(['debug', 'unlisted-on']);
+    expect(loadCounts.get('debug')).toBe(1);
+    expect(loadCounts.get('unlisted-on')).toBe(1);
+    expect(loadCounts.get('unlisted-off')).toBe(1);
+    expect(loadCounts.has('dormant-a')).toBe(false);
+    expect(loadCounts.has('dormant-b')).toBe(false);
+  });
+
+  it('keeps Renderer and HifiSkyPass free of eager static imports of passes.ts, CraftPass, ShaderDebugPass, and M1 SkyPass', () => {
+    const frameDir = dirname(fileURLToPath(import.meta.url));
+    const rendererSrc = readFileSync(join(frameDir, 'renderer.ts'), 'utf8');
+    expect(rendererSrc).not.toMatch(/['"]\.\/passes\.ts['"]/);
+    expect(rendererSrc).not.toMatch(/['"]\.\.\/craft\/pass\.ts['"]/);
+    expect(rendererSrc).not.toMatch(/['"]\.\.\/shader-debug\/pass\.ts['"]/);
+
+    const hifiSkySrc = readFileSync(
+      join(dirname(frameDir), 'atmosphere-hifi/hifi-sky-pass.ts'),
+      'utf8',
+    );
+    expect(hifiSkySrc).not.toMatch(/['"]\.\.\/sky\/pass\.ts['"]/);
+  });
+});
+
+describe('Renderer lazy pass lifecycle & structural pass hooks (#4765 Slice #1)', () => {
+  const prevStage = globalThis.GPUShaderStage;
+  const prevBufUsage = globalThis.GPUBufferUsage;
+  const prevTexUsage = globalThis.GPUTextureUsage;
+
+  beforeEach(() => {
+    stopObs();
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
+      COPY_DST: 0x0008,
+      UNIFORM: 0x0040,
+    };
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = {
+      COPY_SRC: 0x01,
+      RENDER_ATTACHMENT: 0x10,
+    };
+  });
+
+  afterEach(() => {
+    stopObs();
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBufUsage;
+    (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTexUsage;
+  });
+
+  it('pre-warms only active passes, lazily loads closed-cylinder passes on setRing(caps), and caches modules across switches', async () => {
+    const loadCounts = new Map<string, number>();
+    const events: string[] = [];
+    const makeLazy = (id: string, order: number, flag: string): LazyPassEntry => ({
+      id,
+      meta: { flag },
+      load: async () => {
+        loadCounts.set(id, (loadCounts.get(id) ?? 0) + 1);
+        return { flag, default: () => makeStubPass(id, order, events) };
+      },
+    });
+
+    const lazyPasses: LazyPassEntry[] = [
+      makeLazy('active-a', 200, 'flag-a'),
+      makeLazy('dormant-b', 210, 'flag-b'),
+      makeLazy('endcap-veil', 375, CLOSED_CYLINDER_AUTO_FLAGS[0] as string),
+    ];
+
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(['flag-a']),
+      quality: 'low',
+      lazyPasses,
+      gpu: makeFakeGpu(),
+    });
+    const openRing = debugRing();
+    const closedRing = { ...openRing, ends: 'caps' as const, bands: 6 };
+
+    try {
+      await r.start();
+      // Only active-a pre-warmed during start(); dormant-b and endcap-veil stay completely unloaded.
+      expect(loadCounts.get('active-a')).toBe(1);
+      expect(loadCounts.has('dormant-b')).toBe(false);
+      expect(loadCounts.has('endcap-veil')).toBe(false);
+
+      r.setRing(openRing);
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['active-a']));
+      expect(loadCounts.has('dormant-b')).toBe(false);
+      expect(loadCounts.has('endcap-veil')).toBe(false);
+
+      // Runtime transition to closed cylinder dynamically imports endcap-veil on demand.
+      r.setRing(closedRing);
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['active-a', 'endcap-veil']));
+      expect(loadCounts.get('endcap-veil')).toBe(1);
+      expect(loadCounts.has('dormant-b')).toBe(false);
+
+      // Switching back to open ring and then closed again reuses the cached module (no second load).
+      r.setRing(openRing);
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['active-a']));
+      r.setRing(closedRing);
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['active-a', 'endcap-veil']));
+      expect(loadCounts.get('endcap-veil')).toBe(1);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it('isolates failed chunk load without retrying on subsequent setRing() and cancels stale mid-load mounts', async () => {
+    const errors: Array<{ kind?: string; pass?: string }> = [];
+    initObs({
+      thread: 'render',
+      dev: true,
+      port: {
+        postMessage(batch: { records?: Array<{ k: string; d?: Record<string, string> }> }) {
+          for (const rec of batch?.records ?? []) {
+            if (rec.k === 'error') errors.push(rec.d ?? {});
+          }
+        },
+      } as unknown as MessagePort,
+    });
+
+    let brokenLoads = 0;
+    let releaseSlowLoad!: () => void;
+    let slowFactoryCalls = 0;
+    const slowGate = new Promise<void>((res) => {
+      releaseSlowLoad = res;
+    });
+
+    const lazyPasses: LazyPassEntry[] = [
+      {
+        id: 'good',
+        meta: { flag: 'good' },
+        load: async () => ({ flag: 'good', default: () => makeStubPass('good', 200) }),
+      },
+      {
+        id: 'broken',
+        meta: { flag: 'good' },
+        load: async () => {
+          brokenLoads++;
+          throw new Error('chunk 404');
+        },
+      },
+      {
+        id: 'endcap-veil',
+        meta: { flag: CLOSED_CYLINDER_AUTO_FLAGS[0] as string },
+        load: async () => {
+          await slowGate;
+          return {
+            flag: CLOSED_CYLINDER_AUTO_FLAGS[0] as string,
+            default: () => {
+              slowFactoryCalls++;
+              return makeStubPass('endcap-veil', 375);
+            },
+          };
+        },
+      },
+    ];
+
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(['good']),
+      quality: 'low',
+      lazyPasses,
+      gpu: makeFakeGpu(),
+    });
+    const openRing = debugRing();
+    const closedRing = { ...openRing, ends: 'caps' as const, bands: 6 };
+
+    try {
+      await r.start();
+      r.setRing(openRing);
+      await vi.waitFor(() => expect(r.stats.passes).toEqual(['good']));
+      flushObs();
+      expect(brokenLoads).toBe(1);
+      expect(errors.some((e) => e.kind === 'render.pass' && e.pass === 'broken')).toBe(true);
+
+      // Transition open -> closed starts slow chunk load; switching back to open before resolve
+      // discards the stale load without ever instantiating the pass or re-fetching broken.
+      r.setRing(closedRing);
+      await Promise.resolve();
+      r.setRing(openRing);
+      releaseSlowLoad();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(r.stats.passes).toEqual(['good']);
+      expect(slowFactoryCalls).toBe(0);
+      expect(brokenLoads).toBe(1);
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it('routes setShaderDebug, probeShaderDebug, and setCraftState structurally without touching non-craft passes', async () => {
+    const debugCalls: string[] = [];
+    let craftStates = 0;
+    let slipstreamCalls = 0;
+    const probeResult: ShaderDebugProbe = {
+      normX: 0.5,
+      normY: 0.5,
+      depth: 0.25,
+      distanceM: 12,
+      worldPos: [0, 0, 12],
+      normal: [0, 0, 1],
+    };
+
+    const debugPass: RenderPass & {
+      setMode(m: ShaderDebugMode): void;
+      setSplitX(x: number): void;
+      requestProbe(nx: number, ny: number): Promise<ShaderDebugProbe | null>;
+    } = {
+      ...makeStubPass('shader-debug', 795),
+      setMode(m) {
+        debugCalls.push(`mode:${m}`);
+      },
+      setSplitX(x) {
+        debugCalls.push(`split:${x}`);
+      },
+      async requestProbe() {
+        return probeResult;
+      },
+    };
+
+    const craftPass: RenderPass & { setCraftState(s: CraftTelemetry): void } = {
+      ...makeStubPass('craft', 330),
+      setCraftState() {
+        craftStates++;
+      },
+    };
+
+    // Another pass with a differently-typed `setCraftState` must NOT be called by Renderer.
+    const slipstreamPass: RenderPass & { setCraftState(s: unknown): void } = {
+      ...makeStubPass('craft-slipstream', 331),
+      setCraftState() {
+        slipstreamCalls++;
+      },
+    };
+
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(['shader-debug', CRAFT_FLAG, 'craft-slipstream']),
+      quality: 'low',
+      passes: [
+        { id: 'shader-debug', module: { flag: 'shader-debug', default: () => debugPass } },
+        { id: 'craft', module: { flag: CRAFT_FLAG, default: () => craftPass } },
+        {
+          id: 'craft-slipstream',
+          module: { flag: 'craft-slipstream', default: () => slipstreamPass },
+        },
+      ],
+      gpu: makeFakeGpu(),
+    });
+
+    try {
+      await r.start();
+      r.setRing(debugRing());
+      await vi.waitFor(() => expect(r.stats.passes).toHaveLength(3));
+
+      r.setShaderDebug('normals', 0.35);
+      expect(debugCalls).toEqual(['mode:normals', 'split:0.35']);
+      expect(await r.probeShaderDebug(0.5, 0.5)).toEqual(probeResult);
+
+      r.setCraftState({
+        tier: 'ship',
+        mounted: true,
+        speedMps: 400,
+        velS: 400,
+        velU: 0,
+        velH: 0,
+        altAglM: 50,
+        energy: 1,
+        boostActive: true,
+        overWater: false,
+        grounded: false,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      });
+      expect(craftStates).toBe(1);
+      expect(slipstreamCalls).toBe(0);
+    } finally {
+      r.destroy();
+    }
+  });
+});

@@ -609,7 +609,7 @@ async function defaultApplyHabitatSpec(
   base: RingSpec,
   presetId: 'closed-habitat' | 'banded-habitat',
 ): Promise<RingSpec> {
-  const { buildOneillCylinderRingSpec } = await import('@arcward/render');
+  const { buildOneillCylinderRingSpec } = await import('./oneill-spec.ts');
   return buildOneillCylinderRingSpec(
     base,
     presetId === 'banded-habitat' ? 'island-three-banded' : 'island-three',
