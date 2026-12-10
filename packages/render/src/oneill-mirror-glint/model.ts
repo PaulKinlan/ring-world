@@ -1,5 +1,5 @@
 // Pure CPU fast-skip gates, Option B band normalization, left-handed Arcward camera basis, and uniform packing.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { absS, floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { ringFraction } from '../frame/view.ts';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
@@ -79,6 +79,39 @@ function mixSeedPhase(seed: bigint): number {
 }
 
 /**
+ * Resolves O'Neill Option B strip pair count (`0` on open rings or explicit Option A `bands < 2`):
+ * normalizes explicit `bands >= 2` via `windowBandPairCount(ring)` and defaults omitted or
+ * non-finite `bands` on `ends === 'caps'` + trimmed case-insensitive `'oneill-banded-v1'` to `3` (`3L+3W`).
+ */
+export function oneillMirrorGlintBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const raw = 'bands' in ring ? ring.bands : undefined;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return windowBandPairCount(ring);
+  }
+  const gen = 'generator' in ring && typeof ring.generator === 'string' ? ring.generator : '';
+  return gen.trim().toLowerCase() === 'oneill-banded-v1' ? 3 : 0;
+}
+
+function wrapMirrorGlintAbsS(view: Readonly<ViewState>, circM: number): number {
+  const rawAbsS = absS(view);
+  if (Number.isFinite(rawAbsS)) return floorMod(rawAbsS, circM);
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  const s = Number.isFinite(view.s) ? view.s : 0;
+  const tilesPerCirc = circM / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0) {
+    return floorMod(floorMod(ts0, tilesPerCirc) * TILE_BASE_M + s, circM);
+  }
+  return floorMod(s, circM);
+}
+
+/**
  * Pure Option B transparent window-strip mask matching `oneill-mirror-glint.wgsl`'s `mgWindowMask` verbatim:
  * - Strictly `0.0` across ALL land strips (`ph in [0.0, 0.515]`) and retaining lips (`ph >= 0.985`).
  * - Positive inside the open 60° glass window strips (`ph in (0.515, 0.985)`), peaking across `[0.555, 0.945]`.
@@ -93,7 +126,7 @@ export function oneillMirrorWindowMask(sNorm: number, bandPairs: number): number
  * Pure fast-skip classifier + left-handed Arcward camera basis & Option B cylinder setup packer (`out.length >= 32`).
  * - Open rings (`ends !== 'caps'`), Option A solid cylinders (`bands <= 1`), `wrecked`, night
  *   (`sunElevRad <= 0.02`), zero-viewport, and disabled overrides return `active: false` (`0` GPU draws).
- * - Normalizes both even (`bands = 6`) and odd (`bands = 3`) Option B cylinders -> `3L + 3W` via `windowBandPairCount`.
+ * - Normalizes even (`bands = 6`), odd (`bands = 3`), and defaulted `oneill-banded-v1` Option B cylinders -> `3L + 3W`.
  * - Matches `packages/render/src/frame/camera.ts` left-handed basis (`camRight = (-sin(yaw), cos(yaw), 0)`).
  */
 export function packOneillMirrorGlintInto(
@@ -114,7 +147,7 @@ export function packOneillMirrorGlintInto(
   if (!isCappedCylinder(ring)) {
     return setResult(res, false, 'open-ring', 0, 0, 0);
   }
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = oneillMirrorGlintBandPairCount(ring);
   if (bandPairs < 1) {
     return setResult(res, false, 'option-a', 0, 0, 0);
   }
@@ -142,9 +175,9 @@ export function packOneillMirrorGlintInto(
     return setResult(res, false, 'zero-viewport', bandPairs, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const camAbsS = wrapMirrorGlintAbsS(view, ring.circumferenceM);
+  const lightTimeS = reducedMotion ? 0 : timeS;
+  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 0);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 1);

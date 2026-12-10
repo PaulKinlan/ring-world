@@ -126,9 +126,21 @@ fn mgCylinderHit(dir: vec3<f32>) -> MgCylHit {
   return MgCylHit(tHull, hitCap, valid);
 }
 
+// IEEE-754 NaN/+Inf-safe hue-preserving f32 HDR cap (avoids Metal 3 f16 min NaN & hue skew).
+fn clampMirrorGlintHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeMax = select(0.24, clamp(maxHdr, 0.0, 64.0), maxHdr >= 0.0 && maxHdr <= 1e20);
+  let finite = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let peak = max(finite.r, max(finite.g, finite.b));
+  if (peak > safeMax && peak > 1e-6) {
+    return finite * (safeMax / peak);
+  }
+  return finite;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let strength = mg_f(mg.cyl1.w);
+  let strengthF32 = clamp(select(0.0, mg.cyl1.w, mg.cyl1.w >= 0.0), 0.0, 64.0);
+  let strength = mg_f(strengthF32);
   if (strength <= mg_f(1e-4)) {
     return vec4<f32>(0.0);
   }
@@ -202,15 +214,30 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     0.78 + 0.22 * sin(fract((uHull * 9.0 + winU * 7.0) * MG_INV_TWO_PI) * MG_TWO_PI + in.phases.w),
   );
 
-  let mirrorTerm = mg_vec3(mg.mirrorCol.rgb) * (mirrorSheen * axialMirrorSwell * mg_f(0.74));
+  let mirrorRgbSafe = clamp(
+    select(vec3<f32>(0.0), mg.mirrorCol.rgb, mg.mirrorCol.rgb >= vec3<f32>(0.0)),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
+  let mullionRgbSafe = clamp(
+    select(vec3<f32>(0.0), mg.mullionCol.rgb, mg.mullionCol.rgb >= vec3<f32>(0.0)),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
+  let mirrorTerm =
+    mg_vec3(mg_f(mirrorRgbSafe.x), mg_f(mirrorRgbSafe.y), mg_f(mirrorRgbSafe.z)) *
+    (mirrorSheen * axialMirrorSwell * mg_f(0.74));
   let mullionTerm =
-    mg_vec3(mg.mullionCol.rgb) *
+    mg_vec3(mg_f(mullionRgbSafe.x), mg_f(mullionRgbSafe.y), mg_f(mullionRgbSafe.z)) *
     ((axialBand * mg_f(0.58) + purlinGlint * mg_f(0.34)) *
       (mg_f(0.45) + mg_f(0.55) * mirrorSheen) *
       mullionShimmer);
 
-  let maxHdr = mg_vec3(mg_f(mg.camUp.w));
   let scale = strength * winMask * capFade * mg_f(0.28);
-  let finalRgb = min((mirrorTerm + mullionTerm) * scale, maxHdr);
-  return vec4<f32>(vec3<f32>(finalRgb), 0.0);
+  let rawRgb = (mirrorTerm + mullionTerm) * scale;
+  let finalRgb = clampMirrorGlintHdr(
+    vec3<f32>(f32(rawRgb.x), f32(rawRgb.y), f32(rawRgb.z)),
+    mg.camUp.w,
+  );
+  return vec4<f32>(finalRgb, 0.0);
 }
