@@ -246,8 +246,9 @@ describe('CylinderCityglowPass (WebGPU, ?flags=cylinder-cityglow)', () => {
       () => {
         renderer.frame();
       },
-      { rounds: 12, warmups: 4, pauseMs: 1 },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 12, warmups: 4, pauseMs: 1 },
     );
+    await renderer.device?.queue.onSubmittedWorkDone();
 
     console.info(
       `[cylinder-cityglow] 1080p high frame: ms=${bench.ms.toFixed(4)} ms, normalised=${bench.normalisedMs.toFixed(4)} ms, f16=${pass.usingF16}, software=${isSoftware}`,

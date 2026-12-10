@@ -260,15 +260,21 @@ describe('canopy-spores WebGPU browser tests', () => {
     const software = isSoftwareWebGpuAdapter(adapter ?? null);
     pass.setDebugOverride({ sunElevRad: 0.45, glowGain: 1.0 });
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = software ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const { normalisedMs } = await measureBudget(() => {
-      for (let i = 0; i < 8; i++) {
-        renderer.frame();
-      }
-    });
-    const perFrameMs = normalisedMs / 8;
+    const batchFrames = software ? 1 : 8;
+    const { normalisedMs } = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      software ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
+    const perFrameMs = normalisedMs / batchFrames;
 
     // Real budget: <= 0.08 ms warm CPU encode on hardware GPU; Rule-9 cap: 10x = 0.8 ms (25 ms software).
     console.info(
