@@ -855,11 +855,13 @@ export function shouldHandleExpeditionJournalEscape(
       return true;
     }
   };
+  const noActiveDoc = { activeElement: null };
   try {
     if (
-      (isEditableKeyTarget(rawTarget as EventTarget | null | undefined) &&
-        isOutsideOwnDialog(rawTarget)) ||
-      (isEditableKeyTarget(doc.activeElement) && isOutsideOwnDialog(doc.activeElement))
+      (isOutsideOwnDialog(rawTarget) &&
+        isEditableKeyTarget(rawTarget as EventTarget | null | undefined, noActiveDoc)) ||
+      (isOutsideOwnDialog(doc.activeElement) &&
+        isEditableKeyTarget(doc.activeElement as EventTarget | null | undefined, noActiveDoc))
     ) {
       return false;
     }

@@ -979,6 +979,23 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
         ownDlgStub,
       ),
     ).toBe(true);
+    // Window-targeted Escape while activeElement is inside ownDialog also closes cleanly.
+    stubDoc.activeElement = innerInput;
+    expect(
+      shouldHandleExpeditionJournalEscape(
+        {
+          code: 'Escape',
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 27,
+          target: stubWin,
+        } as unknown as KeyboardEvent,
+        stubDoc as unknown as Document,
+        ownDlgStub,
+      ),
+    ).toBe(true);
+    stubDoc.activeElement = null;
     expect(
       shouldHandleExpeditionJournalEscape(
         {
