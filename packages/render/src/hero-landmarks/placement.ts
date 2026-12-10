@@ -117,6 +117,33 @@ export function hashToUnit(h: number): number {
   return (h & 0x00ffffff) * (1 / 16_777_216);
 }
 
+/**
+ * Number of alternating Land/Window band pairs on an O'Neill Option B cylinder
+ * (normalizes even `bands: 6` -> 3 pairs and odd `bands: 3` -> 3 pairs).
+ */
+export function resolveOneillBandPairs(ring: RingSpec): number {
+  if (ring.ends !== 'caps') return 0;
+  const bands = ring.bands ?? 0;
+  if (!Number.isFinite(bands) || bands < 2) return 0;
+  const rounded = Math.round(bands);
+  return rounded % 2 === 0 ? rounded / 2 : rounded;
+}
+
+/**
+ * True when `worldS` (or its `±marginM` monument plinth clearance) falls on an O'Neill Option B
+ * recessed glass window strip or retaining-wall seam.
+ */
+export function isOneillWindowStrip(ring: RingSpec, worldS: number, marginM = 32): boolean {
+  const bandPairs = resolveOneillBandPairs(ring);
+  if (bandPairs <= 0) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const phasePad = 0.015 + (Math.max(0, marginM) / C) * bandPairs;
+  const sNorm = floorMod(worldS, C) / C;
+  const phase = floorMod(sNorm * bandPairs, 1);
+  return phase >= 0.5 - phasePad || phase < phasePad;
+}
+
 /** Smooth cubic Hermite step matching WGSL smoothstep(edge0 < edge1). */
 function smoothstep(edge0: number, edge1: number, x: number): number {
   if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
@@ -221,6 +248,7 @@ export function packHeroLandmarksInto(
       const worldS = floorMod((cs + 0.12 + jx * 0.76) * actualCellS, C);
       const worldU = (cu + 0.12 + jy * 0.76) * HERO_LANDMARK_CELL_M;
       if (Math.abs(worldU) > halfSafeW) continue;
+      if (isOneillWindowStrip(ring, worldS, 32)) continue;
 
       const lTs0 = Math.floor(worldS / TILE_BASE_M);
       const lS = worldS - lTs0 * TILE_BASE_M;

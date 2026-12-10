@@ -11,7 +11,9 @@ import {
 import { obs } from '@arcward/obs';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
+  baseHeightAt,
   discoverJobHandlers,
+  generatorForSpec,
   overviewProvinceAt,
   overviewStartColumn,
   ringContext,
@@ -20,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachCraftLookaheadRenderBridge } from '../craft/lookahead.ts';
 
 import {
+  createWorldgenHeightSampler,
   type GenPool,
   INLAND_WATER_FLUSH_MS,
   INLAND_WATER_IN_FLIGHT,
@@ -37,6 +40,7 @@ import {
   WATERFALLS_MAX_PROVINCES,
   WATERFALLS_NETWORK_PRIORITY,
   WATERFALLS_PROVINCE_WINDOW,
+  type WorldgenHeightSampler,
 } from './worldgen-link.ts';
 
 afterEach(() => {
@@ -1353,5 +1357,101 @@ describe('linkWorldgen', () => {
     expect(fOn.cancelled.length).toBeGreaterThan(cancelsBefore);
     expect(linkOn.craftPrefetchStats.inFlight).toBe(0);
     detach();
+  });
+
+  it('wires real @arcward/worldgen terrain height into all ground/height sampler passes while preserving TerrainPass resident height on hero-landmarks', () => {
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    link.onInit?.(init(1));
+    link.onRing?.(spec);
+
+    let capturedRimSpires: WorldgenHeightSampler | null = null;
+    let capturedButterflies: WorldgenHeightSampler | null = null;
+    let heroLandmarksCalls = 0;
+    const terrainPass = {
+      name: 'terrain',
+      sampleResidentHeight: () => 42,
+    } as unknown as RenderPass;
+    const heroLandmarksPass = {
+      name: 'hero-landmarks',
+      setGroundSampler() {
+        heroLandmarksCalls++;
+      },
+    } as unknown as RenderPass;
+    const rimSpiresPass = {
+      name: 'rim-spires',
+      setGroundSampler(fn: WorldgenHeightSampler) {
+        capturedRimSpires = fn;
+      },
+    } as unknown as RenderPass;
+    const butterfliesPass = {
+      name: 'meadow-butterflies',
+      setHeightSampler(fn: WorldgenHeightSampler) {
+        capturedButterflies = fn;
+      },
+    } as unknown as RenderPass;
+    const throwingPass = {
+      name: 'broken-sampler-taker',
+      setGroundSampler() {
+        throw new Error('boom');
+      },
+      setHeightSampler() {
+        throw new Error('boom-h');
+      },
+    } as unknown as RenderPass;
+    const errSpy = vi.spyOn(obs, 'error').mockImplementation(() => {});
+
+    link.onPasses?.(
+      [terrainPass, heroLandmarksPass, throwingPass, rimSpiresPass, butterfliesPass],
+      spec,
+    );
+    // HeroLandmarksPass keeps its resident TerrainPass sampler (#3205) when TerrainPass is present.
+    expect(heroLandmarksCalls).toBe(0);
+    expect(capturedRimSpires).toBeTypeOf('function');
+    expect(capturedButterflies).toBeTypeOf('function');
+    expect(capturedRimSpires).toBe(capturedButterflies);
+    expect(errSpy).toHaveBeenCalledTimes(2);
+
+    // Without a TerrainPass providing sampleResidentHeight, hero-landmarks also gets wired cleanly.
+    link.onPasses?.([heroLandmarksPass], spec);
+    expect(heroLandmarksCalls).toBe(1);
+
+    // 1. Default ring-v1: both 4-arg (ts0, sOffsetM, uM) and 3-arg (absS, uM) match baseHeightAt
+    //    exactly, including negative/overflowing neighbor offsets (+/- 32 m) and wrap around C.
+    const ringCtx = ringContext(spec);
+    const groundFn = capturedRimSpires as unknown as WorldgenHeightSampler;
+    const heightFn = capturedButterflies as unknown as WorldgenHeightSampler;
+    const expectedRing = baseHeightAt(ringCtx, 12, 18.5, 420);
+    expect(groundFn(spec, 12, 18.5, 420)).toBe(expectedRing);
+    expect(heightFn(spec, 12 * 64 + 18.5, 420)).toBe(expectedRing);
+    expect(groundFn(spec, 12, -32, 420)).toBe(baseHeightAt(ringCtx, 11, 32, 420));
+    expect(heightFn(spec, -32, 420)).toBe(baseHeightAt(ringCtx, ringCtx.tilesAround0 - 1, 32, 420));
+
+    // 2. Non-default pluggable generators match generator.heightAt bit-for-bit across both signatures.
+    const badlandsSpec = { ...spec, generator: 'badlands-hoodoos-v1' as const };
+    const badlandsCtx = ringContext(badlandsSpec);
+    const badlandsGen = generatorForSpec(badlandsSpec);
+    const expectedBadlands = badlandsGen.heightAt(badlandsCtx, 5, 24, -180);
+    expect(groundFn(badlandsSpec, 5, 24, -180)).toBe(expectedBadlands);
+    expect(heightFn(badlandsSpec, 5 * 64 + 24, -180)).toBe(expectedBadlands);
+
+    const oneillSpec = {
+      ...ringSpecFromName('island-three', presets.small).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const oneillCtx = ringContext(oneillSpec);
+    const oneillGen = generatorForSpec(oneillSpec);
+    const expectedOneillLand = oneillGen.heightAt(oneillCtx, 4, 16, 0);
+    expect(groundFn(oneillSpec, 4, 16, 0)).toBe(expectedOneillLand);
+    expect(heightFn(oneillSpec, 4 * 64 + 16, 0)).toBe(expectedOneillLand);
+
+    // 3. Invalid inputs return NaN safely without throwing.
+    const standalone = createWorldgenHeightSampler();
+    expect(Number.isNaN(standalone.sample(spec, Number.NaN, 0))).toBe(true);
+    expect(Number.isNaN(standalone.sample(spec, 0, Number.NaN, 0))).toBe(true);
+    standalone.reset();
+    expect(standalone.sample(badlandsSpec, 5, 24, -180)).toBe(expectedBadlands);
   });
 });
