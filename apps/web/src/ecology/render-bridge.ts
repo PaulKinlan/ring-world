@@ -50,7 +50,27 @@ export interface EcologyRenderSender {
   close(): void;
 }
 
+const MAX_ECOLOGY_RING_KEY_CHARS = 256;
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from render-worker bridge dispatch.
+  }
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_ECOLOGY_RING_KEY_CHARS;
+}
+
 const takesEcology = (pass: RenderPass): pass is RenderPass & EcologyPassTaker =>
+  pass !== null &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<EcologyPassTaker>).setActive === 'function' &&
   typeof (pass as Partial<EcologyPassTaker>).setEcologyState === 'function' &&
   typeof (pass as Partial<EcologyPassTaker>).setReducedMotion === 'function';
@@ -76,12 +96,12 @@ function finiteAngleDeg(value: unknown): number | undefined {
 export function sanitizeEcologyFieldState(raw: unknown): EcologyFieldRenderState | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  const totalProducer = finiteNonNeg(rec.totalProducer);
-  const totalConsumer = finiteNonNeg(rec.totalConsumer);
-  const damage = finiteNonNeg(rec.damage, 1);
-  const growthScale = finiteNonNeg(rec.growthScale);
-  const wetnessScale = finiteNonNeg(rec.wetnessScale);
-  const seasonPhaseDeg = finiteAngleDeg(rec.seasonPhaseDeg);
+  const totalProducer = finiteNonNeg(ownField(rec, 'totalProducer'));
+  const totalConsumer = finiteNonNeg(ownField(rec, 'totalConsumer'));
+  const damage = finiteNonNeg(ownField(rec, 'damage'), 1);
+  const growthScale = finiteNonNeg(ownField(rec, 'growthScale'));
+  const wetnessScale = finiteNonNeg(ownField(rec, 'wetnessScale'));
+  const seasonPhaseDeg = finiteAngleDeg(ownField(rec, 'seasonPhaseDeg'));
 
   if (
     totalProducer === undefined &&
@@ -108,8 +128,8 @@ export function sanitizeEcologyFieldState(raw: unknown): EcologyFieldRenderState
 export function isEcologyPortMessage(value: unknown): value is EcologyPortMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
-  if (rec[ECOLOGY_PORT_FLAG] !== true) return false;
-  const port = rec.port;
+  if (ownField(rec, ECOLOGY_PORT_FLAG) !== true) return false;
+  const port = ownField(rec, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
@@ -119,17 +139,20 @@ export function isEcologyPortMessage(value: unknown): value is EcologyPortMessag
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
 export function createEcologyRenderSender(port: MessagePort): EcologyRenderSender {
-  let closed = false;
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
+  let closed = !safePort;
   const post = (payload: EcologyPortPayload): void => {
-    if (closed) return;
+    if (closed || !safePort) return;
     try {
-      port.postMessage(payload);
+      safePort.postMessage(payload);
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
     }
   };
   return {
     send(rk: RingKey, state: EcologyFieldRenderState, reducedMotion?: boolean): void {
+      if (!isValidRingKey(rk)) return;
       const sanitized = sanitizeEcologyFieldState(state);
       if (!sanitized) return;
       post(
@@ -144,6 +167,7 @@ export function createEcologyRenderSender(port: MessagePort): EcologyRenderSende
       );
     },
     clear(rk?: RingKey, deactivate?: boolean): void {
+      if (rk !== undefined && !isValidRingKey(rk)) return;
       post({
         type: 'clear',
         ...(rk !== undefined ? { ringKey: rk } : {}),
@@ -154,7 +178,7 @@ export function createEcologyRenderSender(port: MessagePort): EcologyRenderSende
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -171,6 +195,8 @@ export function attachEcologyRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let deactivated = false;
@@ -196,7 +222,7 @@ export function attachEcologyRenderBridge(
         }
         taker.setEcologyState(state);
       } catch (err) {
-        obs.error(err, { kind: 'render.ecology.set' });
+        safeObsError(err, { kind: 'render.ecology.set' });
       }
     }
   };
@@ -215,17 +241,19 @@ export function attachEcologyRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev?.data as Partial<EcologyPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (data.ringKey !== undefined && typeof data.ringKey !== 'string') return;
-      const matchesLatest = data.ringKey === undefined || latestState?.ringKey === data.ringKey;
-      const matchesActive =
-        data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey;
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const data = raw as Record<string, unknown>;
+    const msgType = ownField(data, 'type');
+    if (msgType === 'clear') {
+      const rk = ownField(data, 'ringKey');
+      if (rk !== undefined && !isValidRingKey(rk)) return;
+      const matchesLatest = rk === undefined || latestState?.ringKey === rk;
+      const matchesActive = rk === undefined || activeRingKey === null || rk === activeRingKey;
       if (matchesLatest) {
         latestState = null;
       }
-      if (data.deactivate === true && matchesActive) {
+      if (ownField(data, 'deactivate') === true && matchesActive) {
         deactivated = true;
       }
       if (matchesActive) {
@@ -234,15 +262,18 @@ export function attachEcologyRenderBridge(
       return;
     }
 
-    if (data.type === 'setState' && typeof data.ringKey === 'string') {
-      const clean = sanitizeEcologyFieldState(data.state);
+    if (msgType === 'setState') {
+      const rk = ownField(data, 'ringKey');
+      if (!isValidRingKey(rk)) return;
+      const clean = sanitizeEcologyFieldState(ownField(data, 'state'));
       if (!clean) return;
       deactivated = false;
-      latestState = { ringKey: data.ringKey, state: clean };
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+      latestState = { ringKey: rk, state: clean };
+      const rawReduced = ownField(data, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
       }
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      if (activeRingKey === null || rk === activeRingKey) {
         pushToTakers(true, clean, latestReducedMotion);
       }
     }
@@ -263,11 +294,11 @@ export function attachEcologyRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
     try {
+      port.addEventListener('message', onPortMessage);
       port.start?.();
     } catch {
-      // Ignore start() errors on custom/stub MessagePorts.
+      // Ignore port attachment errors on custom/stub MessagePorts.
     }
   };
 
@@ -280,14 +311,22 @@ export function attachEcologyRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!ev || !isEcologyPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isEcologyPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Isolate worker-scope registration failures.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeHooks.onInit?.(init);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.ecology.onInit' });
+      }
     },
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
@@ -296,13 +335,21 @@ export function attachEcologyRenderBridge(
       if (changed) {
         replayActive();
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeHooks.onRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.ecology.onRing' });
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       activeRingKey = safeRingKey(ring);
       takers = Array.isArray(passes) ? passes.filter(takesEcology) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeHooks.onPasses?.(passes, ring);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.ecology.onPasses' });
+      }
     },
   };
 }

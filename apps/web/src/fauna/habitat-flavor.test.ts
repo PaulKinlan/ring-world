@@ -10,6 +10,7 @@ import { shouldIgnoreFaunaGuideHotkey } from './guide.ts';
 import {
   classifyFaunaHabitatStrip,
   FAUNA_GUIDE_HYGIENE_CSS,
+  hasCuratedFaunaBiomeFlavor,
   isFaunaCleanViewActive,
   NO_ACTIVE_DOC,
   resolveFaunaBiomeFlavor,
@@ -280,5 +281,20 @@ describe('apps/web/src/fauna/habitat-flavor (M3/M4 Fauna v3)', () => {
     expect(doc.counts.get(`${ECOLOGY_MIGRATION_EVENT}:false`) ?? 0).toBe(0);
     expect(win.counts.get('keydown:false') ?? 0).toBe(0);
     expect(win.counts.get('keydown:true') ?? 0).toBe(0);
+  });
+
+  it('blocks prototype-key lookup in resolveFaunaBiomeFlavor, strips control chars, and rejects array specs', () => {
+    for (const key of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedFaunaBiomeFlavor(key)).toBe(false);
+      const flavor = resolveFaunaBiomeFlavor(makeSpec({ generator: key }));
+      expect(typeof flavor).toBe('object');
+      expect(flavor.id).toBe(key.toLowerCase());
+      expect(flavor.faunaNote.length).toBeGreaterThan(10);
+    }
+    expect(hasCuratedFaunaBiomeFlavor(' \x07REDWOOD-CALDERAS-V1\x1b ')).toBe(true);
+    expect(
+      resolveFaunaBiomeFlavor(makeSpec({ generator: ' \x07REDWOOD-CALDERAS-V1\x1b ' })).id,
+    ).toBe('redwood-calderas-v1');
+    expect(resolveFaunaBiomeFlavor([] as unknown as RingSpec).id).toBe('ring-v1');
   });
 });

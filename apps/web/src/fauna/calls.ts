@@ -113,7 +113,23 @@ export interface SpatialCallEvaluation {
 }
 
 const CALL_KIND_SET = new Set<string>(FAUNA_CALL_KINDS);
+const MAX_FAUNA_RING_KEY_LEN = 256;
+const MAX_SEASON_KIND_LEN = 64;
 const tmpEvalPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
 
 function clamp01(x: number): number {
   if (!Number.isFinite(x) || x <= 0) return 0;
@@ -137,9 +153,10 @@ export function normalizeFaunaCallKind(raw: unknown): FaunaCallKind | null {
  * Returns `0` for open rings and Option A cylinders.
  */
 export function optionBFaunaWindowPairCount(spec: RingSpec | null | undefined): number {
-  if (!spec) return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 0;
   const isOneillCaps = spec.ends === 'caps';
-  const isBandedGen = spec.generator === 'oneill-banded-v1';
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  const isBandedGen = gen === 'oneill-banded-v1';
   if (!isOneillCaps && !isBandedGen) return 0;
   const rawBands =
     typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 0;
@@ -151,6 +168,7 @@ export function optionBFaunaWindowPairCount(spec: RingSpec | null | undefined): 
 
 /** Converts a wrapped `RingPos` into normalized circumferential phase `sNorm ∈ [0, 1)`. */
 export function normalizeRingPosSNorm(spec: RingSpec, pos: RingPos): number {
+  if (!spec || typeof spec !== 'object' || !pos || typeof pos !== 'object') return 0;
   const circ = spec.circumferenceM;
   if (!Number.isFinite(circ) || !(circ > 0)) return 0;
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
@@ -242,8 +260,10 @@ export function sNormToTileCoords(
   outS: Float32Array,
   idx: number,
 ): void {
+  if (!spec || typeof spec !== 'object' || !outTs0 || !outS) return;
+  if (!Number.isInteger(idx) || idx < 0 || idx >= outTs0.length || idx >= outS.length) return;
   const circ = spec.circumferenceM;
-  if (!Number.isFinite(circ) || !(circ > 0)) return;
+  if (!Number.isFinite(circ) || !(circ > 0) || !Number.isFinite(sNorm)) return;
   const sAbs = floorMod(sNorm, 1) * circ;
   const ts0 = Math.floor(sAbs / TILE_BASE_M);
   const localS = sAbs - ts0 * TILE_BASE_M;
@@ -312,21 +332,30 @@ export function ingestEcologySnapshotInto(
   detail: unknown,
   expectedRingKey: RingKey | null,
 ): boolean {
+  if (!out || typeof out !== 'object') return false;
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return false;
   const src = detail as Record<string, unknown>;
-  const rk = typeof src.ringKey === 'string' && src.ringKey.length > 0 ? src.ringKey : null;
+  const rawRk = ownField(src, 'ringKey');
+  const rk =
+    typeof rawRk === 'string' && rawRk.length > 0 && rawRk.length <= MAX_FAUNA_RING_KEY_LEN
+      ? rawRk
+      : null;
   if (!rk) return false;
   if (expectedRingKey !== null && rk !== expectedRingKey) return false;
 
-  const seasonKind =
-    typeof src.seasonKind === 'string' && src.seasonKind.length > 0 ? src.seasonKind : 'none';
-  const seasonPhaseDeg = floorMod(finiteOr(src.seasonPhaseDeg, 0), 360);
-  const tempDeltaC = Math.max(-40, Math.min(40, finiteOr(src.tempDeltaC, 0)));
-  const wetnessScale = Math.max(0, Math.min(3, finiteOr(src.wetnessScale, 1)));
-  const growthScale = Math.max(0, Math.min(3, finiteOr(src.growthScale, 1)));
-  const totalProducer = Math.max(0, finiteOr(src.totalProducer, 0));
-  const totalConsumer = Math.max(0, finiteOr(src.totalConsumer, 0));
-  const damage = clamp01(finiteOr(src.damage, 0));
+  const rawSeasonKind = ownField(src, 'seasonKind');
+  const cleanSeasonKind =
+    typeof rawSeasonKind === 'string'
+      ? stripControlChars(rawSeasonKind).trim().slice(0, MAX_SEASON_KIND_LEN)
+      : '';
+  const seasonKind = cleanSeasonKind.length > 0 ? cleanSeasonKind : 'none';
+  const seasonPhaseDeg = floorMod(finiteOr(ownField(src, 'seasonPhaseDeg'), 0), 360);
+  const tempDeltaC = Math.max(-40, Math.min(40, finiteOr(ownField(src, 'tempDeltaC'), 0)));
+  const wetnessScale = Math.max(0, Math.min(3, finiteOr(ownField(src, 'wetnessScale'), 1)));
+  const growthScale = Math.max(0, Math.min(3, finiteOr(ownField(src, 'growthScale'), 1)));
+  const totalProducer = Math.max(0, finiteOr(ownField(src, 'totalProducer'), 0));
+  const totalConsumer = Math.max(0, finiteOr(ownField(src, 'totalConsumer'), 0));
+  const damage = clamp01(finiteOr(ownField(src, 'damage'), 0));
 
   const ecologyHealth = clamp01(0.35 + Math.min(1.4, totalProducer) * 0.45 - damage * 0.45);
   const phaseRad = (seasonPhaseDeg * Math.PI) / 180;
@@ -429,9 +458,19 @@ export function evaluateSpatialCallResponse(
   state: FaunaStateSnapshot | null,
   effectiveRadiusM: number,
 ): SpatialCallEvaluation {
-  const C = spec.circumferenceM;
+  const C = spec?.circumferenceM;
   if (
+    !spec ||
+    typeof spec !== 'object' ||
+    !pos ||
+    typeof pos !== 'object' ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h) ||
     !state?.catalog ||
+    !state.creatures ||
+    !Array.isArray(state.catalog.species) ||
     !Number.isFinite(C) ||
     !(C > 0) ||
     !Number.isFinite(effectiveRadiusM) ||
@@ -450,6 +489,17 @@ export function evaluateSpatialCallResponse(
 
   const { creatures, creatureCount, catalog } = state;
   const species = catalog.species;
+  const safeCount =
+    typeof creatureCount === 'number' && Number.isFinite(creatureCount) && creatureCount > 0
+      ? Math.min(
+          Math.floor(creatureCount),
+          creatures.speciesId?.length ?? 0,
+          creatures.ts0?.length ?? 0,
+          creatures.s?.length ?? 0,
+          creatures.u?.length ?? 0,
+          creatures.h?.length ?? 0,
+        )
+      : 0;
   const isOptionB = optionBFaunaWindowPairCount(spec) > 0;
   const r2 = effectiveRadiusM * effectiveRadiusM;
 
@@ -460,13 +510,25 @@ export function evaluateSpatialCallResponse(
   let gliders = 0;
   let herds = 0;
 
-  for (let i = 0; i < creatureCount; i++) {
+  for (let i = 0; i < safeCount; i++) {
     const sp = species[creatures.speciesId[i] as number];
     if (!sp) continue;
-    tmpEvalPos.ts0 = creatures.ts0[i] as number;
-    tmpEvalPos.s = creatures.s[i] as number;
-    tmpEvalPos.u = creatures.u[i] as number;
-    tmpEvalPos.h = creatures.h[i] as number;
+    const cTs0 = creatures.ts0[i] as number;
+    const cS = creatures.s[i] as number;
+    const cU = creatures.u[i] as number;
+    const cH = creatures.h[i] as number;
+    if (
+      !Number.isFinite(cTs0) ||
+      !Number.isFinite(cS) ||
+      !Number.isFinite(cU) ||
+      !Number.isFinite(cH)
+    ) {
+      continue;
+    }
+    tmpEvalPos.ts0 = cTs0;
+    tmpEvalPos.s = cS;
+    tmpEvalPos.u = cU;
+    tmpEvalPos.h = cH;
 
     if (isOptionB && isLandBoundBodyPlan(sp.bodyPlan) && isPosOnOptionBGlass(spec, tmpEvalPos)) {
       continue;
@@ -476,7 +538,7 @@ export function evaluateSpatialCallResponse(
     const du = tmpEvalPos.u - pos.u;
     const dh = tmpEvalPos.h - pos.h;
     const d2 = ds * ds + du * du + dh * dh;
-    if (d2 > r2) continue;
+    if (!Number.isFinite(d2) || d2 > r2) continue;
 
     affectedCount++;
     if (sp.bodyPlan === 'glider') gliders++;

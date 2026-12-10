@@ -14,12 +14,14 @@ import {
   classifyEcologyOptionBStrip,
   ECOLOGY_GENERATOR_FLAVORS,
   formatMigrationBearing,
+  formatMigrationHudText,
   hasCuratedEcologyGenerator,
   isOneillOptionBEcologyWindow,
   listEcologyFlavorGeneratorIds,
   optionBEcologyBandPairs,
   resolveEcologyMigrationFlavor,
   resolveEcologyOptionBPairCount,
+  type WebEcologyMigrationSummary,
 } from './migration-bridge.ts';
 import type { EcologyPortPayload } from './render-bridge.ts';
 
@@ -405,5 +407,20 @@ describe('M3 Live Seasonal Migration Corridors & Option B Ecology Bridge (apps/w
     expect(ECOLOGY_HUD_CSS).toContain('.aw-toast.aw-show');
     expect(ECOLOGY_HUD_CSS).toContain('@media (max-width: 600px)');
     expect(ECOLOGY_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+
+    // Hardening guards: control-char stripping, array spec rejection, and nullish HUD formatting.
+    expect(
+      resolveEcologyMigrationFlavor({
+        ends: 'rim',
+        bands: 0,
+        generator: ' \x07REDWOOD-CALDERAS-V1\x1b ',
+      }).generatorId,
+    ).toBe('redwood-calderas-v1');
+    expect(
+      resolveEcologyMigrationFlavor(
+        [] as unknown as Parameters<typeof resolveEcologyMigrationFlavor>[0],
+      ).generatorId,
+    ).toBe('ring-v1');
+    expect(formatMigrationHudText(null as unknown as WebEcologyMigrationSummary)).toBe('steady');
   });
 });
