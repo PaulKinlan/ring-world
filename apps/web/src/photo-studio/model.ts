@@ -263,6 +263,8 @@ export interface PostcardStampMeta {
   readonly generatorId: string;
   readonly generatorLabel: string;
   readonly stripLabel: string | null;
+  readonly stripKind: 'land' | 'window' | 'continuous' | null;
+  readonly contextBadges: readonly string[];
   readonly altitudeLabel: string;
   readonly bearingDeg: number;
   readonly bearingLabel: string;
@@ -457,11 +459,12 @@ export function formatAltitudeLabel(altitudeM: number | undefined): string {
   return `${rounded} m AGL`;
 }
 
-/** Extracts clean postcard stamp metadata from the live `App` pose, generator, O'Neill strip & `g(h)` & local solar time. */
+/** Extracts clean postcard stamp metadata from the live `App` pose, generator, O'Neill strip & `g(h)`, live context badges & local solar time. */
 export function buildPostcardStamp(
   app: App | undefined,
   aspect: PhotoStudioAspect,
   fallbackDayFraction?: number,
+  rawContextBadges: readonly string[] = [],
 ): PostcardStampMeta {
   const ringKey = (app?.address?.ring ?? app?.spec?.name ?? 'arcward').trim() || 'arcward';
   const worldName = formatWorldName(app?.address?.ring ?? app?.spec?.name);
@@ -512,6 +515,17 @@ export function buildPostcardStamp(
     // Fall back safely when view reader is unavailable.
   }
   const stripLabel = resolvePhotoStudioStripLabel(app?.spec, livePos);
+  const stripKind: 'land' | 'window' | 'continuous' | null =
+    stripLabel === null
+      ? null
+      : stripLabel.startsWith('Window')
+        ? 'window'
+        : stripLabel === 'Continuous Land'
+          ? 'continuous'
+          : 'land';
+  const contextBadges = rawContextBadges
+    .map((b) => b.trim())
+    .filter((b, i, arr) => b.length > 0 && arr.indexOf(b) === i);
   const altitudeLabel = formatAltitudeLabel(altitudeM);
   const { bearingDeg, bearingLabel } = formatBearingLabel(yawRad);
   const gravityLabel = formatOneillGravityLabel(app?.spec, altitudeM);
@@ -521,7 +535,8 @@ export function buildPostcardStamp(
     stripLabel && resolvePhotoStudioBandPairs(app?.spec) > 0
       ? `${habitatPreset} · ${stripLabel}`
       : habitatPreset;
-  const captionLine = `${habitatPart} · ${generatorLabel} · ${altAndG} · ${localTimeLabel}`;
+  const contextPart = contextBadges.length > 0 ? ` · ${contextBadges.join(' · ')}` : '';
+  const captionLine = `${habitatPart} · ${generatorLabel} · ${altAndG} · ${localTimeLabel}${contextPart}`;
   const aspectSlug = PHOTO_STUDIO_ASPECTS.find((a) => a.id === aspect)?.slug ?? 'full';
   const filename = `arcward-${slugify(worldName)}-${aspectSlug}.png`;
   return {
@@ -532,6 +547,8 @@ export function buildPostcardStamp(
     generatorId,
     generatorLabel,
     stripLabel,
+    stripKind,
+    contextBadges,
     altitudeLabel,
     bearingDeg,
     bearingLabel,
@@ -560,13 +577,17 @@ export function formatShotMetadataCard(input: ShotMetadataCardInput): string {
     : 'Live Solar';
   const stripPart = stamp.stripLabel ? ` · ${stamp.stripLabel}` : '';
   const gravPart = stamp.gravityLabel ? ` · ${stamp.gravityLabel}` : '';
-  return [
+  const lines = [
     `Arcward Shot Card — ${stamp.worldName} (${stamp.ringKey})`,
     `World: ${stamp.generatorId} (${stamp.generatorLabel}) · ${stamp.habitatClass}${stripPart}`,
     `Pose: s=${Math.round(stamp.posS)} m, u=${Math.round(stamp.posU)} m · ${stamp.altitudeLabel}${gravPart} · Hdg ${stamp.bearingLabel} · ${stamp.localTimeLabel}`,
     `Frame: ${aspectLabel} · Lighting: ${lightingLabel}`,
-    `Link: ${deepLinkUrl}`,
-  ].join('\n');
+  ];
+  if (stamp.contextBadges.length > 0) {
+    lines.push(`Context: ${stamp.contextBadges.join(' · ')}`);
+  }
+  lines.push(`Link: ${deepLinkUrl}`);
+  return lines.join('\n');
 }
 
 export interface ComposeStudioPostcardInput {
@@ -661,7 +682,16 @@ export function shouldIgnorePhotoStudioHotkey(e: KeyboardEvent, doc: Document): 
     return true;
   }
   if (hasOpenModalDialog(doc)) return true;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors on minimal stubs.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors on minimal stubs.
+  }
   if (typeof doc.querySelector === 'function') {
     try {
       if (

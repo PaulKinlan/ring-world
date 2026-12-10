@@ -101,6 +101,7 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     activeCtrl?.stop();
     activeCtrl = null;
     document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
     for (const el of document.querySelectorAll('.aw-ui, dialog')) el.remove();
   });
 
@@ -243,6 +244,61 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     expect(stampCornerPx?.[2] ?? 255).toBeLessThan(80);
     expect(exports.length).toBe(3);
 
+    // v5 Option B Land/Glass strip badge & live M3/M5/M6 passive context stamps (doc -> win WeakSet dedup).
+    const contextBar = panel?.querySelector<HTMLElement>('[data-ps-context-bar="true"]');
+    const stripBadge = panel?.querySelector<HTMLElement>('[data-ps-strip-badge]');
+    expect(contextBar?.hidden).toBe(false);
+    expect(stripBadge?.getAttribute('data-ps-strip-badge')).toBe('land');
+    expect(stripBadge?.textContent).toBe('Land Strip (3L+3W)');
+
+    document.dispatchEvent(
+      new CustomEvent('arcward:building-enclosure', {
+        bubbles: true,
+        detail: { enclosureFactor: 0.9, hearthActive: true },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('arcward:fauna-call', {
+        bubbles: true,
+        detail: { speciesId: 'sky-heron', callKind: 'call' },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('arcward:craft-flight-envelope', {
+        bubbles: true,
+        detail: { regime: 'orbital-handoff', orbitalHandoffReady: true },
+      }),
+    );
+    expect(activeCtrl.getContextBadges()).toEqual([
+      'Hearth Shelter',
+      'Fauna: Sky Heron',
+      'Orbital Handoff',
+    ]);
+    expect(panel?.querySelector<HTMLElement>('[data-ps-context-chip="shelter"]')?.textContent).toBe(
+      'Hearth Shelter',
+    );
+    expect(panel?.querySelector<HTMLElement>('[data-ps-context-chip="fauna"]')?.textContent).toBe(
+      'Fauna: Sky Heron',
+    );
+    expect(panel?.querySelector<HTMLElement>('[data-ps-context-chip="flight"]')?.textContent).toBe(
+      'Orbital Handoff',
+    );
+    expect(stampPreview?.textContent).toContain(
+      'Hearth Shelter · Fauna: Sky Heron · Orbital Handoff',
+    );
+    for (const chipSel of [
+      '[data-ps-strip-badge="land"]',
+      '[data-ps-context-chip="shelter"]',
+      '[data-ps-context-chip="fauna"]',
+      '[data-ps-context-chip="flight"]',
+    ]) {
+      const chip = panel?.querySelector<HTMLElement>(chipSel);
+      if (chip) {
+        const cs = getComputedStyle(chip);
+        expect(contrastRatio(cs.color, cs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
     // 1-click Copy Shot Metadata & Link button writes full card + updates aria-live="polite" status.
     const copyBtn = document.querySelector<HTMLButtonElement>(
       'button[data-action="copy-shot-card"]',
@@ -256,6 +312,9 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
       'alpine-fjord-v1 (Alpine Fjord) · Island Three · Land Strip 1/3',
     );
     expect(copiedCards[0]).toContain('Frame: 1:1 Square · Lighting: Twilight');
+    expect(copiedCards[0]).toContain(
+      'Context: Hearth Shelter · Fauna: Sky Heron · Orbital Handoff',
+    );
     expect(copiedCards[0]).toContain('/r/amber-hollow');
     const statusEl = document.querySelector<HTMLElement>('.aw-ps-status');
     expect(statusEl?.getAttribute('aria-live')).toBe('polite');
@@ -421,12 +480,16 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     expect(activeCtrl.state.open).toBe(false);
     expect(document.activeElement).toBe(trigger);
 
-    // Clean View (`body:has(.aw-ui.aw-clean)`) hides both dock & guide stage.
+    // Clean View (`body:has(.aw-ui.aw-clean)` and `body.aw-clean`) hides both dock & guide stage.
     const hud = document.createElement('div');
     hud.className = 'aw-ui aw-clean';
     document.body.appendChild(hud);
     if (dock) expect(getComputedStyle(dock).display).toBe('none');
     hud.remove();
+
+    document.body.classList.add('aw-clean');
+    if (dock) expect(getComputedStyle(dock).display).toBe('none');
+    document.body.classList.remove('aw-clean');
 
     // Full idempotent stop().
     activeCtrl.stop();
