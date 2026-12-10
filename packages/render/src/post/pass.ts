@@ -1,7 +1,9 @@
 // Post-processing render pass at PASS_ORDER.post = 850 (docs/tasks/render-post.md).
 // Runs in order:
 //   1. 64-bin log2 luminance histogram & asymmetric temporal exposure adaptation (star disc excluded)
-//   2. 6-level threshold-free energy-conserving dual-filter bloom (skipped when bloom mix is 0)
+//   2. 6-level threshold-free energy-conserving dual-filter bloom (skipped when bloom mix is 0;
+//      on >= 512 px outputs the compute resolve may already have written its 1/8-res seed,
+//      frame/bloom-seed.ts, in which case the downsample dispatches are skipped, Refs #4722)
 //   3. ACES-fitted filmic tone map, star-class white balance, lift/gamma/gain grade, vignette & grain
 //   4. Post-tone-map hooks (the WCAG 3 Hz flash limit from docs/design/30 runs here, last)
 //
@@ -15,6 +17,13 @@ import {
   type Rgb,
   type RingSpec,
 } from '@arcward/core';
+import {
+  type BloomSeedChannel,
+  bloomSeedChannel,
+  clearBloomSeed,
+  POST_BLOOM_MAX_QUARTER_LEVELS,
+  takeBloomSeed,
+} from '../frame/bloom-seed.ts';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { BloomPyramid, DEFAULT_BLOOM_RADIUS, DEFAULT_FIREFLY_STRENGTH } from './bloom.ts';
@@ -136,6 +145,8 @@ export class PostPass implements FrameHookPass {
   #fireflyStrength = DEFAULT_FIREFLY_STRENGTH;
   #bloomRadius = DEFAULT_BLOOM_RADIUS;
   #outputTarget: PostOutputTarget | null = null;
+  #seedChannel: BloomSeedChannel | null = null;
+  #seedFrames = 0;
   #fixedDtS: number | null = null;
   #lastWallMs = -1;
   #frameCounter = 0;
@@ -301,12 +312,21 @@ export class PostPass implements FrameHookPass {
     return this.#exposure?.histogramSnapshotBuffer ?? null;
   }
 
+  /** Frames whose bloom came from the compute resolve's fused seed (Refs #4722). */
+  get bloomSeedFrames(): number {
+    return this.#seedFrames;
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     try {
       this.#exposure = new ExposureStage(device);
       this.#bloom = new BloomPyramid(device);
       this.#tonemap = new PostToneMapStage(device);
+      const ch = bloomSeedChannel(device);
+      ch.consumers++;
+      ch.fireflyStrength = this.#fireflyStrength;
+      this.#seedChannel = ch;
       this.setRing(ring);
     } catch (err) {
       this.destroy();
@@ -365,6 +385,7 @@ export class PostPass implements FrameHookPass {
       ? Math.max(0, fireflyStrength)
       : DEFAULT_FIREFLY_STRENGTH;
     this.#bloomRadius = Number.isFinite(radius) ? Math.max(0.25, radius) : DEFAULT_BLOOM_RADIUS;
+    if (this.#seedChannel) this.#seedChannel.fireflyStrength = this.#fireflyStrength;
   }
 
   /** Attaches an explicit output surface when the host frame loop does not pass one on `ctx`. */
@@ -508,9 +529,19 @@ export class PostPass implements FrameHookPass {
           : 0;
 
       const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
+      // Take (and always clear) the seed the compute resolve wrote for this exact source.
+      const seedChannel = this.#seedChannel;
+      const seedView = seedChannel
+        ? takeBloomSeed(seedChannel, opts.sourceView, opts.sourceWidth, opts.sourceHeight)
+        : null;
       let bloomView: GPUTextureView;
-      if (bloomActive) {
-        const maxQuarterLevels = 2;
+      let encodeBloom = false;
+      if (bloomActive && seedView) {
+        // The 1/8-res Karis mip is already written: no downsample pass, no pyramid targets.
+        bloom.releaseTargets();
+        bloomView = seedView;
+        this.#seedFrames++;
+      } else if (bloomActive) {
         bloomView = bloom.prepare(
           opts.sourceView,
           opts.sourceWidth,
@@ -518,8 +549,9 @@ export class PostPass implements FrameHookPass {
           this.#fireflyStrength,
           this.#bloomRadius,
           opts.artDials === undefined ? opts.frameUniforms : null,
-          maxQuarterLevels,
+          POST_BLOOM_MAX_QUARTER_LEVELS,
         );
+        encodeBloom = true;
       } else {
         bloom.releaseTargets();
         bloomView = opts.sourceView;
@@ -527,11 +559,11 @@ export class PostPass implements FrameHookPass {
 
       // Combine histogram metering, adaptation, and the entire 6-level dual-filter bloom pyramid
       // into one compute pass encoder (eliminates 12 per-pass encoder boundaries on tile GPUs).
-      if (autoExp || bloomActive) {
+      if (autoExp || encodeBloom) {
         const computePass = opts.encoder.beginComputePass(this.#computePassDesc);
         try {
           if (autoExp) exposure.encodeIntoPass(computePass);
-          if (bloomActive) bloom.encodeIntoPass(computePass);
+          if (encodeBloom) bloom.encodeIntoPass(computePass);
         } finally {
           computePass.end();
         }
@@ -586,6 +618,12 @@ export class PostPass implements FrameHookPass {
     this.#bloom = null;
     this.#tonemap = null;
     this.#outputTarget = null;
+    const seedChannel = this.#seedChannel;
+    if (seedChannel) {
+      seedChannel.consumers = Math.max(0, seedChannel.consumers - 1);
+      if (seedChannel.consumers === 0) clearBloomSeed(seedChannel);
+      this.#seedChannel = null;
+    }
     this.#exposureOpts.frameUniforms = undefined as unknown as GPUBuffer;
     this.#exposureOpts.sceneView = undefined as unknown as GPUTextureView;
     this.#tonemapOpts.frameUniforms = undefined as unknown as GPUBuffer;
