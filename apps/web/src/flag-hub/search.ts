@@ -92,6 +92,17 @@ dialog.aw-flaghub-dialog .aw-flaghub-copy-status {
 dialog.aw-flaghub-dialog .aw-flaghub-copy-status:empty {
   display: none;
 }
+dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:disabled,
+dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+html.aw-clean dialog.aw-flaghub-dialog,
+body.aw-clean dialog.aw-flaghub-dialog,
+.aw-clean dialog.aw-flaghub-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-flaghub-dialog {
+  display: none;
+}
 dialog.aw-flaghub-dialog button.aw-flaghub-search-clear[hidden],
 dialog.aw-flaghub-dialog .aw-flaghub-search-empty[hidden],
 dialog.aw-flaghub-dialog .aw-flaghub-chip[data-search-hidden="true"],
@@ -121,6 +132,13 @@ dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
 }
 @media (forced-colors: active) {
   dialog.aw-flaghub-dialog .aw-flaghub-search,
+  dialog.aw-flaghub-dialog .aw-flaghub-search-empty,
+  dialog.aw-flaghub-dialog .aw-flaghub-search-input,
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
+    forced-color-adjust: auto;
+  }
+  dialog.aw-flaghub-dialog .aw-flaghub-search,
   dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
     background: Canvas;
     color: CanvasText;
@@ -139,20 +157,29 @@ dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
     color: CanvasText;
   }
   dialog.aw-flaghub-dialog button.aw-flaghub-search-clear,
-  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:hover,
-  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:focus-visible,
-  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url,
-  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:hover,
-  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:focus-visible {
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+  }
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:hover:not(:disabled),
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:hover:not(:disabled) {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: Highlight;
   }
   dialog.aw-flaghub-dialog .aw-flaghub-search-input:focus-visible,
   dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:focus-visible,
   dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:focus-visible {
     outline: 2px solid Highlight;
     border-color: Highlight;
+  }
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:disabled,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
 }
 `;
