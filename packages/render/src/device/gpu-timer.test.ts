@@ -624,4 +624,56 @@ describe('GpuTimer', () => {
     expect(totals[0]).toBeCloseTo(38 * 0.1 + 0.4 + 0.3, 6);
     timer.destroy();
   });
+
+  it('operates without WebGPU globals, recovers from sync mapAsync throw, isolates callback throws, and completes destroy on throwing buffers', async () => {
+    const prevUsage = g.GPUBufferUsage;
+    const prevMap = g.GPUMapMode;
+    g.GPUBufferUsage = undefined;
+    g.GPUMapMode = undefined;
+    try {
+      const gpu = createFakeGpu();
+      const timer = new GpuTimer(gpu.device, true, () => {
+        throw new Error('boom callback');
+      });
+      timer.setSegments(['sky']);
+
+      // 1. Synchronous mapAsync throw must not crash afterSubmit() or permanently wedge the slot.
+      const firstRb = gpu.buffers[1] as FakeBuffer;
+      const origMap = firstRb.mapAsync.bind(firstRb);
+      firstRb.mapAsync = () => {
+        throw new Error('sync mapAsync error');
+      };
+      for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+      let raw = gpu.makeEncoder();
+      let enc = timer.begin(raw);
+      timer.beginSegment(0);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      timer.endSegment();
+      timer.resolve(raw);
+      expect(() => timer.afterSubmit()).not.toThrow();
+
+      // 2. Slot is immediately reusable on next timed frame and throwing onFrameTotal is isolated.
+      firstRb.mapAsync = origMap;
+      gpu.setNextWords([...nsPair(1_000_000n, 2_000_000n)]);
+      for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+      raw = gpu.makeEncoder();
+      enc = timer.begin(raw);
+      timer.beginSegment(0);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      timer.endSegment();
+      timer.resolve(raw);
+      timer.afterSubmit();
+      await Promise.resolve();
+
+      // 3. Throwing destroy() on one buffer still destroys all remaining buffers cleanly.
+      firstRb.destroy = () => {
+        throw new Error('already lost');
+      };
+      expect(() => timer.destroy()).not.toThrow();
+      expect(gpu.buffers.slice(2).every((b) => b.destroyed)).toBe(true);
+    } finally {
+      g.GPUBufferUsage = prevUsage;
+      g.GPUMapMode = prevMap;
+    }
+  });
 });

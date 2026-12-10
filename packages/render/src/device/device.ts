@@ -35,9 +35,9 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
-  const timestamps = Boolean(adapter.features?.has('timestamp-query'));
+  const adapterTimestamps = Boolean(adapter.features?.has('timestamp-query'));
   const requiredFeatures: GPUFeatureName[] = [];
-  if (timestamps) requiredFeatures.push('timestamp-query');
+  if (adapterTimestamps) requiredFeatures.push('timestamp-query');
   if (adapter.features?.has('texture-compression-bc')) {
     requiredFeatures.push('texture-compression-bc');
   }
@@ -49,12 +49,18 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   try {
     device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
   } catch (err) {
-    if (!hasShaderF16) throw err;
-    const baseFeatures = requiredFeatures.filter((f) => f !== 'shader-f16');
-    device = await adapter.requestDevice({ requiredFeatures: baseFeatures, label: 'arcward' });
+    if (requiredFeatures.length === 0) throw err;
+    const baseFeatures = hasShaderF16 ? requiredFeatures.filter((f) => f !== 'shader-f16') : [];
+    try {
+      device = await adapter.requestDevice({ requiredFeatures: baseFeatures, label: 'arcward' });
+    } catch (baseErr) {
+      if (baseFeatures.length === 0) throw baseErr;
+      device = await adapter.requestDevice({ requiredFeatures: [], label: 'arcward' });
+    }
   }
   if (!device) throw new NoWebGpuError('no WebGPU device');
   try {
+    const timestamps = Boolean(device.features?.has('timestamp-query'));
     const a = adapter.info;
     const info: Record<string, string> = {
       vendor: a?.vendor ?? '',

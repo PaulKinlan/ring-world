@@ -137,6 +137,11 @@ export class GpuTimer {
     });
     if (!timestamps) return;
     try {
+      const bufQueryResolve =
+        typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.QUERY_RESOLVE : 0x0200;
+      const bufCopySrc = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x0004;
+      const bufMapRead = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
+      const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
       this.#querySet = device.createQuerySet({
         type: 'timestamp',
         count: SLOTS,
@@ -144,7 +149,7 @@ export class GpuTimer {
       });
       this.#resolve = device.createBuffer({
         size: SLOTS * 8,
-        usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+        usage: bufQueryResolve | bufCopySrc,
         label: 'gpu-timer resolve',
       });
       for (let i = 0; i < MAX_PASS_WRITES; i++) {
@@ -158,7 +163,7 @@ export class GpuTimer {
         const rb: Readback = {
           buffer: device.createBuffer({
             size: SLOTS * 8,
-            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+            usage: bufMapRead | bufCopyDst,
             label: `gpu-timer readback ${i}`,
           }),
           state: 0,
@@ -263,7 +268,12 @@ export class GpuTimer {
     this.#current = null;
     if (rb?.state !== 1) return;
     rb.state = 2;
-    rb.buffer.mapAsync(GPUMapMode.READ, 0, rb.writeCount * 16).then(rb.onMapped, rb.onFailed);
+    const mapRead = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
+    try {
+      rb.buffer.mapAsync(mapRead, 0, rb.writeCount * 16).then(rb.onMapped, rb.onFailed);
+    } catch {
+      rb.state = 0;
+    }
   }
 
   #read(rb: Readback): void {
@@ -300,7 +310,11 @@ export class GpuTimer {
       rb.state = 0;
     }
     if (ok && !this.#destroyed) {
-      this.#onFrameTotal?.(frameTotalMs);
+      try {
+        this.#onFrameTotal?.(frameTotalMs);
+      } catch {
+        // Isolate user callback errors from the mapAsync microtask chain.
+      }
     }
   }
 
@@ -312,11 +326,25 @@ export class GpuTimer {
     this.#encoder = null;
     this.#activeSegment = -1;
     this.#writeCount = 0;
-    this.#querySet?.destroy();
+    try {
+      this.#querySet?.destroy();
+    } catch {
+      // Already destroyed on device loss.
+    }
     this.#querySet = null;
-    this.#resolve?.destroy();
+    try {
+      this.#resolve?.destroy();
+    } catch {
+      // Already destroyed on device loss.
+    }
     this.#resolve = null;
-    for (const rb of this.#ring) rb.buffer.destroy();
+    for (const rb of this.#ring) {
+      try {
+        rb.buffer.destroy();
+      } catch {
+        // Already destroyed on device loss.
+      }
+    }
     this.#ring.length = 0;
     this.#writes.length = 0;
   }
