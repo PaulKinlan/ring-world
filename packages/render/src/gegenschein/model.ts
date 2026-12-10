@@ -1,6 +1,6 @@
 // Pure CPU fast-skip gates, conservative antisolar frustum cone check, analytic O(1) O'Neill Option B
 // barrel window mask, left-handed Arcward camera basis, and uniform packing for `?flags=gegenschein`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
@@ -32,6 +32,36 @@ export interface GegenscheinPackResult {
   readonly sunElevRad: number;
   readonly clarity: number;
   readonly strength: number;
+}
+
+export interface MutableGegenscheinPackResult {
+  active: boolean;
+  reason: GegenscheinSkipReason;
+  mode: GegenscheinHabitatMode | null;
+  bandPairs: number;
+  sunElevRad: number;
+  clarity: number;
+  strength: number;
+}
+
+/**
+ * Overflow-safe wrapped along-ring coordinate in `[0, circM)`.
+ * Avoids `pos.ts0 * TILE_BASE_M` float64 overflow when `ts0` is near `1e305`.
+ */
+export function wrapGegenscheinAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (
+    !Number.isFinite(circM) ||
+    circM <= 0 ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return 0;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  const wrappedTile = floorMod(pos.ts0, tilesPerCirc);
+  const wrappedS = floorMod(pos.s, circM);
+  const wrapped = floorMod(wrappedTile * TILE_BASE_M + wrappedS, circM);
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -179,42 +209,41 @@ export function packGegenscheinInto(
   override: GegenscheinDebugOverride | null,
   scratch: GegenscheinScratch,
   out: Float32Array,
+  resultOut?: MutableGegenscheinPackResult,
 ): GegenscheinPackResult {
+  const writeResult = (
+    active: boolean,
+    reason: GegenscheinSkipReason,
+    mode: GegenscheinHabitatMode | null,
+    bandPairs: number,
+    sunElevRad: number,
+    clarity: number,
+    strength: number,
+  ): GegenscheinPackResult => {
+    if (resultOut) {
+      resultOut.active = active;
+      resultOut.reason = reason;
+      resultOut.mode = mode;
+      resultOut.bandPairs = bandPairs;
+      resultOut.sunElevRad = sunElevRad;
+      resultOut.clarity = clarity;
+      resultOut.strength = strength;
+      return resultOut;
+    }
+    return { active, reason, mode, bandPairs, sunElevRad, clarity, strength };
+  };
+
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      clarity: 0,
-      strength: 0,
-    };
+    return writeResult(false, 'uninitialized', null, 0, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      clarity: 0,
-      strength: 0,
-    };
+    return writeResult(false, 'wrecked', null, 0, 0, 0, 0);
   }
 
   const capped = isCappedCylinder(ring);
   const bandPairs = capped ? windowBandPairCount(ring) : 0;
   if (capped && bandPairs <= 0) {
-    return {
-      active: false,
-      reason: 'option-a',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      clarity: 0,
-      strength: 0,
-    };
+    return writeResult(false, 'option-a', null, 0, 0, 0, 0);
   }
   const mode: GegenscheinHabitatMode = capped ? 'oneill-option-b' : 'open-ring';
 
@@ -224,15 +253,7 @@ export function packGegenscheinInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      clarity: 0,
-      strength: 0,
-    };
+    return writeResult(false, 'zero-viewport', mode, bandPairs, 0, 0, 0);
   }
 
   if (
@@ -245,19 +266,10 @@ export function packGegenscheinInto(
     !(ring.circumferenceM > 0) ||
     !(ring.widthM > 0)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      clarity: 0,
-      strength: 0,
-    };
+    return writeResult(false, 'invalid-view', mode, bandPairs, 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
+  const camAbsS = wrapGegenscheinAbsS(view, ring.circumferenceM);
   lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
@@ -281,15 +293,7 @@ export function packGegenscheinInto(
   const isDeepNight = sunElevRad < GEGENSCHEIN_MAX_SUN_ELEV_RAD;
   const isShadowEclipse = sunVisible <= 0.05 && skyLight <= 0.22;
   if (!isDeepNight && !isShadowEclipse) {
-    return {
-      active: false,
-      reason: 'daylight',
-      mode,
-      bandPairs,
-      sunElevRad,
-      clarity: 0,
-      strength: 0,
-    };
+    return writeResult(false, 'daylight', mode, bandPairs, sunElevRad, 0, 0);
   }
 
   // Deep-night smooth ramp (`-0.10 -> -0.26 rad`) or shadow-square eclipse darkness factor.
@@ -306,15 +310,7 @@ export function packGegenscheinInto(
   const strength = clamp01((0.3 + 0.7 * darkness) * clarity * strengthScale);
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
-      mode,
-      bandPairs,
-      sunElevRad,
-      clarity,
-      strength: 0,
-    };
+    return writeResult(false, 'disabled', mode, bandPairs, sunElevRad, clarity, 0);
   }
 
   // Compute unit antisolar direction (`-sunDirLocal`, or explicit override).
@@ -349,15 +345,7 @@ export function packGegenscheinInto(
 
   // On open rings, if the antisolar point is deep below the horizon (`antiZ < -0.52`), the cone cannot clear `ray.z >= 0.01`.
   if (mode === 'open-ring' && antiZ < -0.52) {
-    return {
-      active: false,
-      reason: 'away',
-      mode,
-      bandPairs,
-      sunElevRad,
-      clarity,
-      strength: 0,
-    };
+    return writeResult(false, 'away', mode, bandPairs, sunElevRad, clarity, 0);
   }
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
@@ -380,15 +368,7 @@ export function packGegenscheinInto(
   const tanHalfX = tanHalfY * (widthPx / heightPx);
 
   if (!isGegenscheinInFrustum(fx, fy, fz, tanHalfX, tanHalfY, antiX, antiY, antiZ)) {
-    return {
-      active: false,
-      reason: 'away',
-      mode,
-      bandPairs,
-      sunElevRad,
-      clarity,
-      strength: 0,
-    };
+    return writeResult(false, 'away', mode, bandPairs, sunElevRad, clarity, 0);
   }
 
   // Build orthonormal ecliptic-plane axes `(eclTan, eclPerp)` around `antiDir` for the ~14° × 8° ellipse.
@@ -487,13 +467,5 @@ export function packGegenscheinInto(
     out[35] = 0;
   }
 
-  return {
-    active: true,
-    reason: 'active',
-    mode,
-    bandPairs,
-    sunElevRad,
-    clarity,
-    strength,
-  };
+  return writeResult(true, 'active', mode, bandPairs, sunElevRad, clarity, strength);
 }

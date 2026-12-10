@@ -20,7 +20,11 @@ import {
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import gegenscheinBodyWgsl from './gegenschein.wgsl?raw';
-import { createGegenscheinScratch, packGegenscheinInto } from './model.ts';
+import {
+  createGegenscheinScratch,
+  type MutableGegenscheinPackResult,
+  packGegenscheinInto,
+} from './model.ts';
 import {
   GEGENSCHEIN_FLAG,
   GEGENSCHEIN_PASS_ORDER,
@@ -97,7 +101,19 @@ export class GegenscheinPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(GEGENSCHEIN_UNIFORM_FLOATS);
+  readonly #uniformBits = new Uint32Array(this.#uniforms.buffer);
+  readonly #uploadedUniformBits = new Uint32Array(GEGENSCHEIN_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createGegenscheinScratch();
+  readonly #packResult: MutableGegenscheinPackResult = {
+    active: false,
+    reason: 'uninitialized',
+    mode: null,
+    bandPairs: 0,
+    sunElevRad: 0,
+    clarity: 0,
+    strength: 0,
+  };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -121,6 +137,8 @@ export class GegenscheinPass implements RenderPass {
   lastHabitatMode: GegenscheinHabitatMode | null = null;
   lastBandPairs = 0;
   lastClarity = 0;
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   constructor(opts: GegenscheinOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -153,11 +171,7 @@ export class GegenscheinPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'gegenschein-f16' : 'gegenschein-f32',
-        code: hasF16 ? GEGENSCHEIN_SHADER_F16_WGSL : GEGENSCHEIN_SHADER_WGSL,
-      });
+      let useF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'gegenschein',
         entries: [
@@ -190,30 +204,53 @@ export class GegenscheinPass implements RenderPass {
       ];
       const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
 
-      const depthless = await createRenderPipelineCompat(device, {
-        label: 'gegenschein',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 0 } },
-        fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 0 }, targets },
-        primitive,
-      });
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
-      }
+      const buildPipelines = async (
+        f16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'gegenschein-f16' : 'gegenschein-f32',
+          code: f16 ? GEGENSCHEIN_SHADER_F16_WGSL : GEGENSCHEIN_SHADER_WGSL,
+        });
+        const depthless = await createRenderPipelineCompat(device, {
+          label: 'gegenschein',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 0 } },
+          fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 0 }, targets },
+          primitive,
+        });
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
 
-      const readOnlyDepth = await createRenderPipelineCompat(device, {
-        label: 'gegenschein (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 1 } },
-        fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 1 }, targets },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
+        const readOnlyDepth = await createRenderPipelineCompat(device, {
+          label: 'gegenschein (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 1 } },
+          fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 1 }, targets },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return { depthless, readOnlyDepth };
+      };
+
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      try {
+        built = await buildPipelines(useF16);
+      } catch (err) {
+        if (!useF16 || this.#initToken !== token || this.#destroyed) {
+          throw err;
+        }
+        useF16 = false;
+        built = await buildPipelines(false);
+      }
+      if (!built || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -222,13 +259,20 @@ export class GegenscheinPass implements RenderPass {
         size: GEGENSCHEIN_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -245,9 +289,11 @@ export class GegenscheinPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
@@ -258,6 +304,7 @@ export class GegenscheinPass implements RenderPass {
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
@@ -293,6 +340,7 @@ export class GegenscheinPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#packResult,
     );
     this.lastHabitatMode = packed.mode;
     this.lastBandPairs = packed.bandPairs;
@@ -304,25 +352,36 @@ export class GegenscheinPass implements RenderPass {
 
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      GEGENSCHEIN_UNIFORM_BYTES,
-    );
+    let changed = !this.#hasUploadedUniforms;
+    if (!changed) {
+      for (let i = 0; i < GEGENSCHEIN_UNIFORM_FLOATS; i++) {
+        if (this.#uniformBits[i] !== this.#uploadedUniformBits[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      this.#uploadedUniformBits.set(this.#uniformBits);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        GEGENSCHEIN_UNIFORM_BYTES,
+      );
+      this.lastUploadedBytes = GEGENSCHEIN_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'gegenschein',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -379,6 +438,12 @@ export class GegenscheinPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastDrawCalls = 0;
+    this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
+    this.lastSkipReason = 'uninitialized';
   }
 }
 
