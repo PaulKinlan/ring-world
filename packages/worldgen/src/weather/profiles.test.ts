@@ -1,6 +1,6 @@
 // Unit, Option B 3L+3W skylight honesty, TS/WASM parity, and @arcward/perfkit measureBudget
 // tests for M3/M5 Weather Option B & generator meteorological profiles (`packages/worldgen/src/weather/`).
-import { TILE_BASE_M } from '@arcward/core';
+import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,10 +10,12 @@ import { sampleWeatherBand, weatherAt, weatherInto } from './field.ts';
 import {
   isOneillOptionBWeatherWindow,
   isWeatherPosInOneillWindow,
+  MAX_WEATHER_OPTION_B_PAIRS,
   ONEILL_WEATHER_WINDOW_MARGIN_FRAC,
   oneillWeatherBandPairCount,
   resolveGeneratorWeatherProfile,
   resolveWeatherProfileForSpec,
+  wrapWeatherAbsS,
 } from './profiles.ts';
 import { createWeatherSample } from './types.ts';
 import { setWeatherPointWasmDisabled } from './wasm/point-runtime.ts';
@@ -279,5 +281,49 @@ describe('M3/M5 Weather O’Neill Option B 3L+3W glass-bay honesty & generator p
     );
     // Real budget: 6 ms / 2048 samples -> Rule-9 10x cap 60 ms.
     expect(m.normalisedMs).toBeLessThan(60);
+  });
+
+  it('blocks prototype-key leaks, caps Option B pairs, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    for (const bad of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      const prof = resolveGeneratorWeatherProfile(bad);
+      expect(typeof prof).toBe('object');
+      expect(prof.generatorId).toBe(bad);
+      expect(prof.windScale).toBe(1);
+      expect(prof.cloudBias).toBe(0);
+    }
+
+    expect(resolveGeneratorWeatherProfile('  CLOUD-FOREST-V1  ').generatorId).toBe(
+      'cloud-forest-v1',
+    );
+    expect(resolveWeatherProfileForSpec([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    expect(MAX_WEATHER_OPTION_B_PAIRS).toBe(12);
+    expect(oneillWeatherBandPairCount({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_WEATHER_OPTION_B_PAIRS,
+    );
+    expect(
+      oneillWeatherBandPairCount({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(oneillWeatherBandPairCount({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(3);
+    expect(oneillWeatherBandPairCount([] as unknown as RingSpec)).toBe(0);
+
+    const spec = {
+      ...ringSpecFromName('weather-extreme-ts0', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const C = spec.circumferenceM;
+    const wrapped = wrapWeatherAbsS(1e305, 14, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(Object.is(wrapWeatherAbsS(0, -0, C), 0)).toBe(true);
+    expect(isWeatherPosInOneillWindow(spec, { ts0: 1e305, s: C / 12 - wrapped + 14 })).toBe(false);
+    expect(isWeatherPosInOneillWindow(spec, { ts0: 1e305, s: (3 * C) / 12 - wrapped + 14 })).toBe(
+      true,
+    );
+    expect(isWeatherPosInOneillWindow([] as unknown as RingSpec, { ts0: 0, s: 0 })).toBe(false);
+    expect(isWeatherPosInOneillWindow(spec, [] as unknown as RingPos)).toBe(false);
   });
 });

@@ -240,14 +240,19 @@ const LORE_PROFILE_LIST: readonly GeneratorLoreProfile[] = Object.freeze(
 
 /**
  * Resolves the curated Builder lore profile for any built-in or future world generator ID.
- * Returns strictly neutral canonical defaults for `'ring-v1'`, `undefined`, or future `27+` IDs.
+ * Returns strictly neutral canonical defaults for `'ring-v1'`, `undefined`, or future `27+` IDs,
+ * rejecting prototype keys (`toString`, `constructor`, `__proto__`).
  */
 export function resolveGeneratorLoreProfile(generatorId?: string): GeneratorLoreProfile {
-  if (!generatorId || generatorId === 'ring-v1') return NEUTRAL_LORE_PROFILE;
+  if (typeof generatorId !== 'string') return NEUTRAL_LORE_PROFILE;
   const trimmed = generatorId.trim();
-  if (!trimmed || trimmed === 'ring-v1') return NEUTRAL_LORE_PROFILE;
-  const known = GENERATOR_LORE_PROFILES[trimmed];
-  if (known) return known;
+  if (trimmed.length === 0) return NEUTRAL_LORE_PROFILE;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'ring-v1') return NEUTRAL_LORE_PROFILE;
+  if (Object.hasOwn(GENERATOR_LORE_PROFILES, lower)) {
+    const known = GENERATOR_LORE_PROFILES[lower];
+    if (known) return known;
+  }
   return Object.freeze({
     ...NEUTRAL_LORE_PROFILE,
     generatorId: trimmed,
@@ -262,7 +267,7 @@ export function resolveGeneratorLoreProfile(generatorId?: string): GeneratorLore
 export function resolveLoreProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorLoreProfile {
-  if (!spec) return NEUTRAL_LORE_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_LORE_PROFILE;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit.length > 0) return resolveGeneratorLoreProfile(explicit);
   if (spec.ends !== 'caps') return NEUTRAL_LORE_PROFILE;
@@ -272,10 +277,11 @@ export function resolveLoreProfileForSpec(
   return resolveGeneratorLoreProfile('oneill-habitat-v1');
 }
 
-/** Returns `true` when `generatorId` has an explicit curated lore profile entry. */
+/** Returns `true` when `generatorId` has an explicit curated lore profile entry (prototype-safe). */
 export function hasCuratedLoreProfile(generatorId?: string): boolean {
-  if (!generatorId) return false;
-  return Object.hasOwn(GENERATOR_LORE_PROFILES, generatorId.trim());
+  if (typeof generatorId !== 'string') return false;
+  const lower = generatorId.trim().toLowerCase();
+  return lower.length > 0 && Object.hasOwn(GENERATOR_LORE_PROFILES, lower);
 }
 
 /** Lists all curated generator lore profiles in deterministic sorted ID order. */

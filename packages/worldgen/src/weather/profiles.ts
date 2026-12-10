@@ -9,6 +9,9 @@ export const ONEILL_WEATHER_WINDOW_MARGIN_FRAC = 0.015;
 /** Cloud-cover damping multiplier directly over structural O'Neill Option B glass window strips. */
 export const ONEILL_WEATHER_WINDOW_CLOUD_DAMP = 0.25;
 
+/** Maximum alternating O'Neill Option B land/window pair count honored by weather profiles. */
+export const MAX_WEATHER_OPTION_B_PAIRS = 12;
+
 /** Tailored meteorological shaping profile for a pluggable world generator. */
 export interface GeneratorWeatherProfile {
   readonly generatorId: string;
@@ -244,13 +247,19 @@ const GENERATOR_WEATHER_PROFILES: Readonly<Record<string, GeneratorWeatherProfil
  * golden hashes and WASM parity stay 100% bit-exact.
  */
 export function resolveGeneratorWeatherProfile(generatorId?: string): GeneratorWeatherProfile {
-  if (!generatorId || generatorId === 'ring-v1') return NEUTRAL_WEATHER_PROFILE;
-  const known = GENERATOR_WEATHER_PROFILES[generatorId];
-  if (known) return known;
-  return {
+  if (typeof generatorId !== 'string') return NEUTRAL_WEATHER_PROFILE;
+  const trimmed = generatorId.trim();
+  if (trimmed.length === 0) return NEUTRAL_WEATHER_PROFILE;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'ring-v1') return NEUTRAL_WEATHER_PROFILE;
+  if (Object.hasOwn(GENERATOR_WEATHER_PROFILES, lower)) {
+    const known = GENERATOR_WEATHER_PROFILES[lower];
+    if (known) return known;
+  }
+  return Object.freeze({
     ...NEUTRAL_WEATHER_PROFILE,
-    generatorId,
-  };
+    generatorId: trimmed,
+  });
 }
 
 /**
@@ -261,7 +270,7 @@ export function resolveGeneratorWeatherProfile(generatorId?: string): GeneratorW
 export function resolveWeatherProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorWeatherProfile {
-  if (!spec) return NEUTRAL_WEATHER_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_WEATHER_PROFILE;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit) return resolveGeneratorWeatherProfile(explicit);
   if (spec.ends !== 'caps') return NEUTRAL_WEATHER_PROFILE;
@@ -272,20 +281,57 @@ export function resolveWeatherProfileForSpec(
 }
 
 /**
- * Normalizes O'Neill Option B band-pair count (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`,
- * defaulted `oneill-banded-v1` -> `3 pairs`; `0` for open rings and Option A cylinders).
+ * Normalizes O'Neill Option B band-pair count (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`, capped at
+ * `MAX_WEATHER_OPTION_B_PAIRS = 12`; defaulted `oneill-banded-v1` -> `3 pairs`; `0` for open rings
+ * and explicit Option A `bands < 2`).
  */
 export function oneillWeatherBandPairCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const rawBands = spec.bands;
-  if (typeof rawBands === 'number' && Number.isFinite(rawBands) && rawBands >= 2) {
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
     const b = Math.floor(rawBands);
-    return b % 2 === 0 ? b / 2 : b;
+    if (b < 2) return 0;
+    const pairs = b % 2 === 0 ? b / 2 : b;
+    return Math.min(MAX_WEATHER_OPTION_B_PAIRS, Math.max(1, pairs));
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  if (
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
   return 0;
+}
+
+/**
+ * Overflow- and precision-safe wrap of `(ts0, s)` into `[0, circumferenceM)` using `TILE_BASE_M`,
+ * staying exact at extreme `ts0 = 1e305` and normalizing `-0 -> 0`.
+ */
+export function wrapWeatherAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  let wrapped: number;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    wrapped = floorMod(ts0 * TILE_BASE_M + s, circumferenceM);
+  } else {
+    const tilesPerRing = circumferenceM / TILE_BASE_M;
+    const tsPart =
+      Number.isInteger(tilesPerRing) && tilesPerRing > 0
+        ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+        : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+    const sPart = floorMod(s, circumferenceM);
+    wrapped = floorMod(tsPart + sPart, circumferenceM);
+  }
+  if (!Number.isFinite(wrapped) || wrapped === 0) return 0;
+  return wrapped;
 }
 
 /**
@@ -308,19 +354,28 @@ export function isOneillOptionBWeatherWindow(
 }
 
 /**
- * Multi-tile `RingPos` (`ts0 * TILE_BASE_M + s` + `floorMod`) Option B window-bay check.
+ * Multi-tile `RingPos` Option B window-bay check using precision-safe `wrapWeatherAbsS`.
  */
 export function isWeatherPosInOneillWindow(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
   pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   marginFrac = 0,
 ): boolean {
-  if (!spec || !pos || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
     return false;
   }
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
-  const absS = pos.ts0 * TILE_BASE_M + pos.s;
-  if (!Number.isFinite(absS)) return false;
-  const sNorm = floorMod(absS / spec.circumferenceM, 1);
+  const wrappedS = wrapWeatherAbsS(pos.ts0, pos.s, spec.circumferenceM);
+  const sNorm = wrappedS / spec.circumferenceM;
+  if (!Number.isFinite(sNorm)) return false;
   return isOneillOptionBWeatherWindow(spec, sNorm, marginFrac);
 }
