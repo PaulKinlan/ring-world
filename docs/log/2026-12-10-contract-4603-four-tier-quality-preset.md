@@ -33,7 +33,8 @@ Strictly additive contract additions inside `packages/core/src/` (no edits to `p
 - `pnpm -r typecheck`: passed across 27 workspace projects
 - `pnpm check --browser=none`: passed in `27 s` (`repo checks` 17/17 passed in `2.3 s`; affected `typecheck, lint, Node tests, and build` `56/56` tasks passed in `24.3 s`, including `@arcward/web:test:node` `248/248` files `1436/1436` tests)
 
-### Full `pnpm check` (under `[gpu-lock]` on `origin/main` `4c4a9c3e5`)
+### Full `pnpm check` (under `[gpu-lock]`)
 
-- Merged latest `origin/main` (`4c4a9c3e5`, `b37a2f5a5`) and ran `pnpm install --frozen-lockfile --prefer-offline`.
+- Merged `origin/main` (`b87ab6c99` at `b37a2f5a5`, then `4c4a9c3e5`) and ran `pnpm install --frozen-lockfile --prefer-offline`.
 - `pnpm check` on `b37a2f5a5`: `pnpm check passed on b37a2f5a5 in 7 s` (`repo checks` `17/17` passed in `2.1 s`; affected `typecheck, lint, Node tests, and build` `56/56` tasks passed in `4.5 s`: `@arcward/core:test:node` `14/14` `115/115`, `@arcward/ui:test:node` `62/62` `299/299`, `@arcward/render:test:node` `292/292` `2025/2025`, `@arcward/sim:test:node` `77 passed | 1 skipped (78)` / `603 passed | 1 skipped (604)`, `@arcward/web:test:node` `248/248` `1438/1438`, `@arcward/collector:test:node` `34/34` `278/278`, `@arcward/web:build`, `@arcward/collector:build`; `@arcward/core` has no browser test project so `pnpm check` skips `test:browser`). Note: an initial run on `b37a2f5a5` hit a pre-existing flake in `packages/render/src/frame/renderer.test.ts:706` (`#4575` `render.size` obs queue), which passed cleanly on `--no-cache` (`292/292` / `2025/2025`) and retry (`pnpm check`).
+- Re-ran `pnpm check` after merging `4c4a9c3e5` and updating this log on the final commit (`0` `HEAD behind origin/main`).
