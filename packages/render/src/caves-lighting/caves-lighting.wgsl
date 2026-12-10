@@ -36,6 +36,9 @@ struct CaveLightingUniforms {
   // Two batches of 4 shafts (covering up to MAX_CAVE_SHAFTS = 8).
   b0: SoaShaftBatch,
   b1: SoaShaftBatch,
+  // Suit headlamp forward direction (xyz) + active flag (w); per-point spotlight focus in [0, 1].
+  lampFwd: vec4<f32>,
+  ptFocus: vec4<f32>,
 };
 
 override CL_USE_SPEC: bool = false;
@@ -153,10 +156,10 @@ fn evalShaftBatch(
   rayDir: vec3<f32>,
   invRayXY2: f32,
   beamSurfScale: f32,
-  shaftSky: vec3<f32>,
-  starwellSky: vec3<f32>,
-  surfRgb: ptr<function, vec3<f32>>,
-  beamRgb: ptr<function, vec3<f32>>,
+  shaftSky: clv3,
+  starwellSky: clv3,
+  surfRgb: ptr<function, clv3>,
+  beamRgb: ptr<function, clv3>,
 ) {
   if (!any(vec4<f32>(surfDist) >= b.minSurfDist)) {
     return;
@@ -184,15 +187,22 @@ fn evalShaftBatch(
     let beamPerp2 = ox * ox + oy * oy;
     let bMask = hitBeamMask & zOk & (beamPerp2 < b.maxBeamR2);
     if (any(bMask)) {
-      let radialBeam = vec4<f32>(1.0) - smoothstep(b.radiusM * 0.2, b.radiusM * 1.4, sqrt(beamPerp2));
+      let beamDist = sqrt(beamPerp2);
+      let radialBeam = vec4<f32>(1.0) - smoothstep(b.radiusM * 0.2, b.radiusM * 1.4, beamDist);
       let shaftAtten = exp2(max(vec4<f32>(0.0), b.topH - cz) * b.invDecayLog2);
       let mF = select(vec4<f32>(0.0), b.beamGain, bMask);
       let bw = dot(radialBeam * shaftAtten * mF, vec4<f32>(1.0)) * (0.16 * beamSurfScale);
-      *beamRgb += shaftSky * bw;
+      *beamRgb += shaftSky * clf(bw);
       if (!CL_USE_SPEC || CL_HAS_STARWELL) {
+        // Crisp axial cobalt-silver starlight column core + atmospheric nadir halo.
+        let radialCore = vec4<f32>(1.0) - smoothstep(b.radiusM * 0.08, b.radiusM * 0.52, beamDist);
         let nadir = vec4<f32>(1.0) - smoothstep(b.bottomH, b.bottomH + 45.0, cz);
-        let sw = dot(radialBeam * nadir * b.starwell * mF, vec4<f32>(1.0)) * 0.22;
-        *beamRgb += starwellSky * sw;
+        let axialColumn = vec4<f32>(0.42) + 0.58 * nadir;
+        let sw = dot(
+          (radialBeam * nadir * 0.22 + radialCore * axialColumn * 0.28) * b.starwell * mF,
+          vec4<f32>(1.0),
+        );
+        *beamRgb += starwellSky * clf(sw);
       }
     }
   }
@@ -214,7 +224,8 @@ fn evalShaftBatch(
           *hasN = true;
         }
         let nCur = *nC;
-        let spot = vec4<f32>(1.0) - smoothstep(expandR * 0.45, spotOuter, sqrt(horiz2));
+        let spotDist = sqrt(horiz2);
+        let spot = vec4<f32>(1.0) - smoothstep(expandR * 0.45, spotOuter, spotDist);
         let shaftAtten = exp2(depthBelowTop * b.invDecayLog2);
         let dz = b.topH - pC.z;
         let blen2 = hx * hx + hy * hy + dz * dz;
@@ -223,11 +234,13 @@ fn evalShaftBatch(
         let ndotl = max(vec4<f32>(0.18), safeNdB);
         let mF = select(vec4<f32>(0.0), b.beamGain, sMask);
         let sW = dot(spot * shaftAtten * ndotl * mF, vec4<f32>(1.0)) * 0.85;
-        *surfRgb += shaftSky * sW;
+        *surfRgb += shaftSky * clf(sW);
         if (!CL_USE_SPEC || CL_HAS_STARWELL) {
+          // Crisp starwell nadir floor pool & central aperture sheen.
+          let spotCore = vec4<f32>(1.0) - smoothstep(expandR * 0.16, expandR * 0.82, spotDist);
           let nadirGlow = vec4<f32>(1.0) - smoothstep(b.bottomH, b.bottomH + 30.0, vec4<f32>(pC.z));
-          let swW = dot(spot * nadirGlow * b.starwell * mF, vec4<f32>(1.0)) * 0.55;
-          *surfRgb += starwellSky * swW;
+          let swW = dot((spot * 0.55 + spotCore * 0.42) * nadirGlow * b.starwell * mF, vec4<f32>(1.0));
+          *surfRgb += starwellSky * clf(swW);
         }
       }
     }
@@ -288,10 +301,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     rayDir = unprojectSkyRay(in.clip0);
   }
 
-  var surfRgb = vec3<f32>(0.0);
-  var beamRgb = vec3<f32>(0.0);
+  var surfRgb = clv3(clf(0.0));
+  var beamRgb = clv3(clf(0.0));
 
-  // 1. Dynamic suit-lamp / torch point lights evaluated 4-wide in SOA registers.
+  // 1. Dynamic suit-lamp (focused dual-lobe spotlight cone) & torch (360 deg omnidirectional) point lights.
   if (hasSurface && hasPoints && any(vec4<f32>(surfDist) >= cl.ptMinDist)) {
     let dx = cl.ptX - pC.x;
     let dy = cl.ptY - pC.y;
@@ -307,15 +320,25 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let atten = (cut * cut) / (vec4<f32>(1.0) + d2 * 0.08);
       let ndl = (dx * nC.x + dy * nC.y + dz * nC.z) * invD;
       let ndotl = max(vec4<f32>(0.2), vec4<f32>(0.35) + 0.65 * ndl);
-      let w = atten * ndotl;
-      surfRgb += vec3<f32>(dot(cl.ptR, w), dot(cl.ptG, w), dot(cl.ptB, w));
+      // Forward spotlight shaping for lanes with ptFocus > 0 (placed torches keep ptFocus = 0 -> exact 1.0).
+      // Use the camera eye ray (`rayDir`) so near walls (< 0.35 m) never invert behind the helmet offset.
+      let viewAlign = clamp(dot(rayDir, cl.lampFwd.xyz), -1.0, 1.0);
+      let wideSpill = mix(
+        vec4<f32>(1.0),
+        vec4<f32>(0.22 + 0.78 * smoothstep(-0.15, 0.92, viewAlign)),
+        cl.ptFocus,
+      );
+      let tightBeam = smoothstep(0.84, 0.995, viewAlign);
+      let cone = wideSpill + cl.ptFocus * (0.55 * tightBeam);
+      let w = atten * ndotl * cone;
+      surfRgb += clv3(clf(dot(cl.ptR, w)), clf(dot(cl.ptG, w)), clf(dot(cl.ptB, w)));
     }
   }
 
   // 2. Skylight sinkhole/mouth shafts + cosmic starwell nadir glow + analytic beam scatter.
   if (hasShafts) {
-    let shaftSky = cl.skyRgb.xyz;
-    let starwellSky = vec3<f32>(0.22, 0.56, 1.05);
+    let shaftSky = clv3(cl.skyRgb.xyz);
+    let starwellSky = clv3(clf(0.24), clf(0.58), clf(1.08));
     let invRayXY2 = 1.0 / max(dot(rayDir.xy, rayDir.xy), 1e-5);
     let beamSurfScale = clamp(surfDist * (1.0 / 12.0), 0.15, 1.0);
     evalShaftBatch(
@@ -370,10 +393,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     let upBounce = max(0.0, 0.5 - 0.5 * nC.z);
     let nearFade = exp2(surfDist * (-0.025 * 1.44269504));
-    surfRgb += cl.skyRgb.xyz * vec3<f32>(1.05, 0.88, 0.72) * (cl.counts.z * upBounce * nearFade);
+    surfRgb +=
+      clv3(cl.skyRgb.xyz) *
+      clv3(clf(1.05), clf(0.88), clf(0.72)) *
+      clf(cl.counts.z * upBounce * nearFade);
   }
 
-  let totalRgb = surfRgb * distFade + beamRgb;
+  let totalRgb = min(vec3<f32>(surfRgb) * distFade + vec3<f32>(beamRgb), vec3<f32>(2.4));
   if (dot(totalRgb, totalRgb) <= 1e-8) {
     return vec4<f32>(0.0);
   }
