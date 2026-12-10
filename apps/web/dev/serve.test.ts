@@ -26,7 +26,10 @@ beforeAll(async () => {
     root: web,
     configFile: resolve(web, 'vite.config.ts'),
     logLevel: 'silent',
-    server: { port: 0, open: false },
+    // Skip repo-wide chokidar file watching, HMR sockets, and client dep pre-bundling during
+    // HTTP route tests (cuts cold createServer from ~35-59 s down to ~6-8 s with identical routes).
+    server: { port: 0, open: false, watch: null, hmr: false },
+    optimizeDeps: { noDiscovery: true },
   });
   await server.listen();
   const addr = server.httpServer?.address();
@@ -41,14 +44,20 @@ afterAll(async () => {
 describe('pnpm dev', () => {
   it('serves the game with the isolation and reporting headers', async () => {
     // A position with a comma is redirected to %2C first: issue #103 (collector).
-    for (const path of ['/', '/r/amber-hollow/tavu-mirel?t=0.5', '/src/workers/render.ts']) {
-      const r = await get(path);
+    const paths = ['/', '/r/amber-hollow/tavu-mirel?t=0.5', '/src/workers/render.ts'] as const;
+    const [results, ringPage] = await Promise.all([
+      Promise.all(paths.map((path) => get(path))),
+      get('/r/amber-hollow'),
+    ]);
+    for (let i = 0; i < paths.length; i++) {
+      const path = paths[i] as string;
+      const r = results[i] as Awaited<ReturnType<typeof get>>;
       expect(r.status, path).toBe(200);
       expect(r.headers['cross-origin-opener-policy'], path).toMatch(/^same-origin/);
       expect(r.headers['cross-origin-embedder-policy'], path).toMatch(/^require-corp/);
       expect(r.headers['reporting-endpoints'], path).toBe(`default="${base}/_/reports"`);
     }
-    expect((await get('/r/amber-hollow')).body).toContain('id="game"');
+    expect(ringPage.body).toContain('id="game"');
   });
 
   it('runs the collector routes', async () => {
@@ -65,35 +74,38 @@ describe('pnpm dev', () => {
   });
 
   it('serves committed /assets/surfaces/ manifest and KTX2/PNG textures and 404s missing files (#569)', async () => {
-    const manifest = await get('/assets/surfaces/manifest.json');
+    const [manifest, ktxRes, pngRes, headRes, readmeRes, missingRes] = await Promise.all([
+      get('/assets/surfaces/manifest.json'),
+      fetch(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`),
+      fetch(`${base}/assets/surfaces/1k/fallback/rock-layered.normal.png`),
+      fetch(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`, { method: 'HEAD' }),
+      get('/assets/surfaces/README.md'),
+      get('/assets/surfaces/1k/bc/missing.normal.ktx2'),
+    ]);
     expect(manifest.status).toBe(200);
     expect(manifest.headers['content-type']).toMatch(/^application\/json/);
     expect(manifest.headers['cross-origin-resource-policy']).toBe('same-origin');
     expect(manifest.headers['cross-origin-embedder-policy']).toMatch(/^require-corp/);
     expect(JSON.parse(manifest.body)).toMatchObject({ version: 1 });
 
-    const ktxRes = await fetch(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`);
     expect(ktxRes.status).toBe(200);
     expect(ktxRes.headers.get('content-type')).toBe('image/ktx2');
     expect(ktxRes.headers.get('cache-control')).toContain('immutable');
-    const ktxBytes = new Uint8Array(await ktxRes.arrayBuffer());
+    const [ktxBuf, pngBuf] = await Promise.all([ktxRes.arrayBuffer(), pngRes.arrayBuffer()]);
+    const ktxBytes = new Uint8Array(ktxBuf);
     // KTX2 identifier starts with 0xAB 'K' 'T' 'X' ' ' '2' '0'
     expect(Array.from(ktxBytes.slice(0, 7))).toEqual([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30]);
 
-    const pngRes = await fetch(`${base}/assets/surfaces/1k/fallback/rock-layered.normal.png`);
     expect(pngRes.status).toBe(200);
     expect(pngRes.headers.get('content-type')).toBe('image/png');
     expect(pngRes.headers.get('cache-control')).toContain('immutable');
-    const pngBytes = new Uint8Array(await pngRes.arrayBuffer());
+    const pngBytes = new Uint8Array(pngBuf);
     expect(Array.from(pngBytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
-    const headRes = await fetch(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`, {
-      method: 'HEAD',
-    });
     expect(headRes.status).toBe(200);
     expect(Number(headRes.headers.get('content-length'))).toBe(ktxBytes.byteLength);
 
-    expect((await get('/assets/surfaces/README.md')).status).toBe(404);
-    expect((await get('/assets/surfaces/1k/bc/missing.normal.ktx2')).status).toBe(404);
+    expect(readmeRes.status).toBe(404);
+    expect(missingRes.status).toBe(404);
   });
 });

@@ -2,23 +2,28 @@
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
-import { handleMcp, MCP_ENDPOINT } from './mcp/handler.ts';
+import { MCP_ENDPOINT } from './mcp/types.ts';
 import { injectOgMeta } from './og/html.ts';
 import { buildOgMeta } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
-import { handleAdmin, isAdminPath } from './routes/admin.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
-import { handleSharedDirectory, SHARED_DIRECTORY_ENDPOINT } from './routes/shared-directory.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
+const SHARED_DIRECTORY_ENDPOINT = '/_/w/directory';
+const ADMIN_PREFIX = '/admin';
+
 export { MCP_ENDPOINT, PUBLIC_HEALTH_ENDPOINT, WORLD_ENDPOINT_PREFIX };
+
+function isAdminPath(pathname: string): boolean {
+  return pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`);
+}
 
 const SURFACES_PREFIX = '/assets/surfaces/';
 const MODELS_PREFIX = '/assets/models/';
@@ -221,11 +226,14 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return handleHealth(request, env);
   }
   // Streamable HTTP Remote Headless MCP endpoint (`POST /mcp` JSON-RPC 2.0, `GET /mcp` discovery).
+  // Lazily loaded so normal page/API requests and Vite dev-server startup don't pull @arcward/worldgen + @arcward/sim.
   if (pathname === MCP_ENDPOINT) {
+    const { handleMcp } = await import('./mcp/handler.ts');
     return handleMcp(request, env);
   }
   if (pathname.startsWith('/_/')) {
     if (pathname === SHARED_DIRECTORY_ENDPOINT) {
+      const { handleSharedDirectory } = await import('./routes/shared-directory.ts');
       return handleSharedDirectory(request, env);
     }
     if (isSharedEditsPath(pathname)) {
@@ -253,7 +261,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return json({ error: 'not found' }, 404);
   }
   // The admin dashboard and its JSON API (task admin-dashboard, docs/ops/admin.md).
-  if (isAdminPath(pathname)) return handleAdmin(request, env);
+  if (isAdminPath(pathname)) {
+    const { handleAdmin } = await import('./routes/admin.ts');
+    return handleAdmin(request, env);
+  }
   // Static terrain surface library (manifest.json, 1k/ & 2k/ KTX2/PNG textures, #569).
   if (pathname.startsWith(SURFACES_PREFIX)) return handleSurfaceAsset(request, pathname, env);
   // Static 3D model library (manifest.json and content-hashed *.glb meshes, #1416).
