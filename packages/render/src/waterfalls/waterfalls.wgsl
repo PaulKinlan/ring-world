@@ -80,6 +80,21 @@ const WF_PI: f32 = 3.14159265;
 const WF_HALF_PI: f32 = 1.57079633;
 const WF_INV_TWO_PI: f32 = 0.15915494309;
 const WF_V_MIN: f32 = -0.14;
+const WATERFALLS_HDR_CAP: f32 = 16.0;
+
+// Hue-preserving finite HDR clamp: blocks NaN/+Inf fireflies from poisoning rgba16float
+// premultiplied-alpha HDR blending & Bloom while staying bit-identical on [0, 16.0].
+fn wfClampHdr(rawCol: vec3<f32>) -> vec3<f32> {
+  let nonNeg = select(vec3<f32>(0.0), rawCol, rawCol >= vec3<f32>(0.0));
+  let peak = max(nonNeg.r, max(nonNeg.g, nonNeg.b));
+  if (peak <= WATERFALLS_HDR_CAP) {
+    return nonNeg;
+  }
+  if (peak > 1e30) {
+    return min(nonNeg, vec3<f32>(WATERFALLS_HDR_CAP));
+  }
+  return nonNeg * (WATERFALLS_HDR_CAP / peak);
+}
 
 alias wf16 = f32;
 alias wf16v2 = vec2<f32>;
@@ -376,7 +391,7 @@ fn ribbonProfilePoint(
     let v = clamp(vNorm, 0.0, 1.0);
     let arc = sin(WF_HALF_PI * v);
     forwardM = chuteRunM * (0.58 * v + 0.42 * arc);
-    let fallPow = select(0.0, pow(max(v, 1e-6), 1.85), v > 1e-6);
+    let fallPow = select(0.0, exp2(log2(max(v, 1e-6)) * 1.85), v > 1e-6);
     let fallFrac = 0.18 * v + 0.82 * fallPow;
     let plunge = sinkM * smoothstep(0.9, 1.0, v);
     h = lipH - dropM * fallFrac - plunge;
@@ -493,7 +508,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
     let rockCol = mix(vec3<f32>(0.13, 0.14, 0.15), vec3<f32>(0.24, 0.22, 0.2), stain);
     let ndl = max(dot(N, L), 0.0);
     let lit = rockCol * (starCol * (ndl * sunVis * 0.9) + skyAmbient * 1.4);
-    return vec4<f32>((lit * in.atmos.w + in.atmos.xyz) * a, a);
+    return vec4<f32>(wfClampHdr((lit * in.atmos.w + in.atmos.xyz) * a), a);
   }
 
   let dist2 = dot(in.camRelPos, in.camRelPos);
@@ -559,7 +574,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   if (WF_SUN_LIT && sunVis > 1e-4) {
     let backDot = max(0.0, dot(V, -L));
     if (backDot > 1e-6) {
-      backLit = pow(max(backDot, 1e-6), 2.5) * (0.65 + 0.18 * foamMask) * sunVis;
+      backLit = backDot * backDot * sqrt(backDot) * (0.65 + 0.18 * foamMask) * sunVis;
     }
   }
   let foamRgb = wf.foamLook.xyz * wf.foamLook.w *
@@ -579,7 +594,7 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
     return vec4<f32>(0.0);
   }
 
-  let outRgb = (surfaceLit * in.atmos.w + in.atmos.xyz) * alpha;
+  let outRgb = wfClampHdr((surfaceLit * in.atmos.w + in.atmos.xyz) * alpha);
   return vec4<f32>(outRgb, alpha);
 }
 
@@ -823,7 +838,7 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
   }
   let mistBaseCol = in.mistStarAndIsRim.xyz * (0.72 + phase * 2.4) + in.mistSkyAndTime.xyz + warmRim + rainbowRgb;
   let accumLight = mistBaseCol * accumWeight;
-  return vec4<f32>(accumLight * in.atmos.w + in.atmos.xyz * alpha, alpha);
+  return vec4<f32>(wfClampHdr(accumLight * in.atmos.w + in.atmos.xyz * alpha), alpha);
 }
 
 // ============================================================================
@@ -979,5 +994,5 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
   let topHighlight = 0.88 + 0.26 * p.y;
   let lit = (in.baseLitColor + in.sunPhaseScale * phase + warmRim + rainbowRgb) * topHighlight;
 
-  return vec4<f32>((lit * in.atmos.w + in.atmos.xyz) * alpha, alpha);
+  return vec4<f32>(wfClampHdr((lit * in.atmos.w + in.atmos.xyz) * alpha), alpha);
 }

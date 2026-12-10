@@ -16,6 +16,7 @@ import {
   QUALITY_LEVEL_OF,
   type RenderPass,
   type RenderPassFactory,
+  type RingPos,
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
@@ -27,6 +28,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
 import { AIR_THICKNESS_1G_M } from '../sky/geometry.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import { cullWaterfallsInto, MAX_HERO_MIST_VOLUMES, type VisibleWaterfall } from './cull.ts';
 import {
@@ -66,11 +68,23 @@ export const flag = 'render-waterfalls';
  */
 export const WATERFALLS_PASS_ORDER = 305;
 
+/** Finite hue-preserving HDR cap (matches `WATERFALLS_HDR_CAP` in `waterfalls.wgsl`). */
+export const WATERFALLS_HDR_CAP = 16;
+
 export const MAX_RIBBON_INSTANCES = 128;
 const RIBBON_INSTANCE_FLOATS = 16; // 4 * vec4<f32> = 64 bytes
 const RIBBON_INSTANCE_BYTES = RIBBON_INSTANCE_FLOATS * 4;
 const WATERFALL_PARAMS_FLOATS = 52; // 13 * vec4<f32> = 208 bytes
 const WATERFALL_PARAMS_BYTES = WATERFALL_PARAMS_FLOATS * 4;
+
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_BUF_COPY_DST = 0x8;
+const GPU_BUF_INDEX = 0x10;
+const GPU_BUF_VERTEX = 0x20;
+const GPU_BUF_UNIFORM = 0x40;
+const GPU_BUF_STORAGE = 0x80;
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
 
 export const WATERFALLS_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
@@ -108,6 +122,58 @@ export function buildWaterfallsShaderWgsl(useF16: boolean): string {
   )}`;
 }
 
+/** Prebuilt `shader-f16` waterfalls WGSL source. */
+export const WATERFALLS_SHADER_F16_WGSL = buildWaterfallsShaderWgsl(true);
+
+/**
+ * Returns the O'Neill Option B (`ends === 'caps'`, `3L+3W`) window-band pair count (`> 0` on
+ * banded cylinders including even `bands: 6`, odd `bands: 3`, and defaulted `oneill-banded-v1`
+ * with omitted `bands`; `0` on open Ringworlds and Option A continuous-land cylinders).
+ */
+export function waterfallsOneillBandPairCount(
+  ring:
+    | Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if ('generator' in ring && ring.generator === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Returns `true` when `pos` lies over an O'Neill Option B structural Glass Window Strip where
+ * terrain waterfalls and cascades cannot anchor. Uses multi-tile `absS(pos)` + `floorMod`.
+ */
+export function isWaterfallOnOneillWindow(
+  ring:
+    | Partial<Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly circumferenceM?: number;
+        readonly generator?: unknown;
+      }
+    | null
+    | undefined,
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const pairs = waterfallsOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const sNorm = floorMod((pos.ts0 * TILE_BASE_M + pos.s) / circ, 1);
+  const stripRing = windowBandPairCount(ring) > 0 ? ring : DEFAULT_BANDED_STRIP;
+  return isOneillWindowStrip(stripRing, sNorm);
+}
+
 interface WaterfallsPipelineTriplet {
   readonly ribbon: GPURenderPipeline;
   readonly volume: GPURenderPipeline;
@@ -119,6 +185,7 @@ export interface WaterfallsPassStats {
   readonly drawnRibbons: number;
   readonly drawnBillboards: number;
   readonly drawnVolumes: number;
+  readonly excludedOptionB: number;
   readonly lastEncodeCpuMs: number;
 }
 
@@ -203,6 +270,7 @@ export class WaterfallsPass implements RenderPass {
   #rapidsBoostFn: (s: number, u: number) => number = () => 0;
   #explicitTimeS: number | null = null;
   #reducedMotion = false;
+  #useShaderF16 = false;
 
   #layout: GPUBindGroupLayout | null = null;
   #pipeLayout: GPUPipelineLayout | null = null;
@@ -213,8 +281,10 @@ export class WaterfallsPass implements RenderPass {
   #baseTriplet: WaterfallsPipelineTriplet | null = null;
   readonly #specPipes: (WaterfallsPipelineTriplet | null)[] = [null, null, null, null];
   readonly #specPending: boolean[] = [false, false, false, false];
+  readonly #specPromises: (Promise<void> | null)[] = [null, null, null, null];
   readonly #roDepthPipes: (WaterfallsPipelineTriplet | null)[] = [null, null, null, null];
   readonly #roDepthPending: boolean[] = [false, false, false, false];
+  readonly #roDepthPromises: (Promise<void> | null)[] = [null, null, null, null];
   #lastHasAtmos = true;
 
   #ribbonVbo: GPUBuffer | null = null;
@@ -280,6 +350,7 @@ export class WaterfallsPass implements RenderPass {
   #drawnRibbons = 0;
   #drawnBillboards = 0;
   #drawnVolumes = 0;
+  #excludedOptionB = 0;
   #lastEncodeCpuMs = 0;
 
   constructor(opts: WaterfallsPassOptions = {}) {
@@ -289,6 +360,33 @@ export class WaterfallsPass implements RenderPass {
     this.#reducedMotion = Boolean(opts.reducedMotion);
   }
 
+  /** True when the active device enabled `shader-f16` waterfalls math. */
+  get usingF16(): boolean {
+    return this.#useShaderF16;
+  }
+
+  /** Number of asynchronous specialized pipeline triplets currently compiling. */
+  get pendingSpecializedPipelineCount(): number {
+    let n = 0;
+    for (let i = 0; i < 4; i++) {
+      if (this.#specPending[i]) n++;
+      if (this.#roDepthPending[i]) n++;
+    }
+    return n;
+  }
+
+  /** Resolves once all currently queued specialized pipeline triplets have settled. */
+  async waitForPendingPipelines(): Promise<void> {
+    const active: Promise<void>[] = [];
+    for (let i = 0; i < 4; i++) {
+      const sp = this.#specPromises[i];
+      if (sp) active.push(sp);
+      const rp = this.#roDepthPromises[i];
+      if (rp) active.push(rp);
+    }
+    if (active.length > 0) await Promise.all(active);
+  }
+
   get stats(): WaterfallsPassStats {
     this.#syncFeatureList();
     return {
@@ -296,6 +394,7 @@ export class WaterfallsPass implements RenderPass {
       drawnRibbons: this.#drawnRibbons,
       drawnBillboards: this.#drawnBillboards,
       drawnVolumes: this.#drawnVolumes,
+      excludedOptionB: this.#excludedOptionB,
       lastEncodeCpuMs: this.#lastEncodeCpuMs,
     };
   }
@@ -355,6 +454,7 @@ export class WaterfallsPass implements RenderPass {
     this.#drawnRibbons = 0;
     this.#drawnBillboards = 0;
     this.#drawnVolumes = 0;
+    this.#excludedOptionB = 0;
   }
 
   /** Pushes active rapids tuning into `WaterPass` through its optional rapids hook (#323 `#748`). */
@@ -370,37 +470,55 @@ export class WaterfallsPass implements RenderPass {
     this.#featuresDirty = true;
 
     try {
+      const stageVertex =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : GPU_STAGE_VERTEX;
+      const stageFragment =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : GPU_STAGE_FRAGMENT;
+      const bufCopyDst =
+        typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : GPU_BUF_COPY_DST;
+      const bufVertex =
+        (typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : GPU_BUF_VERTEX) |
+        bufCopyDst;
+      const bufIndex =
+        (typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : GPU_BUF_INDEX) | bufCopyDst;
+      const bufUniform =
+        (typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : GPU_BUF_UNIFORM) |
+        bufCopyDst;
+      const bufStorage =
+        (typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : GPU_BUF_STORAGE) |
+        bufCopyDst;
+
       const layout = device.createBindGroupLayout({
         label: 'waterfalls',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVertex | stageFragment,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVertex | stageFragment,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: stageFragment,
             texture: { sampleType: 'depth' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: stageVertex,
             buffer: { type: 'read-only-storage' },
           },
           {
             binding: 4,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: stageVertex,
             buffer: { type: 'read-only-storage' },
           },
           {
             binding: 5,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: stageVertex,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -411,7 +529,7 @@ export class WaterfallsPass implements RenderPass {
       const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
       const module = device.createShaderModule({
         label: 'waterfalls',
-        code: buildWaterfallsShaderWgsl(useF16),
+        code: useF16 ? WATERFALLS_SHADER_F16_WGSL : WATERFALLS_SHADER_WGSL,
       });
 
       const [ribbonPipeline, volumePipeline, billboardPipeline] = await Promise.all([
@@ -444,13 +562,13 @@ export class WaterfallsPass implements RenderPass {
       this.#ribbonVbo = device.createBuffer({
         label: 'waterfalls.ribbonVbo',
         size: ribbonMesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: bufVertex,
       });
       device.queue.writeBuffer(this.#ribbonVbo, 0, ribbonMesh.vertices);
       this.#ribbonIbo = device.createBuffer({
         label: 'waterfalls.ribbonIbo',
         size: Math.ceil(ribbonMesh.indices.byteLength / 4) * 4,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: bufIndex,
       });
       device.queue.writeBuffer(this.#ribbonIbo, 0, ribbonMesh.indices);
 
@@ -459,13 +577,13 @@ export class WaterfallsPass implements RenderPass {
       this.#quadVbo = device.createBuffer({
         label: 'waterfalls.quadVbo',
         size: quadMesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: bufVertex,
       });
       device.queue.writeBuffer(this.#quadVbo, 0, quadMesh.vertices);
       this.#quadIbo = device.createBuffer({
         label: 'waterfalls.quadIbo',
         size: Math.ceil(quadMesh.indices.byteLength / 4) * 4,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: bufIndex,
       });
       device.queue.writeBuffer(this.#quadIbo, 0, quadMesh.indices);
 
@@ -474,37 +592,38 @@ export class WaterfallsPass implements RenderPass {
       this.#boxVbo = device.createBuffer({
         label: 'waterfalls.boxVbo',
         size: boxMesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: bufVertex,
       });
       device.queue.writeBuffer(this.#boxVbo, 0, boxMesh.vertices);
       this.#boxIbo = device.createBuffer({
         label: 'waterfalls.boxIbo',
         size: Math.ceil(boxMesh.indices.byteLength / 4) * 4,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: bufIndex,
       });
       device.queue.writeBuffer(this.#boxIbo, 0, boxMesh.indices);
 
       this.#paramsBuffer = device.createBuffer({
         label: 'waterfalls.params',
         size: WATERFALL_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniform,
       });
       this.#ribbonInstBuffer = device.createBuffer({
         label: 'waterfalls.ribbonInstances',
         size: MAX_RIBBON_INSTANCES * RIBBON_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: bufStorage,
       });
       this.#billboardInstBuffer = device.createBuffer({
         label: 'waterfalls.billboardInstances',
         size: MAX_MIST_BILLBOARDS * MIST_BILLBOARD_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: bufStorage,
       });
       this.#volumeInstBuffer = device.createBuffer({
         label: 'waterfalls.volumeInstances',
         size: MAX_HERO_MIST_VOLUMES * MIST_VOLUME_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: bufStorage,
       });
 
+      this.#useShaderF16 = useF16;
       this.#layout = layout;
       this.#pipeLayout = pipeLayout;
       this.#shaderModule = module;
@@ -543,6 +662,7 @@ export class WaterfallsPass implements RenderPass {
       this.#drawnRibbons = 0;
       this.#drawnBillboards = 0;
       this.#drawnVolumes = 0;
+      this.#excludedOptionB = 0;
       return;
     }
 
@@ -565,6 +685,7 @@ export class WaterfallsPass implements RenderPass {
       this.#drawnRibbons = 0;
       this.#drawnBillboards = 0;
       this.#drawnVolumes = 0;
+      this.#excludedOptionB = 0;
       return;
     }
     const R = Math.max(1000, ring.radiusM);
@@ -597,7 +718,7 @@ export class WaterfallsPass implements RenderPass {
     camState.aspect = widthPx / heightPx;
     camState.heightPx = heightPx;
 
-    const ribbonCount = cullWaterfallsInto(
+    let ribbonCount = cullWaterfallsInto(
       this.#mergedFeatures,
       camState,
       C,
@@ -607,6 +728,22 @@ export class WaterfallsPass implements RenderPass {
       this.#visPool,
       this.#visible,
     );
+    let excludedOptionB = 0;
+    if (ribbonCount > 0 && waterfallsOneillBandPairCount(ring) > 0) {
+      let write = 0;
+      for (let i = 0; i < ribbonCount; i++) {
+        const v = this.#visible[i] as VisibleWaterfall;
+        if (isWaterfallOnOneillWindow(ring, v.feature)) {
+          excludedOptionB++;
+          continue;
+        }
+        if (write !== i) this.#visible[write] = v;
+        write++;
+      }
+      this.#visible.length = write;
+      ribbonCount = write;
+    }
+    this.#excludedOptionB = excludedOptionB;
     if (ribbonCount === 0) {
       this.#drawnRibbons = 0;
       this.#drawnBillboards = 0;
@@ -856,7 +993,7 @@ export class WaterfallsPass implements RenderPass {
     const token = this.#initToken;
     const vertConsts = { WF_HAS_ATMOS: hasAtmos ? 1 : 0 };
     const fragConsts = { WF_HAS_DEPTH: 1, WF_SUN_LIT: sunLit ? 1 : 0 };
-    Promise.all([
+    const p = Promise.all([
       device.createRenderPipelineAsync({
         label: 'waterfalls.ribbon',
         layout: pipeLayout,
@@ -908,14 +1045,21 @@ export class WaterfallsPass implements RenderPass {
         },
         primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
       }),
-    ])
-      .then(([ribbon, volume, billboard]) => {
+    ]).then(
+      ([ribbon, volume, billboard]) => {
         if (this.#initToken !== token) return;
         this.#specPipes[specKey] = { ribbon, volume, billboard };
-      })
-      .catch(() => {
-        if (this.#initToken === token) this.#specPending[specKey] = false;
-      });
+        this.#specPending[specKey] = false;
+        this.#specPromises[specKey] = null;
+      },
+      () => {
+        if (this.#initToken === token) {
+          this.#specPending[specKey] = false;
+          this.#specPromises[specKey] = null;
+        }
+      },
+    );
+    this.#specPromises[specKey] = p;
   }
 
   #warmRoDepthTriplet(specKey: number, hasAtmos: boolean, sunLit: boolean): void {
@@ -927,7 +1071,7 @@ export class WaterfallsPass implements RenderPass {
     const token = this.#initToken;
     const vertConsts = { WF_HAS_ATMOS: hasAtmos ? 1 : 0 };
     const fragConsts = { WF_HAS_DEPTH: 1, WF_SUN_LIT: sunLit ? 1 : 0, WF_HW_DEPTH: 1 };
-    Promise.all([
+    const p = Promise.all([
       device.createRenderPipelineAsync({
         label: 'waterfalls.ribbon.ro-depth',
         layout: pipeLayout,
@@ -982,14 +1126,21 @@ export class WaterfallsPass implements RenderPass {
         primitive: { topology: 'triangle-list', frontFace: 'cw', cullMode: 'none' },
         depthStencil: WATERFALL_RO_DEPTH_STATE,
       }),
-    ])
-      .then(([ribbon, volume, billboard]) => {
+    ]).then(
+      ([ribbon, volume, billboard]) => {
         if (this.#initToken !== token) return;
         this.#roDepthPipes[specKey] = { ribbon, volume, billboard };
-      })
-      .catch(() => {
-        if (this.#initToken === token) this.#roDepthPending[specKey] = false;
-      });
+        this.#roDepthPending[specKey] = false;
+        this.#roDepthPromises[specKey] = null;
+      },
+      () => {
+        if (this.#initToken === token) {
+          this.#roDepthPending[specKey] = false;
+          this.#roDepthPromises[specKey] = null;
+        }
+      },
+    );
+    this.#roDepthPromises[specKey] = p;
   }
 
   #drawIntoPass(
@@ -1213,10 +1364,13 @@ export class WaterfallsPass implements RenderPass {
     for (let i = 0; i < 4; i++) {
       this.#specPipes[i] = null;
       this.#specPending[i] = false;
+      this.#specPromises[i] = null;
       this.#roDepthPipes[i] = null;
       this.#roDepthPending[i] = false;
+      this.#roDepthPromises[i] = null;
     }
     this.#lastHasAtmos = true;
+    this.#useShaderF16 = false;
     this.#bindGroup = null;
     this.#boundUniforms = null;
     this.#boundDepthView = null;
@@ -1225,6 +1379,7 @@ export class WaterfallsPass implements RenderPass {
     this.#drawnRibbons = 0;
     this.#drawnBillboards = 0;
     this.#drawnVolumes = 0;
+    this.#excludedOptionB = 0;
     this.#ring = null;
     this.#device = null;
   }
