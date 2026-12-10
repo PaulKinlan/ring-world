@@ -124,16 +124,23 @@ describe('errors/panel (#1955)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, prefers-reduced-motion, and forced-colors CSS rules', () => {
+    expect(ERRORS_CSS).not.toContain('!important');
     expect(ERRORS_CSS).toContain(':focus-visible');
     expect(ERRORS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(ERRORS_CSS).toContain('html.aw-clean .aw-panel.aw-p-errors');
+    expect(ERRORS_CSS).toContain('body.aw-clean .aw-panel.aw-p-errors');
+    expect(ERRORS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-errors');
+    expect(ERRORS_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-errors');
     expect(ERRORS_CSS).toContain('@media (forced-colors: active)');
-    expect(ERRORS_CSS).toContain('forced-color-adjust: auto');
-    expect(ERRORS_CSS).toContain('Canvas');
-    expect(ERRORS_CSS).toContain('CanvasText');
-    expect(ERRORS_CSS).toContain('ButtonFace');
-    expect(ERRORS_CSS).toContain('ButtonText');
-    expect(ERRORS_CSS).toContain('Highlight');
+    const fcBlock = ERRORS_CSS.slice(ERRORS_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('injects zero styles when empty, ref-counts when errors arrive, and releases on Clear / destroy()', () => {

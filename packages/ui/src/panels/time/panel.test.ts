@@ -118,15 +118,22 @@ describe('time/panel (#1955)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+    expect(TIME_CSS).not.toContain('!important');
     expect(TIME_CSS).toContain(':focus-visible');
     expect(TIME_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(TIME_CSS).toContain('html.aw-clean .aw-panel.aw-p-time');
+    expect(TIME_CSS).toContain('body.aw-clean .aw-panel.aw-p-time');
+    expect(TIME_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-time');
+    expect(TIME_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-time');
     expect(TIME_CSS).toContain('@media (forced-colors: active)');
-    expect(TIME_CSS).toContain('forced-color-adjust: auto');
-    expect(TIME_CSS).toContain('ButtonFace');
-    expect(TIME_CSS).toContain('ButtonText');
-    expect(TIME_CSS).toContain('Highlight');
-    expect(TIME_CSS).toContain('HighlightText');
+    const fcBlock = TIME_CSS.slice(TIME_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('ref-counts styles and tears down idempotently across multiple mounts', () => {
