@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
+  buildUndergroundCavesShaderWgsl,
   flag,
   UNDERGROUND_CAVES_PASS_ORDER,
   UNDERGROUND_CAVES_SHADER_F16_WGSL,
@@ -612,5 +613,87 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
       g.GPUShaderStage = prevStage;
       g.GPUBufferUsage = prevUsage;
     }
+  });
+
+  it('packs VOut varyings & crystal/fungal shading into shader-f16 with zero h-suffix literals and binary16/FTZ parity (#736)', () => {
+    expect(UNDERGROUND_CAVES_SHADER_WGSL).toBe(buildUndergroundCavesShaderWgsl(false));
+    expect(UNDERGROUND_CAVES_SHADER_F16_WGSL).toBe(buildUndergroundCavesShaderWgsl(true));
+    expect(UNDERGROUND_CAVES_SHADER_WGSL).not.toContain('enable f16;');
+    expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('alias uc_v2 = vec2<f32>;');
+    expect(UNDERGROUND_CAVES_SHADER_WGSL).toContain('alias uc_v4 = vec4<f32>;');
+    expect(UNDERGROUND_CAVES_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(UNDERGROUND_CAVES_SHADER_F16_WGSL).toContain('alias uc_v2 = vec2<f16>;');
+    expect(UNDERGROUND_CAVES_SHADER_F16_WGSL).toContain('alias uc_v4 = vec4<f16>;');
+
+    for (const src of [UNDERGROUND_CAVES_SHADER_WGSL, UNDERGROUND_CAVES_SHADER_F16_WGSL]) {
+      const noComments = src.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).toContain('@location(0) uv: uc_v2,');
+      expect(noComments).toContain('@location(1) @interpolate(flat) color: uc_v3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat) shape: uc_f,');
+      expect(noComments).toContain('fn ucSafeF16Vec3(v: vec3<f32>, maxVal: f32) -> uc_v3');
+      expect(noComments).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    // Pure IEEE-754 binary16 + FTZ parity check for fungal halo & crystal diamond-facet falloff.
+    const f32View = new Float32Array(1);
+    const u32View = new Uint32Array(f32View.buffer);
+    const hFtz = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      if (Math.abs(x) < 6.103515625e-5) return 0;
+      if (Math.abs(x) > 65504) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      f32View[0] = x;
+      const bits = u32View[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127 + 15;
+      const mant = bits & 0x7fffff;
+      if (exp <= 0) return 0;
+      if (exp >= 31) return (sign ? -1 : 1) * Number.POSITIVE_INFINITY;
+      const hMant = (mant + 0x1000) >>> 13;
+      const hBits = (sign << 15) | ((exp + (hMant >>> 10)) << 10) | (hMant & 0x3ff);
+      const outExp = ((hBits >>> 10) & 0x1f) - 15 + 127;
+      const outMant = (hBits & 0x3ff) << 13;
+      u32View[0] = ((hBits >>> 15) << 31) | (outExp << 23) | outMant;
+      return f32View[0] ?? 0;
+    };
+
+    let maxErr = 0;
+    for (let xi = -4; xi <= 4; xi++) {
+      for (let yi = -4; yi <= 4; yi++) {
+        const ux = xi * 0.2;
+        const uy = yi * 0.2;
+        const r2 = ux * ux + uy * uy;
+        if (r2 >= 1) continue;
+        for (const isCrystal of [false, true]) {
+          const w32 = 1 - r2;
+          const w4_32 = w32 ** 4;
+          const d32 = Math.max(0, Math.min(1, 1 - (Math.abs(ux) * 0.85 + Math.abs(uy) * 1.15)));
+          const ref =
+            (isCrystal ? w4_32 + d32 ** 3 * 0.45 : w4_32 * w32) +
+            w32 ** 14 * (isCrystal ? 0.85 : 0.55);
+
+          const uxH = hFtz(ux);
+          const uyH = hFtz(uy);
+          const r2H = hFtz(hFtz(uxH * uxH) + hFtz(uyH * uyH));
+          const wH = hFtz(1 - r2H);
+          const w2H = hFtz(wH * wH);
+          const w4H = hFtz(w2H * w2H);
+          const w8H = hFtz(w4H * w4H);
+          const dH = Math.max(
+            0,
+            Math.min(
+              1,
+              hFtz(1 - hFtz(hFtz(Math.abs(uxH) * hFtz(0.85)) + hFtz(Math.abs(uyH) * hFtz(1.15)))),
+            ),
+          );
+          const facetH = hFtz(hFtz(hFtz(dH * dH) * dH) * hFtz(0.45));
+          const fallH = isCrystal ? hFtz(w4H + facetH) : hFtz(w4H * wH);
+          const coreH = hFtz(hFtz(hFtz(w8H * w4H) * w2H) * hFtz(isCrystal ? 0.85 : 0.55));
+          const got = hFtz(fallH + coreH);
+          maxErr = Math.max(maxErr, Math.abs(got - ref));
+        }
+      }
+    }
+    expect(maxErr).toBeLessThan(0.005);
   });
 });
