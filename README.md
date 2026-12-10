@@ -299,6 +299,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `sound-mixer` | off | Interactive live soundscape & acoustic mixer with per-bus sliders, mono fold-down, 1-click mute & acoustic environment badge (Alt+Shift+4) | page |
 | `space-tethers` | off | Orbital space-elevator tether ribbons & climbing cargo light-pods anchored on highland stations | page + render |
 | `spin-horizon` | off | Flycycle & Ship Artificial Horizon + Ringworld Coriolis Bank/G-Load HUD (Alt+Shift+H) | page |
+| `star-compass` | off | Spinward / Anti-Spinward / Rimward / Solar & Arch Heading Rose HUD with SVG dial (Alt+Shift+C) | page |
 | `starship-docks` | off | Grounded octagonal starship landing pads with holographic approach funnels on coastal promontories and plateaus | page + render |
 | `starship-hangar` | off | Arcward Starship Hangar & Orbital Flight Deck: craft selector (Foot/Wing-Suit/Flycycle/Starship), Mach-cone & boost-overdrive telemetry, and orbital scenic jump bookmarks (Alt+Shift+;) | page |
 | `starwell-beams` | off | Volumetric azure-cyan Starwell skylight & bioluminescent vent optical beams (Alt+Shift+W) | page + render |
