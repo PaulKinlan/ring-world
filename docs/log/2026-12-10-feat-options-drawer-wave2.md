@@ -40,5 +40,10 @@ Strict 4-file scope (`0` edits to `packages/core`, `README.md`, `apps/web/src/fl
 - `pnpm check --browser=none`: **PASS in `13 s`** (`17/17` repo checks in `3.6 s`; `@arcward/web` `lint`, `typecheck`, `build` `2250` modules, `test:node` **`253/253` files / `1466/1466` tests** in `5.33 s`)
 - Hygiene & `#8544` IP audit: `0` `innerHTML`, `0` `!important`, `0` `.aw-ui[hidden]`, `0` banned math/timer APIs, `0` external IP terms, `MT_RC=0` vs `origin/main` (`d3fb9b0ec`).
 
-### Full `pnpm check` (GPU-Lock Pending)
-- Queued in `[gpu-lock QUEUE]` for full `pnpm check` (including WebGPU Chromium browser suites) on latest `origin/main`.
+### Full `pnpm check` (GPU-Verified on Latest `origin/main` `f26f1862d`)
+- Merged `origin/main` (`f26f1862d`, including all 10 `#2330` Field Exploration Pack tools and Wave 3 core graduation) into `antigravity/feat-options-drawer-wave2` -> merge commit `35e38ac19` (`0` `.ts` edits beyond Part-1 PASS `e2348bc31`).
+- Ran `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (uncached):
+  - **`pnpm check passed on 35e38ac19 in 44 s`**
+  - `repo checks`: **`17/17` passed in `2.9 s`**
+  - `typecheck, lint, Node tests, and build (affected)`: **passed in `9.9 s`** (`@arcward/web:lint` `945` files `0` fixes, `tsc --noEmit`, `@arcward/web:build` `2277` modules transformed, `@arcward/web:test:node` **`261 passed (261)` files / `1496 passed (1496)` tests**)
+  - `browser tests (@arcward/web)`: **passed in `29.2 s`** (`chromium-isolated` **`91 passed (91)` files / `240 passed (240)` tests**; `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests**, pre-existing `skeleton-shared.browser.test.ts` copy-fallback skip).
