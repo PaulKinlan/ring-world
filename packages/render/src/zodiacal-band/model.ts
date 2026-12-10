@@ -10,20 +10,41 @@ import {
   type ZodiacalBandSkipReason,
 } from './types.ts';
 
+export interface ZodiacalBandPackResult {
+  active: boolean;
+  reason: ZodiacalBandSkipReason;
+  sunElevRad: number;
+  sunAzRad: number;
+  strength: number;
+}
+
 export interface ZodiacalBandScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: ZodiacalBandPackResult;
 }
 
 export function createZodiacalBandScratch(): ZodiacalBandScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: { active: false, reason: 'uninitialized', sunElevRad: 0, sunAzRad: 0, strength: 0 },
+  };
 }
 
-export interface ZodiacalBandPackResult {
-  readonly active: boolean;
-  readonly reason: ZodiacalBandSkipReason;
-  readonly sunElevRad: number;
-  readonly sunAzRad: number;
-  readonly strength: number;
+function writeZodiacalResult(
+  scratch: ZodiacalBandScratch,
+  active: boolean,
+  reason: ZodiacalBandSkipReason,
+  sunElevRad: number,
+  sunAzRad: number,
+  strength: number,
+): ZodiacalBandPackResult {
+  const r = scratch.result;
+  r.active = active;
+  r.reason = reason;
+  r.sunElevRad = sunElevRad;
+  r.sunAzRad = sunAzRad;
+  r.strength = strength;
+  return r;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -69,13 +90,13 @@ export function packZodiacalBandInto(
   out: Float32Array,
 ): ZodiacalBandPackResult {
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeZodiacalResult(scratch, false, 'uninitialized', 0, 0, 0);
   }
   if (isCappedCylinder(ring)) {
-    return { active: false, reason: 'cylinder', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeZodiacalResult(scratch, false, 'cylinder', 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeZodiacalResult(scratch, false, 'wrecked', 0, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -92,10 +113,10 @@ export function packZodiacalBandInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeZodiacalResult(scratch, false, 'invalid-view', 0, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeZodiacalResult(scratch, false, 'zero-viewport', 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -126,7 +147,7 @@ export function packZodiacalBandInto(
       : computedSunAz;
 
   if (sunElevRad > ZODIACAL_BAND_MAX_SUN_ELEV_RAD) {
-    return { active: false, reason: 'daylight', sunElevRad, sunAzRad, strength: 0 };
+    return writeZodiacalResult(scratch, false, 'daylight', sunElevRad, sunAzRad, 0);
   }
 
   // Atmospheric clarity: crispest on airless/clear worlds (1.0), subtly softened by dense overcast haze (0.72..1.0).
@@ -140,7 +161,7 @@ export function packZodiacalBandInto(
   const strength = clamp01(darkGate * atmosClarity * strengthScale);
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', sunElevRad, sunAzRad, strength: 0 };
+    return writeZodiacalResult(scratch, false, 'disabled', sunElevRad, sunAzRad, 0);
   }
 
   // Orthonormal ecliptic basis (sunDir, eclipticRight, eclipticPole):
@@ -242,5 +263,5 @@ export function packZodiacalBandInto(
     out[27] = 0;
   }
 
-  return { active: true, reason: 'active', sunElevRad, sunAzRad, strength };
+  return writeZodiacalResult(scratch, true, 'active', sunElevRad, sunAzRad, strength);
 }
