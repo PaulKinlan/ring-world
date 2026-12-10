@@ -54,6 +54,8 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
   const shaderLabels: string[] = [];
+  const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+  const pipelineDescs: GPURenderPipelineDescriptor[] = [];
 
   const mockPipeline = { label: 'oneill-mirror-glint-pipe' } as unknown as GPURenderPipeline;
   const mockDevice = {
@@ -62,19 +64,23 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
       shaderLabels.push(desc.label ?? '');
       return { code: desc.code } as unknown as GPUShaderModule;
     },
-    createBindGroupLayout() {
+    createBindGroupLayout(desc: GPUBindGroupLayoutDescriptor) {
+      bglEntries.push(Array.from(desc.entries));
       return {} as unknown as GPUBindGroupLayout;
     },
     createPipelineLayout() {
       return {} as unknown as GPUPipelineLayout;
     },
-    createRenderPipelineAsync() {
+    createRenderPipelineAsync(desc: GPURenderPipelineDescriptor) {
+      pipelineDescs.push(desc);
       if (opts.deferPipeline) {
         return new Promise<GPURenderPipeline>((res) => {
           resolvePipeline = res;
         });
       }
-      return Promise.resolve(mockPipeline);
+      return Promise.resolve({
+        label: desc.label ?? 'oneill-mirror-glint-pipe',
+      } as unknown as GPURenderPipeline);
     },
     createBuffer() {
       createBufferCount++;
@@ -97,6 +103,8 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   return {
     device: mockDevice,
     shaderLabels,
+    bglEntries,
+    pipelineDescs,
     resolveDeferred: () => resolvePipeline?.(mockPipeline),
     stats: () => ({ createBufferCount, destroyBufferCount, writeBufferCount }),
   };
@@ -116,6 +124,10 @@ function makeMockCtx(
   let viewportArgs: number[] | null = null;
   let standaloneViewportArgs: number[] | null = null;
   let standaloneScissorArgs: number[] | null = null;
+  const sharedPipelines: string[] = [];
+  const standalonePipelines: string[] = [];
+  const standalonePassRefs: GPURenderPassDescriptor[] = [];
+  const standaloneDepthReadOnly: Array<boolean | undefined> = [];
 
   const standaloneEncoder = {
     setViewport(x: number, y: number, w: number, h: number) {
@@ -124,7 +136,9 @@ function makeMockCtx(
     setScissorRect(x: number, y: number, w: number, h: number) {
       standaloneScissorArgs = [x, y, w, h];
     },
-    setPipeline() {},
+    setPipeline(p: GPURenderPipeline) {
+      standalonePipelines.push(p.label ?? '');
+    },
     setBindGroup() {},
     draw() {
       standaloneDraws++;
@@ -137,7 +151,9 @@ function makeMockCtx(
       viewportArgs = [x, y, w, h];
     },
     setScissorRect() {},
-    setPipeline() {},
+    setPipeline(p: GPURenderPipeline) {
+      sharedPipelines.push(p.label ?? '');
+    },
     setBindGroup() {},
     draw() {
       sharedDraws++;
@@ -163,7 +179,9 @@ function makeMockCtx(
     colorView: { id: 'color-v' } as unknown as GPUTextureView,
     depthView: { id: 'depth-v' } as unknown as GPUTextureView,
     encoder: {
-      beginRenderPass() {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        standalonePassRefs.push(desc);
+        standaloneDepthReadOnly.push(desc.depthStencilAttachment?.depthReadOnly);
         return standaloneEncoder;
       },
     } as unknown as GPUCommandEncoder,
@@ -182,6 +200,10 @@ function makeMockCtx(
       viewportArgs,
       standaloneViewportArgs,
       standaloneScissorArgs,
+      sharedPipelines,
+      standalonePipelines,
+      standalonePassRefs,
+      standaloneDepthReadOnly,
     }),
   };
 }
@@ -336,9 +358,12 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       ['f32', ONEILL_MIRROR_GLINT_SHADER_WGSL],
       ['f16', ONEILL_MIRROR_GLINT_SHADER_F16_WGSL],
     ] as const) {
+      expect(wgsl).toContain('override MG_HW_DEPTH: bool = false;');
       expect(wgsl).toContain('fn mgWindowMask(');
       expect(wgsl).toContain('fn mgCylinderHit(');
+      expect(wgsl).toContain('if (!MG_HW_DEPTH)');
       expect(wgsl).toContain('sceneDepth > 1e-6');
+      expect(wgsl).toContain('exp2(');
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');
@@ -362,6 +387,17 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     await pass.init(f16Mock.device, ring);
     expect(pass.usingF16).toBe(true);
     expect(f16Mock.shaderLabels).toContain('oneill-mirror-glint.f16');
+    expect(f16Mock.bglEntries[0]?.[1]?.visibility).toBe(0x3);
+    expect(f16Mock.bglEntries[0]?.[2]?.visibility).toBe(0x3);
+    expect(f16Mock.pipelineDescs).toHaveLength(2);
+    expect(f16Mock.pipelineDescs[0]?.vertex.constants).toEqual({ MG_HW_DEPTH: 0 });
+    expect(f16Mock.pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(f16Mock.pipelineDescs[1]?.vertex.constants).toEqual({ MG_HW_DEPTH: 1 });
+    expect(f16Mock.pipelineDescs[1]?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
 
     pass.setDebugOverride({ sunElevRad: 0.45 });
 
@@ -376,12 +412,14 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(depthless.stats().sharedDraws).toBe(1);
     expect(depthless.stats().standaloneDraws).toBe(0);
     expect(depthless.stats().viewportArgs).toEqual([0, 0, 1280, 720]);
+    expect(depthless.stats().sharedPipelines).toEqual(['oneill-mirror-glint']);
 
     const roDepth = makeMockCtx(ring, view, { sharedMode: 'readonly-depth' });
     pass.encode(roDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
+    expect(roDepth.stats().sharedPipelines).toEqual(['oneill-mirror-glint (ro-depth)']);
 
     const rwDepth = makeMockCtx(ring, view, {
       sharedMode: 'writable-depth',
@@ -395,6 +433,16 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(rwDepth.stats().standaloneDraws).toBe(1);
     expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 640, 360]);
     expect(rwDepth.stats().standaloneScissorArgs).toEqual([0, 0, 640, 360]);
+    expect(rwDepth.stats().standalonePipelines).toEqual(['oneill-mirror-glint (ro-depth)']);
+    expect(rwDepth.stats().standaloneDepthReadOnly).toEqual([true]);
+    const stDesc = rwDepth.stats().standalonePassRefs[0];
+    expect(Array.from(stDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(stDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Missing beginRenderPass returns cleanly without throwing.
+    const noBegin = makeMockCtx(ring, view, { sharedMode: 'none' });
+    pass.encode({ ...noBegin.ctx, encoder: {} as GPUCommandEncoder });
+    expect(pass.lastDrawCalls).toBe(0);
 
     // Missing frameUniforms returns cleanly without throwing (#3023).
     pass.encode({ ...depthless.ctx, frameUniforms: undefined as unknown as GPUBuffer });

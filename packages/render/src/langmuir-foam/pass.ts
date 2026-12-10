@@ -48,7 +48,6 @@ export const flag = LANGMUIR_FOAM_FLAG;
 export { LANGMUIR_FOAM_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
-const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
@@ -263,7 +262,7 @@ export class LangmuirFoamPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
@@ -522,6 +521,11 @@ export class LangmuirFoamPass implements RenderPass {
       this.#stats.lastCoalesced = true;
       this.#stats.lastSkipReason = 'ok';
       this.#stats.usedF16 = this.#usedF16;
+      return;
+    }
+
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.#recordSkip('uninitialized', packed.cacheHit, packed.probesThisFrame);
       return;
     }
 
