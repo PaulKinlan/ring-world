@@ -22,17 +22,17 @@ struct RockVIn {
 struct RockVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
-  @location(1) nrm: vec3<f32>,
-  @location(2) rockCol: vec3<f32>,
-  @location(3) dustCol: vec3<f32>,
+  @location(1) nrm: gcvec3,
+  @location(2) rockCol: gcvec3,
+  @location(3) dustCol: gcvec3,
   // x: localZ [-1, 1], y: dustStrength [0, 1], z: grainSeed [0, 1], w: fade [0, 1]
-  @location(4) shading: vec4<f32>,
+  @location(4) shading: gcvec4,
 };
 
 struct RockPrepassVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
-  @location(1) nrm: vec3<f32>,
+  @location(1) nrm: gcvec3,
   @location(2) prevUvW: vec3<f32>,
 };
 
@@ -214,10 +214,10 @@ fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
   var out: RockVOut;
   out.pos = frame.viewProj * vec4<f32>(ev.camRelPos, 1.0);
   out.camRelPos = ev.camRelPos;
-  out.nrm = ev.worldN;
-  out.rockCol = rockCol;
-  out.dustCol = dustCol;
-  out.shading = vec4<f32>(ev.localZ, dustStrength, ev.grainSeed, fade);
+  out.nrm = gcvec3(ev.worldN);
+  out.rockCol = gcvec3(rockCol);
+  out.dustCol = gcvec3(dustCol);
+  out.shading = gcvec4(gcf16(ev.localZ), gcf16(dustStrength), gcf16(ev.grainSeed), gcf16(fade));
   return out;
 }
 
@@ -227,7 +227,7 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   let invVLen = inverseSqrt(max(vLen2, 1e-8));
   let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * invVLen, vLen2 > 1e-8);
   let distM = select(0.0, vLen2 * invVLen, vLen2 > 1e-8);
-  let N = rockFacetNormal(in.camRelPos, in.nrm);
+  let N = rockFacetNormal(in.camRelPos, vec3<f32>(in.nrm));
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
   let rawSunVis = frame.sunDir.w;
@@ -243,29 +243,50 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
     (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
   );
 
-  let localZ = in.shading.x;
-  let dustStrength = in.shading.y;
-  let grainSeed = in.shading.z;
+  let nH = gcvec3(N);
+  let lH = gcvec3(L);
+  let localZH = in.shading.x;
+  let dustStrengthH = in.shading.y;
+  let grainSeedH = in.shading.z;
 
   // Subtle upward-facing moss/soil/snow dusting + smooth geological mineral strata (TAA & rebase-stable),
   // enriched inside < 25 m with velvety mossy-stone mottling and wet shoreline pebble sheen.
   let nearDetail = 1.0 - smoothstep(14.0, 25.0, distM);
-  var topMask = smoothstep(0.56, 0.86, N.z) * dustStrength;
+  let nearDetailH = gcf16(nearDetail);
+  const ROCK_INV_TAU: f32 = 1.0 / ROCK_TAU;
+  let localZF = f32(localZH);
+  let grainSeedF = f32(grainSeedH);
+  var topMask = smoothstep(gcf16(0.56), gcf16(0.86), nH.z) * dustStrengthH;
   var dustColStyled = in.dustCol;
-  if (nearDetail > 0.0 && dustStrength > 0.62) {
-    let mossMottle = 0.5 + 0.5 * sin(localZ * 17.0 + in.nrm.x * 9.5 + grainSeed * ROCK_TAU) *
-      cos(in.nrm.y * 11.3 - localZ * 13.0 + grainSeed * 5.7);
-    let mossBoost = smoothstep(0.62, 0.85, dustStrength) * nearDetail;
-    let mossyTopMask = smoothstep(0.32, 0.78, N.z + 0.16 * (mossMottle - 0.5)) * dustStrength;
-    topMask = mix(topMask, mossyTopMask, mossBoost * 0.75);
-    dustColStyled = mix(in.dustCol, in.dustCol * mix(0.84, 1.18, mossMottle), mossBoost);
+  if (nearDetailH > gcf16(0.0) && dustStrengthH > gcf16(0.62)) {
+    let mossArg1H = gcf16(
+      fract((localZF * 17.0 + f32(in.nrm.x) * 9.5) * ROCK_INV_TAU + grainSeedF) * ROCK_TAU,
+    );
+    let mossArg2H = gcf16(
+      fract((f32(in.nrm.y) * 11.3 - localZF * 13.0 + grainSeedF * 5.7) * ROCK_INV_TAU) * ROCK_TAU,
+    );
+    let mossMottle = gcf16(0.5) + gcf16(0.5) * sin(mossArg1H) * cos(mossArg2H);
+    let mossBoost = smoothstep(gcf16(0.62), gcf16(0.85), dustStrengthH) * nearDetailH;
+    let mossyTopMask =
+      smoothstep(gcf16(0.32), gcf16(0.78), nH.z + gcf16(0.16) * (mossMottle - gcf16(0.5))) *
+      dustStrengthH;
+    topMask = mix(topMask, mossyTopMask, mossBoost * gcf16(0.75));
+    dustColStyled = mix(
+      in.dustCol,
+      in.dustCol * mix(gcf16(0.84), gcf16(1.18), mossMottle),
+      mossBoost,
+    );
   }
-  let strata = 0.90 + 0.14 * sin(localZ * 8.5 + grainSeed * ROCK_TAU) * cos(dot(in.nrm.xy, vec2<f32>(3.1, 2.6)) + grainSeed * 4.3);
-  let alb = mix(in.rockCol * strata, dustColStyled, topMask);
-  let wetPebbleMask = (1.0 - smoothstep(0.08, 0.14, dustStrength)) * nearDetail;
+  let strataArg1H = gcf16(fract(localZF * (8.5 * ROCK_INV_TAU) + grainSeedF) * ROCK_TAU);
+  let strataArg2H = gcf16(
+    fract((f32(in.nrm.x) * 3.1 + f32(in.nrm.y) * 2.6 + grainSeedF * 4.3) * ROCK_INV_TAU) * ROCK_TAU,
+  );
+  let strata = gcf16(0.90) + gcf16(0.14) * sin(strataArg1H) * cos(strataArg2H);
+  let albH = mix(in.rockCol * strata, dustColStyled, topMask);
+  let wetPebbleMask = (gcf16(1.0) - smoothstep(gcf16(0.08), gcf16(0.14), dustStrengthH)) * nearDetailH;
 
   // Grounded contact darkening near base of stone.
-  let baseAo = mix(0.46, 1.0, smoothstep(-0.45, 0.55, localZ));
+  let baseAoH = mix(gcf16(0.46), gcf16(1.0), smoothstep(gcf16(-0.45), gcf16(0.55), localZH));
 
   let sunVisH = gcf16(sunVis);
   let sunColH = gcvec3(min(sunCol, vec3<f32>(16.0)));
@@ -275,7 +296,7 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
     gcvec3(gcf16(0.05), gcf16(0.052), gcf16(0.044)) *
     mix(gcvec3(gcf16(1.0)), sunWarmth, gcf16(0.35)) *
     (gcf16(0.15) + gcf16(0.85) * sunVisH);
-  let hemi = vec3<f32>(mix(groundFill, skyFill, gcf16(0.5 + 0.5 * N.z)));
+  let hemiH = mix(groundFill, skyFill, gcf16(0.5) + gcf16(0.5) * nH.z);
 
   let invScreen = select(
     frame.viewport.zw,
@@ -283,35 +304,44 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
     frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
   );
   let screenUv = in.pos.xy * invScreen;
-  let occ = ambientAt(screenUv, 1.0, distM);
-  var direct = vec3<f32>(0.0);
+  let occH = gcf16(clamp(ambientAt(screenUv, 1.0, distM), 0.0, 2.0));
+  var directH = gcvec3(gcf16(0.0));
   if (sunVis > 1e-4) {
     let sh = shadowAt(in.camRelPos, N);
     if (sh > 0.0) {
-      let ndotl = dot(N, L);
-      if (ndotl > 0.0) {
-        var spec = vec3<f32>(0.0);
+      let ndotlH = min(dot(nH, lH), gcf16(1.0));
+      if (ndotlH > gcf16(0.0)) {
+        // Hue-preserving f16 cap (<= 16384) guarantees (alb*2.05 + spec)*sunDirectH <= 44000 < 65504 even under 1e6 star radiance.
+        let sunPeak = max(sunCol.r, max(sunCol.g, sunCol.b));
+        let sunDirectH = gcvec3(
+          sunCol * select(1.0, 16384.0 / max(sunPeak, 16384.0), sunPeak > 16384.0),
+        );
+        var specWeightH = gcf16(0.0);
         if (vLen2 < 2500.0) {
           let hvLen2 = 2.0 + 2.0 * dot(V, L);
-          let nDotHVec = ndotl + dot(N, V);
+          let nDotHVec = f32(ndotlH) + dot(N, V);
           if (hvLen2 > 1e-8 && nDotHVec > 0.0) {
-            let ndoth = nDotHVec * inverseSqrt(hvLen2);
-            if (ndoth > 0.45) {
-              let h2 = ndoth * ndoth;
+            let ndothH = min(gcf16(nDotHVec * inverseSqrt(hvLen2)), gcf16(1.0));
+            if (ndothH > gcf16(0.45)) {
+              let h2 = ndothH * ndothH;
               let h4 = h2 * h2;
               let h8 = h4 * h4;
-              let pebbleSheen = mix(1.0, 1.65, wetPebbleMask);
-              spec = sunCol * (h8 * h8 * h8 * 0.14 * pebbleSheen * sunVis * (1.0 - 0.65 * topMask));
+              let pebbleSheenH = mix(gcf16(1.0), gcf16(1.65), wetPebbleMask);
+              specWeightH =
+                h8 * h8 * h8 * gcf16(0.14) * pebbleSheenH * sunVisH *
+                (gcf16(1.0) - gcf16(0.65) * topMask);
             }
           }
         }
-        let diffuse = alb * sunCol * (ndotl * sunVis * 2.05);
-        direct = (diffuse + spec) * sh;
+        let diffuseWeightH = ndotlH * sunVisH * gcf16(2.05);
+        let shH = gcf16(min(sh, 1.0));
+        directH = (albH * diffuseWeightH + gcvec3(specWeightH)) * (sunDirectH * shH);
       }
     }
   }
 
-  let color = rockHdrClamp((alb * hemi * occ + direct) * baseAo);
+  let litH = (albH * (hemiH * occH) + directH) * baseAoH;
+  let color = rockHdrClamp(vec3<f32>(litH));
   return vec4<f32>(color, 1.0);
 }
 // @rock-lit-end
@@ -326,7 +356,7 @@ fn vsRockPrepass(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrep
   var out: RockPrepassVOut;
   out.pos = frame.viewProj * vec4<f32>(ev.camRelPos, 1.0);
   out.camRelPos = ev.camRelPos;
-  out.nrm = ev.worldN;
+  out.nrm = gcvec3(ev.worldN);
   out.prevUvW = vec3<f32>(
     pClip.x * 0.5 + pClip.w * pBias.x,
     -pClip.y * 0.5 + pClip.w * pBias.y,
@@ -335,20 +365,20 @@ fn vsRockPrepass(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrep
   return out;
 }
 
-fn rockOctEncodeH(n: gcvec3) -> vec2<gcf16> {
+fn rockOctEncodeH(n: gcvec3) -> gcvec2 {
   let invL1 = gcf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), gcf16(1e-4));
   var p = n.xy * invL1;
   if (n.z < gcf16(0.0)) {
     let sx = select(gcf16(-1.0), gcf16(1.0), p.x >= gcf16(0.0));
     let sy = select(gcf16(-1.0), gcf16(1.0), p.y >= gcf16(0.0));
-    p = (vec2<gcf16>(gcf16(1.0)) - abs(p.yx)) * vec2<gcf16>(sx, sy);
+    p = (gcvec2(gcf16(1.0)) - abs(p.yx)) * gcvec2(sx, sy);
   }
-  return clamp(p * gcf16(0.5) + gcf16(0.5), vec2<gcf16>(gcf16(0.0)), vec2<gcf16>(gcf16(1.0)));
+  return clamp(p * gcf16(0.5) + gcf16(0.5), gcvec2(gcf16(0.0)), gcvec2(gcf16(1.0)));
 }
 
 @fragment
 fn fsRockPrepass(in: RockPrepassVOut) -> RockPrepassOut {
-  let N = gcvec3(rockFacetNormal(in.camRelPos, in.nrm));
+  let N = gcvec3(rockFacetNormal(in.camRelPos, vec3<f32>(in.nrm)));
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevUvW.z > 1e-6) {
     motionUv = in.pos.xy * frame.internalSize.zw - in.prevUvW.xy / in.prevUvW.z;

@@ -27,7 +27,9 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import {
   buildGroundCoverShaderWgsl,
+  GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL,
   GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_F16_WGSL,
   GROUNDCOVER_SHADER_F16_WGSL,
   GroundCoverPass,
   flag as groundCoverFlag,
@@ -920,8 +922,10 @@ describe('GroundCoverPass (WebGPU)', () => {
           f16Supported = gpu.device.features.has('shader-f16');
           if (f16Supported) {
             for (const [label, code] of [
+              ['groundcover cull.f16', GROUNDCOVER_SCATTER_SHADER_F16_WGSL],
               ['groundcover render.f16', GROUNDCOVER_SHADER_F16_WGSL],
               ['groundcover rock render.f16', GROUNDCOVER_ROCK_SHADER_F16_WGSL],
+              ['groundcover rock prepass.f16', GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL],
             ] as const) {
               const mod = gpu.device.createShaderModule({ label, code });
               void mod.getCompilationInfo().then((info) => {
