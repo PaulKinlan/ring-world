@@ -4,6 +4,8 @@
 // and early-Z rejection on TBDR GPUs such as Apple Metal 3). Keeps firstInstance = 0 in every
 // indirect draw command for WebGPU core spec compatibility.
 
+alias cf16 = f32;
+
 const MAX_VARIANTS: u32 = 64u;
 // Buckets:
 //   0..63    Band 0 (LOD 0 full) opaque (no discard)
@@ -107,12 +109,12 @@ fn treeSincSafe(x: f32) -> f32 {
   return sin(x) / x;
 }
 
-fn ramp01(edge0: f32, edge1: f32, x: f32) -> f32 {
+fn ramp01H(edge0: f32, edge1: f32, x: f32) -> cf16 {
   let span = edge1 - edge0;
   if (span <= 0.0) {
-    return select(0.0, 1.0, x >= edge1);
+    return select(cf16(0.0), cf16(1.0), x >= edge1);
   }
-  return clamp((x - edge0) / span, 0.0, 1.0);
+  return cf16(clamp((x - edge0) / span, 0.0, 1.0));
 }
 
 fn sphereInsideFrustum(center: vec3<f32>, radius: f32) -> bool {
@@ -136,19 +138,16 @@ struct EvalResult {
   h: f32,
   scale: f32,
   yaw: f32,
-  tint: f32,
+  tint: cf16,
   phase: f32,
-  fadeFull: f32,
-  fadeSimple: f32,
-  fadeImpostor: f32,
-  impostorScale: f32,
+  fadeFull: cf16,
+  fadeSimple: cf16,
+  fadeImpostor: cf16,
   arcX: f32,
   arcZ: f32,
   sinTheta: f32,
   twoSinHalfSq: f32,
   heightM0: f32,
-  radiusM0: f32,
-  halfExtent0: f32,
 };
 
 fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult {
@@ -161,9 +160,45 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   }
   let vInfo = variants.entries[vSlot];
   let readyFlags = vInfo.header.y;
-  if (readyFlags == 0u) {
+  let tileMask = tile.slotInfo.z;
+  let meshReady = (readyFlags & 1u) != 0u;
+  let impReady = (readyFlags & 2u) != 0u;
+  let meshAllowed = meshReady && (tileMask & 3u) != 0u;
+  let impAllowed = impReady && (tileMask & 4u) != 0u;
+  if (!meshAllowed && !impAllowed) {
     return res;
   }
+
+  let fullFadeStart = cfg.meshBands.x;
+  let fullEnd = cfg.meshBands.y;
+  let simpleFadeStart = cfg.meshBands.z;
+  let simpleEnd = cfg.meshBands.w;
+  let impEnd = cfg.impFarBands.y;
+  let hasUltra = cfg.impFarBands.w > 0.0;
+
+  // Tighten per-tree outer distance using its exact rank-thinning tier before unpacking
+  // coordinates or running trig/frustum math, rejecting thinned-out distant trees early (#736).
+  let rankNorm = f32((raw.w >> 18u) & 0xfffu) * INV_4096;
+  var impTierEnd = impEnd;
+  if (impAllowed) {
+    if (rankNorm >= IMP_MID_KEEP) {
+      impTierEnd = min(impEnd, max(simpleEnd, cfg.impThinBands.y));
+    } else if (rankNorm >= IMP_FAR_KEEP) {
+      impTierEnd = min(impEnd, max(simpleEnd, cfg.impThinBands.w));
+    } else if (hasUltra && rankNorm >= IMP_ULTRA_KEEP) {
+      impTierEnd = min(impEnd, max(simpleEnd, cfg.impFarBands.w));
+    }
+  }
+  let meshMaxEnd = select(fullEnd, max(fullEnd, simpleEnd), (tileMask & 2u) != 0u);
+  let maxDistM = select(
+    select(0.0, meshMaxEnd, meshAllowed),
+    select(impTierEnd, max(meshMaxEnd, impTierEnd), meshAllowed),
+    impAllowed,
+  );
+  if (!(maxDistM > 0.0)) {
+    return res;
+  }
+  let maxDistSq = maxDistM * maxDistM;
 
   let localDs = f32(raw.x & 0xffffu) * INV_65535 * PLANT_TILE_EDGE_M;
   let localDu = f32((raw.x >> 16u) & 0xffffu) * INV_65535 * PLANT_TILE_EDGE_M;
@@ -172,8 +207,6 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
 
   let ds = tile.originAndAnchor.x + localDs;
   let du = tile.originAndAnchor.y + localDu;
-  let impEnd = cfg.impFarBands.y;
-  let impEndSq = impEnd * impEnd;
   let camH = frame.cameraRing.z;
   let R = max(1000.0, frame.ring.x);
   // Exact zero-trig distance lower bounds on the inner ring cylinder (#794):
@@ -181,12 +214,12 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   // bound adds >= 0.999 * (max(0, 1 - max(camH, h) / R))^2 * ds^2 before any sincSafe/sqrt.
   let dh = h - camH;
   let duDhSq = du * du + dh * dh;
-  if (!(duDhSq < impEndSq)) {
+  if (!(duDhSq < maxDistSq)) {
     return res;
   }
   if (abs(ds) <= 0.05 * R) {
     let rScale = max(0.0, 1.0 - max(camH, h) / R);
-    if (duDhSq + 0.999 * (rScale * rScale) * (ds * ds) >= impEndSq) {
+    if (duDhSq + 0.999 * (rScale * rScale) * (ds * ds) >= maxDistSq) {
       return res;
     }
   }
@@ -209,18 +242,15 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
     dh + arcZ - h * twoSinHalfSq,
   );
   let distSq = dot(baseCamRel, baseCamRel);
-  if (!(distSq < impEndSq)) {
+  if (!(distSq < maxDistSq)) {
+    return res;
+  }
+  if (!meshAllowed && distSq < simpleFadeStart * simpleFadeStart) {
     return res;
   }
   let distM = sqrt(distSq);
 
-  let fullFadeStart = cfg.meshBands.x;
-  let fullEnd = cfg.meshBands.y;
-  let simpleFadeStart = cfg.meshBands.z;
-  let simpleEnd = cfg.meshBands.w;
-
   // Exact frustum cull at constant 1.0x true world scale (trees never shrink or grow with distance).
-  let hasUltra = cfg.impFarBands.w > 0.0;
   let centerH = h + 0.5 * heightM;
   let centerCamRel = vec3<f32>(
     arcX - centerH * sinTheta,
@@ -232,20 +262,22 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
     return res;
   }
 
-  let t01 = ramp01(fullFadeStart, fullEnd, distM);
-  let t12 = ramp01(simpleFadeStart, simpleEnd, distM);
-
   var mask: u32 = 0u;
-  let meshReady = (readyFlags & 1u) != 0u;
-  let impReady = (readyFlags & 2u) != 0u;
-  let tileMask = tile.slotInfo.z;
+  let opaqueThreshH = cf16(OPAQUE_THRESHOLD);
+  let minFadeH = cf16(0.001);
+  let t01 = select(cf16(0.0), ramp01H(fullFadeStart, fullEnd, distM), meshAllowed && distM < fullEnd);
+  let t12 = select(
+    cf16(0.0),
+    ramp01H(simpleFadeStart, simpleEnd, distM),
+    distM >= simpleFadeStart && distM < simpleEnd,
+  );
 
   if (meshReady && (tileMask & 1u) != 0u && vInfo.lods.y > 0u && distM < fullEnd) {
-    let wFull = 1.0 - t01;
-    if (wFull >= OPAQUE_THRESHOLD) {
+    let wFull = cf16(1.0) - t01;
+    if (wFull >= opaqueThreshH) {
       mask = mask | 1u;
-      res.fadeFull = 1.0;
-    } else if (wFull > 0.001) {
+      res.fadeFull = cf16(1.0);
+    } else if (wFull > minFadeH) {
       mask = mask | 4u;
       res.fadeFull = wFull;
     }
@@ -259,10 +291,10 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
     distM < simpleEnd
   ) {
     if (distM < fullEnd) {
-      if (t01 >= OPAQUE_THRESHOLD) {
+      if (t01 >= opaqueThreshH) {
         mask = mask | 2u;
-        res.fadeSimple = 1.0;
-      } else if (t01 > 0.001) {
+        res.fadeSimple = cf16(1.0);
+      } else if (t01 > minFadeH) {
         mask = mask | 8u;
         res.fadeSimple = -t01;
       }
@@ -270,48 +302,42 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
       // Impostor atlas is still baking for this newly-seen variant; hold Band 1 solid
       // across the cross-fade ramp instead of dithering trees into thin air.
       mask = mask | 2u;
-      res.fadeSimple = 1.0;
+      res.fadeSimple = cf16(1.0);
     } else {
-      let wOut = 1.0 - t12;
-      if (wOut >= OPAQUE_THRESHOLD) {
+      let wOut = cf16(1.0) - t12;
+      if (wOut >= opaqueThreshH) {
         mask = mask | 2u;
-        res.fadeSimple = 1.0;
-      } else if (wOut > 0.001) {
+        res.fadeSimple = cf16(1.0);
+      } else if (wOut > minFadeH) {
         mask = mask | 8u;
         res.fadeSimple = wOut;
       }
     }
   }
 
-  if (impReady && (tileMask & 4u) != 0u && distM >= simpleFadeStart && distM < impEnd) {
-    let rankNorm = f32((raw.w >> 18u) & 0xfffu) * INV_4096;
-    let tDense = ramp01(cfg.impThinBands.x, cfg.impThinBands.y, distM);
-    let tMid = ramp01(cfg.impThinBands.z, cfg.impThinBands.w, distM);
-    let tUltra = select(0.0, ramp01(cfg.impFarBands.z, cfg.impFarBands.w, distM), hasUltra);
-    let tFar = ramp01(cfg.impFarBands.x, impEnd, distM);
-
-    // Pure stochastic IGN dither thinning at constant 1.0x world scale (zero tree shrinking/growing).
-    var keepOut = 0.0;
-    if (rankNorm >= IMP_MID_KEEP) {
-      keepOut = 1.0 - tDense;
-    } else if (rankNorm >= IMP_FAR_KEEP) {
-      keepOut = 1.0 - tMid;
-    } else if (hasUltra && rankNorm >= IMP_ULTRA_KEEP) {
-      keepOut = 1.0 - tUltra;
-    } else {
-      keepOut = 1.0 - tFar;
-    }
-
+  if (impAllowed && distM >= simpleFadeStart && distM < impTierEnd) {
     if (distM < simpleEnd) {
-      if (t12 > 0.001) {
+      if (t12 > minFadeH) {
         mask = mask | 16u;
         res.fadeImpostor = -t12;
-        res.impostorScale = 1.0;
       }
-    } else if (keepOut > 0.001) {
-      mask = mask | 16u;
-      res.fadeImpostor = keepOut;
-      res.impostorScale = 1.0;
+    } else {
+      // Pure stochastic IGN dither thinning at constant 1.0x world scale (zero tree shrinking/growing).
+      // Evaluate only this tree's active rank-thinning ramp instead of all four tiers (#736).
+      var keepOut = cf16(0.0);
+      if (rankNorm >= IMP_MID_KEEP) {
+        keepOut = cf16(1.0) - ramp01H(cfg.impThinBands.x, cfg.impThinBands.y, distM);
+      } else if (rankNorm >= IMP_FAR_KEEP) {
+        keepOut = cf16(1.0) - ramp01H(cfg.impThinBands.z, cfg.impThinBands.w, distM);
+      } else if (hasUltra && rankNorm >= IMP_ULTRA_KEEP) {
+        keepOut = cf16(1.0) - ramp01H(cfg.impFarBands.z, cfg.impFarBands.w, distM);
+      } else {
+        keepOut = cf16(1.0) - ramp01H(cfg.impFarBands.x, impEnd, distM);
+      }
+      if (keepOut > minFadeH) {
+        mask = mask | 16u;
+        res.fadeImpostor = keepOut;
+      }
     }
   }
 
@@ -323,7 +349,7 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   res.variantSlot = vSlot;
   if (needPhase) {
     let yaw = f32(raw.z & 0xffffu) * INV_65535 * TWO_PI;
-    let tint = f32((raw.w >> 8u) & 0x3ffu) * INV_1023;
+    let tint = cf16(f32((raw.w >> 8u) & 0x3ffu) * INV_1023);
     let anchorS = tile.originAndAnchor.z + localDs;
     let anchorU = tile.originAndAnchor.w + localDu;
     res.ds = ds;
@@ -338,8 +364,6 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
     res.sinTheta = sinTheta;
     res.twoSinHalfSq = twoSinHalfSq;
     res.heightM0 = vInfo.dims.x;
-    res.radiusM0 = vInfo.dims.y;
-    res.halfExtent0 = select(vInfo.dims.z, vInfo.dims.w, vInfo.dims.w > 0.0);
   }
   return res;
 }
@@ -595,6 +619,8 @@ fn csScatter(
 
   let cy = cos(ev.yaw);
   let sy = sin(ev.yaw);
+  let posScale = vec4<f32>(ev.ds, ev.du, ev.h, ev.scale);
+  let tintF = f32(ev.tint);
 
   if ((m & 15u) != 0u) {
     let curWindT = treeParams.wind.x;
@@ -609,12 +635,17 @@ fn csScatter(
       prevFrameWind = vec4<f32>(frame.wind.xy, frame.wind.z, frame.wind.w - dtWind);
     }
     let windPos = vec3<f32>(treeParams.windOrigin.x + ev.ds, treeParams.windOrigin.y + ev.du, ev.h);
-    let curAmp = curWindStr * max(0.4, ev.scale * (ev.heightM0 * 0.06));
-    let primaryBase = select(0.0, sin(curWindT * 1.15 + ev.phase) * (0.28 * curAmp), curWindStr > 0.0);
+    let ampScaleH = max(cf16(0.4), cf16(min(ev.scale * (ev.heightM0 * 0.06), 256.0)));
+    let curAmpH = cf16(min(curWindStr, 200.0)) * ampScaleH;
+    let primaryBase = select(
+      0.0,
+      f32(cf16(sin(curWindT * 1.15 + ev.phase)) * (cf16(0.28) * curAmpH)),
+      curWindStr > 0.0,
+    );
     var prevPrimaryBase = 0.0;
     if (windChanged && prevWindStr > 0.0) {
-      let prevAmp = prevWindStr * max(0.4, ev.scale * (ev.heightM0 * 0.06));
-      prevPrimaryBase = sin(prevWindT * 1.15 + ev.phase) * (0.28 * prevAmp);
+      let prevAmpH = cf16(min(prevWindStr, 200.0)) * ampScaleH;
+      prevPrimaryBase = f32(cf16(sin(prevWindT * 1.15 + ev.phase)) * (cf16(0.28) * prevAmpH));
     }
     let sharedWindOn = treeParams.windOrigin.z > 0.5;
     var curHoriz = vec2<f32>(0.0);
@@ -634,7 +665,7 @@ fn csScatter(
     if ((m & 1u) != 0u) {
       let idx = emitTree(
         ev.variantSlot,
-        VisibleTree(vec4<f32>(ev.ds, ev.du, ev.h, ev.scale), vec4<f32>(ev.yaw, ev.tint, 1.0, ev.phase)),
+        VisibleTree(posScale, vec4<f32>(ev.yaw, tintF, 1.0, ev.phase)),
       );
       if (idx >= 0) {
         let ao = u32(idx) * MESH_AUX_STRIDE;
@@ -645,7 +676,7 @@ fn csScatter(
     if ((m & 2u) != 0u) {
       let idx = emitTree(
         MAX_VARIANTS + ev.variantSlot,
-        VisibleTree(vec4<f32>(ev.ds, ev.du, ev.h, ev.scale), vec4<f32>(ev.yaw, ev.tint, 1.0, ev.phase)),
+        VisibleTree(posScale, vec4<f32>(ev.yaw, tintF, 1.0, ev.phase)),
       );
       if (idx >= 0) {
         let ao = u32(idx) * MESH_AUX_STRIDE;
@@ -656,10 +687,7 @@ fn csScatter(
     if ((m & 4u) != 0u) {
       let idx = emitTree(
         MAX_VARIANTS * 2u + ev.variantSlot,
-        VisibleTree(
-          vec4<f32>(ev.ds, ev.du, ev.h, ev.scale),
-          vec4<f32>(ev.yaw, ev.tint, ev.fadeFull, ev.phase),
-        ),
+        VisibleTree(posScale, vec4<f32>(ev.yaw, tintF, f32(ev.fadeFull), ev.phase)),
       );
       if (idx >= 0) {
         let ao = u32(idx) * MESH_AUX_STRIDE;
@@ -670,10 +698,7 @@ fn csScatter(
     if ((m & 8u) != 0u) {
       let idx = emitTree(
         MAX_VARIANTS * 3u + ev.variantSlot,
-        VisibleTree(
-          vec4<f32>(ev.ds, ev.du, ev.h, ev.scale),
-          vec4<f32>(ev.yaw, ev.tint, ev.fadeSimple, ev.phase),
-        ),
+        VisibleTree(posScale, vec4<f32>(ev.yaw, tintF, f32(ev.fadeSimple), ev.phase)),
       );
       if (idx >= 0) {
         let ao = u32(idx) * MESH_AUX_STRIDE;
@@ -684,8 +709,7 @@ fn csScatter(
   }
 
   if ((m & 16u) != 0u) {
-    let effScale = ev.scale * ev.impostorScale;
-    let heightM = ev.heightM0 * effScale;
+    let heightM = ev.heightM0 * ev.scale;
     let centerH = ev.h + 0.5 * heightM;
     let cosTheta = 1.0 - ev.twoSinHalfSq;
     let centerCamRel = vec3<f32>(
@@ -693,16 +717,19 @@ fn csScatter(
       ev.du,
       (centerH - frame.cameraRing.z) + ev.arcZ - centerH * ev.twoSinHalfSq,
     );
-    let distM = length(centerCamRel);
-    let worldViewDir = -centerCamRel / max(distM, 1e-4);
+    let worldViewDir = -centerCamRel * inverseSqrt(max(dot(centerCamRel, centerCamRel), 1e-8));
 
     let rawTanView = vec3<f32>(
       worldViewDir.x * cosTheta + worldViewDir.z * ev.sinTheta,
       worldViewDir.y,
       -worldViewDir.x * ev.sinTheta + worldViewDir.z * cosTheta,
     );
-    let tanViewLen = length(rawTanView);
-    let tanViewDir = select(vec3<f32>(1.0, 0.0, 0.0), rawTanView / max(tanViewLen, 1e-6), tanViewLen > 1e-6);
+    let tanViewLen2 = dot(rawTanView, rawTanView);
+    let tanViewDir = select(
+      vec3<f32>(1.0, 0.0, 0.0),
+      rawTanView * inverseSqrt(max(tanViewLen2, 1e-12)),
+      tanViewLen2 > 1e-12,
+    );
 
     let localViewDir = vec3<f32>(
       tanViewDir.x * cy + tanViewDir.y * sy,
@@ -716,21 +743,18 @@ fn csScatter(
     }
     let azIdx = floor(az * (IMPOSTOR_AZIMUTHS / TWO_PI) + 0.5) % IMPOSTOR_AZIMUTHS;
     let lz = localViewDir.z;
-    var elevT = 0.0;
+    var elevT = cf16(0.0);
     if (lz >= 0.6065) {
-      elevT = 1.0;
+      elevT = cf16(1.0);
     } else if (lz > 0.4175) {
       let elev = asin(clamp(lz, -1.0, 1.0));
-      let elevBlend = clamp((elev - ELEV_LOW_RAD) / (ELEV_HIGH_RAD - ELEV_LOW_RAD), 0.0, 1.0);
-      elevT = smoothstep(0.35, 0.65, elevBlend);
+      let elevBlend = cf16(clamp((elev - ELEV_LOW_RAD) / (ELEV_HIGH_RAD - ELEV_LOW_RAD), 0.0, 1.0));
+      elevT = smoothstep(cf16(0.35), cf16(0.65), elevBlend);
     }
 
     let idx = emitTree(
       MESH_BUCKET_COUNT + ev.variantSlot,
-      VisibleTree(
-        vec4<f32>(ev.ds, ev.du, ev.h, effScale),
-        vec4<f32>(ev.yaw, ev.tint, ev.fadeImpostor, ev.phase),
-      ),
+      VisibleTree(posScale, vec4<f32>(ev.yaw, tintF, f32(ev.fadeImpostor), ev.phase)),
     );
     if (idx >= 0) {
       let maxMesh = cfg.countsAndCaps.z;
@@ -739,7 +763,7 @@ fn csScatter(
         cy,
         sy,
         azIdx * (1.0 / 8.0),
-        elevT,
+        f32(elevT),
       );
     }
   }

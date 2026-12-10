@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { createCascadeFrame } from '../shadows/cascades.ts';
 import {
+  buildTreeShadowCullShaderWgsl,
   MAX_TREE_SHADOW_CASCADES,
   SHADOW_CASCADE_MAX_INSTANCES,
   SHADOW_CASCADE_MAX_RANK,
   SHADOW_MIN_BOUND_TEXELS,
+  TREE_SHADOW_CULL_SHADER_F16_WGSL,
   TREE_SHADOW_CULL_SHADER_WGSL,
   TREE_SHADOW_DRAW_SHADER_WGSL,
+  TreeShadowCaster,
   tileCascadeOverlapMask,
   treeShadowReachM,
 } from './shadow-caster.ts';
@@ -100,5 +103,117 @@ describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
     expect(vsBody).toContain('inst.yawAndSway');
     expect(vsBody).not.toContain('cos(');
     expect(vsBody).not.toContain('sin(');
+  });
+
+  it('builds shader-f16 shadow-cull WGSL, falls back to f32 cleanly, skips inactive cascades, and keeps binary16 sway parity (#736)', async () => {
+    expect(TREE_SHADOW_CULL_SHADER_WGSL).not.toContain('enable f16;');
+    expect(TREE_SHADOW_CULL_SHADER_WGSL).toContain('alias sf16 = f32;');
+    expect(TREE_SHADOW_CULL_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(TREE_SHADOW_CULL_SHADER_F16_WGSL).toContain('alias sf16 = f16;');
+    expect(TREE_SHADOW_CULL_SHADER_F16_WGSL).not.toContain('alias sf16 = f32;');
+    expect(buildTreeShadowCullShaderWgsl(false)).toBe(TREE_SHADOW_CULL_SHADER_WGSL);
+    expect(buildTreeShadowCullShaderWgsl(true)).toBe(TREE_SHADOW_CULL_SHADER_F16_WGSL);
+
+    for (const wgsl of [TREE_SHADOW_CULL_SHADER_WGSL, TREE_SHADOW_CULL_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('let tileCascMask = tile.slotInfo.z & ((1u << cCount) - 1u);');
+      expect(wgsl).toContain('if (dot(rel, rel) <= proj * proj + rSum * rSum)');
+      expect(wgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    const makeMockDev = (hasF16: boolean, failF16: boolean) => {
+      const labels: string[] = [];
+      const dev = {
+        features: new Set<string>(hasF16 ? ['shader-f16'] : []),
+        limits: { minUniformBufferOffsetAlignment: 256 },
+        queue: { writeBuffer: () => {} },
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroupLayout: () => ({}),
+        createBindGroup: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: (desc: { label?: string }) => {
+          labels.push(desc.label ?? '');
+          return { label: desc.label };
+        },
+        createComputePipelineAsync: (desc: { compute?: { module?: { label?: string } } }) => {
+          if (failF16 && (desc.compute?.module?.label ?? '').endsWith('.f16')) {
+            return Promise.reject(new Error('simulated shadow-cull f16 rejection'));
+          }
+          return Promise.resolve({} as GPUComputePipeline);
+        },
+        createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+      } as unknown as GPUDevice;
+      return { dev, labels };
+    };
+
+    const f32Run = makeMockDev(false, false);
+    const casterF32 = await TreeShadowCaster.create(f32Run.dev, { syncForShadow: () => null });
+    expect(casterF32.usingF16).toBe(false);
+    expect(casterF32.lastUsedF16).toBe(false);
+    expect(f32Run.labels).toContain('trees shadow cull');
+    expect(f32Run.labels).not.toContain('trees shadow cull.f16');
+    casterF32.destroy();
+
+    const f16Run = makeMockDev(true, false);
+    const casterF16 = await TreeShadowCaster.create(f16Run.dev, { syncForShadow: () => null });
+    expect(casterF16.usingF16).toBe(true);
+    expect(casterF16.lastUsedF16).toBe(true);
+    expect(f16Run.labels).toContain('trees shadow cull.f16');
+    casterF16.destroy();
+    expect(casterF16.usingF16).toBe(false);
+
+    const fbRun = makeMockDev(true, true);
+    const casterFb = await TreeShadowCaster.create(fbRun.dev, { syncForShadow: () => null });
+    expect(casterFb.usingF16).toBe(false);
+    expect(casterFb.lastUsedF16).toBe(false);
+    expect(fbRun.labels).toContain('trees shadow cull.f16');
+    expect(fbRun.labels).toContain('trees shadow cull');
+    casterFb.destroy();
+
+    // Binary16 + FTZ parity check for shadow primary wind sway (finite under extreme inputs).
+    const f16 = (x: number): number => {
+      const f = Math.fround(x);
+      const buf = new ArrayBuffer(4);
+      new Float32Array(buf)[0] = f;
+      const bits = new Uint32Array(buf)[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127;
+      const mant = bits & 0x7fffff;
+      if (exp > 15) return sign ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+      if (exp < -14) return sign ? -0 : 0;
+      const val = (1 + Math.round(mant / 8192) / 1024) * 2 ** exp;
+      return sign ? -val : val;
+    };
+    let seed = 0x7365a11d;
+    const next01 = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let maxErr = 0;
+    let maxRelErr = 0;
+    for (let i = 0; i < 2000; i++) {
+      const extreme = i < 20;
+      const windStr = extreme ? 1e6 : next01() * 3.0;
+      const scale = extreme ? 16.0 : 0.25 + next01() * 3.75;
+      const baseH = extreme ? 1e5 : 2.0 + next01() * 60.0;
+      const phase = next01() * Math.PI * 2;
+      const windT = next01() * 1024;
+      const sinV = Math.sin(windT * 1.15 + phase);
+      const baseHCap = f16(Math.min(Math.max(baseH, 0), 256));
+      const ampH = f16(
+        f16(Math.min(windStr, 200)) *
+          Math.max(f16(0.4), f16(f16(scale) * f16(baseHCap * f16(0.06)))),
+      );
+      const sway16 = f16(f16(sinV) * f16(f16(0.28) * ampH));
+      expect(Number.isFinite(sway16)).toBe(true);
+      if (!extreme) {
+        const amp32 = windStr * Math.max(0.4, scale * (baseH * 0.06));
+        const sway32 = sinV * (0.28 * amp32);
+        const err = Math.abs(sway32 - sway16);
+        maxErr = Math.max(maxErr, err);
+        maxRelErr = Math.max(maxRelErr, err / Math.max(1, Math.abs(sway32)));
+      }
+    }
+    expect(maxErr).toBeLessThan(2e-2);
+    expect(maxRelErr).toBeLessThan(2e-3);
   });
 });

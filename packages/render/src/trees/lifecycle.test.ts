@@ -16,6 +16,8 @@ import { ImpostorAtlas } from './impostors.ts';
 import { TREE_LIGHTING_WGSL } from './lighting.ts';
 import { TreeMeshCache } from './meshes.ts';
 import {
+  buildTreeCullShaderWgsl,
+  TREE_CULL_SHADER_F16_WGSL,
   TREE_CULL_SHADER_WGSL,
   TREE_HDR_CAP,
   TREE_IMPOSTOR_SHADER_F16_WGSL,
@@ -1491,5 +1493,167 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
         'let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);',
       );
     }
+  });
+
+  it('compiles cull.wgsl with shader-f16, falls back cleanly on rejection, and keeps rank-tier/fade/elevT parity (#736)', async () => {
+    expect(TREE_CULL_SHADER_WGSL).not.toContain('enable f16;');
+    expect(TREE_CULL_SHADER_WGSL).toContain('alias cf16 = f32;');
+    expect(TREE_CULL_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(TREE_CULL_SHADER_F16_WGSL).toContain('alias cf16 = f16;');
+    expect(TREE_CULL_SHADER_F16_WGSL).not.toContain('alias cf16 = f32;');
+    expect(buildTreeCullShaderWgsl(false)).toBe(TREE_CULL_SHADER_WGSL);
+    expect(buildTreeCullShaderWgsl(true)).toBe(TREE_CULL_SHADER_F16_WGSL);
+
+    for (const wgsl of [TREE_CULL_SHADER_WGSL, TREE_CULL_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn ramp01H(edge0: f32, edge1: f32, x: f32) -> cf16');
+      expect(wgsl).toContain('var impTierEnd = impEnd;');
+      expect(wgsl).toContain('inverseSqrt(max(dot(centerCamRel, centerCamRel), 1e-8))');
+      expect(wgsl).toContain('smoothstep(cf16(0.35), cf16(0.65), elevBlend)');
+      expect(wgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    stubGpuGlobals();
+    try {
+      // 1. Hardware shader-f16 enables cullUsingF16 and resets on destroy.
+      const f16Mock = makeMockDevice();
+      const f16Labels: string[] = [];
+      (
+        f16Mock.device as unknown as {
+          features: Set<string>;
+          createShaderModule: (desc: GPUShaderModuleDescriptor) => { label?: string };
+        }
+      ).features = new Set(['shader-f16']);
+      (
+        f16Mock.device as unknown as {
+          createShaderModule: (desc: GPUShaderModuleDescriptor) => { label?: string };
+        }
+      ).createShaderModule = (desc) => {
+        f16Labels.push(desc.label ?? '');
+        return { label: desc.label };
+      };
+      const passF16 = new TreePass();
+      await passF16.init(f16Mock.device, debugRing());
+      expect(passF16.cullUsingF16).toBe(true);
+      expect(f16Labels).toContain('trees cull.f16');
+      passF16.destroy();
+      expect(passF16.cullUsingF16).toBe(false);
+
+      // 2. Simulated compute f16 rejection falls back cleanly to f32 trees cull.
+      const fbMock = makeMockDevice();
+      const fbLabels: string[] = [];
+      const fbDev = fbMock.device as unknown as {
+        features: Set<string>;
+        createShaderModule: (desc: GPUShaderModuleDescriptor) => { label?: string };
+        createComputePipelineAsync: (desc: {
+          compute?: { module?: { label?: string } };
+        }) => Promise<GPUComputePipeline>;
+      };
+      fbDev.features = new Set(['shader-f16']);
+      fbDev.createShaderModule = (desc) => {
+        fbLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      };
+      fbDev.createComputePipelineAsync = (desc) => {
+        if ((desc.compute?.module?.label ?? '').endsWith('.f16')) {
+          return Promise.reject(new Error('simulated cull f16 compile rejection'));
+        }
+        return Promise.resolve({} as GPUComputePipeline);
+      };
+      const passFb = new TreePass();
+      await passFb.init(fbMock.device, debugRing());
+      expect(passFb.cullUsingF16).toBe(false);
+      expect(fbLabels).toContain('trees cull.f16');
+      expect(fbLabels).toContain('trees cull');
+      passFb.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Exactness of rank-tier early-out `impTierEnd` & binary16+FTZ parity on ramp01H / elevT / wind sway.
+    const f16 = (x: number): number => {
+      const f = Math.fround(x);
+      const buf = new ArrayBuffer(4);
+      new Float32Array(buf)[0] = f;
+      const bits = new Uint32Array(buf)[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127;
+      const mant = bits & 0x7fffff;
+      if (exp > 15) return sign ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+      if (exp < -14) return sign ? -0 : 0;
+      const val = (1 + Math.round(mant / 8192) / 1024) * 2 ** exp;
+      return sign ? -val : val;
+    };
+    const ramp01 = (e0: number, e1: number, x: number): number =>
+      e1 - e0 <= 0 ? (x >= e1 ? 1 : 0) : Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+    const smoothstep = (e0: number, e1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+    const smoothstepH = (e0: number, e1: number, x: number): number => {
+      const t = f16(Math.min(1, Math.max(0, f16(f16(x - e0) / f16(e1 - e0)))));
+      return f16(f16(t * t) * f16(f16(3) - f16(f16(2) * t)));
+    };
+
+    const simpleEnd = 260;
+    const denseStart = 450;
+    const denseEnd = 700;
+    const midStart = 900;
+    const midEnd = 1400;
+    const ultraStart = 1700;
+    const ultraEnd = 2100;
+    const farStart = 2100;
+    const impEnd = 2500;
+    const elevLow = 0.17453292519943295;
+    const elevHigh = 0.9075712110370514;
+
+    let seed = 0x736c011f;
+    const next01 = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let maxFadeErr = 0;
+    let maxElevErr = 0;
+    for (let i = 0; i < 2000; i++) {
+      const rankNorm = (i % 4096) / 4096;
+      const distM = next01() * 2700;
+      const hasUltra = i % 2 === 0;
+      let tierEnd = impEnd;
+      if (rankNorm >= 0.5) tierEnd = Math.min(impEnd, Math.max(simpleEnd, denseEnd));
+      else if (rankNorm >= 0.2) tierEnd = Math.min(impEnd, Math.max(simpleEnd, midEnd));
+      else if (hasUltra && rankNorm >= 0.1)
+        tierEnd = Math.min(impEnd, Math.max(simpleEnd, ultraEnd));
+
+      const keepRef =
+        rankNorm >= 0.5
+          ? 1 - ramp01(denseStart, denseEnd, distM)
+          : rankNorm >= 0.2
+            ? 1 - ramp01(midStart, midEnd, distM)
+            : hasUltra && rankNorm >= 0.1
+              ? 1 - ramp01(ultraStart, ultraEnd, distM)
+              : 1 - ramp01(farStart, impEnd, distM);
+      if (distM >= tierEnd && distM >= simpleEnd) {
+        expect(keepRef).toBeLessThanOrEqual(0.001);
+      }
+      const keep16 =
+        rankNorm >= 0.5
+          ? f16(1 - f16(ramp01(denseStart, denseEnd, distM)))
+          : rankNorm >= 0.2
+            ? f16(1 - f16(ramp01(midStart, midEnd, distM)))
+            : hasUltra && rankNorm >= 0.1
+              ? f16(1 - f16(ramp01(ultraStart, ultraEnd, distM)))
+              : f16(1 - f16(ramp01(farStart, impEnd, distM)));
+      expect(Number.isFinite(keep16)).toBe(true);
+      maxFadeErr = Math.max(maxFadeErr, Math.abs(keepRef - keep16));
+
+      const lz = 0.4175 + next01() * (0.6065 - 0.4175);
+      const elev = Math.asin(lz);
+      const eb = Math.min(1, Math.max(0, (elev - elevLow) / (elevHigh - elevLow)));
+      const e32 = smoothstep(0.35, 0.65, eb);
+      const e16 = smoothstepH(f16(0.35), f16(0.65), f16(eb));
+      expect(Number.isFinite(e16)).toBe(true);
+      maxElevErr = Math.max(maxElevErr, Math.abs(e32 - e16));
+    }
+    expect(maxFadeErr).toBeLessThan(1 / 255);
+    expect(maxElevErr).toBeLessThan(4e-3);
   });
 });
