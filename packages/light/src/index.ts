@@ -23,6 +23,15 @@ export {
 } from './artificial/index.ts';
 export { LIGHT_KIND_ARTIFICIAL, LIGHT_KIND_ORBITAL, LIGHT_KIND_SQUARES } from './constants.ts';
 export {
+  type AxialLine,
+  axialLineIrradiance,
+  type CylinderLightSource,
+  cylinderSourcesIrradiance,
+  type SunThroughWindows,
+  sunThroughWindowsIrradiance,
+  windowMirrorState,
+} from './cylinder-sources/index.ts';
+export {
   createLightSample,
   dayFractionAt,
   dayLengthS,
