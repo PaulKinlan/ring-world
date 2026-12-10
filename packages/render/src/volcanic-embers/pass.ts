@@ -200,7 +200,7 @@ export class VolcanicEmbersPass implements RenderPass {
       ],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'volcanic-embers',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
@@ -223,7 +223,14 @@ export class VolcanicEmbersPass implements RenderPass {
         depthCompare: 'greater-equal',
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+    };
+
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device
+            .createRenderPipelineAsync(pipelineDesc)
+            .catch(() => device.createRenderPipeline(pipelineDesc))
+        : device.createRenderPipeline(pipelineDesc);
 
     if (this.#initToken !== token) return;
 
@@ -273,6 +280,9 @@ export class VolcanicEmbersPass implements RenderPass {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = this.#ring;
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+
     if (
       !device ||
       !pipeline ||
@@ -280,10 +290,12 @@ export class VolcanicEmbersPass implements RenderPass {
       !storageBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder ||
-      !ctx.frameUniforms
+      !ctx.frameUniforms ||
+      (!coalesced &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -345,8 +357,7 @@ export class VolcanicEmbersPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (coalesced && shared) {
       applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);

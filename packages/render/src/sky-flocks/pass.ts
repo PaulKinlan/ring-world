@@ -246,11 +246,14 @@ export class SkyFlocksPass implements RenderPass {
 
       const ditherDesc = makePipelineDesc(true);
       const opaqueDesc = makePipelineDesc(false);
-      const [pipeline, opaquePipeline] =
+      const [pipeline, opaquePipeline]: [GPURenderPipeline, GPURenderPipeline] =
         typeof device.createRenderPipelineAsync === 'function'
           ? await Promise.all([
               device.createRenderPipelineAsync(ditherDesc),
               device.createRenderPipelineAsync(opaqueDesc),
+            ]).catch((): [GPURenderPipeline, GPURenderPipeline] => [
+              device.createRenderPipeline(ditherDesc),
+              device.createRenderPipeline(opaqueDesc),
             ])
           : [device.createRenderPipeline(ditherDesc), device.createRenderPipeline(opaqueDesc)];
 
@@ -331,6 +334,10 @@ export class SkyFlocksPass implements RenderPass {
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && shared?.hasDepth && hifiCtx.prepassRan !== true);
+
     if (
       this.#destroyed ||
       !this.#device ||
@@ -343,7 +350,12 @@ export class SkyFlocksPass implements RenderPass {
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
       !this.#ring ||
-      !ctx.frameUniforms
+      !ctx.frameUniforms ||
+      (!coalesced &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -455,9 +467,6 @@ export class SkyFlocksPass implements RenderPass {
     }
     const activePipeline = needsDither ? this.#pipeline : this.#opaquePipeline;
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {

@@ -26,9 +26,10 @@ struct MeadowInstance {
 
 struct VsOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) uv: mfvec2,
-  // x: kind, y: hueSeed, z: envelope/wingState, w: distFade * roleWeight
-  @location(1) traits: mfvec4,
+  // Kept f32 for exact butterfly silhouette smoothsteps and reciprocal wing-spread scaling.
+  @location(0) uv: vec2<f32>,
+  // x: kind, y: hueSeed, z: firefly/pollen envelope or invWingSpread for butterfly, w: distFade * roleWeight
+  @location(1) @interpolate(flat) traits: mfvec4,
 }
 
 @vertex
@@ -67,20 +68,25 @@ fn vsMeadowFirefly(
   let nearFade = smoothstep(0.55, 2.0, dist);
   let farFade = 1.0 - smoothstep(58.0, 84.0, dist);
   let vis = roleWeight * nearFade * farFade;
+  if (vis <= 0.005) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
 
   // Compute organic temporal envelope:
   // - Firefly (kind 0): smooth staggered bioluminescent pulse (0.4..1.1 Hz), gentle warm baseline.
-  // - Butterfly (kind 1): sinusoidal wing-flap phase in [-1, 1].
+  // - Butterfly (kind 1): reciprocal wingSpread precomputed for fragment silhouette.
   // - Pollen (kind 2): gentle sunlit shimmer.
   var envVal = 1.0;
+  let ph = t * freqHz * 6.2831853 + phase;
   if (kind < 0.5) {
-    let cycle = 0.5 + 0.5 * sin(t * freqHz * 6.2831853 + phase);
+    let cycle = 0.5 + 0.5 * sin(ph);
     let flash = smoothstep(0.28, 0.92, cycle);
     envVal = 0.22 + 0.78 * flash;
   } else if (kind < 1.5) {
-    envVal = sin(t * freqHz * 6.2831853 + phase);
+    envVal = 1.0 / (0.42 + 0.58 * abs(sin(ph)));
   } else {
-    let shimmer = 0.5 + 0.5 * sin(t * freqHz * 6.2831853 + phase);
+    let shimmer = 0.5 + 0.5 * sin(ph);
     envVal = 0.55 + 0.45 * shimmer;
   }
 
@@ -98,73 +104,67 @@ fn vsMeadowFirefly(
   let minAngularRadius = dist * 0.0042;
   let sizeM = max(baseSize, min(baseSize * 2.6, minAngularRadius));
   // Butterflies tilt slightly along their drift tangent for graceful flight silhouettes.
-  let bankAngle = select(0.0, 0.38 * cos(driftAngle2), kind > 0.5 && kind < 1.5);
-  let cb = cos(bankAngle);
-  let sb = sin(bankAngle);
-  let axisR = camRight * cb + camUp * sb;
-  let axisU = -camRight * sb + camUp * cb;
+  var axisR = camRight;
+  var axisU = camUp;
+  if (kind > 0.5 && kind < 1.5) {
+    let bankAngle = 0.38 * cos(driftAngle2);
+    let cb = cos(bankAngle);
+    let sb = sin(bankAngle);
+    axisR = camRight * cb + camUp * sb;
+    axisU = -camRight * sb + camUp * cb;
+  }
 
-  var quadUv = vec2<f32>(0.0, 0.0);
-  if (vid == 0u) {
-    quadUv = vec2<f32>(-1.0, -1.0);
-  } else if (vid == 1u) {
-    quadUv = vec2<f32>(1.0, -1.0);
-  } else if (vid == 2u) {
-    quadUv = vec2<f32>(1.0, 1.0);
-  } else if (vid == 3u) {
-    quadUv = vec2<f32>(-1.0, -1.0);
-  } else if (vid == 4u) {
-    quadUv = vec2<f32>(1.0, 1.0);
-  } else {
-    quadUv = vec2<f32>(-1.0, 1.0);
+  var quadUv = vec2<f32>(-1.0, -1.0);
+  if (vid == 1u || vid == 2u || vid == 4u) {
+    quadUv.x = 1.0;
+  }
+  if (vid == 2u || vid == 4u || vid == 5u) {
+    quadUv.y = 1.0;
   }
 
   let worldPos = centerCamRel + (axisR * quadUv.x + axisU * quadUv.y) * sizeM;
   out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
-  out.uv = mfvec2(quadUv);
+  out.uv = quadUv;
   out.traits = mfvec4(vec4<f32>(kind, hueSeed, envVal, vis));
   return out;
 }
 
 @fragment
 fn fsMeadowFirefly(in: VsOut) -> @location(0) vec4<f32> {
-  let uv = vec2<f32>(in.uv);
-  let traits = vec4<f32>(in.traits);
-  let kind = traits.x;
-  let hueSeed = traits.y;
-  let envVal = traits.z;
-  let vis = traits.w;
+  let uv = in.uv;
+  let kind = in.traits.x;
+  let hueSeed = in.traits.y;
+  let envVal = in.traits.z;
+  let vis = in.traits.w;
 
-  if (vis <= 0.005) {
-    discard;
-  }
-
-  if (kind < 0.5) {
+  // Return transparent zero rather than discard: under premultiplied blending (`one`,
+  // `one-minus-src-alpha`), zero contributes nothing while keeping Apple Metal 3 Early-Z active.
+  if (kind < mff16(0.5)) {
     // Twilight / night bioluminescent meadow firefly: bright warm yellow-chartreuse core + soft halo.
     let r2 = dot(uv, uv);
     if (r2 >= 1.0) {
-      discard;
+      return vec4<f32>(0.0);
     }
-    let core = 1.0 - smoothstep(0.0, 0.22, r2);
-    let halo = 1.0 - smoothstep(0.04, 0.96, r2);
+    let core = mff16(1.0 - smoothstep(0.0, 0.22, r2));
+    let halo = mff16(1.0 - smoothstep(0.04, 0.96, r2));
     let haloSoft = halo * halo;
-    let lum = (core * 0.65 + haloSoft * 0.42) * envVal * vis;
+    let ev = envVal * vis;
+    let lum = (core * mff16(0.65) + haloSoft * mff16(0.42)) * ev;
 
     // Warm chartreuse-amber bioluminescent spectrum (R > B, G > B; never neon harsh).
-    let amberCol = vec3<f32>(1.0, 0.78, 0.22);
-    let chartreuseCol = vec3<f32>(0.76, 0.96, 0.28);
-    let glowCol = mix(amberCol, chartreuseCol, hueSeed) * min(0.85, lum * 1.15);
+    let amberCol = mfvec3(mff16(1.0), mff16(0.78), mff16(0.22));
+    let chartreuseCol = mfvec3(mff16(0.76), mff16(0.96), mff16(0.28));
+    let glowCol = mix(amberCol, chartreuseCol, hueSeed) * min(mff16(0.85), lum * mff16(1.15));
     // Low alpha with premultiplied blend behaves cleanly like soft HDR additive bioluminescence.
-    let alpha = clamp(haloSoft * envVal * vis * 0.28, 0.0, 0.35);
-    return vec4<f32>(glowCol, alpha);
+    let alpha = clamp(haloSoft * ev * mff16(0.28), mff16(0.0), mff16(0.35));
+    return vec4<f32>(vec3<f32>(glowCol), f32(alpha));
   }
 
-  if (kind < 1.5) {
-    // Daytime sunlit fluttering meadow butterfly: twin symmetrical wings animated by `envVal`.
-    let wingSpread = 0.42 + 0.58 * abs(envVal);
-    let ax = abs(uv.x) / wingSpread;
+  if (kind < mff16(1.5)) {
+    // Daytime sunlit fluttering meadow butterfly: twin symmetrical wings scaled by `invWingSpread`.
+    let ax = abs(uv.x) * f32(envVal);
     if (ax > 1.05) {
-      discard;
+      return vec4<f32>(0.0);
     }
 
     // Upper forewing + smaller lower hindwing lobes in local quad space.
@@ -176,41 +176,49 @@ fn fsMeadowFirefly(in: VsOut) -> @location(0) vec4<f32> {
     let hindDy = (uv.y + 0.32) * 1.95;
     let hindR2 = hindDx * hindDx + hindDy * hindDy;
 
-    let bodyMask = (1.0 - smoothstep(0.03, 0.11, abs(uv.x))) * (1.0 - smoothstep(0.32, 0.52, abs(uv.y)));
-    let wingMask = max(1.0 - smoothstep(0.55, 0.96, foreR2), 1.0 - smoothstep(0.55, 0.96, hindR2));
+    let bodyMask = mff16(
+      (1.0 - smoothstep(0.03, 0.11, abs(uv.x))) * (1.0 - smoothstep(0.32, 0.52, abs(uv.y))),
+    );
+    let wingMask = mff16(
+      max(1.0 - smoothstep(0.55, 0.96, foreR2), 1.0 - smoothstep(0.55, 0.96, hindR2)),
+    );
     let shape = max(wingMask, bodyMask);
-    if (shape <= 0.02) {
-      discard;
+    if (shape <= mff16(0.02)) {
+      return vec4<f32>(0.0);
     }
 
     // Natural sunlit meadow palettes: warm sulfur-gold, cream-ivory, and delicate pale sky-azure.
-    let sunTint = mfParams.lighting.xyz;
-    let goldWing = vec3<f32>(0.96, 0.78, 0.26);
-    let ivoryWing = vec3<f32>(0.98, 0.95, 0.84);
-    let azureWing = vec3<f32>(0.58, 0.82, 0.96);
+    let sunTint = mfvec3(mfParams.lighting.xyz);
+    let goldWing = mfvec3(mff16(0.96), mff16(0.78), mff16(0.26));
+    let ivoryWing = mfvec3(mff16(0.98), mff16(0.95), mff16(0.84));
+    let azureWing = mfvec3(mff16(0.58), mff16(0.82), mff16(0.96));
     let baseWing = select(
-      mix(ivoryWing, azureWing, clamp((hueSeed - 0.55) * 2.2, 0.0, 1.0)),
-      mix(goldWing, ivoryWing, clamp(hueSeed * 1.8, 0.0, 1.0)),
-      hueSeed < 0.55,
+      mix(ivoryWing, azureWing, clamp((hueSeed - mff16(0.55)) * mff16(2.2), mff16(0.0), mff16(1.0))),
+      mix(goldWing, ivoryWing, clamp(hueSeed * mff16(1.8), mff16(0.0), mff16(1.0))),
+      hueSeed < mff16(0.55),
     );
     // Subtle dark wing-edge accent and thorax body for natural silhouette readability.
-    let wingShade = 0.78 + 0.22 * (1.0 - smoothstep(0.35, 0.9, min(foreR2, hindR2)));
+    let wingShade = mff16(0.78 + 0.22 * (1.0 - smoothstep(0.35, 0.9, min(foreR2, hindR2))));
     let litWing = baseWing * sunTint * wingShade;
-    let bodyCol = vec3<f32>(0.14, 0.11, 0.09) * sunTint;
-    let rgb = mix(litWing, bodyCol, clamp(bodyMask * 0.9, 0.0, 1.0));
-    let alpha = clamp(shape * vis * 0.92, 0.0, 0.94);
-    return vec4<f32>(rgb * alpha, alpha);
+    let bodyCol = mfvec3(mff16(0.14), mff16(0.11), mff16(0.09)) * sunTint;
+    let rgb = mix(litWing, bodyCol, clamp(bodyMask * mff16(0.9), mff16(0.0), mff16(1.0)));
+    let alpha = clamp(shape * vis * mff16(0.92), mff16(0.0), mff16(0.94));
+    return vec4<f32>(vec3<f32>(rgb * alpha), f32(alpha));
   }
 
   // Daytime drifting sunlit pollen mote: soft warm golden-cream bokeh speck.
   let r2 = dot(uv, uv);
   if (r2 >= 1.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
-  let disc = 1.0 - smoothstep(0.08, 0.94, r2);
+  let disc = mff16(1.0 - smoothstep(0.08, 0.94, r2));
   let discSoft = disc * disc;
-  let sunTint = mfParams.lighting.xyz;
-  let pollenCol = mix(vec3<f32>(1.0, 0.92, 0.62), vec3<f32>(0.98, 0.96, 0.84), hueSeed) * sunTint;
-  let alpha = clamp(discSoft * envVal * vis * 0.46, 0.0, 0.48);
-  return vec4<f32>(pollenCol * alpha * 1.15, alpha * 0.42);
+  let sunTint = mfvec3(mfParams.lighting.xyz);
+  let pollenCol = mix(
+    mfvec3(mff16(1.0), mff16(0.92), mff16(0.62)),
+    mfvec3(mff16(0.98), mff16(0.96), mff16(0.84)),
+    hueSeed,
+  ) * sunTint;
+  let alpha = clamp(discSoft * envVal * vis * mff16(0.46), mff16(0.0), mff16(0.48));
+  return vec4<f32>(vec3<f32>(pollenCol * alpha * mff16(1.15)), f32(alpha * mff16(0.42)));
 }

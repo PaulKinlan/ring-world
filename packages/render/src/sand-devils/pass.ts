@@ -247,7 +247,9 @@ export class SandDevilsPass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
+          ? await device
+              .createRenderPipelineAsync(pipelineDesc)
+              .catch(() => device.createRenderPipeline(pipelineDesc))
           : device.createRenderPipeline(pipelineDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -302,6 +304,10 @@ export class SandDevilsPass implements RenderPass {
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+
     if (
       this.#destroyed ||
       !this.#device ||
@@ -312,7 +318,11 @@ export class SandDevilsPass implements RenderPass {
       !this.#ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.depthView
+      (!coalesced &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'no-basins';
       return;
@@ -447,16 +457,6 @@ export class SandDevilsPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
-    if (
-      !coalesced &&
-      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
-    ) {
-      this.stats.lastSkippedReason = 'no-basins';
-      return;
-    }
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
