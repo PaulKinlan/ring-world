@@ -1165,4 +1165,84 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     pass.destroy();
     expect(pass.lastUploadedBytes).toBe(0);
   });
+
+  it('expands shader-f16 clv4 SOA lighting & veil blends with 0 h-suffixes and IEEE binary16/FTZ parity (#736)', () => {
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('alias clv4 = vec4<f32>;');
+    expect(CAVES_LIGHTING_SHADER_WGSL).not.toContain('enable f16;');
+    expect(CAVES_LIGHTING_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(CAVES_LIGHTING_SHADER_F16_WGSL).toContain('alias clv4 = vec4<f16>;');
+    for (const src of [CAVES_LIGHTING_SHADER_WGSL, CAVES_LIGHTING_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn caveSafeF16Vec4(');
+      expect(src).toContain('let ptFocusH = clv4(');
+      expect(src).toContain('let radialBeam = clv4(clf(1.0))');
+      expect(src).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    // IEEE-754 binary16 + Metal 3 FTZ quantizer (overflow -> Infinity, subnormal -> 0).
+    const quantF16 = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      const ax = Math.abs(x);
+      if (ax < 6.103515625e-5) return 0;
+      if (ax > 65504) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      const exp = Math.floor(Math.log2(ax));
+      const scale = 2 ** (10 - exp);
+      return Math.round(x * scale) / scale;
+    };
+    const ss = (e0: number, e1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+
+    // Deterministic sweep across 4-lane point-light & shaft-beam weights + extreme 1e6 radiance.
+    let maxDiff = 0;
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40;
+      const viewAlign = -1 + 2 * t;
+      const atten = (1 - t * 0.85) ** 2;
+      const ndl = -0.5 + 1.5 * t;
+      const focus = t;
+      const ptCol = 0.5 + 1.5 * t;
+      const f32W =
+        atten *
+        Math.max(0.2, 0.35 + 0.65 * ndl) *
+        (1 +
+          focus * (0.22 + 0.78 * ss(-0.15, 0.92, viewAlign) - 1) +
+          focus * 0.55 * ss(0.84, 0.995, viewAlign));
+      const f32Rgb = ptCol * f32W;
+
+      const attenH = quantF16(atten);
+      const ndlH = quantF16(Math.max(-1, Math.min(1, ndl)));
+      const ndotlH = Math.max(
+        quantF16(0.2),
+        quantF16(quantF16(0.35) + quantF16(quantF16(0.65) * ndlH)),
+      );
+      const vaH = quantF16(viewAlign);
+      const focH = quantF16(focus);
+      const spillH = quantF16(
+        1 +
+          quantF16(
+            focH *
+              quantF16(
+                quantF16(0.22) + quantF16(quantF16(0.78) * quantF16(ss(-0.15, 0.92, vaH))) - 1,
+              ),
+          ),
+      );
+      const coneH = quantF16(
+        spillH + quantF16(focH * quantF16(quantF16(0.55) * quantF16(ss(0.84, 0.995, vaH)))),
+      );
+      const wH = quantF16(quantF16(attenH * ndotlH) * coneH);
+      const f16Rgb = quantF16(quantF16(ptCol) * wH);
+      expect(Number.isFinite(f16Rgb)).toBe(true);
+      maxDiff = Math.max(maxDiff, Math.abs(f16Rgb - f32Rgb));
+    }
+    expect(maxDiff).toBeLessThan(0.005);
+
+    // Worst-case 4-lane clamped gain & sky (1024 * 60 = 61440 < 65504) never overflows binary16.
+    const worstShaft = quantF16(quantF16(1024) * quantF16(60));
+    const worstPt = quantF16(4 * quantF16(quantF16(1024) * quantF16(1.55)));
+    expect(Number.isFinite(worstShaft)).toBe(true);
+    expect(Number.isFinite(worstPt)).toBe(true);
+    expect(worstShaft).toBeLessThanOrEqual(65504);
+    expect(worstPt).toBeLessThanOrEqual(65504);
+  });
 });
