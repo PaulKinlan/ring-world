@@ -133,6 +133,27 @@ describe('gpu scoreboard', () => {
     expect(scene?.passes[0]?.verdict).toBe('software-untrusted');
     expect(defaultScoreboardBudgets('low')['gpu.terrain']).toBe(1.8);
     expect(defaultScoreboardBudgets('high')['gpu.terrain']).toBe(2.2);
+
+    // Falls back cleanly to `hists['render:gpu.*']` and avoids `-0` rounding artifacts.
+    const histsFallback = buildGpuScoreboard(
+      makeReport({
+        scenes: [
+          {
+            ...baseScene,
+            scene: 'hists-fallback',
+            passes: {},
+            hists: {
+              'render:gpu.terrain': hist(0.0001, 0.0002),
+              'render:render.frame': hist(1.0, 1.5),
+            },
+          },
+        ],
+      }),
+    );
+    const fbRow = histsFallback.scenes[0]?.passes[0];
+    expect(fbRow?.metric).toBe('gpu.terrain');
+    expect(Object.is(fbRow?.p50Ms, -0)).toBe(false);
+    expect(Object.is(fbRow?.sharePct, -0)).toBe(false);
   });
 
   it('formats deterministic Markdown and valid JSON and runs standalone CLI cleanly', async () => {

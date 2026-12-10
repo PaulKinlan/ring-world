@@ -149,11 +149,13 @@ function isValidGpuHist(h: unknown): h is HistSummary {
 }
 
 function roundMs(n: number): number {
-  return Math.round(n * 1000) / 1000;
+  const rounded = Math.round(n * 1000) / 1000;
+  return rounded === 0 ? 0 : rounded;
 }
 
 function roundPct(n: number): number {
-  return Math.round(n * 10) / 10;
+  const rounded = Math.round(n * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /** Returns the default tier per-pass GPU budget table for `'low'` (laptop) or `'high'` (hero). */
@@ -186,12 +188,13 @@ function collectSceneGpuPasses(scene: SceneReport): Array<[string, HistSummary]>
       if (isValidGpuHist(hist)) raw.set(key, hist);
     }
   }
-  // Fall back to `hists['gpu.*']` if `passes` did not mirror GPU entries.
+  // Fall back to `hists['gpu.*']` or `hists['render:gpu.*']` if `passes` did not mirror GPU entries.
   if (raw.size === 0 && isPlainRecord(scene.hists)) {
     for (const key of Object.keys(scene.hists)) {
-      if (!key.startsWith('gpu.')) continue;
+      const metric = key.startsWith('render:gpu.') ? key.slice('render:'.length) : key;
+      if (!metric.startsWith('gpu.')) continue;
       const hist = Object.hasOwn(scene.hists, key) ? scene.hists[key] : undefined;
-      if (isValidGpuHist(hist)) raw.set(key, hist);
+      if (isValidGpuHist(hist) && !raw.has(metric)) raw.set(metric, hist);
     }
   }
   return [...raw.entries()].sort((a, b) => {
