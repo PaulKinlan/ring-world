@@ -73,7 +73,12 @@ export interface FrameHookPass extends RenderPass {
    * run before the `[PASS_ORDER.water .. PASS_ORDER.resolve)` shared color pass opens.
    */
   preparePreComposite?(ctx: FrameContext): void;
-  /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
+  /**
+   * Optional compute prep (e.g. groundcover scatter, tree cull, impostor bakes) run immediately
+   * before the opaque prepass render pass opens. `Renderer` calls it in this pass's own
+   * `GpuTimer` segment (so its compute is charged to `gpu.<pass>`, not `gpu.prepass`, #4730);
+   * `PrepassPass` only calls it itself when encoded standalone (workbenches, tests).
+   */
   preparePrepass?(ctx: FrameContext): void;
   /**
    * Optional non-discard foreground opaque subset of a `prepassHasDiscard` pass (e.g. close-up
@@ -230,6 +235,11 @@ export interface HifiFrameContext extends FrameContext {
   prepassRan?: boolean;
   /** Monotonic per-attempt frame counter (increments even if a frame is aborted mid-encode). */
   frameSeq?: number;
+  /**
+   * Set to `frameSeq` once `Renderer` has run every `preparePrepass` hook for this frame in its
+   * owning pass's timer segment, so `PrepassPass` does not run them again (#4730).
+   */
+  prepassPreparedSeq?: number;
   /** True when a resolve pass at `PASS_ORDER.resolve` (800) ran and wrote `targets.historyWrite`. */
   resolvedHistory?: boolean;
   /** Frame interval (seconds) derived from `frame(nowMs)` timestamps. */
@@ -253,6 +263,23 @@ export interface HifiFrameContext extends FrameContext {
   preset?: QualityPreset;
   /** Resolved per-tier settings matching `preset` (or legacy `QUALITY_TIERS[level]`). */
   tierSettings?: Readonly<QualityTierSettings>;
+}
+
+/**
+ * True when `PrepassPass.encode()` will open its opaque render pass this frame: the M1.5
+ * `normalRoughness` and `motion` views, scene depth, and a usable encoder are all present.
+ * `Renderer` uses the same test before hoisting `preparePrepass` hooks into each owning pass's
+ * timer segment (#4730).
+ */
+export function prepassCanEncode(ctx: HifiFrameContext): boolean {
+  const views = ctx.targets?.views;
+  return Boolean(
+    views?.normalRoughness &&
+      views.motion &&
+      ctx.depthView &&
+      ctx.encoder &&
+      typeof ctx.encoder.beginRenderPass === 'function',
+  );
 }
 
 const HIFI_PASS_ORDERS = new Set<number>([
