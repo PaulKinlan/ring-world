@@ -7,7 +7,7 @@ import { createGpu } from '../device/device.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import createSkyDelighters, {
   createSkyDelightersPass,
@@ -448,6 +448,68 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
     console.log(
       `[sky-delighters-polish] f16=${pass.usingF16} sw=${isSoftware} frozenDiffBytes=${frozenDiffBytes} draws=${pass.lastDrawCalls}`,
     );
+
+    r.destroy();
+    expect(pass.usingF16).toBe(false);
+  });
+
+  it('meets dusk/eclipse corona frame budget under tierForAdapter and f16 parity (#794)', async (t) => {
+    const adapter =
+      typeof navigator !== 'undefined' && navigator.gpu
+        ? await navigator.gpu.requestAdapter()
+        : null;
+    if (!adapter) return t.skip();
+
+    const tier = tierForAdapter(adapter);
+    const ring = squaresRing();
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch: Math.PI / 2 - 0.05,
+        fovRad: 1.0,
+        timeS: 42,
+      },
+      true,
+    );
+
+    const pass = createSkyDelighters() as SkyDelightersPass;
+    const r = new Renderer({
+      size: { width: tier.width, height: tier.height },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'sky-delighters', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+
+    pass.setDebugOverride({ nightGain: 0.75, sunVisible: 0.2 });
+    const duskFrame = await captureFrame(r);
+    await pass.waitForPendingPipelines();
+    expect(pass.lastDrawCalls).toBeGreaterThanOrEqual(1);
+    expect(pass.lastDrawCalls).toBeLessThanOrEqual(4);
+    expect(sumRgb(duskFrame.rgba)).toBeGreaterThan(200);
+
+    const n = tier.frames;
+    const m = await measureBudget(
+      async () => {
+        for (let i = 0; i < n; i++) r.frame();
+        await r.device?.queue.onSubmittedWorkDone();
+      },
+      { rounds: 3, warmups: 1 },
+    );
+    const frameRawMs = m.ms / n;
+    const frameNormMs = m.normalisedMs / n;
+    console.log(
+      `[sky-delighters-dusk] f16=${pass.usingF16} sw=${tier.software} size=${tier.width}x${tier.height} frames=${n} draws=${pass.lastDrawCalls} frameRawMs=${frameRawMs.toFixed(3)} frameNormMs=${frameNormMs.toFixed(3)} factor=${m.runnerFactor.toFixed(2)}x`,
+    );
+    expect(frameRawMs).toBeLessThan(tier.software ? 200 : 12);
 
     r.destroy();
     expect(pass.usingF16).toBe(false);
