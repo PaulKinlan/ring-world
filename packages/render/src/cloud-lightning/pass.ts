@@ -11,7 +11,6 @@ import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   type RenderPass,
-  type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -21,9 +20,12 @@ import cloudLightningBodyWgsl from './cloud-lightning.wgsl?raw';
 import {
   CLOUD_LIGHTNING_FLAG,
   CLOUD_LIGHTNING_INSTANCE_BYTES,
+  CLOUD_LIGHTNING_INSTANCE_FLOATS,
   CLOUD_LIGHTNING_PASS_ORDER,
   CLOUD_LIGHTNING_STORAGE_BYTES,
+  CLOUD_LIGHTNING_STORAGE_FLOATS,
   CLOUD_LIGHTNING_UNIFORM_BYTES,
+  CLOUD_LIGHTNING_UNIFORM_FLOATS,
   type CloudLightningDebugOverride,
   type CloudLightningPackResult,
   type CloudLightningSkipReason,
@@ -63,6 +65,20 @@ export function buildCloudLightningShaderWgsl(useF16 = false): string {
 export const flag = CLOUD_LIGHTNING_FLAG;
 export { CLOUD_LIGHTNING_PASS_ORDER };
 export const CLOUD_LIGHTNING_SHADER_WGSL = buildCloudLightningShaderWgsl(false);
+export const CLOUD_LIGHTNING_SHADER_F16_WGSL = buildCloudLightningShaderWgsl(true);
+
+function hasBitChanges(src: Uint32Array, cached: Uint32Array, len: number): boolean {
+  for (let i = 0; i < len; i++) {
+    if (src[i] !== cached[i]) return true;
+  }
+  return false;
+}
+
+function copyBits(src: Uint32Array, dst: Uint32Array, len: number): void {
+  for (let i = 0; i < len; i++) {
+    dst[i] = src[i] ?? 0;
+  }
+}
 
 export interface CloudLightningPassOptions {
   readonly active?: boolean;
@@ -89,6 +105,13 @@ export class CloudLightningPass implements RenderPass {
   #override: CloudLightningDebugOverride | null = null;
 
   readonly #scratch = createCloudLightningScratch();
+  readonly #uniformBits: Uint32Array;
+  readonly #uploadedUniforms = new Uint32Array(CLOUD_LIGHTNING_UNIFORM_FLOATS);
+  readonly #instanceBits: Uint32Array;
+  readonly #uploadedInstances = new Uint32Array(CLOUD_LIGHTNING_STORAGE_FLOATS);
+  #hasUploadedUniforms = false;
+  #hasUploadedInstances = false;
+  #lastUploadedInstanceFloats = 0;
   readonly #packResult: CloudLightningPackResult = {
     skip: true,
     reason: 'uninitialized',
@@ -118,11 +141,22 @@ export class CloudLightningPass implements RenderPass {
   lastStormActivity = 0;
   lastVisibilityGain = 0;
   lastCeilingAltM = 0;
+  lastUploadedBytes = 0;
   lastSkipReason: CloudLightningSkipReason = 'uninitialized';
 
   constructor(opts: CloudLightningPassOptions = {}) {
     this.#active = opts.active ?? true;
     this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#uniformBits = new Uint32Array(
+      this.#scratch.uniforms.buffer,
+      this.#scratch.uniforms.byteOffset,
+      CLOUD_LIGHTNING_UNIFORM_FLOATS,
+    );
+    this.#instanceBits = new Uint32Array(
+      this.#scratch.instances.buffer,
+      this.#scratch.instances.byteOffset,
+      CLOUD_LIGHTNING_STORAGE_FLOATS,
+    );
     this.#passDesc = {
       label: 'cloud-lightning',
       colorAttachments: [this.#color],
@@ -165,12 +199,6 @@ export class CloudLightningPass implements RenderPass {
     this.#ring = ring;
     this.#scratch.hasCache = false;
 
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'cloud-lightning-f16' : 'cloud-lightning-f32',
-      code: buildCloudLightningShaderWgsl(useF16),
-    });
-
     const layout = device.createBindGroupLayout({
       label: 'cloud-lightning',
       entries: [
@@ -192,42 +220,67 @@ export class CloudLightningPass implements RenderPass {
       ],
     });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'cloud-lightning',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one',
-                operation: 'add',
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+      const module = device.createShaderModule({
+        label: f16 ? 'cloud-lightning-f16' : 'cloud-lightning-f32',
+        code: f16 ? CLOUD_LIGHTNING_SHADER_F16_WGSL : CLOUD_LIGHTNING_SHADER_WGSL,
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'cloud-lightning',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one',
+                  operation: 'add',
+                },
               },
             },
-          },
-        ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+          ],
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        try {
+          return await device.createRenderPipelineAsync(pipelineDesc);
+        } catch (err) {
+          if (typeof device.createRenderPipeline === 'function') {
+            return device.createRenderPipeline(pipelineDesc);
+          }
+          throw err;
+        }
+      }
+      return device.createRenderPipeline(pipelineDesc);
     };
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
+
+    let useF16 = Boolean(device.features?.has?.('shader-f16'));
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = await compilePipeline(useF16);
+    } catch (err) {
+      if (!useF16) throw err;
+      if (this.#initToken !== token) return;
+      useF16 = false;
+      pipeline = await compilePipeline(false);
+    }
 
     if (this.#initToken !== token) return;
 
@@ -264,6 +317,10 @@ export class CloudLightningPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#usedF16 = useF16;
+    this.#hasUploadedUniforms = false;
+    this.#hasUploadedInstances = false;
+    this.#lastUploadedInstanceFloats = 0;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'ok';
   }
 
@@ -296,6 +353,7 @@ export class CloudLightningPass implements RenderPass {
     this.lastStormActivity = 0;
     this.lastVisibilityGain = 0;
     this.lastCeilingAltM = 0;
+    this.lastUploadedBytes = 0;
 
     const hifi = ctx as HifiFrameContext;
     const shared = hifi.sharedColorPass;
@@ -310,9 +368,11 @@ export class CloudLightningPass implements RenderPass {
       !this.#ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.encoder ||
       (!useShared &&
-        (!colorView || !depthView || typeof ctx.encoder.beginRenderPass !== 'function'))
+        (!ctx.encoder ||
+          !colorView ||
+          !depthView ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -359,21 +419,44 @@ export class CloudLightningPass implements RenderPass {
       return;
     }
 
-    // Upload uniform block and active thunderhead instances (strictly zero heap allocations).
-    this.#device.queue.writeBuffer(
-      this.#uniformBuffer,
-      0,
-      this.#scratch.uniforms.buffer,
-      this.#scratch.uniforms.byteOffset,
-      CLOUD_LIGHTNING_UNIFORM_BYTES,
-    );
-    this.#device.queue.writeBuffer(
-      this.#storageBuffer,
-      0,
-      this.#scratch.instances.buffer,
-      this.#scratch.instances.byteOffset,
-      pack.cellCount * CLOUD_LIGHTNING_INSTANCE_BYTES,
-    );
+    // Upload uniform block and active thunderhead instances only when bytes change (0-byte steady state).
+    let uploadedBytes = 0;
+    if (
+      !this.#hasUploadedUniforms ||
+      hasBitChanges(this.#uniformBits, this.#uploadedUniforms, CLOUD_LIGHTNING_UNIFORM_FLOATS)
+    ) {
+      this.#device.queue.writeBuffer(
+        this.#uniformBuffer,
+        0,
+        this.#scratch.uniforms.buffer,
+        this.#scratch.uniforms.byteOffset,
+        CLOUD_LIGHTNING_UNIFORM_BYTES,
+      );
+      copyBits(this.#uniformBits, this.#uploadedUniforms, CLOUD_LIGHTNING_UNIFORM_FLOATS);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += CLOUD_LIGHTNING_UNIFORM_BYTES;
+    }
+
+    const instFloats = pack.cellCount * CLOUD_LIGHTNING_INSTANCE_FLOATS;
+    if (
+      !this.#hasUploadedInstances ||
+      this.#lastUploadedInstanceFloats !== instFloats ||
+      hasBitChanges(this.#instanceBits, this.#uploadedInstances, instFloats)
+    ) {
+      const instBytes = pack.cellCount * CLOUD_LIGHTNING_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        instBytes,
+      );
+      copyBits(this.#instanceBits, this.#uploadedInstances, instFloats);
+      this.#hasUploadedInstances = true;
+      this.#lastUploadedInstanceFloats = instFloats;
+      uploadedBytes += instBytes;
+    }
+    this.lastUploadedBytes = uploadedBytes;
 
     if (shared && useShared) {
       applySharedColorViewport(
@@ -431,15 +514,20 @@ export class CloudLightningPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#hasUploadedInstances = false;
+    this.#lastUploadedInstanceFloats = 0;
     this.#scratch.hasCache = false;
     this.lastDrawCalls = 0;
     this.lastCellCount = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastCellsScanned = 0;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
   }
 }
 
-const createCloudLightningPass: RenderPassFactory = () => new CloudLightningPass();
+const createCloudLightningPass = (opts?: CloudLightningPassOptions): CloudLightningPass =>
+  new CloudLightningPass(opts);
 export default createCloudLightningPass;

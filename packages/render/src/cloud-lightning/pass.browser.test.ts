@@ -167,7 +167,7 @@ describe('CloudLightningPass (WebGPU browser, ?flags=cloud-lightning)', () => {
       expect(pass.lastCellsScanned).toBe(0);
       expect(diffPixels(frameA.rgba, frameB.rgba)).toBeGreaterThan(20);
 
-      // 3. Exact 0-px reducedMotion freeze across +28.0 s.
+      // 3. Exact 0-px reducedMotion freeze & 0-byte steady-state upload dedup across +28.0 s.
       pass.setReducedMotion(true);
       view.set({ timeS: 5.0 }, true);
       const rmA = await captureFrame(renderer);
@@ -175,6 +175,7 @@ describe('CloudLightningPass (WebGPU browser, ?flags=cloud-lightning)', () => {
       view.set({ timeS: 33.0 }, true);
       const rmB = await captureFrame(renderer);
       expect(diffPixels(rmA.rgba, rmB.rgba)).toBe(0);
+      expect(pass.lastUploadedBytes).toBe(0);
 
       // 4. Inactive skip -> 0 draws, 0 pixels.
       pass.setActive(false);
