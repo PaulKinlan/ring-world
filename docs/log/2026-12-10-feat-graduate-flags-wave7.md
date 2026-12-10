@@ -56,3 +56,8 @@ The 10 Hz sampling loop still runs on default boots (`sampleNow` measures `0.000
 
 - `vitest --project node` on `core-graduation-w7` + `coriolis-hops` + `rim-ascender` + `hydro-skimmer`: `4/4` files, `19/19` tests pass.
 - `pnpm check --browser=none`: passed in `17 s` (`17/17` repo checks; `@arcward/web` lint, typecheck, build, node `269/269` files / `1,531/1,531` tests).
+- Full `pnpm check` on the `[chromium-slot]`, with latest `origin/main` merged in (`#4728`, `#4735`) and `pnpm install --frozen-lockfile` first: **`pnpm check passed on 1f07d2e6c in 50 s`**.
+  - `17/17` repo checks.
+  - `@arcward/web` node: `269/269` files, `1,532/1,532` tests, plus lint, typecheck and build.
+  - `@arcward/web:test:browser` `chromium-isolated`: `94/94` files, `243/243` tests (includes `bare-launchers` and `mobile/integration` thumb zones).
+  - Copy config: `22/23` files, `72/74` tests (the existing `skeleton-shared` skip).
