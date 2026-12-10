@@ -269,6 +269,8 @@ export type SoundMixerEngineChipId =
   | 'excavation'
   | 'cave-drip'
   | 'aurora-choir'
+  | 'tidal-estuary'
+  | 'redwood-canopy'
   | 'mute';
 
 export interface SoundMixerEngineChip {
@@ -392,6 +394,14 @@ export function extractDirectorTelemetry(
   const auroraChoirObj =
     s?.auroraChoir && typeof s.auroraChoir === 'object'
       ? (s.auroraChoir as Record<string, unknown>)
+      : null;
+  const tidalEstuaryObj =
+    s?.tidalEstuary && typeof s.tidalEstuary === 'object'
+      ? (s.tidalEstuary as Record<string, unknown>)
+      : null;
+  const redwoodCanopyObj =
+    s?.redwoodCanopy && typeof s.redwoodCanopy === 'object'
+      ? (s.redwoodCanopy as Record<string, unknown>)
       : null;
 
   const habitatActive = habitatObj?.active === true;
@@ -562,6 +572,55 @@ export function extractDirectorTelemetry(
   const auroraSkylight = auroraChoirObj?.inOptionBWindow === true ? ' · Skylight' : '';
   const auroraDetail = auroraActive ? `${auroraModeLabel}${auroraSkylight}` : 'Standby';
 
+  const tidalPresence =
+    typeof tidalEstuaryObj?.wetlandPresence === 'number' &&
+    Number.isFinite(tidalEstuaryObj.wetlandPresence)
+      ? Math.max(0, Math.min(1, tidalEstuaryObj.wetlandPresence))
+      : 0;
+  const tidalSilent =
+    tidalEstuaryObj?.vacuumSilent === true ||
+    tidalEstuaryObj?.optionBSilent === true ||
+    tidalEstuaryObj?.inOptionBWindow === true;
+  const tidalActive = tidalEstuaryObj?.active === true && !tidalSilent && tidalPresence > 0.05;
+  const tidalModeRaw =
+    typeof tidalEstuaryObj?.mode === 'string' ? tidalEstuaryObj.mode : 'mangrove-delta';
+  const tidalModeLabel =
+    tidalModeRaw === 'tidal-flats'
+      ? 'Tidal Flats'
+      : tidalModeRaw === 'salt-marsh'
+        ? 'Salt Marsh'
+        : tidalModeRaw === 'cenote-basin'
+          ? 'Cenote Basin'
+          : 'Mangrove';
+  const tidalDetail = tidalActive
+    ? `${tidalModeLabel} ${Math.round(tidalPresence * 100)}%`
+    : 'Standby';
+
+  const redwoodDensity =
+    typeof redwoodCanopyObj?.canopyDensity === 'number' &&
+    Number.isFinite(redwoodCanopyObj.canopyDensity)
+      ? Math.max(0, Math.min(1, redwoodCanopyObj.canopyDensity))
+      : 0;
+  const redwoodSilent =
+    redwoodCanopyObj?.vacuumSilent === true ||
+    redwoodCanopyObj?.optionBSilent === true ||
+    redwoodCanopyObj?.inOptionBWindow === true;
+  const redwoodActive =
+    redwoodCanopyObj?.active === true && !redwoodSilent && redwoodDensity > 0.05;
+  const redwoodModeRaw =
+    typeof redwoodCanopyObj?.mode === 'string' ? redwoodCanopyObj.mode : 'redwood-grove';
+  const redwoodModeLabel =
+    redwoodModeRaw === 'cloud-canopy'
+      ? 'Cloud Canopy'
+      : redwoodModeRaw === 'mist-ravine'
+        ? 'Mist Ravine'
+        : redwoodModeRaw === 'timber-ridge'
+          ? 'Timber Ridge'
+          : 'Redwood Grove';
+  const redwoodDetail = redwoodActive
+    ? `${redwoodModeLabel} ${Math.round(redwoodDensity * 100)}%`
+    : 'Standby';
+
   const isMuted = typeof s?.muted === 'boolean' ? s.muted || mixerMuted : mixerMuted;
 
   return [
@@ -575,6 +634,8 @@ export function extractDirectorTelemetry(
     { id: 'excavation', label: 'Excavation', active: excActive, detail: excDetail },
     { id: 'cave-drip', label: 'Cavern Acoustics', active: caveActive, detail: caveDetail },
     { id: 'aurora-choir', label: 'Aurora Choir', active: auroraActive, detail: auroraDetail },
+    { id: 'tidal-estuary', label: 'Tidal Estuary', active: tidalActive, detail: tidalDetail },
+    { id: 'redwood-canopy', label: 'Redwood Canopy', active: redwoodActive, detail: redwoodDetail },
     {
       id: 'mute',
       label: isMuted ? 'Master Muted' : 'Master Live',
@@ -781,7 +842,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'braided-delta-v1': {
     label: 'Braided Delta Rapids',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['tidal-estuary', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'coral-atoll-v1': {
     label: 'Coral Atoll Surf',
@@ -801,7 +862,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'cloud-forest-v1': {
     label: 'Tepui Cloud Forest',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['redwood-canopy', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'salt-flats-v1': {
     label: 'Salar Salt-Flat Stillness',
@@ -821,7 +882,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'terraced-garden-v1': {
     label: 'Terraced Garden Breeze',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['redwood-canopy', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'fist-of-god-v1': {
     label: 'High-Peak Alpine Wind',
@@ -841,7 +902,15 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'limestone-cenotes-v1': {
     label: 'Turquoise Cenote Karst',
-    layers: ['water-acoustics', 'cave-drip', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: [
+      'tidal-estuary',
+      'water-acoustics',
+      'cave-drip',
+      'biome-bed',
+      'weather',
+      'fauna',
+      'beacons',
+    ],
   },
   'mangrove-deltas-v1': {
     label: 'Tidal Mangrove Deltas',
@@ -865,7 +934,15 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'redwood-calderas-v1': {
     label: 'Redwood Caldera Canopy',
-    layers: ['volcanic-geothermal', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: [
+      'redwood-canopy',
+      'volcanic-geothermal',
+      'water-acoustics',
+      'biome-bed',
+      'weather',
+      'fauna',
+      'beacons',
+    ],
   },
 };
 
