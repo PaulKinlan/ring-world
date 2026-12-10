@@ -66,6 +66,19 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   }
 }
 
+function u32SliceChanged(src: Uint32Array, prev: Uint32Array, count: number): boolean {
+  for (let i = 0; i < count; i++) {
+    if (src[i] !== prev[i]) return true;
+  }
+  return false;
+}
+
+function copyU32Slice(src: Uint32Array, dst: Uint32Array, count: number): void {
+  for (let i = 0; i < count; i++) {
+    dst[i] = src[i] ?? 0;
+  }
+}
+
 export class ZodiacalBandPass implements RenderPass {
   readonly name = 'zodiacal-band';
   readonly order = ZODIACAL_BAND_PASS_ORDER;
@@ -86,6 +99,13 @@ export class ZodiacalBandPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(ZODIACAL_BAND_UNIFORM_FLOATS);
+  readonly #uniformsU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    this.#uniforms.length,
+  );
+  readonly #lastUniformsU32 = new Uint32Array(ZODIACAL_BAND_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createZodiacalBandScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -104,6 +124,8 @@ export class ZodiacalBandPass implements RenderPass {
   lastSkipReason: ZodiacalBandSkipReason = 'uninitialized';
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** Bytes uploaded to GPU buffers on the last `encode()` call (`0` on unchanged steady frames). */
+  lastUploadedBytes = 0;
 
   constructor(opts: ZodiacalBandOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -139,13 +161,8 @@ export class ZodiacalBandPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? ZODIACAL_BAND_SHADER_F16_WGSL : ZODIACAL_BAND_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'zodiacal-band.f16' : 'zodiacal-band',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'zodiacal-band',
         entries: [
@@ -176,45 +193,78 @@ export class ZodiacalBandPass implements RenderPass {
           },
         },
       ];
-      const createPipe = (desc: GPURenderPipelineDescriptor) =>
-        typeof device.createRenderPipelineAsync === 'function'
-          ? device.createRenderPipelineAsync(desc)
-          : Promise.resolve(device.createRenderPipeline(desc));
+      const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
 
-      const depthless = await createPipe({
-        label: 'zodiacal-band',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { ZB_HW_DEPTH: 0 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { ZB_HW_DEPTH: 0 },
-          targets: additiveTargets,
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+      const compilePair = async (
+        useF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const code = useF16 ? ZODIACAL_BAND_SHADER_F16_WGSL : ZODIACAL_BAND_SHADER_WGSL;
+        const module = device.createShaderModule({
+          label: useF16 ? 'zodiacal-band.f16' : 'zodiacal-band',
+          code,
+        });
+        const depthless = await createPipe({
+          label: 'zodiacal-band',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { ZB_HW_DEPTH: 0 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { ZB_HW_DEPTH: 0 },
+            targets: additiveTargets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        const readOnlyDepth = await createPipe({
+          label: 'zodiacal-band (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { ZB_HW_DEPTH: 1 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { ZB_HW_DEPTH: 1 },
+            targets: additiveTargets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return { depthless, readOnlyDepth };
+      };
+
+      let usingF16 = wantsF16;
+      let compiled: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      try {
+        compiled = await compilePair(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#initToken !== token || this.#destroyed) {
+          throw err;
+        }
+        usingF16 = false;
+        compiled = await compilePair(false);
       }
-
-      const readOnlyDepth = await createPipe({
-        label: 'zodiacal-band (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { ZB_HW_DEPTH: 1 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { ZB_HW_DEPTH: 1 },
-          targets: additiveTargets,
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!compiled || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -223,13 +273,19 @@ export class ZodiacalBandPass implements RenderPass {
         size: ZODIACAL_BAND_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = compiled.depthless;
+      this.#readOnlyDepthPipeline = compiled.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usingF16;
+      this.#hasUploadedUniforms = false;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -246,9 +302,11 @@ export class ZodiacalBandPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
@@ -259,6 +317,7 @@ export class ZodiacalBandPass implements RenderPass {
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
@@ -299,25 +358,30 @@ export class ZodiacalBandPass implements RenderPass {
 
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      ZODIACAL_BAND_UNIFORM_BYTES,
-    );
+    if (
+      !this.#hasUploadedUniforms ||
+      u32SliceChanged(this.#uniformsU32, this.#lastUniformsU32, ZODIACAL_BAND_UNIFORM_FLOATS)
+    ) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ZODIACAL_BAND_UNIFORM_BYTES,
+      );
+      copyU32Slice(this.#uniformsU32, this.#lastUniformsU32, ZODIACAL_BAND_UNIFORM_FLOATS);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ZODIACAL_BAND_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'zodiacal-band',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -374,6 +438,11 @@ export class ZodiacalBandPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastDrawCalls = 0;
+    this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
+    this.lastSkipReason = 'uninitialized';
   }
 }
 
