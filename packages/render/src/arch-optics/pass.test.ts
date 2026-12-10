@@ -5,6 +5,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   ARCH_OPTICS_FLAG,
+  ARCH_OPTICS_HDR_CAP,
   ARCH_OPTICS_PASS_ORDER,
   ARCH_OPTICS_UNIFORM_BYTES,
   ARCH_OPTICS_UNIFORM_FLOATS,
@@ -14,7 +15,13 @@ import {
   packArchOpticsUniforms,
   shouldSkipArchOptics,
 } from './model.ts';
-import { ARCH_OPTICS_SHADER_WGSL, ArchOpticsPass, flag } from './pass.ts';
+import {
+  ARCH_OPTICS_SHADER_F16_WGSL,
+  ARCH_OPTICS_SHADER_WGSL,
+  ArchOpticsPass,
+  buildArchOpticsShaderWgsl,
+  flag,
+} from './pass.ts';
 
 const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
@@ -298,6 +305,7 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
     expect(gpu.scissors).toEqual([[0, 0, 960, 540]]);
     expect(gpu.writes[0]?.byteLength).toBe(ARCH_OPTICS_UNIFORM_BYTES);
     expect(gpu.writes[0]?.[11]).toBe(420);
+    expect(gpu.writes[0]?.[19]).toBeCloseTo(ARCH_OPTICS_HDR_CAP, 5);
 
     // Below-datum basin height (`h = -15 m`) must be clamped via `clampSkyBasinHeightM` so
     // `cCyl` stays strictly positive (never flipping into exterior-hull branch).
@@ -313,9 +321,11 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
     expect(gpu.writes.at(-1)?.[11]).toBe(0);
     expect(gpu.writes.at(-1)?.[15]).toBe(1);
 
-    // Standalone pass clears views in finally and cancels stale async init on destroy.
-    pass.encode(gpu.makeCtx({ useShared: false }));
+    // Standalone pass applies 5-arg dynamic viewport, clears views in finally, and cancels stale async init on destroy.
+    pass.encode(gpu.makeCtx({ useShared: false, internalWidth: 800, internalHeight: 450 }));
     expect(gpu.getPassCounts()).toEqual({ passBegins: 1, passEnds: 1, sharedEnds: 0 });
+    expect(gpu.viewports.at(-1)).toEqual([0, 0, 800, 450, 0, 1]);
+    expect(gpu.scissors.at(-1)).toEqual([0, 0, 800, 450]);
     const desc = gpu.passDescs.at(-1);
     expect(Array.from(desc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
     expect(desc?.depthStencilAttachment?.view).toBeUndefined();
@@ -336,5 +346,67 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
     scratch[2] = Number.NaN;
     const out = new Float32Array(ARCH_OPTICS_UNIFORM_FLOATS);
     expect(packArchOpticsUniforms(ring, scratch, 10, false, null, out)).toBe(false);
+  });
+
+  it('composes shader-f16 and f32 WGSL with strictly ordered smoothstep bounds, tracks usingF16, and skips O-Neill Option A & Option B', async () => {
+    const f32Wgsl = buildArchOpticsShaderWgsl(false);
+    const f16Wgsl = buildArchOpticsShaderWgsl(true);
+    expect(f32Wgsl).toBe(ARCH_OPTICS_SHADER_WGSL);
+    expect(f16Wgsl).toBe(ARCH_OPTICS_SHADER_F16_WGSL);
+    expect(f32Wgsl).toContain('alias aof16 = f32;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias aof16 = f16;');
+    expect(f16Wgsl).toContain('alias aovec3 = vec3<f16>;');
+
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      expect(src).not.toMatch(/\bpow\s*\(/);
+      expect(src).not.toMatch(/\bmeta\s*:/);
+      expect(src).toContain('aoClampHdr(');
+      const smoothsteps = [
+        ...src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g),
+      ];
+      expect(smoothsteps.length).toBeGreaterThanOrEqual(8);
+      for (const m of smoothsteps) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // O'Neill Option A (bands: 1) and Option B (even 6 & odd 3 -> 3L+3W) all fast-skip cleanly.
+    const base = squaresRing();
+    expect(shouldSkipArchOptics({ ...base, ends: 'caps', bands: 1 })).toBe(true);
+    expect(shouldSkipArchOptics({ ...base, ends: 'caps', bands: 6 })).toBe(true);
+    expect(shouldSkipArchOptics({ ...base, ends: 'caps', bands: 3 })).toBe(true);
+
+    // Hardware shader-f16 selection vs f32 fallback + destroy() reset.
+    const codes: string[] = [];
+    const makeFeatDevice = (hasF16: boolean) => {
+      const gpu = makeMockGpu();
+      const dev = gpu.device as unknown as Record<string, unknown>;
+      dev.features = new Set(hasF16 ? ['shader-f16'] : []);
+      dev.createShaderModule = vi.fn((d: { code: string }) => {
+        codes.push(d.code);
+        return {} as GPUShaderModule;
+      });
+      return gpu.device;
+    };
+
+    const pass = new ArchOpticsPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(makeFeatDevice(true), base);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(codes[0]).toContain('enable f16;');
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    await pass.init(makeFeatDevice(false), base);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(codes[1]).toContain('alias aof16 = f32;');
+    expect(codes[1]).not.toContain('enable f16;');
+    pass.destroy();
   });
 });

@@ -14,11 +14,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import archEarthshineBodyWgsl from './arch-earthshine.wgsl?raw';
 import { createArchEarthshineScratch, packArchEarthshineInto } from './model.ts';
@@ -153,44 +152,66 @@ export class ArchEarthshinePass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const depthlessDesc: GPURenderPipelineDescriptor = {
         label: 'arch-earthshine',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { AE_HW_DEPTH: 0 } },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          constants: { AE_HW_DEPTH: 0 },
+          targets,
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
+      const roDepthDesc: GPURenderPipelineDescriptor = {
+        label: 'arch-earthshine (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { AE_HW_DEPTH: 1 } },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { AE_HW_DEPTH: 1 },
+          targets,
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
-        return;
-      }
+      const depthlessPipe =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(depthlessDesc)
+          : device.createRenderPipeline(depthlessDesc);
+      if (this.#initToken !== token || this.#destroyed) return;
+      const readOnlyDepthPipe =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(roDepthDesc)
+          : device.createRenderPipeline(roDepthDesc);
+      if (this.#initToken !== token || this.#destroyed) return;
 
       paramsBuffer = device.createBuffer({
         label: 'arch-earthshine-uniforms',
@@ -200,8 +221,8 @@ export class ArchEarthshinePass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthlessPipe;
+      this.#readOnlyDepthPipeline = readOnlyDepthPipe;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -232,6 +253,7 @@ export class ArchEarthshinePass implements RenderPass {
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
+      !ctx.frameUniforms ||
       !ctx.colorView ||
       !ctx.depthView ||
       !ctx.encoder
@@ -308,6 +330,11 @@ export class ArchEarthshinePass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
+      return;
+    }
+
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

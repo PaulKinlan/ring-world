@@ -15,6 +15,11 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { SURVIVAL_AUDIO_CUE_EVENT } from './audio.ts';
 import { attachSurvivalBridge, SURVIVAL_TOGGLE_KEY, shouldIgnoreSurvivalHotkey } from './boot.ts';
+import {
+  SURVIVAL_BUILDING_ENCLOSURE_EVENT,
+  SURVIVAL_CRAFT_ENVELOPE_EVENT,
+  SURVIVAL_ECOLOGY_EVENT,
+} from './progression.ts';
 
 class MockDoc extends EventTarget {
   readonly documentElement = { classList: { contains: () => false } };
@@ -364,5 +369,179 @@ describe('survival/boot (#1379)', () => {
     // Throwing disposers during stop() must not abort remaining teardown.
     expect(() => ctrl.stop()).not.toThrow();
     expect(audioStopped).toBe(true);
+  });
+
+  it('couples live hearth shelter, seasonal ecology (win), craft flight envelope, dedupes doc->win events, resets on ring swap, and tears down cleanly', () => {
+    class TrackedTarget extends EventTarget {
+      readonly counts = new Map<string, number>();
+      override addEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ): void {
+        this.counts.set(type, (this.counts.get(type) ?? 0) + 1);
+        super.addEventListener(type, listener, options);
+      }
+      override removeEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | EventListenerOptions,
+      ): void {
+        this.counts.set(type, Math.max(0, (this.counts.get(type) ?? 0) - 1));
+        super.removeEventListener(type, listener, options);
+      }
+    }
+
+    const doc = new TrackedTarget() as TrackedTarget & {
+      documentElement: { classList: { contains: (c: string) => boolean } };
+      body: { classList: { contains: (c: string) => boolean } };
+      activeElement: null;
+      querySelector: () => null;
+    };
+    let bodyClean = false;
+    doc.documentElement = { classList: { contains: () => false } };
+    doc.body = { classList: { contains: (c: string) => c === 'aw-clean' && bodyClean } };
+    doc.activeElement = null;
+    doc.querySelector = () => null;
+    const win = new TrackedTarget();
+
+    // Hotkey guards for body.aw-clean and IME keyCode 229
+    const cleanKey = {
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 66,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      code: 'KeyB',
+      target: { tagName: 'DIV' },
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreSurvivalHotkey(cleanKey, doc as unknown as Document)).toBe(false);
+    bodyClean = true;
+    expect(shouldIgnoreSurvivalHotkey(cleanKey, doc as unknown as Document)).toBe(true);
+    bodyClean = false;
+    expect(
+      shouldIgnoreSurvivalHotkey(
+        { ...cleanKey, keyCode: 229 } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    const { app, setPos, setTimeS, swapRing } = makeFakeApp('verdant-halo');
+    const ctrl = attachSurvivalBridge(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      intervalMs: 0,
+      audio: null,
+      mountFieldHud: false,
+      getGroundHeightM: () => 15,
+      waterLevelM: 0,
+    });
+
+    // Move far from landing shelter so campSheltered = false
+    setPos({ ts0: 400, s: 10, u: 120, h: 15 });
+    setTimeS(60);
+    const exposed = ctrl.sampleNow();
+    expect(exposed.survival.sheltered).toBe(false);
+
+    // 1) Modular Hearth Shelter (`arcward:building-enclosure`) shelters, warms, and boosts rest-warm (+45/+15)
+    let hudEmissions = 0;
+    doc.addEventListener(SURVIVAL_HUD_EVENT, () => {
+      hudEmissions += 1;
+    });
+    const encEvent = new CustomEvent(SURVIVAL_BUILDING_ENCLOSURE_EVENT, {
+      detail: {
+        active: true,
+        sheltered: true,
+        enclosure: 0.95,
+        hearthWarmth: 0.85,
+        hasBeacon: true,
+        material: 'stone',
+      },
+    });
+    doc.dispatchEvent(encEvent);
+    const afterFirstEmit = hudEmissions;
+    // Dispatching the exact same Event instance on `win` is deduplicated by WeakSet<Event>
+    win.dispatchEvent(encEvent);
+    expect(hudEmissions).toBe(afterFirstEmit);
+
+    setTimeS(120);
+    const hearthSnap = ctrl.sampleNow();
+    expect(hearthSnap.survival.sheltered).toBe(true);
+    expect(hearthSnap.progression.buildingSheltered).toBe(true);
+    expect(hearthSnap.progression.hearthWarmth).toBeCloseTo(0.85, 2);
+    expect(hearthSnap.survival.ambientTempC).toBeGreaterThan(exposed.survival.ambientTempC);
+
+    // Trigger rest-warm while inside hearth shelter -> notice confirms +45/+15 boost
+    doc.dispatchEvent(new CustomEvent(SURVIVAL_ACTION_EVENT, { detail: { action: 'rest-warm' } }));
+    expect(ctrl.getSnapshot().progression.notice).toContain('Modular Hearth Shelter');
+
+    // Leaving enclosure clears buildingSheltered immediately
+    doc.dispatchEvent(
+      new CustomEvent(SURVIVAL_BUILDING_ENCLOSURE_EVENT, {
+        detail: { active: true, sheltered: false, enclosure: 0, hearthWarmth: 0 },
+      }),
+    );
+    expect(ctrl.getSnapshot().survival.sheltered).toBe(false);
+    expect(ctrl.getSnapshot().progression.buildingSheltered).toBeUndefined();
+
+    // 2) Live M3 Ecology (`arcward:ecology` dispatched on `window`) applies seasonal thermal forcing
+    win.dispatchEvent(
+      new CustomEvent(SURVIVAL_ECOLOGY_EVENT, {
+        detail: {
+          seasonKind: 'orbital',
+          seasonQuarter: 'winter-refuge',
+          seasonPhaseDeg: 300,
+          tempDeltaC: -12,
+          wetnessScale: 1.5,
+        },
+      }),
+    );
+    setTimeS(180);
+    const winterSnap = ctrl.sampleNow();
+    expect(winterSnap.progression.seasonLabel).toBe('Winter Refuge');
+    expect(winterSnap.progression.seasonTempDeltaC).toBe(-12);
+    expect(winterSnap.survival.ambientTempC).toBeLessThan(exposed.survival.ambientTempC);
+
+    // 3) Live M2/M6 Craft Flight Envelope (`arcward:craft-flight-envelope`) pressurizes cabin & clears on surface-aero
+    win.dispatchEvent(
+      new CustomEvent(SURVIVAL_CRAFT_ENVELOPE_EVENT, {
+        detail: { regime: 'exosphere-rcs', mounted: true, altitudeM: 42_000 },
+      }),
+    );
+    setTimeS(240);
+    const exoSnap = ctrl.sampleNow();
+    expect(exoSnap.survival.pressurized).toBe(true);
+    expect(exoSnap.progression.craftEnvelopeRegime).toBe('exosphere-rcs');
+    expect(exoSnap.progression.craftEnvelopeShielded).toBe(true);
+
+    win.dispatchEvent(
+      new CustomEvent(SURVIVAL_CRAFT_ENVELOPE_EVENT, {
+        detail: { regime: 'surface-aero', mounted: true, altitudeM: 80 },
+      }),
+    );
+    expect(ctrl.getSnapshot().survival.pressurized).toBe(false);
+    expect(ctrl.getSnapshot().progression.craftEnvelopeRegime).toBe('surface-aero');
+    expect(ctrl.getSnapshot().progression.craftEnvelopeShielded).toBe(false);
+
+    // 4) Ring swap clears all passive live couplings cleanly
+    swapRing('amber-arc');
+    const afterSwap = ctrl.getSnapshot();
+    expect(afterSwap.progression.buildingSheltered).toBeUndefined();
+    expect(afterSwap.progression.seasonLabel).toBeUndefined();
+    expect(afterSwap.progression.craftEnvelopeRegime).toBeUndefined();
+
+    // 5) stop() detaches every passive listener from both doc and win (0 remaining)
+    ctrl.stop();
+    for (const evt of [
+      SURVIVAL_BUILDING_ENCLOSURE_EVENT,
+      SURVIVAL_ECOLOGY_EVENT,
+      SURVIVAL_CRAFT_ENVELOPE_EVENT,
+    ]) {
+      expect(doc.counts.get(evt) ?? 0).toBe(0);
+      expect(win.counts.get(evt) ?? 0).toBe(0);
+    }
   });
 });

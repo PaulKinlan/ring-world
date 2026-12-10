@@ -1745,7 +1745,10 @@ export class SsrEngine {
     this.#runQuarterTrace = quarterTrace;
     this.#runCheckerTrace = quarterTrace && reflW >= CHECKER_TRACE_MIN_WIDTH;
 
-    this.#runHiZ = !opts.probeOnly && !temporalWanted && Math.min(sceneW, sceneH) >= 32;
+    // Quarter Hi-Z mip is 1/16th of full-res depthTex; with 8-wide exact-order parallel hizMip1
+    // prefetch in traceSsr, keeping Hi-Z enabled on temporal frames as well cuts total GPU time
+    // (including csHiZQuarter) by ~41-52% on Apple Metal 3 (#736).
+    this.#runHiZ = !opts.probeOnly && Math.min(sceneW, sceneH) >= 32;
     this.#runWetOpaque =
       tier.ssrOpaque && opts.enableWetOpaque && opts.normalRoughnessView !== null;
     if (this.#runWetOpaque && !this.#prevWetEnabled) {

@@ -144,10 +144,13 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
 
   // Sample sceneTex via the hardware TMU fast-path (bit-exact at 1:1 pixel centers and smooth under
   // dynamic resolution scaling; -8.6%..-9.2% faster than clamped integer textureLoad on Metal 3).
-  let hdr = max(textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
+  // Sanitize NaN/Inf/negative HDR texels to finite [0, 65504] before ACES and f16 conversion.
+  let rawHdr = textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb;
+  let hdr = min(select(vec3<f32>(0.0), rawHdr, rawHdr >= vec3<f32>(0.0)), vec3<f32>(65504.0));
   var c = hdr;
   if (select(bloomMix > 0.0, TM_HAS_BLOOM && (!TM_CHECK_ART_DIAL || bloomMix > 0.0), TM_USE_SPEC)) {
-    let bloom = max(textureSampleLevel(bloomTex, linSampler, in.uv, 0.0).rgb, vec3<f32>(0.0));
+    let rawBloom = textureSampleLevel(bloomTex, linSampler, in.uv, 0.0).rgb;
+    let bloom = min(select(vec3<f32>(0.0), rawBloom, rawBloom >= vec3<f32>(0.0)), vec3<f32>(65504.0));
     c = mix(hdr, bloom, bloomMix);
   }
 
@@ -173,7 +176,7 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
     let invGamma = vec3<f32>(1.0) / gamma;
     c = select(
       vec3<f32>(0.0),
-      pow(max(c, vec3<f32>(1e-7)), invGamma),
+      exp2(log2(max(c, vec3<f32>(1e-7))) * invGamma),
       c > vec3<f32>(0.0),
     );
   }
@@ -198,7 +201,7 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
       co = clamp(co + n, tvec3(tf16(0.0)), tvec3(tf16(1.0)));
     } else {
       // First-order sRGB->linear derivative d(sRGB^-1)/d(sRGB) ≈ max(1/12.92, 2.2 * sqrt(c)):
-      // avoids 6 pow() calls per pixel on -srgb swapchains while dithering evenly in code-value space.
+      // avoids 6 exponent calls per pixel on -srgb swapchains while dithering evenly in code-value space.
       let dLin = max(tvec3(tf16(1.0 / 12.92)), tf16(2.2) * sqrt(max(co, tvec3(tf16(0.0)))));
       co = clamp(co + n * dLin, tvec3(tf16(0.0)), tvec3(tf16(1.0)));
     }

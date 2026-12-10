@@ -12,6 +12,15 @@ import {
 } from '../postcard/worker-capture.ts';
 import { addressFromView, timeForT } from '../world.ts';
 import {
+  applyPhotoStudioContextUpdate,
+  getPhotoStudioContextBadges,
+  PHOTO_STUDIO_CONTEXT_EVENTS,
+  type PhotoStudioContextTag,
+  parsePhotoStudioContextEvent,
+  prunePhotoStudioContextTags,
+  resolveOptionBStripBadge,
+} from './context-stamps.ts';
+import {
   buildPostcardStamp,
   composeStudioPostcardCanvas,
   computeLetterboxCrop,
@@ -162,6 +171,39 @@ export const PHOTO_STUDIO_CSS = `
   color: #d8e6f5;
   font-size: 11px;
   line-height: 1.35;
+}
+.aw-ps-context-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.aw-ps-context-bar[hidden] {
+  display: none;
+}
+.aw-ps-context-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 210, 255, 0.36);
+  background: #142233;
+  color: #e6f4ff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.aw-ps-context-tag[hidden] {
+  display: none;
+}
+.aw-ps-context-tag[data-ps-strip-badge="land"] {
+  border-color: rgba(63, 212, 144, 0.55);
+  background: #0d2b22;
+  color: #c8f9e4;
+}
+.aw-ps-context-tag[data-ps-strip-badge="window"] {
+  border-color: rgba(92, 225, 255, 0.55);
+  background: #0b2638;
+  color: #d4f4ff;
 }
 .aw-ps-head {
   display: flex;
@@ -344,9 +386,11 @@ export const PHOTO_STUDIO_CSS = `
   max-height: min(50vh, calc(100vh - 360px));
 }
 html.aw-clean .aw-ps-dock,
+body.aw-clean .aw-ps-dock,
 body:has(.aw-ui.aw-clean) .aw-ps-dock,
 .aw-clean .aw-ps-dock,
 html.aw-clean .aw-ps-stage,
+body.aw-clean .aw-ps-stage,
 body:has(.aw-ui.aw-clean) .aw-ps-stage,
 .aw-clean .aw-ps-stage {
   display: none;
@@ -354,28 +398,55 @@ body:has(.aw-ui.aw-clean) .aw-ps-stage,
 @media (forced-colors: active) {
   .aw-ps-panel,
   .aw-ps-stamp-preview,
-  .aw-ps-badge {
+  .aw-ps-badge,
+  .aw-ps-context-tag,
+  .aw-ps-context-tag[data-ps-strip-badge="land"],
+  .aw-ps-context-tag[data-ps-strip-badge="window"] {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 1px solid ButtonBorder;
+    border: 1px solid CanvasText;
+  }
+  .aw-ps-title,
+  .aw-ps-label,
+  .aw-ps-note,
+  .aw-ps-status {
+    color: inherit;
   }
   .aw-ps-trigger,
-  .aw-ps-trigger:hover,
+  .aw-ps-trigger:hover:not(:disabled),
   .aw-ps-btn,
   .aw-ps-btn:hover:not(:disabled),
   .aw-ps-switch,
-  .aw-ps-switch:hover,
+  .aw-ps-switch:hover:not(:disabled),
   .aw-ps-secondary,
-  .aw-ps-secondary:hover,
+  .aw-ps-secondary:hover:not(:disabled),
   .aw-ps-close,
-  .aw-ps-close:hover {
+  .aw-ps-close:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  .aw-ps-btn:disabled {
+  .aw-ps-trigger:hover:not(:disabled),
+  .aw-ps-btn:hover:not(:disabled),
+  .aw-ps-switch:hover:not(:disabled),
+  .aw-ps-secondary:hover:not(:disabled),
+  .aw-ps-close:hover:not(:disabled) {
+    border-color: Highlight;
+  }
+  .aw-ps-trigger:disabled,
+  .aw-ps-trigger:disabled:hover,
+  .aw-ps-btn:disabled,
+  .aw-ps-btn:disabled:hover,
+  .aw-ps-switch:disabled,
+  .aw-ps-switch:disabled:hover,
+  .aw-ps-primary:disabled,
+  .aw-ps-primary:disabled:hover,
+  .aw-ps-secondary:disabled,
+  .aw-ps-secondary:disabled:hover,
+  .aw-ps-close:disabled,
+  .aw-ps-close:disabled:hover {
     background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
@@ -383,9 +454,12 @@ body:has(.aw-ui.aw-clean) .aw-ps-stage,
   }
   .aw-ps-btn[aria-pressed="true"],
   .aw-ps-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ps-btn[aria-pressed="true"]:focus-visible,
   .aw-ps-switch[aria-checked="true"] .aw-ps-badge,
   .aw-ps-primary,
-  .aw-ps-primary:hover {
+  .aw-ps-primary:hover:not(:disabled),
+  .aw-ps-primary:focus-visible {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -427,6 +501,7 @@ export interface PhotoStudioController {
   setAspect(aspect: PhotoStudioAspect): void;
   setLighting(presetId: PhotoStudioLightingId): boolean;
   setStampEnabled(enabled: boolean): void;
+  getContextBadges(): readonly string[];
   getPostcardStamp(): PostcardStampMeta;
   getShotCardText(): string;
   capturePostcard(): Promise<PhotoStudioExportResult | null>;
@@ -440,6 +515,7 @@ export interface AttachPhotoStudioOptions {
   readonly captureFrame?: () => Promise<CapturedFrame>;
   readonly onExport?: (result: PhotoStudioExportResult) => void;
   readonly copyText?: (text: string) => Promise<void>;
+  readonly nowMs?: () => number;
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -510,6 +586,11 @@ function isPhotoStudioCleanViewActive(doc: Document | null | undefined): boolean
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   } catch {
     // Ignore classList errors on minimal stubs.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore body classList errors on minimal stubs.
   }
   if (typeof doc.querySelector === 'function') {
     try {
@@ -720,6 +801,11 @@ interface StudioDom {
   readonly trigger: HTMLButtonElement;
   readonly panel: HTMLElement;
   readonly stampPreviewEl: HTMLElement;
+  readonly contextBarEl: HTMLElement;
+  readonly stripBadgeEl: HTMLElement;
+  readonly shelterChipEl: HTMLElement;
+  readonly faunaChipEl: HTMLElement;
+  readonly flightChipEl: HTMLElement;
   readonly copyShotBtn: HTMLButtonElement;
   readonly statusEl: HTMLElement;
   readonly stampBtn: HTMLButtonElement;
@@ -812,6 +898,36 @@ function mountStudioDom(
     stampPreviewEl.dataset.psStampPreview = 'true';
     stampPreviewEl.textContent = 'Open Ringworld · Ring Continents · 0 m AGL · Hdg 000° N';
     panel.appendChild(stampPreviewEl);
+
+    const contextBarEl = doc.createElement('div');
+    contextBarEl.className = 'aw-ps-context-bar';
+    contextBarEl.dataset.psContextBar = 'true';
+    contextBarEl.hidden = true;
+
+    const stripBadgeEl = doc.createElement('span');
+    stripBadgeEl.className = 'aw-ps-context-tag';
+    stripBadgeEl.hidden = true;
+
+    const shelterChipEl = doc.createElement('span');
+    shelterChipEl.className = 'aw-ps-context-tag';
+    shelterChipEl.dataset.psContextChip = 'shelter';
+    shelterChipEl.hidden = true;
+
+    const faunaChipEl = doc.createElement('span');
+    faunaChipEl.className = 'aw-ps-context-tag';
+    faunaChipEl.dataset.psContextChip = 'fauna';
+    faunaChipEl.hidden = true;
+
+    const flightChipEl = doc.createElement('span');
+    flightChipEl.className = 'aw-ps-context-tag';
+    flightChipEl.dataset.psContextChip = 'flight';
+    flightChipEl.hidden = true;
+
+    contextBarEl.appendChild(stripBadgeEl);
+    contextBarEl.appendChild(shelterChipEl);
+    contextBarEl.appendChild(faunaChipEl);
+    contextBarEl.appendChild(flightChipEl);
+    panel.appendChild(contextBarEl);
 
     // Guide controls
     const guideGroup = doc.createElement('div');
@@ -967,8 +1083,11 @@ function mountStudioDom(
 
     const onKeyStop = (ev: Event) => {
       const ke = ev as KeyboardEvent;
+      const isPlainKeyH =
+        ke.code === 'KeyH' && !ke.altKey && !ke.shiftKey && !ke.ctrlKey && !ke.metaKey;
       if (
         ke.code === 'Escape' ||
+        isPlainKeyH ||
         (ke.altKey && ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'Digit9')
       ) {
         return;
@@ -997,6 +1116,11 @@ function mountStudioDom(
       trigger,
       panel,
       stampPreviewEl,
+      contextBarEl,
+      stripBadgeEl,
+      shelterChipEl,
+      faunaChipEl,
+      flightChipEl,
       copyShotBtn,
       statusEl,
       stampBtn,
@@ -1029,6 +1153,9 @@ export function attachPhotoStudio(
   let stopped = false;
   let capturing = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+  const getNowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
+  let contextTags: PhotoStudioContextTag[] = [];
+  const seenContextEvents = new WeakSet<Event>();
   let state: PhotoStudioState = {
     open: false,
     guide: 'off',
@@ -1089,17 +1216,60 @@ export function attachPhotoStudio(
     setSvgVisibility(dom.crosshairSvg, state.guide === 'horizon-crosshair');
   };
 
+  const getContextBadges = (): readonly string[] => {
+    contextTags = prunePhotoStudioContextTags(contextTags, getNowMs());
+    return getPhotoStudioContextBadges(contextTags);
+  };
+
   const getPostcardStamp = (): PostcardStampMeta => {
     const activePreset = state.lighting
       ? PHOTO_STUDIO_LIGHTING_PRESETS.find((p) => p.id === state.lighting)
       : undefined;
-    return buildPostcardStamp(app, state.aspect, activePreset?.dayFraction);
+    return buildPostcardStamp(app, state.aspect, activePreset?.dayFraction, getContextBadges());
+  };
+
+  const syncContextBarDom = (): void => {
+    if (!dom) return;
+    contextTags = prunePhotoStudioContextTags(contextTags, getNowMs());
+    let livePos: { ts0: number; s: number; u: number; h: number } | undefined;
+    try {
+      livePos = app?.readLiveView?.()?.pos ?? app?.readCurrentView?.()?.pos;
+    } catch {
+      livePos = undefined;
+    }
+    const stripBadge = resolveOptionBStripBadge(app?.spec, livePos);
+    if (stripBadge) {
+      dom.stripBadgeEl.setAttribute('data-ps-strip-badge', stripBadge.kind);
+      dom.stripBadgeEl.textContent = stripBadge.label;
+      dom.stripBadgeEl.hidden = false;
+    } else {
+      dom.stripBadgeEl.removeAttribute('data-ps-strip-badge');
+      dom.stripBadgeEl.textContent = '';
+      dom.stripBadgeEl.hidden = true;
+    }
+
+    const byKind = new Map(contextTags.map((t) => [t.kind, t.badge]));
+    const syncChip = (el: HTMLElement, text: string | undefined): void => {
+      if (text) {
+        el.textContent = text;
+        el.hidden = false;
+      } else {
+        el.textContent = '';
+        el.hidden = true;
+      }
+    };
+    syncChip(dom.shelterChipEl, byKind.get('shelter'));
+    syncChip(dom.faunaChipEl, byKind.get('fauna'));
+    syncChip(dom.flightChipEl, byKind.get('flight'));
+
+    dom.contextBarEl.hidden = !stripBadge && contextTags.length === 0;
   };
 
   const syncDom = (): void => {
     if (dom) {
       dom.panel.hidden = !state.open;
       dom.trigger.setAttribute('aria-expanded', state.open ? 'true' : 'false');
+      syncContextBarDom();
       const liveStamp = getPostcardStamp();
       dom.stampPreviewEl.textContent = `${liveStamp.captionLine} · Hdg ${liveStamp.bearingLabel}`;
       for (const [id, btn] of dom.guideBtns) {
@@ -1199,10 +1369,7 @@ export function attachPhotoStudio(
         update({ status: 'No active canvas frame available to capture.' });
         return null;
       }
-      const activePreset = state.lighting
-        ? PHOTO_STUDIO_LIGHTING_PRESETS.find((p) => p.id === state.lighting)
-        : undefined;
-      const stamp = buildPostcardStamp(app, state.aspect, activePreset?.dayFraction);
+      const stamp = getPostcardStamp();
       const outCanvas = composeStudioPostcardCanvas({
         doc,
         source: frame.source,
@@ -1375,6 +1542,35 @@ export function attachPhotoStudio(
     });
   }
 
+  const onContextSignal = (ev: Event): void => {
+    if (stopped || !ev) return;
+    if (seenContextEvents.has(ev)) return;
+    seenContextEvents.add(ev);
+    const now = getNowMs();
+    const detail = (ev as CustomEvent<unknown>).detail;
+    const parsed = parsePhotoStudioContextEvent(ev.type, detail, now);
+    if (!parsed) return;
+    contextTags = applyPhotoStudioContextUpdate(contextTags, parsed, now);
+    if (dom) {
+      syncContextBarDom();
+      const liveStamp = getPostcardStamp();
+      dom.stampPreviewEl.textContent = `${liveStamp.captionLine} · Hdg ${liveStamp.bearingLabel}`;
+    }
+  };
+  for (const eventName of PHOTO_STUDIO_CONTEXT_EVENTS) {
+    doc?.addEventListener?.(eventName, onContextSignal as EventListener);
+    win?.addEventListener?.(eventName, onContextSignal as EventListener);
+  }
+
+  const offRingChange =
+    typeof app?.onRingChange === 'function'
+      ? app.onRingChange(() => {
+          if (stopped) return;
+          contextTags = [];
+          syncDom();
+        })
+      : undefined;
+
   const onResize = (): void => {
     if (!stopped) syncStageLayout();
   };
@@ -1408,6 +1604,7 @@ export function attachPhotoStudio(
     setAspect,
     setLighting,
     setStampEnabled,
+    getContextBadges,
     getPostcardStamp,
     getShotCardText,
     capturePostcard,
@@ -1415,12 +1612,18 @@ export function attachPhotoStudio(
     stop() {
       if (stopped) return;
       stopped = true;
+      contextTags = [];
       state = { ...state, open: false, guide: 'off', aspect: 'full' };
       if (copyResetTimer !== null) {
         const pendingTimer = copyResetTimer;
         copyResetTimer = null;
         safeCall(() => clearTimeout(pendingTimer));
       }
+      for (const eventName of PHOTO_STUDIO_CONTEXT_EVENTS) {
+        safeCall(() => doc?.removeEventListener?.(eventName, onContextSignal as EventListener));
+        safeCall(() => win?.removeEventListener?.(eventName, onContextSignal as EventListener));
+      }
+      safeCall(offRingChange);
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       safeCall(() => win?.removeEventListener('resize', onResize));
       safeCall(() => workerCapture?.dispose());

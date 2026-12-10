@@ -1,5 +1,14 @@
 // Zero-allocation Float64 floating-origin culling and 64 B GPU instance packing for `?flags=building`.
-import { deltaPosS, type Rgb, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  type Rgb,
+  type RingKey,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   BUILDING_DRAW_DISTANCE_M,
   BUILDING_INSTANCE_FLOATS,
@@ -47,6 +56,47 @@ function clampPbr(x: number): number {
 
 const FALLBACK_TINT: Rgb = [0.34, 0.32, 0.29];
 
+export type BuildingHabitatRing = Pick<RingSpec, 'circumferenceM'> & {
+  readonly ends?: RingSpec['ends'];
+  readonly bands?: RingSpec['bands'];
+  readonly generator?: RingSpec['generator'];
+};
+
+function resolveOptionBPairs(ring: BuildingHabitatRing | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+const _optBPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const _optBRing: { ends: 'caps'; bands: number } = { ends: 'caps', bands: 6 };
+
+/**
+ * Multi-tile `absS(pos)` O'Neill Option B `3L+3W` glass-window strip guard (normalizing even `6`,
+ * odd `3`, and defaulted `oneill-banded-v1` -> `3` pairs; returns `false` on Open Rings & Option A).
+ */
+export function isBuildingPosInOneillWindow(
+  ring: BuildingHabitatRing | null | undefined,
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+): boolean {
+  const pairs = resolveOptionBPairs(ring);
+  if (pairs <= 0 || !ring) return false;
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) return false;
+  _optBPos.ts0 = pos.ts0;
+  _optBPos.s = pos.s;
+  const rawS = absS(_optBPos);
+  if (!Number.isFinite(rawS)) return false;
+  const uNorm = floorMod(rawS, circ) / circ;
+  if (ring.bands === undefined) {
+    _optBRing.bands = pairs * 2;
+    return isOneillWindowStrip(_optBRing, uNorm);
+  }
+  return isOneillWindowStrip(ring, uNorm);
+}
+
 const DEFAULT_PART_TINTS: readonly Rgb[] = [
   [0.24, 0.16, 0.09], // timber-beam: weathered cedar
   [0.34, 0.32, 0.29], // stone-wall: dressed limestone
@@ -65,6 +115,7 @@ export function packBuildingBatchInto(
   circumferenceM: number,
   scratch: BuildingPackScratch,
   drawDistanceM = BUILDING_DRAW_DISTANCE_M,
+  ring?: BuildingHabitatRing | null,
 ): number {
   const counts = scratch.partCounts;
   const offsets = scratch.partOffsets;
@@ -94,18 +145,21 @@ export function packBuildingBatchInto(
   );
   if (limit <= 0) return 0;
 
-  const wasmVisible = packBuildingBatchWithWasm(
-    batch,
-    camPos.ts0,
-    camPos.s,
-    camPos.u,
-    camPos.h,
-    circumferenceM,
-    maxDistSq,
-    scratch,
-    limit,
-  );
-  if (wasmVisible >= 0) return wasmVisible;
+  const filterOptionB = resolveOptionBPairs(ring) > 0;
+  if (!filterOptionB) {
+    const wasmVisible = packBuildingBatchWithWasm(
+      batch,
+      camPos.ts0,
+      camPos.s,
+      camPos.u,
+      camPos.h,
+      circumferenceM,
+      maxDistSq,
+      scratch,
+      limit,
+    );
+    if (wasmVisible >= 0) return wasmVisible;
+  }
 
   let visible = 0;
   const bIdx = scratch.bucketIndices;
@@ -118,6 +172,7 @@ export function packBuildingBatchInto(
     tmpPos.s = batch.s[i] ?? 0;
     tmpPos.u = batch.u[i] ?? 0;
     tmpPos.h = batch.h[i] ?? 0;
+    if (filterOptionB && isBuildingPosInOneillWindow(ring, tmpPos)) continue;
 
     const ds = deltaPosS(camPos, tmpPos, circumferenceM);
     const du = tmpPos.u - camPos.u;

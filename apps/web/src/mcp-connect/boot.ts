@@ -85,7 +85,8 @@ dialog.aw-mcpc-dialog button:focus-visible {
 }
 html.aw-clean button.aw-mcpc-trigger,
 body.aw-clean button.aw-mcpc-trigger,
-body:has(.aw-ui.aw-clean) button.aw-mcpc-trigger {
+body:has(.aw-ui.aw-clean) button.aw-mcpc-trigger,
+.aw-clean button.aw-mcpc-trigger {
   display: none;
 }
 dialog.aw-mcpc-dialog {
@@ -382,6 +383,18 @@ dialog.aw-mcpc-dialog::backdrop {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+  .aw-mcpc-title,
+  .aw-mcpc-sub,
+  .aw-mcpc-section-title,
+  .aw-mcpc-cli-label,
+  .aw-mcpc-guard-title,
+  .aw-mcpc-guard-desc,
+  .aw-mcpc-rp-uri,
+  .aw-mcpc-rp-meta,
+  .aw-mcpc-rp-desc,
+  .aw-mcpc-status {
+    color: CanvasText;
+  }
 }
 `;
 
@@ -466,7 +479,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     try {
       return listWorldGenerators().length;
     } catch {
-      return 22;
+      return 24;
     }
   }
 
@@ -493,6 +506,8 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
 
   function getExplorerPrompt(): string {
     const livePos = app.readLiveView?.()?.pos ?? app.readCurrentView?.()?.pos ?? null;
+    const inSharedWorld =
+      typeof win?.location?.pathname === 'string' && /^\/w\/[^/]+/i.test(win.location.pathname);
     return buildExplorerPrompt({
       origin: currentOrigin(),
       ringName: currentRingName(),
@@ -501,6 +516,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       pos: livePos,
       spec: app.spec,
       worldGeneratorCount: liveWorldGeneratorCount(),
+      inSharedWorld,
     });
   }
 
@@ -998,7 +1014,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   function restoreFocusIfVisible(): void {
     const target = returnFocusEl;
     returnFocusEl = null;
-    if (isCleanViewActive(doc)) return;
+    if (isCleanViewActive(doc) || doc?.body?.classList?.contains?.('aw-clean')) return;
     if (target?.isConnected && typeof target.focus === 'function') {
       try {
         target.focus();
@@ -1083,12 +1099,16 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     return false;
   }
 
-  // Guarded document view excluding our own `<dialog>` so shared `shouldHandlePanelEscape`
-  // enforces stacked-modal, IME 229, editable-control, modifier, and Clean View guards cleanly.
+  // Guarded document view excluding our own `<dialog>` and isolating `activeElement` to
+  // descendants of `dialog`, so a background `<input>` outside the modal never blocks Escape
+  // while stacked-modal, IME 229, modifier, and full Clean View guards still apply cleanly.
   const escapeGuardDoc: KeyboardGuardDocumentLike | undefined = doc
     ? {
         get activeElement() {
-          return doc.activeElement;
+          const ae = doc.activeElement;
+          return ae && dialog && typeof dialog.contains === 'function' && dialog.contains(ae)
+            ? ae
+            : null;
         },
         get documentElement() {
           return doc.documentElement;
@@ -1111,6 +1131,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     };
     const isCurrentlyOpen = openState || Boolean(dialog?.open || dialog?.hasAttribute?.('open'));
     if (isCurrentlyOpen && (ke.code === 'Escape' || ke.key === 'Escape')) {
+      if (doc?.body?.classList?.contains?.('aw-clean')) return;
       if (!shouldHandlePanelEscape(ke as KeyboardEventLike, escapeGuardDoc)) return;
       ke.preventDefault?.();
       ke.stopPropagation?.();

@@ -58,6 +58,7 @@ describe('expedition-journal browser UI', () => {
     activeCtrl?.stop();
     activeCtrl = null;
     document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
     for (const el of document.querySelectorAll('.aw-ui, dialog')) el.remove();
     try {
       localStorage.removeItem(EXPEDITION_JOURNAL_STORAGE_KEY);
@@ -361,12 +362,46 @@ describe('expedition-journal browser UI', () => {
     expect(dialog?.open).toBe(false);
     expect(document.activeElement).toBe(trigger);
 
-    // Clean View hides host cleanly.
+    // v4: Live M3/M4/M5/M6 passive hooks via bubbling document events (WeakSet doc -> win dedup,
+    // surface-aero ignored cleanly, entries render inside existing drawer with zero new pills).
+    document.querySelector<HTMLButtonElement>('button[data-filter="all"]')?.click();
+    document.dispatchEvent(
+      new CustomEvent('arcward:fauna-call', {
+        bubbles: true,
+        detail: { speciesId: 'sky-heron', callKind: 'chorus' },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('arcward:craft-flight-envelope', {
+        bubbles: true,
+        detail: { regime: 'surface-aero' },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('arcward:craft-flight-envelope', {
+        bubbles: true,
+        detail: { regime: 'orbital-handoff', orbitalHandoffReady: true },
+      }),
+    );
+    expect(activeCtrl.entries.length).toBe(3);
+    expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(3);
+    expect(document.querySelector('.aw-ej-entry-list')?.textContent).toContain(
+      'M6 Flight: Reached Orbital Handoff envelope',
+    );
+    expect(document.querySelector('.aw-ej-entry-list')?.textContent).toContain(
+      'M3 Fauna: Heard Sky Heron (chorus)',
+    );
+
+    // Clean View (`body:has(.aw-ui.aw-clean)` and `body.aw-clean`) hides host cleanly.
     const hud = document.createElement('div');
     hud.className = 'aw-ui aw-clean';
     document.body.appendChild(hud);
     if (host) expect(getComputedStyle(host).display).toBe('none');
     hud.remove();
+
+    document.body.classList.add('aw-clean');
+    if (host) expect(getComputedStyle(host).display).toBe('none');
+    document.body.classList.remove('aw-clean');
 
     // Full idempotent stop().
     activeCtrl.stop();

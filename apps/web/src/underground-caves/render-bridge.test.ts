@@ -73,8 +73,25 @@ function createFakeCavesLightingPass(): RenderPass &
   };
 }
 
-async function flushMessages(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 15));
+async function sendAndWaitPortMessages(
+  port: MessagePort,
+  expectedCount: number,
+  emit: () => void,
+): Promise<void> {
+  let delivered = 0;
+  const onMessage = (): void => {
+    delivered++;
+  };
+  port.addEventListener('message', onMessage);
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBeGreaterThanOrEqual(expectedCount), {
+      interval: 1,
+      timeout: 5_000,
+    });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
 }
 
 describe('underground-caves render bridge', () => {
@@ -150,9 +167,10 @@ describe('underground-caves render bridge', () => {
       emitMessage({ __arcwardUndergroundCavesPort: true, port: ch.port2 });
 
       // Duplicate identical state is deduplicated on the sender side.
-      sender.send(specA, { surfaceHeightM: 24.5, enclosure: 0.85 });
-      sender.send(specA, { surfaceHeightM: 24.5, enclosure: 0.85 });
-      await flushMessages();
+      await sendAndWaitPortMessages(ch.port2, 1, () => {
+        sender.send(specA, { surfaceHeightM: 24.5, enclosure: 0.85 });
+        sender.send(specA, { surfaceHeightM: 24.5, enclosure: 0.85 });
+      });
       expect(ugPass1.calls).toEqual([
         { surfaceHeightM: null, enclosure: 0 },
         { surfaceHeightM: 24.5, enclosure: 0.85 },
@@ -160,9 +178,10 @@ describe('underground-caves render bridge', () => {
       expect(lightingPass.calls).toEqual([]);
 
       // Unmatched ring messages & clears do not overwrite active specA.
-      sender.send(ringKey(specB), { surfaceHeightM: 99, enclosure: 0.5 });
-      sender.clear(specB);
-      await flushMessages();
+      await sendAndWaitPortMessages(ch.port2, 2, () => {
+        sender.send(ringKey(specB), { surfaceHeightM: 99, enclosure: 0.5 });
+        sender.clear(specB);
+      });
       expect(ugPass1.calls).toHaveLength(2);
 
       // Device recovery (`onPasses` with a recreated pass on same ring) replays active state.
@@ -180,14 +199,16 @@ describe('underground-caves render bridge', () => {
       ]);
 
       // Sender clear + close resets pass cleanly and ignores later calls.
-      sender.send(specB, { surfaceHeightM: 12, enclosure: 0.4 });
-      await flushMessages();
+      await sendAndWaitPortMessages(ch.port2, 1, () => {
+        sender.send(specB, { surfaceHeightM: 12, enclosure: 0.4 });
+      });
       expect(ugPass2.calls[ugPass2.calls.length - 1]).toEqual({
         surfaceHeightM: 12,
         enclosure: 0.4,
       });
-      sender.clear(specB);
-      await flushMessages();
+      await sendAndWaitPortMessages(ch.port2, 1, () => {
+        sender.clear(specB);
+      });
       expect(ugPass2.calls[ugPass2.calls.length - 1]).toEqual({
         surfaceHeightM: null,
         enclosure: 0,
@@ -196,7 +217,8 @@ describe('underground-caves render bridge', () => {
       sender.send(specB, { surfaceHeightM: 5, enclosure: 0.9 });
       sender.clear();
       sender.close();
-      await flushMessages();
+      await Promise.resolve();
+      await new Promise<void>((r) => queueMicrotask(r));
       expect(ugPass2.calls[ugPass2.calls.length - 1]).toEqual({
         surfaceHeightM: null,
         enclosure: 0,
@@ -235,11 +257,12 @@ describe('underground-caves render bridge', () => {
       emitMessage({ __arcwardUndergroundCavesPort: true, port: ch2.port2 });
 
       // Malformed payloads are ignored safely without throwing.
-      ch2.port1.postMessage(null);
-      ch2.port1.postMessage({ type: 'setState', ringKey: '', state: {} });
-      ch2.port1.postMessage({ type: 'setState', ringKey: ringKey(spec), state: null });
-      sender2.send(spec, { surfaceHeightM: 18, enclosure: 0.7 });
-      await flushMessages();
+      await sendAndWaitPortMessages(ch2.port2, 4, () => {
+        ch2.port1.postMessage(null);
+        ch2.port1.postMessage({ type: 'setState', ringKey: '', state: {} });
+        ch2.port1.postMessage({ type: 'setState', ringKey: ringKey(spec), state: null });
+        sender2.send(spec, { surfaceHeightM: 18, enclosure: 0.7 });
+      });
 
       expect(healthyPass.calls[healthyPass.calls.length - 1]).toEqual({
         surfaceHeightM: 18,

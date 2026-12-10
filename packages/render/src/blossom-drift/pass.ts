@@ -301,6 +301,7 @@ export class BlossomDriftPass implements RenderPass {
       return;
     }
 
+    const ring = this.#ring ?? ctx?.ring;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -308,8 +309,21 @@ export class BlossomDriftPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !ring ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
+      this.stats.lastSkippedReason = 'no-woodland';
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && shared.hasDepth);
+    if (!coalesced && typeof ctx.encoder.beginRenderPass !== 'function') {
       this.stats.lastSkippedReason = 'no-woodland';
       return;
     }
@@ -324,7 +338,6 @@ export class BlossomDriftPass implements RenderPass {
       return;
     }
 
-    const ring = this.#ring;
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camU = halfW > 0 ? Math.min(halfW, Math.max(-halfW, rawU)) : rawU;
@@ -425,26 +438,22 @@ export class BlossomDriftPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        applySharedColorViewport(
-          pass,
-          hifiCtx.targets?.internalWidth,
-          hifiCtx.targets?.internalHeight,
-          ctx.width,
-          ctx.height,
-        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
-
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(6, visible, 0, 0);

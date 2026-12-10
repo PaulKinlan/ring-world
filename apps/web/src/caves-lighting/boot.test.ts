@@ -2,7 +2,7 @@ import type { RenderPass, RingPos, RingSpec, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { caveEntrancesNear, heightAt, ringContext } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachCavesLightingBoot,
@@ -23,6 +23,20 @@ import {
 } from './render-bridge.ts';
 
 class FakeEventTarget extends EventTarget {}
+
+async function sendAndWaitPortMessage(port: MessagePort, emit: () => void): Promise<void> {
+  let delivered = false;
+  const onMessage = (): void => {
+    delivered = true;
+  };
+  port.addEventListener('message', onMessage, { once: true });
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
+}
 
 function createFakeDoc(
   opts: { cleanRoot?: boolean; cleanUi?: boolean; openDialog?: boolean; activeTag?: string } = {},
@@ -263,17 +277,17 @@ describe('caves-lighting/boot probe & render-bridge (#1421)', () => {
     expect(lastLamp.enabled).toBe(false);
 
     const sender = createCavesLightingSender(channel.port1);
-    sender.send(rkA, {
-      surfaceHeightM: 42,
-      enclosure: 0.85,
-      shafts: [{ kind: 'starwell', absS: 200, u: 0, surfaceH: 42, floorH: -30, radiusM: 12 }],
-      pointLights: [
-        { absS: 210, u: 2, h: 12, radiusM: 18, colorRgb: [1, 0.7, 0.3], intensity: 1.5 },
-      ],
-      headlamp: { enabled: true, radiusM: 28, intensity: 1.4, colorRgb: [1, 0.94, 0.85] },
+    await sendAndWaitPortMessage(channel.port2, () => {
+      sender.send(rkA, {
+        surfaceHeightM: 42,
+        enclosure: 0.85,
+        shafts: [{ kind: 'starwell', absS: 200, u: 0, surfaceH: 42, floorH: -30, radiusM: 12 }],
+        pointLights: [
+          { absS: 210, u: 2, h: 12, radiusM: 18, colorRgb: [1, 0.7, 0.3], intensity: 1.5 },
+        ],
+        headlamp: { enabled: true, radiusM: 28, intensity: 1.4, colorRgb: [1, 0.94, 0.85] },
+      });
     });
-
-    await new Promise((r) => setTimeout(r, 20));
     expect(lastCtx.surfaceH).toBe(42);
     expect(lastCtx.enc).toBe(0.85);
     expect(lastShafts.length).toBe(1);
@@ -423,14 +437,15 @@ describe('caves-lighting/boot probe & render-bridge (#1421)', () => {
     setCalls = 0;
 
     const sender = createCavesLightingSender(ch.port1);
-    sender.send(ringKey(spec), {
-      surfaceHeightM: 10,
-      enclosure: 0.5,
-      shafts: [],
-      pointLights: [],
-      headlamp: { enabled: true, radiusM: 28, intensity: 1.4, colorRgb: [1, 0.94, 0.85] },
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(ringKey(spec), {
+        surfaceHeightM: 10,
+        enclosure: 0.5,
+        shafts: [],
+        pointLights: [],
+        headlamp: { enabled: true, radiusM: 28, intensity: 1.4, colorRgb: [1, 0.94, 0.85] },
+      });
     });
-    await new Promise((r) => setTimeout(r, 20));
     expect(setCalls).toBe(1);
     sender.close();
     ch.port2.close();

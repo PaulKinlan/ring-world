@@ -548,4 +548,100 @@ describe('ReefJellyfishPass (?flags=reef-jellyfish, order 397)', () => {
     );
     expect(bench.normalisedMs).toBeLessThan(1.5);
   });
+
+  it('guards missing context/encoder targets before writeBuffer, coalesces with hasReadOnlyDepth, reuses standalone descriptor, and supports sync createRenderPipeline', async () => {
+    const capture = makeMockDevice(true);
+    const bglEntries: Array<{ binding: number; visibility: number }> = [];
+    const syncDevice = {
+      ...capture.device,
+      createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+        for (const e of desc.entries) {
+          bglEntries.push({ binding: e.binding, visibility: e.visibility });
+        }
+        return { desc };
+      },
+      createRenderPipelineAsync: undefined,
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ desc }),
+    } as unknown as GPUDevice;
+
+    const ring: RingSpec = { ...debugRing(), generator: 'coral-atoll-v1' };
+    const pass = new ReefJellyfishPass();
+    pass.setHeightSampler(SHALLOW_LAGOON_SAMPLER);
+    await pass.init(syncDevice, ring);
+
+    expect(bglEntries).toEqual([
+      { binding: 0, visibility: 0x1 },
+      { binding: 1, visibility: 0x1 },
+      { binding: 2, visibility: 0x1 },
+    ]);
+
+    const wgslF16 = buildReefJellyfishShaderWgsl(true);
+    const wgslF32 = REEF_JELLYFISH_SHADER_WGSL;
+    expect(wgslF16).toContain('@interpolate(flat) litBell: rjvec3');
+    expect(wgslF16).not.toContain('discard;');
+    expect(wgslF32).not.toContain('enable f16;');
+    expect(wgslF32).toContain('alias rjvec3 = vec3<f32>;');
+
+    // Missing frameUniforms or unusable standalone encoder skips cleanly before queue.writeBuffer
+    const writesBefore = capture.writeCalls.length;
+    const badStandalone = makeFrameCtx(capture, ring, { sharedColorPass: false });
+    badStandalone.encoder = {} as unknown as GPUCommandEncoder;
+    pass.encode(badStandalone);
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(capture.writeCalls.length).toBe(writesBefore);
+
+    const noFrameCtx = makeFrameCtx(capture, ring, { sharedColorPass: true });
+    (noFrameCtx as { frameUniforms: GPUBuffer | undefined }).frameUniforms = undefined;
+    pass.encode(noFrameCtx);
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(capture.writeCalls.length).toBe(writesBefore);
+
+    // hasReadOnlyDepth coalesces without colorView/depthView
+    const sharedEnc = {
+      setViewport() {},
+      setPipeline() {},
+      setBindGroup() {},
+      draw(v: number, i = 1) {
+        capture.drawCalls.push({ v, i, coalesced: true });
+      },
+    } as unknown as GPURenderPassEncoder;
+    const roCtx = makeFrameCtx(capture, ring, { sharedColorPass: false });
+    roCtx.colorView = undefined as unknown as GPUTextureView;
+    roCtx.depthView = undefined as unknown as GPUTextureView;
+    roCtx.sharedColorPass = { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true };
+    pass.encode(roCtx);
+    expect(pass.stats.lastSkippedReason).toBe('none');
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    // Standalone fallback reuses the exact same descriptor object & clears attachment views after end()
+    const seenDescs: GPURenderPassDescriptor[] = [];
+    const seenViews: Array<[unknown, unknown]> = [];
+    const spyCtx = makeFrameCtx(capture, ring, { sharedColorPass: false });
+    spyCtx.encoder = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        seenDescs.push(desc);
+        const col = Array.from(desc.colorAttachments)[0];
+        seenViews.push([col?.view ?? null, desc.depthStencilAttachment?.view ?? null]);
+        return {
+          setViewport() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+    pass.encode(spyCtx);
+    pass.encode(spyCtx);
+    expect(seenDescs.length).toBe(2);
+    expect(seenDescs[0]).toBe(seenDescs[1]);
+    expect(seenViews[0]?.[0]).toBe(spyCtx.colorView);
+    expect(seenViews[0]?.[1]).toBe(spyCtx.depthView);
+    const firstCol = Array.from(seenDescs[0]?.colorAttachments ?? [])[0];
+    expect(firstCol?.view).toBeNull();
+    expect(seenDescs[0]?.depthStencilAttachment?.view).toBeNull();
+
+    pass.destroy();
+  });
 });

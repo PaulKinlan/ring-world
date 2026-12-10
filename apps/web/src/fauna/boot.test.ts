@@ -3,7 +3,7 @@ import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { FAUNA_GUIDE_ACTION_EVENT, FAUNA_GUIDE_EVENT, type FaunaGuideDetail } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { attachFaunaExperience, FAUNA_STATE_EVENT } from './boot.ts';
@@ -123,9 +123,11 @@ describe('fauna/boot & render-bridge (#1356)', () => {
     const afterUnlock = ctrl.stepNow();
     expect(afterUnlock?.unlockedAudio).toBe(true);
 
-    // Wait briefly for MessagePort delivery into FaunaPass mock.
-    await new Promise((r) => setTimeout(r, 25));
-    expect(batches.some((b) => b !== null && b.count > 0)).toBe(true);
+    // Wait deterministically for MessagePort delivery into FaunaPass mock.
+    await vi.waitFor(() => expect(batches.some((b) => b !== null && b.count > 0)).toBe(true), {
+      interval: 1,
+      timeout: 5_000,
+    });
 
     // Non-finite view position must keep last valid snapshot cleanly without throwing.
     setPos({ ts0: Number.NaN, s: 0, u: 0, h: 0 });
@@ -141,8 +143,10 @@ describe('fauna/boot & render-bridge (#1356)', () => {
 
     expect(FAUNA_STATE_EVENT).toBe('arcward:fauna');
     ctrl.stop();
-    await new Promise((r) => setTimeout(r, 25));
-    expect(batches[batches.length - 1]).toBeNull();
+    await vi.waitFor(() => expect(batches[batches.length - 1]).toBeNull(), {
+      interval: 1,
+      timeout: 5_000,
+    });
     expect(ctrl.snapshot).toBeNull();
   });
 
@@ -434,10 +438,19 @@ describe('fauna/boot & render-bridge (#1356)', () => {
     if (!app.spec) throw new Error('expected spec');
     hooks.onPasses?.([pass], app.spec);
     setCalls = 0;
-    ch.port1.postMessage({ type: 'clear' });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(setCalls).toBe(1);
-    ch.port1.close();
-    ch.port2.close();
+    let clearDelivered = false;
+    const onClearMessage = (): void => {
+      clearDelivered = true;
+    };
+    ch.port2.addEventListener('message', onClearMessage, { once: true });
+    try {
+      ch.port1.postMessage({ type: 'clear' });
+      await vi.waitFor(() => expect(clearDelivered).toBe(true), { interval: 1, timeout: 5_000 });
+      expect(setCalls).toBe(1);
+    } finally {
+      ch.port2.removeEventListener('message', onClearMessage);
+      ch.port1.close();
+      ch.port2.close();
+    }
   });
 });

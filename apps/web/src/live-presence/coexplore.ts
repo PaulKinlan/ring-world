@@ -1,11 +1,101 @@
 // Pure M4 Shared Worlds `/w/` <-> Solo `/r/` URL switching, 1-click `/w/` invite builder,
 // and live Human + AI Agent co-explorer roster formatter for `?flags=live-presence`.
 // Zero DOM construction and zero heavy package imports.
-import { deltaPosS, type RingPos } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import type { RemoteExplorerActor } from './client.ts';
 import type { PresenceActorKind, PresenceEmote, PresenceMoveMode } from './wire.ts';
 
 export type WorldModeTarget = 'shared' | 'solo';
+export type PresenceStripSurface =
+  | 'open-ring'
+  | 'option-a-cylinder'
+  | 'land-strip'
+  | 'window-strip';
+
+export interface PresenceHabitatSpec {
+  readonly ends?: 'rim' | 'caps';
+  readonly bands?: number;
+  readonly generator?: string;
+  readonly circumferenceM?: number;
+}
+
+export interface PresenceStripClassification {
+  readonly surface: PresenceStripSurface;
+  readonly onWindow: boolean;
+  readonly stripIndex: number;
+  readonly pairCount: number;
+  readonly badgeLabel: string | null;
+}
+
+/**
+ * Resolves O'Neill Option B Land/Window pair count (`3` for `3L+3W`), normalizing even
+ * (`bands: 6`), odd (`bands: 3`), and defaulted `generator: 'oneill-banded-v1'` (when
+ * `bands` is omitted). Returns `0` for Open Rings and Option A continuous cylinders.
+ */
+export function resolvePresenceOptionBPairCount(
+  spec: Pick<PresenceHabitatSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (raw === undefined) {
+    const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+    return gen === 'oneill-banded-v1' ? 3 : 0;
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
+}
+
+/**
+ * Classifies whether a live explorer coordinate `pos` lies on an Open Ring, Option A
+ * cylinder, Option B Land Strip, or Option B Glass Window Strip using multi-tile wrap-safe `absS`.
+ */
+export function classifyPresenceOneillStrip(
+  pos: Readonly<RingPos> | null | undefined,
+  spec: PresenceHabitatSpec | null | undefined,
+): PresenceStripClassification {
+  if (spec?.ends !== 'caps') {
+    return { surface: 'open-ring', onWindow: false, stripIndex: 0, pairCount: 0, badgeLabel: null };
+  }
+  const pairCount = resolvePresenceOptionBPairCount(spec);
+  if (pairCount <= 0) {
+    return {
+      surface: 'option-a-cylinder',
+      onWindow: false,
+      stripIndex: 0,
+      pairCount: 0,
+      badgeLabel: 'Option A Cylinder',
+    };
+  }
+  const circ = spec.circumferenceM ?? 0;
+  if (!pos || !Number.isFinite(circ) || circ <= 0) {
+    return {
+      surface: 'land-strip',
+      onWindow: false,
+      stripIndex: 1,
+      pairCount,
+      badgeLabel: `Land Strip 1/${pairCount} (${pairCount}L+${pairCount}W)`,
+    };
+  }
+  const stripCount = pairCount * 2;
+  const tilesPerRing = circ / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
+  const rawS = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
+  const wrappedS = Number.isFinite(rawS) ? floorMod(rawS, circ) : 0;
+  const stripIdx = floorMod(Math.floor((wrappedS / circ) * stripCount), stripCount);
+  const onWindow = stripIdx % 2 === 1;
+  const stripIndex = Math.floor(stripIdx / 2) + 1;
+  return {
+    surface: onWindow ? 'window-strip' : 'land-strip',
+    onWindow,
+    stripIndex,
+    pairCount,
+    badgeLabel: onWindow
+      ? `Window Strip ${stripIndex}/${pairCount} (${pairCount}L+${pairCount}W)`
+      : `Land Strip ${stripIndex}/${pairCount} (${pairCount}L+${pairCount}W)`,
+  };
+}
 
 export const SHARED_WORLD_COEXPLORE_FLAGS = [
   'live-presence',

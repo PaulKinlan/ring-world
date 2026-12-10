@@ -19,10 +19,13 @@ import {
 
 const STYLE_ID = 'aw-building-style';
 
-const CSS = `
+export const BUILDING_CSS = `
 .aw-panel.aw-p-building {
   min-width: 18.5em;
   max-width: 24em;
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0.62em 0.8em;
   border-radius: var(--aw-radius, 0.8em);
   background: var(--aw-bg, rgb(10 15 26 / var(--aw-bg-alpha, 0.88)));
@@ -32,8 +35,31 @@ const CSS = `
 }
 .aw-panel.aw-p-building[hidden],
 html.aw-clean .aw-panel.aw-p-building,
+body.aw-clean .aw-panel.aw-p-building,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-building,
 .aw-ui.aw-clean .aw-panel.aw-p-building {
   display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-building,
+:where(body:has(.aw-toast.aw-show)) .aw-panel.aw-p-building {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-building,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-building {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-building {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-panel.aw-p-building {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-building,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-building {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-building {
+  max-height: calc(100dvh - 328px);
 }
 .aw-bld-head {
   display: flex;
@@ -199,38 +225,87 @@ button.aw-bld-remove:focus-visible {
   }
 }
 @media (forced-colors: active) {
-  .aw-panel.aw-p-building {
+  .aw-panel.aw-p-building,
+  .aw-bld-shelter {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 2px solid ButtonText;
+    border: 2px solid CanvasText;
+  }
+  .aw-bld-shelter[data-sheltered="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
   .aw-ui button.aw-bld-part,
+  .aw-ui button.aw-bld-part:hover:not(:disabled),
+  button.aw-bld-part,
+  button.aw-bld-part:hover:not(:disabled),
   .aw-ui button.aw-bld-rotate,
+  .aw-ui button.aw-bld-rotate:hover:not(:disabled),
+  button.aw-bld-rotate,
+  button.aw-bld-rotate:hover:not(:disabled),
   .aw-ui button.aw-bld-snap,
+  .aw-ui button.aw-bld-snap:hover:not(:disabled),
+  button.aw-bld-snap,
+  button.aw-bld-snap:hover:not(:disabled),
   .aw-ui button.aw-bld-place,
-  .aw-ui button.aw-bld-remove {
+  .aw-ui button.aw-bld-place:hover:not(:disabled),
+  button.aw-bld-place,
+  button.aw-bld-place:hover:not(:disabled),
+  .aw-ui button.aw-bld-remove,
+  .aw-ui button.aw-bld-remove:hover:not(:disabled),
+  button.aw-bld-remove,
+  button.aw-bld-remove:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
   }
   .aw-ui button.aw-bld-part[aria-pressed="true"],
-  .aw-ui button.aw-bld-snap[aria-pressed="true"] {
+  .aw-ui button.aw-bld-part[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-bld-part[aria-pressed="true"],
+  button.aw-bld-part[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-bld-snap[aria-pressed="true"],
+  .aw-ui button.aw-bld-snap[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-bld-snap[aria-pressed="true"],
+  button.aw-bld-snap[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-bld-part:disabled,
+  button.aw-bld-part:disabled,
+  .aw-ui button.aw-bld-rotate:disabled,
+  button.aw-bld-rotate:disabled,
+  .aw-ui button.aw-bld-snap:disabled,
+  button.aw-bld-snap:disabled,
+  .aw-ui button.aw-bld-place:disabled,
+  button.aw-bld-place:disabled,
+  .aw-ui button.aw-bld-remove:disabled,
+  button.aw-bld-remove:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-ui button.aw-bld-part:focus-visible,
+  button.aw-bld-part:focus-visible,
   .aw-ui button.aw-bld-rotate:focus-visible,
+  button.aw-bld-rotate:focus-visible,
   .aw-ui button.aw-bld-snap:focus-visible,
+  button.aw-bld-snap:focus-visible,
   .aw-ui button.aw-bld-place:focus-visible,
-  .aw-ui button.aw-bld-remove:focus-visible {
+  button.aw-bld-place:focus-visible,
+  .aw-ui button.aw-bld-remove:focus-visible,
+  button.aw-bld-remove:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
 }
 `;
+
+const CSS = BUILDING_CSS;
 
 function injectStyle(doc: Document): void {
   if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;

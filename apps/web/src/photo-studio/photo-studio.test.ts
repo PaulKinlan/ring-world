@@ -8,6 +8,18 @@ import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachPhotoStudio, PHOTO_STUDIO_CSS } from './boot.ts';
 import {
+  applyPhotoStudioContextUpdate,
+  getPhotoStudioContextBadges,
+  PHOTO_STUDIO_CONTEXT_EVENTS,
+  PHOTO_STUDIO_FAUNA_EVENT,
+  PHOTO_STUDIO_FAUNA_TTL_MS,
+  PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+  PHOTO_STUDIO_SHELTER_EVENT,
+  parsePhotoStudioContextEvent,
+  prunePhotoStudioContextTags,
+  resolveOptionBStripBadge,
+} from './context-stamps.ts';
+import {
   buildPostcardStamp,
   computeLetterboxCrop,
   describeHabitatPreset,
@@ -33,18 +45,22 @@ import {
 } from './model.ts';
 
 function makeFakeApp(
-  opts: { ends?: 'rim' | 'caps'; bands?: number; h?: number; generator?: string } = {},
+  opts: { ends?: 'rim' | 'caps'; bands?: number; h?: number; s?: number; generator?: string } = {},
 ) {
   const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
-  const spec = {
+  let currentSpec = {
     ...baseSpec,
     ...(opts.ends ? { ends: opts.ends } : {}),
     ...(opts.bands !== undefined ? { bands: opts.bands } : {}),
     ...(opts.generator ? { generator: opts.generator } : {}),
   };
+  let currentPos = { ts0: 0, s: opts.s ?? 120, u: 0, h: opts.h ?? 42 };
   const sent: unknown[] = [];
+  const ringListeners = new Set<(update: { spec: typeof currentSpec }) => void>();
   const app = {
-    spec,
+    get spec() {
+      return currentSpec;
+    },
     address: { ring: 'amber-hollow', overrides: {}, flags: [PHOTO_STUDIO_FLAG] },
     flags: [PHOTO_STUDIO_FLAG],
     sim: {
@@ -54,21 +70,39 @@ function makeFakeApp(
     },
     readLiveView: () => ({
       tick: 1,
-      pos: { ts0: 0, s: 120, u: 0, h: opts.h ?? 42 },
+      pos: currentPos,
       look: [0, 0] as const,
     }),
     readCurrentView: () => ({
-      pos: { ts0: 0, s: 120, u: 0, h: opts.h ?? 42 },
+      pos: currentPos,
       look: [0, 0] as const,
       timeS: 0,
       mode: 'walk' as const,
     }),
+    onRingChange(cb: (update: { spec: typeof currentSpec }) => void) {
+      ringListeners.add(cb);
+      return () => ringListeners.delete(cb);
+    },
   } as unknown as App;
-  return { app, sent };
+  return {
+    app,
+    sent,
+    setPos(next: { ts0: number; s: number; u: number; h: number }) {
+      currentPos = next;
+    },
+    switchRing(next: typeof currentSpec) {
+      currentSpec = next;
+      for (const fn of ringListeners) fn({ spec: next });
+    },
+    get ringListenerCount() {
+      return ringListeners.size;
+    },
+  };
 }
 
 function makeStubDom(pathname = '/r/amber-hollow') {
   const winListeners = new Map<string, Map<(ev: unknown) => void, boolean>>();
+  const docListeners = new Map<string, Map<(ev: unknown) => void, boolean>>();
   const createdNodes: Array<{
     tag: string;
     id: string;
@@ -79,12 +113,15 @@ function makeStubDom(pathname = '/r/amber-hollow') {
     style: Record<string, string>;
     dataset: Record<string, string>;
     attrs: Record<string, string>;
+    dispatch(type: string, ev: unknown): void;
   }> = [];
   let triggerFocused = false;
   let hasOpenDialog = false;
+  let hasBodyClean = false;
   let removedCount = 0;
 
   const makeEl = (tag: string) => {
+    const elListeners = new Map<string, Set<(ev: unknown) => void>>();
     const node = {
       tag,
       id: '',
@@ -113,8 +150,20 @@ function makeStubDom(pathname = '/r/amber-hollow') {
       focus() {
         if (this.className === 'aw-ps-trigger') triggerFocused = true;
       },
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let set = elListeners.get(type);
+        if (!set) {
+          set = new Set();
+          elListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        elListeners.get(type)?.delete(fn);
+      },
+      dispatch(type: string, ev: unknown) {
+        for (const fn of elListeners.get(type) ?? []) fn(ev);
+      },
       remove() {
         removedCount += 1;
       },
@@ -123,9 +172,13 @@ function makeStubDom(pathname = '/r/amber-hollow') {
     return node;
   };
 
+  const bodyEl = Object.assign(makeEl('body'), {
+    classList: { contains: (cls: string) => cls === 'aw-clean' && hasBodyClean },
+  });
+
   const doc = {
     head: makeEl('head'),
-    body: makeEl('body'),
+    body: bodyEl,
     documentElement: { classList: { contains: () => false } },
     activeElement: null as unknown,
     querySelector: (sel: string) => {
@@ -135,6 +188,18 @@ function makeStubDom(pathname = '/r/amber-hollow') {
     getElementById: (id: string) => createdNodes.find((n) => n.id === id) ?? null,
     createElement: (tag: string) => makeEl(tag),
     createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    addEventListener(type: string, fn: (ev: unknown) => void, capture?: boolean) {
+      let map = docListeners.get(type);
+      if (!map) {
+        map = new Map();
+        docListeners.set(type, map);
+      }
+      map.set(fn, Boolean(capture));
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void, capture?: boolean) {
+      const map = docListeners.get(type);
+      if (map && map.get(fn) === Boolean(capture)) map.delete(fn);
+    },
     dispatchEvent: () => true,
   };
 
@@ -181,6 +246,23 @@ function makeStubDom(pathname = '/r/amber-hollow') {
     win,
     createdNodes,
     winListeners,
+    docListeners,
+    dispatchDocEvent(type: string, detail: unknown, bubbleToWin = false) {
+      const ev = { type, detail };
+      for (const fn of docListeners.get(type)?.keys() ?? []) fn(ev);
+      if (bubbleToWin) {
+        for (const fn of winListeners.get(type)?.keys() ?? []) fn(ev);
+      }
+      return ev;
+    },
+    dispatchWinEvent(type: string, detail: unknown) {
+      const ev = { type, detail };
+      for (const fn of winListeners.get(type)?.keys() ?? []) fn(ev);
+      return ev;
+    },
+    setHasBodyClean(v: boolean) {
+      hasBodyClean = v;
+    },
     setHasOpenDialog(v: boolean) {
       hasOpenDialog = v;
     },
@@ -711,5 +793,276 @@ describe('photo-studio v4 20+ generators, 4:3 aspect, live bearing stamp & 8-sta
     expect(PHOTO_STUDIO_CSS).toContain('bottom: 198px;');
     expect(PHOTO_STUDIO_CSS).toContain('#075985');
     expect(PHOTO_STUDIO_CSS).toContain('#f8fafc');
+  });
+});
+
+describe('photo-studio v5 live M3/M5/M6 context stamps, Option B 3L+3W badge, 24+ generators & hygiene parity', () => {
+  it('supports >= 24 live generators, parses M3/M5/M6 context events with 30s fauna TTL, Option B Land/Glass badges, doc->win dedup, ring-swap reset & Clean View/forced-colors parity', () => {
+    // 24+ live built-in generators incl. mangrove-deltas-v1 & obsidian-steppes-v1 + synthetic fallback.
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(24);
+    const liveById = new Map(liveGens.map((g) => [g.id, g.label]));
+    expect(formatGeneratorLabel('mangrove-deltas-v1')).toBe(liveById.get('mangrove-deltas-v1'));
+    expect(formatGeneratorLabel('obsidian-steppes-v1')).toBe(liveById.get('obsidian-steppes-v1'));
+    expect(formatGeneratorLabel('unregistered-future-biome-v9')).toBe('Unregistered Future Biome');
+
+    // Pure context-stamp parsers & Option B 3L+3W Land/Glass badge resolution (even 6 & odd 3).
+    const shelterSet = parsePhotoStudioContextEvent(
+      PHOTO_STUDIO_SHELTER_EVENT,
+      { enclosureFactor: 0.88, hearthActive: true },
+      1000,
+    );
+    expect(shelterSet).toEqual({
+      action: 'set',
+      tag: { kind: 'shelter', badge: 'Hearth Shelter', receivedAtMs: 1000, expiresAtMs: null },
+    });
+    expect(
+      parsePhotoStudioContextEvent(
+        PHOTO_STUDIO_SHELTER_EVENT,
+        { enclosed: false, enclosureFactor: 0 },
+        1500,
+      ),
+    ).toEqual({ action: 'clear', kind: 'shelter' });
+
+    const faunaSet = parsePhotoStudioContextEvent(
+      PHOTO_STUDIO_FAUNA_EVENT,
+      { speciesId: 'sky-heron', callKind: 'chorus' },
+      2000,
+    );
+    expect(faunaSet).toEqual({
+      action: 'set',
+      tag: {
+        kind: 'fauna',
+        badge: 'Fauna: Sky Heron',
+        receivedAtMs: 2000,
+        expiresAtMs: 2000 + PHOTO_STUDIO_FAUNA_TTL_MS,
+      },
+    });
+
+    const flightSet = parsePhotoStudioContextEvent(
+      PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+      { regime: 'orbital-handoff', orbitalHandoffReady: true },
+      2500,
+    );
+    expect(flightSet).toEqual({
+      action: 'set',
+      tag: { kind: 'flight', badge: 'Orbital Handoff', receivedAtMs: 2500, expiresAtMs: null },
+    });
+    expect(
+      parsePhotoStudioContextEvent(
+        PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+        { regime: 'stratosphere-blend', rcsAuthority: 0.25 },
+        2600,
+      ),
+    ).toEqual({
+      action: 'set',
+      tag: { kind: 'flight', badge: 'Aero/RCS Blend', receivedAtMs: 2600, expiresAtMs: null },
+    });
+    expect(
+      parsePhotoStudioContextEvent(
+        PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+        { regime: 'oneill-axial-lowg' },
+        2700,
+      ),
+    ).toEqual({
+      action: 'set',
+      tag: { kind: 'flight', badge: 'Axial Low-G', receivedAtMs: 2700, expiresAtMs: null },
+    });
+    expect(
+      parsePhotoStudioContextEvent(
+        PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+        { regime: 'surface-aero' },
+        2900,
+      ),
+    ).toEqual({ action: 'clear', kind: 'flight' });
+    expect(
+      parsePhotoStudioContextEvent(
+        PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+        { regime: 'aero-lift' },
+        3000,
+      ),
+    ).toEqual({ action: 'clear', kind: 'flight' });
+
+    expect(parsePhotoStudioContextEvent(PHOTO_STUDIO_SHELTER_EVENT, null, 1000)).toBeNull();
+    expect(parsePhotoStudioContextEvent(PHOTO_STUDIO_FAUNA_EVENT, {}, 1000)).toBeNull();
+
+    expect(flightSet && faunaSet && shelterSet).toBeTruthy();
+    if (flightSet && faunaSet && shelterSet) {
+      let tags = applyPhotoStudioContextUpdate([], flightSet, 2500);
+      tags = applyPhotoStudioContextUpdate(tags, faunaSet, 2500);
+      tags = applyPhotoStudioContextUpdate(tags, shelterSet, 2500);
+      expect(getPhotoStudioContextBadges(tags)).toEqual([
+        'Hearth Shelter',
+        'Fauna: Sky Heron',
+        'Orbital Handoff',
+      ]);
+      expect(
+        getPhotoStudioContextBadges(
+          prunePhotoStudioContextTags(tags, 2000 + PHOTO_STUDIO_FAUNA_TTL_MS),
+        ),
+      ).toEqual(['Hearth Shelter', 'Orbital Handoff']);
+    }
+
+    // Option B badge normalization across even `bands: 6` and odd `bands: 3`.
+    const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
+    for (const bands of [6, 3]) {
+      const optB = { ...baseSpec, ends: 'caps' as const, bands, circumferenceM: 24_000 };
+      expect(resolveOptionBStripBadge(optB, { ts0: 0, s: 1000, u: 0, h: 0 })).toEqual({
+        kind: 'land',
+        label: 'Land Strip (3L+3W)',
+        stripLabel: 'Land Strip 1/3',
+      });
+      expect(resolveOptionBStripBadge(optB, { ts0: 0, s: 5000, u: 0, h: 0 })).toEqual({
+        kind: 'window',
+        label: 'Glass Bay (3L+3W)',
+        stripLabel: 'Window Strip 1/3',
+      });
+    }
+    expect(
+      resolveOptionBStripBadge({ ...baseSpec, ends: 'rim' }, { ts0: 0, s: 0, u: 0, h: 0 }),
+    ).toBeNull();
+
+    // Live controller integration: Option B badge, bubbling doc->win dedup, 30s fauna TTL,
+    // shot card Context line, onRingChange reset, Clean View body.aw-clean & forced-colors CSS, stop() detach.
+    let nowMs = 5000;
+    const fake = makeFakeApp({
+      ends: 'caps',
+      bands: 3,
+      s: 1000,
+      h: 240,
+      generator: 'mangrove-deltas-v1',
+    });
+    const dom = makeStubDom('/r/amber-hollow');
+    const ctrl = attachPhotoStudio(fake.app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      nowMs: () => nowMs,
+    });
+
+    const contextBar = dom.createdNodes.find((n) => n.dataset.psContextBar === 'true');
+    const shelterChip = dom.createdNodes.find((n) => n.dataset.psContextChip === 'shelter');
+    const faunaChip = dom.createdNodes.find((n) => n.dataset.psContextChip === 'fauna');
+    const flightChip = dom.createdNodes.find((n) => n.dataset.psContextChip === 'flight');
+    const stampPreview = dom.createdNodes.find((n) => n.dataset.psStampPreview === 'true');
+
+    expect(contextBar?.hidden).toBe(false);
+    expect(shelterChip?.hidden).toBe(true);
+    expect(fake.ringListenerCount).toBe(1);
+
+    // Bubbling doc->win events processed once via WeakSet<Event>; win-only event also captured.
+    dom.dispatchDocEvent(
+      PHOTO_STUDIO_SHELTER_EVENT,
+      { enclosureFactor: 0.9, hearthActive: true },
+      true,
+    );
+    dom.dispatchDocEvent(
+      PHOTO_STUDIO_FAUNA_EVENT,
+      { speciesId: 'glider-flock', callKind: 'duet' },
+      true,
+    );
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, {
+      regime: 'exosphere-rcs',
+      rcsAuthority: 0.8,
+    });
+
+    expect(ctrl.getContextBadges()).toEqual([
+      'Hearth Shelter',
+      'Fauna: Glider Flock',
+      'RCS Exosphere',
+    ]);
+    expect(shelterChip?.hidden).toBe(false);
+    expect(shelterChip?.textContent).toBe('Hearth Shelter');
+    expect(faunaChip?.textContent).toBe('Fauna: Glider Flock');
+    expect(flightChip?.textContent).toBe('RCS Exosphere');
+    expect(stampPreview?.textContent).toContain(
+      'Hearth Shelter · Fauna: Glider Flock · RCS Exosphere',
+    );
+
+    const stamp = ctrl.getPostcardStamp();
+    expect(stamp.stripKind).toBe('land');
+    expect(stamp.contextBadges).toEqual(['Hearth Shelter', 'Fauna: Glider Flock', 'RCS Exosphere']);
+    const shotCard = ctrl.getShotCardText();
+    expect(shotCard).toContain(
+      'Context: Hearth Shelter · Fauna: Glider Flock · RCS Exosphere\nLink:',
+    );
+
+    // Advance past 30 s fauna TTL -> fauna badge expires cleanly while shelter & flight persist.
+    nowMs += PHOTO_STUDIO_FAUNA_TTL_MS;
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter', 'RCS Exosphere']);
+
+    // Live #3410 regime transition: orbital-handoff -> stratosphere-blend -> oneill-axial-lowg -> surface-aero clears flight badge cleanly.
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, {
+      regime: 'orbital-handoff',
+      orbitalHandoffReady: true,
+    });
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter', 'Orbital Handoff']);
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, {
+      regime: 'stratosphere-blend',
+      rcsAuthority: 0.2,
+    });
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter', 'Aero/RCS Blend']);
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, { regime: 'oneill-axial-lowg' });
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter', 'Axial Low-G']);
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, { regime: 'surface-aero' });
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter']);
+    expect(flightChip?.hidden).toBe(true);
+
+    // Ring switch to Open Ring clears all context badges & hides context bar cleanly.
+    fake.switchRing({ ...baseSpec, ends: 'rim', generator: 'obsidian-steppes-v1' });
+    expect(ctrl.getContextBadges()).toEqual([]);
+    expect(contextBar?.hidden).toBe(true);
+    expect(shelterChip?.hidden).toBe(true);
+    expect(ctrl.getShotCardText()).not.toContain('Context:');
+
+    // Clean View `body.aw-clean` hotkey guard + plain KeyH bubble + forced-colors parity.
+    dom.setHasBodyClean(true);
+    expect(
+      shouldIgnorePhotoStudioHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 57,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'Digit9',
+          target: null,
+        } as unknown as KeyboardEvent,
+        dom.doc as unknown as Document,
+      ),
+    ).toBe(true);
+    dom.setHasBodyClean(false);
+
+    const dockNode = dom.createdNodes.find((n) => n.className === 'aw-ps-dock');
+    let keyHStopped = false;
+    dockNode?.dispatch('keydown', {
+      code: 'KeyH',
+      altKey: false,
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      stopPropagation() {
+        keyHStopped = true;
+      },
+    });
+    expect(keyHStopped).toBe(false);
+
+    expect(PHOTO_STUDIO_CSS).toContain('body.aw-clean .aw-ps-dock');
+    expect(PHOTO_STUDIO_CSS).toContain('body.aw-clean .aw-ps-stage');
+    expect(PHOTO_STUDIO_CSS).toContain('.aw-ps-trigger:disabled');
+    expect(PHOTO_STUDIO_CSS).toContain('.aw-ps-primary:disabled');
+    expect(PHOTO_STUDIO_CSS).toContain('.aw-ps-btn[aria-pressed="true"]:focus-visible');
+    expect(PHOTO_STUDIO_CSS).toContain('color: inherit;');
+    expect(PHOTO_STUDIO_CSS).not.toContain('!important');
+
+    // Full stop() detaches ALL doc & win context listeners + onRingChange cleanly.
+    ctrl.stop();
+    expect(fake.ringListenerCount).toBe(0);
+    for (const evType of PHOTO_STUDIO_CONTEXT_EVENTS) {
+      expect(dom.docListeners.get(evType)?.size ?? 0).toBe(0);
+      expect(dom.winListeners.get(evType)?.size ?? 0).toBe(0);
+    }
   });
 });

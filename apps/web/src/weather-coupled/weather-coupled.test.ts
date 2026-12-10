@@ -2,7 +2,7 @@
 import type { RenderPass, RingSpec, WorkerScope } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import { ringContext } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import weatherCoupledFlag, { WEATHER_COUPLED_FLAG } from '../flags/weather-coupled.ts';
 import { buildRing } from '../world.ts';
@@ -116,8 +116,17 @@ describe('web weather-coupled flag & living storms runtime', () => {
       fn({ data: { [WEATHER_COUPLED_PORT_FLAG]: true, port: ch.port2 } } as MessageEvent);
     }
     const sender = createWeatherCoupledRenderSender(ch.port1);
-    sender.send(rk, clean as WeatherCoupledSample);
-    await new Promise((r) => setTimeout(r, 15));
+    let delivered = false;
+    const onMessage = (): void => {
+      delivered = true;
+    };
+    ch.port2.addEventListener('message', onMessage, { once: true });
+    try {
+      sender.send(rk, clean as WeatherCoupledSample);
+      await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+    } finally {
+      ch.port2.removeEventListener('message', onMessage);
+    }
 
     expect(seenEnabled.at(-1)).toBe(true);
     expect(seenSamples.at(-1)?.stormAzRad).toBeCloseTo(1.25, 5);

@@ -432,4 +432,66 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(withoutF16.skyConsts).toHaveLength(4);
     expect(withoutF16.skyConsts.every((c) => c.HSKY_IS_CAPPED === 0)).toBe(true);
   });
+
+  it('parallelizes MultiScatter 64-dir reduction, gates HIFI_APPLY_HW_DEPTH, and skips inner arch shading on transparent window strips (#736)', async () => {
+    expect(HIFI_MS_SHADER_WGSL).toContain('@compute @workgroup_size(64, 1, 1)');
+    expect(HIFI_MS_SHADER_WGSL).toContain('workgroupBarrier();');
+    expect(applyWgsl).toContain('override HIFI_APPLY_HW_DEPTH: bool = false;');
+    expect(applyWgsl).toContain('if (!HIFI_APPLY_HW_DEPTH && depth <= 0.0)');
+    expect(hifiSkyWgsl).toContain('if (fract(fract(sNorm) * bandPairs) < 0.5)');
+
+    stubWebGpuGlobals();
+    const dispatches: Array<[number, number, number]> = [];
+    const device = {
+      createBuffer: ({ label }: { label?: string }) => ({ label, destroy() {} }),
+      createTexture: ({ label }: { label?: string }) => ({
+        label,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async ({ label }: { label?: string }) => ({ label }),
+      queue: { writeBuffer() {}, onSubmittedWorkDone: async () => {} },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = new AtmosphereHifiPass();
+    await pass.init(device, ring);
+    const ctx = {
+      device,
+      encoder: {
+        beginComputePass() {
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups(x: number, y = 1, z = 1) {
+              dispatches.push([x, y, z]);
+            },
+            end() {},
+          };
+        },
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high' as const,
+      timeS: 1,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+      view: emptyViewState(),
+      ring,
+    } as unknown as FrameContext;
+    pass.encode(ctx);
+    // Index 0 = transmittance (32x8), index 1 = multi-scatter (32x32 workgroups of 64 dirs).
+    expect(dispatches[1]).toEqual([32, 32, 1]);
+    pass.destroy();
+  });
 });

@@ -28,10 +28,10 @@ struct SummitAlpenglowInstance {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  // x: u (0..1), y: v (0 = top halo -> 1 = lower shoulder), z: glowScale, w: crimsonMix
-  @location(0) uvGlowMix: savec4,
-  // x: phase01, y: sunSideBias (-1..1), z: prominence01, w: reserved
-  @location(1) @interpolate(flat) haloInfo: savec4,
+  // x: u (0..1), y: v (0 = top crest -> 1 = lower shoulder)
+  @location(0) uvCoord: vec2<saf16>,
+  // x: glowScale * 0.58, y: crimsonMix, z: phase01, w: sunSideBias (-1..1)
+  @location(1) @interpolate(flat) summitMeta: savec4,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -92,61 +92,62 @@ fn vs(
   // Project horizontal sun direction onto billboard right axis so sunlit flank glows warmest.
   let sunSideBias = clamp(sa.sunDir.x * rightS + sa.sunDir.y * rightU, -1.0, 1.0);
   let glowScale = sa.params.z * distFade * (0.55 + 0.45 * prom01);
+  if (glowScale <= 0.002) {
+    var emptyOut: VOut;
+    emptyOut.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return emptyOut;
+  }
   let crimsonMix = clamp(s.tintMeta.x * 0.55 + sa.params.w * 0.55, 0.0, 1.0);
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.uvGlowMix = savec4(saf16(u), saf16(v), saf16(glowScale), saf16(crimsonMix));
-  out.haloInfo = savec4(saf16(phase01), saf16(sunSideBias), saf16(prom01), saf16(0.0));
+  out.uvCoord = vec2<saf16>(saf16(u), saf16(v));
+  out.summitMeta = savec4(
+    saf16(glowScale * 0.58),
+    saf16(crimsonMix),
+    saf16(phase01),
+    saf16(sunSideBias),
+  );
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let u = f32(in.uvGlowMix.x);
-  let v = f32(in.uvGlowMix.y);
-  let glowScale = f32(in.uvGlowMix.z);
-  let crimsonMix = f32(in.uvGlowMix.w);
-  let phase01 = f32(in.haloInfo.x);
-  let sunSideBias = f32(in.haloInfo.y);
+  let u = f32(in.uvCoord.x);
+  let v = f32(in.uvCoord.y);
+  let scaleGlow = f32(in.summitMeta.x);
+  let crimsonMix = f32(in.summitMeta.y);
+  let phase01 = f32(in.summitMeta.z);
+  let sunSideBias = f32(in.summitMeta.w);
 
-  if (glowScale <= 0.002) {
-    discard;
-  }
-
-  // Smooth quad-edge mask so billboard corners never show.
-  let edgeU = smoothstep(0.0, 0.24, u) * (1.0 - smoothstep(0.76, 1.0, u));
-  let edgeV = smoothstep(0.0, 0.22, v) * (1.0 - smoothstep(0.78, 1.0, v));
-  let edgeMask = edgeU * edgeV;
-  if (edgeMask <= 0.003) {
-    discard;
-  }
+  // Folded symmetric edge mask preserving exact 4-corner smoothstep fade without discard.
+  let edgeMask = smoothstep(0.0, 0.24, min(u, 1.0 - u)) * smoothstep(0.0, 0.22, min(v, 1.0 - v));
 
   // Soft elliptical alpenglow veil biased subtly toward the sunlit ridge flank.
-  let sunShift = sunSideBias * 0.12;
-  let dx = (u - (0.5 + sunShift)) * 2.1;
+  let dx = (u - (0.5 + sunSideBias * 0.12)) * 2.1;
   let dy = (v - 0.52) * 2.3;
   let r2 = dx * dx + dy * dy;
-  let haloCore = 1.0 / (1.0 + 2.4 * r2 + 1.8 * r2 * r2);
+  let crestCore = 1.0 / (1.0 + 2.4 * r2 + 1.8 * r2 * r2);
 
   // Serene twilight atmospheric veil shimmer (0 motion when animTimeS == 0 under reducedMotion).
   let animT = sa.params.x;
-  let waveA = 0.5 + 0.5 * sin((u * 3.2 + phase01) * SA_TAU - animT * 0.22 + v * 2.4);
-  let waveB = 0.5 + 0.5 * sin((u * 5.4 - phase01 * 1.4) * SA_TAU + animT * 0.16 - v * 3.1);
-  let veilMod = 0.72 + 0.28 * (0.6 * waveA + 0.4 * waveB);
+  let cyc = vec2<f32>(
+    u * 3.2 + phase01 - animT * (0.22 / SA_TAU) + v * (2.4 / SA_TAU),
+    u * 5.4 - phase01 * 1.4 + animT * (0.16 / SA_TAU) - v * (3.1 / SA_TAU),
+  );
+  let sTri = vec2<saf16>(4.0 * abs(fract(cyc - 0.25) - 0.5) - 1.0);
+  let sTri2 = sTri * sTri;
+  let sPoly = sTri * (saf16(1.5706268) + sTri2 * (saf16(-0.6432292) + sTri2 * saf16(0.0725924)));
+  let veilMod = 0.86 + f32(saf16(0.084) * sPoly.x + saf16(0.056) * sPoly.y);
 
   // Blend warm rose-coral upper crown with deeper crimson-rose twilight aura.
-  let flankWarmth = clamp(0.5 + (u - 0.5) * sunSideBias * 0.9, 0.0, 1.0);
+  let flankWarmth = 0.5 + (u - 0.5) * sunSideBias * 0.9;
   let crownMix = clamp(crimsonMix * (0.65 + 0.35 * v) - 0.22 * flankWarmth, 0.0, 1.0);
   let tint = mix(sa.coralColor.rgb, sa.crimsonColor.rgb, crownMix);
 
-  let rawRgb = tint * haloCore * veilMod * edgeMask * glowScale * 0.58;
+  let rawRgb = tint * (crestCore * veilMod * edgeMask * scaleGlow);
   let clamped = min(rawRgb, vec3<f32>(sa.params.y));
 
-  let maxCh = max(clamped.r, max(clamped.g, clamped.b));
-  if (maxCh <= 0.0015) {
-    discard;
-  }
-
-  return vec4<f32>(clamped, 0.0);
+  let keep = max(clamped.r, max(clamped.g, clamped.b)) > 0.0015 && edgeMask > 0.003;
+  return vec4<f32>(select(vec3<f32>(0.0), clamped, keep), 0.0);
 }

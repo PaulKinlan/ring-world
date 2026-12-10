@@ -339,6 +339,8 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
       ['f16', ARCH_EARTHSHINE_SHADER_F16_WGSL],
     ] as const) {
       expect(wgsl).toContain('sceneDepth > 1e-6');
+      expect(wgsl).toContain('override AE_HW_DEPTH: bool = false;');
+      expect(wgsl).not.toContain('atan2(');
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');
@@ -394,6 +396,11 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
     expect(rwDepth.stats().sharedDraws).toBe(0);
     expect(rwDepth.stats().standaloneDraws).toBe(1);
     expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 960, 540]);
+
+    // Missing frameUniforms safely fast-skips as uninitialized with 0 draws.
+    pass.encode({ ...rwDepth.ctx, frameUniforms: undefined } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
 
     const cylCtx = makeMockCtx(cylinderRing(), view, { sharedMode: 'depthless' });
     pass.encode(cylCtx.ctx);

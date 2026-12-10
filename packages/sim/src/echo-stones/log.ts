@@ -35,6 +35,11 @@ import {
   type NearbyEchoStone,
   type PlaceEchoStoneRequest,
 } from './types.ts';
+import {
+  createEchoStoneSpatialBuffer,
+  type EchoStoneSpatialBuffer,
+  scanCachedEchoStonesNearby,
+} from './wasm/runtime.ts';
 
 const MAX_ECHO_COORD = 1e15;
 
@@ -261,6 +266,9 @@ export class RingEchoStoneLog {
   readonly #ops: EchoStoneOp[] = [];
   #nextSeq = 1;
   #dirty = false;
+  #spatialBuf: EchoStoneSpatialBuffer | null = null;
+  readonly #spatialRecords: EchoStoneRecord[] = [];
+  #spatialDirty = true;
 
   constructor(ringKey: RingKey) {
     this.ringKey = ringKey;
@@ -360,6 +368,7 @@ export class RingEchoStoneLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#spatialDirty = true;
     if (emitObs) {
       obs.count('echo_stones.place', 1);
       obs.event('echo_stones.place', { id, timbre, cadence, seq });
@@ -389,11 +398,40 @@ export class RingEchoStoneLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#spatialDirty = true;
     if (emitObs) {
       obs.count('echo_stones.remove', 1);
       obs.event('echo_stones.remove', { id, seq });
     }
     return cloneOp(op);
+  }
+
+  #syncSpatial(): EchoStoneSpatialBuffer {
+    const needed = Math.max(this.#stones.size, MAX_ECHO_STONES_PER_RING);
+    let buf = this.#spatialBuf;
+    if (!buf || buf.ts0.length < needed) {
+      buf = createEchoStoneSpatialBuffer(needed);
+      this.#spatialBuf = buf;
+      this.#spatialDirty = true;
+    }
+    if (this.#spatialDirty) {
+      let i = 0;
+      for (const rec of this.#stones.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#spatialRecords[i] = rec;
+        buf.ts0[i] = rec.pos.ts0;
+        buf.s[i] = rec.pos.s;
+        buf.u[i] = rec.pos.u;
+        buf.h[i] = rec.pos.h;
+        buf.createdSimS[i] = rec.createdSimS;
+        i++;
+      }
+      this.#spatialRecords.length = i;
+      buf.count = i;
+      buf.version++;
+      this.#spatialDirty = false;
+    }
+    return buf;
   }
 
   /**
@@ -424,17 +462,26 @@ export class RingEchoStoneLog {
     if (!normOrigin) return [];
 
     const limit = Math.floor(maxCount);
+    const buf = this.#syncSpatial();
+    const scan = scanCachedEchoStonesNearby(
+      buf,
+      normOrigin.ts0,
+      normOrigin.s,
+      normOrigin.u,
+      normOrigin.h,
+      C,
+      simTimeS,
+      maxDistM,
+      ECHO_STONE_WEATHERING_WINDOW_S,
+    );
     const out: NearbyEchoStone[] = [];
-    for (const rec of this.#stones.values()) {
-      const ds = deltaPosS(normOrigin, rec.pos, C);
-      const du = rec.pos.u - normOrigin.u;
-      const dh = rec.pos.h - normOrigin.h;
-      const distM = Math.hypot(ds, du, dh);
-      if (!Number.isFinite(distM) || distM > maxDistM) continue;
+    for (let k = 0; k < scan.count; k++) {
+      const rec = this.#spatialRecords[scan.indices[k] as number];
+      if (!rec) continue;
       out.push({
         stone: cloneRecord(rec),
-        distanceM: distM,
-        patina: computeEchoPatina(rec, simTimeS),
+        distanceM: scan.distancesM[k] as number,
+        patina: scan.patinas[k] as number,
       });
     }
     out.sort((a, b) => {
@@ -587,6 +634,7 @@ export class RingEchoStoneLog {
     }
     this.#nextSeq = Math.max(snap.nextSeq, maxSeq + 1);
     this.#dirty = false;
+    this.#spatialDirty = true;
     return true;
   }
 }

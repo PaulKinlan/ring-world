@@ -22,6 +22,8 @@ struct CirrusWispsUniforms {
 @group(0) @binding(1) var<uniform> cw: CirrusWispsUniforms;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
 
+override CW_HW_DEPTH: bool = false;
+
 const CW_INV_TWO_PI: f32 = 0.15915494309189535;
 
 struct VsOut {
@@ -37,8 +39,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   } else if (vid == 2u) {
     p = vec2<f32>(-1.0, 3.0);
   }
+  let depthDims = textureDimensions(depthTex, 0);
+  let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
   var out: VsOut;
-  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.pos = vec4<f32>(p, select(0.0, 2.0, depthTexMissing), 1.0);
   out.ndc = p;
   return out;
 }
@@ -119,12 +123,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     skyMask = smoothstep(0.02, 0.16, ray.z);
   }
 
-  // 2. Strictly open-sky reversed-Z depth gate: opaque foreground mountains/trees (`depth > 1e-6`) get exact 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex));
-  let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
-  let sceneDepth = textureLoad(depthTex, coord, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0);
+  // 2. Strictly open-sky reversed-Z depth gate: hardware Early-Z handles ro-depth when CW_HW_DEPTH is true.
+  if (!CW_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex));
+    let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
+    let sceneDepth = textureLoad(depthTex, coord, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
   let twilight = cw.sunDir.w;

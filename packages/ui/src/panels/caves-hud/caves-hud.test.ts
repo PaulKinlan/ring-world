@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CAVES_HUD_CSS } from './panel.ts';
 import {
   deriveCaveHazard,
   FLOODED_CHAMBER_THRESHOLD_M,
@@ -100,5 +101,23 @@ describe('ui-caves-hud sanitization, hazard derivation & formatting', () => {
     expect(formatCaveDepthReadout(poisoned)).toBe('Surface · 0 m');
     expect(formatShaftDistance(poisoned)).not.toContain('NaN');
     expect(formatChamberSummary(poisoned)).not.toContain('NaN');
+  });
+
+  it('includes zero-!important Clean View, #3053/#3088 HUD-yield, and complete forced-colors hover/disabled CSS rules', () => {
+    expect(CAVES_HUD_CSS).not.toContain('!important');
+    expect(CAVES_HUD_CSS).toContain(':focus-visible');
+    expect(CAVES_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(CAVES_HUD_CSS).toContain('html.aw-clean .aw-panel.aw-p-caves-hud');
+    expect(CAVES_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-caves-hud');
+    expect(CAVES_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-caves-hud');
+    expect(CAVES_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-caves-hud');
+    expect(CAVES_HUD_CSS).toContain('calc(100dvh - 328px)');
+    const fcBlock = CAVES_HUD_CSS.slice(CAVES_HUD_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('.aw-ui button.aw-ch-btn:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-ch-btn[aria-pressed="true"]:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-ch-btn:disabled');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

@@ -47,7 +47,6 @@ export const flag = LAGOON_SHAFTS_FLAG;
 export { LAGOON_SHAFTS_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
-const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
@@ -248,7 +247,7 @@ export class LagoonShaftsPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
@@ -345,6 +344,8 @@ export class LagoonShaftsPass implements RenderPass {
 
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
@@ -359,7 +360,8 @@ export class LagoonShaftsPass implements RenderPass {
       !ctx.colorView ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      !ctx.encoder ||
+      (!canCoalesce && typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -489,8 +491,7 @@ export class LagoonShaftsPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,

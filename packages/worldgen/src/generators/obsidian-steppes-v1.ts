@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalObsidianSteppesTileWasm } from './obsidian-steppes-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -254,6 +255,29 @@ function obsidianGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const platScaleU = platPeriod * invC;
   const riftCount = riftPeriodS(ctx);
   const baseRiftBedH = -clamp(amp * 0.048, 9.0, 26.0);
+
+  const wasmTile = evalObsidianSteppesTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    platPeriod,
+    riftCount,
+    baseRiftBedH,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
   const platSeed = (ctx.builderSeed + 503) >>> 0;
 
   const localOct =

@@ -1,6 +1,6 @@
 // Node unit & contract tests for `?flags=gegenschein`
 // (Nocturnal Deep-Sky Gegenschein Antisolar Counterglow, unused order 323 = PASS_ORDER.clouds + 13).
-import type { RingSpec, ViewState } from '@arcward/core';
+import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -394,5 +394,177 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
     // Real budget: <= 0.05 ms; CI 10x cap: 0.50 ms.
     console.info(`packGegenscheinInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
     expect(m.normalisedMs).toBeLessThan(0.5);
+  });
+
+  it('wires VERTEX|FRAGMENT depthTex BGL, pure-f32 fallback + GG_HW_DEPTH Early-Z, sequential init abort, 5-arg viewports, pre-write guards, and throw cleanup', async () => {
+    expect(GEGENSCHEIN_SHADER_WGSL).not.toContain('enable f16;');
+    expect(GEGENSCHEIN_SHADER_WGSL).toContain('override GG_HW_DEPTH: bool = false;');
+    expect(GEGENSCHEIN_SHADER_WGSL).toContain('textureDimensions(depthTex, 0)');
+    expect(GEGENSCHEIN_SHADER_F16_WGSL).toContain('enable f16;');
+
+    const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    let writeCount = 0;
+    let lastPassDesc: GPURenderPassDescriptor | null = null;
+    const readPassDesc = () => lastPassDesc as GPURenderPassDescriptor | null;
+    let rpViewport: number[] | null = null;
+    let rpScissor: number[] | null = null;
+    let rpEndCount = 0;
+    let throwOnDraw = false;
+    let drawnPipe: GPURenderPipeline | null = null;
+    const readDrawnLabel = () => (drawnPipe as GPURenderPipeline | null)?.label;
+
+    const rpEnc = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        rpViewport = [x, y, w, h];
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        rpScissor = [x, y, w, h];
+      },
+      setPipeline(p: GPURenderPipeline) {
+        drawnPipe = p;
+      },
+      setBindGroup() {},
+      draw() {
+        if (throwOnDraw) throw new Error('boom-gg-draw');
+      },
+      end() {
+        rpEndCount++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const pendingResolves: Array<(p: GPURenderPipeline) => void> = [];
+    let deferAsync = false;
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule() {
+        return {} as GPUShaderModule;
+      },
+      createBindGroupLayout(d: GPUBindGroupLayoutDescriptor) {
+        bglEntries.push([...d.entries]);
+        return {} as GPUBindGroupLayout;
+      },
+      createPipelineLayout() {
+        return {} as GPUPipelineLayout;
+      },
+      createRenderPipelineAsync(d: GPURenderPipelineDescriptor) {
+        pipeDescs.push(d);
+        if (deferAsync) {
+          return new Promise<GPURenderPipeline>((resolve) => {
+            pendingResolves.push(resolve);
+          });
+        }
+        return Promise.resolve({ label: d.label } as unknown as GPURenderPipeline);
+      },
+      createBuffer() {
+        return { destroy() {} } as unknown as GPUBuffer;
+      },
+      createBindGroup() {
+        return {} as GPUBindGroup;
+      },
+      queue: {
+        writeBuffer() {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createGegenscheinPass();
+    await pass.init(device);
+    expect(pass.usingF16).toBe(true);
+    expect(bglEntries).toHaveLength(1);
+    expect((bglEntries[0]?.find((e) => e.binding === 2)?.visibility ?? 0) & 0x3).toBe(0x3);
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.vertex.constants).toEqual({ GG_HW_DEPTH: 0 });
+    expect(pipeDescs[1]?.vertex.constants).toEqual({ GG_HW_DEPTH: 1 });
+    expect(pipeDescs[1]?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(pipeDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+
+    const ring = openRingSpec();
+    pass.setRing(ring);
+    const antiAim: readonly [number, number, number] = [Math.cos(0.35), 0, Math.sin(0.35)];
+    pass.setDebugOverride({ sunElevRad: -0.35, antiSunDir: antiAim, timeS: 100 });
+
+    const baseCtx = {
+      ring,
+      view: nightView(),
+      width: 640,
+      height: 360,
+      timeS: 100,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass(d: GPURenderPassDescriptor) {
+          lastPassDesc = d;
+          return rpEnc;
+        },
+      } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 320, internalHeight: 180 },
+    } as unknown as FrameContext;
+
+    pass.encode(baseCtx);
+    expect(readDrawnLabel()).toBe('gegenschein (ro-depth)');
+    expect(rpViewport).toEqual([0, 0, 320, 180]);
+    expect(rpScissor).toEqual([0, 0, 320, 180]);
+    const descAfterDraw = readPassDesc();
+    expect(descAfterDraw?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(
+      (descAfterDraw?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
+    ).toBeUndefined();
+    expect(descAfterDraw?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Invalid internal dims fall back cleanly to 640x360 standalone & coalesced without colorView
+    pass.encode({ ...baseCtx, targets: { internalWidth: Number.NaN, internalHeight: 0 } } as never);
+    expect(rpViewport).toEqual([0, 0, 640, 360]);
+
+    let sharedVp: number[] | null = null;
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined,
+      targets: { internalWidth: 0, internalHeight: Number.NaN },
+      sharedColorPass: {
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport(x: number, y: number, w: number, h: number) {
+            sharedVp = [x, y, w, h];
+          },
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+        },
+      },
+    } as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedVp).toEqual([0, 0, 640, 360]);
+
+    const writesBeforeGuard = writeCount;
+    pass.encode({ ...baseCtx, frameUniforms: undefined } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...baseCtx, colorView: undefined } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...baseCtx, encoder: {} } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(writesBeforeGuard);
+
+    throwOnDraw = true;
+    const endsBefore = rpEndCount;
+    expect(() => pass.encode(baseCtx)).toThrow('boom-gg-draw');
+    expect(rpEndCount).toBe(endsBefore + 1);
+    const descAfterThrow = readPassDesc();
+    expect(
+      (descAfterThrow?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
+    ).toBeUndefined();
+    expect(descAfterThrow?.depthStencilAttachment?.view).toBeUndefined();
+
+    deferAsync = true;
+    const countBeforeAbort = pipeDescs.length;
+    const pAbort = pass.init(device);
+    pass.destroy();
+    pendingResolves.shift()?.({ label: 'stale' } as unknown as GPURenderPipeline);
+    await pAbort;
+    expect(pipeDescs.length).toBe(countBeforeAbort + 1);
   });
 });

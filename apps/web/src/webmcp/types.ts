@@ -241,6 +241,51 @@ export interface WebMcpWeatherTelemetry {
   readonly forecastSummary: string;
 }
 
+export interface WebMcpLiveActivitySnapshot {
+  readonly shelter: {
+    readonly enclosed: boolean;
+    readonly hearthLit: boolean;
+    readonly pressurized: boolean;
+    readonly enclosure: number;
+  } | null;
+  readonly flight: {
+    readonly regime:
+      | 'surface-aero'
+      | 'stratosphere-blend'
+      | 'exosphere-rcs'
+      | 'orbital-handoff'
+      | 'oneill-axial-lowg';
+    readonly altitudeM: number;
+    readonly rcsAuthority: number;
+    readonly orbitalHandoffReady: boolean;
+    readonly overOptionBWindow: boolean;
+  } | null;
+  readonly transit: {
+    readonly phase: 'boarding' | 'tube-cruise' | 'rim-ascend' | 'rim-cruise' | 'arriving';
+    readonly toName: string;
+    readonly speedKms: number;
+  } | null;
+  readonly digging: {
+    readonly stratum: string;
+    readonly excavatedVolumeM3: number;
+    readonly depthBelowSurfaceM: number;
+  } | null;
+  readonly systemSpace: {
+    readonly active: boolean;
+    readonly launchArcProgress: number;
+    readonly gateApproach01: number;
+    readonly mirrorDeploy: number;
+  } | null;
+  readonly sharedWorld: {
+    readonly sharedMode: boolean;
+    readonly ringKey: string;
+    readonly activeRegionCount: number;
+    readonly handoffCount: number;
+    readonly rollbackCount: number;
+    readonly online: boolean;
+  } | null;
+}
+
 export interface WebMcpEnvironmentTelemetryResponse {
   readonly ring: string;
   readonly pos: RingPos;
@@ -249,6 +294,7 @@ export interface WebMcpEnvironmentTelemetryResponse {
   readonly habitat: WebMcpHabitatInfo;
   readonly solar: WebMcpSolarTelemetry;
   readonly weather: WebMcpWeatherTelemetry | null;
+  readonly liveActivity?: WebMcpLiveActivitySnapshot;
   readonly activeFlags: readonly string[];
 }
 

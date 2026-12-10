@@ -7,8 +7,16 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type BuildingAudioCreator, createBuildingAudioBridge } from './audio.ts';
 import {
+  BUILDING_BIOME_HINTS,
+  BUILDING_HINT_GENERATORS,
+  type BuildingBiomeMaterialHint,
+  resolveBuildingBiomeMaterialHint,
+} from './biome-hints.ts';
+import {
   BUILDING_ENCLOSURE_EVENT,
   type BuildingEnclosureDetail,
+  type BuildingOptionBStripInfo,
+  classifyBuildingOptionBStrip,
   evaluateBuildingEnclosure,
   isBuildingPosOnOptionBWindow,
   validateBuildingPlacement,
@@ -34,6 +42,140 @@ import {
   snapBuildingGridPos,
 } from './types.ts';
 
+export {
+  BUILDING_BIOME_HINTS,
+  BUILDING_HINT_GENERATORS,
+  type BuildingBiomeMaterialHint,
+  type BuildingOptionBStripInfo,
+  classifyBuildingOptionBStrip,
+  resolveBuildingBiomeMaterialHint,
+};
+
+/** Style element id for the in-panel Building v3 biome material & Option B anchor strip. */
+export const BUILDING_V3_STYLE_ID = 'aw-building-v3-styles';
+
+/** Ref-counted in-panel CSS (zero floating HUD pills, zero `!important`, full forced-colors & Clean View parity). */
+export const BUILDING_V3_CSS = `
+.aw-bld-v3-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  margin-top: 0.44rem;
+  padding: 0.36rem 0.52rem;
+  border-radius: 0.44rem;
+  border: 1px solid #3c5476;
+  background: #131c2e;
+  color: #e6eefb;
+  font-size: 0.72em;
+  line-height: 1.35;
+}
+.aw-bld-v3-hint[hidden],
+html.aw-clean .aw-bld-v3-hint,
+body.aw-clean .aw-bld-v3-hint,
+.aw-ui.aw-clean .aw-bld-v3-hint,
+body:has(.aw-ui.aw-clean) .aw-bld-v3-hint {
+  display: none;
+}
+.aw-bld-v3-hint[data-glass-blocked="true"] {
+  border-color: #67e8f9;
+  background: #0f2536;
+  color: #e9fbff;
+}
+.aw-bld-v3-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem;
+}
+.aw-bld-v3-biome {
+  font-weight: 700;
+  color: #93e5ff;
+}
+.aw-bld-v3-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.42rem;
+  border-radius: 999px;
+  border: 1px solid #4c6487;
+  background: #182338;
+  color: #f4f7fc;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.aw-bld-v3-hint[data-glass-blocked="true"] .aw-bld-v3-badge {
+  border-color: #67e8f9;
+  background: #0d3b4c;
+  color: #b8f3ff;
+}
+.aw-bld-v3-copy {
+  color: #cbd7ea;
+}
+@media (forced-colors: active) {
+  .aw-bld-v3-hint,
+  .aw-bld-v3-hint[data-glass-blocked="true"] {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    forced-color-adjust: auto;
+  }
+  .aw-bld-v3-biome,
+  .aw-bld-v3-copy {
+    color: CanvasText;
+  }
+  .aw-bld-v3-badge {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-bld-v3-hint[data-glass-blocked="true"] .aw-bld-v3-badge {
+    background: Canvas;
+    color: Highlight;
+    border: 1px solid Highlight;
+  }
+}
+`;
+
+const buildingV3StyleRefCount = new WeakMap<Document, number>();
+
+function acquireBuildingV3Styles(doc: Document | undefined): void {
+  if (!doc) return;
+  const prev = buildingV3StyleRefCount.get(doc) ?? 0;
+  buildingV3StyleRefCount.set(doc, prev + 1);
+  if (prev > 0) return;
+  if (typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') return;
+  try {
+    if (doc.getElementById(BUILDING_V3_STYLE_ID)) return;
+    const style = doc.createElement('style');
+    style.id = BUILDING_V3_STYLE_ID;
+    style.textContent = BUILDING_V3_CSS;
+    const host = doc.head ?? doc.documentElement;
+    host?.appendChild?.(style);
+  } catch {
+    // Isolate style injection errors on minimal document stubs.
+  }
+}
+
+function releaseBuildingV3Styles(doc: Document | undefined): void {
+  if (!doc) return;
+  const count = buildingV3StyleRefCount.get(doc) ?? 0;
+  if (count <= 0) return;
+  const next = count - 1;
+  if (next > 0) {
+    buildingV3StyleRefCount.set(doc, next);
+    return;
+  }
+  buildingV3StyleRefCount.delete(doc);
+  if (typeof doc.getElementById !== 'function') return;
+  try {
+    doc.getElementById(BUILDING_V3_STYLE_ID)?.remove?.();
+  } catch {
+    // Isolate teardown errors on minimal document stubs.
+  }
+}
+
+const NO_ACTIVE_DOC = { activeElement: null } as const;
+
 const SHELTER_GROUP_RADIUS_M = 14;
 const REMOVE_MAX_RADIUS_M = 16;
 const DEG_TO_RAD = Math.PI / 180;
@@ -42,6 +184,8 @@ export interface BuildingBridgeController {
   readonly panelOpen: boolean;
   getState(): BuildingStateSnapshot;
   getEnclosure(): BuildingEnclosureDetail;
+  getBiomeHint(): BuildingBiomeMaterialHint;
+  getStripInfo(): BuildingOptionBStripInfo;
   placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number): boolean;
   packNow(): BuildingPartInstanceBuffer;
   setPanelOpen(open: boolean): void;
@@ -67,7 +211,29 @@ function isReducedMotionPreferred(win: Window | undefined): boolean {
   }
 }
 
-/** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs, dialogs, and `.aw-clean`. */
+function isBuildingCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc || typeof doc !== 'object') return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors on incomplete document stubs.
+  }
+  try {
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors on incomplete document stubs.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
+  }
+  return false;
+}
+
+/** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs (`NO_ACTIVE_DOC`), dialogs, and `.aw-clean` (`html`/`body`/`.aw-ui`). */
 export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
@@ -80,17 +246,17 @@ export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boo
       pathTarget = undefined;
     }
   }
-  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc?.activeElement)) {
+  if (
+    isEditableKeyTarget(pathTarget ?? e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc?.activeElement, NO_ACTIVE_DOC)
+  ) {
     return true;
   }
   if (hasOpenModalDialog(doc)) return true;
-  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (isBuildingCleanViewActive(doc)) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
-      if (
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
-        doc.querySelector('.aw-ui.aw-clean') !== null
-      ) {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) {
         return true;
       }
     } catch {
@@ -100,25 +266,22 @@ export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boo
   return false;
 }
 
-/** Guards capture-phase `Escape` close against IME, modifiers, repeat, editable targets, foreign modals & Clean View. */
+/** Guards capture-phase `Escape` close against IME, modifiers, repeat, editable targets (`NO_ACTIVE_DOC`), foreign modals & Clean View (`html`/`body`/`.aw-ui`). */
 export function shouldCloseBuildingOnEscape(e: KeyboardEvent, doc: Document): boolean {
   if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (e.code !== 'Escape' && e.key !== 'Escape') return false;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
-  if (isEditableKeyTarget(e, doc)) return false;
-  if (hasOpenModalDialog(doc)) return false;
   if (
-    doc?.documentElement?.classList?.contains?.('aw-clean') ||
-    doc?.body?.classList?.contains?.('aw-clean')
+    isEditableKeyTarget(e, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc?.activeElement, NO_ACTIVE_DOC)
   ) {
     return false;
   }
+  if (hasOpenModalDialog(doc)) return false;
+  if (isBuildingCleanViewActive(doc)) return false;
   if (typeof doc?.querySelector === 'function') {
     try {
-      if (
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
-        doc.querySelector('.aw-ui.aw-clean') !== null
-      ) {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) {
         return false;
       }
     } catch {
@@ -293,6 +456,7 @@ export function attachBuildingBridge(
 ): BuildingBridgeController {
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  acquireBuildingV3Styles(doc);
   const store = opts.store ?? createBrowserBuildingStore();
   const audioBridge = createBuildingAudioBridge({
     doc,
@@ -333,6 +497,77 @@ export function attachBuildingBridge(
     undefined,
     false,
   );
+  let lastBiomeHint: BuildingBiomeMaterialHint = resolveBuildingBiomeMaterialHint(currentSpec);
+  let lastStripInfo: BuildingOptionBStripInfo = classifyBuildingOptionBStrip(
+    currentSpec,
+    undefined,
+  );
+  let hintEl: HTMLDivElement | null = null;
+  let hintBiomeEl: HTMLSpanElement | null = null;
+  let hintBadgeEl: HTMLSpanElement | null = null;
+  let hintCopyEl: HTMLSpanElement | null = null;
+
+  function removeHintStrip(): void {
+    try {
+      hintEl?.remove?.();
+    } catch {
+      // Isolate DOM removal errors on stub documents.
+    }
+    hintEl = null;
+    hintBiomeEl = null;
+    hintBadgeEl = null;
+    hintCopyEl = null;
+  }
+
+  function syncHintStrip(): void {
+    if (stopped || !doc || !currentSpec || !panelOpen) {
+      if (hintEl) hintEl.hidden = true;
+      return;
+    }
+    if (typeof doc.querySelector !== 'function' || typeof doc.createElement !== 'function') return;
+    let panelEl: Element | null = null;
+    try {
+      panelEl = doc.querySelector('.aw-panel.aw-p-building');
+    } catch {
+      return;
+    }
+    if (!panelEl) return;
+
+    if (!hintEl || hintEl.parentNode !== panelEl) {
+      try {
+        const root = doc.createElement('div');
+        root.className = 'aw-bld-v3-hint';
+        root.setAttribute('data-building-v3-hint', 'true');
+        const head = doc.createElement('div');
+        head.className = 'aw-bld-v3-head';
+        const biome = doc.createElement('span');
+        biome.className = 'aw-bld-v3-biome';
+        const badge = doc.createElement('span');
+        badge.className = 'aw-bld-v3-badge';
+        head.appendChild(biome);
+        head.appendChild(badge);
+        const copy = doc.createElement('span');
+        copy.className = 'aw-bld-v3-copy';
+        root.appendChild(head);
+        root.appendChild(copy);
+        panelEl.appendChild(root);
+        hintEl = root;
+        hintBiomeEl = biome;
+        hintBadgeEl = badge;
+        hintCopyEl = copy;
+      } catch {
+        return;
+      }
+    }
+
+    if (!hintEl || !hintBiomeEl || !hintBadgeEl || !hintCopyEl) return;
+    hintEl.hidden = false;
+    hintEl.setAttribute('data-generator', lastBiomeHint.generator);
+    hintEl.setAttribute('data-glass-blocked', lastStripInfo.onOptionBWindow ? 'true' : 'false');
+    hintBiomeEl.textContent = `${lastBiomeHint.biomeName} · ${lastBiomeHint.recommendedMaterial}`;
+    hintBadgeEl.textContent = lastStripInfo.anchorLabel;
+    hintCopyEl.textContent = lastBiomeHint.materialHint;
+  }
 
   function packNow(): BuildingPartInstanceBuffer {
     const count = Math.min(BUILDING_MAX_PARTS, parts.length);
@@ -425,6 +660,8 @@ export function attachBuildingBridge(
     packNow();
 
     const { pos } = readLivePosAndYaw();
+    lastBiomeHint = resolveBuildingBiomeMaterialHint(currentSpec);
+    lastStripInfo = classifyBuildingOptionBStrip(currentSpec, pos);
     lastEnclosure = evaluateBuildingEnclosure(
       parts,
       shelter,
@@ -457,6 +694,7 @@ export function attachBuildingBridge(
       emitEvent(doc, BUILDING_HUD_EVENT, hud);
       emitEvent(doc, BUILDING_ENCLOSURE_EVENT, lastEnclosure);
     }
+    syncHintStrip();
   }
 
   function loadForRing(spec: RingSpec | undefined): void {
@@ -699,12 +937,16 @@ export function attachBuildingBridge(
     },
     getState: buildState,
     getEnclosure: () => lastEnclosure,
+    getBiomeHint: () => lastBiomeHint,
+    getStripInfo: () => lastStripInfo,
     placePartAt,
     packNow,
     setPanelOpen,
     stop() {
       if (stopped) return;
       stopped = true;
+      removeHintStrip();
+      releaseBuildingV3Styles(doc);
       offRing?.();
       try {
         audioBridge.stop();

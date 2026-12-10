@@ -1,0 +1,230 @@
+// Real Chromium 1440x900 DOM, 0-overlap, Clean View, IME/Escape & M5 excavation v3 test (#1329, #2219).
+import type { RingPos, RingSpec } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { baseHeightAt, ringContext } from '@arcward/worldgen';
+import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
+import type { App, AppRingUpdate } from '../app.ts';
+import {
+  attachDiggingBridge,
+  DIG_SALVAGE_YIELD_EVENT,
+  DIGGING_HUD_STYLE_ID,
+  type DiggingController,
+  type DigSalvageYieldDetail,
+} from './boot.ts';
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+let activeCtrl: DiggingController | null = null;
+
+afterEach(() => {
+  activeCtrl?.stop();
+  activeCtrl = null;
+  document.documentElement.classList.remove('aw-clean');
+  document.body.classList.remove('aw-clean');
+  document.body.replaceChildren();
+  document.getElementById(DIGGING_HUD_STYLE_ID)?.remove();
+});
+
+describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overlap & a11y (Chromium 1440x900)', () => {
+  it('toggles via Shift+Q, keeps 0 px overlap at 1440x900, protects Option B window bays, emits salvage yields & cleans up', async () => {
+    await page.viewport(1440, 900);
+
+    const base = ringSpecFromName('amber-hollow', { ringClass: 'bishop' }).spec;
+    const obsidianSpec: RingSpec = {
+      ...base,
+      name: 'obsidian-reach',
+      generator: 'obsidian-steppes-v1',
+    };
+    const oneillSpec: RingSpec = {
+      ...base,
+      name: 'island-three-banded',
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+
+    const obsCtx = ringContext(obsidianSpec);
+    const surfH = baseHeightAt(obsCtx, 2, 10, 0);
+    let currentSpec: RingSpec = obsidianSpec;
+    let currentPos: RingPos = { ts0: 2, s: 10, u: 0, h: surfH - 3.5 };
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+
+    const app = {
+      get spec() {
+        return currentSpec;
+      },
+      sim: {
+        on: () => () => {},
+        send: () => {},
+      } as unknown as App['sim'],
+      readLiveView: () => ({ pos: currentPos, look: [0, -0.4] as [number, number], tick: 0 }),
+      readCurrentView: () => ({
+        pos: currentPos,
+        look: [0, -0.4] as [number, number],
+        mode: 'walk' as const,
+        timeS: 0,
+        fov: 1,
+        groundH: surfH,
+        underwater: false,
+        inCave: false,
+      }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const salvageEvents: DigSalvageYieldDetail[] = [];
+    const onSalvage = (ev: Event) => {
+      salvageEvents.push((ev as CustomEvent<DigSalvageYieldDetail>).detail);
+    };
+    document.addEventListener(DIG_SALVAGE_YIELD_EVENT, onSalvage);
+    try {
+      activeCtrl = attachDiggingBridge(app, { mountHud: true });
+
+      const hud = document.querySelector<HTMLElement>('.aw-digging-hud');
+      expect(hud).not.toBeNull();
+      expect(hud?.hidden).toBe(true);
+      expect(document.getElementById(DIGGING_HUD_STYLE_ID)).not.toBeNull();
+
+      // Shift+Q opens panel cleanly
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'KeyQ', shiftKey: true, bubbles: true }),
+      );
+      expect(activeCtrl.panelOpen).toBe(true);
+      expect(hud?.hidden).toBe(false);
+
+      const strataEl = hud?.querySelector<HTMLElement>('[data-dig-strata="true"]');
+      expect(strataEl?.textContent).toContain('Obsidian Glass & Basalt');
+
+      // 0 px overlap at 1440x900 against top-left, compass, top-right, bottom-right, captions & toast
+      const fixtures: HTMLElement[] = [];
+      const mountFixed = (className: string, css: Partial<CSSStyleDeclaration>): HTMLElement => {
+        const el = document.createElement('div');
+        el.className = className;
+        el.style.position = 'fixed';
+        Object.assign(el.style, css);
+        document.body.appendChild(el);
+        fixtures.push(el);
+        return el;
+      };
+      try {
+        const topLeft = mountFixed('aw-top-left', {
+          top: '12px',
+          left: '12px',
+          width: '228px',
+          height: '270px',
+        });
+        const compass = mountFixed('aw-p-compass', {
+          top: '12px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: '320px',
+          height: '42px',
+        });
+        const bottomRight = mountFixed('aw-bottom-right', {
+          bottom: '12px',
+          right: '12px',
+          width: '170px',
+          height: '84px',
+        });
+        const captions = mountFixed('aw-p-audio-captions', {
+          bottom: '14px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: '320px',
+          height: '76px',
+        });
+        const toast = mountFixed('aw-toast aw-show', {
+          bottom: '110px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: '260px',
+          height: '36px',
+        });
+
+        const hudRect = (hud as HTMLElement).getBoundingClientRect();
+        for (const other of [topLeft, compass, bottomRight, captions, toast]) {
+          expect(rectsOverlap(hudRect, other.getBoundingClientRect())).toBe(false);
+        }
+      } finally {
+        for (const el of fixtures) el.remove();
+      }
+
+      // Solid-land dig emits exact DigSalvageYieldDetail on arcward:dig-salvage-yield
+      const dug = activeCtrl.applyOp(
+        { kind: 'dig', centre: currentPos, radiusM: 2.5, strength: 0.8 },
+        { ignoreCadence: true },
+      );
+      expect(dug.applied).toBe(true);
+      expect(salvageEvents).toHaveLength(1);
+      expect(salvageEvents[0]?.stratum).toBe('basalt');
+      expect(salvageEvents[0]?.basalt).toBeGreaterThan(0);
+
+      // Clean View (html.aw-clean & body.aw-clean) hides panel cleanly
+      document.documentElement.classList.add('aw-clean');
+      expect(getComputedStyle(hud as HTMLElement).display).toBe('none');
+      document.documentElement.classList.remove('aw-clean');
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(hud as HTMLElement).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+      expect(getComputedStyle(hud as HTMLElement).display).not.toBe('none');
+
+      // Ring swap to defaulted O'Neill Option B cylinder updates strata & refuses window bay dig
+      const glassS = oneillSpec.circumferenceM * (0.72 / 3);
+      currentSpec = oneillSpec;
+      currentPos = { ts0: Math.floor(glassS / 64), s: glassS % 64, u: 0, h: 12 };
+      for (const fn of ringListeners) {
+        fn({
+          spec: oneillSpec,
+          address: { ring: oneillSpec.name, overrides: {}, flags: ['digging'] },
+          spawn: currentPos,
+          look: [0, 0],
+          timeS: 0,
+          mode: 'walk',
+          fromClass: 'bishop',
+          toClass: 'oneill',
+          keepView: false,
+        } as unknown as AppRingUpdate);
+      }
+      expect(strataEl?.textContent).toContain('Option B 3L+3W Glass Guard');
+
+      const refused = activeCtrl.applyOp(
+        { kind: 'dig', centre: currentPos, radiusM: 2, strength: 0.75 },
+        { ignoreCadence: true },
+      );
+      expect(refused.applied).toBe(false);
+      expect(activeCtrl.getStats().lastMessage).toContain(
+        'Hull Glass Protected — Cannot Excavate Window Bay',
+      );
+
+      // Stacked modal <dialog open> prevents Escape close; plain Escape closes panel cleanly
+      const modal = document.createElement('dialog');
+      modal.setAttribute('open', '');
+      document.body.appendChild(modal);
+      try {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+        expect(activeCtrl.panelOpen).toBe(true);
+      } finally {
+        modal.remove();
+      }
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+      expect(activeCtrl.panelOpen).toBe(false);
+
+      // Clean stop removes HUD, aria-live node, stylesheet & ring listeners
+      activeCtrl.stop();
+      expect(document.querySelector('.aw-digging-hud')).toBeNull();
+      expect(document.querySelector('.aw-digging-live')).toBeNull();
+      expect(document.getElementById(DIGGING_HUD_STYLE_ID)).toBeNull();
+      expect(ringListeners.size).toBe(0);
+    } finally {
+      document.removeEventListener(DIG_SALVAGE_YIELD_EVENT, onSalvage);
+    }
+  });
+});

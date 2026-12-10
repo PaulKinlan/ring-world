@@ -2,9 +2,11 @@
 // (`?flags=galactic-rift`, unused order 382 = PASS_ORDER.clouds + 72).
 // Dual habitat support: Open rings AND O'Neill Option B 60-deg glass window strips
 // (analytic O(1) cylinder-barrel mask emitting exact 0 on land strips & end-caps BEFORE reading depthTex).
-// Fast galactic-latitude (`|galLat| > 0.34`) & open-ring horizon early-outs BEFORE reading depthTex.
-// Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6 -> 0` zero foreground terrain bleed).
-// Zero `pow`, zero derivatives, strictly `lo < hi` in `smoothstep`, `shader-f16` + `f32`.
+// Oriented screen-space galactic-band & open-ring horizon quad, optional HW Early-Z open-sky depth
+// gate (`GR_HW_DEPTH`), VS ray/dims/trig hoisting, trig-free core longitude differential, exp2(),
+// `shader-f16` + `f32`, zero `pow`, zero derivatives, and strictly `lo < hi` in `smoothstep`.
+
+override GR_HW_DEPTH: bool = false;
 
 struct GalacticRiftUniforms {
   camFwd:   vec4<f32>, // xyz = forward, w = tanHalfY
@@ -24,35 +26,109 @@ struct GalacticRiftUniforms {
 @group(0) @binding(2) var depthTex: texture_depth_2d;
 
 const GR_INV_TWO_PI: f32 = 0.15915494309189535;
+const GR_LOG2E: f32 = 1.4426950408889634;
+const GR_COS_CORE: f32 = 0.7960837985490559; // cos(0.65)
+const GR_SIN_CORE: f32 = 0.6051864057360395; // sin(0.65)
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) rawRay: vec3<f32>,
+  @location(1) @interpolate(flat) dimsMax: vec2<i32>,
+  @location(2) @interpolate(flat) vsConst: vec4<f32>, // x: extHi, y: validDims
+  @location(3) @interpolate(flat) seedTrig: vec4<f32>, // cos(sp), sin(sp), cos(0.6*sp), sin(0.6*sp)
 }
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-  var p = vec2<f32>(-1.0, -1.0);
-  if (vid == 1u) {
-    p = vec2<f32>(3.0, -1.0);
-  } else if (vid == 2u) {
-    p = vec2<f32>(-1.0, 3.0);
-  }
   var out: VsOut;
-  out.pos = vec4<f32>(p, 0.0, 1.0);
-  out.ndc = p;
+  let tx = gr.camRight.w;
+  let ty = gr.camFwd.w;
+  let rxVec = gr.camRight.xyz * tx;
+  let uyVec = gr.camUp.xyz * ty;
+  let fwd = gr.camFwd.xyz;
+
+  // Conservative screen-ray length bound across NDC [-1, 1]^2 (exact for orthonormal & skewed bases).
+  let maxRayLen = sqrt(
+    dot(fwd, fwd) +
+    dot(rxVec, rxVec) +
+    dot(uyVec, uyVec) +
+    2.0 * (abs(dot(fwd, rxVec)) + abs(dot(fwd, uyVec)) + abs(dot(rxVec, uyVec)))
+  );
+  let bound = 0.3405 * maxRayLen;
+  let p0 = dot(fwd, gr.galPole.xyz);
+  let px = dot(rxVec, gr.galPole.xyz);
+  let py = dot(uyVec, gr.galPole.xyz);
+  let gLen = sqrt(px * px + py * py);
+
+  var p: vec2<f32>;
+  if (gLen > 1e-5) {
+    let n = vec2<f32>(px, py) / gLen;
+    let t = vec2<f32>(-n.y, n.x);
+    let wLim = abs(n.x) + abs(n.y);
+    let wLo = max(-wLim, (-bound - p0) / gLen);
+    let wHi = min(wLim, (bound - p0) / gLen);
+    if (wLo >= wHi) {
+      out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      return out;
+    }
+    var sLo = -(abs(t.x) + abs(t.y));
+    var sHi = abs(t.x) + abs(t.y);
+    // For open rings (!isOptionB), clip tangent span against horizon ray.z >= -0.0205 * maxRayLen.
+    if (gr.camUp.w <= 0.5) {
+      let ptz = t.x * rxVec.z + t.y * uyVec.z;
+      let pnz = n.x * rxVec.z + n.y * uyVec.z;
+      let rhs = -0.0205 * maxRayLen - fwd.z - max(wLo * pnz, wHi * pnz);
+      if (abs(ptz) > 1e-5) {
+        if (ptz > 0.0) {
+          sLo = max(sLo, rhs / ptz);
+        } else {
+          sHi = min(sHi, rhs / ptz);
+        }
+        if (sLo >= sHi) {
+          out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+          return out;
+        }
+      } else if (rhs - abs(ptz) * max(abs(sLo), abs(sHi)) > 0.0) {
+        out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        return out;
+      }
+    }
+    var uv = vec2<f32>(-1.0, -1.0);
+    if (vid == 1u || vid == 2u || vid == 4u) {
+      uv.x = 1.0;
+    }
+    if (vid == 2u || vid == 4u || vid == 5u) {
+      uv.y = 1.0;
+    }
+    p = t * mix(sLo, sHi, uv.x * 0.5 + 0.5) + n * mix(wLo, wHi, uv.y * 0.5 + 0.5);
+  } else {
+    if (abs(p0) > bound || vid >= 3u) {
+      out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      return out;
+    }
+    p = vec2<f32>(select(-1.0, 3.0, vid == 1u), select(-1.0, 3.0, vid == 2u));
+  }
+
+  let dims = vec2<i32>(textureDimensions(depthTex));
+  let validDims = select(0.0, 1.0, dims.x > 0 && dims.y > 0);
+  out.dimsMax = max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0));
+  out.pos = vec4<f32>(p, select(0.0, 1e-6, GR_HW_DEPTH), 1.0);
+  out.rawRay = fwd + rxVec * p.x + uyVec * p.y;
+  let sp = gr.cyl1.z;
+  out.vsConst = vec4<f32>(0.03 + 0.14 * clamp(gr.cyl1.y, 0.0, 1.5), validDims, 0.0, 0.0);
+  out.seedTrig = vec4<f32>(cos(sp), sin(sp), cos(sp * 0.6), sin(sp * 0.6));
   return out;
 }
 
-fn grHash2(p: vec2<f32>) -> f32 {
+fn grHash2(p: vec2<f32>) -> gr_f {
   let h = dot(p, vec2<f32>(127.1, 311.7));
-  return fract(sin(h) * 43758.5453123);
+  return gr_f(fract(sin(h) * 43758.5453123));
 }
 
-fn grValueNoise(p: vec2<f32>) -> f32 {
+fn grValueNoise(p: vec2<f32>) -> gr_f {
   let i = floor(p);
-  let f = p - i;
-  let u = f * f * (3.0 - 2.0 * f);
+  let f = gr_vec2(p - i);
+  let u = f * f * (gr_f(3.0) - gr_f(2.0) * f);
   let a = grHash2(i);
   let b = grHash2(i + vec2<f32>(1.0, 0.0));
   let c = grHash2(i + vec2<f32>(0.0, 1.0));
@@ -60,11 +136,11 @@ fn grValueNoise(p: vec2<f32>) -> f32 {
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-fn grFbm(p: vec2<f32>) -> f32 {
+fn grFbm(p: vec2<f32>) -> gr_f {
   let n0 = grValueNoise(p);
   let n1 = grValueNoise(p * 2.07 + vec2<f32>(17.3, -9.1));
   let n2 = grValueNoise(p * 4.19 + vec2<f32>(-11.7, 23.4));
-  return n0 * 0.54 + n1 * 0.30 + n2 * 0.16;
+  return n0 * gr_f(0.54) + n1 * gr_f(0.30) + n2 * gr_f(0.16);
 }
 
 fn grWindowMask(sNorm: f32, bandPairs: f32) -> f32 {
@@ -105,22 +181,31 @@ fn grOptionBWindowFactor(dir: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  // Reconstruct unit view ray in Arcward left-handed camera-local frame.
-  let ray = normalize(
-    gr.camFwd.xyz
-      + gr.camRight.xyz * (in.ndc.x * gr.camRight.w)
-      + gr.camUp.xyz * (in.ndc.y * gr.camFwd.w)
-  );
+  if (in.vsConst.y < 0.5) {
+    return vec4<f32>(0.0);
+  }
+  let raw = in.rawRay;
+  let r2 = dot(raw, raw);
+  let latUn = dot(raw, gr.galPole.xyz);
+  if (latUn * latUn > 0.1156 * r2) {
+    return vec4<f32>(0.0);
+  }
+  let isOptionB = gr.camUp.w > 0.5;
+  if (!isOptionB && raw.z < 0.0 && raw.z * raw.z > 0.0004 * r2) {
+    return vec4<f32>(0.0);
+  }
 
-  // 1. Fast galactic-latitude early-out BEFORE reading `depthTex`.
-  let galLat = dot(ray, gr.galPole.xyz);
+  let invLen = inverseSqrt(r2);
+  let ray = raw * invLen;
+
+  // 1. Galactic-latitude gate.
+  let galLat = latUn * invLen;
   let absLat = abs(galLat);
   if (absLat > 0.34) {
     return vec4<f32>(0.0);
   }
 
   // 2. Fast habitat sky mask BEFORE reading `depthTex`.
-  let isOptionB = gr.camUp.w > 0.5;
   var skyMask = 1.0;
   if (isOptionB) {
     skyMask = grOptionBWindowFactor(ray);
@@ -131,17 +216,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (ray.z < -0.02) {
       return vec4<f32>(0.0);
     }
-    // Gentle atmospheric horizon extinction (sharper on airless worlds).
-    let extHi = 0.03 + 0.14 * clamp(gr.cyl1.y, 0.0, 1.5);
-    skyMask = smoothstep(-0.02, extHi, ray.z);
+    skyMask = smoothstep(-0.02, in.vsConst.x, ray.z);
     if (skyMask <= 1e-4) {
       return vec4<f32>(0.0);
     }
   }
 
-  // 3. Strictly open-sky reversed-Z depth gate: opaque foreground terrain (`depth > 1e-6`) gets exact 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex));
-  let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
+  // 3. Strictly open-sky reversed-Z depth gate (when HW Early-Z not active or fallback).
+  let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), in.dimsMax);
   let sceneDepth = textureLoad(depthTex, coord, 0);
   if (sceneDepth > 1e-6) {
     return vec4<f32>(0.0);
@@ -152,36 +234,46 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let atmoClarity = gr.galPole.w;
   let maxHdr = gr.cyl1.w;
 
-  // Galactic longitude along the tilted plane (`atan2` only runs for pixels inside the `|galLat| <= 0.34` band!).
+  // Galactic longitude cosines/sines directly from normalized in-plane projection (zero trig).
   let gx = dot(ray, gr.galFwd.xyz);
   let gy = dot(ray, gr.galRight.xyz);
-  let galLon = atan2(gy, gx);
+  let invEq = inverseSqrt(max(gx * gx + gy * gy, 1e-12));
+  let cLon = gx * invEq;
+  let sLon = gy * invEq;
+  let c2 = cLon * cLon - sLon * sLon;
+  let s2 = 2.0 * sLon * cLon;
+  let c4 = c2 * c2 - s2 * s2;
+  let s4 = 2.0 * s2 * c2;
+  let c5 = c4 * cLon - s4 * sLon;
+  let s5 = s4 * cLon + c4 * sLon;
 
   // Smooth latitude envelope & boundary fadeout at `absLat -> 0.34`.
   let lat2 = galLat * galLat;
   let edgeFade = 1.0 - smoothstep(0.24, 0.34, absLat);
-  let bandBroad = exp(-lat2 * 18.0);
-  let bandSpine = exp(-lat2 * 64.0);
+  let bandBroad = exp2(-lat2 * (18.0 * GR_LOG2E));
+  let bandSpine = exp2(-lat2 * (64.0 * GR_LOG2E));
 
   // Mottled star-cloud fBM in galactic coordinates (periodic along longitude via cos/sin warping).
   let cloudCoord = vec2<f32>(
-    cos(galLon) * 2.6 + sin(galLon * 2.0) * 1.1 + seedPhase * 0.4,
-    galLat * 11.5 + sin(galLon) * 2.6
+    cLon * 2.6 + s2 * 1.1 + seedPhase * 0.4,
+    galLat * 11.5 + sLon * 2.6
   );
-  let cloudFbm = grFbm(cloudCoord);
-  let fineDust = grFbm(cloudCoord * 2.3 + vec2<f32>(6.4, -3.8));
+  let cloudFbm = f32(grFbm(cloudCoord));
+  let fineDust = f32(grFbm(cloudCoord * 2.3 + vec2<f32>(6.4, -3.8)));
 
-  // Warm Galactic Core Bulge centered at `galLon ~ 0.65 rad` (arched well above the horizon).
-  let dCore = atan2(sin(galLon - 0.65), cos(galLon - 0.65));
-  let coreBulge = exp(-(dCore * dCore) * 1.5) * exp(-lat2 * 34.0);
+  // Warm Galactic Core Bulge centered at `galLon ~ 0.65 rad`.
+  let cDiff = cLon * GR_COS_CORE + sLon * GR_SIN_CORE;
+  let sDiff = sLon * GR_COS_CORE - cLon * GR_SIN_CORE;
+  let dCore = atan2(sDiff, cDiff);
+  let coreBulge = exp2(-(dCore * dCore) * (1.5 * GR_LOG2E) - lat2 * (34.0 * GR_LOG2E));
 
-  // Dark Interstellar Dust Rift (Great Rift) meandering along the galactic equator, splitting the bright cloud into twin lanes.
-  let riftCenter =
-    0.022 * sin(galLon * 2.0 + seedPhase) +
-    0.011 * cos(galLon * 5.0 - seedPhase * 0.6);
+  // Dark Interstellar Dust Rift (Great Rift) meandering along the galactic equator.
+  let sin2Plus = s2 * in.seedTrig.x + c2 * in.seedTrig.y;
+  let cos5Minus = c5 * in.seedTrig.z + s5 * in.seedTrig.w;
+  let riftCenter = 0.022 * sin2Plus + 0.011 * cos5Minus;
   let dRift = galLat - riftCenter;
   let riftWidthFactor = 0.72 + 0.56 * fineDust;
-  let riftAbsorb = exp(-(dRift * dRift) * 460.0) * (0.68 + 0.32 * coreBulge);
+  let riftAbsorb = exp2(-(dRift * dRift) * (460.0 * GR_LOG2E)) * (0.68 + 0.32 * coreBulge);
   let dustTrans = 1.0 - clamp(0.82 * riftAbsorb * riftWidthFactor, 0.0, 0.88);
 
   // Subtle star-cloud knot sparkles (crisper in airless vacuum).

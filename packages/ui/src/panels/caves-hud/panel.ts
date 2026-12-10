@@ -18,10 +18,13 @@ import {
   normalizeCavesHudDetail,
 } from './types.ts';
 
-const CSS = `
+export const CAVES_HUD_CSS = `
 .aw-panel.aw-p-caves-hud {
   min-width: 14.5em;
   max-width: 19.5em;
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0.52em 0.74em;
   border-radius: var(--aw-radius, 0.8em);
   background: #0e1420;
@@ -32,8 +35,31 @@ const CSS = `
 }
 .aw-panel.aw-p-caves-hud[hidden],
 html.aw-clean .aw-panel.aw-p-caves-hud,
+body.aw-clean .aw-panel.aw-p-caves-hud,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-caves-hud,
 .aw-ui.aw-clean .aw-panel.aw-p-caves-hud {
   display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-caves-hud,
+:where(body:has(.aw-toast.aw-show)) .aw-panel.aw-p-caves-hud {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-caves-hud,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-caves-hud {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-caves-hud {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-panel.aw-p-caves-hud {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-caves-hud,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-caves-hud {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-caves-hud {
+  max-height: calc(100dvh - 328px);
 }
 .aw-p-caves-hud .aw-ch-head {
   display: flex;
@@ -149,10 +175,15 @@ button.aw-ch-btn[aria-pressed="true"] {
   }
 }
 @media (forced-colors: active) {
-  .aw-panel.aw-p-caves-hud {
+  .aw-panel.aw-p-caves-hud,
+  .aw-p-caves-hud .aw-ch-meter {
+    forced-color-adjust: auto;
     background: Canvas;
     background-color: Canvas;
     color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-panel.aw-p-caves-hud {
     border-color: Highlight;
   }
   .aw-p-caves-hud .aw-ch-depth,
@@ -165,25 +196,41 @@ button.aw-ch-btn[aria-pressed="true"] {
     background: Highlight;
   }
   .aw-ui button.aw-ch-btn,
-  button.aw-ch-btn {
+  .aw-ui button.aw-ch-btn:hover:not(:disabled),
+  button.aw-ch-btn,
+  button.aw-ch-btn:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: ButtonFace;
     background-color: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
   }
   .aw-ui button.aw-ch-btn[aria-pressed="true"],
-  button.aw-ch-btn[aria-pressed="true"] {
+  .aw-ui button.aw-ch-btn[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-ch-btn[aria-pressed="true"],
+  button.aw-ch-btn[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     background-color: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-ch-btn:disabled,
+  button.aw-ch-btn:disabled {
+    background: ButtonFace;
+    background-color: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-ui button.aw-ch-btn:focus-visible,
   button.aw-ch-btn:focus-visible {
     outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
+
+const CSS = CAVES_HUD_CSS;
 
 const HAZARD_LABELS = {
   safe: 'Sheltered',

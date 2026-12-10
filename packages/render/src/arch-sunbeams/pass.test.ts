@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import createArchSunbeamsPass, {
+  ARCH_SUNBEAMS_HDR_CAP,
   ARCH_SUNBEAMS_PASS_ORDER,
+  ARCH_SUNBEAMS_SHADER_F16_WGSL,
   ARCH_SUNBEAMS_SHADER_WGSL,
   type ArchSunbeamsPass,
+  buildArchSunbeamsShaderWgsl,
   flag,
 } from './pass.ts';
 import {
@@ -88,6 +91,7 @@ describe('ArchSunbeamsPass (Node unit)', () => {
     );
     expect(seamRes).toEqual({ instances: 1, reason: 'ok' });
     expect(storage[0]).toBeCloseTo(50, 2);
+    expect(uniforms[1]).toBe(0); // timeS frozen to 0 under reducedMotion
     expect(uniforms[2]).toBe(1);
     expect(uniforms[3]).toBe(0);
 
@@ -340,6 +344,95 @@ describe('ArchSunbeamsPass (Node unit)', () => {
       } as never),
     ).toThrow(/simulated sb end throw/);
     expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    pass.destroy();
+  });
+
+  it('composes shader-f16 and f32 WGSL with zero pow()/derivatives/meta: and strictly ordered smoothstep bounds, skips O-Neill Option A/B, and tracks usingF16', async () => {
+    const f32Wgsl = buildArchSunbeamsShaderWgsl(false);
+    const f16Wgsl = buildArchSunbeamsShaderWgsl(true);
+    expect(f32Wgsl).toBe(ARCH_SUNBEAMS_SHADER_WGSL);
+    expect(f16Wgsl).toBe(ARCH_SUNBEAMS_SHADER_F16_WGSL);
+    expect(ARCH_SUNBEAMS_HDR_CAP).toBeCloseTo(1.85, 5);
+    expect(f32Wgsl).toContain('alias sbf16 = f32;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias sbf16 = f16;');
+    expect(f16Wgsl).toContain('alias sbvec3 = vec3<f16>;');
+
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      expect(src).not.toMatch(/\bpow\s*\(/);
+      expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(src).not.toMatch(/\bmeta\s*:/);
+      expect(src).toContain('sbClampHdr(');
+      const smoothsteps = [
+        ...src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g),
+      ];
+      expect(smoothsteps.length).toBeGreaterThanOrEqual(6);
+      for (const m of smoothsteps) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // O'Neill Option A (bands: 1) & Option B (even 6 / odd 3) skip cleanly with cylinder-shielded.
+    const ring = debugRing();
+    const uniforms = new Float32Array(ARCH_SUNBEAMS_UNIFORM_FLOATS);
+    const storage = new Float32Array(ARCH_SUNBEAMS_STORAGE_FLOATS);
+    const sample = [
+      {
+        pos: { ts0: 0, s: 120, u: 0, h: 10 },
+        radiusM: 45,
+        lengthM: 600,
+        intensity: 1.0,
+        palette: 'amber-gold' as const,
+      },
+    ];
+    for (const bands of [1, 6, 3]) {
+      expect(
+        packSunbeamShaftsInto(
+          uniforms,
+          storage,
+          sample,
+          { ...ring, ends: 'caps', bands },
+          { ts0: 0, s: 0, u: 0, h: 40 },
+          { skyLight: 0.7, sunVisible: true, sunDirLocal: [0.2, 0.05, 0.97], penumbraFactor: 0.8 },
+          10,
+          false,
+        ),
+      ).toEqual({ instances: 0, reason: 'cylinder-shielded' });
+    }
+
+    // Hardware shader-f16 activation, f32 fallback, and destroy() reset.
+    const codes: string[] = [];
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: new Set(hasF16 ? ['shader-f16'] : []),
+        createShaderModule: (d: { code: string }) => {
+          codes.push(d.code);
+          return {};
+        },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {} },
+      }) as unknown as GPUDevice;
+
+    const pass = createArchSunbeamsPass() as ArchSunbeamsPass;
+    await pass.init(makeDevice(true), ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(codes[0]).toContain('enable f16;');
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    await pass.init(makeDevice(false), ring);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(codes[1]).toContain('alias sbf16 = f32;');
+    expect(codes[1]).not.toContain('enable f16;');
     pass.destroy();
   });
 });

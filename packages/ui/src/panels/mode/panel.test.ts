@@ -125,15 +125,24 @@ describe('mode/panel (#1955)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, HUD-yield, prefers-reduced-motion, and forced-colors CSS rules', () => {
+    expect(MODE_CSS).not.toContain('!important');
     expect(MODE_CSS).toContain(':focus-visible');
     expect(MODE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(MODE_CSS).toContain('html.aw-clean .aw-panel.aw-p-mode');
+    expect(MODE_CSS).toContain('body.aw-clean .aw-panel.aw-p-mode');
+    expect(MODE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode');
+    expect(MODE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-mode');
+    expect(MODE_CSS).toContain('calc(100dvh - 328px)');
     expect(MODE_CSS).toContain('@media (forced-colors: active)');
-    expect(MODE_CSS).toContain('forced-color-adjust: auto');
-    expect(MODE_CSS).toContain('ButtonFace');
-    expect(MODE_CSS).toContain('ButtonText');
-    expect(MODE_CSS).toContain('Highlight');
-    expect(MODE_CSS).toContain('HighlightText');
+    const fcBlock = MODE_CSS.slice(MODE_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('.aw-p-mode button:hover:not(:disabled)');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('ref-counts styles and cleans window listeners idempotently across multiple mounts', () => {

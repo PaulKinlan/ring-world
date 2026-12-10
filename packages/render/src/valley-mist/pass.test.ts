@@ -1,17 +1,21 @@
 // Unit, lifecycle, fast-skip, WGSL contract, and Rule-9 CPU budget tests for ValleyMistPass (`?flags=valley-mist`).
-import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   computeValleyMistStrength,
+  isValleyMistOnOneillWindow,
   packValleyMistUniforms,
   shouldSkipValleyMist,
 } from './model.ts';
 import createValleyMistPass, {
+  buildValleyMistShaderWgsl,
   flag,
+  VALLEY_MIST_HDR_CAP,
   VALLEY_MIST_PASS_ORDER,
+  VALLEY_MIST_SHADER_F16_WGSL,
   VALLEY_MIST_SHADER_WGSL,
   type ValleyMistPass,
 } from './pass.ts';
@@ -283,5 +287,122 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
       if (prevBuf === undefined) delete g.GPUBufferUsage;
       else g.GPUBufferUsage = prevBuf;
     }
+  });
+
+  it('composes shader-f16 and f32 WGSL with hue-preserving HDR cap, skips O-Neill Option B glass strips, applies standalone 5-arg viewport, and tracks usingF16', async () => {
+    const f32Wgsl = buildValleyMistShaderWgsl(false);
+    const f16Wgsl = buildValleyMistShaderWgsl(true);
+    expect(f32Wgsl).toBe(VALLEY_MIST_SHADER_WGSL);
+    expect(f16Wgsl).toBe(VALLEY_MIST_SHADER_F16_WGSL);
+    expect(VALLEY_MIST_HDR_CAP).toBeCloseTo(0.92, 5);
+    expect(f32Wgsl).toContain('alias vmf16 = f32;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias vmf16 = f16;');
+    expect(f16Wgsl).toContain('alias vmvec3 = vec3<f16>;');
+
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      expect(src).not.toMatch(/\bpow\s*\(/);
+      expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(src).not.toMatch(/\bmeta\s*:/);
+      expect(src).toContain('vmClampHdr(');
+      const smoothsteps = [
+        ...src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g),
+      ];
+      expect(smoothsteps.length).toBeGreaterThanOrEqual(1);
+      for (const m of smoothsteps) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // O'Neill Option B glass window strip skip vs Land Strip & Option A / Open Ring using multi-tile absS.
+    const base = makeSpec();
+    const circM = 192_000;
+    const openRing = { ...base, circumferenceM: circM, ends: 'rim' as const };
+    const optionA = { ...base, circumferenceM: circM, ends: 'caps' as const, bands: 1 };
+    const optionBEven = { ...base, circumferenceM: circM, ends: 'caps' as const, bands: 6 };
+    const optionBOdd = { ...base, circumferenceM: circM, ends: 'caps' as const, bands: 3 };
+
+    const landAbsS = Math.round(circM * 0.08);
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    const landPos = { ts0: landTs0, s: landAbsS - landTs0 * TILE_BASE_M, u: 0, h: 80 };
+    const winAbsS = Math.round(circM * 0.25);
+    const winTs0 = Math.floor(winAbsS / TILE_BASE_M);
+    const winPos = { ts0: winTs0, s: winAbsS - winTs0 * TILE_BASE_M, u: 0, h: 80 };
+
+    expect(isValleyMistOnOneillWindow(openRing, winPos)).toBe(false);
+    expect(isValleyMistOnOneillWindow(optionA, winPos)).toBe(false);
+    for (const optB of [optionBEven, optionBOdd]) {
+      expect(isValleyMistOnOneillWindow(optB, landPos)).toBe(false);
+      expect(isValleyMistOnOneillWindow(optB, winPos)).toBe(true);
+      expect(shouldSkipValleyMist(optB, 0.12, 80, null, landPos)).toBe(false);
+      expect(shouldSkipValleyMist(optB, 0.12, 80, null, winPos)).toBe(true);
+    }
+
+    // Hardware shader-f16 activation, f32 fallback, destroy() reset, and standalone 5-arg dynamic viewport.
+    const codes: string[] = [];
+    const viewports: number[][] = [];
+    const scissors: number[][] = [];
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: new Set(hasF16 ? ['shader-f16'] : []),
+        createShaderModule: (d: { code: string }) => {
+          codes.push(d.code);
+          return {};
+        },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {} },
+      }) as unknown as GPUDevice;
+
+    const pass = createValleyMistPass() as ValleyMistPass;
+    await pass.init(makeDevice(true), base);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(codes[0]).toContain('enable f16;');
+
+    pass.setDebugOverride({ sunDirZ: 0.12 });
+    pass.encode({
+      device: makeDevice(true),
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: (...args: number[]) => viewports.push(args),
+          setScissorRect: (...args: number[]) => scissors.push(args),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      },
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ts0: 0, s: 0, u: 0, h: 90, yaw: 0, pitch: -0.1, fovRad: 1, timeS: 0 },
+      origin: { absS: 0, u: 0, h: 90 },
+      ring: base,
+      timeS: 0,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      targets: { internalWidth: 960, internalHeight: 540 },
+    } as never);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 960, 540]]);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    await pass.init(makeDevice(false), base);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(codes[1]).toContain('alias vmf16 = f32;');
+    expect(codes[1]).not.toContain('enable f16;');
+    pass.destroy();
   });
 });
