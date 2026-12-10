@@ -159,8 +159,7 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
     arguments: [
       {
         name: 'ends',
-        description:
-          'Optional geometry filter: "rim" (open ring) or "caps" (O’Neill cylinder).',
+        description: 'Optional geometry filter: "rim" (open ring) or "caps" (O’Neill cylinder).',
         required: false,
       },
     ],
