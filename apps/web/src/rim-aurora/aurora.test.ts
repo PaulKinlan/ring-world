@@ -404,4 +404,86 @@ describe('rim-aurora activity, render-bridge, and HUD (#5106)', () => {
       p.close();
     }
   });
+
+  it('hardens extreme ts0/s wrap, prototype payloads, Escape/KeyH bubbling & 5-selector Clean View/mobile CSS', async () => {
+    const { wrapRimAuroraAbsS } = await import('./activity.ts');
+    const {
+      isRimAuroraPortMessage,
+      MAX_RIM_AURORA_RING_KEY_CHARS,
+      sanitizeAuroraActivity,
+      sanitizeAuroraCurtainItem,
+    } = await import('./render-bridge.ts');
+    const { RIM_AURORA_HUD_CSS } = await import('./boot.ts');
+
+    const { spec } = ringSpecFromName('amber-hollow', {});
+    const wrappedHuge = wrapRimAuroraAbsS(
+      { ts0: 1e305, s: 1e308, u: 0, h: 45 },
+      spec.circumferenceM,
+    );
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(spec.circumferenceM);
+
+    // Prototype-polluted curtain, activity, and port messages are rejected/defaulted.
+    expect(
+      sanitizeAuroraCurtainItem(Object.create({ pos: { ts0: 0, s: 0, u: 0, h: 10 } })),
+    ).toBeNull();
+    const inheritedAct = sanitizeAuroraActivity(
+      Object.create({ skyLight: 0.99, eclipseBoost: 0.9, activityLevel: 1.4 }),
+    );
+    expect(inheritedAct.skyLight).toBe(0.4);
+    expect(inheritedAct.eclipseBoost).toBe(0);
+
+    const ch = new MessageChannel();
+    try {
+      expect(
+        isRimAuroraPortMessage(Object.create({ __arcwardRimAuroraPort: true, port: ch.port2 })),
+      ).toBe(false);
+      expect(isRimAuroraPortMessage({ __arcwardRimAuroraPort: true, port: [] })).toBe(false);
+
+      const posted: unknown[] = [];
+      const sender = createRimAuroraSender({
+        postMessage: (m: unknown) => posted.push(m),
+        close: () => {},
+      } as unknown as MessagePort);
+      sender.send('a'.repeat(MAX_RIM_AURORA_RING_KEY_CHARS + 1), [], inheritedAct);
+      expect(posted).toHaveLength(0);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+
+    // Complete 5-selector Clean View, mobile clamp, 36px touch target & forced-color-adjust CSS invariants.
+    expect(RIM_AURORA_HUD_CSS).toContain('.aw-clean .aw-ra-hud');
+    expect(RIM_AURORA_HUD_CSS).toContain('[data-aw-clean] .aw-ra-hud');
+    expect(RIM_AURORA_HUD_CSS).toContain('.aw-photo-mode .aw-ra-hud');
+    expect(RIM_AURORA_HUD_CSS).toContain('[data-aw-photo-mode] .aw-ra-hud');
+    expect(RIM_AURORA_HUD_CSS).toContain('.aw-hud-hidden .aw-ra-hud');
+    expect(RIM_AURORA_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(RIM_AURORA_HUD_CSS).toContain('min-height: 36px');
+    expect(RIM_AURORA_HUD_CSS).toContain('forced-color-adjust: auto');
+    expect(RIM_AURORA_HUD_CSS).not.toContain('!important');
+
+    // Deep composedPath editable target suppresses Alt+Shift+A.
+    expect(
+      shouldIgnoreRimAuroraKeyEvent(
+        {
+          code: 'KeyA',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: false,
+          composedPath: () => [
+            { tagName: 'SPAN', isContentEditable: false },
+            { tagName: 'INPUT', type: 'text', isContentEditable: false },
+          ],
+          target: null,
+        } as unknown as KeyboardEvent,
+        { documentElement: { classList: { contains: () => false } } } as unknown as Document,
+      ),
+    ).toBe(true);
+  });
 });
