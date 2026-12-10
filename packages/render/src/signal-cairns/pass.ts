@@ -39,8 +39,10 @@ export const flag = SIGNAL_CAIRNS_FLAG;
 
 export { SIGNAL_CAIRNS_HDR_CAP, SIGNAL_CAIRNS_PASS_ORDER };
 
-const SC_F32_ALIASES = 'alias sc_f = f32;\nalias sc_v3 = vec3<f32>;';
-const SC_F16_ALIASES = 'enable f16;\nalias sc_f = f16;\nalias sc_v3 = vec3<f16>;';
+const SC_F32_ALIASES =
+  'alias sc_f = f32;\nalias sc_v2 = vec2<f32>;\nalias sc_v3 = vec3<f32>;\nalias sc_v4 = vec4<f32>;';
+const SC_F16_ALIASES =
+  'enable f16;\nalias sc_f = f16;\nalias sc_v2 = vec2<f16>;\nalias sc_v3 = vec3<f16>;\nalias sc_v4 = vec4<f16>;';
 
 /** Composes `SignalCairnsPass` WGSL with optional hardware `shader-f16` fragment ALU. */
 export function buildSignalCairnsShaderWgsl(useF16 = false): string {

@@ -852,4 +852,26 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     expect(writeBuffer).toHaveBeenCalledTimes(1);
     pass.destroy();
   });
+
+  it('packs VOut varyings & stone/lantern SDF shading into shader-f16 with zero h-suffix literals and hue-preserving star clamp (#736)', () => {
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toBe(buildSignalCairnsShaderWgsl(false));
+    expect(SIGNAL_CAIRNS_SHADER_F16_WGSL).toBe(buildSignalCairnsShaderWgsl(true));
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).not.toContain('enable f16;');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('alias sc_v2 = vec2<f32>;');
+    expect(SIGNAL_CAIRNS_SHADER_WGSL).toContain('alias sc_v4 = vec4<f32>;');
+    expect(SIGNAL_CAIRNS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(SIGNAL_CAIRNS_SHADER_F16_WGSL).toContain('alias sc_v2 = vec2<f16>;');
+    expect(SIGNAL_CAIRNS_SHADER_F16_WGSL).toContain('alias sc_v4 = vec4<f16>;');
+
+    for (const src of [SIGNAL_CAIRNS_SHADER_WGSL, SIGNAL_CAIRNS_SHADER_F16_WGSL]) {
+      const noComments = src.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).toContain('@location(0) uv: sc_v2,');
+      expect(noComments).toContain('@location(1) @interpolate(flat) metaGlowFade: sc_v4,');
+      expect(noComments).toContain('@location(2) @interpolate(flat) stoneLitFade: sc_v3,');
+      expect(noComments).toContain(
+        'fn stoneBoxEdge(p: sc_v2, center: sc_v2, halfSize: sc_v2) -> sc_f',
+      );
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+  });
 });

@@ -630,7 +630,7 @@ export function buildGroundCoverShaderWgsl(useF16 = false): string {
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
-    shadowAtWgsl(1),
+    shadowAtWgsl(1, useF16),
     foliageWgsl,
     windWgsl,
     hooked,
@@ -666,7 +666,7 @@ export function buildGroundCoverRockShaderWgsl(useF16 = false): string {
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
-    shadowAtWgsl(1),
+    shadowAtWgsl(1, useF16),
     litRock,
   );
 }

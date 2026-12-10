@@ -1,5 +1,19 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BUILDING_SHADER_F16_WGSL, BUILDING_SHADER_WGSL } from '../building/pass.ts';
+import {
+  GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_SHADER_WGSL,
+  GROUNDCOVER_SHADER_F16_WGSL,
+  GROUNDCOVER_SHADER_WGSL,
+} from '../groundcover/pass.ts';
+import { TERRAIN_SHADER_F16_WGSL, TERRAIN_SHADER_WGSL } from '../terrain/pass.ts';
+import {
+  TREE_IMPOSTOR_SHADER_F16_WGSL,
+  TREE_IMPOSTOR_SHADER_WGSL,
+  TREE_MESH_SHADER_F16_WGSL,
+  TREE_MESH_SHADER_WGSL,
+} from '../trees/pass.ts';
 import {
   buildContactShaderWgsl,
   CONTACT_SHADER_F16_WGSL,
@@ -1141,5 +1155,39 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
       maxPcfErr = Math.max(maxPcfErr, Math.abs(ref - fast));
     }
     expect(maxPcfErr).toBeLessThanOrEqual(2e-3);
+  });
+
+  it('wires shadowAtWgsl(group, useF16) across major lit passes while preserving f32 fallback (#736)', () => {
+    const litPasses = [
+      ['terrain', TERRAIN_SHADER_WGSL, TERRAIN_SHADER_F16_WGSL, 1],
+      ['trees-mesh', TREE_MESH_SHADER_WGSL, TREE_MESH_SHADER_F16_WGSL, 2],
+      ['trees-impostor', TREE_IMPOSTOR_SHADER_WGSL, TREE_IMPOSTOR_SHADER_F16_WGSL, 2],
+      ['groundcover', GROUNDCOVER_SHADER_WGSL, GROUNDCOVER_SHADER_F16_WGSL, 1],
+      ['groundcover-rock', GROUNDCOVER_ROCK_SHADER_WGSL, GROUNDCOVER_ROCK_SHADER_F16_WGSL, 1],
+      ['building', BUILDING_SHADER_WGSL, BUILDING_SHADER_F16_WGSL, 1],
+    ] as const;
+
+    for (const [label, f32Code, f16Code, group] of litPasses) {
+      expect(f32Code, `${label} f32 must omit enable f16`).not.toContain('enable f16;');
+      expect(f32Code, `${label} f32 must use f32 shadow aliases`).toContain('alias sh_f = f32;');
+      expect(f32Code, `${label} f32 must use f32 sh_v4`).toContain('alias sh_v4 = vec4<f32>;');
+      expect(f32Code, `${label} f32 must not leak f16 shadow alias`).not.toContain(
+        'alias sh_f = f16;',
+      );
+      expect(f32Code, `${label} f32 must bind shadowU at group ${group}`).toContain(
+        `@group(${group}) @binding(0) var<uniform> shadowU: ShadowUniforms;`,
+      );
+
+      expect(f16Code.startsWith('enable f16;\n'), `${label} f16 must start with enable f16`).toBe(
+        true,
+      );
+      expect(f16Code, `${label} f16 must use f16 shadow aliases`).toContain('alias sh_f = f16;');
+      expect(f16Code, `${label} f16 must use f16 sh_v2`).toContain('alias sh_v2 = vec2<f16>;');
+      expect(f16Code, `${label} f16 must use f16 sh_v4`).toContain('alias sh_v4 = vec4<f16>;');
+      expect(f16Code, `${label} f16 must not keep f32 sh_f`).not.toContain('alias sh_f = f32;');
+      expect(f16Code, `${label} f16 must bind shadowU at group ${group}`).toContain(
+        `@group(${group}) @binding(0) var<uniform> shadowU: ShadowUniforms;`,
+      );
+    }
   });
 });
