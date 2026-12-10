@@ -605,7 +605,80 @@ describe('OverviewSkirtPass (WebGPU)', () => {
       'distant horizon beyond CDLOD coverage still fills seamlessly',
     ).toBeGreaterThan(0.05);
 
+    // 3. Hardware shader-f16, tracked specialized pipelines, and finite hue-preserving HDR cap
+    //    under extreme 1e6 star radiance (zero NaN/Inf overflow into rgba16float).
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+
+    writer.lightFill = (_ring, _v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.4, 0.3, 0.86);
+      sunDir[0] = 0.4 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.86 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = 1e6;
+      sunColor[1] = 1e5;
+      sunColor[2] = 1e3;
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = 0;
+      time[1] = 0.5;
+    };
+    writer.write({
+      ring: spec,
+      view: highView,
+      toCamera: new Float64Array([0, 0, 0]),
+      width: W,
+      height: H,
+      frameIndex: 2,
+      exposure: 1,
+    });
+    device.queue.writeBuffer(frameBuf, 0, writer.data);
+    const enc3 = device.createCommandEncoder();
+    const clear3 = enc3.beginRenderPass({
+      colorAttachments: [
+        {
+          view: colorTex.createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        },
+      ],
+      depthStencilAttachment: {
+        view: depthTex.createView(),
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+        depthClearValue: 0,
+      },
+    });
+    clear3.end();
+    pass.encode({
+      device,
+      encoder: enc3,
+      colorView: colorTex.createView(),
+      depthView: depthTex.createView(),
+      frameUniforms: frameBuf,
+      view: highView,
+      origin: { absS: 0, u: 0, h: 2500 },
+      ring: spec,
+      timeS: 0,
+      quality: 'high',
+      width: W,
+      height: H,
+      passes: [mockTerrain],
+    } as unknown as HifiFrameContext);
+    device.queue.submit([enc3.finish()]);
+
+    const hdrPx = await readRgba16fPixel(device, colorTex, 32, 36);
+    expect(Number.isFinite(hdrPx[0])).toBe(true);
+    expect(Number.isFinite(hdrPx[1])).toBe(true);
+    expect(Number.isFinite(hdrPx[2])).toBe(true);
+    expect(Math.max(hdrPx[0], hdrPx[1], hdrPx[2])).toBeLessThanOrEqual(8.05);
+    expect(hdrPx[0]).toBeGreaterThan(hdrPx[2] * 2);
+
     pass.destroy();
+    expect(pass.usingF16).toBe(false);
     const err = await device.popErrorScope();
     expect(err).toBeNull();
     colorTex.destroy();

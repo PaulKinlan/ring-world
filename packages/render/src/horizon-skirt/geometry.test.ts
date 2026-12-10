@@ -3,10 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSkirtIndices,
   computeSkirtRange,
+  horizonSkirtOneillBandPairCount,
+  isHorizonSkirtPosInOneillWindow,
   packSkirtUniforms,
   SKIRT_ANGULAR_SEGS,
   SKIRT_BIAS_BASE_M,
   SKIRT_BIAS_SLOPE,
+  SKIRT_HDR_CAP,
   SKIRT_INDEX_COUNT,
   SKIRT_OUTER_MAX_M,
   SKIRT_RADIAL_RINGS,
@@ -216,5 +219,27 @@ describe('horizon-skirt geometry', () => {
     expect(out[21]).toBe(0);
     expect(out[22]).toBe(0);
     expect(out[23]).toBe(0);
+
+    // Defaulted oneill-banded-v1 (ends: 'caps', omitted bands) normalizes to 3 pairs (3L+3W)
+    // and wraps multi-tile RingPos cleanly across circumferenceM.
+    const defaultedOptB = {
+      ...small,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      radiusM: 3_200,
+      circumferenceM: 20_480,
+    };
+    const optA = { ...defaultedOptB, bands: 1, generator: 'oneill-habitat-v1' as const };
+    expect(SKIRT_HDR_CAP).toBe(8);
+    expect(horizonSkirtOneillBandPairCount(small)).toBe(0);
+    expect(horizonSkirtOneillBandPairCount(optA)).toBe(0);
+    expect(horizonSkirtOneillBandPairCount(defaultedOptB)).toBe(3);
+    expect(horizonSkirtOneillBandPairCount({ ...defaultedOptB, bands: 3 })).toBe(3);
+    expect(isHorizonSkirtPosInOneillWindow(defaultedOptB, { ts0: 16, s: 0 })).toBe(false);
+    expect(isHorizonSkirtPosInOneillWindow(defaultedOptB, { ts0: 64, s: 0 })).toBe(true);
+    expect(isHorizonSkirtPosInOneillWindow(defaultedOptB, { ts0: 384, s: 0 })).toBe(true);
+    expect(isHorizonSkirtPosInOneillWindow(optA, { ts0: 64, s: 0 })).toBe(false);
+    packSkirtUniforms(defaultedOptB, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
+    expect(out[20]).toBe(3);
   });
 });
