@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalGlacialLagoonsTileWasm } from './glacial-lagoons-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -258,6 +259,29 @@ function glacialLagoonGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const moraineScaleU = morainePeriod * invC;
   const spitCount = spitPeriodS(ctx);
   const baseLagoonBedH = -clamp(amp * 0.032, 6.0, 18.0);
+
+  const wasmTile = evalGlacialLagoonsTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    morainePeriod,
+    spitCount,
+    baseLagoonBedH,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
   const moraineFbmSeed = (ctx.builderSeed + 277) >>> 0;
 
   const localOct =

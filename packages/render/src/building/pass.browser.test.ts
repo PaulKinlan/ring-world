@@ -164,6 +164,46 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(diffPixels(emptyShot.rgba, litShot.rgba)).toBeGreaterThan(150);
 
+    // World-locked object-space weathering patina visibly darkens weathered stone walls vs clean walls.
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 109,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          weathering: 0.0,
+          tintRgb: [0.55, 0.52, 0.48],
+        },
+      ]),
+    );
+    await captureFrame(r);
+    await pass.waitForPendingPipelines();
+    const cleanWall = await captureFrame(r);
+
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 109,
+          u: 0,
+          h: 1.2,
+          yawRad: 0,
+          scale: 1.4,
+          weathering: 0.95,
+          tintRgb: [0.55, 0.52, 0.48],
+        },
+      ]),
+    );
+    await captureFrame(r);
+    await pass.waitForPendingPipelines();
+    const weatheredWall = await captureFrame(r);
+    expect(diffPixels(cleanWall.rgba, weatheredWall.rgba)).toBeGreaterThan(20);
+
     // 512 modular parts CPU frame encode check via @arcward/perfkit measureBudget.
     pass.setBuildingBatch(
       generateProceduralSettlementBatch(
