@@ -4,12 +4,15 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   buildGpuScoreboard,
+  COALESCED_TERRAIN_NOTE,
   defaultScoreboardBudgets,
   formatScoreboardJson,
   formatScoreboardMarkdown,
   parseScoreboardArgs,
+  RESOLVE_AND_POST_METRICS,
   runScoreboardCli,
   SCOREBOARD_FRAME_BUDGET_MS,
+  SCOREBOARD_GROUP_BUDGETS_MS,
 } from './scoreboard.ts';
 import type { BenchRunReport, HistSummary } from './types.ts';
 
@@ -85,7 +88,8 @@ describe('gpu scoreboard', () => {
     const shareSum = scene?.passes.reduce((acc, p) => acc + p.sharePct, 0) ?? 0;
     expect(shareSum).toBeCloseTo(100, 0);
 
-    // `gpu.prepass` (0.900 ms) exceeds hero budget (0.400 ms), `gpu.terrain` (1.750 ms) is within 2.200 ms.
+    // `gpu.prepass` (0.900 ms) exceeds hero budget (0.400 ms). `gpu.terrain` (1.750 ms) is coalesced
+    // (no separate trees/groundcover pass), so it is within the 4.400 ms terrain + treesAndGroundCover budget.
     const prepass = scene?.passes.find((p) => p.metric === 'gpu.prepass');
     expect(prepass?.budgetMs).toBe(0.4);
     expect(prepass?.budgetDeltaMs).toBe(0.5);
@@ -189,5 +193,164 @@ describe('gpu scoreboard', () => {
       logSpy.mockRestore();
       await rm(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('mirrors packages/core GPU_PASS_BUDGETS_MS group numbers for both tiers (#4731)', () => {
+    expect(SCOREBOARD_GROUP_BUDGETS_MS.hero).toEqual({
+      terrain: 2.2,
+      treesAndGroundCover: 2.2,
+      resolveAndPost: 0.6,
+    });
+    expect(SCOREBOARD_GROUP_BUDGETS_MS.laptop).toEqual({
+      terrain: 1.8,
+      treesAndGroundCover: 1.3,
+      resolveAndPost: 0.7,
+    });
+    expect(RESOLVE_AND_POST_METRICS).toEqual(['gpu.resolve', 'gpu.post']);
+  });
+
+  it('budgets coalesced gpu.terrain against terrain + treesAndGroundCover on hero and laptop (#4731)', () => {
+    const baseScene = makeReport().scenes[0];
+    if (!baseScene) throw new Error('expected base scene');
+
+    // Hero: 4.38 ms coalesced terrain (Scoreboard v5 worst case) passes the 4.4 ms group budget.
+    const hero = buildGpuScoreboard(
+      makeReport({
+        scenes: [
+          {
+            ...baseScene,
+            scene: 'hero-coalesced',
+            quality: 'high',
+            passes: { 'gpu.terrain': hist(4.38, 4.9), 'gpu.trees': hist(0, 0) },
+          },
+        ],
+      }),
+    );
+    const heroTerrain = hero.scenes[0]?.passes.find((p) => p.metric === 'gpu.terrain');
+    expect(heroTerrain?.budgetMs).toBe(4.4);
+    expect(heroTerrain?.budgetDeltaMs).toBe(-0.02);
+    expect(heroTerrain?.verdict).toBe('pass');
+    expect(heroTerrain?.budgetNote).toBe(COALESCED_TERRAIN_NOTE);
+    expect(hero.topBottlenecks[0]?.budgetMs).toBe(4.4);
+
+    // Laptop: 1.8 + 1.3 = 3.1 ms. 3.0 ms passes, 3.2 ms is over.
+    const laptopScene = (p50: number) =>
+      buildGpuScoreboard(
+        makeReport({
+          scenes: [
+            {
+              ...baseScene,
+              scene: `laptop-${p50}`,
+              quality: 'low',
+              passes: { 'gpu.terrain': hist(p50) },
+            },
+          ],
+        }),
+      ).scenes[0]?.passes[0];
+    expect(laptopScene(3.0)?.budgetMs).toBe(3.1);
+    expect(laptopScene(3.0)?.verdict).toBe('pass');
+    expect(laptopScene(3.2)?.verdict).toBe('over');
+    expect(laptopScene(3.2)?.budgetDeltaMs).toBe(0.1);
+
+    // Separate tree / groundcover color passes: gpu.terrain keeps its own 2.2 ms line.
+    const split = buildGpuScoreboard(
+      makeReport({
+        scenes: [
+          {
+            ...baseScene,
+            scene: 'hero-split',
+            passes: {
+              'gpu.terrain': hist(2.39),
+              'gpu.trees': hist(1.1),
+              'gpu.groundcover': hist(0.4),
+            },
+          },
+        ],
+      }),
+    );
+    const splitTerrain = split.scenes[0]?.passes.find((p) => p.metric === 'gpu.terrain');
+    expect(splitTerrain?.budgetMs).toBe(2.2);
+    expect(splitTerrain?.verdict).toBe('over');
+    expect(splitTerrain?.budgetNote).toBeNull();
+
+    // An explicit override always wins over the coalesced group budget.
+    const overridden = buildGpuScoreboard(
+      makeReport({
+        scenes: [{ ...baseScene, scene: 'override', passes: { 'gpu.terrain': hist(3.0) } }],
+      }),
+      { 'gpu.terrain': 2.5 },
+    );
+    expect(overridden.scenes[0]?.passes[0]?.budgetMs).toBe(2.5);
+    expect(overridden.scenes[0]?.passes[0]?.verdict).toBe('over');
+    expect(overridden.scenes[0]?.passes[0]?.budgetNote).toBeNull();
+  });
+
+  it('emits a combined resolveAndPost group verdict even when each pass alone is within 0.6 ms (#4731)', () => {
+    const baseScene = makeReport().scenes[0];
+    if (!baseScene) throw new Error('expected base scene');
+
+    // Default report: resolve 0.50 + post 0.55 = 1.05 ms vs hero 0.6 ms.
+    const board = buildGpuScoreboard(makeReport());
+    const scene = board.scenes[0];
+    expect(scene?.passes.find((p) => p.metric === 'gpu.resolve')?.verdict).toBe('pass');
+    expect(scene?.passes.find((p) => p.metric === 'gpu.post')?.verdict).toBe('pass');
+    expect(scene?.groups).toEqual([
+      {
+        group: 'resolveAndPost',
+        metrics: ['gpu.resolve', 'gpu.post'],
+        p50Ms: 1.05,
+        budgetMs: 0.6,
+        budgetDeltaMs: 0.45,
+        verdict: 'over',
+      },
+    ]);
+
+    // Laptop ceiling is 0.7 ms: 0.3 + 0.35 = 0.65 passes.
+    const laptop = buildGpuScoreboard(
+      makeReport({
+        scenes: [
+          {
+            ...baseScene,
+            scene: 'laptop-rp',
+            quality: 'low',
+            passes: { 'gpu.post': hist(0.35), 'gpu.resolve': hist(0.3), 'gpu.sky': hist(0.2) },
+          },
+        ],
+      }),
+    );
+    expect(laptop.scenes[0]?.groups[0]?.budgetMs).toBe(0.7);
+    expect(laptop.scenes[0]?.groups[0]?.p50Ms).toBe(0.65);
+    expect(laptop.scenes[0]?.groups[0]?.verdict).toBe('pass');
+
+    // Only one member present still yields a group row; none present yields no group.
+    const resolveOnly = buildGpuScoreboard(
+      makeReport({
+        scenes: [{ ...baseScene, scene: 'resolve-only', passes: { 'gpu.resolve': hist(0.64) } }],
+      }),
+    );
+    expect(resolveOnly.scenes[0]?.groups[0]?.metrics).toEqual(['gpu.resolve']);
+    expect(resolveOnly.scenes[0]?.groups[0]?.verdict).toBe('over');
+    const none = buildGpuScoreboard(
+      makeReport({
+        scenes: [{ ...baseScene, scene: 'no-rp', passes: { 'gpu.sky': hist(0.3) } }],
+      }),
+    );
+    expect(none.scenes[0]?.groups).toEqual([]);
+
+    // Software adapters never claim a pass/over verdict for groups either.
+    const sw = buildGpuScoreboard(
+      makeReport({
+        scenes: [{ ...baseScene, scene: 'sw', isSoftwareAdapter: true }],
+      }),
+    );
+    expect(sw.scenes[0]?.groups[0]?.verdict).toBe('software-untrusted');
+
+    // Markdown surfaces the group table and the coalesced terrain note.
+    const md = formatScoreboardMarkdown(board);
+    expect(md).toContain('| Group | Passes | p50 (ms) | Budget (ms) | Delta (ms) | Verdict |');
+    expect(md).toContain(
+      '| `resolveAndPost` | `gpu.resolve` + `gpu.post` | 1.050 | 0.600 | +0.450 | over |',
+    );
+    expect(md).toContain(`_\`gpu.terrain\`: ${COALESCED_TERRAIN_NOTE} = 4.400 ms._`);
   });
 });
