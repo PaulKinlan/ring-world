@@ -1,0 +1,356 @@
+// Real Chromium browser verification for `?flags=starship-hangar` (#3112):
+// collapsible card + native `<dialog>`, `:has()` pill yield, WCAG 2.2 AA contrast (0.0722 blue),
+// `@media (forced-colors: active)` CSSOM rules, craft selector & live overdrive telemetry,
+// orbital jump bookmarks, capture `Escape` / IME 229 / `<dialog>` `'close'` / backdrop click /
+// Clean View focus suppression, and idempotent `stop()`.
+import type { MainToSim, RingSpec } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { FLIGHT_OVERDRIVE_EVENT, type FlightOverdriveHudDetail } from '@arcward/ui';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import { attachStarshipHangar } from './boot.ts';
+import { STARSHIP_HANGAR_FLAG, type StarshipHangarController } from './types.ts';
+
+function parseRgb(raw: string): [number, number, number] {
+  const m = raw.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+  if (!m) throw new Error(`Cannot parse RGB color: ${raw}`);
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function channelLum(c255: number): number {
+  const s = c255 / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(rgb: [number, number, number]): number {
+  // Exact WCAG 2.2 relative luminance weights (blue = 0.0722).
+  return 0.2126 * channelLum(rgb[0]) + 0.7152 * channelLum(rgb[1]) + 0.0722 * channelLum(rgb[2]);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(parseRgb(fg));
+  const l2 = relativeLuminance(parseRgb(bg));
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function makeBrowserApp(spec: RingSpec) {
+  const sentSim: MainToSim[] = [];
+  const app = {
+    spec,
+    flags: [STARSHIP_HANGAR_FLAG],
+    address: { ring: spec.name, shared: false, overrides: {}, flags: [STARSHIP_HANGAR_FLAG] },
+    sim: {
+      send: vi.fn((msg: MainToSim) => {
+        sentSim.push(msg);
+      }),
+    },
+    render: { send: vi.fn() },
+    readLiveView: vi.fn(() => ({
+      tick: 1,
+      pos: { ts0: 0, s: 256, u: 0, h: 320 },
+      look: [0, 0] as const,
+    })),
+    readCurrentView: vi.fn(() => ({
+      pos: { ts0: 0, s: 256, u: 0, h: 320 },
+      look: [0, 0] as [number, number],
+      timeS: 40,
+      mode: 'fly' as const,
+    })),
+    exitPointerLock: vi.fn(),
+  } as unknown as App;
+  return { app, sentSim };
+}
+
+describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & guards (#3112)', () => {
+  let activeCtrl: StarshipHangarController | null = null;
+  const cleanupEls: Element[] = [];
+
+  afterEach(() => {
+    activeCtrl?.stop();
+    activeCtrl = null;
+    while (cleanupEls.length > 0) {
+      cleanupEls.pop()?.remove();
+    }
+    document.documentElement.classList.remove('aw-clean');
+  });
+
+  it('mounts non-overlapping collapsible card + native <dialog>, yields via :has(), meets WCAG AA & forced-colors, and enforces all keyboard/dialog/Clean-View guards', async () => {
+    const spec = ringSpecFromName('solaris-deck', { ringClass: 'bishop' }).spec;
+    const { app, sentSim } = makeBrowserApp(spec);
+    const copied: string[] = [];
+
+    activeCtrl = attachStarshipHangar(app, {
+      copyText: (txt) => {
+        copied.push(txt);
+      },
+    });
+
+    const host = document.querySelector<HTMLElement>('.aw-hangar-host');
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-hangar-dialog');
+    expect(host).not.toBeNull();
+    expect(dialog).not.toBeNull();
+    expect(dialog?.open).toBe(false);
+
+    // 1. Left-rail non-overlapping dock (`left: 14px; top: 204px`, default collapsed pill clears `.aw-ej-host` at 326px) + :has() yield under .aw-sky-patrol-hud.
+    const baseRect = host?.getBoundingClientRect();
+    expect(baseRect?.left ?? 0).toBeCloseTo(14, 0);
+    expect(baseRect?.top ?? 0).toBeCloseTo(204, 0);
+    expect(baseRect?.bottom ?? Number.POSITIVE_INFINITY).toBeLessThan(326);
+
+    const skyPatrolHud = document.createElement('div');
+    skyPatrolHud.className = 'aw-sky-patrol-hud';
+    document.body.appendChild(skyPatrolHud);
+    cleanupEls.push(skyPatrolHud);
+    const shiftedRect = host?.getBoundingClientRect();
+    expect(shiftedRect?.top ?? 0).toBeCloseTo(224, 0);
+    expect(shiftedRect?.bottom ?? Number.POSITIVE_INFINITY).toBeLessThan(326);
+
+    skyPatrolHud.remove();
+    expect(host?.getBoundingClientRect().top ?? 0).toBeCloseTo(204, 0);
+
+    // 2. Collapsible card starts collapsed (`~46px` pill) and toggles cleanly.
+    const collapseBtn = host?.querySelector<HTMLButtonElement>('.aw-hangar-btn');
+    const openBtn = host?.querySelector<HTMLButtonElement>('.aw-hangar-btn-primary');
+    const cardBody = host?.querySelector<HTMLElement>('.aw-hangar-card-body');
+    expect(activeCtrl.collapsed).toBe(true);
+    expect(cardBody?.hidden).toBe(true);
+    collapseBtn?.click();
+    expect(activeCtrl.collapsed).toBe(false);
+    expect(cardBody?.hidden).toBe(false);
+    collapseBtn?.click();
+    expect(activeCtrl.collapsed).toBe(true);
+    expect(cardBody?.hidden).toBe(true);
+
+    // 3. Bare Semicolon and Alt+Shift+H (spin-horizon) do NOT open; Alt+Shift+; opens the native <dialog>.
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Semicolon', bubbles: true }));
+    expect(activeCtrl.open).toBe(false);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'KeyH',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(activeCtrl.open).toBe(false);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Semicolon',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(activeCtrl.open).toBe(true);
+    expect(dialog?.open).toBe(true);
+
+    // 4. WCAG 2.2 AA contrast (>= 4.5:1 with exact 0.0722 blue coefficient).
+    const dialogBg = getComputedStyle(dialog as Element).backgroundColor;
+    const titleEl = dialog?.querySelector<HTMLElement>('.aw-hangar-dialog-title');
+    const subEl = dialog?.querySelector<HTMLElement>('.aw-hangar-dialog-sub');
+    const primaryBtn = dialog?.querySelector<HTMLButtonElement>('.aw-hangar-btn-primary');
+    const activeCraftBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button.aw-hangar-craft-btn[aria-pressed="true"]',
+    );
+    const searchInput = dialog?.querySelector<HTMLInputElement>('input.aw-hangar-search');
+    expect(titleEl).not.toBeNull();
+    expect(subEl).not.toBeNull();
+    expect(primaryBtn).not.toBeNull();
+    expect(activeCraftBtn).not.toBeNull();
+    expect(searchInput).not.toBeNull();
+
+    expect(
+      contrastRatio(getComputedStyle(titleEl as Element).color, dialogBg),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrastRatio(getComputedStyle(subEl as Element).color, dialogBg),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrastRatio(
+        getComputedStyle(primaryBtn as Element).color,
+        getComputedStyle(primaryBtn as Element).backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrastRatio(
+        getComputedStyle(activeCraftBtn as Element).color,
+        getComputedStyle(activeCraftBtn as Element).backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      contrastRatio(
+        getComputedStyle(searchInput as Element).color,
+        getComputedStyle(searchInput as Element).backgroundColor,
+      ),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // 5. CSSOM verifies @media (forced-colors: active) rule block is parsed cleanly.
+    const styleEl = document.getElementById('aw-starship-hangar-style') as HTMLStyleElement | null;
+    expect(styleEl?.sheet).not.toBeNull();
+    const rules = Array.from(styleEl?.sheet?.cssRules ?? []);
+    const forcedColorsRule = rules.find(
+      (r) =>
+        typeof CSSMediaRule !== 'undefined' &&
+        r instanceof CSSMediaRule &&
+        r.conditionText.includes('forced-colors: active'),
+    ) as CSSMediaRule | undefined;
+    expect(forcedColorsRule).toBeDefined();
+    expect(forcedColorsRule?.cssRules.length ?? 0).toBeGreaterThanOrEqual(6);
+
+    // 6. Craft selector & live overdrive telemetry updates DOM & sim channel.
+    const suitBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button.aw-hangar-craft-btn[data-craft-tier="suit"]',
+    );
+    suitBtn?.click();
+    expect(activeCtrl.selectedTier).toBe('suit');
+    expect(suitBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(sentSim.some((m) => m.type === 'setCraftTier' && m.tier === 'suit')).toBe(true);
+
+    const odDetail: FlightOverdriveHudDetail = {
+      active: true,
+      visible: true,
+      tier: 'ship',
+      speedMps: 720,
+      machRatio: 2.12,
+      overdriveTier: 2,
+      heat: 0.44,
+      energy: 0.68,
+      overheated: false,
+      ventProgress: 0,
+      boostEffective: true,
+      shockPulse: 0.7,
+      activeManeuver: 'none',
+      gLoad: 2.4,
+      evadeActive: false,
+      canyonSkimming: false,
+      comboMultiplier: 2,
+      comboScore: 640,
+      bestScore: 640,
+      comboTimerFrac: 0.7,
+      lastComboEvent: null,
+      reducedMotion: false,
+    };
+    window.dispatchEvent(new CustomEvent(FLIGHT_OVERDRIVE_EVENT, { detail: odDetail }));
+    expect(host?.textContent).toContain('Mach Cone Active');
+    expect(host?.textContent).toContain('Overdrive T2');
+
+    // 7. Jump bookmark & copy /r/ and /w/ links.
+    const jumpBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="jump"]');
+    const copyRBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-r"]');
+    const copyWBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-w"]');
+    jumpBtn?.click();
+    expect(sentSim.some((m) => m.type === 'teleport')).toBe(true);
+    copyRBtn?.click();
+    copyWBtn?.click();
+    {
+      const copyDeadline = Date.now() + 500;
+      while (copied.length < 2 && Date.now() < copyDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+    expect(copied.some((u) => u.startsWith('/r/'))).toBe(true);
+    expect(copied.some((u) => u.startsWith('/w/'))).toBe(true);
+
+    // 8. Capture-phase Escape yields inside input.aw-hangar-search & IME keyCode 229, closes outside.
+    searchInput?.focus();
+    searchInput?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(activeCtrl.open).toBe(true);
+    searchInput?.blur();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Process',
+        code: 'Escape',
+        keyCode: 229,
+        cancelable: true,
+      }),
+    );
+    expect(activeCtrl.open).toBe(true);
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', cancelable: true }),
+    );
+    expect(activeCtrl.open).toBe(false);
+    expect(dialog?.open).toBe(false);
+    expect(document.activeElement).toBe(openBtn);
+
+    // 9. Native <dialog>.close() async 'close' event resyncs open & aria-expanded,
+    // and stale queued 'close' events from a prior close do not clobber a synchronous reopen.
+    activeCtrl.setOpen(true);
+    expect(activeCtrl.open).toBe(true);
+    expect(dialog?.open).toBe(true);
+    const ctrlRef = activeCtrl;
+    const waitClose = new Promise<void>((resolve) => {
+      const onClose = (): void => {
+        if (!dialog?.open && !ctrlRef.open) {
+          dialog?.removeEventListener('close', onClose);
+          resolve();
+        }
+      };
+      dialog?.addEventListener('close', onClose);
+      setTimeout(() => {
+        dialog?.removeEventListener('close', onClose);
+        resolve();
+      }, 500);
+    });
+    dialog?.close();
+    await waitClose;
+    const closeDeadline = Date.now() + 500;
+    while (activeCtrl.open && Date.now() < closeDeadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(activeCtrl.open).toBe(false);
+    expect(openBtn?.getAttribute('aria-expanded')).toBe('false');
+
+    // 10. Backdrop click outside getBoundingClientRect closes; interior click keeps open.
+    activeCtrl.setOpen(true);
+    const rect = dialog?.getBoundingClientRect();
+    expect(rect).toBeDefined();
+    dialog?.dispatchEvent(
+      new MouseEvent('click', {
+        bubbles: true,
+        clientX: (rect?.left ?? 0) + 12,
+        clientY: (rect?.top ?? 0) + 12,
+      }),
+    );
+    expect(activeCtrl.open).toBe(true);
+    dialog?.dispatchEvent(
+      new MouseEvent('click', {
+        bubbles: true,
+        clientX: Math.max(1, (rect?.left ?? 10) - 8),
+        clientY: Math.max(1, (rect?.top ?? 10) - 8),
+      }),
+    );
+    expect(activeCtrl.open).toBe(false);
+
+    // 11. Clean View hides host via CSS and suppresses focus() on close.
+    activeCtrl.setOpen(true);
+    const hud = document.createElement('div');
+    hud.className = 'aw-ui aw-clean';
+    document.body.appendChild(hud);
+    cleanupEls.push(hud);
+    expect(getComputedStyle(host as Element).display).toBe('none');
+    openBtn?.blur();
+    activeCtrl.setOpen(false);
+    expect(document.activeElement).not.toBe(openBtn);
+    hud.remove();
+
+    // 12. Idempotent stop() removes host, dialog, and injected <style>.
+    activeCtrl.stop();
+    activeCtrl.stop();
+    expect(document.querySelector('.aw-hangar-host')).toBeNull();
+    expect(document.querySelector('dialog.aw-hangar-dialog')).toBeNull();
+    expect(document.getElementById('aw-starship-hangar-style')).toBeNull();
+  });
+});
