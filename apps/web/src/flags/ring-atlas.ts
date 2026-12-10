@@ -13,6 +13,7 @@ export const RING_ATLAS_FLAG = 'ring-atlas';
 const flag: FeatureFlag = {
   name: RING_ATLAS_FLAG,
   task: 'feat-web-ring-atlas',
+  defaultEnabled: true,
   turnsOn:
     "Arcward World Atlas Featured Worlds launcher (Ringworld, O'Neill Option A/B, Rama, Shared /w/) & personal waypoint bookmarks (Alt+Shift+Z)",
   apply(app) {

@@ -12,6 +12,7 @@ export const SHARED_EDITS_FLAG = 'shared-edits';
 const flag: FeatureFlag = {
   name: SHARED_EDITS_FLAG,
   task: 'feat-web-shared-edits',
+  defaultEnabled: true,
   turnsOn:
     'Phase-3 shared-world digging & building optimistic delta sync, server rollback & AI edit filter (Alt+Shift+X, /w/ only)',
   apply(app) {
