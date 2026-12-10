@@ -19,6 +19,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import {
   createSeededThermalPool,
   generateSeededThermalPlumesInto,
@@ -58,10 +59,30 @@ function clamp01(value: number): number {
   return value;
 }
 
+function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has?.('shader-f16'));
+  } catch {
+    return false;
+  }
+}
+
 export const flag = THERMAL_PLUMES_FLAG;
 export { THERMAL_PLUMES_PASS_ORDER };
 
-export const THERMAL_PLUMES_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${plumesBodyWgsl}`;
+/** Builds the composed WGSL source for `ThermalPlumesPass` with optional hardware `shader-f16`. */
+export function buildThermalPlumesShaderWgsl(useF16: boolean): string {
+  const header = useF16
+    ? 'enable f16;\nalias tpf16 = f16;\nalias tpvec3 = vec3<f16>;'
+    : 'alias tpf16 = f32;\nalias tpvec3 = vec3<f32>;';
+  return composeWgsl(header, FRAME_UNIFORMS_WGSL, plumesBodyWgsl);
+}
+
+/** Composed WGSL source for `ThermalPlumesPass` (`f32` fallback). */
+export const THERMAL_PLUMES_SHADER_WGSL = buildThermalPlumesShaderWgsl(false);
+
+/** Composed WGSL source for `ThermalPlumesPass` (`shader-f16` fragment color & HDR cap). */
+export const THERMAL_PLUMES_SHADER_F16_WGSL = buildThermalPlumesShaderWgsl(true);
 
 export type ThermalPlumesSkipReason =
   | 'ok'
@@ -98,6 +119,7 @@ export class ThermalPlumesPass implements RenderPass {
   #seededFallback = true;
   #sunVisibleOverride: number | null = null;
   #plumes: readonly ThermalPlumeRenderInput[] = [];
+  #usingF16 = false;
 
   readonly #seededPool = createSeededThermalPool();
   readonly #lightSample = createLightSample();
@@ -107,6 +129,7 @@ export class ThermalPlumesPass implements RenderPass {
     farFadeEndM: 6200,
     seededAmbient: false,
     maxCount: MAX_THERMAL_PLUMES,
+    ring: null as RingSpec | null,
   };
   readonly #uniforms = new Float32Array(THERMAL_PLUMES_UNIFORM_FLOATS);
   readonly #storage = new Float32Array(THERMAL_PLUMES_STORAGE_FLOATS);
@@ -122,6 +145,7 @@ export class ThermalPlumesPass implements RenderPass {
   lastActive = false;
   lastSeededMode = false;
   lastSunVisible = 0;
+  lastUsedF16 = false;
   lastSkipReason: ThermalPlumesSkipReason = 'uninitialized';
 
   constructor() {
@@ -129,6 +153,11 @@ export class ThermalPlumesPass implements RenderPass {
       label: 'thermal-plumes',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   get active(): boolean {
@@ -183,9 +212,10 @@ export class ThermalPlumesPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const useF16 = deviceHasShaderF16(device);
     const module = device.createShaderModule({
-      label: 'thermal-plumes',
-      code: THERMAL_PLUMES_SHADER_WGSL,
+      label: useF16 ? 'thermal-plumes-f16' : 'thermal-plumes',
+      code: useF16 ? THERMAL_PLUMES_SHADER_F16_WGSL : THERMAL_PLUMES_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'thermal-plumes',
@@ -274,6 +304,7 @@ export class ThermalPlumesPass implements RenderPass {
     this.#storageBuffer = storageBuffer;
     this.#pipeline = depthless;
     this.#readOnlyDepthPipeline = readOnlyDepth;
+    this.#usingF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -286,6 +317,7 @@ export class ThermalPlumesPass implements RenderPass {
     this.lastActive = false;
     this.lastSeededMode = false;
     this.lastSunVisible = 0;
+    this.lastUsedF16 = false;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -372,6 +404,7 @@ export class ThermalPlumesPass implements RenderPass {
     this.#packOpts.farFadeEndM = usingSeeded ? THERMAL_PLUMES_SEEDED_MAX_DIST_M : 6200;
     this.#packOpts.seededAmbient = usingSeeded;
     this.#packOpts.maxCount = usingSeeded ? sourceCount : MAX_THERMAL_PLUMES;
+    this.#packOpts.ring = ring;
 
     const instances = packThermalPlumesInto(
       this.#uniforms,
@@ -424,6 +457,7 @@ export class ThermalPlumesPass implements RenderPass {
       this.lastCoalesced = true;
       this.lastActive = true;
       this.lastSeededMode = usingSeeded;
+      this.lastUsedF16 = this.#usingF16;
       this.lastSkipReason = 'ok';
       return;
     }
@@ -451,6 +485,7 @@ export class ThermalPlumesPass implements RenderPass {
     this.lastInstanceCount = instances;
     this.lastActive = true;
     this.lastSeededMode = usingSeeded;
+    this.lastUsedF16 = this.#usingF16;
     this.lastSkipReason = 'ok';
   }
 
@@ -467,12 +502,15 @@ export class ThermalPlumesPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#usingF16 = false;
+    this.#packOpts.ring = null;
     this.#device = null;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
     this.lastSeededMode = false;
     this.lastSunVisible = 0;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);

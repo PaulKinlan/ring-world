@@ -1,19 +1,25 @@
-import { deltaPosS, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { deltaPosS, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import createThermalPlumesPass, {
+  buildThermalPlumesShaderWgsl,
   flag,
   THERMAL_PLUMES_PASS_ORDER,
+  THERMAL_PLUMES_SHADER_F16_WGSL,
   THERMAL_PLUMES_SHADER_WGSL,
   type ThermalPlumesPass,
 } from './pass.ts';
 import {
   createSeededThermalPool,
   generateSeededThermalPlumesInto,
+  isThermalPlumeOnOneillWindow,
+  isThermalPlumeSOnOneillWindow,
   MAX_THERMAL_PLUMES,
   packThermalPlumesInto,
+  THERMAL_PLUMES_HDR_CAP,
   THERMAL_PLUMES_MIN_SUN_VIS,
   THERMAL_PLUMES_SEEDED_MAX_COUNT,
   THERMAL_PLUMES_SEEDED_MAX_DIST_M,
@@ -21,6 +27,7 @@ import {
   THERMAL_PLUMES_STORAGE_FLOATS,
   THERMAL_PLUMES_UNIFORM_FLOATS,
   THERMAL_RIBBONS_PER_PLUME,
+  thermalPlumesOneillBandPairCount,
 } from './plumes.ts';
 
 function makeMockGpuHarness() {
@@ -332,13 +339,30 @@ describe('ThermalPlumesPass (Node unit)', () => {
 
   it('fast-skips with 0 GPU writes/draws at night, coalesces into readOnlyDepth shared pass, and guards lifecycle & WGSL', async () => {
     const pass = createThermalPlumesPass() as ThermalPlumesPass;
-    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('fn vs(');
-    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('fn fs(');
-    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('textureLoad(depthTex');
-    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('frame.sunDir.w');
-    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('miePhase');
-    expect(THERMAL_PLUMES_SHADER_WGSL).not.toContain('pow(');
-    expect(THERMAL_PLUMES_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+    expect(THERMAL_PLUMES_SHADER_WGSL).toBe(buildThermalPlumesShaderWgsl(false));
+    expect(THERMAL_PLUMES_SHADER_F16_WGSL).toBe(buildThermalPlumesShaderWgsl(true));
+    expect(THERMAL_PLUMES_SHADER_WGSL).not.toContain('enable f16;');
+    expect(THERMAL_PLUMES_SHADER_WGSL).toContain('alias tpf16 = f32;');
+    expect(THERMAL_PLUMES_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(THERMAL_PLUMES_SHADER_F16_WGSL).toContain('alias tpf16 = f16;');
+    expect(THERMAL_PLUMES_SHADER_F16_WGSL).toContain('alias tpvec3 = vec3<f16>;');
+    expect(THERMAL_PLUMES_HDR_CAP).toBeCloseTo(1.65, 5);
+    for (const wgsl of [THERMAL_PLUMES_SHADER_WGSL, THERMAL_PLUMES_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn vs(');
+      expect(wgsl).toContain('fn fs(');
+      expect(wgsl).toContain('fn tpClampHdr(');
+      expect(wgsl).toContain('textureLoad(depthTex');
+      expect(wgsl).toContain('frame.sunDir.w');
+      expect(wgsl).toContain('miePhase');
+      expect(wgsl).not.toContain('pow(');
+      expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+      expect(wgsl).not.toMatch(/\bmeta\s*:/);
+      for (const m of wgsl.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
 
     pass.encode({} as never);
     expect(pass.lastInstanceCount).toBe(0);
@@ -549,6 +573,148 @@ describe('ThermalPlumesPass (Node unit)', () => {
     expect(pass.lastInstanceCount).toBe(0);
     const colorAtt = Array.from(lastStandaloneDesc?.colorAttachments ?? [])[0];
     expect(colorAtt?.view).toBeUndefined();
+    pass.destroy();
+  });
+
+  it('compiles shader-f16 when supported, resets f16 state on destroy, and excludes O-Neill Option B 3L+3W glass bays', async () => {
+    const base = { ...debugRing(), seed: 736331n };
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optB: RingSpec = {
+      ...base,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optBOdd: RingSpec = { ...optB, bands: 3 };
+    const optBDefaulted = { ...optB, bands: undefined } as unknown as RingSpec;
+    const optA: RingSpec = { ...optB, bands: 1, generator: 'oneill-habitat-v1' };
+
+    expect(thermalPlumesOneillBandPairCount(base)).toBe(0);
+    expect(thermalPlumesOneillBandPairCount(optA)).toBe(0);
+    expect(thermalPlumesOneillBandPairCount(optB)).toBe(3);
+    expect(thermalPlumesOneillBandPairCount(optBOdd)).toBe(3);
+    expect(thermalPlumesOneillBandPairCount(optBDefaulted)).toBe(3);
+
+    const posAtNorm = (sNorm: number) => {
+      const absSM = sNorm * optB.circumferenceM;
+      const ts0 = Math.floor(absSM / TILE_BASE_M);
+      return { ts0, s: absSM - ts0 * TILE_BASE_M, u: 0, h: 40 };
+    };
+    const landPos = posAtNorm(0.083);
+    const glassPos = posAtNorm(0.25);
+    expect(glassPos.ts0).toBeGreaterThan(10);
+    expect(isThermalPlumeOnOneillWindow(base, glassPos)).toBe(false);
+    expect(isThermalPlumeOnOneillWindow(optA, glassPos)).toBe(false);
+    expect(isThermalPlumeOnOneillWindow(optB, landPos)).toBe(false);
+    expect(isThermalPlumeOnOneillWindow(optB, glassPos)).toBe(true);
+    expect(isThermalPlumeOnOneillWindow(optBOdd, glassPos)).toBe(true);
+    expect(isThermalPlumeOnOneillWindow(optBDefaulted, glassPos)).toBe(true);
+
+    // Seeded plumes never anchor on Option B structural glass bays.
+    const pool = createSeededThermalPool();
+    const seededCount = generateSeededThermalPlumesInto(optB, landPos, pool);
+    expect(seededCount).toBeGreaterThan(0);
+    for (let i = 0; i < seededCount; i++) {
+      const slot = pool[i];
+      expect(slot).toBeDefined();
+      expect(isThermalPlumeSOnOneillWindow(optB, slot?.pos.s ?? 0)).toBe(false);
+    }
+
+    // Explicit packThermalPlumesInto with opts.ring filters out glass-bay plumes while preserving land-strip plumes.
+    const uniforms = new Float32Array(THERMAL_PLUMES_UNIFORM_FLOATS);
+    const storage = new Float32Array(THERMAL_PLUMES_STORAGE_FLOATS);
+    const filteredInstances = packThermalPlumesInto(
+      uniforms,
+      storage,
+      [
+        { pos: glassPos, radiusM: 32, heightM: 180, peakLiftMps: 5, kind: 'spire' },
+        { pos: landPos, radiusM: 32, heightM: 180, peakLiftMps: 5, kind: 'spire' },
+      ],
+      landPos,
+      optB.circumferenceM,
+      1.0,
+      10,
+      0,
+      0,
+      false,
+      { ring: optB },
+    );
+    expect(filteredInstances).toBe(THERMAL_RIBBONS_PER_PLUME);
+
+    // Hardware shader-f16 pipeline compilation, lastUsedF16 tracking, and destroy() reset.
+    const codes: string[] = [];
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        createShaderModule: (d: { code: string }) => {
+          codes.push(d.code);
+          return {};
+        },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {} },
+      }) as unknown as GPUDevice;
+
+    const pass = createThermalPlumesPass() as ThermalPlumesPass;
+    const f16Device = makeDevice(true);
+    await pass.init(f16Device, optB);
+    expect(pass.usingF16).toBe(true);
+    expect(codes.at(-1)).toBe(THERMAL_PLUMES_SHADER_F16_WGSL);
+
+    const enc = {
+      beginRenderPass: () => ({
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    pass.setSunVisible(0.9);
+    pass.setPlumes([{ pos: glassPos, radiusM: 32, heightM: 180, peakLiftMps: 5, kind: 'spire' }]);
+    pass.encode({
+      device: f16Device,
+      encoder: enc,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...glassPos, yaw: 0, pitch: 0, fovRad: 1 },
+      timeS: 10,
+      width: 1280,
+      height: 720,
+    } as never);
+    expect(pass.lastSkipReason).toBe('empty');
+    expect(pass.lastUsedF16).toBe(false);
+
+    pass.setPlumes([{ pos: landPos, radiusM: 32, heightM: 180, peakLiftMps: 5, kind: 'spire' }]);
+    pass.encode({
+      device: f16Device,
+      encoder: enc,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...landPos, yaw: 0, pitch: 0, fovRad: 1 },
+      timeS: 10,
+      width: 1280,
+      height: 720,
+    } as never);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastUsedF16).toBe(true);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    await pass.init(makeDevice(false), base);
+    expect(pass.usingF16).toBe(false);
+    expect(codes.at(-1)).toBe(THERMAL_PLUMES_SHADER_WGSL);
     pass.destroy();
   });
 });
