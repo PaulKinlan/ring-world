@@ -6,6 +6,7 @@ import type { MigrationFlocksState, RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const MIGRATION_FLOCKS_PORT_KEY = '__arcwardMigrationFlocksPort';
+export const MAX_MIGRATION_FLOCKS_RING_KEY_CHARS = 256;
 
 export interface MigrationFlocksConfigInput {
   readonly active: boolean;
@@ -62,10 +63,20 @@ function takesMigrationFlocks(pass: RenderPass): pass is MigrationFlocksPassTake
   );
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_MIGRATION_FLOCKS_RING_KEY_CHARS) return null;
+  return raw;
+}
+
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
-    return ringKey(spec);
+    return normalizeRingKey(ringKey(spec));
   } catch {
     return null;
   }
@@ -81,35 +92,39 @@ function clampUnit(value: unknown): number | undefined {
 function clampQuarter(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   const q = Math.floor(value) % 4;
-  return q < 0 ? q + 4 : q;
+  const normalized = q < 0 ? q + 4 : q;
+  return normalized === 0 ? 0 : normalized;
 }
 
 function finiteNumber(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
-  return value;
+  return value === 0 ? 0 : value;
 }
 
 export function sanitizeMigrationFlocksConfig(raw: unknown): MigrationFlocksConfigInput {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { active: true, reducedMotion: false };
   }
-  const c = raw as Partial<MigrationFlocksConfigInput>;
-  const headingRad = finiteNumber(c.headingRad);
-  const intensity = clampUnit(c.intensity);
-  const seasonQuarter = clampQuarter(c.seasonQuarter);
+  const activeRaw = own(raw, 'active');
+  const headingRad = finiteNumber(own(raw, 'headingRad'));
+  const intensity = clampUnit(own(raw, 'intensity'));
+  const seasonQuarter = clampQuarter(own(raw, 'seasonQuarter'));
+  const reducedMotionRaw = own(raw, 'reducedMotion');
   return {
-    active: c.active !== false,
+    active: activeRaw !== false,
     ...(headingRad !== undefined ? { headingRad } : {}),
     ...(intensity !== undefined ? { intensity } : {}),
     ...(seasonQuarter !== undefined ? { seasonQuarter } : {}),
-    ...(typeof c.reducedMotion === 'boolean' ? { reducedMotion: c.reducedMotion } : {}),
+    ...(typeof reducedMotionRaw === 'boolean' ? { reducedMotion: reducedMotionRaw } : {}),
   };
 }
 
-export function createMigrationFlocksSender(port: MessagePort): MigrationFlocksSender {
+export function createMigrationFlocksSender(
+  port: MessagePort | null | undefined,
+): MigrationFlocksSender {
   let closed = false;
   const post = (payload: MigrationFlocksPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -118,11 +133,12 @@ export function createMigrationFlocksSender(port: MessagePort): MigrationFlocksS
   };
   return {
     send(key, config) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      const cleanKey = normalizeRingKey(key);
+      if (!cleanKey) return;
       const clean = sanitizeMigrationFlocksConfig(config);
       post({
         type: 'setMigrationFlocks',
-        ringKey: key,
+        ringKey: cleanKey,
         active: clean.active,
         ...(clean.headingRad !== undefined ? { headingRad: clean.headingRad } : {}),
         ...(clean.intensity !== undefined ? { intensity: clean.intensity } : {}),
@@ -134,13 +150,14 @@ export function createMigrationFlocksSender(port: MessagePort): MigrationFlocksS
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = normalizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -148,14 +165,13 @@ export function createMigrationFlocksSender(port: MessagePort): MigrationFlocksS
   };
 }
 
-function isMigrationFlocksPortMessage(raw: unknown): raw is MigrationFlocksPortMessage {
+export function isMigrationFlocksPortMessage(raw: unknown): raw is MigrationFlocksPortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<MigrationFlocksPortMessage>;
+  const port = own(raw, 'port');
   return (
-    Object.hasOwn(candidate, MIGRATION_FLOCKS_PORT_KEY) &&
-    candidate.__arcwardMigrationFlocksPort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    own(raw, MIGRATION_FLOCKS_PORT_KEY) === true &&
+    Boolean(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
   );
 }
 
@@ -168,6 +184,8 @@ export function attachMigrationFlocksRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let takers: MigrationFlocksPassTaker[] = [];
   let activeRingKey: RingKey | null = null;
   let lastRingKey: RingKey | null = null;
@@ -203,32 +221,43 @@ export function attachMigrationFlocksRenderBridge(
             : null,
         );
       } catch (err) {
-        obs.error(err, { kind: 'render.migration_flocks.set' });
+        try {
+          obs.error(err, { kind: 'render.migration_flocks.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<MigrationFlocksPortPayload> | null | undefined;
+    const raw = ev?.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const msgType = own(raw, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(raw, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey || (lastRingKey && cleanKey !== lastRingKey)) return;
+      }
       lastRingKey = null;
       lastConfig = { active: false };
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastReducedMotion = raw.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const rm = own(raw, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        lastReducedMotion = rm;
         pushToPass();
       }
       return;
     }
-    if (raw.type !== 'setMigrationFlocks') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
+    if (msgType !== 'setMigrationFlocks') return;
+    const cleanKey = normalizeRingKey(own(raw, 'ringKey'));
+    if (!cleanKey) return;
+    if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+    lastRingKey = cleanKey;
     const clean = sanitizeMigrationFlocksConfig(raw);
     lastConfig = clean;
     if (typeof clean.reducedMotion === 'boolean') {
@@ -256,19 +285,33 @@ export function attachMigrationFlocksRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isMigrationFlocksPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isMigrationFlocksPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBase.onInit;
+  const baseOnRing = safeBase.onRing;
+  const baseOnPasses = safeBase.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBase,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch {
+              // Isolate downstream hook errors.
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       for (const taker of takers) {
@@ -279,7 +322,11 @@ export function attachMigrationFlocksRenderBridge(
         }
       }
       pushToPass();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
@@ -292,7 +339,11 @@ export function attachMigrationFlocksRenderBridge(
         }
       }
       pushToPass();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

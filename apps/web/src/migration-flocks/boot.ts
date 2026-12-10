@@ -29,12 +29,26 @@ export interface AttachMigrationFlocksOptions {
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey {
-  if (!spec || typeof spec !== 'object') return '';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {
     return ringKey(spec);
   } catch {
     return '';
   }
+}
+
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function pickOwnPatch(raw: object): Partial<MigrationFlocksConfigInput> {
+  const next: Record<string, unknown> = {};
+  if (Object.hasOwn(raw, 'active')) next.active = own(raw, 'active');
+  if (Object.hasOwn(raw, 'headingRad')) next.headingRad = own(raw, 'headingRad');
+  if (Object.hasOwn(raw, 'intensity')) next.intensity = own(raw, 'intensity');
+  if (Object.hasOwn(raw, 'seasonQuarter')) next.seasonQuarter = own(raw, 'seasonQuarter');
+  if (Object.hasOwn(raw, 'reducedMotion')) next.reducedMotion = own(raw, 'reducedMotion');
+  return next as Partial<MigrationFlocksConfigInput>;
 }
 
 interface ParsedEcologySnapshot {
@@ -46,7 +60,8 @@ interface ParsedEcologySnapshot {
 function parseQuarterToken(raw: unknown): number | undefined {
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const q = Math.floor(raw) % 4;
-    return q < 0 ? q + 4 : q;
+    const normalized = q < 0 ? q + 4 : q;
+    return normalized === 0 ? 0 : normalized;
   }
   if (typeof raw !== 'string') return undefined;
   switch (raw.trim().toLowerCase()) {
@@ -70,33 +85,27 @@ function parseQuarterToken(raw: unknown): number | undefined {
 
 function parseEcologySnapshot(detail: unknown): ParsedEcologySnapshot | undefined {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
-  const rec = detail as {
-    seasonQuarter?: unknown;
-    seasonPhaseDeg?: unknown;
-    season?: unknown;
-    seasonKind?: unknown;
-    migrationHeadingRad?: unknown;
-    migrationIntensity?: unknown;
-  };
   let seasonQuarter =
-    parseQuarterToken(rec.seasonQuarter) ??
-    parseQuarterToken(rec.season) ??
-    parseQuarterToken(rec.seasonKind);
-  if (
-    seasonQuarter === undefined &&
-    typeof rec.seasonPhaseDeg === 'number' &&
-    Number.isFinite(rec.seasonPhaseDeg)
-  ) {
-    const wrapped = ((rec.seasonPhaseDeg % 360) + 360) % 360;
-    seasonQuarter = Math.floor(wrapped / 90) % 4;
+    parseQuarterToken(own(detail, 'seasonQuarter')) ??
+    parseQuarterToken(own(detail, 'season')) ??
+    parseQuarterToken(own(detail, 'seasonKind'));
+  const phaseDeg = own(detail, 'seasonPhaseDeg');
+  if (seasonQuarter === undefined && typeof phaseDeg === 'number' && Number.isFinite(phaseDeg)) {
+    const wrapped = ((phaseDeg % 360) + 360) % 360;
+    const q = Math.floor(wrapped / 90) % 4;
+    seasonQuarter = q === 0 ? 0 : q;
   }
+  const headingRaw = own(detail, 'migrationHeadingRad');
   const headingRad =
-    typeof rec.migrationHeadingRad === 'number' && Number.isFinite(rec.migrationHeadingRad)
-      ? rec.migrationHeadingRad
+    typeof headingRaw === 'number' && Number.isFinite(headingRaw)
+      ? headingRaw === 0
+        ? 0
+        : headingRaw
       : undefined;
+  const intensityRaw = own(detail, 'migrationIntensity');
   const intensity =
-    typeof rec.migrationIntensity === 'number' && Number.isFinite(rec.migrationIntensity)
-      ? Math.max(0, Math.min(1, rec.migrationIntensity))
+    typeof intensityRaw === 'number' && Number.isFinite(intensityRaw)
+      ? Math.max(0, Math.min(1, intensityRaw))
       : undefined;
   if (seasonQuarter === undefined && headingRad === undefined && intensity === undefined) {
     return undefined;
@@ -104,28 +113,31 @@ function parseEcologySnapshot(detail: unknown): ParsedEcologySnapshot | undefine
   return {
     ...(seasonQuarter !== undefined ? { seasonQuarter } : {}),
     ...(headingRad !== undefined ? { headingRad } : {}),
-    ...(intensity !== undefined ? { intensity } : {}),
+    ...(intensity !== undefined ? { intensity: intensity === 0 ? 0 : intensity } : {}),
   };
 }
 
 export function attachMigrationFlocks(
   app: App,
-  opts: AttachMigrationFlocksOptions = {},
+  opts: AttachMigrationFlocksOptions | null | undefined = {},
 ): MigrationFlocksController {
+  const safeOpts: AttachMigrationFlocksOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const win =
-    opts.win ??
+    safeOpts.win ??
     (typeof globalThis.window !== 'undefined'
       ? (globalThis.window as Partial<
           Pick<Window, 'matchMedia' | 'addEventListener' | 'removeEventListener'>
         >)
       : undefined);
   const doc =
-    opts.doc ??
+    safeOpts.doc ??
     (typeof globalThis.document !== 'undefined'
       ? (globalThis.document as Pick<Document, 'addEventListener' | 'removeEventListener'>)
       : undefined);
   const sender: MigrationFlocksSender | null =
-    opts.renderSender ?? (opts.renderPort ? createMigrationFlocksSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createMigrationFlocksSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let activeKey = safeRingKey(app?.spec);
@@ -139,8 +151,12 @@ export function attachMigrationFlocks(
   let mql: MediaQueryList | null = null;
   const onMqlChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   if (typeof win?.matchMedia === 'function') {
@@ -162,13 +178,17 @@ export function attachMigrationFlocks(
     const effectiveQuarter = flocksConfig.seasonQuarter ?? ecologyQuarter;
     const effectiveHeading = flocksConfig.headingRad ?? ecologyHeadingRad;
     const effectiveIntensity = flocksConfig.intensity ?? ecologyIntensity;
-    sender.send(activeKey, {
-      ...flocksConfig,
-      ...(effectiveHeading !== undefined ? { headingRad: effectiveHeading } : {}),
-      ...(effectiveIntensity !== undefined ? { intensity: effectiveIntensity } : {}),
-      ...(effectiveQuarter !== undefined ? { seasonQuarter: effectiveQuarter } : {}),
-      reducedMotion,
-    });
+    try {
+      sender.send(activeKey, {
+        ...flocksConfig,
+        ...(effectiveHeading !== undefined ? { headingRad: effectiveHeading } : {}),
+        ...(effectiveIntensity !== undefined ? { intensity: effectiveIntensity } : {}),
+        ...(effectiveQuarter !== undefined ? { seasonQuarter: effectiveQuarter } : {}),
+        reducedMotion,
+      });
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   const onEcologyEvent = (ev: Event): void => {
@@ -201,34 +221,50 @@ export function attachMigrationFlocks(
     if (stopped) return;
     const detail = (ev as CustomEvent<Partial<MigrationFlocksConfigInput>>)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    flocksConfig = sanitizeMigrationFlocksConfig({ ...flocksConfig, ...detail });
-    if (typeof detail.reducedMotion === 'boolean') {
-      reducedMotion = detail.reducedMotion;
+    const cleanPatch = pickOwnPatch(detail);
+    flocksConfig = sanitizeMigrationFlocksConfig({ ...flocksConfig, ...cleanPatch });
+    if (typeof cleanPatch.reducedMotion === 'boolean') {
+      reducedMotion = cleanPatch.reducedMotion;
     }
     pushState();
   };
 
   // Live Ecology HUD dispatches `arcward:ecology` on `window`; listen on both `window` & `document`
   // with `WeakSet<Event>` deduplication so synthetic document dispatchers also work cleanly.
-  win?.addEventListener?.(ECOLOGY_EVENT_NAME, onEcologyEvent, { passive: true });
-  doc?.addEventListener(ECOLOGY_EVENT_NAME, onEcologyEvent, { passive: true });
-  doc?.addEventListener(MIGRATION_FLOCKS_STATE_EVENT, onFlocksStateEvent, { passive: true });
+  try {
+    win?.addEventListener?.(ECOLOGY_EVENT_NAME, onEcologyEvent, { passive: true });
+  } catch {
+    // Ignore detached or stubbed window targets.
+  }
+  try {
+    doc?.addEventListener?.(ECOLOGY_EVENT_NAME, onEcologyEvent, { passive: true });
+    doc?.addEventListener?.(MIGRATION_FLOCKS_STATE_EVENT, onFlocksStateEvent, { passive: true });
+  } catch {
+    // Ignore detached or stubbed document targets.
+  }
 
-  const unsubRing = app?.onRingChange?.((next) => {
-    if (stopped) return;
-    activeKey = safeRingKey(next.spec);
-    ecologyQuarter = undefined;
-    ecologyHeadingRad = undefined;
-    ecologyIntensity = undefined;
-    pushState();
-  });
-
-  if (!activeKey && app?.started) {
-    void app.started.then((ok) => {
-      if (stopped || !ok || !app.spec) return;
-      activeKey = safeRingKey(app.spec);
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (stopped) return;
+      activeKey = safeRingKey(next?.spec);
+      ecologyQuarter = undefined;
+      ecologyHeadingRad = undefined;
+      ecologyIntensity = undefined;
       pushState();
     });
+  } catch {
+    unsubRing = undefined;
+  }
+
+  if (!activeKey && app?.started) {
+    void Promise.resolve(app.started)
+      .then((ok) => {
+        if (stopped || !ok || !app?.spec) return;
+        activeKey = safeRingKey(app.spec);
+        pushState();
+      })
+      .catch(() => {});
   }
 
   pushState();
@@ -236,23 +272,48 @@ export function attachMigrationFlocks(
   return {
     refreshNow: pushState,
     setFlocksState(patch) {
-      if (stopped || !patch || typeof patch !== 'object') return;
-      flocksConfig = sanitizeMigrationFlocksConfig({ ...flocksConfig, ...patch });
-      if (typeof patch.reducedMotion === 'boolean') {
-        reducedMotion = patch.reducedMotion;
+      if (stopped || !patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+      const cleanPatch = pickOwnPatch(patch);
+      flocksConfig = sanitizeMigrationFlocksConfig({ ...flocksConfig, ...cleanPatch });
+      if (typeof cleanPatch.reducedMotion === 'boolean') {
+        reducedMotion = cleanPatch.reducedMotion;
       }
       pushState();
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubRing?.();
-      mql?.removeEventListener?.('change', onMqlChange);
-      win?.removeEventListener?.(ECOLOGY_EVENT_NAME, onEcologyEvent);
-      doc?.removeEventListener(ECOLOGY_EVENT_NAME, onEcologyEvent);
-      doc?.removeEventListener(MIGRATION_FLOCKS_STATE_EVENT, onFlocksStateEvent);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onMqlChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        win?.removeEventListener?.(ECOLOGY_EVENT_NAME, onEcologyEvent);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        doc?.removeEventListener?.(ECOLOGY_EVENT_NAME, onEcologyEvent);
+        doc?.removeEventListener?.(MIGRATION_FLOCKS_STATE_EVENT, onFlocksStateEvent);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
     },
   };
 }

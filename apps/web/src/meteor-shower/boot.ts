@@ -26,13 +26,11 @@ export interface AttachMeteorShowerOptions {
 }
 
 const STYLE_ID = 'aw-meteor-shower-styles';
+const styleRefCounts = new WeakMap<Document, number>();
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const METEOR_SHOWER_HUD_CSS = `
 .aw-ms-hud {
+  box-sizing: border-box;
   position: fixed;
   top: auto;
   left: 50%;
@@ -43,6 +41,7 @@ function ensureStyles(doc: Document): void {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100dvw - 24px);
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid rgba(132, 240, 198, 0.42);
@@ -56,6 +55,7 @@ function ensureStyles(doc: Document): void {
   display: none;
 }
 .aw-ms-btn {
+  box-sizing: border-box;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
@@ -71,8 +71,23 @@ function ensureStyles(doc: Document): void {
 }
 html.aw-clean .aw-ms-hud,
 .aw-clean .aw-ms-hud,
-body:has(.aw-ui.aw-clean) .aw-ms-hud {
+body:has(.aw-ui.aw-clean) .aw-ms-hud,
+html[data-aw-clean] .aw-ms-hud,
+body:has(.aw-clean, [data-aw-clean], .aw-photo-mode, [data-aw-photo-mode], .aw-hud-hidden) .aw-ms-hud {
   display: none;
+}
+@media (max-width: 600px) {
+  .aw-ms-hud {
+    max-width: calc(100dvw - 16px);
+    padding: 4px 10px;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .aw-ms-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-ms-hud {
@@ -81,11 +96,13 @@ body:has(.aw-ui.aw-clean) .aw-ms-hud {
 }
 @media (forced-colors: active) {
   .aw-ms-hud {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-ms-btn {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -95,14 +112,55 @@ body:has(.aw-ui.aw-clean) .aw-ms-hud {
   }
 }
 `;
+
+function acquireStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = METEOR_SHOWER_HUD_CSS;
   (doc.head ?? doc.documentElement)?.appendChild(style);
 }
 
+function releaseStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleRefCounts.delete(doc);
+    try {
+      doc.getElementById(STYLE_ID)?.remove();
+    } catch {
+      // Ignore detached style errors.
+    }
+  } else {
+    styleRefCounts.set(doc, next);
+  }
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): string {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
+  try {
+    return ringKey(spec);
+  } catch {
+    return '';
+  }
+}
+
 function isCleanViewActive(doc: Document): boolean {
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore stub errors.
+  }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    return (
+      doc.querySelector(
+        '.aw-clean, [data-aw-clean], .aw-photo-mode, [data-aw-photo-mode], .aw-hud-hidden',
+      ) != null
+    );
   } catch {
     return false;
   }
@@ -134,10 +192,12 @@ export function shouldIgnoreMeteorShowerKeyEvent(e: KeyboardEvent, doc: Document
       path = undefined;
     }
   }
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
+  if (Array.isArray(path)) {
+    for (let i = 0; i < path.length; i++) {
+      if (isEditableKeyTarget(path[i] as EventTarget | null | undefined)) return true;
+    }
   }
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget(doc.activeElement)) return true;
   return false;
 }
@@ -157,12 +217,15 @@ const HOST_ISOLATED_KEYS = new Set([
 
 export function attachMeteorShower(
   app: App,
-  opts: AttachMeteorShowerOptions = {},
+  opts: AttachMeteorShowerOptions | null | undefined = {},
 ): MeteorShowerController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachMeteorShowerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: MeteorShowerSender | null =
-    opts.renderSender ?? (opts.renderPort ? createMeteorShowerSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createMeteorShowerSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let visible = true;
@@ -175,7 +238,7 @@ export function attachMeteorShower(
   let mql: MediaQueryList | null = null;
   let unsubRing: (() => void) | undefined;
 
-  ensureStyles(doc);
+  acquireStyles(doc);
 
   const host = doc.createElement('div');
   host.className = 'aw-ms-hud';
@@ -206,19 +269,29 @@ export function attachMeteorShower(
 
   const refresh = (nowMs = 0): void => {
     if (stopped || !activeSpec || !activeKey) return;
-    const view = app.readCurrentView?.();
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | undefined;
+    try {
+      view = app?.readCurrentView?.();
+    } catch {
+      view = undefined;
+    }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
-    const viewTime =
+    const viewTimeRaw =
       view && typeof (view as { timeS?: unknown }).timeS === 'number'
-        ? ((view as { timeS: number }).timeS ?? animTimeS)
+        ? (view as { timeS: number }).timeS
         : animTimeS;
+    const viewTime = Number.isFinite(viewTimeRaw) ? viewTimeRaw : animTimeS;
     const sample = buildMeteorRadiantSample(activeSpec, pos, viewTime, reducedMotion);
 
-    sender?.send(activeKey, visible ? sample.streaks : [], {
-      daylight: sample.daylight,
-      active: visible,
-      reducedMotion,
-    });
+    try {
+      sender?.send(activeKey, visible ? sample.streaks : [], {
+        daylight: sample.daylight,
+        active: visible,
+        reducedMotion,
+      });
+    } catch {
+      // Isolate render-sender failures.
+    }
     lastRefreshMs = Number.isFinite(nowMs) ? nowMs : lastRefreshMs;
 
     if (!visible) {
@@ -232,8 +305,10 @@ export function attachMeteorShower(
 
   const onRing = (spec: RingSpec): void => {
     if (stopped) return;
+    const key = safeRingKey(spec);
+    if (!key) return;
     activeSpec = spec;
-    activeKey = ringKey(spec);
+    activeKey = key;
     lastRefreshMs = -1000;
     refresh(0);
   };
@@ -243,7 +318,11 @@ export function attachMeteorShower(
     const clean = Boolean(next);
     if (visible === clean) return;
     visible = clean;
-    obs.event('render.meteor_shower.toggle', { visible });
+    try {
+      obs.event('render.meteor_shower.toggle', { visible });
+    } catch {
+      // Isolate telemetry failures.
+    }
     refresh(lastRefreshMs);
   };
 
@@ -275,7 +354,11 @@ export function attachMeteorShower(
     e.preventDefault();
     toggleVisible();
   };
-  win?.addEventListener('keydown', onKeyDown);
+  try {
+    win?.addEventListener?.('keydown', onKeyDown);
+  } catch {
+    // Ignore stubbed window errors.
+  }
 
   if (typeof win?.matchMedia === 'function') {
     try {
@@ -287,14 +370,53 @@ export function attachMeteorShower(
   }
   const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate render-sender failures.
+    }
     refresh(lastRefreshMs);
   };
-  mql?.addEventListener?.('change', onReducedMotionChange);
+  try {
+    mql?.addEventListener?.('change', onReducedMotionChange);
+  } catch {
+    // Ignore stubbed MediaQueryList errors.
+  }
+
+  const isDocHidden = (): boolean => {
+    try {
+      return doc.visibilityState === 'hidden';
+    } catch {
+      return false;
+    }
+  };
+
+  const cancelRaf = (): void => {
+    if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(rafId);
+      } catch {
+        // Ignore teardown errors.
+      }
+      rafId = null;
+    }
+  };
+
+  const scheduleRaf = (): void => {
+    if (stopped || rafId !== null || isDocHidden()) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      try {
+        rafId = win.requestAnimationFrame(tick);
+      } catch {
+        rafId = null;
+      }
+    }
+  };
 
   const tick = (frameMs: number): void => {
-    if (stopped) return;
+    rafId = null;
+    if (stopped || isDocHidden()) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (!reducedMotion) {
       animTimeS = nowMs * 0.001;
@@ -302,24 +424,40 @@ export function attachMeteorShower(
     if (activeSpec && nowMs - lastRefreshMs >= 200) {
       refresh(nowMs);
     }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
+    scheduleRaf();
   };
 
-  if (app.spec) {
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelRaf();
+    } else {
+      lastRefreshMs = -1000;
+      refresh(0);
+      scheduleRaf();
+    }
+  };
+  try {
+    doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Ignore stubbed document errors.
+  }
+
+  if (app?.spec) {
     onRing(app.spec);
   } else {
     renderHud('Meteors ready...');
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
-  });
-
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) onRing(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
   }
+
+  scheduleRaf();
 
   return {
     get visible() {
@@ -333,33 +471,53 @@ export function attachMeteorShower(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-        try {
-          win.cancelAnimationFrame(rafId);
-        } catch {
-          // Ignore teardown errors.
-        }
-        rafId = null;
+      cancelRaf();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
       }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      host.removeEventListener('keydown', onHostKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      toggleBtn.removeEventListener('click', toggleVisible);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        win?.removeEventListener?.('keydown', onKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        doc.removeEventListener?.('visibilitychange', onVisibilityChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        host.removeEventListener('keydown', onHostKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onReducedMotionChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        toggleBtn.removeEventListener('click', toggleVisible);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
       try {
         host.remove();
       } catch {
         // Ignore detached DOM errors.
       }
-      try {
-        if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-ms-hud')) {
-          doc.getElementById(STYLE_ID)?.remove();
-        }
-      } catch {
-        // Ignore detached style errors.
-      }
+      releaseStyles(doc);
     },
   };
 }
