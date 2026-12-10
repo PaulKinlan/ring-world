@@ -107,6 +107,30 @@ fn surfaceOctEncode(n: vec3<f32>) -> vec2<f32> {
   return p * 0.5 + 0.5;
 }
 
+fn surfaceOctSignH(v: sm_v2) -> sm_v2 {
+  return sm_v2(
+    select(sm_f(-1.0), sm_f(1.0), v.x >= sm_f(0.0)),
+    select(sm_f(-1.0), sm_f(1.0), v.y >= sm_f(0.0)),
+  );
+}
+
+fn surfaceOctEncodeH(n: sm_v3) -> sm_v2 {
+  let invL1 = sm_f(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), sm_f(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < sm_f(0.0)) {
+    p = (sm_v2(sm_f(1.0)) - abs(p.yx)) * surfaceOctSignH(p);
+  }
+  return clamp(p * sm_f(0.5) + sm_f(0.5), sm_v2(sm_f(0.0)), sm_v2(sm_f(1.0)));
+}
+
+fn surfaceRotateToWorldH(localN: sm_v3, c: sm_f, s: sm_f) -> sm_v3 {
+  return sm_v3(
+    localN.x * c - localN.z * s,
+    localN.y,
+    localN.x * s + localN.z * c,
+  );
+}
+
 fn surfaceRotateToWorld(localN: vec3<f32>, cylCosSin: vec2<f32>) -> vec3<f32> {
   return surfaceSafeNormalize(
     vec3<f32>(
@@ -1498,13 +1522,16 @@ fn evaluateTerrainSurfacePrepassGrad(
   cylCosSin: vec2<f32>,
 ) -> vec4<f32> {
   let macroN = surfaceSafeNormalize(macroNormal, vec3<f32>(0.0, 0.0, 1.0));
+  let macroH = sm_v3(macroN);
+  let cylC = sm_f(cylCosSin.x);
+  let cylS = sm_f(cylCosSin.y);
   let isWater = materialId == 0u;
   let flagByte = select(1.0 / 255.0, 2.0 / 255.0, isWater);
   let enabledMix = clamp(surfaceMat.flags.x, 0.0, 1.0);
   if (enabledMix <= 0.0 || isWater) {
-    let worldN = surfaceRotateToWorld(macroN, cylCosSin);
+    let worldNH = surfaceRotateToWorldH(macroH, cylC, cylS);
     let rClamp = clamp(baseRoughness, 0.04, 1.0);
-    return vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte);
+    return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), rClamp, flagByte);
   }
 
   let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
@@ -1531,13 +1558,12 @@ fn evaluateTerrainSurfacePrepassGrad(
       }
     }
     let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-    let worldN = surfaceRotateToWorld(macroN, cylCosSin);
-    return vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+    let worldNH = surfaceRotateToWorldH(macroH, cylC, cylS);
+    return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), finalRough, flagByte);
   }
 
   let prepassMaxLayers = min(surfaceMat.flags.y, 2.0);
   var roughness = sm_f(clamp(baseRoughness, 0.04, 1.0));
-  let macroH = sm_v3(macroN);
   var localN = macroH;
 
   if (!snowFull) {
@@ -1644,14 +1670,10 @@ fn evaluateTerrainSurfacePrepassGrad(
   }
 
   let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-  let finalLocalN = vec3<f32>(surfaceSafeNormalizeH(mix(macroH, localN, sm_f(enabledMix)), macroH));
-  // finalLocalN is already normalized above; inline cylinder rotation avoids a redundant normalize.
-  let worldN = vec3<f32>(
-    finalLocalN.x * cylCosSin.x - finalLocalN.z * cylCosSin.y,
-    finalLocalN.y,
-    finalLocalN.x * cylCosSin.y + finalLocalN.z * cylCosSin.x,
-  );
-  return vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+  let finalLocalN = surfaceSafeNormalizeH(mix(macroH, localN, sm_f(enabledMix)), macroH);
+  // finalLocalN is already normalized above; rotate and octEncode in sm_v3/sm_f (f16 on Metal 3).
+  let worldNH = surfaceRotateToWorldH(finalLocalN, cylC, cylS);
+  return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), finalRough, flagByte);
 }
 
 // Convenience single-call fragment entry point for `terrain.wgsl`.

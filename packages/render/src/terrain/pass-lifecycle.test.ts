@@ -6,6 +6,7 @@ import {
 } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { octDecode, octEncode } from '../wgsl/octahedral.ts';
 import {
   computeTileLayerMetaFlags,
   TILE_LAYER_FLAG_CANOPY,
@@ -1644,5 +1645,70 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     });
 
     pass.destroy();
+  });
+
+  it('uses shader-f16 octahedral prepass helpers with < 1/255 f32 parity across octants (#736, #794)', () => {
+    const f32Wgsl = buildTerrainShaderWgsl(false);
+    const f16Wgsl = buildTerrainShaderWgsl(true);
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f16Wgsl).toContain('enable f16;');
+    for (const wgsl of [f32Wgsl, f16Wgsl]) {
+      expect(wgsl).toContain('fn terrainOctEncodeH(n: tv3) -> tv2');
+      expect(wgsl).toContain('fn surfaceOctEncodeH(n: sm_v3) -> sm_v2');
+      expect(wgsl).toContain('fn surfaceRotateToWorldH(');
+      expect(wgsl).toContain('tf(1e-4)');
+      expect(wgsl).toContain('sm_f(1e-4)');
+    }
+
+    // Simulate binary16 quantization (10-bit significand in [0, 1] range) vs f32 octEncode.
+    const quantF16 = (x: number): number => {
+      if (x === 0) return 0;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x);
+      if (ax < 2 ** -14) return 0;
+      const exp = Math.floor(Math.log2(ax));
+      const scale = 2 ** (10 - exp);
+      return sign * (Math.round(ax * scale) / scale);
+    };
+    const oct16 = (nx: number, ny: number, nz: number): [number, number] => {
+      const qx = quantF16(nx);
+      const qy = quantF16(ny);
+      const qz = quantF16(nz);
+      const l1 = quantF16(Math.abs(qx) + Math.abs(qy) + Math.abs(qz));
+      let px = quantF16(qx / Math.max(l1, 1e-4));
+      let py = quantF16(qy / Math.max(l1, 1e-4));
+      if (qz < 0) {
+        const ox = quantF16((1 - Math.abs(py)) * (px >= 0 ? 1 : -1));
+        const oy = quantF16((1 - Math.abs(px)) * (py >= 0 ? 1 : -1));
+        px = ox;
+        py = oy;
+      }
+      return [quantF16(px * 0.5 + 0.5), quantF16(py * 0.5 + 0.5)];
+    };
+
+    let maxDecodedDiff = 0;
+    let maxUvDiff = 0;
+    for (let i = 0; i < 180; i++) {
+      const phi = (i / 180) * Math.PI * 2;
+      const z = ((i % 19) - 9) / 9;
+      const r = Math.sqrt(Math.max(0, 1 - z * z));
+      const x = r * Math.cos(phi);
+      const y = r * Math.sin(phi);
+      const a = octEncode(x, y, z);
+      const b = oct16(x, y, z);
+      const da = octDecode(a[0], a[1]);
+      const db = octDecode(b[0], b[1]);
+      maxDecodedDiff = Math.max(
+        maxDecodedDiff,
+        Math.abs(da[0] - db[0]),
+        Math.abs(da[1] - db[1]),
+        Math.abs(da[2] - db[2]),
+      );
+      if (Math.abs(x) > 1e-4 && Math.abs(y) > 1e-4) {
+        maxUvDiff = Math.max(maxUvDiff, Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]));
+      }
+    }
+    expect(maxDecodedDiff).toBeLessThan(1 / 255);
+    expect(maxUvDiff).toBeLessThan(1 / 255);
   });
 });
