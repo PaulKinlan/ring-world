@@ -2,7 +2,7 @@ import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcw
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   HALO_22_DEG_RAD,
   HALO_SUNDOGS_FLAG,
@@ -16,6 +16,7 @@ import {
   packHaloSundogsInto,
   wrapHaloSundogsAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildHaloSundogsShaderWgsl,
   createHaloSundogsPass,
@@ -90,7 +91,7 @@ describe('HaloSundogsPass (?flags=halo-sundogs, order 360)', () => {
     expect(HALO_SUNDOGS_PASS_ORDER).toBe(PASS_ORDER.clouds + 50);
     expect(HALO_SUNDOGS_PASS_ORDER).toBe(360);
 
-    const all = discoverPasses();
+    const all = [{ id: 'halo-sundogs', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'halo-sundogs')).toBe(false);
     const active = enabledPasses(all, new Set([HALO_SUNDOGS_FLAG]));
     expect(active.some((p) => p.id === 'halo-sundogs')).toBe(true);

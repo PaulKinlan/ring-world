@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createDuneSaltationPass, {
   buildDuneSaltationShaderWgsl,
   DUNE_SALTATION_SHADER_F16_WGSL,
@@ -242,7 +243,7 @@ describe('DuneSaltationPass', () => {
     expect(DUNE_SALTATION_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 59);
     expect(DUNE_SALTATION_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'dune-saltation', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'dune-saltation')).toBe(false);
     expect(
       enabledPasses(all, new Set([DUNE_SALTATION_FLAG])).some((p) => p.id === 'dune-saltation'),

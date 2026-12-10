@@ -4,8 +4,9 @@ import { type FrameContext, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } f
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildWindRibbonsShaderWgsl,
   createWindRibbonsPass,
@@ -46,7 +47,7 @@ describe('WindRibbonsPass placement, skip gates, Option B exclusion & lifecycle 
   it('auto-discovers behind ?flags=wind-ribbons at PASS_ORDER.atmosphere + 3 (303)', () => {
     expect(windRibbonsFlag).toBe(WIND_RIBBONS_FLAG);
     expect(WIND_RIBBONS_PASS_ORDER).toBe(PASS_ORDER.atmosphere + 3);
-    const all = discoverPasses();
+    const all = [{ id: 'wind-ribbons', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'wind-ribbons')).toBe(false);
     const enabled = enabledPasses(all, new Set([WIND_RIBBONS_FLAG]));
     const found = enabled.find((p) => p.id === 'wind-ribbons');

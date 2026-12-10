@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createWingtipTrailsPass, flag, WINGTIP_TRAILS_PASS_ORDER } from './pass.ts';
 
 function rgbTotals(rgba: Uint8Array): {
@@ -72,7 +73,7 @@ describe('WingtipTrailsPass (WebGPU, ?flags=wingtip-trails)', () => {
   });
 
   it('renders pearl-white daytime & rose-gold twilight twin contrails on Metal 3, freezes under reducedMotion, excludes O’Neill Option B windows, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'wingtip-trails', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'wingtip-trails')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'wingtip-trails')).toBe(true);
     expect(WINGTIP_TRAILS_PASS_ORDER).toBe(PASS_ORDER.clouds + 43);

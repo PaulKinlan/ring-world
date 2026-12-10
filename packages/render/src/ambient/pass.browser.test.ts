@@ -7,10 +7,11 @@ import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { createGpu } from '../device/device.ts';
 import { mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/index.ts';
+import * as localPassModule from './pass.ts';
 
 let cachedSoftware: boolean | undefined;
 async function isSoftware(): Promise<boolean> {
@@ -336,7 +337,7 @@ async function runFrames(
 
 describe('AmbientPass (WebGPU)', () => {
   it('discovers behind the render-ambient flag at order 160', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ambient', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'ambient');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

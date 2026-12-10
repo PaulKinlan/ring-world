@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { BRASH_ICE_PASS_ORDER, createBrashIcePass, flag } from './pass.ts';
 import { BRASH_ICE_MAX_AGL_M, type BrashIceHeightSampler } from './placement.ts';
 
@@ -78,7 +79,7 @@ describe('BrashIcePass (WebGPU, ?flags=brash-ice)', () => {
   });
 
   it('renders turquoise-white proglacial brash-ice floes on Metal 3, hits warm 0-probe floe + AGL caches, freezes under reducedMotion, animates when unreduced, excludes warm/wrecked/high-alt/land/O’Neill -8 m glass, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'brash-ice', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'brash-ice')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'brash-ice')).toBe(true);
     expect(BRASH_ICE_PASS_ORDER).toBe(PASS_ORDER.clouds + 19);

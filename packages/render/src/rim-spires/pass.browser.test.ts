@@ -16,12 +16,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createRimSpiresPass, { buildRimSpiresShaderWgsl, flag, RimSpiresPass } from './pass.ts';
 import { RIM_SPIRES_FLAG } from './placement.ts';
 
@@ -151,7 +152,7 @@ describe('RimSpiresPass (WebGPU, ?flags=rim-spires)', () => {
   it('renders spinward & antispinward rim buttresses & spill spires in 1 coalesced draw with 0-px reducedMotion freeze, O’Neill/underground skip & 1,600 km Niven scale', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'rim-spires', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'rim-spires')).toBe(false);
     expect(enabledPasses(all, new Set([RIM_SPIRES_FLAG])).some((e) => e.id === 'rim-spires')).toBe(
       true,

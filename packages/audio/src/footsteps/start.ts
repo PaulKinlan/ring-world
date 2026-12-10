@@ -11,6 +11,7 @@ import {
   type FootstepWorkletOptions,
   type FootstepWorkletStats,
 } from './protocol.ts';
+import { createFootstepBuffer, type FootstepViews, writeFootstepParams } from './shared.ts';
 import {
   emptyFootstepParams,
   type FootstepKind,
@@ -32,6 +33,8 @@ export interface StartFootstepOptions {
   seed?: bigint | number;
   /** Initial acoustic & accessibility parameters. */
   initialParams?: Readonly<Partial<FootstepParams>>;
+  /** Force the `postMessage` parameter channel even when cross-origin isolated (for tests). */
+  forceCopyParams?: boolean;
 }
 
 export interface FootstepAudioStats extends FootstepWorkletStats {
@@ -118,6 +121,7 @@ export function startFootstepAudio(
   const optVolume = ownOpt(safeOpts, 'volume');
   const optSeed = ownOpt(safeOpts, 'seed');
   const optInitialParams = ownOpt(safeOpts, 'initialParams');
+  const optForceCopyParams = ownOpt(safeOpts, 'forceCopyParams');
 
   const output = ctx.createGain();
   output.gain.value = optVolume === undefined ? 0.55 : clampFinite(optVolume, 0, 2, 0);
@@ -130,6 +134,11 @@ export function startFootstepAudio(
   }
 
   const currentParams = sanitizeFootstepParams(optInitialParams ?? {}, emptyFootstepParams());
+  const sharedAlloc = optForceCopyParams ? null : createFootstepBuffer();
+  const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
+  const sharedParamsViews: FootstepViews | null =
+    sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
+  if (sharedParamsViews) writeFootstepParams(sharedParamsViews, currentParams);
   const seed = ringSeedToAudioSeed(optSeed ?? 0x9e37_79b9);
 
   let node: AudioWorkletNode | null = null;
@@ -256,6 +265,7 @@ export function startFootstepAudio(
     const processorOptions: FootstepWorkletOptions = {
       initialParams: { ...currentParams },
       seed,
+      paramsBuffer: sharedParamsBuf,
     };
     const workletNode = new AudioWorkletNode(ctx, FOOTSTEP_PROCESSOR, {
       numberOfInputs: 0,
@@ -348,7 +358,11 @@ export function startFootstepAudio(
     setParams(patch: Readonly<Partial<FootstepParams>>) {
       if (stopped || failed) return;
       mergeFootstepParams(currentParams, patch);
-      send({ type: 'params', params: { ...currentParams } });
+      if (sharedParamsViews) {
+        writeFootstepParams(sharedParamsViews, currentParams);
+      } else {
+        send({ type: 'params', params: { ...currentParams } });
+      }
     },
     trigger(material: FootstepMaterial, kind: FootstepKind = 'step', intensity = 0.65, pan = 0) {
       if (stopped || failed) return;
