@@ -15,9 +15,9 @@ fn pixelToNdc(fragXY: vec2<f32>, invViewport: vec2<f32>) -> vec2<f32> {
 }
 
 // Forward view-space distance along camera forward axis (metres) from infinite reversed-Z depth.
-// Returns 1e30 when depth <= 0 (sky / infinity) or subnormal positive depth would exceed 1e30.
+// Returns 1e30 when depth <= 1e-30 (sky / infinity), NaN, or non-finite under Metal 3 fast-math.
 fn linearDepthFromReversedZ(depth: f32) -> f32 {
-  if (depth <= 1e-30) {
+  if (!(depth > 1e-30) || !(depth <= 1e30)) {
     return 1e30;
   }
   return REVERSED_Z_NEAR_M / depth;
@@ -28,7 +28,8 @@ fn unprojectReversedZ(ndc: vec2<f32>, depth: f32, invViewProj: mat4x4<f32>) -> v
   let clip = invViewProj * vec4<f32>(ndc, depth, 1.0);
   let validW = abs(clip.w) > 1e-12;
   let safeW = select(1.0, clip.w, validW);
-  return select(vec3<f32>(0.0), clip.xyz / safeW, validW);
+  let pos = select(vec3<f32>(0.0), clip.xyz / safeW, validW);
+  return select(vec3<f32>(0.0), pos, (pos >= vec3<f32>(-1e12)) & (pos <= vec3<f32>(1e12)));
 }
 
 // Unit camera-relative view ray for framebuffer pixel coordinate fragXY (reversed Z: near = 1.0).
@@ -40,7 +41,11 @@ fn viewRayFromFragPos(
   let ndc = pixelToNdc(fragXY, invViewport);
   let raw = unprojectReversedZ(ndc, 1.0, invViewProj);
   let len2 = dot(raw, raw);
-  return select(vec3<f32>(0.0, 0.0, 1.0), raw * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
+  return select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    raw * inverseSqrt(max(len2, 1e-12)),
+    (len2 > 1e-12) && (len2 <= 1e30),
+  );
 }
 `;
 
@@ -56,7 +61,7 @@ export function pixelToNdc(
 
 /** Pure TypeScript mirror of `linearDepthFromReversedZ` in `DEPTH_RECONSTRUCT_WGSL`. */
 export function linearDepthFromReversedZ(depth: number): number {
-  if (!(depth > 1e-30)) return 1e30;
+  if (!Number.isFinite(depth) || !(depth > 1e-30)) return 1e30;
   return NEAR_M / depth;
 }
 
@@ -67,11 +72,16 @@ export function unprojectReversedZ(
   depth: number,
   invViewProj: ArrayLike<number>,
 ): [number, number, number] {
+  if (!invViewProj) return [0, 0, 0];
   const m = invViewProj;
   const x = (m[0] ?? 0) * ndcX + (m[4] ?? 0) * ndcY + (m[8] ?? 0) * depth + (m[12] ?? 0);
   const y = (m[1] ?? 0) * ndcX + (m[5] ?? 0) * ndcY + (m[9] ?? 0) * depth + (m[13] ?? 0);
   const z = (m[2] ?? 0) * ndcX + (m[6] ?? 0) * ndcY + (m[10] ?? 0) * depth + (m[14] ?? 0);
   const w = (m[3] ?? 0) * ndcX + (m[7] ?? 0) * ndcY + (m[11] ?? 0) * depth + (m[15] ?? 0);
-  if (!(Math.abs(w) > 1e-12)) return [0, 0, 0];
-  return [x / w, y / w, z / w];
+  if (!Number.isFinite(w) || !(Math.abs(w) > 1e-12)) return [0, 0, 0];
+  const rx = x / w;
+  const ry = y / w;
+  const rz = z / w;
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) return [0, 0, 0];
+  return [rx, ry, rz];
 }

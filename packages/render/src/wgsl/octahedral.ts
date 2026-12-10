@@ -9,12 +9,16 @@ fn octSignNotZero(v: vec2<f32>) -> vec2<f32> {
 
 // Encodes a unit normal into [0, 1]^2 suitable for rgba8unorm / rgba16float storage.
 fn octEncode(n: vec3<f32>) -> vec2<f32> {
-  let invL1 = 1.0 / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-12);
+  let l1 = abs(n.x) + abs(n.y) + abs(n.z);
+  if (!(l1 > 1e-12) || !(l1 <= 1e30)) {
+    return vec2<f32>(0.5, 0.5);
+  }
+  let invL1 = 1.0 / l1;
   var p = n.xy * invL1;
   if (n.z < 0.0) {
     p = (vec2<f32>(1.0) - abs(p.yx)) * octSignNotZero(p);
   }
-  return p * 0.5 + 0.5;
+  return clamp(p * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
 }
 
 // Decodes an encoded [0, 1]^2 normal back to a unit vector in S^2.
@@ -25,7 +29,11 @@ fn octDecode(e: vec2<f32>) -> vec3<f32> {
   n.x += select(t, -t, n.x >= 0.0);
   n.y += select(t, -t, n.y >= 0.0);
   let len2 = dot(n, n);
-  return select(vec3<f32>(0.0, 0.0, 1.0), n * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
+  return select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    n * inverseSqrt(max(len2, 1e-8)),
+    (len2 > 1e-8) && (len2 <= 1e30),
+  );
 }
 `;
 
@@ -35,7 +43,10 @@ function signNotZero(v: number): number {
 
 /** Pure TypeScript mirror of `octEncode` in `OCTAHEDRAL_WGSL`. Returns `[ex, ey]` in `[0, 1]^2`. */
 export function octEncode(nx: number, ny: number, nz: number): [number, number] {
-  const invL1 = 1 / Math.max(Math.abs(nx) + Math.abs(ny) + Math.abs(nz), 1e-12);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return [0.5, 0.5];
+  const l1 = Math.abs(nx) + Math.abs(ny) + Math.abs(nz);
+  if (!Number.isFinite(l1) || !(l1 > 1e-12)) return [0.5, 0.5];
+  const invL1 = 1 / l1;
   let px = nx * invL1;
   let py = ny * invL1;
   if (nz < 0) {
@@ -44,11 +55,12 @@ export function octEncode(nx: number, ny: number, nz: number): [number, number] 
     px = ox;
     py = oy;
   }
-  return [px * 0.5 + 0.5, py * 0.5 + 0.5];
+  return [Math.max(0, Math.min(1, px * 0.5 + 0.5)), Math.max(0, Math.min(1, py * 0.5 + 0.5))];
 }
 
 /** Pure TypeScript mirror of `octDecode` in `OCTAHEDRAL_WGSL`. Returns a unit normal `[x, y, z]`. */
 export function octDecode(ex: number, ey: number): [number, number, number] {
+  if (!Number.isFinite(ex) || !Number.isFinite(ey)) return [0, 0, 1];
   const fx = ex * 2 - 1;
   const fy = ey * 2 - 1;
   let nx = fx;
@@ -58,7 +70,7 @@ export function octDecode(ex: number, ey: number): [number, number, number] {
   nx += nx >= 0 ? -t : t;
   ny += ny >= 0 ? -t : t;
   const len = Math.hypot(nx, ny, nz);
-  if (!(len > 1e-4)) return [0, 0, 1];
+  if (!Number.isFinite(len) || !(len > 1e-4)) return [0, 0, 1];
   const invLen = 1 / len;
   return [nx * invLen, ny * invLen, nz * invLen];
 }

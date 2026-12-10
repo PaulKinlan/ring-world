@@ -9,10 +9,11 @@ export function composeWgsl(...parts: readonly string[]): string {
   const seen = new Set<string>();
   const kept: string[] = [];
   for (const part of parts) {
+    if (typeof part !== 'string') continue;
     const trimmed = part.trim();
     if (!trimmed || seen.has(trimmed)) continue;
     seen.add(trimmed);
     kept.push(trimmed);
   }
-  return `${kept.join('\n\n')}\n`;
+  return kept.length === 0 ? '' : `${kept.join('\n\n')}\n`;
 }

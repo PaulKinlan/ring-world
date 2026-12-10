@@ -66,10 +66,17 @@ describe('wgsl/octahedral', () => {
     expect(maxUnorm8Deg).toBeLessThan(1.0);
   });
 
-  it('guards degenerate inputs in octDecode TS mirror and WGSL snippet (#1648)', () => {
+  it('guards degenerate inputs in octEncode/octDecode TS mirrors and WGSL snippet (#1648)', () => {
+    expect(octEncode(0, 0, 0)).toEqual([0.5, 0.5]);
+    expect(octEncode(Number.NaN, 0, 1)).toEqual([0.5, 0.5]);
+    expect(octEncode(Number.POSITIVE_INFINITY, 0, 0)).toEqual([0.5, 0.5]);
     expect(octDecode(Number.NaN, Number.NaN)).toEqual([0, 0, 1]);
+    expect(octDecode(Number.POSITIVE_INFINITY, 0.5)).toEqual([0, 0, 1]);
+    expect(OCTAHEDRAL_WGSL).toContain('if (!(l1 > 1e-12) || !(l1 <= 1e30))');
     expect(OCTAHEDRAL_WGSL).toContain('n * inverseSqrt(max(len2, 1e-8))');
+    expect(OCTAHEDRAL_WGSL).toContain('(len2 > 1e-8) && (len2 <= 1e30)');
     expect(OCTAHEDRAL_WGSL).not.toContain('return normalize(n);');
+    expect(OCTAHEDRAL_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
   });
 });
 
@@ -102,6 +109,13 @@ describe('wgsl/cylinder', () => {
         expect(Math.abs(rnz - Math.cos(theta))).toBeLessThan(1e-7);
       }
     }
+    expect(sincSafe(Number.NaN)).toBe(1);
+    expect(sincSafe(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(cylinderCamRelPos(0, 0, 10, 5, Number.NaN)).toEqual([0, 0, 5]);
+    expect(cylinderRotateNormal(0, 0, 1, 0, Number.NaN)).toEqual([0, 0, 1]);
+    expect(CYLINDER_MATH_WGSL).toContain('if (!(ax >= 0.0) || !(ax <= 1e20))');
+    expect(CYLINDER_MATH_WGSL).toContain('(radiusM >= 1000.0) && (radiusM <= 1e20)');
+    expect(CYLINDER_MATH_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
   });
 });
 
@@ -129,35 +143,50 @@ describe('wgsl/depth', () => {
   });
 
   it('guards singular clip.w, subnormal depths, and zero-length viewRayFromFragPos (#1648)', () => {
-    // Subnormal / NaN / negative depths clamp cleanly to 1e30 instead of +Infinity or NaN.
+    // Subnormal / NaN / Inf / negative depths clamp cleanly to 1e30 instead of +Infinity or NaN.
     expect(linearDepthFromReversedZ(1e-40)).toBe(1e30);
     expect(linearDepthFromReversedZ(Number.NaN)).toBe(1e30);
+    expect(linearDepthFromReversedZ(Number.POSITIVE_INFINITY)).toBe(1e30);
     expect(linearDepthFromReversedZ(-1)).toBe(1e30);
 
-    // Singular inverse projection (clip.w == 0) returns [0, 0, 0] instead of NaN/Inf.
+    // Singular inverse projection (clip.w == 0) or nullish matrix returns [0, 0, 0] instead of NaN/Inf.
     const zeroMat = new Float32Array(16);
     expect(unprojectReversedZ(0, 0, 0.5, zeroMat)).toEqual([0, 0, 0]);
+    expect(unprojectReversedZ(0, 0, 0.5, null as unknown as ArrayLike<number>)).toEqual([0, 0, 0]);
+    expect(
+      unprojectReversedZ(
+        Number.NaN,
+        0,
+        0.5,
+        new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      ),
+    ).toEqual([0, 0, 0]);
 
-    // WGSL snippet guards clip.w, normalize, and subnormal depth without eager div-by-zero / inverseSqrt(0).
-    expect(DEPTH_RECONSTRUCT_WGSL).toContain('if (depth <= 1e-30)');
+    // WGSL snippet uses Metal-3 ordered finite guards without eager div-by-zero / inverseSqrt(0).
+    expect(DEPTH_RECONSTRUCT_WGSL).toContain('if (!(depth > 1e-30) || !(depth <= 1e30))');
     expect(DEPTH_RECONSTRUCT_WGSL).toContain('let safeW = select(1.0, clip.w, validW);');
     expect(DEPTH_RECONSTRUCT_WGSL).toContain('raw * inverseSqrt(max(len2, 1e-12))');
+    expect(DEPTH_RECONSTRUCT_WGSL).toContain('(len2 > 1e-12) && (len2 <= 1e30)');
     expect(DEPTH_RECONSTRUCT_WGSL).not.toContain('return normalize(unprojectReversedZ(');
+    expect(DEPTH_RECONSTRUCT_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
   });
 });
 
 describe('wgsl/compose', () => {
-  it('deduplicates repeated WGSL snippets while preserving first-seen order', () => {
+  it('deduplicates repeated WGSL snippets while preserving first-seen order and skipping non-string entries', () => {
     const out = composeWgsl(
       OCTAHEDRAL_WGSL,
       CYLINDER_MATH_WGSL,
       OCTAHEDRAL_WGSL,
       '',
+      null as unknown as string,
+      undefined as unknown as string,
       DEPTH_RECONSTRUCT_WGSL,
     );
     expect(out.indexOf('fn octEncode')).toBeGreaterThan(-1);
     expect(out.indexOf('fn octEncode')).toBe(out.lastIndexOf('fn octEncode'));
     expect(out.indexOf('fn octEncode')).toBeLessThan(out.indexOf('fn sincSafe'));
     expect(out.indexOf('fn sincSafe')).toBeLessThan(out.indexOf('fn pixelToNdc'));
+    expect(composeWgsl('', '   ', null as unknown as string)).toBe('');
   });
 });

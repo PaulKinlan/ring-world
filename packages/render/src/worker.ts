@@ -46,6 +46,7 @@ const MAX_EARLY_MESSAGES = 64;
  * that lack a `TerrainPass` (#3153).
  */
 export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
+  if (!Array.isArray(passes)) return;
   let terrain: {
     sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null;
   } | null = null;
@@ -83,10 +84,32 @@ export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
 
   if (terrain && heroLandmarks) {
     const source = terrain;
-    heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
-      source.sampleResidentHeight(ts0, sOffsetM, uM),
-    );
+    try {
+      heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
+        source.sampleResidentHeight(ts0, sOffsetM, uM),
+      );
+    } catch {
+      // Ignore faulty pass hooks during pass wiring.
+    }
   }
+}
+
+function safeObsError(err: unknown, meta: Record<string, string>): void {
+  try {
+    obs.error(err, meta);
+  } catch {
+    // Telemetry failures must never interrupt worker execution or teardown.
+  }
+}
+
+function ownHook<T extends (...args: never[]) => unknown>(
+  hooks: unknown,
+  key: 'onInit' | 'onRing' | 'onPasses',
+): T | undefined {
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) return undefined;
+  if (!Object.hasOwn(hooks, key)) return undefined;
+  const candidate = (hooks as Record<string, unknown>)[key];
+  return typeof candidate === 'function' ? (candidate as T) : undefined;
 }
 
 function isCoalescableEarly(m: MainToRender): boolean {
@@ -102,6 +125,10 @@ function isCoalescableEarly(m: MainToRender): boolean {
 
 /** Wires a worker scope to a Renderer. Call once, in the render worker's entry file. */
 export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks = {}): RenderWorker {
+  const onInitHook = ownHook<NonNullable<RenderWorkerHooks['onInit']>>(hooks, 'onInit');
+  const onRingHook = ownHook<NonNullable<RenderWorkerHooks['onRing']>>(hooks, 'onRing');
+  const onPassesHook = ownHook<NonNullable<RenderWorkerHooks['onPasses']>>(hooks, 'onPasses');
+
   let renderer: Renderer | null = null;
   let input: SnapshotReader | null = null;
   let stopViewListen: (() => void) | null = null;
@@ -189,12 +216,24 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const scheduleFrame = (cb: (t: number) => void): void => {
     if (stopped) return;
     if (typeof scope.requestAnimationFrame === 'function') {
-      pendingUsedTimeout = false;
-      pendingFrameId = scope.requestAnimationFrame(cb);
-    } else {
-      pendingUsedTimeout = true;
-      pendingFrameId = setTimeout(() => cb(performance.now()), 16) as unknown as number;
+      try {
+        pendingUsedTimeout = false;
+        pendingFrameId = scope.requestAnimationFrame(cb);
+        return;
+      } catch {
+        // Fall through to timer scheduling if worker rAF throws.
+      }
     }
+    pendingUsedTimeout = true;
+    const handle: unknown = setTimeout(() => cb(performance.now()), 16);
+    if (
+      handle !== null &&
+      typeof handle === 'object' &&
+      typeof (handle as { unref?: () => void }).unref === 'function'
+    ) {
+      (handle as { unref: () => void }).unref();
+    }
+    pendingFrameId = handle as number;
   };
   const cancelScheduledFrame = (): void => {
     if (pendingFrameId === null) return;
@@ -226,7 +265,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
     try {
       r.frame(now);
     } catch (e) {
-      obs.error(e, { kind: 'render.frame' });
+      safeObsError(e, { kind: 'render.frame' });
     }
     if (stopped || renderer !== r) return;
     if (!firstSent && Number.isFinite(r.firstFrameMs) && r.firstFrameMs >= 0) {
@@ -255,44 +294,48 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           r.setQuality(m.quality);
           break;
         case 'captureFrame':
-          void r
-            .captureOneShot({
-              ...(m.scale !== undefined ? { scale: m.scale } : {}),
-              ...(m.maxDim !== undefined ? { maxDim: m.maxDim } : {}),
-            })
-            .then(
-              ({ width, height, rgba }) => {
-                if (stopped) return;
-                const buf =
-                  rgba.byteOffset === 0 && rgba.byteLength === rgba.buffer.byteLength
-                    ? rgba.buffer
-                    : rgba.slice().buffer;
-                post(
-                  {
-                    v: PROTOCOL_VERSION,
-                    type: 'capturedFrame',
-                    id: m.id,
-                    width,
-                    height,
-                    rgba: buf,
-                  },
-                  [buf],
-                );
-              },
-              (err: unknown) => {
-                if (stopped) return;
-                const error = err instanceof Error ? err.message : String(err);
-                post({
+          void Promise.resolve(
+            r.captureOneShot({
+              ...(typeof m.scale === 'number' && Number.isFinite(m.scale) && m.scale > 0
+                ? { scale: m.scale }
+                : {}),
+              ...(typeof m.maxDim === 'number' && Number.isFinite(m.maxDim) && m.maxDim > 0
+                ? { maxDim: m.maxDim }
+                : {}),
+            }),
+          ).then(
+            ({ width, height, rgba }) => {
+              if (stopped) return;
+              const buf =
+                rgba.byteOffset === 0 && rgba.byteLength === rgba.buffer.byteLength
+                  ? rgba.buffer
+                  : rgba.slice().buffer;
+              post(
+                {
                   v: PROTOCOL_VERSION,
                   type: 'capturedFrame',
                   id: m.id,
-                  width: 0,
-                  height: 0,
-                  rgba: null,
-                  error,
-                });
-              },
-            );
+                  width,
+                  height,
+                  rgba: buf,
+                },
+                [buf],
+              );
+            },
+            (err: unknown) => {
+              if (stopped) return;
+              const error = err instanceof Error ? err.message : String(err);
+              post({
+                v: PROTOCOL_VERSION,
+                type: 'capturedFrame',
+                id: m.id,
+                width: 0,
+                height: 0,
+                rgba: null,
+                error,
+              });
+            },
+          );
           break;
         case 'setShaderDebug':
           r.setShaderDebug(m.mode, m.splitX);
@@ -301,7 +344,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           r.setCraftState(m);
           break;
         case 'probeShaderDebug':
-          void r.probeShaderDebug(m.normX, m.normY).then(
+          void Promise.resolve(r.probeShaderDebug(m.normX, m.normY)).then(
             (probe) => {
               if (!probe || stopped) return;
               post({ v: PROTOCOL_VERSION, type: 'shaderDebugProbe', ...probe });
@@ -318,7 +361,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
       }
     } catch (e) {
-      obs.error(e, { kind: 'render.message', type: m.type });
+      safeObsError(e, { kind: 'render.message', type: m.type });
       if (m.type === 'captureFrame' && !stopped) {
         const error = e instanceof Error ? e.message : String(e);
         post({
@@ -341,25 +384,26 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       initObs({ thread: 'render', port: m.obs, dev: import.meta.env.DEV });
       installWorkerErrorHooks(scope);
       try {
-        hooks.onInit?.(m);
+        onInitHook?.(m);
       } catch (e) {
-        obs.error(e, { kind: 'render.onInit' });
+        safeObsError(e, { kind: 'render.onInit' });
       }
       if (stopped) {
         releaseInitResources();
         return;
       }
-      const flags = new Set(m.flags);
-      const view = new SnapshotReader(asShared(m.snapshots.view), {
+      const flags = new Set(
+        Array.isArray(m.flags) ? m.flags.filter((f): f is string => typeof f === 'string') : [],
+      );
+      const view = new SnapshotReader(asShared(m.snapshots?.view ?? null), {
         name: 'view',
         bytes: VIEW_SNAPSHOT_BYTES,
       });
       stopViewListen = view.listen(m.snapshotPort);
-      input = new SnapshotReader(asShared(m.snapshots.input), {
+      input = new SnapshotReader(asShared(m.snapshots?.input ?? null), {
         name: 'input',
         bytes: INPUT_SNAPSHOT_BYTES,
       });
-      const userOnPasses = hooks.onPasses;
       r = new Renderer({
         canvas: m.canvas,
         flags,
@@ -369,7 +413,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
         onPasses: (passes, ring) => {
           wireTerrainGroundSamplers(passes);
-          userOnPasses?.(passes, ring);
+          try {
+            onPassesHook?.(passes, ring);
+          } catch (e) {
+            safeObsError(e, { kind: 'render.onPasses' });
+          }
         },
       });
       // The game's light: star, shadow squares, orbit or artificial light from @arcward/light,
@@ -392,9 +440,24 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       }
       failed = true;
       detachMessageListener();
-      releaseInitResources();
       const reason = e instanceof Error ? e.message : String(e);
-      obs.error(e, { kind: 'render.fatal' });
+      const pendingCaptures = early.filter(
+        (msg): msg is Extract<MainToRender, { type: 'captureFrame' }> =>
+          msg.type === 'captureFrame',
+      );
+      releaseInitResources();
+      safeObsError(e, { kind: 'render.fatal' });
+      for (const cap of pendingCaptures) {
+        post({
+          v: PROTOCOL_VERSION,
+          type: 'capturedFrame',
+          id: cap.id,
+          width: 0,
+          height: 0,
+          rgba: null,
+          error: reason,
+        });
+      }
       post({ v: PROTOCOL_VERSION, type: 'fatal', reason });
       return;
     }
@@ -410,15 +473,16 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
 
   const onMessage = (ev: MessageEvent): void => {
     if (stopped || failed) return;
-    const m = ev.data as unknown;
+    const m = ev?.data as unknown;
     if (!isMessage(m)) return;
     const msg = m as MainToRender;
     if (msg.type === 'setRing') {
       try {
-        hooks.onRing?.(msg.spec);
+        onRingHook?.(msg.spec);
       } catch (e) {
-        obs.error(e, { kind: 'render.onRing' });
+        safeObsError(e, { kind: 'render.onRing' });
       }
+      if (stopped || failed) return;
     }
     if (msg.type === 'init') {
       if (initializing || renderer || running) return;
