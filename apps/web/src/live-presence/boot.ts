@@ -1,7 +1,8 @@
-// App-level controller & WCAG 2.2 AA privacy/sovereignty pill for `?flags=live-presence`
-// (Multiplayer Phase-2 Live Presence: `RingPresenceDO` + Level-5 `RegionShardDO` + `ExplorerAvatarsPass`).
-// Enforces `'stealth'` privacy default, `/r/` zero-network silence, zero `innerHTML`, `#5106`-clean CSS,
-// and collision-free `Alt+Shift+P` toggle.
+// App-level controller & WCAG 2.2 AA M4 Shared Worlds `/w/` co-exploration pill + roster drawer
+// for `?flags=live-presence` (Multiplayer Phase-2 Live Presence: `RingPresenceDO` + Level-5
+// `RegionShardDO` + `ExplorerAvatarsPass` + seamless `/r/` <-> `/w/` toggle + Human/AI co-explorer
+// roster + 1-click `/w/` invite URL). Enforces `'stealth'` privacy default, `/r/` zero-network
+// silence, zero `innerHTML`, `#5106`-clean CSS, and collision-free `Alt+Shift+P` toggle.
 import type { RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -17,13 +18,28 @@ import {
   type LocalExplorerSample,
 } from './client.ts';
 import {
+  buildSharedWorldInviteUrl,
+  buildWorldModeToggleUrl,
+  type CoExplorerRosterEntry,
+  formatCoExplorerRoster,
+  isSafeRelativeWorldUrl,
+} from './coexplore.ts';
+import {
   formatLivePresenceHealth,
   type LivePresenceHealthDisplay,
   type LivePresenceHealthTone,
 } from './health.ts';
 import type { PresenceMoveMode } from './wire.ts';
 
-export { formatLivePresenceHealth, type LivePresenceHealthDisplay, type LivePresenceHealthTone };
+export {
+  buildSharedWorldInviteUrl,
+  buildWorldModeToggleUrl,
+  type CoExplorerRosterEntry,
+  formatCoExplorerRoster,
+  formatLivePresenceHealth,
+  type LivePresenceHealthDisplay,
+  type LivePresenceHealthTone,
+};
 
 /** CustomEvent dispatched on `document` whenever live presence status updates. */
 export const LIVE_PRESENCE_EVENT = 'arcward:live-presence';
@@ -32,10 +48,10 @@ export const EXPLORER_AVATARS_EVENT = 'arcward:explorer-avatars';
 /** Collision-free hotkey (`Alt+Shift+P`) toggling the live-presence privacy/sovereignty pill. */
 export const LIVE_PRESENCE_HOTKEY_CODE = 'KeyP';
 
-const STYLE_ID = 'aw-live-presence-style';
+export const LIVE_PRESENCE_STYLE_ID = 'aw-live-presence-style';
 const TICK_INTERVAL_MS = 67; // ~15 Hz ceiling matching craft cadence
 
-const LIVE_PRESENCE_CSS = `
+export const LIVE_PRESENCE_CSS = `
 .aw-live-presence {
   position: fixed;
   right: 12px;
@@ -46,11 +62,21 @@ const LIVE_PRESENCE_CSS = `
   gap: 6px;
   padding: 5px 9px;
   border-radius: 999px;
-  border: 1px solid rgba(190, 214, 245, 0.36);
-  background: rgba(11, 17, 29, 0.86);
+  border: 1px solid rgba(190, 214, 245, 0.38);
+  background: #0b111d;
+  background-color: #0b111d;
   color: #f3f7ff;
   font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
-  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+}
+@media (max-width: 980px) {
+  :where(body:has(.aw-oneill-pill:not([hidden]))) .aw-live-presence,
+  :where(body:has(.aw-first-light:not([hidden]))) .aw-live-presence {
+    top: 108px;
+  }
+  :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-live-presence {
+    top: 152px;
+  }
 }
 .aw-live-presence[hidden],
 body:has(.aw-ui.aw-clean) .aw-live-presence,
@@ -97,34 +123,189 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
 }
 .aw-live-presence__btn {
   appearance: none;
-  border: 1px solid rgba(186, 210, 244, 0.34);
+  border: 1px solid rgba(186, 210, 244, 0.42);
   border-radius: 999px;
   padding: 3px 8px;
-  background: rgba(25, 38, 62, 0.9);
+  background: #17243b;
+  background-color: #17243b;
   color: #f5f9ff;
-  font: inherit;
+  font: 600 11.5px/1.2 inherit;
   cursor: pointer;
+  white-space: nowrap;
+}
+.aw-live-presence__btn:hover {
+  background: #213454;
+  background-color: #213454;
+  border-color: #a7d8ff;
 }
 .aw-live-presence__btn[aria-pressed="true"] {
-  background: rgba(45, 118, 92, 0.92);
-  border-color: rgba(112, 232, 178, 0.72);
+  background: #164e3f;
+  background-color: #164e3f;
+  border-color: #70e8b2;
+  color: #f4fff9;
+}
+.aw-live-presence__btn--primary {
+  background: #075985;
+  background-color: #075985;
+  border-color: #7dd3fc;
+  color: #f8fafc;
+}
+.aw-live-presence__btn--primary:hover {
+  background: #0c6b9e;
+  background-color: #0c6b9e;
+  border-color: #bae6fd;
 }
 .aw-live-presence__btn:focus-visible {
   outline: 2px solid #8ec5ff;
   outline-offset: 2px;
 }
+.aw-live-presence__drawer {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(336px, calc(100vw - 24px));
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(167, 216, 255, 0.44);
+  background: #0d1422;
+  background-color: #0d1422;
+  color: #f3f7ff;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
+}
+.aw-live-presence__drawer[hidden] {
+  display: none;
+}
+.aw-live-presence__drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.aw-live-presence__drawer-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #93e5ff;
+}
+.aw-live-presence__drawer-meta {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: #cbd7ea;
+}
+.aw-live-presence__roster {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.aw-live-presence__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid #26354d;
+  background: #121c2e;
+  background-color: #121c2e;
+  font-size: 11.5px;
+}
+.aw-live-presence__row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.aw-live-presence__row-name {
+  font-weight: 600;
+  color: #f4f7fc;
+  white-space: nowrap;
+}
+.aw-live-presence__row-dist {
+  color: #cbd7ea;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.aw-live-presence__badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid #4d6487;
+  background: #172338;
+  background-color: #172338;
+  color: #f3f7ff;
+}
+.aw-live-presence__badge--agent {
+  background: #3d270a;
+  background-color: #3d270a;
+  border-color: #f5b963;
+  color: #ffe8c2;
+}
+.aw-live-presence__badge--human {
+  background: #113b2c;
+  background-color: #113b2c;
+  border-color: #6ce5ad;
+  color: #dbffec;
+}
+.aw-live-presence__empty {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: #cbd7ea;
+}
+.aw-live-presence__drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.aw-live-presence__copy-status {
+  margin: 6px 0 0;
+  min-height: 1.15em;
+  font-size: 11.5px;
+  color: #86e0a2;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-live-presence,
-  .aw-live-presence__btn {
+  .aw-live-presence__btn,
+  .aw-live-presence__drawer {
     transition: none;
+    animation: none;
   }
 }
 @media (forced-colors: active) {
   .aw-live-presence,
-  .aw-live-presence__btn {
+  .aw-live-presence__drawer,
+  .aw-live-presence__row,
+  .aw-live-presence__btn,
+  .aw-live-presence__btn:hover,
+  .aw-live-presence__btn[aria-pressed="true"],
+  .aw-live-presence__btn--primary,
+  .aw-live-presence__btn--primary:hover,
+  .aw-live-presence__badge,
+  .aw-live-presence__badge--agent,
+  .aw-live-presence__badge--human {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: Canvas;
+    background-color: Canvas;
     color: CanvasText;
+  }
+  .aw-live-presence__btn[aria-pressed="true"],
+  .aw-live-presence__btn--primary,
+  .aw-live-presence__btn--primary:hover {
+    background: Highlight;
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
   .aw-live-presence__health {
     border-left-color: ButtonText;
@@ -140,10 +321,18 @@ export interface AttachLivePresenceOptions
   extends Omit<LivePresenceClientOptions, 'ringKey' | 'circumferenceM' | 'sharedMode'> {
   /** Override pathname detection (tests). Default `location.pathname`. */
   readonly pathname?: string;
+  /** Override query string for `/r/` <-> `/w/` toggle & invite builder. Default `location.search`. */
+  readonly search?: string;
+  /** Override URL hash for `/r/` <-> `/w/` toggle & invite builder. Default `location.hash`. */
+  readonly hash?: string;
   /** Override `Document` for pill & event dispatch. Default `globalThis.document`. */
   readonly doc?: Document | null;
   /** Override `Window` for timers & hotkeys. Default `globalThis.window`. */
   readonly win?: Window | null;
+  /** Override navigation handler for `/r/` <-> `/w/` mode switching (tests). */
+  readonly navigate?: (relativeUrl: string) => void;
+  /** Override clipboard copy handler for 1-click `/w/` invite URL (tests). */
+  readonly copyText?: (text: string) => Promise<boolean> | boolean;
   /** Disable automatic timer ticks in deterministic unit tests (default `false`). */
   readonly manualTickOnly?: boolean;
 }
@@ -153,6 +342,11 @@ export interface LivePresenceController {
   status(): LivePresenceStatus;
   setVisibility(visibility: LivePresenceVisibility): void;
   setHideAgents(hide: boolean): void;
+  isRosterOpen(): boolean;
+  toggleRoster(): boolean;
+  getModeToggleUrl(): string | null;
+  getInviteUrl(): string | null;
+  getRoster(): readonly CoExplorerRosterEntry[];
   handleWakeup(): void;
   tickNow(): void;
   stop(): void;
@@ -173,6 +367,33 @@ function resolvePathname(explicit: string | undefined): string {
     return globalThis.location?.pathname ?? '/';
   } catch {
     return '/';
+  }
+}
+
+function resolveSearch(explicit: string | undefined, win: Window | null): string {
+  if (typeof explicit === 'string') return explicit;
+  try {
+    return win?.location?.search ?? globalThis.location?.search ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function resolveHash(explicit: string | undefined, win: Window | null): string {
+  if (typeof explicit === 'string') return explicit;
+  try {
+    return win?.location?.hash ?? globalThis.location?.hash ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function resolveOrigin(explicit: string | undefined, win: Window | null): string {
+  if (typeof explicit === 'string' && explicit.trim()) return explicit;
+  try {
+    return win?.location?.origin ?? globalThis.location?.origin ?? 'https://arcward.app';
+  } catch {
+    return 'https://arcward.app';
   }
 }
 
@@ -211,6 +432,59 @@ function readAppSample(
   };
 }
 
+function clearElementChildren(el: HTMLElement): void {
+  if (typeof el.replaceChildren === 'function') {
+    el.replaceChildren();
+    return;
+  }
+  while (el.lastChild && typeof el.removeChild === 'function') {
+    el.removeChild(el.lastChild);
+  }
+  const stub = el as unknown as { children?: unknown[] };
+  if (Array.isArray(stub.children)) {
+    stub.children.length = 0;
+  }
+}
+
+async function copyTextWithFallback(
+  win: Window | null,
+  doc: Document | null,
+  text: string,
+): Promise<boolean> {
+  try {
+    if (typeof win?.navigator?.clipboard?.writeText === 'function') {
+      await win.navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Clipboard API unavailable; fall back to textarea execCommand.
+  }
+  if (
+    doc &&
+    typeof doc.createElement === 'function' &&
+    doc.body &&
+    typeof doc.body.appendChild === 'function' &&
+    typeof doc.execCommand === 'function'
+  ) {
+    const ta = doc.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    doc.body.appendChild(ta);
+    try {
+      ta.select();
+      return Boolean(doc.execCommand('copy'));
+    } catch {
+      return false;
+    } finally {
+      ta.remove();
+    }
+  }
+  return false;
+}
+
 /** Guards `Alt+Shift+P` against IME, repeat, editables, open modals, and Clean View. */
 export function shouldToggleLivePresencePill(
   e: KeyboardEvent | null | undefined,
@@ -244,6 +518,8 @@ export function attachLivePresence(
   const sharedMode = isSharedWorldPathname(pathname);
   const doc = safeOpts.doc !== undefined ? safeOpts.doc : (globalThis.document ?? null);
   const win = safeOpts.win !== undefined ? safeOpts.win : (globalThis.window ?? null);
+  const nowFn = safeOpts.nowMs ?? (() => Date.now());
+  const readSampleFn = safeOpts.readSample ?? (() => readAppSample(app));
 
   let pillEl: HTMLElement | null = null;
   let dotEl: HTMLElement | null = null;
@@ -251,8 +527,21 @@ export function attachLivePresence(
   let healthEl: HTMLElement | null = null;
   let visBtn: HTMLButtonElement | null = null;
   let agentsBtn: HTMLButtonElement | null = null;
+  let modeToggleBtn: HTMLButtonElement | null = null;
+  let rosterBtn: HTMLButtonElement | null = null;
+  let drawerEl: HTMLElement | null = null;
+  let drawerMetaEl: HTMLElement | null = null;
+  let rosterListEl: HTMLUListElement | null = null;
+  let emptyEl: HTMLElement | null = null;
+  let copyInviteBtn: HTMLButtonElement | null = null;
+  let drawerModeBtn: HTMLButtonElement | null = null;
+  let copyStatusEl: HTMLElement | null = null;
   let styleEl: HTMLStyleElement | null = null;
   let pillVisible = sharedMode;
+  let rosterOpen = false;
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentCircumferenceM = app?.spec?.circumferenceM ?? 0;
+  let currentRingSlug = safeRingKey(app?.spec);
   let stopped = false;
 
   const dispatchCustom = (name: string, detail: unknown): void => {
@@ -261,6 +550,91 @@ export function attachLivePresence(
       doc.dispatchEvent(new CustomEvent(name, { detail }));
     } catch {
       // Isolate headless/stub document errors.
+    }
+  };
+
+  const getModeToggleUrl = (): string | null =>
+    buildWorldModeToggleUrl({
+      pathname,
+      search: resolveSearch(safeOpts.search, win),
+      hash: resolveHash(safeOpts.hash, win),
+      ringKey: currentRingSlug || app?.spec?.name || null,
+      targetMode: sharedMode ? 'solo' : 'shared',
+    });
+
+  const getInviteUrl = (): string | null =>
+    buildSharedWorldInviteUrl({
+      origin: resolveOrigin(safeOpts.origin, win),
+      pathname,
+      search: resolveSearch(safeOpts.search, win),
+      hash: resolveHash(safeOpts.hash, win),
+      ringKey: currentRingSlug || app?.spec?.name || null,
+    });
+
+  const getRoster = (): readonly CoExplorerRosterEntry[] => {
+    const sample = readSampleFn();
+    return formatCoExplorerRoster(
+      client.actors(),
+      sample?.pos ?? null,
+      currentCircumferenceM,
+      nowFn(),
+    );
+  };
+
+  const renderDrawer = (st: LivePresenceStatus): void => {
+    if (!drawerEl || !drawerMetaEl || !rosterListEl || !emptyEl) return;
+    drawerEl.hidden = !rosterOpen;
+    if (rosterBtn) {
+      rosterBtn.setAttribute('aria-expanded', rosterOpen ? 'true' : 'false');
+    }
+    if (!rosterOpen) return;
+
+    const reg = st.activeRegion ? `(${st.activeRegion.rs}, ${st.activeRegion.ru})` : 'offline';
+    const modeSummary = st.sharedMode
+      ? `Shared /w/ · Region ${reg} · ${st.connectedShards} shard(s) · Ring: ${st.ringHumans}H ${st.ringAgents}AI`
+      : 'Solo /r/ (zero network) — switch to Shared /w/ to co-explore with humans & AI agents.';
+    drawerMetaEl.textContent = modeSummary;
+
+    const roster = getRoster();
+    clearElementChildren(rosterListEl);
+    if (roster.length === 0) {
+      emptyEl.hidden = false;
+      emptyEl.textContent = st.sharedMode
+        ? 'No nearby explorers in this 2 km region yet — copy the /w/ invite link or connect an MCP agent.'
+        : 'Presence paused on private /r/. Click Enter /w/ to join the shared world.';
+      return;
+    }
+
+    emptyEl.hidden = true;
+    if (!doc || typeof doc.createElement !== 'function') return;
+    for (const entry of roster) {
+      const li = doc.createElement('li');
+      li.className = 'aw-live-presence__row';
+      li.setAttribute('data-actor-kind', entry.actorKind);
+
+      const main = doc.createElement('span');
+      main.className = 'aw-live-presence__row-main';
+
+      const badge = doc.createElement('span');
+      badge.className =
+        entry.actorKind === 'agent'
+          ? 'aw-live-presence__badge aw-live-presence__badge--agent'
+          : 'aw-live-presence__badge aw-live-presence__badge--human';
+      badge.textContent = entry.actorKind === 'agent' ? 'AI' : 'Human';
+
+      const name = doc.createElement('span');
+      name.className = 'aw-live-presence__row-name';
+      name.textContent = `${entry.displayName} · ${entry.modeLabel}`;
+
+      const dist = doc.createElement('span');
+      dist.className = 'aw-live-presence__row-dist';
+      dist.textContent = `${entry.distanceLabel} ${entry.cardinal} ${entry.bearingDeg}°`;
+
+      main.appendChild(badge);
+      main.appendChild(name);
+      li.appendChild(main);
+      li.appendChild(dist);
+      rosterListEl.appendChild(li);
     }
   };
 
@@ -295,14 +669,28 @@ export function attachLivePresence(
     visBtn.disabled = !st.sharedMode;
     agentsBtn.textContent = st.hideAgents ? 'AI Hidden' : 'AI Visible';
     agentsBtn.setAttribute('aria-pressed', st.hideAgents ? 'false' : 'true');
+    if (modeToggleBtn) {
+      const toggleLabel = st.sharedMode ? 'Solo /r/' : 'Enter /w/';
+      modeToggleBtn.textContent = toggleLabel;
+      modeToggleBtn.disabled = getModeToggleUrl() === null;
+    }
+    if (drawerModeBtn) {
+      drawerModeBtn.textContent = st.sharedMode ? 'Switch to Solo /r/' : 'Enter Shared /w/';
+      drawerModeBtn.disabled = getModeToggleUrl() === null;
+    }
+    if (rosterBtn) {
+      const nearbyTotal = st.nearbyHumans + st.nearbyAgents;
+      rosterBtn.textContent = nearbyTotal > 0 ? `Roster (${nearbyTotal})` : 'Roster';
+    }
+    renderDrawer(st);
   };
 
   const client = createLivePresenceClient({
     ...safeOpts,
-    ringKey: safeRingKey(app?.spec),
-    circumferenceM: app?.spec?.circumferenceM ?? 0,
+    ringKey: currentRingSlug,
+    circumferenceM: currentCircumferenceM,
     sharedMode,
-    readSample: safeOpts.readSample ?? (() => readAppSample(app)),
+    readSample: readSampleFn,
     onAvatarsChange: (payload: ExplorerAvatarsPayload) => {
       safeOpts.onAvatarsChange?.(payload);
       // Map remote actors to the exact `ExplorerAvatarsPass` (`arcward:explorer-avatars`) bridge shape.
@@ -324,6 +712,7 @@ export function attachLivePresence(
         avatars,
         actors: payload.actors,
       });
+      if (rosterOpen) renderDrawer(client.status());
     },
     onStatusChange: (status: LivePresenceStatus) => {
       renderPill(status);
@@ -343,11 +732,54 @@ export function attachLivePresence(
     client.setHideAgents(!client.status().hideAgents);
   };
 
-  // Mount accessible zero-innerHTML privacy & AI-sovereignty pill when DOM is available.
+  const onModeToggleClick = (): void => {
+    if (stopped) return;
+    const url = getModeToggleUrl();
+    if (!url || !isSafeRelativeWorldUrl(url)) return;
+    if (safeOpts.navigate) {
+      safeOpts.navigate(url);
+      return;
+    }
+    try {
+      win?.location?.assign(url);
+    } catch {
+      // Ignore navigation errors in headless tests.
+    }
+  };
+
+  const toggleRoster = (): boolean => {
+    if (stopped) return false;
+    rosterOpen = !rosterOpen;
+    renderDrawer(client.status());
+    return rosterOpen;
+  };
+
+  const onRosterClick = (): void => {
+    toggleRoster();
+  };
+
+  const onCopyInviteClick = async (): Promise<void> => {
+    if (stopped) return;
+    const inviteUrl = getInviteUrl();
+    if (!inviteUrl) return;
+    const ok = safeOpts.copyText
+      ? await Promise.resolve(safeOpts.copyText(inviteUrl))
+      : await copyTextWithFallback(win, doc, inviteUrl);
+    if (stopped || !copyStatusEl) return;
+    copyStatusEl.textContent = ok
+      ? `Copied Shared /w/ invite URL to clipboard.`
+      : `Clipboard unavailable — share ${inviteUrl}`;
+    if (copyResetTimer !== null) clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => {
+      if (!stopped && copyStatusEl) copyStatusEl.textContent = '';
+    }, 3_500);
+  };
+
+  // Mount accessible zero-innerHTML privacy, mode-toggle & co-explorer roster pill when DOM is available.
   if (doc && typeof doc.createElement === 'function' && doc.body) {
-    if (!doc.getElementById?.(STYLE_ID) && doc.head) {
+    if (!doc.getElementById?.(LIVE_PRESENCE_STYLE_ID) && doc.head) {
       styleEl = doc.createElement('style');
-      styleEl.id = STYLE_ID;
+      styleEl.id = LIVE_PRESENCE_STYLE_ID;
       styleEl.textContent = LIVE_PRESENCE_CSS;
       doc.head.appendChild(styleEl);
     }
@@ -376,27 +808,116 @@ export function attachLivePresence(
     visBtn = doc.createElement('button');
     visBtn.type = 'button';
     visBtn.className = 'aw-live-presence__btn';
+    visBtn.setAttribute('data-role', 'visibility-toggle');
     visBtn.addEventListener('click', onVisClick);
 
     agentsBtn = doc.createElement('button');
     agentsBtn.type = 'button';
     agentsBtn.className = 'aw-live-presence__btn';
+    agentsBtn.setAttribute('data-role', 'agents-toggle');
     agentsBtn.addEventListener('click', onAgentsClick);
+
+    modeToggleBtn = doc.createElement('button');
+    modeToggleBtn.type = 'button';
+    modeToggleBtn.className = 'aw-live-presence__btn';
+    modeToggleBtn.setAttribute('data-role', 'mode-toggle');
+    modeToggleBtn.addEventListener('click', onModeToggleClick);
+
+    rosterBtn = doc.createElement('button');
+    rosterBtn.type = 'button';
+    rosterBtn.className = 'aw-live-presence__btn';
+    rosterBtn.setAttribute('data-role', 'roster-toggle');
+    rosterBtn.setAttribute('aria-expanded', 'false');
+    rosterBtn.addEventListener('click', onRosterClick);
+
+    drawerEl = doc.createElement('section');
+    drawerEl.className = 'aw-live-presence__drawer';
+    drawerEl.setAttribute('data-role', 'roster-drawer');
+    drawerEl.setAttribute('aria-label', 'Nearby Human and AI Co-Explorers');
+    drawerEl.hidden = true;
+
+    const drawerHead = doc.createElement('div');
+    drawerHead.className = 'aw-live-presence__drawer-head';
+    const drawerTitle = doc.createElement('h3');
+    drawerTitle.className = 'aw-live-presence__drawer-title';
+    drawerTitle.textContent = 'Shared World Co-Explorers';
+    drawerHead.appendChild(drawerTitle);
+
+    drawerMetaEl = doc.createElement('p');
+    drawerMetaEl.className = 'aw-live-presence__drawer-meta';
+    drawerMetaEl.setAttribute('data-role', 'roster-meta');
+
+    rosterListEl = doc.createElement('ul');
+    rosterListEl.className = 'aw-live-presence__roster';
+    rosterListEl.setAttribute('data-role', 'roster-list');
+
+    emptyEl = doc.createElement('p');
+    emptyEl.className = 'aw-live-presence__empty';
+
+    const drawerActions = doc.createElement('div');
+    drawerActions.className = 'aw-live-presence__drawer-actions';
+
+    copyInviteBtn = doc.createElement('button');
+    copyInviteBtn.type = 'button';
+    copyInviteBtn.className = 'aw-live-presence__btn aw-live-presence__btn--primary';
+    copyInviteBtn.setAttribute('data-role', 'copy-invite');
+    copyInviteBtn.textContent = 'Copy /w/ Invite Link';
+    copyInviteBtn.addEventListener('click', () => {
+      void onCopyInviteClick();
+    });
+
+    drawerModeBtn = doc.createElement('button');
+    drawerModeBtn.type = 'button';
+    drawerModeBtn.className = 'aw-live-presence__btn';
+    drawerModeBtn.setAttribute('data-role', 'drawer-mode-toggle');
+    drawerModeBtn.addEventListener('click', onModeToggleClick);
+
+    drawerActions.appendChild(copyInviteBtn);
+    drawerActions.appendChild(drawerModeBtn);
+
+    copyStatusEl = doc.createElement('p');
+    copyStatusEl.className = 'aw-live-presence__copy-status';
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
+    copyStatusEl.setAttribute('data-role', 'copy-status');
+
+    drawerEl.appendChild(drawerHead);
+    drawerEl.appendChild(drawerMetaEl);
+    drawerEl.appendChild(rosterListEl);
+    drawerEl.appendChild(emptyEl);
+    drawerEl.appendChild(drawerActions);
+    drawerEl.appendChild(copyStatusEl);
 
     pillEl.appendChild(dotEl);
     pillEl.appendChild(labelEl);
     pillEl.appendChild(healthEl);
     pillEl.appendChild(visBtn);
     pillEl.appendChild(agentsBtn);
+    pillEl.appendChild(modeToggleBtn);
+    pillEl.appendChild(rosterBtn);
+    pillEl.appendChild(drawerEl);
     doc.body.appendChild(pillEl);
     renderPill(client.status());
   }
+
+  const onCaptureKeyDown = (ev: Event): void => {
+    if (stopped) return;
+    const ke = ev as KeyboardEvent;
+    if (rosterOpen && (ke.code === 'Escape' || ke.key === 'Escape')) {
+      ke.preventDefault?.();
+      ke.stopPropagation?.();
+      rosterOpen = false;
+      renderDrawer(client.status());
+      rosterBtn?.focus?.();
+    }
+  };
 
   const onKeyDown = (ev: Event): void => {
     if (stopped) return;
     if (!shouldToggleLivePresencePill(ev as KeyboardEvent, doc)) return;
     (ev as KeyboardEvent).preventDefault?.();
     pillVisible = !pillVisible;
+    if (!pillVisible) rosterOpen = false;
     renderPill(client.status());
   };
 
@@ -417,6 +938,7 @@ export function attachLivePresence(
     client.handleOffline();
   };
 
+  win?.addEventListener?.('keydown', onCaptureKeyDown, true);
   win?.addEventListener?.('keydown', onKeyDown);
   win?.addEventListener?.('online', onOnline);
   win?.addEventListener?.('offline', onOffline);
@@ -426,7 +948,10 @@ export function attachLivePresence(
   if (typeof app?.onRingChange === 'function') {
     unsubRing = app.onRingChange((update: AppRingUpdate) => {
       if (stopped) return;
-      client.setRing(safeRingKey(update?.spec), update?.spec?.circumferenceM ?? 0);
+      currentRingSlug = safeRingKey(update?.spec);
+      currentCircumferenceM = update?.spec?.circumferenceM ?? 0;
+      client.setRing(currentRingSlug, currentCircumferenceM);
+      renderPill(client.status());
     });
   }
 
@@ -443,6 +968,11 @@ export function attachLivePresence(
     status: () => client.status(),
     setVisibility: (v) => client.setVisibility(v),
     setHideAgents: (h) => client.setHideAgents(h),
+    isRosterOpen: () => rosterOpen,
+    toggleRoster,
+    getModeToggleUrl,
+    getInviteUrl,
+    getRoster,
     handleWakeup: () => client.handleWakeup(),
     tickNow: () => client.tick(),
     stop(): void {
@@ -452,6 +982,10 @@ export function attachLivePresence(
         clearInterval(timerId);
         timerId = null;
       }
+      if (copyResetTimer !== null) {
+        clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       if (unsubRing) {
         try {
           unsubRing();
@@ -460,12 +994,16 @@ export function attachLivePresence(
         }
         unsubRing = null;
       }
+      win?.removeEventListener?.('keydown', onCaptureKeyDown, true);
       win?.removeEventListener?.('keydown', onKeyDown);
       win?.removeEventListener?.('online', onOnline);
       win?.removeEventListener?.('offline', onOffline);
       doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
       visBtn?.removeEventListener('click', onVisClick);
       agentsBtn?.removeEventListener('click', onAgentsClick);
+      modeToggleBtn?.removeEventListener('click', onModeToggleClick);
+      drawerModeBtn?.removeEventListener('click', onModeToggleClick);
+      rosterBtn?.removeEventListener('click', onRosterClick);
       pillEl?.remove?.();
       styleEl?.remove?.();
       pillEl = null;
@@ -474,6 +1012,15 @@ export function attachLivePresence(
       healthEl = null;
       visBtn = null;
       agentsBtn = null;
+      modeToggleBtn = null;
+      rosterBtn = null;
+      drawerEl = null;
+      drawerMetaEl = null;
+      rosterListEl = null;
+      emptyEl = null;
+      copyInviteBtn = null;
+      drawerModeBtn = null;
+      copyStatusEl = null;
       styleEl = null;
       client.stop();
     },
