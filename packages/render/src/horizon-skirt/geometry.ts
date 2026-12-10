@@ -2,7 +2,7 @@
 // (issue #266 PR 2 of 2). Draws behind resident CDLOD terrain (reversed-Z depthCompare: 'greater')
 // using already-streamed OverviewData so teleporting or switching rings avoids raw sky gaps beneath
 // distant terrain edges.
-import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import type { RingPos, RingSpec } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
@@ -11,10 +11,28 @@ export const SKIRT_HDR_CAP = 8;
 
 const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
 
+function isDefaultedBandedOneill(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): boolean {
+  if (!ring || !isCappedCylinder(ring)) return false;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const missingBands =
+    rawBands === undefined ||
+    rawBands === null ||
+    (typeof rawBands === 'number' && !Number.isFinite(rawBands));
+  if (!missingBands) return false;
+  const gen = 'generator' in ring ? ring.generator : undefined;
+  return typeof gen === 'string' && gen.trim().toLowerCase() === 'oneill-banded-v1';
+}
+
 /**
  * Number of O'Neill Option B `(land + window)` strip pairs for the horizon overview skirt.
  * Handles explicit `bands` (`6` -> `3` pairs, odd `3` -> `3` pairs) as well as defaulted
- * `ends: 'caps'` + `generator: 'oneill-banded-v1'` specs where `bands` is omitted (`3` pairs).
+ * `ends: 'caps'` + `generator: 'oneill-banded-v1'` specs where `bands` is omitted or non-finite (`3` pairs).
  * Returns `0` for open rings and Option A continuous-land cylinders.
  */
 export function horizonSkirtOneillBandPairCount(
@@ -25,21 +43,15 @@ export function horizonSkirtOneillBandPairCount(
     | undefined,
 ): number {
   if (!isCappedCylinder(ring)) return 0;
-  const rawBands = ring && 'bands' in ring ? ring.bands : undefined;
-  if (
-    rawBands === undefined &&
-    ring &&
-    'generator' in ring &&
-    ring.generator === 'oneill-banded-v1'
-  ) {
+  if (isDefaultedBandedOneill(ring)) {
     return windowBandPairCount(DEFAULT_BANDED_STRIP);
   }
   return windowBandPairCount(ring);
 }
 
 /**
- * Multi-tile wrap-safe O'Neill Option B glass-bay predicate matching `oneill-banded-v1`
- * (`absS = pos.ts0 * TILE_BASE_M + pos.s`, wrapped over `ring.circumferenceM`).
+ * Multi-tile wrap-safe and overflow-safe O'Neill Option B glass-bay predicate matching `oneill-banded-v1`
+ * via `ringFraction(pos.ts0, pos.s, ring.circumferenceM)`.
  */
 export function isHorizonSkirtPosInOneillWindow(
   ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
@@ -51,9 +63,8 @@ export function isHorizonSkirtPosInOneillWindow(
   if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
     return false;
   }
-  const absS = pos.ts0 * TILE_BASE_M + pos.s;
-  const sNorm = floorMod(absS, C) / C;
-  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') {
+  const sNorm = ringFraction(pos.ts0, pos.s, C);
+  if (isDefaultedBandedOneill(ring)) {
     return isOneillWindowStrip(DEFAULT_BANDED_STRIP, sNorm);
   }
   return isOneillWindowStrip(ring, sNorm);

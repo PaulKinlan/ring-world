@@ -235,9 +235,25 @@ describe('horizon-skirt geometry', () => {
     expect(horizonSkirtOneillBandPairCount(optA)).toBe(0);
     expect(horizonSkirtOneillBandPairCount(defaultedOptB)).toBe(3);
     expect(horizonSkirtOneillBandPairCount({ ...defaultedOptB, bands: 3 })).toBe(3);
+    expect(
+      horizonSkirtOneillBandPairCount({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' Oneill-Banded-V1 ',
+      }),
+    ).toBe(3);
     expect(isHorizonSkirtPosInOneillWindow(defaultedOptB, { ts0: 16, s: 0 })).toBe(false);
     expect(isHorizonSkirtPosInOneillWindow(defaultedOptB, { ts0: 64, s: 0 })).toBe(true);
     expect(isHorizonSkirtPosInOneillWindow(defaultedOptB, { ts0: 384, s: 0 })).toBe(true);
+    const hugeExactMultiple = 5 * 2 ** 1018;
+    expect(Number.isFinite(hugeExactMultiple)).toBe(true);
+    expect(Number.isFinite(hugeExactMultiple * 64)).toBe(false);
+    expect(
+      isHorizonSkirtPosInOneillWindow(defaultedOptB, { ts0: hugeExactMultiple, s: 4_096 }),
+    ).toBe(true);
+    expect(
+      isHorizonSkirtPosInOneillWindow(defaultedOptB, { ts0: hugeExactMultiple, s: 1_024 }),
+    ).toBe(false);
     expect(isHorizonSkirtPosInOneillWindow(optA, { ts0: 64, s: 0 })).toBe(false);
     packSkirtUniforms(defaultedOptB, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
     expect(out[20]).toBe(3);
