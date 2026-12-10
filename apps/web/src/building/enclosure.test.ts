@@ -4,6 +4,7 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import { computeBuildingAcoustics, computeBuildingPartPan } from './audio.ts';
 import {
   attachBuildingBridge,
   BUILDING_BIOME_HINTS,
@@ -691,5 +692,57 @@ describe('apps/web/src/building/enclosure (M5 Modular Shelter v2)', () => {
     doc.dispatchEvent(new CustomEvent(BUILDING_ACTION_EVENT, { detail: protoAction }));
     expect(ctrl.getState().count).toBe(1);
     ctrl.stop();
+
+    // NaN part coordinates must never be counted as nearby/enclosed; non-array parts & NaN limits are guarded.
+    const nanPart = {
+      ...landPart,
+      id: 99,
+      pos: { ts0: 0, s: Number.NaN, u: 0, h: 4 },
+    };
+    const encWithNan = evaluateBuildingEnclosure(
+      [nanPart, nanPart, nanPart, { ...nanPart, kind: 'roof-slate' as const }],
+      { sheltered: false, wallCount: 0, roofCount: 0, shelterCenter: null, radiusM: 0 },
+      optionBSpec,
+      'rk-nan',
+      landPart.pos,
+    );
+    expect(encWithNan.nearbyParts).toBe(0);
+    expect(encWithNan.sheltered).toBe(false);
+    expect(
+      evaluateBuildingEnclosure(
+        null as unknown as (typeof landPart)[],
+        null as unknown as Parameters<typeof evaluateBuildingEnclosure>[1],
+        optionBSpec,
+        'rk-null',
+      ).nearbyParts,
+    ).toBe(0);
+    expect(validateBuildingPlacement(optionBSpec, landPart.pos, Number.NaN, 10).valid).toBe(false);
+    expect(validateBuildingPlacement(optionBSpec, landPart.pos, 0, Number.NaN).valid).toBe(false);
+    expect(wrapBuildingAbsS(null as unknown as RingPos, optionBSpec.circumferenceM)).toBe(0);
+
+    // Control characters and array spec are sanitized in biome hints; audio helpers guard nullish/NaN inputs.
+    expect(
+      resolveBuildingBiomeMaterialHint({ generator: ' \x07custom-vault-v1\x1b ' }).generator,
+    ).toBe('custom-vault-v1');
+    expect(
+      resolveBuildingBiomeMaterialHint([] as unknown as Pick<RingSpec, 'generator'>).generator,
+    ).toBe('ring-v1');
+    expect(
+      computeBuildingPartPan(
+        null as unknown as RingPos,
+        landPart.pos,
+        0,
+        optionBSpec.circumferenceM,
+      ),
+    ).toBe(0);
+    expect(
+      computeBuildingAcoustics(
+        null as unknown as (typeof landPart)[],
+        null as unknown as Parameters<typeof computeBuildingAcoustics>[1],
+        optionBSpec,
+        landPart.pos,
+        false,
+      ).shelterEnclosure,
+    ).toBe(0);
   });
 });
