@@ -4,15 +4,19 @@
 // pointer itself); `?flags=mobile-quality-tier` forces it on a desktop, `?scale=fixed`
 // keeps the resolution still for benchmarks, `?flags=no-mobile-quality-tier` turns it off.
 import { parseFlags } from '@arcward/core';
+import type { AppOptions } from '../app.ts';
 import {
+  applyLowTierDesktopGovernor,
   applyTier,
   browserTierEnv,
   configureTier,
+  type TierEnv,
   type TierState,
 } from '../mobile/quality/tier.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 let state: TierState | undefined;
+let desktopBoot: { opts: AppOptions; env: TierEnv } | undefined;
 
 const flag: FeatureFlag = {
   name: 'mobile-quality-tier',
@@ -22,16 +26,24 @@ const flag: FeatureFlag = {
   configure(opts) {
     state?.dispose();
     const search = (opts.location ?? globalThis.location).search;
-    const mine = configureTier(opts, browserTierEnv(search, parseFlags(search), opts));
+    const env = browserTierEnv(search, parseFlags(search), opts);
+    const mine = configureTier(opts, env);
     state = mine;
-    if (!mine) return undefined;
+    desktopBoot = mine ? undefined : { opts, env };
+    if (!mine) {
+      return () => {
+        desktopBoot = undefined;
+      };
+    }
     return () => {
       mine.dispose();
       if (state === mine) state = undefined;
     };
   },
   apply(app) {
-    return state ? applyTier(app, state) : undefined;
+    if (state) return applyTier(app, state);
+    if (desktopBoot) return applyLowTierDesktopGovernor(app, desktopBoot.opts, desktopBoot.env);
+    return undefined;
   },
 };
 

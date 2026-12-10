@@ -21,6 +21,7 @@ import { FRAME_INTERVAL_METRIC, type ObsRecord } from '@arcward/core';
 import { obs, type Sink } from '@arcward/obs';
 import type { App, AppOptions } from '../app.ts';
 import { refreshFromIntervals } from '../mobile/quality/tier.ts';
+import { parseTierHeavyRecord, type TierHeavySignal } from '../quality.ts';
 import { showOfferCard } from './card.ts';
 import { createSlowFrameDetector, type SlowFrameDetector } from './detector.ts';
 import {
@@ -122,15 +123,24 @@ export function applyOffer(app: App, state: OfferState): () => void {
   };
   const answered = (): boolean => state.memory !== undefined;
 
-  const offer = (): void => {
+  const offer = (heavy?: TierHeavySignal): void => {
     if (stopped || removeCard || answered() || app.quality !== 'high') return;
+    const estFps =
+      detector.lastFps > 0 ? detector.lastFps : heavy && heavy.statMs > 0 ? 1000 / heavy.statMs : 0;
     const shown = {
-      fps: Math.round(detector.lastFps * 10) / 10,
+      fps: Math.round(estFps * 10) / 10,
       p50: Math.round(lastP50 * 10) / 10,
       p95: Math.round(lastP95 * 10) / 10,
       w: app.backingSize.width,
       h: app.backingSize.height,
       cores: globalThis.navigator?.hardwareConcurrency ?? 0,
+      ...(heavy
+        ? {
+            reason: 'tier-heavy',
+            gpuMs: Math.round(heavy.gpuMs * 10) / 10,
+            scale: heavy.scale,
+          }
+        : {}),
     };
     event('quality.offer', { action: 'shown', ...shown });
     removeCard = showOfferCard(env.doc, {
@@ -157,6 +167,11 @@ export function applyOffer(app: App, state: OfferState): () => void {
     write(records: readonly ObsRecord[]) {
       if (stopped || !state.mayOffer || answered() || !Array.isArray(records)) return;
       for (const r of records) {
+        const heavy = parseTierHeavyRecord(r);
+        if (heavy && app.quality === 'high' && heavy.tier === 'hero') {
+          offer(heavy);
+          return;
+        }
         if (
           !r ||
           typeof r !== 'object' ||
