@@ -121,6 +121,7 @@ export interface BuildingPassStats {
   lastDrawCalls: number;
   lastCoalesced: boolean;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes: number;
 }
 
 export type BuildingPos = RingPos;

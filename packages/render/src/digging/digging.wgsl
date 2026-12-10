@@ -11,14 +11,16 @@ alias hf = f32;
 
 const DIGGING_HDR_CAP: f32 = 8.0;
 
-// Hue-preserving finite HDR radiance cap blocking NaN / +Inf fireflies into rgba16float Bloom/ACES
-// while staying bit-identical for normal [0, DIGGING_HDR_CAP] excavation surface pixels.
+// Metal-3-fast-math-safe ordered hue-preserving finite HDR radiance cap blocking NaN / +Inf
+// fireflies into rgba16float Bloom/ACES while staying bit-identical for normal [0, DIGGING_HDR_CAP].
 fn clampDigHdr(rawRgb: vec3<f32>) -> vec3<f32> {
-  let clean = clamp(rawRgb, vec3<f32>(0.0), vec3<f32>(65000.0));
+  let finite = select(
+    vec3<f32>(0.0),
+    rawRgb,
+    (rawRgb >= vec3<f32>(0.0)) & (rawRgb <= vec3<f32>(1e20)),
+  );
+  let clean = select(finite, vec3<f32>(DIGGING_HDR_CAP), rawRgb > vec3<f32>(1e20));
   let peak = max(clean.r, max(clean.g, clean.b));
-  if (!(peak <= 65000.0)) {
-    return vec3<f32>(0.0);
-  }
   let scale = select(1.0, DIGGING_HDR_CAP / max(peak, 1e-6), peak > DIGGING_HDR_CAP);
   return clean * scale;
 }
@@ -537,8 +539,18 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
   }
   let Nh = vec3<hf>(N);
 
+  let safeSunVis = select(
+    0.0,
+    clamp(frame.sunDir.w, 0.0, 1.0),
+    (frame.sunDir.w >= -1e20) && (frame.sunDir.w <= 1e20),
+  );
+  let safeSunCol = select(
+    vec3<f32>(0.0),
+    min(frame.sunColor.rgb, vec3<f32>(64.0)),
+    (frame.sunColor.rgb >= vec3<f32>(0.0)) & (frame.sunColor.rgb <= vec3<f32>(1e20)),
+  );
   var directH = vec3<hf>(0.0);
-  if (frame.sunDir.w > 0.0) {
+  if (safeSunVis > 0.0) {
     let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
     let L = select(
       vec3<f32>(0.0, 0.0, 1.0),
@@ -547,7 +559,7 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
     );
     let ndlH = max(dot(Nh, vec3<hf>(L)), hf(0.0));
     if (ndlH > 0.0) {
-      let sunRadF = clamp(frame.sunColor.rgb * frame.sunDir.w, vec3<f32>(0.0), vec3<f32>(65000.0));
+      let sunRadF = safeSunCol * safeSunVis;
       let sunRadH = vec3<hf>(sunRadF);
       let V = -in.camRelPos * invDist;
       let Hsum = L + V;
@@ -565,12 +577,12 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
 
   let upFactorH = Nh.z * 0.5 + 0.5;
   // Star-tinted skylight fill blended with cool night/vacuum baseline, plus warm mineral wall bounce on overhangs.
-  let starTintH = clamp(vec3<hf>(frame.sunColor.rgb), vec3<hf>(0.45), vec3<hf>(1.35));
-  let skyFillH = mix(vec3<hf>(0.14, 0.20, 0.30), vec3<hf>(0.18, 0.22, 0.28) * starTintH, hf(frame.sunDir.w));
-  let groundBounceH = vec3<hf>(0.058, 0.052, 0.044) * mix(vec3<hf>(1.0), starTintH, hf(0.45 * frame.sunDir.w));
+  let starTintH = clamp(vec3<hf>(safeSunCol), vec3<hf>(0.45), vec3<hf>(1.35));
+  let skyFillH = mix(vec3<hf>(0.14, 0.20, 0.30), vec3<hf>(0.18, 0.22, 0.28) * starTintH, hf(safeSunVis));
+  let groundBounceH = vec3<hf>(0.058, 0.052, 0.044) * mix(vec3<hf>(1.0), starTintH, hf(0.45 * safeSunVis));
   let overhangMaskH = clamp(hf(1.0) - upFactorH * hf(1.8), hf(0.0), hf(1.0));
   let warmCreviceH = groundBounceH * (hf(0.35) * overhangMaskH);
-  let hemiH = (mix(groundBounceH, skyFillH, upFactorH) + warmCreviceH) * hf(0.35 + 0.65 * frame.sunDir.w);
+  let hemiH = (mix(groundBounceH, skyFillH, upFactorH) + warmCreviceH) * hf(0.35 + 0.65 * safeSunVis);
 
   var aoH = cavityAoH;
   if (distM < 240.0) {

@@ -1,4 +1,4 @@
-import type { RingSpec } from '@arcward/core';
+import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -11,6 +11,8 @@ import {
   DiggingPass,
   diggingOneillBandPairCount,
   isDiggingPosInOneillWindow,
+  safeDiggingDeltaS,
+  wrapDiggingAbsS,
 } from './pass.ts';
 import type { DigChunkMesh } from './types.ts';
 import { DIG_FOUNDATION_FLAG } from './types.ts';
@@ -1216,5 +1218,132 @@ describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('falls back from shader-f16 to f32 on compile failure, deduplicates steady-state instance uploads, and stays finite at extreme ts0', async () => {
+    // 1. Metal-3 ordered finite WGSL guards (no x == x / != NaN idioms) + ordered 1e20 ceiling in clampDigHdr.
+    for (const [label, code] of [
+      ['f32', DIGGING_SHADER_WGSL],
+      ['f16', DIGGING_SHADER_F16_WGSL],
+    ] as const) {
+      expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+        /\b(\w+(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+      );
+      expect(code, `${label} clampDigHdr must use ordered 1e20 ceiling`).toContain('<= 1e20');
+    }
+
+    // 2. Overflow-safe wrapDiggingAbsS / safeDiggingDeltaS & trimmed lowercase oneill-banded-v1 at extreme ts0.
+    const circ = 320 * TILE_BASE_M; // 20,480 m, exact multiple of TILE_BASE_M = 64
+    const hugeTs0 = 5 * 2 ** 1018; // hugeTs0 * 64 overflows to Infinity
+    const optBTrimmed: RingSpec = {
+      ...debugRing(),
+      ends: 'caps',
+      bands: undefined,
+      generator: '  ONEILL-BANDED-V1  ',
+      circumferenceM: circ,
+    };
+    const optBExplicitZero: RingSpec = {
+      ...debugRing(),
+      ends: 'caps',
+      bands: 0,
+      generator: '  ONEILL-BANDED-V1  ',
+      circumferenceM: circ,
+    };
+    expect(diggingOneillBandPairCount(optBTrimmed)).toBe(3);
+    expect(diggingOneillBandPairCount(optBExplicitZero)).toBe(0);
+
+    const hugeLand = { ts0: hugeTs0, s: 1200, u: 0, h: 0 };
+    const hugeWindow = { ts0: hugeTs0, s: 5000, u: 0, h: 0 };
+    expect(wrapDiggingAbsS(hugeLand, circ)).toBeCloseTo(1200, 6);
+    expect(wrapDiggingAbsS(hugeWindow, circ)).toBeCloseTo(5000, 6);
+    expect(safeDiggingDeltaS(hugeLand, { ts0: hugeTs0, s: 1220, u: 0, h: 0 }, circ)).toBeCloseTo(
+      20,
+      6,
+    );
+    expect(isDiggingPosInOneillWindow(optBTrimmed, hugeLand)).toBe(false);
+    expect(isDiggingPosInOneillWindow(optBTrimmed, hugeWindow)).toBe(true);
+    expect(isDiggingPosInOneillWindow(optBExplicitZero, hugeWindow)).toBe(false);
+
+    // 3. shader-f16 -> f32 compile fallback when createRenderPipelineAsync rejects on f16 module.
+    const shaderLabels: string[] = [];
+    const writeBuffer = vi.fn();
+    const mockDevice = {
+      features: new Set(['shader-f16']),
+      createBuffer: (desc: { label?: string }) => ({ label: desc.label, destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      },
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        const modLabel = (desc.vertex.module as unknown as { label?: string }).label;
+        if (modLabel === 'digging-shader-f16') {
+          throw new Error('simulated f16 compile failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new DiggingPass();
+    await pass.init(mockDevice, optBTrimmed);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.stats.usingF16).toBe(false);
+    expect(shaderLabels).toEqual(['digging-shader-f16', 'digging-shader']);
+
+    // 4. Extreme ts0 Option B filtering + bit-exact Uint32Array instance upload dedup.
+    pass.enqueueChunk('land-extreme', { ts0: hugeTs0, s: 1210, u: 0, h: 0 }, fakeMesh());
+    pass.enqueueChunk('win-extreme', { ts0: hugeTs0, s: 5010, u: 0, h: 0 }, fakeMesh());
+    const rp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+      end: vi.fn(),
+    };
+    const makeCtx = (frameSeq: number, camS: number) =>
+      ({
+        encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 0,
+        dtS: 1 / 60,
+        frameIndex: frameSeq,
+        frameSeq,
+        prepassRan: false,
+        origin: { absS: 0, ts0: hugeTs0, s: camS, u: 0, h: 0 },
+        view: { ts0: hugeTs0, s: camS, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.15, timeS: 0 },
+        ring: optBTrimmed,
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx(1, 1200));
+    expect(pass.stats.residentChunks).toBe(2);
+    expect(pass.stats.excludedOptionB).toBe(1);
+    expect(pass.stats.drawnChunks).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(32);
+    const writesAfterFrame1 = writeBuffer.mock.calls.length;
+
+    // Steady-state frame with identical view/instances skips instance buffer writeBuffer completely.
+    pass.encode(makeCtx(2, 1200));
+    expect(pass.stats.drawnChunks).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFrame1);
+
+    // Moving camera re-uploads the 32-byte instance record.
+    pass.encode(makeCtx(3, 1201));
+    expect(pass.stats.lastUploadedBytes).toBe(32);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFrame1 + 1);
+
+    pass.destroy();
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 });

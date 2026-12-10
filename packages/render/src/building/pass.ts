@@ -127,6 +127,7 @@ export class BuildingPass implements RenderPass {
     lastDrawCalls: 0,
     lastCoalesced: false,
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -169,6 +170,15 @@ export class BuildingPass implements RenderPass {
   }
 
   readonly #scratch = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+  readonly #instanceWords = new Uint32Array(
+    this.#scratch.instanceData.buffer,
+    this.#scratch.instanceData.byteOffset,
+    this.#scratch.instanceData.length,
+  );
+  readonly #uploadedInstanceWords = new Uint32Array(
+    MAX_VISIBLE_BUILDINGS * BUILDING_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceWordCount = -1;
   readonly #paramsData = new Float32Array(4);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -269,37 +279,53 @@ export class BuildingPass implements RenderPass {
         ],
       });
 
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const mod = device.createShaderModule({
-        label: hasF16 ? 'building.f16' : 'building',
-        code: hasF16 ? BUILDING_SHADER_F16_WGSL : BUILDING_SHADER_WGSL,
-      });
-
       const pipeLayout = device.createPipelineLayout({
         label: 'building',
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'building',
-        layout: pipeLayout,
-        vertex: {
-          module: mod,
-          entryPoint: 'vsBuilding',
-          buffers: VERTEX_BUFFERS,
-        },
-        fragment: {
-          module: mod,
-          entryPoint: 'fsBuilding',
-          targets: COLOR_TARGETS,
-        },
-        primitive: PRIMITIVE_STATE,
-        depthStencil: DEPTH_STENCIL_STATE,
+      const compileMainPipeline = async (
+        useF16: boolean,
+      ): Promise<{ mod: GPUShaderModule; pipeline: GPURenderPipeline }> => {
+        const nextMod = device.createShaderModule({
+          label: useF16 ? 'building.f16' : 'building',
+          code: useF16 ? BUILDING_SHADER_F16_WGSL : BUILDING_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'building',
+          layout: pipeLayout,
+          vertex: {
+            module: nextMod,
+            entryPoint: 'vsBuilding',
+            buffers: VERTEX_BUFFERS,
+          },
+          fragment: {
+            module: nextMod,
+            entryPoint: 'fsBuilding',
+            targets: COLOR_TARGETS,
+          },
+          primitive: PRIMITIVE_STATE,
+          depthStencil: DEPTH_STENCIL_STATE,
+        };
+        const nextPipeline =
+          typeof device.createRenderPipelineAsync === 'function'
+            ? await device.createRenderPipelineAsync(pipelineDesc)
+            : device.createRenderPipeline(pipelineDesc);
+        return { mod: nextMod, pipeline: nextPipeline };
       };
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+      let usingF16 = wantsF16;
+      let compiled: { mod: GPUShaderModule; pipeline: GPURenderPipeline };
+      try {
+        compiled = await compileMainPipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#initToken !== token || this.#destroyed) {
+          throw err;
+        }
+        usingF16 = false;
+        compiled = await compileMainPipeline(false);
+      }
+      const { mod, pipeline } = compiled;
 
       if (this.#initToken !== token || this.#destroyed) {
         shadows.release();
@@ -368,7 +394,7 @@ export class BuildingPass implements RenderPass {
       this.#specPending.fill(0);
       this.#specPipes[DEFAULT_SPEC_KEY] = pipeline;
       this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usingF16;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
       this.#instanceBuffer = instanceBuffer;
@@ -379,6 +405,8 @@ export class BuildingPass implements RenderPass {
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
+      this.#uploadedInstanceWordCount = -1;
+      this.stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(vertexBuffer);
       safeDestroy(indexBuffer);
@@ -421,6 +449,7 @@ export class BuildingPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
 
     if (
       this.#destroyed ||
@@ -487,13 +516,30 @@ export class BuildingPass implements RenderPass {
     const bg = this.#ensureBindGroup(this.#device, this.#layout, ctx.frameUniforms);
     if (!bg) return;
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instanceData.buffer,
-      this.#scratch.instanceData.byteOffset,
-      visible * BUILDING_INSTANCE_FLOATS * 4,
-    );
+    const wordCount = visible * BUILDING_INSTANCE_FLOATS;
+    let instanceDirty = this.#uploadedInstanceWordCount !== wordCount;
+    if (!instanceDirty) {
+      for (let i = 0; i < wordCount; i++) {
+        if (this.#instanceWords[i] !== this.#uploadedInstanceWords[i]) {
+          instanceDirty = true;
+          break;
+        }
+      }
+    }
+    let uploadedBytes = 0;
+    if (instanceDirty) {
+      const byteLength = wordCount * 4;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instanceData.buffer,
+        this.#scratch.instanceData.byteOffset,
+        byteLength,
+      );
+      this.#uploadedInstanceWords.set(this.#instanceWords.subarray(0, wordCount));
+      this.#uploadedInstanceWordCount = wordCount;
+      uploadedBytes += byteLength;
+    }
 
     // `#paramsData` is a Float32Array: compare against f32-rounded values, or a draw distance
     // like 240 m (fadeStart 211.2 m, not exact in f32) would miss the cache every frame.
@@ -510,7 +556,9 @@ export class BuildingPass implements RenderPass {
       this.#paramsData[2] = motionScale;
       this.#paramsData[3] = 0;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      uploadedBytes += BUILDING_PARAMS_BYTES;
     }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     this.#shadows.flush();
     const activePipeline = this.#resolvePipeline(visible, this.#pipeline);
@@ -717,6 +765,8 @@ export class BuildingPass implements RenderPass {
     safeRelease(this.#shadows);
     safeRelease(this.#ambient);
     this.#paramsData.fill(Number.NaN);
+    this.#uploadedInstanceWordCount = -1;
+    this.stats.lastUploadedBytes = 0;
     this.#vertexBuffer = null;
     this.#indexBuffer = null;
     this.#instanceBuffer = null;

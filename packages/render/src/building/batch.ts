@@ -7,6 +7,7 @@ import {
   type RingKey,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
@@ -66,16 +67,80 @@ function resolveOptionBPairs(ring: BuildingHabitatRing | null | undefined): numb
   if (!ring || !isCappedCylinder(ring)) return 0;
   const pairs = windowBandPairCount(ring);
   if (pairs > 0) return pairs;
-  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  const rawGen = ring.generator;
+  if (
+    ring.bands === undefined &&
+    typeof rawGen === 'string' &&
+    rawGen.trim().toLowerCase() === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
   return 0;
+}
+
+/**
+ * Wraps `RingPos` onto `[0, circumferenceM)` without float64 `ts0 * TILE_BASE_M` overflow
+ * (e.g. `ts0 = 5 * 2 ** 1018`).
+ */
+export function wrapBuildingAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return Number.NaN;
+  }
+  _optBPos.ts0 = pos.ts0;
+  _optBPos.s = pos.s;
+  const raw = absS(_optBPos);
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circumferenceM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesPerCirc = circumferenceM / TILE_BASE_M;
+  let tsPart: number;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0) {
+    tsPart = floorMod(pos.ts0, tilesPerCirc) * TILE_BASE_M;
+  } else {
+    tsPart = floorMod(pos.ts0, circumferenceM) * floorMod(TILE_BASE_M, circumferenceM);
+  }
+  const wrapped = floorMod(tsPart + floorMod(pos.s, circumferenceM), circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Signed shortest distance along the ring circumference from `from` to `to`, falling back to
+ * overflow-safe modular `TILE_BASE_M` arithmetic when `deltaPosS` overflows at extreme `ts0`.
+ */
+export function safeBuildingDeltaS(
+  from: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  to: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return Number.NaN;
+  const direct = deltaPosS(from as RingPos, to as RingPos, circumferenceM);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapBuildingAbsS(from, circumferenceM);
+  const b = wrapBuildingAbsS(to, circumferenceM);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  const half = circumferenceM * 0.5;
+  let d = floorMod(b - a + half, circumferenceM) - half;
+  if (d === 0) d = 0;
+  return d;
 }
 
 const _optBPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const _optBRing: { ends: 'caps'; bands: number } = { ends: 'caps', bands: 6 };
 
 /**
- * Multi-tile `absS(pos)` O'Neill Option B `3L+3W` glass-window strip guard (normalizing even `6`,
- * odd `3`, and defaulted `oneill-banded-v1` -> `3` pairs; returns `false` on Open Rings & Option A).
+ * Multi-tile overflow-safe `absS(pos)` O'Neill Option B `3L+3W` glass-window strip guard
+ * (normalizing even `6`, odd `3`, and defaulted trimmed lowercase `oneill-banded-v1` -> `3` pairs;
+ * returns `false` on Open Rings & Option A).
  */
 export function isBuildingPosInOneillWindow(
   ring: BuildingHabitatRing | null | undefined,
@@ -85,9 +150,7 @@ export function isBuildingPosInOneillWindow(
   if (pairs <= 0 || !ring) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return false;
-  _optBPos.ts0 = pos.ts0;
-  _optBPos.s = pos.s;
-  const rawS = absS(_optBPos);
+  const rawS = wrapBuildingAbsS(pos, circ);
   if (!Number.isFinite(rawS)) return false;
   const uNorm = floorMod(rawS, circ) / circ;
   if (ring.bands === undefined) {
@@ -174,7 +237,7 @@ export function packBuildingBatchInto(
     tmpPos.h = batch.h[i] ?? 0;
     if (filterOptionB && isBuildingPosInOneillWindow(ring, tmpPos)) continue;
 
-    const ds = deltaPosS(camPos, tmpPos, circumferenceM);
+    const ds = safeBuildingDeltaS(camPos, tmpPos, circumferenceM);
     const du = tmpPos.u - camPos.u;
     const dh = tmpPos.h - camPos.h;
     if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) continue;
