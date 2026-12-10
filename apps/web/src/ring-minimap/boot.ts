@@ -39,7 +39,7 @@ export const RING_MINIMAP_CSS = `
   position: fixed;
   top: 112px;
   right: 372px;
-  z-index: 40;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -48,6 +48,9 @@ export const RING_MINIMAP_CSS = `
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
+}
+.aw-rm-root:has(.aw-rm-card:not([hidden])) {
+  z-index: 50; /* HUD ladder: open non-modal drawer (#4734) */
 }
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-rm-root {
   top: 156px;
