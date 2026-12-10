@@ -36,14 +36,34 @@ import weatherBodyWgsl from './weather.wgsl?raw';
 /** Feature flag gating this pass (`?flags=weather-precip`). */
 export const flag = WEATHER_PRECIP_FLAG;
 
-/** Full composed WGSL source for `WeatherPass`. */
-export const WEATHER_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  weatherBodyWgsl,
-);
+/** Hue-preserving HDR luminance ceiling for precipitation & lightning sheen. */
+export const WEATHER_HDR_CAP = 1.6;
+
+const WEATHER_F32_ALIASES_WGSL = 'alias wf16 = f32;\nalias wvec3 = vec3<f32>;';
+const WEATHER_F16_ALIASES_WGSL = 'enable f16;\nalias wf16 = f16;\nalias wvec3 = vec3<f16>;';
+
+/** Builds the composed WGSL source for `WeatherPass` (`useF16 = true` enables `shader-f16`). */
+export function buildWeatherShaderWgsl(useF16: boolean): string {
+  return composeWgsl(
+    useF16 ? WEATHER_F16_ALIASES_WGSL : WEATHER_F32_ALIASES_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    DEPTH_RECONSTRUCT_WGSL,
+    weatherBodyWgsl,
+  );
+}
+
+/** Full composed `f32` WGSL source for `WeatherPass`. */
+export const WEATHER_SHADER_WGSL = buildWeatherShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for `WeatherPass`. */
+export const WEATHER_SHADER_F16_WGSL = buildWeatherShaderWgsl(true);
 
 export { WEATHER_PASS_ORDER };
+
+export interface WeatherPassOptions {
+  /** Freeze rain/snow/dust fall & lightning animation for `prefers-reduced-motion: reduce`. */
+  readonly reducedMotion?: boolean;
+}
 
 export class WeatherPass implements RenderPass {
   readonly name = 'weather';
@@ -66,6 +86,10 @@ export class WeatherPass implements RenderPass {
   #sampleOverride: WeatherRenderSample | null = null;
   #debugOverride: WeatherDebugOverride | null = null;
   #coupledStorms = false;
+  #reducedMotion = false;
+  #usingF16 = false;
+  #pendingSpecCount = 0;
+  readonly #specWaiters = new Set<() => void>();
 
   readonly #uniforms = new Float32Array(WEATHER_UNIFORM_FLOATS);
   readonly #visual = createWeatherVisualState();
@@ -81,11 +105,46 @@ export class WeatherPass implements RenderPass {
   /** True when the last frame coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
 
-  constructor() {
+  constructor(opts: WeatherPassOptions = {}) {
+    this.#reducedMotion = opts.reducedMotion === true;
     this.#passDesc = {
       label: 'weather',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  /** Whether the active weather shader compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` static precipitation freeze is enabled. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` exact 0-byte precipitation freeze. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = reduced === true;
+  }
+
+  /** Number of async specialized pipeline variants currently compiling. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecCount;
+  }
+
+  /** Resolves once all in-flight specialized async pipeline compiles settle (or pass is destroyed). */
+  waitForPendingPipelines(): Promise<void> {
+    if (this.#pendingSpecCount === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#specWaiters.add(resolve);
+    });
+  }
+
+  #notifySpecWaiters(): void {
+    if (this.#pendingSpecCount !== 0) return;
+    for (const resolve of this.#specWaiters) resolve();
+    this.#specWaiters.clear();
   }
 
   /** Pushes an external `WeatherSample` (e.g. from `@arcward/worldgen` `weatherInto`), or `null` to clear. */
@@ -114,9 +173,11 @@ export class WeatherPass implements RenderPass {
     this.#ring = ring;
     this.#seedUnit = weatherSeedUnit(ring.seed);
 
+    const hasF16 =
+      typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
     const module = device.createShaderModule({
-      label: 'weather',
-      code: WEATHER_SHADER_WGSL,
+      label: hasF16 ? 'weather-f16' : 'weather',
+      code: hasF16 ? WEATHER_SHADER_F16_WGSL : WEATHER_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'weather',
@@ -162,6 +223,7 @@ export class WeatherPass implements RenderPass {
     });
 
     this.#device = device;
+    this.#usingF16 = hasF16;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
     this.#baseDesc = desc;
@@ -180,7 +242,7 @@ export class WeatherPass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = this.#ring;
+    const ring = ctx.ring ?? this.#ring;
     if (!device || !pipeline || !paramsBuffer || !ring) return;
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
@@ -189,7 +251,7 @@ export class WeatherPass implements RenderPass {
     const rawAbsS = absS(ctx.view);
     const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
-    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const safeTimeS = this.#reducedMotion ? 0 : Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const yawRad = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
     const pitchRad = Number.isFinite(ctx.view.pitch) ? ctx.view.pitch : 0;
 
@@ -281,18 +343,30 @@ export class WeatherPass implements RenderPass {
       return;
     }
 
+    if (!ctx.colorView || !ctx.encoder) return;
+    const hifi = ctx as HifiFrameContext;
     const activePipe = this.#pipelineFor(device, specKind, hasWet, hasFlash, false, pipeline);
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(activePipe);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawn = true;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
@@ -315,6 +389,7 @@ export class WeatherPass implements RenderPass {
       typeof device.createRenderPipelineAsync === 'function'
     ) {
       this.#specPending[key] = true;
+      this.#pendingSpecCount++;
       const token = this.#initToken;
       const desc: GPURenderPipelineDescriptor = {
         ...baseDesc,
@@ -332,10 +407,19 @@ export class WeatherPass implements RenderPass {
       };
       device.createRenderPipelineAsync(desc).then(
         (pipe) => {
-          if (token === this.#initToken) this.#specPipes[key] = pipe;
+          if (token === this.#initToken) {
+            this.#specPipes[key] = pipe;
+            this.#specPending[key] = false;
+            this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+            this.#notifySpecWaiters();
+          }
         },
         () => {
-          // Keep the unspecialized baseline pipeline active if async specialization fails.
+          if (token === this.#initToken) {
+            this.#specPending[key] = false;
+            this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+            this.#notifySpecWaiters();
+          }
         },
       );
     }
@@ -351,12 +435,15 @@ export class WeatherPass implements RenderPass {
     this.#baseDesc = null;
     this.#specPipes.fill(null);
     this.#specPending.fill(false);
+    this.#pendingSpecCount = 0;
+    this.#usingF16 = false;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#notifySpecWaiters();
   }
 }
 

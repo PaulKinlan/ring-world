@@ -4,7 +4,19 @@
 // Living Storms: 3D-parallax wind-slanted sheets, directional cloud-to-cloud sheet lightning
 // around `flashAz`, atmospheric storm-front horizon darkening, and wet-basin specular sheen.
 // Prepended with FRAME_UNIFORMS_WGSL and DEPTH_RECONSTRUCT_WGSL in pass.ts.
-// Zero fragment derivatives (`dpdx`/`dpdy`/`fwidth`), dynamic-res safe via `textureDimensions(depthTex)`.
+// Dual shader-f16 (wf16 / wvec3) + f32 fallback: depth unprojection, screen UVs, rayDir,
+// hashes & coordinates stay f32; fragment catchlight, sheen, tint & HDR cap use wf16 / wvec3.
+// Zero pow(), zero fragment derivatives (`dpdx`/`dpdy`/`fwidth`), dynamic-res safe via `textureDimensions(depthTex)`.
+
+const WEATHER_HDR_CAP: wf16 = wf16(1.6);
+
+fn clampWeatherHdr(rgb: wvec3) -> wvec3 {
+  let peak = max(rgb.x, max(rgb.y, rgb.z));
+  if (peak > WEATHER_HDR_CAP) {
+    return rgb * (WEATHER_HDR_CAP / peak);
+  }
+  return max(rgb, wvec3(wf16(0.0)));
+}
 
 // Pipeline specialization overrides: default W_USE_SPEC = false reads runtime uniforms
 // (baseline fallback and unit tests); specialized render pipelines set W_USE_SPEC = true
@@ -186,8 +198,11 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let shear = mix(baseShear, coupledShear, coupled);
   let fallScale = mix(1.0, 0.58 + 0.42 * max(pitchCos, 0.15), coupled);
 
-  var outRgb = vec3<f32>(0.0);
-  var outAlpha = 0.0;
+  var outRgb = wvec3(wf16(0.0));
+  var outAlpha = wf16(0.0);
+  let tintH = wvec3(wu.tint.xyz);
+  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let starColH = wvec3(max(frame.sunColor.rgb, vec3<f32>(0.25, 0.25, 0.25)));
 
   // 0. World-coupled atmospheric storm-front horizon darkening & looming squall curtain.
   if (hasCoupledFront && (!hasSolid || dist > 280.0)) {
@@ -197,14 +212,14 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       smoothstep(-0.10, 0.06, rayDir.z) * (1.0 - smoothstep(0.18, 0.62, rayDir.z));
     let squallCurtain =
       smoothstep(0.0, 0.16, 0.16 - abs(rayDir.z - 0.06)) * frontFocus * (0.55 + 0.45 * wu.tint.w);
-    let frontAlpha = clamp(
+    let frontAlpha = wf16(clamp(
       stormIntensity * coupled * farMask * (horizonBand * (0.28 + 0.72 * frontFocus) * 0.34 + squallCurtain * 0.14),
       0.0,
       0.42,
-    );
-    let slateCol = vec3<f32>(0.045, 0.065, 0.105) * (0.5 + 0.5 * wu.tint.xyz);
+    ));
+    let slateCol = wvec3(wf16(0.045), wf16(0.065), wf16(0.105)) * (wvec3(wf16(0.5)) + tintH * wf16(0.5));
     outRgb += slateCol * frontAlpha;
-    outAlpha = clamp(outAlpha + frontAlpha, 0.0, 0.55);
+    outAlpha = clamp(outAlpha + frontAlpha, wf16(0.0), wf16(0.55));
   }
 
   // 1. Wet-surface ground sheen, lowland wet-basin specular modulation, and dark specular damping.
@@ -214,17 +229,20 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let distFade = 1.0 - smoothstep(25.0, wetMaxDist, dist);
     let viewDir = rel / dist;
     let omz = clamp(1.0 - abs(viewDir.z), 0.0, 1.0);
-    let grazing = select(0.0, pow(max(omz, 1e-6), 2.2), omz > 1e-6);
+    // Power-free grazing curve matching omz^2.2 cleanly with zero pow().
+    let grazing = omz * omz * (0.82 + 0.18 * omz);
     let ripple = 0.75 + 0.25 * sin(rel.x * 1.3 + rel.y * 1.1 + t * 5.5);
     let worldH = wu.camera.x + rel.z;
     let basinMask = 1.0 - smoothstep(18.0, 170.0, max(worldH, 0.0));
     let coupledBasinBoost = 1.0 + coupled * (0.55 * basinMask + 0.22 * stormAzAlign);
-    let sheen = wetSurface * distFade * grazing * wu.storm.w * ripple * coupledBasinBoost;
-    let wetDark = wetSurface * distFade * (0.16 + coupled * 0.09 * basinMask);
+    let sheen = wf16(wetSurface * distFade * grazing * wu.storm.w * ripple * coupledBasinBoost);
+    let wetDark = wf16(wetSurface * distFade * (0.16 + coupled * 0.09 * basinMask));
     // Slight wet albedo darkening mixed cleanly with forward star/sky & lightning wet glint.
-    outAlpha = clamp(outAlpha + wetDark, 0.0, 0.50);
-    let flashSpecular = vec3<f32>(0.76, 0.85, 1.0) * (flash * coupled * (0.45 + 0.95 * stormAzAlign * stormAzAlign) * 1.25);
-    outRgb += (wu.tint.xyz * 0.45 + flashSpecular) * sheen;
+    outAlpha = clamp(outAlpha + wetDark, wf16(0.0), wf16(0.50));
+    let flashSpecular =
+      wvec3(wf16(0.76), wf16(0.85), wf16(1.0)) *
+      wf16(flash * coupled * (0.45 + 0.95 * stormAzAlign * stormAzAlign) * 1.25);
+    outRgb += (tintH * wf16(0.45) + flashSpecular) * sheen;
   }
 
   // 2. Parallax screen-anchored precipitation sheets occluded by closer solid geometry.
@@ -240,6 +258,17 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let uvMid = uv + centered * (fwdParallax * 0.55);
     let gustWave = mix(1.0, 0.84 + 0.16 * sin(t * 1.7 + uv.x * 3.4 - rightWind * 0.08), coupled);
 
+    // Power-free star-tinted forward-scatter raindrop & snowflake catchlight (0 at night).
+    let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
+    let sunDirUnit = select(
+      vec3<f32>(0.0, 0.0, 1.0),
+      frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
+      sunLen2 > 1e-8,
+    );
+    let fwdCos = clamp(dot(normalize(vec3<f32>(wu.coupled.y, wu.coupled.z, sin(wu.coupled.w))), sunDirUnit), 0.0, 1.0);
+    let fwd2 = fwdCos * fwdCos;
+    let starCatchlight = wf16((0.12 + 0.34 * fwd2 * fwd2) * sunVis);
+
     if (kind == 1u) {
       if (!hasSolid || dist > d0) {
         sheetAccum += 0.48 * rainLayer(uvNear, shear, t, vec2<f32>(74.0, 7.5 * fallScale), 4.2 * fallScale, 11u);
@@ -253,10 +282,11 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       if (coupled > 1e-4 && (!hasSolid || dist > d3)) {
         sheetAccum += 0.14 * coupled * rainLayer(uv + vec2<f32>(0.19, 0.77), shear * 0.68, t, vec2<f32>(224.0, 24.0 * fallScale), 1.7 * fallScale, 89u);
       }
-      let streak = clamp(sheetAccum * precipRate * gustWave, 0.0, 0.56);
-      let flashRainBoost = 1.0 + flash * coupled * (1.2 + 2.4 * stormAzAlign * stormAzAlign);
-      outRgb += wu.tint.xyz * streak * 1.15 * flashRainBoost;
-      outAlpha = max(outAlpha, streak * 0.65);
+      let streak = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.56));
+      let flashRainBoost = wf16(1.0 + flash * coupled * (1.2 + 2.4 * stormAzAlign * stormAzAlign));
+      let rainCol = tintH * wf16(1.15) + starColH * starCatchlight;
+      outRgb += rainCol * streak * flashRainBoost;
+      outAlpha = max(outAlpha, streak * wf16(0.65));
     } else if (kind == 2u) {
       if (!hasSolid || dist > d0) {
         sheetAccum += 0.50 * snowLayer(uvNear, shear, t, vec2<f32>(26.0, 15.0 * fallScale), 0.75 * fallScale, 17u);
@@ -270,9 +300,10 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       if (coupled > 1e-4 && (!hasSolid || dist > d3)) {
         sheetAccum += 0.14 * coupled * snowLayer(uv + vec2<f32>(0.11, 0.63), shear * 0.55, t, vec2<f32>(92.0, 48.0 * fallScale), 0.28 * fallScale, 131u);
       }
-      let flake = clamp(sheetAccum * precipRate * gustWave, 0.0, 0.60);
-      outRgb += wu.tint.xyz * flake;
-      outAlpha = max(outAlpha, flake * 0.72);
+      let flake = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.60));
+      let snowCol = tintH + starColH * (starCatchlight * wf16(0.85));
+      outRgb += snowCol * flake;
+      outAlpha = max(outAlpha, flake * wf16(0.72));
     } else if (kind == 3u) {
       let lowBand = 1.0 - smoothstep(0.35, 0.92, 1.0 - uv.y);
       // Grit is exactly 0 outside the low band and unused within 3.5 m of solid ground, so skip
@@ -280,9 +311,9 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       if (lowBand > 0.0 && (!hasSolid || dist > 3.5)) {
         let dA = dustLayer(uvNear, rightWind, t, vec2<f32>(7.0, 4.5), 101u);
         let dB = dustLayer(uvMid + vec2<f32>(0.41, 0.27), rightWind * 0.7, t * 0.75, vec2<f32>(13.0, 8.0), 151u);
-        let grit = clamp((0.55 * dA + 0.45 * dB) * lowBand * precipRate * gustWave * 0.38, 0.0, 0.44);
-        outRgb += wu.tint.xyz * grit;
-        outAlpha = max(outAlpha, grit * 0.78);
+        let grit = wf16(clamp((0.55 * dA + 0.45 * dB) * lowBand * precipRate * gustWave * 0.38, 0.0, 0.44));
+        outRgb += tintH * grit;
+        outAlpha = max(outAlpha, grit * wf16(0.78));
       }
     }
   }
@@ -291,18 +322,18 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   if ((!W_USE_SPEC || W_HAS_FLASH) && flash > 1e-4) {
     let skyMask = select(0.24, 1.0, !hasSolid);
     let upperSky = smoothstep(0.0, 0.75, 1.0 - uv.y);
-    let baseFlash = vec3<f32>(0.78, 0.86, 1.0) * flash * skyMask * (0.35 + 0.65 * upperSky);
+    let baseFlash = wvec3(wf16(0.78), wf16(0.86), wf16(1.0)) * wf16(flash * skyMask * (0.35 + 0.65 * upperSky));
     if (coupled > 1e-4) {
       let azCone = stormAzAlign * stormAzAlign * stormAzAlign;
       let anvilBand =
         smoothstep(-0.02, 0.14, rayDir.z) * (1.0 - smoothstep(0.26, 0.68, rayDir.z));
       let directionalScale = (0.28 + 1.15 * azCone) * (0.55 + 0.65 * anvilBand);
-      let sheetColor = vec3<f32>(0.74, 0.84, 1.0) * flash * skyMask * directionalScale;
-      outRgb += mix(baseFlash, sheetColor, coupled);
+      let sheetColor = wvec3(wf16(0.74), wf16(0.84), wf16(1.0)) * wf16(flash * skyMask * directionalScale);
+      outRgb += mix(baseFlash, sheetColor, wf16(coupled));
     } else {
       outRgb += baseFlash;
     }
   }
 
-  return vec4<f32>(outRgb, clamp(outAlpha, 0.0, 0.85));
+  return vec4<f32>(vec3<f32>(clampWeatherHdr(outRgb)), clamp(f32(outAlpha), 0.0, 0.85));
 }

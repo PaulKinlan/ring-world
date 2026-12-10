@@ -11,6 +11,9 @@ const EARTH_SCALE_HEIGHT_M = 8500;
 const THIN_AIR_FACTOR = 5;
 const TWO_PI = 2 * Math.PI;
 
+/** Atmospheric density at or below which precipitation, haze & lightning are strictly 0-draw vacuum. */
+export const WEATHER_VACUUM_DENSITY_CUTOFF = 0.05;
+
 /** Minimum 3.5 s cadence between convective flash slots (<= 0.29 Hz, << WCAG 3 Hz limit). */
 export const LIGHTNING_SLOT_S = 3.5;
 const LIGHTNING_DECAY_S = 0.14;
@@ -98,7 +101,9 @@ export function evaluateLightningPulse(
   ) {
     return 0;
   }
-  if (airDensity < 0.007 || precipRate < 0.25 || stormCellDistM > 32_000) return 0;
+  if (airDensity <= WEATHER_VACUUM_DENSITY_CUTOFF || precipRate < 0.25 || stormCellDistM > 32_000) {
+    return 0;
+  }
 
   const wrappedT = floorMod(timeS, 86_400);
   const bucket = Math.floor(wrappedT / LIGHTNING_SLOT_S);
@@ -172,10 +177,10 @@ export function evaluateWeatherVisualInto(
     override?.airDensity !== undefined && Number.isFinite(override.airDensity)
       ? clamp01(override.airDensity)
       : sample !== null && Number.isFinite(sample.airDensity)
-        ? clamp01(sample.airDensity) * (atmoDensity <= 0 ? 0 : 1)
+        ? clamp01(sample.airDensity) * (atmoDensity <= WEATHER_VACUUM_DENSITY_CUTOFF ? 0 : 1)
         : rawAirDensity;
 
-  if (effectiveAir < 0.007 || safeH > THIN_AIR_FACTOR * scaleH) {
+  if (effectiveAir <= WEATHER_VACUUM_DENSITY_CUTOFF || safeH > THIN_AIR_FACTOR * scaleH) {
     out.precipKind = 'none';
     out.precipKindCode = 0;
     out.precipRate = 0;

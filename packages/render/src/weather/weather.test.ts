@@ -10,12 +10,16 @@ import {
   evaluateWeatherVisualInto,
   LIGHTNING_MAX_INTENSITY,
   packWeatherUniforms,
+  WEATHER_VACUUM_DENSITY_CUTOFF,
 } from './model.ts';
 import createWeatherPass, {
+  buildWeatherShaderWgsl,
   flag,
+  WEATHER_HDR_CAP,
   WEATHER_PASS_ORDER,
+  WEATHER_SHADER_F16_WGSL,
   WEATHER_SHADER_WGSL,
-  type WeatherPass,
+  WeatherPass,
 } from './pass.ts';
 import { WEATHER_PRECIP_FLAG, WEATHER_UNIFORM_FLOATS, type WeatherRenderSample } from './types.ts';
 
@@ -538,8 +542,12 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.16, 0.02');
       expect(WEATHER_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
       expect(WEATHER_SHADER_WGSL).toContain('u32(max(wu.metrics.x + 0.5, 0.0))');
-      expect(WEATHER_SHADER_WGSL).toContain('select(0.0, pow(max(omz, 1e-6), 2.2), omz > 1e-6)');
-      expect(WEATHER_SHADER_WGSL).not.toContain('pow(clamp(');
+      expect(WEATHER_SHADER_WGSL).toContain('omz * omz * (0.82 + 0.18 * omz)');
+      expect(WEATHER_SHADER_WGSL).toContain('fn clampWeatherHdr(');
+      expect(WEATHER_SHADER_WGSL.replace(/\/\/[^\n]*/g, '')).not.toMatch(/\bpow\s*\(/);
+      expect(WEATHER_SHADER_F16_WGSL).toBe(buildWeatherShaderWgsl(true));
+      expect(WEATHER_SHADER_F16_WGSL).toContain('enable f16;');
+      expect(WEATHER_HDR_CAP).toBe(1.6);
 
       pass.destroy();
     } finally {
@@ -781,9 +789,109 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       });
       encodeStandalone();
       expect(pendingSpecs).toHaveLength(3);
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      const waitDestroy = pass.waitForPendingPipelines();
       pass.destroy();
+      await waitDestroy;
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
       pendingSpecs[2]?.resolve({ kind: 'stale-dust' } as unknown as GPURenderPipeline);
       await Promise.resolve();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('enforces strict density <= 0.05 vacuum honesty, shader-f16 selection, reducedMotion uniform freeze & standalone viewport', async () => {
+    expect(WEATHER_VACUUM_DENSITY_CUTOFF).toBe(0.05);
+    const spec = makeSpec();
+    const thinVac = { ...spec, atmosphere: { ...spec.atmosphere, density: 0.05 } };
+    const state = evaluateWeatherVisualInto(
+      thinVac,
+      12_000,
+      0,
+      10,
+      1_000,
+      0,
+      makeSample({ precipKind: 'rain', precipRate: 0.95, airDensity: 0.9 }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(state.precipKindCode).toBe(0);
+    expect(state.precipRate).toBe(0);
+    expect(state.wetSurface).toBe(0);
+    expect(state.lightningFlash).toBe(0);
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08 };
+    try {
+      const uniformWrites: Float32Array[] = [];
+      let lastViewport: number[] | null = null;
+      const fakeDevice = {
+        features: new Set(['shader-f16']),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => Promise.resolve({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer: (_b: unknown, _o: number, data: Float32Array) => {
+            uniformWrites.push(new Float32Array(data));
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new WeatherPass({ reducedMotion: true });
+      await pass.init(fakeDevice, spec);
+      expect(pass.usingF16).toBe(true);
+      expect(pass.reducedMotion).toBe(true);
+      pass.setDebugOverride({ precipKind: 'rain', precipRate: 0.8, wetSurface: 0.5 });
+
+      const rp = {
+        setViewport: (x: number, y: number, w: number, h: number) => {
+          lastViewport = [x, y, w, h];
+        },
+        setScissorRect: () => {},
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      };
+      const baseCtx = {
+        device: fakeDevice,
+        encoder: { beginRenderPass: () => rp },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring: spec,
+        timeS: 10,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 960, internalHeight: 540 },
+      } as unknown as FrameContext;
+
+      pass.encode(baseCtx);
+      pass.encode({ ...baseCtx, timeS: 610 } as unknown as FrameContext);
+      expect(lastViewport).toEqual([0, 0, 960, 540]);
+      expect(uniformWrites.length).toBeGreaterThanOrEqual(2);
+      // Wrapped time slot [7] is frozen at exactly 0 under reducedMotion across +600 s.
+      expect(uniformWrites[0]?.[7]).toBe(0);
+      expect(uniformWrites[1]?.[7]).toBe(0);
+      expect([...(uniformWrites[0] ?? [])]).toEqual([...(uniformWrites[1] ?? [])]);
+
+      await pass.waitForPendingPipelines();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
       else g.GPUShaderStage = prevStage;
