@@ -62,6 +62,13 @@ export const CONTROLS_HINT_CSS = `
 .aw-panel.aw-p-controls-hint {
   max-width: min(26em, calc(100dvw - 24px));
 }
+.aw-panel.aw-p-controls-hint[hidden],
+html.aw-clean .aw-panel.aw-p-controls-hint,
+body.aw-clean .aw-panel.aw-p-controls-hint,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-controls-hint,
+.aw-ui.aw-clean .aw-panel.aw-p-controls-hint {
+  display: none;
+}
 .aw-hint-text {
   margin: 0 0 0.5em;
   color: var(--aw-text);
@@ -77,9 +84,9 @@ export const CONTROLS_HINT_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-p-controls-hint,
   .aw-p-controls-hint * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
@@ -92,11 +99,18 @@ export const CONTROLS_HINT_CSS = `
   .aw-p-controls-hint .aw-hint-text {
     color: CanvasText;
   }
-  .aw-p-controls-hint button {
+  .aw-p-controls-hint button,
+  .aw-p-controls-hint button:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
+  }
+  .aw-p-controls-hint button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-p-controls-hint button:focus-visible {
     outline: 2px solid Highlight;

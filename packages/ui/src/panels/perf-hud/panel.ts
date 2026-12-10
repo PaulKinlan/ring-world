@@ -37,6 +37,13 @@ const STATUS_META: Record<BudgetStatus, { sym: string; text: string; phrase: str
 export const PERF_HUD_STYLE_ID = 'aw-perf-hud-style';
 
 export const PERF_HUD_CSS = `
+.aw-panel.aw-p-perf-hud[hidden],
+html.aw-clean .aw-panel.aw-p-perf-hud,
+body.aw-clean .aw-panel.aw-p-perf-hud,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-perf-hud,
+.aw-ui.aw-clean .aw-panel.aw-p-perf-hud {
+  display: none;
+}
 .aw-p-perf-hud button:focus-visible,
 .aw-p-perf-hud input:focus-visible {
   outline: 2px solid #9be6ff;
@@ -45,12 +52,13 @@ export const PERF_HUD_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-p-perf-hud,
   .aw-p-perf-hud * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
+  .aw-panel.aw-p-perf-hud,
   .aw-p-perf-hud .aw-hud,
   .aw-p-perf-hud .aw-hud-inspect,
   .aw-p-perf-hud .aw-bar,
@@ -72,22 +80,34 @@ export const PERF_HUD_CSS = `
     background: Highlight;
     color: HighlightText;
   }
-  .aw-p-perf-hud button {
+  .aw-p-perf-hud button,
+  .aw-p-perf-hud button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-perf-hud button[aria-pressed="true"] {
+  .aw-p-perf-hud button[aria-pressed="true"],
+  .aw-p-perf-hud button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
+  .aw-p-perf-hud button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-p-perf-hud input.aw-link {
     forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid ButtonText;
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
+  }
+  .aw-p-perf-hud input.aw-link::placeholder {
+    color: GrayText;
+    opacity: 1;
   }
   .aw-p-perf-hud button:focus-visible,
   .aw-p-perf-hud input:focus-visible {

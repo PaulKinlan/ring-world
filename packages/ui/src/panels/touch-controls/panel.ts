@@ -15,7 +15,7 @@ import {
 
 export const TOUCH_PANEL_ID = 'touch-controls';
 
-const CSS = `
+export const TOUCH_CONTROLS_CSS = `
 .aw-panel.aw-p-touch-controls {
   padding: 0;
   border: 0;
@@ -25,6 +25,13 @@ const CSS = `
   pointer-events: none;
   margin-bottom: env(safe-area-inset-bottom, 0px);
   margin-right: env(safe-area-inset-right, 0px);
+}
+.aw-panel.aw-p-touch-controls[hidden],
+html.aw-clean .aw-panel.aw-p-touch-controls,
+body.aw-clean .aw-panel.aw-p-touch-controls,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
+.aw-ui.aw-clean .aw-panel.aw-p-touch-controls {
+  display: none;
 }
 .aw-p-touch-controls .aw-touch-pad {
   display: grid;
@@ -126,31 +133,69 @@ const CSS = `
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.aw-ui .aw-p-touch-controls .aw-touch-btn:focus-visible,
+.aw-p-touch-controls .aw-touch-speed input[type="range"]:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
-  .aw-p-touch-controls * { transition: none !important; animation: none !important; }
+  .aw-p-touch-controls,
+  .aw-p-touch-controls * {
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
+  }
 }
 @media (forced-colors: active) {
-  .aw-ui .aw-p-touch-controls .aw-touch-btn {
+  .aw-ui .aw-p-touch-controls .aw-touch-btn,
+  .aw-ui .aw-p-touch-controls .aw-touch-btn:hover:not(:disabled) {
+    forced-color-adjust: auto;
     border-color: ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
   .aw-ui .aw-p-touch-controls .aw-touch-btn[data-down="true"],
-  .aw-ui .aw-p-touch-controls .aw-touch-btn[aria-pressed="true"] {
+  .aw-ui .aw-p-touch-controls .aw-touch-btn[aria-pressed="true"],
+  .aw-ui .aw-p-touch-controls .aw-touch-btn[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
+    border-color: Highlight;
   }
-  .aw-p-touch-controls .aw-touch-stick { border-color: CanvasText; }
-  .aw-p-touch-controls .aw-touch-stick.aw-sprinting { border-color: Highlight; box-shadow: none; }
-  .aw-p-touch-controls .aw-touch-knob { background: CanvasText; }
-  .aw-p-touch-controls .aw-touch-stick.aw-sprinting .aw-touch-knob { background: Highlight; }
-  .aw-p-touch-controls .aw-touch-speed {
-    border-color: ButtonText;
+  .aw-ui .aw-p-touch-controls .aw-touch-btn:disabled {
     background: ButtonFace;
-    color: ButtonText;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-p-touch-controls .aw-touch-stick {
+    forced-color-adjust: auto;
+    border-color: CanvasText;
+  }
+  .aw-p-touch-controls .aw-touch-stick.aw-sprinting {
+    border-color: Highlight;
+    box-shadow: none;
+  }
+  .aw-p-touch-controls .aw-touch-knob {
+    background: CanvasText;
+  }
+  .aw-p-touch-controls .aw-touch-stick.aw-sprinting .aw-touch-knob {
+    background: Highlight;
+  }
+  .aw-p-touch-controls .aw-touch-speed {
+    forced-color-adjust: auto;
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .aw-ui .aw-p-touch-controls .aw-touch-btn:focus-visible,
+  .aw-p-touch-controls .aw-touch-speed input[type="range"]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
+
+const CSS = TOUCH_CONTROLS_CSS;
 
 /** How long a keyboard or screen-reader activation holds a button down, ms. */
 const TAP_MS = 60;

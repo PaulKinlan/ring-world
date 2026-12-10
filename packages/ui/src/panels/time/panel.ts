@@ -15,6 +15,13 @@ function wrapDayFraction(f: number): number {
 export const TIME_STYLE_ID = 'aw-time-style';
 
 export const TIME_CSS = `
+.aw-panel.aw-p-time[hidden],
+html.aw-clean .aw-panel.aw-p-time,
+body.aw-clean .aw-panel.aw-p-time,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-time,
+.aw-ui.aw-clean .aw-panel.aw-p-time {
+  display: none;
+}
 .aw-p-time button:focus-visible,
 .aw-p-time input[type="range"]:focus-visible {
   outline: 2px solid #9be6ff;
@@ -25,22 +32,36 @@ export const TIME_CSS = `
   .aw-p-time *,
   .aw-p-time input[type="range"]::-webkit-slider-thumb,
   .aw-p-time input[type="range"]::-moz-range-thumb {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
-  .aw-p-time button {
+  .aw-panel.aw-p-time {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-p-time button,
+  .aw-p-time button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-time button[aria-pressed="true"] {
+  .aw-p-time button[aria-pressed="true"],
+  .aw-p-time button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
+  }
+  .aw-p-time button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-p-time .aw-value,
   .aw-p-time .aw-label {
