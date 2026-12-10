@@ -12,6 +12,12 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  createThermalEaglesWasmViews,
+  getThermalEaglesWasmGeneration,
+  isThermalEaglesWasmDisabledForTest,
+  type ThermalEaglesWasmViews,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating thermal-circling broad-winged raptors. */
 export const THERMAL_EAGLES_FLAG = 'thermal-eagles';
@@ -239,6 +245,9 @@ export interface ThermalEaglesScratch {
   readonly sortDistSq: Float32Array;
   /** Preallocated pack result object reused on every frame. */
   readonly result: PackThermalEaglesResult;
+  /** Backing WASM/ArrayBuffer views for zero-copy, zero-alloc placement & packing. */
+  wasmViews: ThermalEaglesWasmViews;
+  cacheWasmSynced: boolean;
 }
 
 export function createThermalEaglesScratch(): ThermalEaglesScratch {
@@ -256,8 +265,9 @@ export function createThermalEaglesScratch(): ThermalEaglesScratch {
       variant: 0,
     };
   }
+  const wasmViews = createThermalEaglesWasmViews();
   return {
-    packed: new Float32Array(THERMAL_EAGLES_MAX_INSTANCES * THERMAL_EAGLES_INSTANCE_FLOATS),
+    packed: wasmViews.outPacked,
     records,
     recordCount: 0,
     cacheSeed: 0n,
@@ -270,9 +280,11 @@ export function createThermalEaglesScratch(): ThermalEaglesScratch {
     cacheCellS: Number.NaN,
     cacheCellU: Number.NaN,
     cacheValid: false,
-    sortIdx: new Int32Array(MAX_CACHED_EAGLES),
-    sortDistSq: new Float32Array(MAX_CACHED_EAGLES),
+    sortIdx: wasmViews.sortIdx,
+    sortDistSq: wasmViews.sortDistSq,
     result: { visibleCount: 0, cacheHit: false, skipReason: 'none' },
+    wasmViews,
+    cacheWasmSynced: false,
   };
 }
 
@@ -296,7 +308,12 @@ export function packThermalEaglesInto(
   }
 
   const circumferenceM = ring.circumferenceM;
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU)
+  ) {
     return writeThermalEaglesResult(scratch.result, 0, false, 'no-thermals');
   }
 
@@ -322,7 +339,154 @@ export function packThermalEaglesInto(
     scratch.cacheCellS === camCellS &&
     scratch.cacheCellU === camCellU;
 
+  if (!isThermalEaglesWasmDisabledForTest()) {
+    if (
+      !scratch.wasmViews.isWasm ||
+      scratch.wasmViews.generation !== getThermalEaglesWasmGeneration()
+    ) {
+      scratch.wasmViews = createThermalEaglesWasmViews();
+      scratch.cacheWasmSynced = false;
+    }
+    const v = scratch.wasmViews;
+    if (
+      v.isWasm &&
+      v.prepareThermalProbes &&
+      v.buildThermalRecords &&
+      v.packThermalInstances &&
+      Number.isFinite(camAbsS) &&
+      Number.isFinite(camU) &&
+      Number.isInteger(cellsAround) &&
+      cellsAround > 0
+    ) {
+      if (!cacheHit) {
+        scratch.cacheSeed = ring.seed;
+        scratch.cacheCircM = circumferenceM;
+        scratch.cacheWidthM = ring.widthM;
+        scratch.cacheEnds = ringEnds;
+        scratch.cacheBands = ringBands;
+        scratch.cacheGen = ringGen;
+        scratch.cacheCond = ringCond;
+        scratch.cacheCellS = camCellS;
+        scratch.cacheCellU = camCellU;
+        scratch.cacheValid = true;
+        scratch.recordCount = 0;
+
+        const uLimit = Math.max(0, ring.widthM * 0.5 - 110);
+        const probeStep = 20.0;
+        const invTwoStep = 1 / (2 * probeStep);
+        const isThermalRich = THERMAL_RICH_GENERATORS.has(ring.generator ?? '');
+        const spawnThreshold = isThermalRich ? 0.68 : 0.48;
+        const maxKettleSize = isThermalRich ? 3 : 2;
+        const cylCeilingM =
+          ring.ends === 'caps' && Number.isFinite(ring.radiusM) && ring.radiusM > 0
+            ? ring.radiusM * 0.78
+            : Number.POSITIVE_INFINITY;
+        const rawSeed = BigInt.asUintN(64, ring.seed);
+
+        v.cfgF64[0] = circumferenceM;
+        v.cfgF64[1] = actualCellS;
+        v.cfgF64[2] = uLimit;
+        v.cfgF64[3] = spawnThreshold;
+        v.cfgF64[4] = cylCeilingM;
+        v.cfgF64[7] = THERMAL_EAGLES_MAX_RADIUS_M;
+
+        v.cfgI32[0] = windowBandPairCount(ring);
+        v.cfgI32[1] = camCellS | 0;
+        v.cfgI32[2] = camCellU | 0;
+        v.cfgI32[3] = cellsAround | 0;
+        v.cfgI32[4] = maxKettleSize | 0;
+        v.cfgI32[5] = Number(rawSeed & 0xffff_ffffn) | 0;
+        v.cfgI32[6] = Number((rawSeed >> 32n) & 0xffff_ffffn) | 0;
+
+        const probeCount = v.prepareThermalProbes();
+        for (let k = 0; k < probeCount; k++) {
+          const orbitS = v.candOrbitS[k] ?? 0;
+          const orbitU = v.candOrbitU[k] ?? 0;
+          const hC = heightSampler(ring, orbitS, orbitU);
+          if (!Number.isFinite(hC) || hC < THERMAL_EAGLES_MIN_H_M) {
+            v.candHC[k] = -1;
+            continue;
+          }
+          const hSP = heightSampler(ring, floorMod(orbitS + probeStep, circumferenceM), orbitU);
+          const hSM = heightSampler(ring, floorMod(orbitS - probeStep, circumferenceM), orbitU);
+          const hUP = heightSampler(ring, orbitS, orbitU + probeStep);
+          const hUM = heightSampler(ring, orbitS, orbitU - probeStep);
+          if (
+            !Number.isFinite(hSP) ||
+            !Number.isFinite(hSM) ||
+            !Number.isFinite(hUP) ||
+            !Number.isFinite(hUM)
+          ) {
+            v.candHC[k] = -1;
+            continue;
+          }
+          const gradS = (hSP - hSM) * invTwoStep;
+          const gradU = (hUP - hUM) * invTwoStep;
+          v.candHC[k] = Math.hypot(gradS, gradU) >= THERMAL_EAGLES_MIN_SLOPE ? hC : -1;
+        }
+
+        const recCount = v.buildThermalRecords(probeCount);
+        scratch.recordCount = recCount;
+        for (let i = 0; i < recCount; i++) {
+          const rec = scratch.records[i];
+          if (!rec) break;
+          rec.absS = v.recAbsS[i] ?? 0;
+          rec.u = v.recU[i] ?? 0;
+          rec.baseAltHM = v.recBaseAltH[i] ?? 120;
+          rec.orbitRadiusM = v.recOrbitR[i] ?? 58;
+          rec.climbSpanM = v.recClimbSpan[i] ?? 36;
+          rec.wingspanM = v.recWingspan[i] ?? 3.1;
+          rec.phase = v.recPhase[i] ?? 0;
+          rec.angularSpeed = v.recAngSpeed[i] ?? 0.18;
+          rec.variant = v.recVariant[i] ?? 0;
+        }
+        scratch.cacheWasmSynced = true;
+      } else if (!scratch.cacheWasmSynced) {
+        const recCount = scratch.recordCount;
+        v.cfgF64[0] = circumferenceM;
+        v.cfgF64[7] = THERMAL_EAGLES_MAX_RADIUS_M;
+        v.cfgI32[8] = recCount;
+        for (let i = 0; i < recCount; i++) {
+          const rec = scratch.records[i];
+          if (!rec) continue;
+          v.recAbsS[i] = rec.absS;
+          v.recU[i] = rec.u;
+          v.recBaseAltH[i] = rec.baseAltHM;
+          v.recOrbitR[i] = rec.orbitRadiusM;
+          v.recClimbSpan[i] = rec.climbSpanM;
+          v.recWingspan[i] = rec.wingspanM;
+          v.recPhase[i] = rec.phase;
+          v.recAngSpeed[i] = rec.angularSpeed;
+          v.recVariant[i] = rec.variant;
+        }
+        scratch.cacheWasmSynced = true;
+      }
+
+      if (scratch.recordCount === 0) {
+        return writeThermalEaglesResult(scratch.result, 0, cacheHit, 'no-thermals');
+      }
+
+      v.cfgF64[5] = camAbsS;
+      v.cfgF64[6] = camU;
+      v.cfgI32[9] = THERMAL_EAGLES_CAPS[quality];
+      const visibleCount = v.packThermalInstances();
+      if (scratch.packed !== v.outPacked) {
+        const totalFloats = visibleCount * THERMAL_EAGLES_INSTANCE_FLOATS;
+        for (let i = 0; i < totalFloats; i++) {
+          scratch.packed[i] = v.outPacked[i] ?? 0;
+        }
+      }
+      return writeThermalEaglesResult(
+        scratch.result,
+        visibleCount,
+        cacheHit,
+        visibleCount > 0 ? 'none' : 'no-thermals',
+      );
+    }
+  }
+
   if (!cacheHit) {
+    scratch.cacheWasmSynced = false;
     scratch.cacheSeed = ring.seed;
     scratch.cacheCircM = circumferenceM;
     scratch.cacheWidthM = ring.widthM;
