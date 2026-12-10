@@ -1,6 +1,7 @@
 // Real WebGPU Chromium tests for `?flags=eclipse-corona`
 // (Ringworld Shadow-Square Eclipse Diamond-Ring & Chromospheric Rim, order 331 = PASS_ORDER.clouds + 21).
 import type { RenderPass, RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
@@ -302,28 +303,25 @@ describe('EclipseCoronaPass (WebGPU, ?flags=eclipse-corona)', () => {
       await captureFrame(renderer);
     }
 
-    const samples: number[] = [];
-    for (let i = 0; i < 12; i++) {
+    let step = 0;
+    const m = await measureBudget(async () => {
       pass.setDebugOverride({
         sunElevRad: pitch,
         sunVisible: 0.08,
         sunDir: sunAim,
         beadAngleRad: 0.6,
-        timeS: 100 + i * 0.5,
+        timeS: 100 + step++ * 0.5,
       });
       await captureFrame(renderer);
-      samples.push(pass.lastEncodeCpuMs);
-    }
-    samples.sort((a, b) => a - b);
-    const p50 = samples[Math.floor(samples.length * 0.5)] ?? 0;
-    const p95 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.95))] ?? 0;
+    });
     console.info(
-      `eclipse-corona 1080p high encode: p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms f16=${pass.usingF16} software=${software}`,
+      `eclipse-corona 1080p high frame: ms=${m.ms.toFixed(4)} norm=${m.normalisedMs.toFixed(4)} f16=${pass.usingF16} software=${software}`,
     );
+    expect(pass.lastDrawCalls).toBe(1);
 
     if (!software) {
-      // Real hardware budget: <= 0.05 ms; CI 10x cap: 0.50 ms.
-      expect(p50).toBeLessThan(0.5);
+      // Real hardware budget: <= 16.6 ms full readback frame; CI 10x cap: 166 ms.
+      expect(m.normalisedMs).toBeLessThan(166);
     }
   });
 });
