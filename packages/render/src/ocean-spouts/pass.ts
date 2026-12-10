@@ -27,6 +27,7 @@ import {
   defaultOceanSpoutsHeightSampler,
   OCEAN_SPOUTS_FLAG,
   OCEAN_SPOUTS_FROZEN_TIME_S,
+  OCEAN_SPOUTS_HDR_CAP,
   OCEAN_SPOUTS_INSTANCE_BYTES,
   OCEAN_SPOUTS_INSTANCE_FLOATS,
   OCEAN_SPOUTS_MAX_INSTANCES,
@@ -39,6 +40,12 @@ import {
 
 /** Feature flag gating deep-ocean surfacing whale flukes & sunlit blow-spout mist plumes. */
 export const flag = OCEAN_SPOUTS_FLAG;
+export { OCEAN_SPOUTS_HDR_CAP, OCEAN_SPOUTS_PASS_ORDER };
+
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
 
 const OS_F32_ALIASES = [
   'alias osf16 = f32;',
@@ -68,8 +75,9 @@ export function buildOceanSpoutsShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+/** Full composed WGSL shader sources (`f32` fallback and `shader-f16` variant exported for unit/browser inspection). */
 export const OCEAN_SPOUTS_SHADER_WGSL = buildOceanSpoutsShaderWgsl(false);
+export const OCEAN_SPOUTS_SHADER_F16_WGSL = buildOceanSpoutsShaderWgsl(true);
 
 const OS_PARAMS_FLOATS = 12;
 const OS_PARAMS_BYTES = OS_PARAMS_FLOATS * 4;
@@ -85,9 +93,16 @@ export interface OceanSpoutsDebugOverride {
   readonly sunDirLocal?: readonly [number, number, number];
 }
 
+export interface OceanSpoutsPassOptions {
+  enabled?: boolean;
+  reducedMotion?: boolean;
+  heightSampler?: OceanSpoutsHeightSampler | null;
+}
+
 export class OceanSpoutsPass implements RenderPass {
   readonly name = 'ocean-spouts';
   readonly order = OCEAN_SPOUTS_PASS_ORDER;
+  lastUsedF16 = false;
 
   readonly stats: OceanSpoutsPassStats = {
     lastVisibleCount: 0,
@@ -102,6 +117,7 @@ export class OceanSpoutsPass implements RenderPass {
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -131,12 +147,27 @@ export class OceanSpoutsPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts?: OceanSpoutsPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) this.setHeightSampler(opts.heightSampler);
     this.#passDesc = {
       label: 'ocean-spouts',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   /** Enables or disables deep-ocean whale spouts (`0`-draw fast-skip when disabled). */
@@ -173,11 +204,10 @@ export class OceanSpoutsPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const hasF16 = deviceHasShaderF16(device);
       const module = device.createShaderModule({
         label: 'ocean-spouts',
-        code: hasF16 ? buildOceanSpoutsShaderWgsl(true) : OCEAN_SPOUTS_SHADER_WGSL,
+        code: hasF16 ? OCEAN_SPOUTS_SHADER_F16_WGSL : OCEAN_SPOUTS_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -247,7 +277,9 @@ export class OceanSpoutsPass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
+          ? await device
+              .createRenderPipelineAsync(pipelineDesc)
+              .catch(() => device.createRenderPipeline(pipelineDesc))
           : device.createRenderPipeline(pipelineDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -277,6 +309,7 @@ export class OceanSpoutsPass implements RenderPass {
       this.#layout = layout;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
@@ -297,11 +330,17 @@ export class OceanSpoutsPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.lastUsedF16 = false;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const ring = this.#ring ?? ctx?.ring ?? null;
 
     if (
       this.#destroyed ||
@@ -310,9 +349,14 @@ export class OceanSpoutsPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring ||
+      !ring ||
       !ctx?.view ||
-      !ctx.frameUniforms
+      !ctx.frameUniforms ||
+      (!coalesced &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'no-deep-water';
       return;
@@ -328,7 +372,6 @@ export class OceanSpoutsPass implements RenderPass {
       return;
     }
 
-    const ring = this.#ring;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const skip = oceanSpoutsSkipReason(ring, camH, this.#enabled);
     if (skip !== 'none') {
@@ -397,7 +440,7 @@ export class OceanSpoutsPass implements RenderPass {
     const p0 = Math.fround(this.#reducedMotion ? OCEAN_SPOUTS_FROZEN_TIME_S : wrappedTimeS);
     const p1 = this.#reducedMotion ? 0 : 1;
     const p2 = Math.fround(daylight);
-    const p3 = 0;
+    const p3 = Math.fround(OCEAN_SPOUTS_HDR_CAP);
     const p4 = Math.fround(sunX / sunLen);
     const p5 = Math.fround(sunY / sunLen);
     const p6 = Math.fround(sunZ / sunLen);
@@ -458,13 +501,6 @@ export class OceanSpoutsPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
-    if (!coalesced && (!ctx.colorView || !ctx.depthView || !ctx.encoder)) {
-      this.stats.lastSkippedReason = 'no-deep-water';
-      return;
-    }
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
@@ -507,11 +543,14 @@ export class OceanSpoutsPass implements RenderPass {
     this.stats.lastDrawCalls = 1;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
+    this.lastUsedF16 = this.#usingF16;
   }
 
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
     this.#device = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -532,5 +571,10 @@ export class OceanSpoutsPass implements RenderPass {
   }
 }
 
-const factory: RenderPassFactory = () => new OceanSpoutsPass();
-export default factory;
+export function createOceanSpoutsPass(opts?: OceanSpoutsPassOptions): OceanSpoutsPass {
+  return new OceanSpoutsPass(opts);
+}
+
+const _factoryCheck: RenderPassFactory = createOceanSpoutsPass;
+void _factoryCheck;
+export default createOceanSpoutsPass;
