@@ -30,11 +30,17 @@ import {
   tileEdgeM,
   tilesAround,
 } from '@arcward/core';
-import { smoothstep } from '@arcward/detmath';
+import { clamp, smoothstep } from '@arcward/detmath';
 import { deriveSeed, hash2, hash3, seed32, toUnit } from '@arcward/rng';
 import { provinceBlendAt, type RingContext } from '../context/ring-context.ts';
-import { groundAndWaterAt } from '../terrain/layers.ts';
+import { groundAndWaterAt, materialAt } from '../terrain/layers.ts';
 import type { WaterInfo } from '../water/carve/valley.ts';
+import {
+  isModelSitePosInOneillWindow,
+  ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC,
+  oneillModelSiteBandPairCount,
+  resolveModelSiteProfileForSpec,
+} from './option-b.ts';
 import {
   clusterChanceAtWasm,
   clusterChanceBatchWasm,
@@ -106,6 +112,9 @@ interface SiteSeeds {
   readonly cellsAround: number;
   readonly beltCellsAround: number;
   readonly rule: ConditionRule;
+  readonly optBPairs: number;
+  readonly optBWindowMargin: number;
+  readonly checkFoundationMat: boolean;
 }
 
 const seedsByCtx = new WeakMap<RingContext, SiteSeeds>();
@@ -114,15 +123,38 @@ function seedsFor(ctx: RingContext): SiteSeeds {
   let seeds = seedsByCtx.get(ctx);
   if (!seeds) {
     const spec = ctx.spec;
-    const rule = Object.hasOwn(MODEL_SITE_RULES, spec.condition)
+    const baseRule = Object.hasOwn(MODEL_SITE_RULES, spec.condition)
       ? MODEL_SITE_RULES[spec.condition]
       : MODEL_SITE_RULES.weathered;
+    const profile = resolveModelSiteProfileForSpec(spec);
+    const optBPairs = oneillModelSiteBandPairCount(spec);
+    const isCustomProfile = profile.densityScale !== 1 || profile.stationBias !== 1;
+    const rule: ConditionRule = isCustomProfile
+      ? {
+          clusterChance: clamp(
+            baseRule.clusterChance * profile.densityScale,
+            0.005,
+            MAX_CLUSTER_CHANCE,
+          ),
+          beltGain: baseRule.beltGain,
+          maxSites: baseRule.maxSites,
+          stationChance: clamp(baseRule.stationChance * profile.stationBias, 0.05, 0.95),
+        }
+      : baseRule;
     const validCirc = Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0;
+    const optBWindowMargin =
+      optBPairs > 0 && validCirc
+        ? ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC +
+          Math.min(0.05, (MODEL_SITE_FOOTPRINT_HALF_M + 2) / spec.circumferenceM)
+        : 0;
     seeds = {
       seed: seed32(deriveSeed(deriveSeed(spec.seed, 'worldgen', spec.gen), 'model-sites')),
       cellsAround: validCirc ? spec.circumferenceM / MODEL_SITE_CELL_M : 0,
       beltCellsAround: validCirc ? spec.circumferenceM / MODEL_SITE_BELT_CELL_M : 0,
       rule,
+      optBPairs,
+      optBWindowMargin,
+      checkFoundationMat: optBPairs > 0 || isCustomProfile,
     };
     seedsByCtx.set(ctx, seeds);
   }
@@ -343,9 +375,21 @@ const candidates: Candidate[] = [];
 function standingHeight(ctx: RingContext, ts0: number, s: number, u: number): number {
   const f = MODEL_SITE_FOOTPRINT_HALF_M;
   if (Math.abs(u) + f > ctx.halfWidthM) return Number.NaN;
+  const seeds = seedsFor(ctx);
+  if (
+    seeds.optBPairs > 0 &&
+    (isModelSitePosInOneillWindow(ctx.spec, ts0, s, seeds.optBWindowMargin) ||
+      isModelSitePosInOneillWindow(ctx.spec, ts0, s + f, seeds.optBWindowMargin) ||
+      isModelSitePosInOneillWindow(ctx.spec, ts0, s - f, seeds.optBWindowMargin))
+  ) {
+    return Number.NaN;
+  }
   const sea = ctx.waterLevelM;
   const h0 = groundAndWaterAt(ctx, ts0, s, u, info);
   if (info.kind !== 0 || !Number.isFinite(h0) || !(h0 > sea)) return Number.NaN;
+  if (seeds.checkFoundationMat && materialAt(ctx, ts0, s, u) === ctx.materialIds.foundation) {
+    return Number.NaN;
+  }
   const hsp = groundAndWaterAt(ctx, ts0, s + f, u, info);
   if (info.kind !== 0 || !Number.isFinite(hsp) || !(hsp > sea)) return Number.NaN;
   const hsm = groundAndWaterAt(ctx, ts0, s - f, u, info);
