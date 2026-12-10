@@ -27,7 +27,7 @@
 - `pnpm --filter @arcward/sim exec vitest run --project node --repeats 10 src/coriolis-hops/wasm.test.ts src/coriolis-hops/coriolis-hops.test.ts`: PASS (`2/2` files, `9/9` tests x10):
   - `solveCoriolisHop` Rule-9 `measureBudget`: WASM `raw=0.0107–0.0109 ms/call, norm=0.0107–0.0109 ms/call` vs TS `norm=0.0184–0.0211 ms/call` (**`1.72x–1.93x` speedup**, real budget `<= 0.05 ms`, `10x` cap `0.50 ms`).
   - `coriolis-hops.test.ts` `solve+eval`: `raw=0.0021–0.0028 ms/call, norm=0.0021–0.0026 ms/call`.
-- `pnpm check --browser=none`: pending commit check below.
+- `pnpm check --browser=none`: PASS on `cbfff8eef` in `39 s` (`17/17` repo checks incl. `wasm-budget`, `@arcward/sim`, `@arcward/web`, `@arcward/collector`).
 
 ### Full `pnpm check` (`[gpu-lock]`)
-- Pending `[gpu-lock]` slot (`@arcward/sim:test:browser` + full `pnpm check`).
+- Uncached `pnpm check` on merge commit `51d72914e` (identical code to pushed HEAD): **`pnpm check passed on 51d72914e in 32 s`** (`17/17` repo checks `2.7 s` incl. `wasm-budget`, `build.ts --check` `2,293 B <= 4,096 B`, `@arcward/sim` lint/typecheck/`test:node` + `@arcward/sim:test:browser` `1/1` file / `3/3` tests in `3.34 s`, `@arcward/web` build/typecheck/`test:node`, `@arcward/collector` `test:node` + dry-run build).
