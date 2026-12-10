@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { SYSTEM_SPACE_SHADER_WGSL, SystemSpacePass } from './pass.ts';
+import {
+  buildSystemSpaceShaderWgsl,
+  SYSTEM_SPACE_SHADER_F16_WGSL,
+  SYSTEM_SPACE_SHADER_WGSL,
+  SystemSpacePass,
+} from './pass.ts';
 import { buildSystemSpaceUniformsInto } from './scene.ts';
 import {
   SYSTEM_SPACE_FLAG,
@@ -228,25 +233,32 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       );
       expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
-      // 5. WGSL guards pow(0, 0.55) limb UB, normalize(), zenith aCyl false-hit, safeAtan2/duty/rSh,
-      //    vertex-hoisted constants, unrolled front-to-back compositing, overrides, and branchless rayPointGlow.
+      // 5. WGSL guards limb log2/exp2 (no pow UB), normalize(), zenith aCyl false-hit, safeAtan2/duty/rSh,
+      //    vertex-hoisted constants, unrolled front-to-back compositing, overrides, beacon quads, and shader-f16 builder.
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize2(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeNormalize3(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn safeAtan2(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('atan2(y, select(1.0, x, ok))');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('clamp(sys.shadowRing.z, 0.04, 0.96)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('max(sys.shadowRing.x, 1e-4)');
-      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('pow(max(mu, 1e-6), 0.55)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('exp2(log2(max(mu, 1e-6)) * 0.55)');
+      expect(SYSTEM_SPACE_SHADER_WGSL).not.toContain('pow(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('if (aCylRaw > 1e-8)');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('@interpolate(flat) roConsts: vec4<f32>');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('override SS_HAS_SHADOWS: bool = true;');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain('override SS_OPAQUE_ALPHA: bool = false;');
-      expect(SYSTEM_SPACE_SHADER_WGSL).toContain(
-        'let limb = select(0.0, pow(max(mu, 1e-6), 0.55), mu > 1e-6);',
-      );
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn vsBeacon(');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('fn fsBeacon(');
       expect(SYSTEM_SPACE_SHADER_WGSL).toContain(
         'let x = max(0.0, 1.0 - (dot(diff, diff) * sharp) / projSq);',
       );
+      expect(SYSTEM_SPACE_SHADER_WGSL).not.toContain('enable f16;');
+      expect(SYSTEM_SPACE_SHADER_WGSL).toContain('alias ssf16 = f32;');
+      expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('enable f16;');
+      expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('alias ssf16 = f16;');
+      expect(buildSystemSpaceShaderWgsl(false)).toBe(SYSTEM_SPACE_SHADER_WGSL);
+      expect(buildSystemSpaceShaderWgsl(true)).toBe(SYSTEM_SPACE_SHADER_F16_WGSL);
 
       // 6. 0/NaN targets fall back to ctx.width/ctx.height, and throwing pass.end() clears #colorAttachment.view.
       pass.encode({
@@ -261,10 +273,18 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(scissors.at(-1)).toEqual([0, 0, 1440, 900]);
 
       let endThrowDesc: GPURenderPassDescriptor | undefined;
+      const standaloneViewports: Array<[number, number, number, number]> = [];
+      const standaloneScissors: Array<[number, number, number, number]> = [];
       const endThrowEncoder = {
         beginRenderPass(desc: GPURenderPassDescriptor) {
           endThrowDesc = desc;
           return {
+            setViewport(x: number, y: number, w: number, h: number) {
+              standaloneViewports.push([x, y, w, h]);
+            },
+            setScissorRect(x: number, y: number, w: number, h: number) {
+              standaloneScissors.push([x, y, w, h]);
+            },
             setPipeline() {},
             setBindGroup() {},
             draw() {},
@@ -274,9 +294,15 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
           };
         },
       } as unknown as GPUCommandEncoder;
-      expect(() => pass.encode({ ...baseCtx, encoder: endThrowEncoder })).toThrow(
-        /simulated system-space end throw/,
-      );
+      expect(() =>
+        pass.encode({
+          ...baseCtx,
+          encoder: endThrowEncoder,
+          targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+        } as HifiFrameContext),
+      ).toThrow(/simulated system-space end throw/);
+      expect(standaloneViewports[0]).toEqual([0, 0, 960, 540]);
+      expect(standaloneScissors[0]).toEqual([0, 0, 960, 540]);
       expect(Array.from(endThrowDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
 
       pass.destroy();
@@ -348,9 +374,14 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       }> = [];
       let asyncMode = true;
       let syncCalls = 0;
+      const shaderSources: string[] = [];
 
       const device = {
-        createShaderModule: () => ({}),
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+          shaderSources.push(desc.code);
+          return {};
+        },
         createBindGroupLayout: () => ({}),
         createPipelineLayout: () => ({}),
         createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
@@ -383,8 +414,11 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       pendingResolvers[1]?.resolve({ tag: 'base-depth' } as unknown as GPURenderPipeline);
       pendingResolvers.length = 0;
       await initP;
+      expect(pass.usingF16).toBe(true);
+      expect(shaderSources[0]).toContain('enable f16;');
 
       const usedPipelines: Array<{ tag?: string }> = [];
+      const draws: Array<number[]> = [];
       const sharedEncoder = {
         setPipeline(p: { tag?: string }) {
           usedPipelines.push(p);
@@ -392,7 +426,9 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
         setBindGroup() {},
         setViewport() {},
         setScissorRect() {},
-        draw() {},
+        draw(...args: number[]) {
+          draws.push(args);
+        },
       } as unknown as GPURenderPassEncoder;
 
       const ctx = {
@@ -455,7 +491,8 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       pass.encode(ctx);
       expect(usedPipelines.at(-1)).toEqual({ tag: 'spec-opaque-culled' });
 
-      // Turning camera inward toward ring & gates enables SS_HAS_GATES=1 and SS_HAS_ARC=1, with depth stencil.
+      // Turning camera inward toward ring & gates queues beacon-stripped fullscreen pipeline +
+      // additive instanced beacon quad pipeline (`vsBeacon`/`fsBeacon`), using base fallback until both compile.
       pass.setSystemState({
         active: true,
         blendAlpha: 0.5,
@@ -470,32 +507,59 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
         ...ctx,
         sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
       } as HifiFrameContext);
-      expect(pendingResolvers).toHaveLength(1);
-      const specDescFront = descriptors.at(-1);
+      expect(pendingResolvers).toHaveLength(2);
+      const specDescFront = descriptors.at(-2);
+      const beaconDescFront = descriptors.at(-1);
       expect(specDescFront?.depthStencil?.depthCompare).toBe('always');
       expect(specDescFront?.fragment?.constants).toMatchObject({
-        SS_HAS_GATES: 1,
-        SS_HAS_ARC: 1,
+        SS_HAS_GATES: 0,
+        SS_HAS_ARC: 0,
         SS_OPAQUE_ALPHA: 0,
       });
       expect(Array.from(specDescFront?.fragment?.targets ?? [])[0]?.blend).toBeDefined();
+      expect(beaconDescFront?.vertex?.entryPoint).toBe('vsBeacon');
+      expect(beaconDescFront?.fragment?.entryPoint).toBe('fsBeacon');
+      expect(beaconDescFront?.depthStencil?.depthCompare).toBe('always');
+      expect(pass.stats.lastDrawCalls).toBe(1);
 
-      // Late async resolution after destroy() must be ignored cleanly.
-      const late = pendingResolvers.shift();
-      pass.destroy();
-      late?.resolve({ tag: 'stale-after-destroy' } as unknown as GPURenderPipeline);
+      // Resolving both enables the 2-draw fullscreen + instanced beacon quad fast path.
+      pendingResolvers
+        .shift()
+        ?.resolve({ tag: 'spec-depth-nobeacon' } as unknown as GPURenderPipeline);
+      pendingResolvers
+        .shift()
+        ?.resolve({ tag: 'beacon-depth-blend' } as unknown as GPURenderPipeline);
+      await Promise.resolve();
       await Promise.resolve();
 
-      // Missing createRenderPipelineAsync uses createRenderPipeline fallback cleanly.
+      draws.length = 0;
+      pass.encode({
+        ...ctx,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      } as HifiFrameContext);
+      expect(pass.stats.lastDrawCalls).toBe(2);
+      expect(usedPipelines.slice(-2)).toEqual([
+        { tag: 'spec-depth-nobeacon' },
+        { tag: 'beacon-depth-blend' },
+      ]);
+      expect(draws).toEqual([[3], [6, 8, 0, 0]]);
+
+      // Late async resolution after destroy() must be ignored cleanly, and usingF16 resets.
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+
+      // Missing createRenderPipelineAsync uses createRenderPipeline fallback cleanly (pure-f32 device).
       asyncMode = false;
       const syncDevice = {
         ...device,
+        features: new Set<string>(),
         createRenderPipelineAsync: undefined,
       } as unknown as GPUDevice;
       await pass.init(syncDevice, ring);
+      expect(pass.usingF16).toBe(false);
       pass.encode(ctx);
-      expect(syncCalls).toBe(3); // 2 base pipelines in init() + 1 sync specialized pipeline
-      expect(usedPipelines.at(-1)?.tag).toMatch(/^sync-system-space-spec-/);
+      expect(syncCalls).toBe(4); // 2 base pipelines in init() + 1 sync spec + 1 sync beacon pipeline
+      expect(usedPipelines.at(-1)?.tag).toMatch(/^sync-system-space-beacon-/);
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();

@@ -29,9 +29,12 @@ interface HabitatProcessorOptions {
   readonly initialParams?: Readonly<Partial<HabitatAcousticsParams>>;
 }
 
+const MONO_SCRATCH_FRAMES = 128;
+
 class HabitatAcousticsProcessor extends AudioWorkletProcessor {
   readonly #engine: HabitatAcousticsEngine;
-  readonly #monoScratch = new Float32Array(128);
+  readonly #monoScratchL = new Float32Array(MONO_SCRATCH_FRAMES);
+  readonly #monoScratchR = new Float32Array(MONO_SCRATCH_FRAMES);
   #blocks = 0;
   #stopped = false;
 
@@ -96,25 +99,31 @@ class HabitatAcousticsProcessor extends AudioWorkletProcessor {
     if (!outL || outL.length === 0) return true;
     const n = outL.length;
 
-    const outR =
-      out.length >= 2 && out[1]
-        ? out[1]
-        : n <= this.#monoScratch.length
-          ? this.#monoScratch
-          : new Float32Array(n);
-    this.#engine.processBlock(outL, outR, n);
-
-    if (out.length === 1) {
-      for (let i = 0; i < n; i++) {
-        outL[i] = 0.5 * ((outL[i] ?? 0) + (outR[i] ?? 0));
+    const outR = out.length >= 2 ? out[1] : undefined;
+    if (outR) {
+      this.#engine.processBlock(outL, outR, n);
+      if (out.length > 2) {
+        for (let ch = 2; ch < out.length; ch++) {
+          const dst = out[ch];
+          if (!dst) continue;
+          const len = Math.min(n, dst.length);
+          for (let i = 0; i < len; i++) {
+            dst[i] = outL[i] ?? 0;
+          }
+        }
       }
-    } else if (out.length > 2) {
-      for (let ch = 2; ch < out.length; ch++) {
-        const dst = out[ch];
-        if (!dst) continue;
-        const len = Math.min(n, dst.length);
-        for (let i = 0; i < len; i++) {
-          dst[i] = outL[i] ?? 0;
+    } else if (n <= MONO_SCRATCH_FRAMES) {
+      this.#engine.processBlock(outL, this.#monoScratchR, n);
+      for (let i = 0; i < n; i++) {
+        outL[i] = 0.5 * ((outL[i] ?? 0) + (this.#monoScratchR[i] ?? 0));
+      }
+    } else {
+      // Chunk larger-than-128 mono renders through pre-allocated scratch buffers (zero allocations in process()).
+      for (let offset = 0; offset < n; offset += MONO_SCRATCH_FRAMES) {
+        const chunk = Math.min(MONO_SCRATCH_FRAMES, n - offset);
+        this.#engine.processBlock(this.#monoScratchL, this.#monoScratchR, chunk);
+        for (let i = 0; i < chunk; i++) {
+          outL[offset + i] = 0.5 * ((this.#monoScratchL[i] ?? 0) + (this.#monoScratchR[i] ?? 0));
         }
       }
     }

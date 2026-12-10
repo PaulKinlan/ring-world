@@ -1,21 +1,20 @@
-// Ringworld Shadow-Square Eclipse Solar Corona Helmet-Streamers & Diamond-Ring Chromosphere
+// Arcward Shadow-Square Eclipse Solar Corona Helmet-Streamers & Diamond-Ring Chromosphere
 // render pass (`?flags=solar-corona`, order 374 = PASS_ORDER.clouds + 64).
 // Auto-discovered by `packages/render/src/frame/passes.ts`.
-// Coalesces cleanly into depthless and `hasReadOnlyDepth` `ctx.sharedColorPass` via
-// `createSharedColorPipelines`/`resolveSharedColorPipeline` with HiFi-TAA dynres-safe
-// `applySharedColorViewport`, enables `shader-f16` automatically with `f32` fallback,
-// allocates zero objects in `encode()`, renders a tight projected solar-corona quad (`draw(6)`),
-// runs on BOTH atmospheric and airless vacuum open rings, and fast-skips `disabled`,
-// `zero-viewport`, `cylinder`, `wrecked`, `night`, `un-eclipsed`, and `away-from-sun` frames
-// with 0 GPU writes/draws.
+// Coalesces cleanly into depthless and `hasReadOnlyDepth` (`SC_HW_DEPTH = 1`, hardware
+// reversed-Z `depthCompare: 'greater-equal'`) `ctx.sharedColorPass` via `resolveSharedColorPipeline`
+// with HiFi-TAA dynres-safe `applySharedColorViewport`, enables `shader-f16` automatically with
+// `f32` fallback, allocates zero objects in `encode()`, renders a tight projected solar-corona
+// quad (`draw(6)`), runs on BOTH atmospheric and airless vacuum open rings, and fast-skips
+// `disabled`, `zero-viewport`, `cylinder`, `wrecked`, `night`, `un-eclipsed`, and
+// `away-from-sun` frames with 0 GPU writes/draws.
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   createSolarCoronaPackScratch,
@@ -161,7 +160,7 @@ export class SolarCoronaPass implements RenderPass {
         },
         {
           binding: 1,
-          visibility: GPU_STAGE_FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'depth' },
         },
       ],
@@ -187,12 +186,30 @@ export class SolarCoronaPass implements RenderPass {
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const createPipe = (desc: GPURenderPipelineDescriptor) =>
+      typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
+
+    const depthless = await createPipe(pipelineDesc);
+    if (this.#initToken !== token) return;
+
+    const readOnlyDepth = await createPipe({
+      ...pipelineDesc,
+      label: 'solar-corona (ro-depth)',
+      fragment: pipelineDesc.fragment
+        ? {
+            ...pipelineDesc.fragment,
+            constants: { SC_HW_DEPTH: 1 },
+          }
+        : undefined,
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+    });
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -215,8 +232,8 @@ export class SolarCoronaPass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthless;
+    this.#readOnlyDepthPipeline = readOnlyDepth;
     this.#usedF16 = useF16;
     this.lastSkipReason = 'ok';
   }
@@ -301,7 +318,13 @@ export class SolarCoronaPass implements RenderPass {
     const shared = hifi.sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6);
@@ -313,10 +336,22 @@ export class SolarCoronaPass implements RenderPass {
       return;
     }
 
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#color.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6);

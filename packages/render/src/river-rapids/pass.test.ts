@@ -288,7 +288,45 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc2.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
+
+    // 2b. Zero-allocation reuse of packRiverRapidsInto result & cache.sync stats across frames (#3023).
+    const reuseCache = new RiverRapidsCellCache();
+    const reuseOut = new Float32Array(RIVER_RAPIDS_MAX_INSTANCES * RIVER_RAPIDS_INSTANCE_FLOATS);
+    const rA = packRiverRapidsInto(
+      ring,
+      0,
+      0,
+      45,
+      true,
+      riverChannelSampler,
+      reuseCache,
+      reuseOut,
+      {
+        spawnChance: 1,
+      },
+    );
+    const rB = packRiverRapidsInto(
+      ring,
+      0,
+      0,
+      45,
+      true,
+      riverChannelSampler,
+      reuseCache,
+      reuseOut,
+      {
+        spawnChance: 1,
+      },
+    );
+    expect(rA).toBe(rB);
+    expect(rB.cacheHit).toBe(true);
+    expect(rB.probesThisFrame).toBe(0);
+    const syncA = reuseCache.sync(ring, riverChannelSampler, 0, 0, 36, 12, 36, 1);
+    const syncB = reuseCache.sync(ring, riverChannelSampler, 0, 0, 36, 12, 36, 1);
+    expect(syncA).toBe(syncB);
 
     // 3. High-altitude fast-skip issues 0 draws and 0 writeBuffer calls.
     writeBuffer.mockClear();
