@@ -12,7 +12,29 @@ export const HELP_OPEN_EVENT = 'arcward:open-help';
 export const NO_ACTIVE_DOC: Readonly<Record<string, never>> = Object.freeze({});
 
 const GITHUB_COMMIT_PREFIX = 'https://github.com/PaulKinlan/ring-world/commit/';
+const GITHUB_COMMIT_PATH_RE = /^\/PaulKinlan\/ring-world\/commit\/[0-9a-f]{7,40}$/i;
 const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const MAX_HELP_SHORT_COMMIT_LEN = 12;
+const MAX_HELP_BUILT_AT_LEN = 64;
+
+function stripHelpControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i] ?? '';
+  }
+  return out;
+}
+
+function ownRecordProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function sanitizeShortText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return stripHelpControlChars(raw).trim().slice(0, maxLen);
+}
 
 export interface HelpControlItem {
   readonly keys: readonly string[];
@@ -168,7 +190,25 @@ function normalizeSha(raw: unknown): string {
 function sanitizeCommitUrl(raw: unknown, sha: string): string {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (trimmed.startsWith('https://github.com/')) return trimmed;
+    if (trimmed.length > 0 && stripHelpControlChars(trimmed) === trimmed) {
+      try {
+        const parsed = new URL(trimmed);
+        if (
+          parsed.protocol === 'https:' &&
+          parsed.hostname === 'github.com' &&
+          parsed.username === '' &&
+          parsed.password === '' &&
+          parsed.port === '' &&
+          parsed.search === '' &&
+          parsed.hash === '' &&
+          GITHUB_COMMIT_PATH_RE.test(parsed.pathname)
+        ) {
+          return parsed.href;
+        }
+      } catch {
+        // Fall through to canonical commit URL.
+      }
+    }
   }
   return sha ? `${GITHUB_COMMIT_PREFIX}${sha}` : '';
 }
@@ -176,7 +216,15 @@ function sanitizeCommitUrl(raw: unknown, sha: string): string {
 function sanitizeHealthUrl(raw: unknown): string {
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
-    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+    if (
+      trimmed.startsWith('/') &&
+      !trimmed.startsWith('//') &&
+      !trimmed.includes('\\') &&
+      !/\s/.test(trimmed) &&
+      stripHelpControlChars(trimmed) === trimmed
+    ) {
+      return trimmed;
+    }
   }
   return '/health';
 }
@@ -189,19 +237,32 @@ export function resolveHelpBuildMetadata(
   apiBuildInfo: UiBuildInfo | null | undefined,
   doc: Document | null | undefined,
 ): HelpBuildMetadata {
+  const apiRec =
+    apiBuildInfo && typeof apiBuildInfo === 'object' && !Array.isArray(apiBuildInfo)
+      ? (apiBuildInfo as unknown as Record<string, unknown>)
+      : null;
   const ds = doc?.documentElement?.dataset;
-  const commit = normalizeSha(apiBuildInfo?.commit) || normalizeSha(ds?.awBuildCommit);
+  const commit =
+    normalizeSha(apiRec ? ownRecordProp(apiRec, 'commit') : undefined) ||
+    normalizeSha(ds?.awBuildCommit);
   const rawShort =
-    (typeof apiBuildInfo?.shortCommit === 'string' && apiBuildInfo.shortCommit.trim()) ||
-    (typeof ds?.awBuildShort === 'string' && ds.awBuildShort.trim()) ||
-    '';
+    sanitizeShortText(
+      apiRec ? ownRecordProp(apiRec, 'shortCommit') : undefined,
+      MAX_HELP_SHORT_COMMIT_LEN,
+    ) || sanitizeShortText(ds?.awBuildShort, MAX_HELP_SHORT_COMMIT_LEN);
   const shortCommit = commit ? commit.slice(0, 7) : rawShort || 'dev';
-  const commitUrl = sanitizeCommitUrl(apiBuildInfo?.commitUrl ?? ds?.awBuildCommitUrl, commit);
-  const healthUrl = sanitizeHealthUrl(apiBuildInfo?.healthUrl ?? ds?.awBuildHealthUrl);
+  const commitUrl = sanitizeCommitUrl(
+    (apiRec ? ownRecordProp(apiRec, 'commitUrl') : undefined) ?? ds?.awBuildCommitUrl,
+    commit,
+  );
+  const healthUrl = sanitizeHealthUrl(
+    (apiRec ? ownRecordProp(apiRec, 'healthUrl') : undefined) ?? ds?.awBuildHealthUrl,
+  );
   const builtAt =
-    (typeof apiBuildInfo?.builtAt === 'string' && apiBuildInfo.builtAt.trim()) ||
-    (typeof ds?.awBuildTime === 'string' && ds.awBuildTime.trim()) ||
-    '';
+    sanitizeShortText(
+      apiRec ? ownRecordProp(apiRec, 'builtAt') : undefined,
+      MAX_HELP_BUILT_AT_LEN,
+    ) || sanitizeShortText(ds?.awBuildTime, MAX_HELP_BUILT_AT_LEN);
   return { commit, shortCommit, commitUrl, healthUrl, builtAt };
 }
 
@@ -209,14 +270,12 @@ export function resolveHelpBuildMetadata(
 export function parseHealthBuildResponse(raw: unknown): Partial<HelpBuildMetadata> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const commit = normalizeSha(obj.commit ?? obj.sha);
+  const commit = normalizeSha(ownRecordProp(obj, 'commit') ?? ownRecordProp(obj, 'sha'));
   if (!commit) return null;
-  const shortCommit =
-    typeof obj.shortCommit === 'string' && obj.shortCommit.trim()
-      ? obj.shortCommit.trim().slice(0, 12)
-      : commit.slice(0, 7);
-  const commitUrl = sanitizeCommitUrl(obj.commitUrl, commit);
-  const builtAt = typeof obj.builtAt === 'string' ? obj.builtAt.trim() : '';
+  const rawShort = sanitizeShortText(ownRecordProp(obj, 'shortCommit'), MAX_HELP_SHORT_COMMIT_LEN);
+  const shortCommit = rawShort || commit.slice(0, 7);
+  const commitUrl = sanitizeCommitUrl(ownRecordProp(obj, 'commitUrl'), commit);
+  const builtAt = sanitizeShortText(ownRecordProp(obj, 'builtAt'), MAX_HELP_BUILT_AT_LEN);
   return { commit, shortCommit, commitUrl, builtAt };
 }
 

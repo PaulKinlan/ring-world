@@ -78,6 +78,7 @@ button.aw-help-close:focus-visible,
   font-size: 0.92em;
 }
 dialog.aw-help-dialog {
+  box-sizing: border-box;
   pointer-events: auto;
   width: min(44em, calc(100dvw - 24px));
   max-height: calc(100dvh - 36px);
@@ -121,6 +122,9 @@ dialog.aw-help-dialog::backdrop {
   gap: 0.75em;
   margin-bottom: 0.75em;
 }
+.aw-help-head > div {
+  min-width: 0;
+}
 .aw-help-title {
   margin: 0;
   font-size: 1.12em;
@@ -134,6 +138,8 @@ dialog.aw-help-dialog::backdrop {
 }
 .aw-ui button.aw-help-close,
 button.aw-help-close {
+  flex-shrink: 0;
+  white-space: nowrap;
   min-width: 32px;
   min-height: 32px;
   padding: 0.28em 0.72em;
@@ -151,7 +157,7 @@ button.aw-help-close:hover:not(:disabled) {
 }
 .aw-help-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(17.5em, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(17.5em, 100%), 1fr));
   gap: 0.7em;
 }
 .aw-help-section {
@@ -590,12 +596,14 @@ const helpPanel: Panel = {
     const onOpenEvent = (ev: Event): void => {
       if (destroyed) return;
       const d = (ev as CustomEvent<{ open?: boolean } | undefined>).detail;
-      if (d && typeof d.open === 'boolean') {
-        if (d.open) openModal();
-        else closeModal(false);
-      } else {
-        openModal();
+      if (d && typeof d === 'object' && !Array.isArray(d) && Object.hasOwn(d, 'open')) {
+        if (typeof d.open === 'boolean') {
+          if (d.open) openModal();
+          else closeModal(false);
+          return;
+        }
       }
+      openModal();
     };
 
     triggerBtn.addEventListener('click', onTriggerClick);

@@ -79,6 +79,55 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
     expect(parsed?.commit).toBe(full);
     expect(parsed?.shortCommit).toBe('74289af');
     expect(parseHealthBuildResponse({ ok: true, commit: 'not-valid!' })).toBeNull();
+
+    // Rejects arbitrary GitHub repo/traversal/query commitUrl, backslash/whitespace/control healthUrl,
+    // prototype-inherited keys, and C0/C1 control chars / oversized metadata strings.
+    const hardened = resolveHelpBuildMetadata(
+      {
+        commit: full,
+        commitUrl: 'https://github.com/evil/phish/commit/deadbeef',
+        healthUrl: '/\\evil.example/health',
+        builtAt: `2026-12-10\u0000\u001b[31m${'x'.repeat(100)}`,
+      },
+      null,
+    );
+    expect(hardened.commitUrl).toBe(`https://github.com/PaulKinlan/ring-world/commit/${full}`);
+    expect(hardened.healthUrl).toBe('/health');
+    expect(hardened.builtAt).not.toContain('\u0000');
+    expect(hardened.builtAt).not.toContain('\u001b');
+    expect(hardened.builtAt.length).toBeLessThanOrEqual(64);
+
+    const traversal = resolveHelpBuildMetadata(
+      {
+        commit: full,
+        commitUrl: `https://github.com/PaulKinlan/ring-world/commit/../../evil`,
+        healthUrl: '/health\r\nX-Injected: 1',
+      },
+      null,
+    );
+    expect(traversal.commitUrl).toBe(`https://github.com/PaulKinlan/ring-world/commit/${full}`);
+    expect(traversal.healthUrl).toBe('/health');
+
+    const inheritedHealth = Object.create({ commit: full, shortCommit: 'deadbee' });
+    expect(parseHealthBuildResponse(inheritedHealth)).toBeNull();
+    const inheritedApi = Object.create({ commit: full, healthUrl: '/custom' });
+    expect(resolveHelpBuildMetadata(inheritedApi, null).commit).toBe('');
+    expect(
+      resolveHelpBuildMetadata(
+        [] as unknown as Parameters<typeof resolveHelpBuildMetadata>[0],
+        null,
+      ).shortCommit,
+    ).toBe('dev');
+
+    const ctrlHealth = parseHealthBuildResponse({
+      commit: full,
+      shortCommit: '7428\u00079af\u007f',
+      commitUrl: 'https://github.com/evil/repo',
+      builtAt: '2026-12-10\u0085T00:00Z',
+    });
+    expect(ctrlHealth?.shortCommit).toBe('74289af');
+    expect(ctrlHealth?.commitUrl).toBe(`https://github.com/PaulKinlan/ring-world/commit/${full}`);
+    expect(ctrlHealth?.builtAt).toBe('2026-12-10T00:00Z');
   });
 
   it('guards ? hotkey and NO_ACTIVE_DOC Escape against editable inputs, modifiers, IME 229, Clean View, and stacked modals', () => {
@@ -161,5 +210,8 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
     expect(HELP_CSS).toContain('color: GrayText;');
     expect(HELP_CSS).toContain('color: LinkText;');
     expect(HELP_CSS).toContain('outline: 2px solid Highlight;');
+    expect(HELP_CSS).toContain('box-sizing: border-box;');
+    expect(HELP_CSS).toContain('flex-shrink: 0;');
+    expect(HELP_CSS).toContain('minmax(min(17.5em, 100%), 1fr)');
   });
 });
