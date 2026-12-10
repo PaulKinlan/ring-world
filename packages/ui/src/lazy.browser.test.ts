@@ -126,7 +126,7 @@ describe('mountUi lazy dormant panels (Chromium, #4765)', () => {
       () => {
         const echoHost = root.querySelector<HTMLElement>('[data-panel="echo-stones"]');
         expect(echoHost?.hidden).toBe(false);
-        const wlabDialog = root.querySelector<HTMLDialogElement>('dialog.aw-wlab-dialog');
+        const wlabDialog = root.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog');
         expect(wlabDialog?.open).toBe(true);
       },
       { timeout: 5_000, interval: 10 },
