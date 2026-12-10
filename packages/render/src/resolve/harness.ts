@@ -88,12 +88,17 @@ function makeSceneTargets(
   height: number,
   label: string,
 ): SceneTargets {
-  const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+  const texRenderAttachment =
+    typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+  const texBinding =
+    typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+  const texCopySrc = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+  const usage = texRenderAttachment | texBinding;
   const color = device.createTexture({
     label: `${label} colour`,
     size: { width, height },
     format: 'rgba16float',
-    usage: usage | GPUTextureUsage.COPY_SRC,
+    usage: usage | texCopySrc,
   });
   const depth = device.createTexture({
     label: `${label} depth`,
@@ -205,8 +210,10 @@ export class ResolveHarness {
       ? Math.max(1, Math.round(o.outputHeight))
       : 1;
     this.#scale = o.scale !== undefined && Number.isFinite(o.scale) && o.scale > 0 ? o.scale : 1;
+    const bufUniform = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
     const uniform = (label: string, size: number): GPUBuffer =>
-      device.createBuffer({ label, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      device.createBuffer({ label, size, usage: bufUniform | bufCopyDst });
     this.#frameBuffer = uniform('harness frame uniforms', FRAME_UNIFORMS_BYTES);
     this.#sceneBuffer = uniform('harness scene', SCENE_FLOATS * 4);
     this.#refFrameBuffer = uniform('harness reference frame uniforms', FRAME_UNIFORMS_BYTES);
@@ -242,11 +249,12 @@ export class ResolveHarness {
   }
 
   static async create(device: GPUDevice, o: HarnessOptions): Promise<ResolveHarness> {
+    const stageFragment = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
     const layout = device.createBindGroupLayout({
       label: 'resolve test scene',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: stageFragment, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: stageFragment, buffer: { type: 'uniform' } },
       ],
     });
     const module = device.createShaderModule({
@@ -446,16 +454,19 @@ export class ResolveHarness {
     }
     const { width, height } = texture;
     const bytesPerRow = Math.ceil((width * 8) / 256) * 256;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const bufMapRead = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
+    const mapRead = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
     const buffer = this.device.createBuffer({
       size: bytesPerRow * height,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      usage: bufCopyDst | bufMapRead,
     });
     let mapped = false;
     try {
       const encoder = this.device.createCommandEncoder();
       encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, { width, height });
       this.device.queue.submit([encoder.finish()]);
-      await buffer.mapAsync(GPUMapMode.READ);
+      await buffer.mapAsync(mapRead);
       mapped = true;
       const src = new Uint16Array(buffer.getMappedRange());
       const data = new Float32Array(width * height * 4);
@@ -587,16 +598,20 @@ export class ResolveHarness {
       );
     }
     if (!this.#history) {
+      const texRenderAttachment =
+        typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+      const texBinding =
+        typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+      const texStorage =
+        typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
+      const texCopySrc = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+      const histUsage = texRenderAttachment | texBinding | texStorage | texCopySrc;
       const make = (i: number): GPUTexture =>
         device.createTexture({
           label: `harness history ${i}`,
           size: { width: this.outputWidth, height: this.outputHeight },
           format: RENDER_TARGETS.history.format,
-          usage:
-            GPUTextureUsage.RENDER_ATTACHMENT |
-            GPUTextureUsage.TEXTURE_BINDING |
-            GPUTextureUsage.STORAGE_BINDING |
-            GPUTextureUsage.COPY_SRC,
+          usage: histUsage,
         });
       this.#history = [make(0), make(1)];
       this.#historyViews = [this.#history[0].createView(), this.#history[1].createView()];

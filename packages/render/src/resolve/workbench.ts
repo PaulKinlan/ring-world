@@ -147,16 +147,21 @@ class PassTimer {
     this.#device = device;
     this.enabled = timestamps;
     if (!timestamps) return;
+    const bufQueryResolve =
+      typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.QUERY_RESOLVE : 0x0200;
+    const bufCopySrc = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x0004;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const bufMapRead = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
     this.#querySet = device.createQuerySet({ type: 'timestamp', count: PassTimer.MAX * 2 });
     this.#resolve = device.createBuffer({
       size: PassTimer.MAX * 16,
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+      usage: bufQueryResolve | bufCopySrc,
     });
     for (let i = 0; i < 3; i++) {
       this.#ring.push({
         buffer: device.createBuffer({
           size: PassTimer.MAX * 16,
-          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+          usage: bufCopyDst | bufMapRead,
         }),
         busy: false,
       });
@@ -216,33 +221,44 @@ class PassTimer {
     if (!rb || this.#slot === 0) return;
     const passes = this.#slot;
     rb.busy = true;
-    rb.buffer.mapAsync(GPUMapMode.READ, 0, passes * 16).then(
-      () => {
-        let ok = false;
-        try {
-          if (!this.#destroyed) {
-            const t = new BigUint64Array(rb.buffer.getMappedRange(0, passes * 16));
-            for (let i = 0; i < passes; i++) {
-              this.#ms[i] = Number((t[i * 2 + 1] as bigint) - (t[i * 2] as bigint)) / 1e6;
-            }
-            ok = true;
-          }
-        } catch {
-          // Device loss or destroyed buffer during readback.
-        } finally {
+    const mapRead = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
+    try {
+      rb.buffer.mapAsync(mapRead, 0, passes * 16).then(
+        () => {
+          let ok = false;
           try {
-            rb.buffer.unmap();
+            if (!this.#destroyed) {
+              const t = new BigUint64Array(rb.buffer.getMappedRange(0, passes * 16));
+              for (let i = 0; i < passes; i++) {
+                this.#ms[i] = Number((t[i * 2 + 1] as bigint) - (t[i * 2] as bigint)) / 1e6;
+              }
+              ok = true;
+            }
           } catch {
-            // Buffer may already be unmapped or destroyed.
+            // Device loss or destroyed buffer during readback.
+          } finally {
+            try {
+              rb.buffer.unmap();
+            } catch {
+              // Buffer may already be unmapped or destroyed.
+            }
+            rb.busy = false;
           }
+          if (ok && !this.#destroyed) {
+            try {
+              this.onSample(this.#ms, passes);
+            } catch {
+              // Isolate callback throw from mapAsync microtask chain.
+            }
+          }
+        },
+        () => {
           rb.busy = false;
-        }
-        if (ok && !this.#destroyed) this.onSample(this.#ms, passes);
-      },
-      () => {
-        rb.busy = false;
-      },
-    );
+        },
+      );
+    } catch {
+      rb.busy = false;
+    }
   }
 
   destroy(): void {
@@ -568,11 +584,14 @@ async function main(): Promise<void> {
     resolve: { taa: false },
   });
 
+  const stageFragment = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+  const bufUniform = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+  const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
   const presentLayout = device.createBindGroupLayout({
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 0, visibility: stageFragment, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: stageFragment, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: stageFragment, texture: { sampleType: 'float' } },
     ],
   });
   const presentModule = device.createShaderModule({ label: 'resolve present', code: PRESENT_WGSL });
@@ -585,7 +604,7 @@ async function main(): Promise<void> {
   });
   const presentBuffer = device.createBuffer({
     size: 32,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    usage: bufUniform | bufCopyDst,
   });
   const presentData = new Float32Array(8);
   const presentGroups = new Map<GPUTextureView, Map<GPUTextureView, GPUBindGroup>>();
