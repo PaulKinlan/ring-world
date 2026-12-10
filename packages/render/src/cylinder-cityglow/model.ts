@@ -2,7 +2,7 @@
 import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
-import { clampSkyBasinHeightM, makeSkyCameraSetup } from '../sky/geometry.ts';
+import { clampSkyBasinHeightM, writeSkyCameraUniforms } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   CYLINDER_CITYGLOW_MAX_DAYLIGHT,
@@ -16,19 +16,50 @@ import {
 
 export interface CylinderCityglowScratch {
   readonly light: ReturnType<typeof createLightSample>;
-}
-
-export function createCylinderCityglowScratch(): CylinderCityglowScratch {
-  return { light: createLightSample() };
+  readonly skyUniforms: Float32Array;
+  readonly result: CylinderCityglowPackResult;
 }
 
 export interface CylinderCityglowPackResult {
-  readonly active: boolean;
-  readonly reason: CylinderCityglowSkipReason;
-  readonly mode: CylinderCityglowMode | null;
-  readonly bandPairs: number;
-  readonly daylight: number;
-  readonly strength: number;
+  active: boolean;
+  reason: CylinderCityglowSkipReason;
+  mode: CylinderCityglowMode | null;
+  bandPairs: number;
+  daylight: number;
+  strength: number;
+}
+
+export function createCylinderCityglowScratch(): CylinderCityglowScratch {
+  return {
+    light: createLightSample(),
+    skyUniforms: new Float32Array(16),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      mode: null,
+      bandPairs: 0,
+      daylight: 0,
+      strength: 0,
+    },
+  };
+}
+
+function writeCylinderCityglowResult(
+  dst: CylinderCityglowPackResult,
+  active: boolean,
+  reason: CylinderCityglowSkipReason,
+  mode: CylinderCityglowMode | null,
+  bandPairs: number,
+  daylight: number,
+  strength: number,
+): CylinderCityglowPackResult {
+  dst.active = active;
+  dst.reason = reason;
+  dst.mode = mode;
+  dst.bandPairs = bandPairs;
+  dst.daylight = daylight;
+  dst.strength = strength;
+  return dst;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -85,45 +116,17 @@ export function packCylinderCityglowInto(
   out: Float32Array,
 ): CylinderCityglowPackResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeCylinderCityglowResult(scratch.result, false, 'uninitialized', null, 0, 0, 0);
   }
   if (!isCappedCylinder(ring)) {
-    return {
-      active: false,
-      reason: 'open-ring',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeCylinderCityglowResult(scratch.result, false, 'open-ring', null, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeCylinderCityglowResult(scratch.result, false, 'wrecked', null, 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= CYLINDER_CITYGLOW_VACUUM_DENSITY) {
-    return {
-      active: false,
-      reason: 'vacuum',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeCylinderCityglowResult(scratch.result, false, 'vacuum', null, 0, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -140,24 +143,10 @@ export function packCylinderCityglowInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeCylinderCityglowResult(scratch.result, false, 'invalid-view', null, 0, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeCylinderCityglowResult(scratch.result, false, 'zero-viewport', null, 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -172,14 +161,7 @@ export function packCylinderCityglowInto(
       : computedDaylight;
 
   if (daylight >= CYLINDER_CITYGLOW_MAX_DAYLIGHT) {
-    return {
-      active: false,
-      reason: 'daytime',
-      mode: null,
-      bandPairs: 0,
-      daylight,
-      strength: 0,
-    };
+    return writeCylinderCityglowResult(scratch.result, false, 'daytime', null, 0, daylight, 0);
   }
 
   const bandPairs = windowBandPairCount(ring);
@@ -193,18 +175,20 @@ export function packCylinderCityglowInto(
   const strength = clamp01(nightFactor * (0.55 + 0.45 * airFactor) * strengthScale);
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
+    return writeCylinderCityglowResult(
+      scratch.result,
+      false,
+      'disabled',
       mode,
       bandPairs,
       daylight,
-      strength: 0,
-    };
+      0,
+    );
   }
 
   const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
-  const setup = makeSkyCameraSetup(ring, view.ts0, view.s, view.u, safeH, timeS);
+  const sky = scratch.skyUniforms;
+  writeSkyCameraUniforms(ring, view.ts0, view.s, view.u, safeH, timeS, 0, sky, 0);
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
   const cy = Math.cos(view.yaw);
@@ -247,13 +231,13 @@ export function packCylinderCityglowInto(
     out[10] = uz;
     out[11] = NEAR_M / ring.radiusM;
     // cyl0: rc, cCyl, u0Norm, halfWOverR
-    out[12] = setup.rc;
-    out[13] = setup.cCyl;
-    out[14] = setup.u0Norm;
-    out[15] = setup.halfWOverR;
+    out[12] = sky[2] ?? 1;
+    out[13] = sky[3] ?? 0;
+    out[14] = sky[6] ?? 0;
+    out[15] = sky[4] ?? 0;
     // cyl1: rOverHalfW, camSNorm, bandPairs, strength
-    out[16] = setup.rOverHalfW;
-    out[17] = setup.camSNorm;
+    out[16] = sky[5] ?? 0;
+    out[17] = sky[0] ?? 0;
     out[18] = bandPairs;
     out[19] = strength;
     // cityCol: warm amber-gold settlement airglow RGB, maxHdr (0.24)
@@ -273,5 +257,13 @@ export function packCylinderCityglowInto(
     out[31] = daylight;
   }
 
-  return { active: true, reason: 'active', mode, bandPairs, daylight, strength };
+  return writeCylinderCityglowResult(
+    scratch.result,
+    true,
+    'active',
+    mode,
+    bandPairs,
+    daylight,
+    strength,
+  );
 }
