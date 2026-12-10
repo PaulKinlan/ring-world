@@ -2,7 +2,7 @@
 // covering AtmosphereHifiPass, HifiSkyPass, AtmosphereHifiApplyPass, AtmospherePass, and DebugGridPass.
 import type { FrameContext } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAtmospherePass } from '../atmosphere/pass.ts';
 import debugGridFactory from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
@@ -30,11 +30,14 @@ interface MockDeviceHarness {
   flushPipelines(): void;
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 function makeMockDevice(deferPipelines = false): MockDeviceHarness {
-  // Ensure WebGPU stage/usage globals exist under Node Vitest.
-  const g = globalThis as Record<string, unknown>;
-  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-  g.GPUBufferUsage ??= {
+  // Ensure WebGPU stage/usage globals exist under Node Vitest without leaking across files.
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUBufferUsage', {
     MAP_READ: 1,
     MAP_WRITE: 2,
     COPY_SRC: 4,
@@ -45,15 +48,15 @@ function makeMockDevice(deferPipelines = false): MockDeviceHarness {
     STORAGE: 128,
     INDIRECT: 256,
     QUERY_RESOLVE: 512,
-  };
-  g.GPUTextureUsage ??= {
+  });
+  vi.stubGlobal('GPUTextureUsage', {
     COPY_SRC: 1,
     COPY_DST: 2,
     TEXTURE_BINDING: 4,
     STORAGE_BINDING: 8,
     RENDER_ATTACHMENT: 16,
-  };
-  g.GPUMapMode ??= { READ: 1, WRITE: 2 };
+  });
+  vi.stubGlobal('GPUMapMode', { READ: 1, WRITE: 2 });
 
   const buffers: TrackedResource[] = [];
   const textures: TrackedResource[] = [];
