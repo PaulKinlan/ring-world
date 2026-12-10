@@ -52,6 +52,8 @@ function createMockDevice(hasF16 = false) {
   const setBindGroup = vi.fn();
   const end = vi.fn();
   const beginRenderPass = vi.fn(() => ({
+    setViewport,
+    setScissorRect,
     setPipeline,
     setBindGroup,
     draw,
@@ -145,20 +147,23 @@ describe('SeaPhosphorPass (Node)', () => {
 
     // Cold frame across s = 0 / C wrap seam populates cache cleanly
     const cold = packSeaPhosphorInto(ring, C - 12, 40, 25, 120, countedCoast, scratch);
+    expect(cold).toBe(scratch.result);
+    const coldVisibleCount = cold.visibleCount;
     expect(cold.cacheHit).toBe(false);
-    expect(cold.visibleCount).toBeGreaterThan(20);
+    expect(coldVisibleCount).toBeGreaterThan(20);
     expect(probes).toBeGreaterThan(0);
 
     // Snapshot packed floats for determinism check across wrap seam
     const snapA = Array.from(
-      scratch.packed.slice(0, cold.visibleCount * SEA_PHOSPHOR_INSTANCE_FLOATS),
+      scratch.packed.slice(0, coldVisibleCount * SEA_PHOSPHOR_INSTANCE_FLOATS),
     );
 
     // Warm frame at same camera cell -> EXACT 0 height probes & cacheHit === true!
     const probesAfterCold = probes;
     const warm = packSeaPhosphorInto(ring, C - 12, 40, 25, 120, countedCoast, scratch);
+    expect(warm).toBe(scratch.result);
     expect(warm.cacheHit).toBe(true);
-    expect(warm.visibleCount).toBe(cold.visibleCount);
+    expect(warm.visibleCount).toBe(coldVisibleCount);
     expect(probes).toBe(probesAfterCold);
 
     // Identical camera position produces bit-identical packed floats
@@ -322,6 +327,37 @@ describe('SeaPhosphorPass (Node)', () => {
       Math.fround(SEA_PHOSPHOR_FROZEN_TIME_S),
       Math.fround(SEA_PHOSPHOR_FROZEN_TIME_S),
     ]);
+
+    // Standalone fallback (no sharedColorPass) applies HiFi-TAA viewport, reuses passDesc, and closes pass in try/finally
+    pass.setReducedMotion(false);
+    mock.setViewport.mockClear();
+    mock.setScissorRect.mockClear();
+    mock.beginRenderPass.mockClear();
+    mock.end.mockClear();
+    mock.draw.mockClear();
+    paramSnapshots.length = 0;
+    const standaloneCtx: HifiFrameContext = {
+      ...ctx,
+      sharedColorPass: undefined,
+      timeS: Number.NaN,
+    };
+    pass.encode(standaloneCtx);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(mock.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(mock.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(mock.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(mock.end).toHaveBeenCalledTimes(1);
+    // Non-finite ctx.timeS safely clamps to 0 via safeTimeS
+    expect(paramSnapshots).toEqual([0]);
+
+    // Even if draw throws inside standalone fallback, pass.end() is still called in try/finally
+    mock.end.mockClear();
+    mock.draw.mockImplementationOnce(() => {
+      throw new Error('synthetic draw failure');
+    });
+    expect(() => pass.encode(standaloneCtx)).toThrow('synthetic draw failure');
+    expect(mock.end).toHaveBeenCalledTimes(1);
 
     // Warm-frame CPU pack budget (real budget < 0.15 ms; 10x CI cap = 1.5 ms)
     const scratch = createSeaPhosphorScratch();
