@@ -4,8 +4,10 @@
 // O'Neill Option B window strips (`bands >= 2`) via `isOneillWindowStrip`.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
 
 export const HABITAT_LIGHTS_FLAG = 'habitat-lights';
 /** Runs after water (280) and shore-glow (290), strictly before atmosphere (300). */
@@ -128,21 +130,67 @@ const LAMP_PALETTES: readonly (readonly [number, number, number])[] = [
 ];
 
 /**
+ * Returns the number of alternating Land/Window band pairs on an O'Neill Option B cylinder
+ * (normalizes explicit even/odd `bands >= 2` and omitted `bands` on `generator: 'oneill-banded-v1'`
+ * to `3` pairs; returns `0` for Option A `bands: 1` and open rings).
+ */
+export function habitatLightsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/** True when circumferential fraction `sNorm` falls on an O'Neill Option B glass bay or seam margin. */
+export function isHabitatLightSNormInOneillWindow(
+  ring: RingSpec | null | undefined,
+  sNorm: number,
+): boolean {
+  if (!Number.isFinite(sNorm)) return false;
+  const pairs = habitatLightsOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const phase = floorMod(sNorm * pairs, 1);
+  return (
+    phase >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    phase < ONEILL_WINDOW_SEAM_MARGIN ||
+    phase > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
+
+/**
  * Checks whether a world circumferential coordinate `worldS` lies inside (or within a small
- * safety margin of) an O'Neill Option B window strip (`ends === 'caps' && bands >= 2`).
+ * safety margin of) an O'Neill Option B window strip (`ends === 'caps'` with Option B bands).
  */
 export function isExcludedWindowStrip(ring: RingSpec, worldS: number, marginM = 28): boolean {
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return true;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(worldS)) return true;
+  if (habitatLightsOneillBandPairCount(ring) <= 0) return false;
   const sNorm = floorMod(worldS, C) / C;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (marginM > 0 && ring.ends === 'caps' && (ring.bands ?? 1) >= 2) {
+  if (isHabitatLightSNormInOneillWindow(ring, sNorm)) return true;
+  if (marginM > 0) {
     const dNorm = marginM / C;
-    if (isOneillWindowStrip(ring, sNorm + dNorm) || isOneillWindowStrip(ring, sNorm - dNorm)) {
+    if (
+      isHabitatLightSNormInOneillWindow(ring, sNorm + dNorm) ||
+      isHabitatLightSNormInOneillWindow(ring, sNorm - dNorm)
+    ) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * Multi-tile wrap-safe `RingPos` helper (`ts0 * TILE_BASE_M + s`) checking whether a settlement
+ * light position overlaps an O'Neill Option B glass window strip or seam margin.
+ */
+export function isHabitatLightPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  marginM = 28,
+): boolean {
+  if (!ring || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  return isExcludedWindowStrip(ring, pos.ts0 * TILE_BASE_M + pos.s, marginM);
 }
 
 /**

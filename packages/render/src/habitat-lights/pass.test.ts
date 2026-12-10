@@ -13,9 +13,12 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
-import createHabitatLightsPass, {
+import defaultCreateHabitatLightsPass, {
   buildHabitatLightsShaderWgsl,
+  createHabitatLightsPass,
   flag,
+  HABITAT_LIGHTS_HDR_CAP,
+  HABITAT_LIGHTS_SHADER_F16_WGSL,
   HABITAT_LIGHTS_SHADER_WGSL,
   HabitatLightsPass,
 } from './pass.ts';
@@ -28,7 +31,9 @@ import {
   HABITAT_LIGHT_MAX_VISIBLE,
   HABITAT_LIGHTS_FLAG,
   HABITAT_LIGHTS_PASS_ORDER,
+  habitatLightsOneillBandPairCount,
   habitatLightsSkipReason,
+  isHabitatLightPosInOneillWindow,
   packHabitatLightsInto,
 } from './placement.ts';
 
@@ -47,8 +52,9 @@ function bandedCylinderRing(): RingSpec {
   };
 }
 
-function makeFakeDevice() {
+function makeFakeDevice(opts: { hasF16?: boolean } = {}) {
   const draws: Array<{ vertexCount: number; instanceCount: number }> = [];
+  const shaderCodes: string[] = [];
   let beginPassCount = 0;
   const makePassEncoder = () => ({
     setPipeline() {},
@@ -62,8 +68,11 @@ function makeFakeDevice() {
   });
 
   const device = {
-    features: { has: () => false },
-    createShaderModule: () => ({}),
+    features: { has: (f: string) => Boolean(opts.hasF16 && f === 'shader-f16') },
+    createShaderModule: (desc: { code: string }) => {
+      shaderCodes.push(desc.code);
+      return {};
+    },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
     createRenderPipeline: () => ({}),
@@ -87,6 +96,7 @@ function makeFakeDevice() {
     device,
     encoder,
     draws,
+    shaderCodes,
     makePassEncoder,
     get beginPassCount() {
       return beginPassCount;
@@ -344,5 +354,69 @@ describe('HabitatLightsPass (Node)', () => {
       `[habitat-lights] CPU pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
+  });
+
+  it('enforces hue-preserving HDR cap, defaulted Option B oneill-banded-v1 exclusion, usingF16 lifecycle & safe bitflags without globals', async () => {
+    // 1. Hue-preserving HDR clamp, F16 export & zero derivatives/pow invariants.
+    expect(HABITAT_LIGHTS_HDR_CAP).toBe(2.4);
+    expect(HABITAT_LIGHTS_SHADER_F16_WGSL).toBe(buildHabitatLightsShaderWgsl(true));
+    expect(HABITAT_LIGHTS_SHADER_WGSL).toContain('fn clampHabitatLightHdr(');
+    expect(HABITAT_LIGHTS_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+
+    // 2. Defaulted oneill-banded-v1 (omitted bands) -> 3 pairs & multi-tile Option B exclusion.
+    const cylBase = bandedCylinderRing();
+    const defaultedOptionB: RingSpec = {
+      ...cylBase,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const optionA: RingSpec = { ...cylBase, bands: 1 };
+    expect(habitatLightsOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(habitatLightsOneillBandPairCount(optionA)).toBe(0);
+    expect(habitatLightsOneillBandPairCount(debugRing())).toBe(0);
+
+    const pairM = defaultedOptionB.circumferenceM / 3;
+    const landS = pairM * 0.25;
+    const winS = pairM * 0.75;
+    expect(
+      isHabitatLightPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(landS / TILE_BASE_M),
+        s: landS % TILE_BASE_M,
+      }),
+    ).toBe(false);
+    expect(
+      isHabitatLightPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(winS / TILE_BASE_M),
+        s: winS % TILE_BASE_M,
+      }),
+    ).toBe(true);
+
+    const scratch = createHabitatLightsPackScratch();
+    const winCount = packHabitatLightsInto(
+      defaultedOptionB,
+      { ts0: Math.floor(winS / TILE_BASE_M), s: winS % TILE_BASE_M, u: 0, h: 45 },
+      0,
+      1.2,
+      800,
+      scratch,
+      () => 30.0,
+    );
+    expect(winCount).toBe(0);
+
+    // 3. Works cleanly without stubbed GPUShaderStage / GPUBufferUsage globals and resets usingF16 on destroy().
+    vi.unstubAllGlobals();
+    const fake = makeFakeDevice({ hasF16: true });
+    const pass = createHabitatLightsPass({ reducedMotion: true, drawDistanceM: 6_000 });
+    expect(defaultCreateHabitatLightsPass()).toBeInstanceOf(HabitatLightsPass);
+    expect(pass.enabled).toBe(true);
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+
+    await pass.init(fake.device, debugRing());
+    expect(pass.usingF16).toBe(true);
+    expect(fake.shaderCodes[0]).toContain('enable f16;');
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
   });
 });

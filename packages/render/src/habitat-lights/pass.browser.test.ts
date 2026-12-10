@@ -19,6 +19,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createHabitatLightsPass, {
   buildHabitatLightsShaderWgsl,
   flag,
@@ -471,18 +472,14 @@ describe('HabitatLightsPass (WebGPU, ?flags=habitat-lights)', () => {
         }
 
         await device.queue.onSubmittedWorkDone();
+        expect(pass.usingF16).toBe(hasF16);
         expect(pass.stats.lastVisibleCount).toBeGreaterThan(10);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
-          const info = adapter.info;
-          const isSoftware =
-            (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter === true ||
-            /swiftshader|llvmpipe|software|lavapipe|mesa/i.test(
-              `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.device ?? ''} ${info?.description ?? ''}`,
-            );
+          const isSoftware = isSoftwareWebGpuAdapter(adapter);
           console.log(
             `[habitat-lights] gpu.habitat-lights 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );

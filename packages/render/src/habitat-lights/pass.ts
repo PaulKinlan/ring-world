@@ -69,7 +69,28 @@ export function buildHabitatLightsShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const HABITAT_LIGHTS_SHADER_WGSL = buildHabitatLightsShaderWgsl(false);
 
+/** Full composed `shader-f16` WGSL shader source for hardware `shader-f16` devices. */
+export const HABITAT_LIGHTS_SHADER_F16_WGSL = buildHabitatLightsShaderWgsl(true);
+
+/** Hue-preserving HDR ceiling enforced in `habitat-lights.wgsl` (`clampHabitatLightHdr`). */
+export const HABITAT_LIGHTS_HDR_CAP = 2.4;
+
+// Safe numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
 const HL_PARAMS_BYTES = 16;
+
+export interface HabitatLightsPassOptions {
+  /** Initial enabled state (default `true`). */
+  readonly enabled?: boolean;
+  /** Freezes calm atmospheric twinkle for WCAG `prefers-reduced-motion` (default `false`). */
+  readonly reducedMotion?: boolean;
+  /** Initial draw distance in metres, clamped to `[400, 12000]`. */
+  readonly drawDistanceM?: number;
+}
 
 export interface HabitatLightsDebugOverride {
   readonly sunVisible?: number;
@@ -100,6 +121,7 @@ export class HabitatLightsPass implements RenderPass {
 
   #enabled = true;
   #reducedMotion = false;
+  #usingF16 = false;
   #drawDistanceM = HABITAT_LIGHT_DEFAULT_DRAW_DIST_M;
   #groundSampler: HabitatLightGroundSampler = syntheticHeightAt;
   #debugOverride: HabitatLightsDebugOverride | null = null;
@@ -120,12 +142,32 @@ export class HabitatLightsPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(options: HabitatLightsPassOptions = {}) {
+    if (options.enabled !== undefined) this.#enabled = Boolean(options.enabled);
+    if (options.reducedMotion !== undefined) this.#reducedMotion = Boolean(options.reducedMotion);
+    if (options.drawDistanceM !== undefined && Number.isFinite(options.drawDistanceM)) {
+      this.#drawDistanceM = Math.max(400, Math.min(12_000, options.drawDistanceM));
+    }
     this.#passDesc = {
       label: 'habitat-lights',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when nocturnal lights rendering is enabled. */
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  /** True when atmospheric twinkle is frozen for WCAG `prefers-reduced-motion`. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
   }
 
   /** Enables or disables nocturnal lights (0-draw fast-skip when disabled). */
@@ -173,7 +215,7 @@ export class HabitatLightsPass implements RenderPass {
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
         label: 'habitat-lights',
-        code: hasF16 ? buildHabitatLightsShaderWgsl(true) : HABITAT_LIGHTS_SHADER_WGSL,
+        code: hasF16 ? HABITAT_LIGHTS_SHADER_F16_WGSL : HABITAT_LIGHTS_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -181,17 +223,17 @@ export class HabitatLightsPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -253,13 +295,13 @@ export class HabitatLightsPass implements RenderPass {
       instanceBuffer = device.createBuffer({
         label: 'habitat-lights-instances',
         size: HABITAT_LIGHT_MAX_VISIBLE * HABITAT_LIGHT_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'habitat-lights-params',
         size: HL_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -275,6 +317,7 @@ export class HabitatLightsPass implements RenderPass {
       this.#paramsBuffer = paramsBuffer;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#usingF16 = hasF16;
       this.#paramsData.fill(Number.NaN);
     } catch (err) {
       try {
@@ -454,6 +497,7 @@ export class HabitatLightsPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
     this.#device = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -474,5 +518,10 @@ export class HabitatLightsPass implements RenderPass {
   }
 }
 
-const factory: RenderPassFactory = () => new HabitatLightsPass();
+/** Named factory for `HabitatLightsPass` supporting optional WCAG reduced-motion & draw-distance config. */
+export function createHabitatLightsPass(options?: HabitatLightsPassOptions): HabitatLightsPass {
+  return new HabitatLightsPass(options);
+}
+
+const factory: RenderPassFactory = () => createHabitatLightsPass();
 export default factory;
