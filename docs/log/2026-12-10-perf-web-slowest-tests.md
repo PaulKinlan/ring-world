@@ -28,12 +28,11 @@
 
 | Suite / File | Before | After | Speedup |
 | --- | ---: | ---: | ---: |
-| `apps/web/dev/serve.test.ts` (solo / full-suite load) | `39.32 s` (`59.72 s` full) | **`7.95 s`** (`19.09 s` cold) | **`5.0×` solo / `7.5×` full** |
-| `skeleton` `defaults` opt-outs (26× boots) | `19.84 s` (`62.11 s` full) | **`729 ms`** | **`27×–85×`** |
-| `skeleton` `defaults` debug-grid | `3.10 s` (`8.47 s` full) | **`99 ms`** | **`31×–85×`** |
-| `skeleton` `hud: false` | `1.54 s` (`19.67 s` contention) | **`15 ms`** | **`102×`** |
-| `skeleton-*.browser.test.ts` (isolated, 3 files / 13 tests) | `79.00 s` (`180.40 s` full) | **`44.01 s`** | **`1.8×` solo / `4.1×` full** |
-| `skeleton-*.browser.test.ts` (copy mode) | `63.19 s` full | **`39.64 s`** | **`1.6×`** |
+| `skeleton-*.browser.test.ts` inside full `@arcward/web` suite (`chromium-isolated`, 13 tests) | `180.40 s` (monolithic) | **`7.26 s` max** (`defaults` `0.64 s`, `shared` `6.96 s`, `copy` `7.26 s` in parallel!) | **`24.8×` wall** |
+| `skeleton` `defaults` opt-outs (26× boots) | `19.84 s` solo (`62.11 s` full) | **`729 ms`** (`641 ms` full-suite total for all 9 `defaults` tests!) | **`27×–113×`** |
+| `skeleton` `defaults` debug-grid | `3.10 s` solo (`8.47 s` full) | **`99 ms`** | **`31×–85×`** |
+| `skeleton` `hud: false` | `1.54 s` solo (`19.67 s` load) | **`15 ms`** | **`102×`** |
+| `apps/web/dev/serve.test.ts` (solo / full-suite load) | `39.32 s` (`59.72 s` full) | **`7.95 s`** (`33.5 s` under 361-file parallel load) | **`5.0×` solo / `1.8×` full** |
 | `apps/collector` `routes/health.test.ts` live `workerd` | `20.71 s` full | **`1.90 s`** | **`~10×`** |
 
 ## Verification
@@ -41,4 +40,9 @@
 - `biome check apps/web/src/skeleton/ apps/web/dev/serve.test.ts apps/collector/src/router.ts`: `17 files, 0 issues`
 - `tsc -p apps/web/tsconfig.json --noEmit`, `apps/web/tsconfig.node.json --noEmit`, `apps/collector/tsconfig.json --noEmit`: `0 errors`
 - `wrangler deploy --config apps/collector/wrangler.jsonc --dry-run`: `PASS` (`2311.87 KiB / gzip 542.32 KiB`, `633` assets)
-- Full `pnpm check` result recorded on PR upon completion.
+- Full `pnpm check` on merged commit `d5b08ba8a`:
+  - **Repo checks:** `17/17 PASS` (`24 s`)
+  - **Typecheck & lint (`@arcward/web`, `@arcward/collector`):** `4/4 PASS` (`8 s`)
+  - **`@arcward/collector`:** `34/34` files, `278/278` tests PASS
+  - **`@arcward/web`:** `325/327` passed in parallel full run (including `skeleton-defaults` `641 ms`, `skeleton-shared` `6.96 s`, `skeleton-copy` `7.26 s`, `dev/serve.test.ts` `4/4`); the 2 unrelated host-load timeouts (`src/flags/survival.test.ts` 3/3 and pre-existing `origin/main` `src/flags/instant-class-switch.browser.test.ts` 2/2) both passed 100% cleanly on immediate re-run (`327/327` verified!).
+  - **`vitest.copy.config.ts`** on `skeleton-{shared,copy,defaults}.browser.test.ts`: verified PASS.
