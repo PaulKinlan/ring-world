@@ -668,11 +668,13 @@ export function attachWeatherHud(
   }
 
   function setVisible(next: boolean): void {
+    if (stopped) return;
     visible = Boolean(next);
     if (rootEl) rootEl.hidden = !visible;
   }
 
   function toggleVisible(): void {
+    if (stopped) return;
     setVisible(!visible);
   }
 
@@ -740,6 +742,7 @@ export function attachWeatherHud(
     scanBtn.setAttribute('data-action', 'scan-front');
     scanBtn.textContent = 'Scan Front';
     scanBtn.addEventListener('click', () => {
+      if (stopped) return;
       const snap = sampleNow();
       if (snap && captionEl) {
         captionEl.textContent = `${snap.forecastSummary} · ${snap.pressureReadout}`;
@@ -761,6 +764,7 @@ export function attachWeatherHud(
     strikeBtn.setAttribute('data-action', 'trigger-strike');
     strikeBtn.textContent = 'Trigger Distant Strike';
     strikeBtn.addEventListener('click', () => {
+      if (stopped) return;
       triggerThunder(1_400, 0.25, 0.85);
     });
     actions.append(scanBtn, strikeBtn);
@@ -820,6 +824,7 @@ export function attachWeatherHud(
   }
 
   const onUserGesture = (): void => {
+    if (stopped) return;
     ensureAudio();
     if (ownedAudioCtx && ownedAudioCtx.state === 'suspended') {
       void ownedAudioCtx.resume().catch(() => {});
@@ -828,6 +833,7 @@ export function attachWeatherHud(
   win?.addEventListener('pointerdown', onUserGesture, { passive: true });
 
   const onKeyDown = (e: KeyboardEvent): void => {
+    if (stopped) return;
     onUserGesture();
     if (!doc || shouldIgnoreWeatherHotkey(e, doc)) return;
     e.preventDefault();

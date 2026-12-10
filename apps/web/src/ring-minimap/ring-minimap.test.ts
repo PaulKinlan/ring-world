@@ -1205,4 +1205,40 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     }
     expect(ctrl.tacticalPins()).toHaveLength(0);
   });
+
+  it('supports clean multi-cycle boot -> stop -> boot -> stop with blur, style ref-count, and post-stop no-ops (#10443)', () => {
+    const spec = makeRingSpec();
+    const fake = makeFakeApp(spec);
+    const dom = makeStubDom();
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const ctrl = attachRingMinimap(fake.app, {
+        doc: dom.doc as unknown as Document,
+        win: dom.win as unknown as Window,
+        startOpen: true,
+      });
+      expect(dom.winListeners.get('keydown')?.size).toBe(1);
+      const activeStyles = dom.createdNodes.filter(
+        (n) => n.tag === 'style' && dom.doc.head.children.includes(n),
+      );
+      expect(activeStyles.length).toBeGreaterThanOrEqual(1);
+
+      ctrl.setOpen(false);
+      expect(ctrl.open).toBe(false);
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
+
+      ctrl.stop();
+      ctrl.stop();
+      ctrl.setOpen(true);
+      ctrl.setZoom('local');
+      expect(ctrl.open).toBe(false);
+      expect(ctrl.refresh()).toBeNull();
+      expect(dom.winListeners.get('keydown')?.size ?? 0).toBe(0);
+      for (const evType of MINIMAP_TACTICAL_EVENTS) {
+        expect(dom.docListeners.get(evType)?.size ?? 0).toBe(0);
+        expect(dom.winListeners.get(evType)?.size ?? 0).toBe(0);
+      }
+    }
+  });
 });

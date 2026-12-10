@@ -876,6 +876,7 @@ export function attachRingMinimap(
   };
 
   const syncOpen = (): void => {
+    if (stopped) return;
     if (dom) {
       dom.card.hidden = !open;
       dom.trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -1076,6 +1077,12 @@ export function attachRingMinimap(
         safeCall(() => win?.removeEventListener?.(eventName, onTacticalSignal as EventListener));
       }
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
+      safeCall(() => {
+        const active = doc?.activeElement as HTMLElement | null | undefined;
+        if (active && dom?.root?.contains?.(active)) {
+          active.blur?.();
+        }
+      });
       safeCall(() => dom?.remove());
       dom = null;
       emitState();

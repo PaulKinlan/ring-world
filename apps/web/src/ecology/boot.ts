@@ -644,11 +644,13 @@ export function attachEcologyHud(
   }
 
   function setVisible(next: boolean): void {
+    if (stopped) return;
     visible = Boolean(next);
     if (rootEl) rootEl.hidden = !visible;
   }
 
   function toggleVisible(): void {
+    if (stopped) return;
     setVisible(!visible);
   }
 

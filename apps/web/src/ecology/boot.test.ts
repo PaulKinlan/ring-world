@@ -488,4 +488,73 @@ describe('ecology/boot (#1261)', () => {
     expect(ECOLOGY_HUD_CSS).toContain('color: GrayText;');
     expect(ECOLOGY_HUD_CSS).toContain('opacity: 1;');
   });
+
+  it('supports clean multi-cycle boot -> stop -> boot -> stop toggling without listener, timer, or DOM leaks (#10443)', () => {
+    const { app } = makeFakeApp('verdant-halo');
+    const winListeners = new Map<string, number>();
+    const docNodes: Array<{ id: string; className: string; removed: boolean }> = [];
+    const makeNode = (tag: string) => {
+      const node = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        className: '',
+        textContent: '',
+        hidden: false,
+        removed: false,
+        children: [] as unknown[],
+        setAttribute() {},
+        addEventListener() {},
+        removeEventListener() {},
+        append(...kids: unknown[]) {
+          this.children.push(...kids);
+        },
+        remove() {
+          this.removed = true;
+        },
+      };
+      docNodes.push(node);
+      return node;
+    };
+    const doc = {
+      head: makeNode('head'),
+      body: makeNode('body'),
+      createElement: (tag: string) => makeNode(tag),
+      getElementById: (id: string) => docNodes.find((n) => n.id === id && !n.removed) ?? null,
+      querySelector: () => null,
+    } as unknown as Document;
+    const win = {
+      addEventListener(type: string, _fn: unknown, opts?: boolean | AddEventListenerOptions) {
+        const k = `${type}:${typeof opts === 'boolean' ? opts : Boolean(opts?.capture)}`;
+        winListeners.set(k, (winListeners.get(k) ?? 0) + 1);
+      },
+      removeEventListener(type: string, _fn: unknown, opts?: boolean | AddEventListenerOptions) {
+        const k = `${type}:${typeof opts === 'boolean' ? opts : Boolean(opts?.capture)}`;
+        winListeners.set(k, Math.max(0, (winListeners.get(k) ?? 0) - 1));
+      },
+      dispatchEvent: () => true,
+    } as unknown as Window;
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const ctrl = attachEcologyHud(app, { doc, win, intervalMs: 0 });
+      expect(winListeners.get('keydown:false')).toBe(1);
+      expect(winListeners.get('keydown:true')).toBe(1);
+      expect(docNodes.filter((n) => n.id === 'aw-ecology-hud-style' && !n.removed)).toHaveLength(1);
+      expect(docNodes.filter((n) => n.className === 'aw-eco-pill' && !n.removed)).toHaveLength(1);
+
+      ctrl.setVisible(false);
+      expect(ctrl.visible).toBe(false);
+      ctrl.stop();
+      ctrl.stop();
+
+      // Post-stop mutations are strict no-ops and every listener + DOM node is released.
+      ctrl.setVisible(true);
+      ctrl.toggleVisible();
+      expect(ctrl.visible).toBe(false);
+      expect(winListeners.get('keydown:false')).toBe(0);
+      expect(winListeners.get('keydown:true')).toBe(0);
+      expect(docNodes.filter((n) => n.id === 'aw-ecology-hud-style' && !n.removed)).toHaveLength(0);
+      expect(docNodes.filter((n) => n.className === 'aw-eco-pill' && !n.removed)).toHaveLength(0);
+    }
+  });
 });

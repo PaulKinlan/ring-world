@@ -646,17 +646,20 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     },
     sync,
     setOpenDialog(open: boolean) {
+      if (stopped) return;
       openDialog = Boolean(open);
       pendingDialogState = openDialog;
       sync(true);
     },
     setExternalStatus(message: string) {
+      if (stopped) return;
       const trimmed = typeof message === 'string' ? message.trim() : '';
       if (statusMessage === trimmed) return;
       statusMessage = trimmed;
       sync(true);
     },
     setSeasonalContext(label: string | null) {
+      if (stopped) return;
       const next = typeof label === 'string' && label.trim().length > 0 ? label.trim() : null;
       if (seasonalContext === next) return;
       seasonalContext = next;
@@ -666,6 +669,7 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       return resolveFaunaHabitatContext(opts.getSpec(), opts.getPos());
     },
     resetForRing() {
+      if (stopped) return;
       openDialog = false;
       pendingDialogState = false;
       selectedSpeciesId = null;

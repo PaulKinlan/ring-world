@@ -420,4 +420,37 @@ describe('weather-terminator/boot (#1106, #1873)', () => {
       channel.port2.close();
     }
   });
+
+  it('supports repeated attachTerminatorWeather -> stop -> attach -> stop cycles without listener leaks (#10443)', () => {
+    const spec = ringSpecFromName('amber-reach').spec;
+    const stub = makeStubApp(spec, 0);
+    let clearCount = 0;
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const ctrl = attachTerminatorWeather(stub.app, {
+        doc: null,
+        pollMs: 0,
+        renderSender: {
+          send() {},
+          clear() {
+            clearCount++;
+          },
+          close() {},
+        },
+      });
+      expect(stub.viewListeners.size).toBe(1);
+      expect(stub.repairListeners.size).toBe(1);
+      expect(stub.ringListeners.size).toBe(1);
+      expect(ctrl.evaluateNow()).not.toBeNull();
+
+      ctrl.stop();
+      ctrl.stop();
+      expect(ctrl.evaluateNow()).toBeNull();
+      expect(ctrl.getLatestSample()).toBeNull();
+      expect(stub.viewListeners.size).toBe(0);
+      expect(stub.repairListeners.size).toBe(0);
+      expect(stub.ringListeners.size).toBe(0);
+    }
+    expect(clearCount).toBe(2);
+  });
 });

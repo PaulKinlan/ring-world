@@ -579,4 +579,112 @@ describe('weather/boot (#1369)', () => {
     expect(nanCtrl.triggerThunder(1_400, 0.25, 0.85)).toBe(false);
     nanCtrl.stop();
   });
+
+  it('supports multi-cycle boot -> stop -> boot -> stop cleanly and ignores post-stop gestures and visibility writes (#10443)', () => {
+    const { app } = makeFakeApp('verdant-halo');
+    const winHandlers = new Map<string, Set<(ev?: unknown) => void>>();
+    const docNodes: Array<{ id: string; className: string; removed: boolean }> = [];
+    let audioStarts = 0;
+
+    const makeEl = (tag: string) => {
+      const node = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        hidden: false,
+        type: '',
+        removed: false,
+        children: [] as unknown[],
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+        style: { setProperty: () => {}, getPropertyValue: () => '' },
+        setAttribute: () => {},
+        getAttribute: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        append: (...kids: unknown[]) => node.children.push(...kids),
+        remove: () => {
+          node.removed = true;
+        },
+      };
+      docNodes.push(node);
+      return node;
+    };
+
+    const doc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      createElement: (tag: string) => makeEl(tag),
+      getElementById: (id: string) => docNodes.find((n) => n.id === id && !n.removed) ?? null,
+      querySelector: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+    } as unknown as Document;
+
+    const win = {
+      addEventListener(
+        type: string,
+        fn: (ev?: unknown) => void,
+        opts?: boolean | AddEventListenerOptions,
+      ) {
+        const k = `${type}:${typeof opts === 'boolean' ? opts : Boolean(opts?.capture)}`;
+        let set = winHandlers.get(k);
+        if (!set) {
+          set = new Set();
+          winHandlers.set(k, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(
+        type: string,
+        fn: (ev?: unknown) => void,
+        opts?: boolean | AddEventListenerOptions,
+      ) {
+        const k = `${type}:${typeof opts === 'boolean' ? opts : Boolean(opts?.capture)}`;
+        winHandlers.get(k)?.delete(fn);
+      },
+      dispatchEvent: () => true,
+    } as unknown as Window;
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const ctrl = attachWeatherHud(app, {
+        doc,
+        win,
+        intervalMs: 0,
+        enableAudio: true,
+        createAudio: () => {
+          audioStarts++;
+          return {
+            setParams: () => {},
+            scheduleThunder: () => {},
+            stop: () => {},
+            ready: Promise.resolve(),
+          } as unknown as WeatherAudioHandle;
+        },
+      });
+      ctrl.setVisible(false);
+      expect(ctrl.visible).toBe(false);
+      expect(winHandlers.get('pointerdown:false')?.size).toBe(1);
+      expect(winHandlers.get('keydown:false')?.size).toBe(1);
+      expect(winHandlers.get('keydown:true')?.size).toBe(1);
+
+      ctrl.stop();
+      ctrl.stop();
+      ctrl.setVisible(true);
+      ctrl.toggleVisible();
+      expect(ctrl.visible).toBe(false);
+      expect(winHandlers.get('pointerdown:false')?.size ?? 0).toBe(0);
+      expect(winHandlers.get('keydown:false')?.size ?? 0).toBe(0);
+      expect(winHandlers.get('keydown:true')?.size ?? 0).toBe(0);
+      expect(docNodes.filter((n) => !n.removed && n.id === 'aw-weather-hud-style')).toHaveLength(0);
+      expect(docNodes.filter((n) => !n.removed && n.className === 'aw-weather-pill')).toHaveLength(
+        0,
+      );
+      expect(docNodes.filter((n) => !n.removed && n.className === 'aw-weather-flash')).toHaveLength(
+        0,
+      );
+    }
+    expect(audioStarts).toBe(2);
+  });
 });

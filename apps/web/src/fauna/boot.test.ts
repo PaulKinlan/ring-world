@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { attachFaunaExperience, FAUNA_STATE_EVENT } from './boot.ts';
-import { shouldIgnoreFaunaGuideHotkey } from './guide.ts';
+import { createFaunaGuideBridge, shouldIgnoreFaunaGuideHotkey } from './guide.ts';
 import {
   attachFaunaRenderBridge,
   createFaunaBatchPacker,
@@ -452,5 +452,65 @@ describe('fauna/boot & render-bridge (#1356)', () => {
       ch.port1.close();
       ch.port2.close();
     }
+  });
+
+  it('supports repeated boot -> stop -> boot -> stop cycles with zero listener leaks and post-stop guide guards (#10443)', () => {
+    const { app } = makeFakeApp('verdant-halo');
+    const winCounts = new Map<string, number>();
+    const docCounts = new Map<string, number>();
+    const bump = (map: Map<string, number>, key: string, delta: number) => {
+      map.set(key, Math.max(0, (map.get(key) ?? 0) + delta));
+    };
+    const key = (type: string, opts?: boolean | AddEventListenerOptions) =>
+      `${type}:${typeof opts === 'boolean' ? opts : Boolean(opts?.capture)}`;
+
+    const win = {
+      addEventListener: (t: string, _fn: unknown, o?: boolean | AddEventListenerOptions) =>
+        bump(winCounts, key(t, o), 1),
+      removeEventListener: (t: string, _fn: unknown, o?: boolean | AddEventListenerOptions) =>
+        bump(winCounts, key(t, o), -1),
+      dispatchEvent: () => true,
+    } as unknown as Window;
+    const doc = {
+      addEventListener: (t: string, _fn: unknown, o?: boolean | AddEventListenerOptions) =>
+        bump(docCounts, key(t, o), 1),
+      removeEventListener: (t: string, _fn: unknown, o?: boolean | AddEventListenerOptions) =>
+        bump(docCounts, key(t, o), -1),
+      dispatchEvent: () => true,
+    } as unknown as Document;
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const ctrl = attachFaunaExperience(app, {
+        doc,
+        win,
+        intervalMs: 0,
+        guideStorage: null,
+      });
+      expect(ctrl.snapshot).not.toBeNull();
+      expect(docCounts.get('pointerdown:true')).toBe(1);
+      expect(winCounts.get('keydown:true')).toBe(1);
+
+      ctrl.stop();
+      ctrl.stop();
+      for (const count of winCounts.values()) expect(count).toBe(0);
+      for (const count of docCounts.values()) expect(count).toBe(0);
+    }
+
+    const guide = createFaunaGuideBridge({
+      doc,
+      win,
+      storage: null,
+      getSpec: () => app.spec,
+      getPos: () => ({ ts0: 0, s: 0, u: 0, h: 10 }),
+      getState: () => null,
+    });
+    guide.stop();
+    guide.setOpenDialog(true);
+    guide.setExternalStatus('after stop');
+    guide.setSeasonalContext('winter');
+    guide.resetForRing();
+    expect(guide.openDialog).toBe(false);
+    for (const count of winCounts.values()) expect(count).toBe(0);
+    for (const count of docCounts.values()) expect(count).toBe(0);
   });
 });
