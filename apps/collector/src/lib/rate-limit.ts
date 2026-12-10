@@ -1,3 +1,35 @@
+import { stripControlChars } from './privacy.ts';
+
+const ONE_HOUR_MS = 3_600_000;
+const MAX_CLIENT_IP_LEN = 64;
+
+/**
+ * Extracts the Cloudflare-verified client IP from `CF-Connecting-IP`. Caller-controlled
+ * headers (`X-Forwarded-For`, `X-Arcward-Author-Id`) are ignored so rotated headers cannot
+ * bypass per-IP rate limits when edge IP metadata is present.
+ */
+export function extractClientIp(request: Request): string | null {
+  const raw = request.headers?.get('CF-Connecting-IP');
+  if (typeof raw !== 'string') return null;
+  const cleaned = stripControlChars(raw).trim().slice(0, MAX_CLIENT_IP_LEN);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+/** Normalized per-IP bucket key (`ip:<addr>` or `ip:anonymous`). */
+export function clientIpRateKey(request: Request): string {
+  const ip = extractClientIp(request);
+  return ip ? `ip:${ip}` : 'ip:anonymous';
+}
+
+/** Evicts the least-recently-used key(s) from a Map until `map.size < maxKeys`. */
+function evictOldestLru<V>(map: Map<string, V>, maxKeys: number): void {
+  while (map.size >= maxKeys) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 /**
  * A per-session token bucket. It lives in the isolate's memory, so on Cloudflare it
  * limits each session per isolate, which is enough to stop a runaway client loop;
@@ -15,6 +47,15 @@ export class RateLimiter {
     this.maxKeys = Number.isFinite(maxKeys) && maxKeys >= 1 ? Math.floor(maxKeys) : 1;
   }
 
+  hasToken(key: string, now: number): boolean {
+    if (typeof key !== 'string' || this.capacity < 1) return false;
+    const b = this.#buckets.get(key);
+    if (!b) return true;
+    const safeNow = Number.isFinite(now) ? now : b.at;
+    const elapsedS = Math.max(0, (safeNow - b.at) / 1000);
+    return Math.min(this.capacity, b.tokens + elapsedS * this.refillPerSecond) >= 1;
+  }
+
   take(key: string, now: number): boolean {
     if (typeof key !== 'string' || this.capacity < 1) return false;
     const validNow = Number.isFinite(now);
@@ -22,6 +63,10 @@ export class RateLimiter {
     if (!b) {
       if (this.#buckets.size >= this.maxKeys) this.#evict(validNow ? now : Date.now());
       b = { tokens: this.capacity, at: validNow ? now : Date.now() };
+      this.#buckets.set(key, b);
+    } else {
+      // Promote active keys to MRU so inactive/oldest buckets are evicted first.
+      this.#buckets.delete(key);
       this.#buckets.set(key, b);
     }
     const safeNow = validNow ? now : b.at;
@@ -40,6 +85,79 @@ export class RateLimiter {
         if ((now - b.at) / 1000 >= full) this.#buckets.delete(k);
       }
     }
-    if (this.#buckets.size >= this.maxKeys) this.#buckets.clear();
+    evictOldestLru(this.#buckets, this.maxKeys);
+  }
+}
+
+export type HourlyActorKind = 'human' | 'agent';
+
+/** Sliding 1-hour per-key quota limiter with LRU eviction when `maxKeys` is reached. */
+export class HourlyQuotaLimiter {
+  readonly #buckets = new Map<string, number[]>();
+  readonly #humanLimit: number;
+  readonly #agentLimit: number;
+  readonly #maxKeys: number;
+
+  constructor(humanLimit: number, agentLimit: number, maxKeys = 10_000) {
+    this.#humanLimit =
+      typeof humanLimit === 'number' && Number.isFinite(humanLimit)
+        ? Math.max(1, Math.floor(humanLimit))
+        : 1;
+    this.#agentLimit =
+      typeof agentLimit === 'number' && Number.isFinite(agentLimit)
+        ? Math.max(1, Math.floor(agentLimit))
+        : 1;
+    this.#maxKeys =
+      typeof maxKeys === 'number' && Number.isFinite(maxKeys)
+        ? Math.max(1, Math.floor(maxKeys))
+        : 10_000;
+  }
+
+  limitFor(kind: HourlyActorKind): number {
+    return kind === 'agent' ? this.#agentLimit : this.#humanLimit;
+  }
+
+  allow(key: string, kind: HourlyActorKind, nowMs: number): boolean {
+    if (typeof key !== 'string' || key.length === 0) return false;
+    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+    const limit = this.limitFor(kind);
+    const cutoff = safeNow - ONE_HOUR_MS;
+    let list = this.#buckets.get(key);
+    if (!list) {
+      if (this.#buckets.size >= this.#maxKeys) this.#evict(cutoff);
+      list = [];
+      this.#buckets.set(key, list);
+    } else {
+      // Promote active keys to MRU so oldest inactive buckets are evicted first.
+      this.#buckets.delete(key);
+      this.#buckets.set(key, list);
+    }
+    while (list.length > 0 && (list[0] ?? 0) <= cutoff) {
+      list.shift();
+    }
+    if (list.length >= limit) return false;
+    list.push(safeNow);
+    return true;
+  }
+
+  remaining(key: string, kind: HourlyActorKind, nowMs: number): number {
+    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+    const limit = this.limitFor(kind);
+    const list = this.#buckets.get(key);
+    if (!list) return limit;
+    const cutoff = safeNow - ONE_HOUR_MS;
+    let active = 0;
+    for (const ts of list) {
+      if (ts > cutoff) active += 1;
+    }
+    return Math.max(0, limit - active);
+  }
+
+  #evict(cutoff: number): void {
+    for (const [k, list] of this.#buckets.entries()) {
+      while (list.length > 0 && (list[0] ?? 0) <= cutoff) list.shift();
+      if (list.length === 0) this.#buckets.delete(k);
+    }
+    evictOldestLru(this.#buckets, this.#maxKeys);
   }
 }

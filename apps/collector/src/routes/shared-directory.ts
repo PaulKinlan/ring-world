@@ -12,7 +12,7 @@ import {
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
-import { json, methodNotAllowed } from '../lib/body.ts';
+import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { parseRingKey } from './world-validate.ts';
 
 export const SHARED_DIRECTORY_ENDPOINT = '/_/w/directory';
@@ -558,7 +558,13 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
     res.headers.set('X-Content-Type-Options', 'nosniff');
     return res;
   }
-  const url = new URL(request.url);
+  const url = parseRequestUrl(request);
+  if (!url) {
+    const bad = json({ error: 'invalid url' }, 400);
+    bad.headers.set('Cache-Control', 'no-store');
+    bad.headers.set('X-Content-Type-Options', 'nosniff');
+    return bad;
+  }
   const limit = parsePositiveLimit(url.searchParams.get('limit'));
   if (limit === null) {
     const bad = json({ error: 'invalid limit parameter (must be integer >= 1)' }, 400);
