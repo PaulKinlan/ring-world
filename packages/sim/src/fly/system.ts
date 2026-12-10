@@ -1,4 +1,11 @@
-import { deltaPosS, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  deltaPosS,
+  floorMod,
+  INPUT_BUTTONS,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { discretePressCount } from '../core/input.ts';
 import type { System, World } from '../core/types.ts';
 import { copyPos, DEFAULT_FOV_RAD, DEFAULT_SPEED_LOG10 } from '../core/world.ts';
@@ -43,8 +50,45 @@ function getOrCreateFlyFeel(world: World): FlyFeelRuntime {
   return rt;
 }
 
+const DIRECT_DELTA_MAX_TS0 = 1e11;
+const DIRECT_DELTA_MAX_S = 1e12;
+
+function wrapFlyAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!(tiles > 0) || !Number.isFinite(tiles)) return 0;
+  const modTs0 = floorMod(pos.ts0, tiles);
+  const modS = floorMod(pos.s / TILE_BASE_M, tiles);
+  const wrapped = floorMod(modTs0 + modS, tiles) * TILE_BASE_M;
+  return Number.isFinite(wrapped) && wrapped >= 0 && wrapped < circumferenceM ? wrapped : 0;
+}
+
+function wrapFlyDeltaS(a: Readonly<RingPos>, b: Readonly<RingPos>, circumferenceM: number): number {
+  if (
+    Math.abs(a.ts0) <= DIRECT_DELTA_MAX_TS0 &&
+    Math.abs(b.ts0) <= DIRECT_DELTA_MAX_TS0 &&
+    Math.abs(a.s) <= DIRECT_DELTA_MAX_S &&
+    Math.abs(b.s) <= DIRECT_DELTA_MAX_S
+  ) {
+    try {
+      const ds = deltaPosS(a, b, circumferenceM);
+      if (Number.isFinite(ds)) return ds;
+    } catch {
+      // Fall through to overflow-safe modular wrap if circumferenceM is non-quantized.
+    }
+  }
+  const sa = wrapFlyAbsS(a, circumferenceM);
+  const sb = wrapFlyAbsS(b, circumferenceM);
+  const halfC = circumferenceM * 0.5;
+  let d = floorMod(sb - sa + halfC, circumferenceM) - halfC;
+  if (d <= -halfC) d += circumferenceM;
+  if (d > halfC) d -= circumferenceM;
+  return d === 0 ? 0 : d;
+}
+
 function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): boolean {
   if (
+    !a ||
+    !b ||
     !Number.isFinite(a.ts0) ||
     !Number.isFinite(a.s) ||
     !Number.isFinite(a.u) ||
@@ -56,11 +100,9 @@ function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): b
   ) {
     return true;
   }
-  return (
-    Math.abs(deltaPosS(a, b, circumferenceM)) > 1e-6 ||
-    Math.abs(a.u - b.u) > 1e-6 ||
-    Math.abs(a.h - b.h) > 1e-6
-  );
+  const ds = wrapFlyDeltaS(a, b, circumferenceM);
+  if (!Number.isFinite(ds)) return true;
+  return Math.abs(ds) > 1e-6 || Math.abs(a.u - b.u) > 1e-6 || Math.abs(a.h - b.h) > 1e-6;
 }
 
 /**
@@ -74,7 +116,9 @@ export const system: System = {
   name: 'fly',
   order: 100,
   tick(world, dtS) {
+    if (!world || typeof world !== 'object') return;
     const { input, view, fly, ring } = world;
+    if (!input?.cur || !input?.prev || !view?.pos || !fly) return;
     const feelEnabled = isTraversalFeelEnabled(world);
     const wheelDelta = input.cur.wheelAccum - input.prev.wheelAccum;
 

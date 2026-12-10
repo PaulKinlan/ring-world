@@ -14,6 +14,7 @@ export const NOTCHES_PER_DECADE = 4;
 export const RUN_FACTOR = 10;
 
 export function flySpeed(fly: FlyState): number {
+  if (!fly || typeof fly !== 'object') return 10 ** MIN_SPEED_LOG10;
   const log10 = Number.isFinite(fly.speedLog10)
     ? Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, fly.speedLog10))
     : MIN_SPEED_LOG10;
@@ -22,13 +23,15 @@ export function flySpeed(fly: FlyState): number {
 
 /** Sets fly speed on the log10 m/s scale directly, clamped to [MIN_SPEED_LOG10, MAX_SPEED_LOG10]. */
 export function setFlySpeed(fly: FlyState, speedLog10: number): void {
-  if (!Number.isFinite(speedLog10)) return;
+  if (!fly || typeof fly !== 'object' || !Number.isFinite(speedLog10)) return;
   fly.speedLog10 = Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, speedLog10));
 }
 
 /** Positive wheel (rolled away from the player) flies faster. */
 export function applyWheel(fly: FlyState, wheelDeltaPx: number): void {
-  if (!Number.isFinite(wheelDeltaPx) || wheelDeltaPx === 0) return;
+  if (!fly || typeof fly !== 'object' || !Number.isFinite(wheelDeltaPx) || wheelDeltaPx === 0) {
+    return;
+  }
   const base = Number.isFinite(fly.speedLog10)
     ? Math.min(MAX_SPEED_LOG10, Math.max(MIN_SPEED_LOG10, fly.speedLog10))
     : MIN_SPEED_LOG10;
@@ -53,12 +56,24 @@ export function flyStep(
   dtS: number,
 ): void {
   if (
+    !view ||
+    typeof view !== 'object' ||
+    !view.pos ||
+    typeof view.pos !== 'object' ||
+    !fly ||
+    typeof fly !== 'object' ||
+    !input?.cur ||
+    typeof input.cur !== 'object' ||
     !Number.isFinite(dtS) ||
     !(dtS > 0) ||
     !Number.isFinite(circumferenceM) ||
     !(circumferenceM > 0) ||
     !Number.isFinite(view.yaw) ||
-    !Number.isFinite(view.pitch)
+    !Number.isFinite(view.pitch) ||
+    !Number.isFinite(view.pos.ts0) ||
+    !Number.isFinite(view.pos.s) ||
+    !Number.isFinite(view.pos.u) ||
+    !Number.isFinite(view.pos.h)
   ) {
     return;
   }
@@ -116,6 +131,7 @@ export interface FlyDampedVelocity {
 
 /** Zeroes a `FlyDampedVelocity` in place. */
 export function resetFlyDampedVelocity(vel: FlyDampedVelocity): void {
+  if (!vel || typeof vel !== 'object') return;
   vel.velS = 0;
   vel.velU = 0;
   vel.velH = 0;
@@ -137,12 +153,26 @@ export function flyStepSmooth(
   dampingRatePerS: number,
 ): number {
   if (
+    !view ||
+    typeof view !== 'object' ||
+    !view.pos ||
+    typeof view.pos !== 'object' ||
+    !fly ||
+    typeof fly !== 'object' ||
+    !input?.cur ||
+    typeof input.cur !== 'object' ||
+    !vel ||
+    typeof vel !== 'object' ||
     !Number.isFinite(dtS) ||
     !(dtS > 0) ||
     !Number.isFinite(circumferenceM) ||
     !(circumferenceM > 0) ||
     !Number.isFinite(view.yaw) ||
-    !Number.isFinite(view.pitch)
+    !Number.isFinite(view.pitch) ||
+    !Number.isFinite(view.pos.ts0) ||
+    !Number.isFinite(view.pos.s) ||
+    !Number.isFinite(view.pos.u) ||
+    !Number.isFinite(view.pos.h)
   ) {
     return 0;
   }
@@ -192,9 +222,12 @@ export function flyStepSmooth(
 
   const safeRate = Number.isFinite(dampingRatePerS) && dampingRatePerS > 0 ? dampingRatePerS : 8.5;
   const alpha = 1 - Math.exp(-safeRate * dtS);
-  vel.velS += (targetS - vel.velS) * alpha;
-  vel.velU += (targetU - vel.velU) * alpha;
-  vel.velH += (targetH - vel.velH) * alpha;
+  const nextVelS = vel.velS + (targetS - vel.velS) * alpha;
+  const nextVelU = vel.velU + (targetU - vel.velU) * alpha;
+  const nextVelH = vel.velH + (targetH - vel.velH) * alpha;
+  vel.velS = Number.isFinite(nextVelS) ? nextVelS : targetS;
+  vel.velU = Number.isFinite(nextVelU) ? nextVelU : targetU;
+  vel.velH = Number.isFinite(nextVelH) ? nextVelH : targetH;
 
   const speedMps = Math.hypot(vel.velS, vel.velU, vel.velH);
   const stopEps = Math.max(1e-3, flySpeed(fly) * 1e-4);
