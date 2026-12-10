@@ -6,6 +6,7 @@ import type { OrbitalRelaysOverride, RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const ORBITAL_RELAYS_PORT_KEY = '__arcwardOrbitalRelaysPort';
+export const MAX_ORBITAL_RELAYS_RING_KEY_CHARS = 256;
 
 export interface OrbitalRelaysConfigInput {
   readonly enabled: boolean;
@@ -61,12 +62,16 @@ function takesOrbitalRelays(pass: RenderPass): pass is OrbitalRelaysPassTaker {
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
     return null;
   }
+}
+
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
 }
 
 function clampUnit(value: unknown): number | undefined {
@@ -78,39 +83,49 @@ function clampUnit(value: unknown): number | undefined {
 
 function finiteNumber(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
-  return value;
+  return value === 0 ? 0 : value;
 }
 
 export function sanitizeOrbitalRelaysConfig(raw: unknown): OrbitalRelaysConfigInput {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { enabled: true, reducedMotion: false };
   }
-  const c = raw as Partial<OrbitalRelaysConfigInput>;
-  const intensity = clampUnit(c.intensity);
-  const laneAzimuthRad = finiteNumber(c.laneAzimuthRad);
-  const timeS = finiteNumber(c.timeS);
+  const rec = raw as Record<string, unknown>;
+  const intensity = clampUnit(ownProp<unknown>(rec, 'intensity'));
+  const laneAzimuthRad = finiteNumber(ownProp<unknown>(rec, 'laneAzimuthRad'));
+  const timeS = finiteNumber(ownProp<unknown>(rec, 'timeS'));
+  const rawEnabled = ownProp<unknown>(rec, 'enabled');
+  const rawReducedMotion = ownProp<unknown>(rec, 'reducedMotion');
   return {
-    enabled: c.enabled !== false,
+    enabled: rawEnabled !== false,
     ...(intensity !== undefined ? { intensity } : {}),
     ...(laneAzimuthRad !== undefined ? { laneAzimuthRad } : {}),
     ...(timeS !== undefined ? { timeS } : {}),
-    ...(typeof c.reducedMotion === 'boolean' ? { reducedMotion: c.reducedMotion } : {}),
+    ...(typeof rawReducedMotion === 'boolean' ? { reducedMotion: rawReducedMotion } : {}),
   };
 }
 
-export function createOrbitalRelaysSender(port: MessagePort): OrbitalRelaysSender {
+export function createOrbitalRelaysSender(
+  port: MessagePort | null | undefined,
+): OrbitalRelaysSender {
   let closed = false;
   const post = (payload: OrbitalRelaysPortPayload): void => {
-    if (closed) return;
+    if (closed || !port) return;
     try {
       port.postMessage(payload);
     } catch {
-      // Ignore send errors on closed or torn-down ports.
+      closed = true;
     }
   };
   return {
     send(key, config) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      if (
+        typeof key !== 'string' ||
+        key.length === 0 ||
+        key.length > MAX_ORBITAL_RELAYS_RING_KEY_CHARS
+      ) {
+        return;
+      }
       const clean = sanitizeOrbitalRelaysConfig(config);
       post({
         type: 'setOrbitalRelays',
@@ -132,7 +147,7 @@ export function createOrbitalRelaysSender(port: MessagePort): OrbitalRelaysSende
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close();
       } catch {
         // Ignore already-closed ports.
       }
@@ -140,14 +155,15 @@ export function createOrbitalRelaysSender(port: MessagePort): OrbitalRelaysSende
   };
 }
 
-function isOrbitalRelaysPortMessage(raw: unknown): raw is OrbitalRelaysPortMessage {
+export function isOrbitalRelaysPortMessage(raw: unknown): raw is OrbitalRelaysPortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<OrbitalRelaysPortMessage>;
+  const rec = raw as Record<string, unknown>;
+  const port = ownProp<unknown>(rec, 'port');
   return (
-    Object.hasOwn(candidate, ORBITAL_RELAYS_PORT_KEY) &&
-    candidate.__arcwardOrbitalRelaysPort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    Object.hasOwn(rec, ORBITAL_RELAYS_PORT_KEY) &&
+    rec[ORBITAL_RELAYS_PORT_KEY] === true &&
+    Boolean(port) &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
 
@@ -193,27 +209,39 @@ export function attachOrbitalRelaysRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<OrbitalRelaysPortPayload> | null | undefined;
+    const raw = ev?.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const rec = raw as Record<string, unknown>;
+    const msgType = ownProp<unknown>(rec, 'type');
+    if (msgType === 'clear') {
+      const targetKey = ownProp<unknown>(rec, 'ringKey');
+      if (targetKey !== undefined && typeof targetKey !== 'string') return;
+      if (typeof targetKey === 'string' && lastRingKey && targetKey !== lastRingKey) return;
       lastRingKey = null;
       lastConfig = { enabled: false };
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastReducedMotion = raw.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
+        lastReducedMotion = nextRm;
         pushToPass();
       }
       return;
     }
-    if (raw.type !== 'setOrbitalRelays') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
-    const clean = sanitizeOrbitalRelaysConfig(raw);
+    if (msgType !== 'setOrbitalRelays') return;
+    const nextKey = ownProp<unknown>(rec, 'ringKey');
+    if (
+      typeof nextKey !== 'string' ||
+      nextKey.length === 0 ||
+      nextKey.length > MAX_ORBITAL_RELAYS_RING_KEY_CHARS
+    ) {
+      return;
+    }
+    if (activeRingKey !== null && nextKey !== activeRingKey) return;
+    lastRingKey = nextKey;
+    const clean = sanitizeOrbitalRelaysConfig(rec);
     lastConfig = clean;
     if (typeof clean.reducedMotion === 'boolean') {
       lastReducedMotion = clean.reducedMotion;
@@ -240,18 +268,24 @@ export function attachOrbitalRelaysRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isOrbitalRelaysPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isOrbitalRelaysPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Isolate non-standard worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
+  const baseOnInit = typeof safeHooks.onInit === 'function' ? safeHooks.onInit : undefined;
+  const baseOnRing = typeof safeHooks.onRing === 'function' ? safeHooks.onRing : undefined;
+  const baseOnPasses = typeof safeHooks.onPasses === 'function' ? safeHooks.onPasses : undefined;
 
   return {
-    ...baseHooks,
+    ...safeHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
