@@ -28,6 +28,8 @@ import {
   type SpectacleThemeId,
 } from './compose.ts';
 
+import { classifyLivingExploreHabitat, type LivingExploreHabitatSummary } from './habitat.ts';
+
 export const LIVING_EXPLORE_EVENT = 'arcward:living-explore';
 
 const STYLE_ID = 'aw-living-explore-style';
@@ -36,7 +38,7 @@ const WRAP_CLASS = 'aw-explore-modes';
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-const EXPLORE_MODES_CSS = `
+export const EXPLORE_MODES_CSS = `
 .${WRAP_CLASS} {
   position: fixed;
   top: 12px;
@@ -312,6 +314,7 @@ body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-
   color: #071620;
 }
 html.aw-clean .${WRAP_CLASS},
+body.aw-clean .${WRAP_CLASS},
 body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
 .aw-clean .${WRAP_CLASS} {
   display: none;
@@ -322,6 +325,12 @@ body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
+  }
+  .${WRAP_CLASS}__meta,
+  .${WRAP_CLASS}__section-title,
+  .${WRAP_CLASS}__copy-status,
+  .${WRAP_CLASS}__filter-meta {
+    color: inherit;
   }
   .${WRAP_CLASS}__trigger,
   .${WRAP_CLASS}__item,
@@ -337,29 +346,40 @@ body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  .${WRAP_CLASS}__trigger:hover,
+  .${WRAP_CLASS}__trigger:hover:not(:disabled),
   .${WRAP_CLASS}__trigger:focus-visible,
-  .${WRAP_CLASS}__item:hover,
+  .${WRAP_CLASS}__item:hover:not(:disabled),
   .${WRAP_CLASS}__item:focus-visible,
-  .${WRAP_CLASS}__filter-pill:hover,
+  .${WRAP_CLASS}__filter-pill:hover:not(:disabled),
   .${WRAP_CLASS}__filter-pill:focus-visible,
-  .${WRAP_CLASS}__group-toggle:hover,
+  .${WRAP_CLASS}__group-toggle:hover:not(:disabled),
   .${WRAP_CLASS}__group-toggle:focus-visible,
-  .${WRAP_CLASS}__copy-btn:hover,
+  .${WRAP_CLASS}__copy-btn:hover:not(:disabled),
   .${WRAP_CLASS}__copy-btn:focus-visible,
-  .${WRAP_CLASS}__theme-pill:hover,
+  .${WRAP_CLASS}__theme-pill:hover:not(:disabled),
   .${WRAP_CLASS}__theme-pill:focus-visible {
     background: ButtonFace;
     color: ButtonText;
     border-color: Highlight;
     outline: 2px solid Highlight;
   }
+  .${WRAP_CLASS}__trigger:disabled,
+  .${WRAP_CLASS}__item:disabled,
+  .${WRAP_CLASS}__filter-pill:disabled,
+  .${WRAP_CLASS}__group-toggle:disabled,
+  .${WRAP_CLASS}__copy-btn:disabled,
+  .${WRAP_CLASS}__theme-pill:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .${WRAP_CLASS}__item-title,
   .${WRAP_CLASS}__item-desc {
     color: inherit;
   }
   .${WRAP_CLASS}__filter-pill[aria-pressed="true"],
-  .${WRAP_CLASS}__filter-pill[aria-pressed="true"]:hover,
+  .${WRAP_CLASS}__filter-pill[aria-pressed="true"]:hover:not(:disabled),
   .${WRAP_CLASS}__filter-pill[aria-pressed="true"]:focus-visible,
   .${WRAP_CLASS}__badge--on {
     background: Highlight;
@@ -400,6 +420,7 @@ export interface LivingExploreController {
   toggleFlag(flagName: string): string | null;
   toggleActiveGroup(): string | null;
   copyShareUrl(): Promise<boolean>;
+  getHabitatSummary(): LivingExploreHabitatSummary;
   stop(): void;
 }
 
@@ -434,11 +455,12 @@ function emitEvent(doc: Pick<Document, 'dispatchEvent'>, detail: LivingExploreSt
 }
 
 const EDITABLE_ARIA_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const NO_ACTIVE_DOC = { activeElement: null } as unknown as Document;
 
 function isEditableNodeWithAria(target: unknown): boolean {
   if (!target || typeof target !== 'object') return false;
   try {
-    if (isEditableKeyTarget(target as EventTarget)) return true;
+    if (isEditableKeyTarget(target as EventTarget, NO_ACTIVE_DOC)) return true;
     const raw = target as {
       nodeType?: unknown;
       parentElement?: unknown;
@@ -478,19 +500,31 @@ function isEventFromEditable(e: KeyboardEvent, doc: Document): boolean {
   return false;
 }
 
-function isModalOrCleanViewActive(doc: Document): boolean {
-  if (hasOpenModalDialog(doc)) return true;
+/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
+export function isLivingExploreCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+    if (doc.body?.classList?.contains('aw-clean')) return true;
   } catch {
     // Ignore classList failures on minimal stubs.
   }
   if (typeof doc.querySelector === 'function') {
     try {
-      if (
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
-      ) {
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector failures on minimal DOM stubs.
+    }
+  }
+  return false;
+}
+
+function isModalOrCleanViewActive(doc: Document): boolean {
+  if (hasOpenModalDialog(doc)) return true;
+  if (isLivingExploreCleanViewActive(doc)) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) {
         return true;
       }
     } catch {
@@ -573,6 +607,7 @@ interface DrawerDom {
   readonly trigger: HTMLButtonElement;
   readonly drawer: HTMLElement;
   readonly applyGroupFilter: (group: SpectacleGroupId) => void;
+  readonly setHabitatSummary: (summary: LivingExploreHabitatSummary) => void;
   readonly setCopyStatus: (msg: string) => void;
   readonly remove: () => void;
 }
@@ -585,6 +620,7 @@ function mountDrawer(
   plan: LivingExplorePlan,
   requested: ReadonlySet<string>,
   totalCount: number,
+  initialHabitat: LivingExploreHabitatSummary,
   onToggle: () => void,
   onSelectPreset: (presetId: string) => void,
   onSelectTheme: (themeId: SpectacleThemeId) => void,
@@ -620,7 +656,10 @@ function mountDrawer(
     headerRow.className = `${WRAP_CLASS}__header-row`;
     const meta = doc.createElement('div');
     meta.className = `${WRAP_CLASS}__meta`;
-    meta.textContent = `Living Explore (${activeCount}/${totalCount} active · ${LIVING_EXPLORE_DEFAULT_SPECTACLES.length} spectacles · Shift+F for all flags)`;
+    meta.dataset.livingHabitat = initialHabitat.summaryLabel;
+    const formatMeta = (hab: LivingExploreHabitatSummary): string =>
+      `Living Explore (${activeCount}/${totalCount} active · ${LIVING_EXPLORE_DEFAULT_SPECTACLES.length} spectacles · ${hab.summaryLabel} · Shift+F for all flags)`;
+    meta.textContent = formatMeta(initialHabitat);
 
     const removers: Array<() => void> = [];
 
@@ -907,6 +946,10 @@ function mountDrawer(
       trigger,
       drawer,
       applyGroupFilter,
+      setHabitatSummary(summary: LivingExploreHabitatSummary) {
+        meta.dataset.livingHabitat = summary.summaryLabel;
+        meta.textContent = formatMeta(summary);
+      },
       setCopyStatus(msg: string) {
         copyStatus.textContent = msg;
       },
@@ -946,6 +989,7 @@ export function attachLivingExploreDrawer(
   let stopped = false;
   let open = false;
   let activeGroup: SpectacleGroupId = 'all';
+  let habitatSummary: LivingExploreHabitatSummary = classifyLivingExploreHabitat(app?.spec);
   let dom: DrawerDom | null = null;
 
   function broadcast(): void {
@@ -1113,6 +1157,7 @@ export function attachLivingExploreDrawer(
       plan,
       requested,
       totalCount,
+      habitatSummary,
       () => setOpen(!open),
       (id) => {
         selectPreset(id);
@@ -1151,6 +1196,11 @@ export function attachLivingExploreDrawer(
   // Register in capture phase so Escape closes Explore Modes before boot-time `capture.ts` calls
   // preventDefault(), while checking `!hasOpenModalDialog(doc)` so any modal dialog above closes first.
   win?.addEventListener('keydown', onKeyDown as EventListener, true);
+  const offRing = app?.onRingChange?.((next) => {
+    if (stopped) return;
+    habitatSummary = classifyLivingExploreHabitat(next?.spec ?? app?.spec);
+    dom?.setHabitatSummary(habitatSummary);
+  });
 
   safeCall(() =>
     obs.event('living-explore.attach', {
@@ -1175,10 +1225,14 @@ export function attachLivingExploreDrawer(
     toggleFlag,
     toggleActiveGroup,
     copyShareUrl,
+    getHabitatSummary() {
+      return habitatSummary;
+    },
     stop() {
       if (stopped) return;
       stopped = true;
       open = false;
+      safeCall(() => offRing?.());
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       safeCall(() => dom?.remove());
       dom = null;
