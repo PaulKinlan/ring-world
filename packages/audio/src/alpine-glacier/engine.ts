@@ -15,6 +15,58 @@ import {
   mergeAlpineGlacierSample,
   sanitizeAlpineGlacierSample,
 } from './types.ts';
+import {
+  ALPINE_GLACIER_WASM_MAX_FRAMES,
+  type AlpineGlacierKernelViews,
+  createAlpineGlacierWasmViews,
+  F64_CALVE_CRACK_ENV,
+  F64_CALVE_LP_ALPHA,
+  F64_CALVE_LP1,
+  F64_CALVE_LP2,
+  F64_CALVE_PAN_L,
+  F64_CALVE_PAN_R,
+  F64_CALVE_RUMBLE_ENV,
+  F64_CRACK_DECAY,
+  F64_CREAK_ENV,
+  F64_CREAK_PHASE_L,
+  F64_CREAK_PHASE_R,
+  F64_GAIN_ENV,
+  F64_GROAN_LFO_PHASE,
+  F64_GUST_PHASE_L,
+  F64_GUST_PHASE_R,
+  F64_INV_SR,
+  F64_MELT_ENV,
+  F64_PEAK_ABS,
+  F64_PREV_NOISE_L,
+  F64_PREV_NOISE_R,
+  F64_RUMBLE_DECAY,
+  F64_SAMPLE_RATE,
+  F64_SMOOTH_ALPHA,
+  F64_SPIN_BP_F,
+  F64_SPIN_BP_L,
+  F64_SPIN_BP_R,
+  F64_SPIN_ENV,
+  F64_SPIN_HP_ALPHA,
+  F64_SPIN_LP_L,
+  F64_SPIN_LP_R,
+  F64_STRAIN_DECAY,
+  F64_STRAIN_ENV,
+  F64_STRAIN_FREQ,
+  F64_STRAIN_PHASE,
+  F64_TGT_CALVE,
+  F64_TGT_CREAK,
+  F64_TGT_GAIN,
+  F64_TGT_MELT,
+  F64_TGT_SPIN,
+  I32_CALVE_COUNTDOWN,
+  I32_CALVING_COUNT,
+  I32_MONO,
+  I32_REDUCED,
+  I32_RIV_COUNTDOWN,
+  I32_RNG,
+  I32_STRAIN_COUNTDOWN,
+  isAlpineGlacierTsFallbackForced,
+} from './wasm/runtime.ts';
 
 const TWO_PI = Math.PI * 2;
 const DEZIPPER_TAU_S = 0.045;
@@ -52,57 +104,14 @@ export class AlpineGlacierEngine {
   readonly #spinHpAlpha: number;
   readonly #spinBpF: number;
   readonly #calveLpAlpha: number;
+  readonly #crackDecay: number;
+  readonly #rumbleDecay: number;
+  readonly #strainDecay: number;
 
+  readonly #v: AlpineGlacierKernelViews;
   #sample: AlpineGlacierSample;
   #targets: AlpineGlacierTargets;
-  #rng: number;
   #blocks = 0;
-  #calvingCount = 0;
-  #peakAbs = 0;
-
-  // 45 ms de-zippered envelopes.
-  #creakEnv = 0;
-  #spindriftEnv = 0;
-  #meltEnv = 0;
-  #gainEnv = 0;
-
-  // Layer 1: deep sub-ice resonant creak/groan oscillators & strain phase.
-  #creakPhaseL = 0;
-  #creakPhaseR = 1.1;
-  #groanLfoPhase = 0;
-  #strainEnv = 0;
-  #strainFreq = 112;
-  #strainPhase = 0;
-  #strainCountdown = 0;
-
-  // Layer 2: stochastic calving crack + muffled bass rumble tail.
-  #calveCrackEnv = 0;
-  #calveRumbleEnv = 0;
-  #calvePanL = Math.SQRT1_2;
-  #calvePanR = Math.SQRT1_2;
-  #calveLp1 = 0;
-  #calveLp2 = 0;
-  #calveCountdown = 0;
-
-  // Layer 3: crystalline high-pass spindrift hiss (1-pole HP + SVF shimmer).
-  #prevNoiseL = 0;
-  #prevNoiseR = 0;
-  #spinLpL = 0;
-  #spinBpL = 0;
-  #spinLpR = 0;
-  #spinBpR = 0;
-  #gustPhaseL = 0;
-  #gustPhaseR = 2.1;
-
-  // Layer 4: preallocated 4-voice glacial meltwater rivulet droplet pool.
-  readonly #rivActive = new Uint8Array(ALPINE_GLACIER_MAX_RIVULETS);
-  readonly #rivPhase = new Float32Array(ALPINE_GLACIER_MAX_RIVULETS);
-  readonly #rivFreq = new Float32Array(ALPINE_GLACIER_MAX_RIVULETS);
-  readonly #rivEnv = new Float32Array(ALPINE_GLACIER_MAX_RIVULETS);
-  readonly #rivDecay = new Float32Array(ALPINE_GLACIER_MAX_RIVULETS);
-  readonly #rivPanL = new Float32Array(ALPINE_GLACIER_MAX_RIVULETS);
-  readonly #rivPanR = new Float32Array(ALPINE_GLACIER_MAX_RIVULETS);
-  #rivCountdown = 0;
 
   constructor(sampleRate = 48_000, initialSample?: Readonly<AlpineGlacierSampleInput> | null) {
     this.#sampleRate = Number.isFinite(sampleRate) && sampleRate > 1_000 ? sampleRate : 48_000;
@@ -111,13 +120,26 @@ export class AlpineGlacierEngine {
     this.#spinHpAlpha = Math.exp((-TWO_PI * 2_200) / this.#sampleRate);
     this.#spinBpF = Math.min(0.75, 2 * Math.sin((Math.PI * 3_400) / this.#sampleRate));
     this.#calveLpAlpha = 1 - Math.exp((-TWO_PI * 68) / this.#sampleRate);
+    this.#crackDecay = Math.exp(-this.#invSr / 0.018);
+    this.#rumbleDecay = Math.exp(-this.#invSr / 0.42);
+    this.#strainDecay = Math.exp(-this.#invSr / 0.24);
 
+    this.#v = createAlpineGlacierWasmViews();
     this.#sample = sanitizeAlpineGlacierSample(initialSample, emptyAlpineGlacierSample());
     this.#targets = computeAlpineGlacierTargets(this.#sample);
-    this.#rng = this.#sample.seed >>> 0 || 0x5f37_59df;
-    this.#strainCountdown = Math.round(this.#sampleRate * 0.12);
-    this.#calveCountdown = Math.round(this.#sampleRate * 0.16);
-    this.#rivCountdown = Math.round(this.#sampleRate * 0.06);
+
+    const v = this.#v;
+    v.scalF64[F64_SAMPLE_RATE] = this.#sampleRate;
+    v.scalF64[F64_INV_SR] = this.#invSr;
+    v.scalF64[F64_SMOOTH_ALPHA] = this.#smoothAlpha;
+    v.scalF64[F64_SPIN_HP_ALPHA] = this.#spinHpAlpha;
+    v.scalF64[F64_SPIN_BP_F] = this.#spinBpF;
+    v.scalF64[F64_CALVE_LP_ALPHA] = this.#calveLpAlpha;
+    v.scalF64[F64_CRACK_DECAY] = this.#crackDecay;
+    v.scalF64[F64_RUMBLE_DECAY] = this.#rumbleDecay;
+    v.scalF64[F64_STRAIN_DECAY] = this.#strainDecay;
+
+    this.reset();
   }
 
   get sample(): Readonly<AlpineGlacierSample> {
@@ -128,11 +150,15 @@ export class AlpineGlacierEngine {
     return this.#targets;
   }
 
+  get usesWasm(): boolean {
+    return !isAlpineGlacierTsFallbackForced() && this.#v.renderBlock !== null;
+  }
+
   setSample(patch: Readonly<AlpineGlacierSampleInput> | null | undefined): AlpineGlacierTargets {
     const prevSeed = this.#sample.seed;
     mergeAlpineGlacierSample(this.#sample, patch);
     if (this.#sample.seed !== prevSeed) {
-      this.#rng = this.#sample.seed >>> 0 || 0x5f37_59df;
+      this.#v.rngU32[I32_RNG] = this.#sample.seed >>> 0 || 0x5f37_59df;
     }
     this.#targets = computeAlpineGlacierTargets(this.#sample);
     return this.#targets;
@@ -143,83 +169,78 @@ export class AlpineGlacierEngine {
     const s = Number.isFinite(strength) ? Math.max(0.05, Math.min(1, strength)) : 0.85;
     const p = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
     const angle = (p + 1) * (Math.PI * 0.25);
-    this.#calveCrackEnv = Math.min(1, Math.max(this.#calveCrackEnv, 0.55 * s));
-    this.#calveRumbleEnv = Math.min(1, Math.max(this.#calveRumbleEnv, 0.72 * s));
-    this.#calvePanL = Math.cos(angle);
-    this.#calvePanR = Math.sin(angle);
-    this.#calvingCount++;
+    const v = this.#v;
+    v.scalF64[F64_CALVE_CRACK_ENV] = Math.min(
+      1,
+      Math.max(v.scalF64[F64_CALVE_CRACK_ENV] ?? 0, 0.55 * s),
+    );
+    v.scalF64[F64_CALVE_RUMBLE_ENV] = Math.min(
+      1,
+      Math.max(v.scalF64[F64_CALVE_RUMBLE_ENV] ?? 0, 0.72 * s),
+    );
+    v.scalF64[F64_CALVE_PAN_L] = Math.cos(angle);
+    v.scalF64[F64_CALVE_PAN_R] = Math.sin(angle);
+    v.scalI32[I32_CALVING_COUNT] = (v.scalI32[I32_CALVING_COUNT] ?? 0) + 1;
   }
 
   reset(): void {
-    this.#rng = this.#sample.seed >>> 0 || 0x5f37_59df;
+    const v = this.#v;
+    v.scalI32.fill(0);
+    v.scalF64.fill(0, F64_TGT_CREAK);
+    v.rngU32[I32_RNG] = this.#sample.seed >>> 0 || 0x5f37_59df;
     this.#blocks = 0;
-    this.#calvingCount = 0;
-    this.#peakAbs = 0;
-    this.#creakEnv = 0;
-    this.#spindriftEnv = 0;
-    this.#meltEnv = 0;
-    this.#gainEnv = 0;
-    this.#creakPhaseL = 0;
-    this.#creakPhaseR = 1.1;
-    this.#groanLfoPhase = 0;
-    this.#strainEnv = 0;
-    this.#strainFreq = 112;
-    this.#strainPhase = 0;
-    this.#strainCountdown = Math.round(this.#sampleRate * 0.12);
-    this.#calveCrackEnv = 0;
-    this.#calveRumbleEnv = 0;
-    this.#calvePanL = Math.SQRT1_2;
-    this.#calvePanR = Math.SQRT1_2;
-    this.#calveLp1 = 0;
-    this.#calveLp2 = 0;
-    this.#calveCountdown = Math.round(this.#sampleRate * 0.16);
-    this.#prevNoiseL = 0;
-    this.#prevNoiseR = 0;
-    this.#spinLpL = 0;
-    this.#spinBpL = 0;
-    this.#spinLpR = 0;
-    this.#spinBpR = 0;
-    this.#gustPhaseL = 0;
-    this.#gustPhaseR = 2.1;
-    this.#rivActive.fill(0);
-    this.#rivPhase.fill(0);
-    this.#rivFreq.fill(0);
-    this.#rivEnv.fill(0);
-    this.#rivDecay.fill(0);
-    this.#rivPanL.fill(0);
-    this.#rivPanR.fill(0);
-    this.#rivCountdown = Math.round(this.#sampleRate * 0.06);
+
+    v.scalI32[I32_STRAIN_COUNTDOWN] = Math.round(this.#sampleRate * 0.12);
+    v.scalI32[I32_CALVE_COUNTDOWN] = Math.round(this.#sampleRate * 0.16);
+    v.scalI32[I32_RIV_COUNTDOWN] = Math.round(this.#sampleRate * 0.06);
+
+    v.scalF64[F64_CREAK_PHASE_R] = 1.1;
+    v.scalF64[F64_STRAIN_FREQ] = 112;
+    v.scalF64[F64_CALVE_PAN_L] = Math.SQRT1_2;
+    v.scalF64[F64_CALVE_PAN_R] = Math.SQRT1_2;
+    v.scalF64[F64_GUST_PHASE_R] = 2.1;
+
+    v.rivActive.fill(0);
+    v.rivPhase.fill(0);
+    v.rivFreq.fill(0);
+    v.rivEnv.fill(0);
+    v.rivDecay.fill(0);
+    v.rivPanL.fill(0);
+    v.rivPanR.fill(0);
   }
 
   stats(): AlpineGlacierStats {
+    const v = this.#v;
     let activeRivulets = 0;
     for (let i = 0; i < ALPINE_GLACIER_MAX_RIVULETS; i++) {
-      if (this.#rivActive[i] === 1) activeRivulets++;
+      if (v.rivActive[i] === 1) activeRivulets++;
     }
     return {
       blocks: this.#blocks,
-      calvingCount: this.#calvingCount,
+      calvingCount: v.scalI32[I32_CALVING_COUNT] ?? 0,
       activeRivulets,
-      spindriftEnv: this.#spindriftEnv,
-      creakEnv: this.#creakEnv,
-      peakAbs: this.#peakAbs,
+      spindriftEnv: v.scalF64[F64_SPIN_ENV] ?? 0,
+      creakEnv: v.scalF64[F64_CREAK_ENV] ?? 0,
+      peakAbs: v.scalF64[F64_PEAK_ABS] ?? 0,
     };
   }
 
   #nextUniform(): number {
-    this.#rng = xorshift32(this.#rng);
-    return (this.#rng >>> 0) * (1 / 4_294_967_296);
+    const next = xorshift32(this.#v.rngU32[I32_RNG] ?? 0x5f37_59df);
+    this.#v.rngU32[I32_RNG] = next;
+    return (next >>> 0) * (1 / 4_294_967_296);
   }
 
   #spawnRivulet(): void {
+    const v = this.#v;
     let slot = -1;
     let lowest = 2;
     for (let i = 0; i < ALPINE_GLACIER_MAX_RIVULETS; i++) {
-      if (this.#rivActive[i] === 0) {
+      if (v.rivActive[i] === 0) {
         slot = i;
         break;
       }
-      const env = this.#rivEnv[i] ?? 0;
+      const env = v.rivEnv[i] ?? 0;
       if (env < lowest) {
         lowest = env;
         slot = i;
@@ -235,13 +256,13 @@ export class AlpineGlacierEngine {
     const pan = (uP * 2 - 1) * 0.78;
     const angle = (pan + 1) * (Math.PI * 0.25);
 
-    this.#rivActive[slot] = 1;
-    this.#rivPhase[slot] = 0;
-    this.#rivFreq[slot] = 620 + uF * 860;
-    this.#rivEnv[slot] = 0.09 + uA * 0.12;
-    this.#rivDecay[slot] = Math.exp(-5.6 / (durS * this.#sampleRate));
-    this.#rivPanL[slot] = Math.cos(angle);
-    this.#rivPanR[slot] = Math.sin(angle);
+    v.rivActive[slot] = 1;
+    v.rivPhase[slot] = 0;
+    v.rivFreq[slot] = 620 + uF * 860;
+    v.rivEnv[slot] = 0.09 + uA * 0.12;
+    v.rivDecay[slot] = Math.exp(-5.6 / (durS * this.#sampleRate));
+    v.rivPanL[slot] = Math.cos(angle);
+    v.rivPanR[slot] = Math.sin(angle);
   }
 
   renderBlock(outL: Float32Array, outR: Float32Array): void {
@@ -249,6 +270,7 @@ export class AlpineGlacierEngine {
     this.#blocks++;
     if (n <= 0) return;
 
+    const v = this.#v;
     const t = this.#targets;
     const tgtCreak = t.active ? t.subIceCreak : 0;
     const tgtCalve = t.active ? t.calvingRate : 0;
@@ -262,16 +284,16 @@ export class AlpineGlacierEngine {
       tgtCalve <= SILENCE_EPS &&
       tgtSpin <= SILENCE_EPS &&
       tgtMelt <= SILENCE_EPS &&
-      this.#creakEnv <= SILENCE_EPS &&
-      this.#spindriftEnv <= SILENCE_EPS &&
-      this.#meltEnv <= SILENCE_EPS &&
-      this.#calveCrackEnv <= SILENCE_EPS &&
-      this.#calveRumbleEnv <= SILENCE_EPS &&
-      this.#strainEnv <= SILENCE_EPS
+      (v.scalF64[F64_CREAK_ENV] ?? 0) <= SILENCE_EPS &&
+      (v.scalF64[F64_SPIN_ENV] ?? 0) <= SILENCE_EPS &&
+      (v.scalF64[F64_MELT_ENV] ?? 0) <= SILENCE_EPS &&
+      (v.scalF64[F64_CALVE_CRACK_ENV] ?? 0) <= SILENCE_EPS &&
+      (v.scalF64[F64_CALVE_RUMBLE_ENV] ?? 0) <= SILENCE_EPS &&
+      (v.scalF64[F64_STRAIN_ENV] ?? 0) <= SILENCE_EPS
     ) {
       let anyRiv = false;
       for (let i = 0; i < ALPINE_GLACIER_MAX_RIVULETS; i++) {
-        if (this.#rivActive[i] === 1) {
+        if (v.rivActive[i] === 1) {
           anyRiv = true;
           break;
         }
@@ -283,48 +305,93 @@ export class AlpineGlacierEngine {
       }
     }
 
+    const reduced = t.reducedMotion;
+    const mono = t.monoAudio;
+
+    v.scalI32[I32_REDUCED] = reduced ? 1 : 0;
+    v.scalI32[I32_MONO] = mono ? 1 : 0;
+    v.scalF64[F64_TGT_CREAK] = tgtCreak;
+    v.scalF64[F64_TGT_CALVE] = tgtCalve;
+    v.scalF64[F64_TGT_SPIN] = tgtSpin;
+    v.scalF64[F64_TGT_MELT] = tgtMelt;
+    v.scalF64[F64_TGT_GAIN] = tgtGain;
+
+    if (!isAlpineGlacierTsFallbackForced() && v.renderBlock) {
+      for (let offset = 0; offset < n; offset += ALPINE_GLACIER_WASM_MAX_FRAMES) {
+        const chunk = Math.min(ALPINE_GLACIER_WASM_MAX_FRAMES, n - offset);
+        v.renderBlock(chunk);
+        v.copyOutputs(outL, outR, offset, chunk);
+      }
+      return;
+    }
+
+    this.#renderBlockTs(
+      outL,
+      outR,
+      n,
+      tgtCreak,
+      tgtCalve,
+      tgtSpin,
+      tgtMelt,
+      tgtGain,
+      reduced,
+      mono,
+    );
+  }
+
+  /** Pure-TypeScript per-sample fallback used when `WebAssembly` is missing or disallowed. */
+  #renderBlockTs(
+    outL: Float32Array,
+    outR: Float32Array,
+    n: number,
+    tgtCreak: number,
+    tgtCalve: number,
+    tgtSpin: number,
+    tgtMelt: number,
+    tgtGain: number,
+    reduced: boolean,
+    mono: boolean,
+  ): void {
+    const v = this.#v;
     const alpha = this.#smoothAlpha;
     const invSr = this.#invSr;
     const hpA = this.#spinHpAlpha;
     const spinF = this.#spinBpF;
     const spinQ = 0.58;
     const calveLpA = this.#calveLpAlpha;
-    const reduced = t.reducedMotion;
-    const mono = t.monoAudio;
+    const crackDecay = this.#crackDecay;
+    const rumbleDecay = this.#rumbleDecay;
+    const strainDecay = this.#strainDecay;
 
-    const crackDecay = Math.exp(-invSr / 0.018);
-    const rumbleDecay = Math.exp(-invSr / 0.42);
-    const strainDecay = Math.exp(-invSr / 0.24);
+    let creakEnv = v.scalF64[F64_CREAK_ENV] ?? 0;
+    let spindriftEnv = v.scalF64[F64_SPIN_ENV] ?? 0;
+    let meltEnv = v.scalF64[F64_MELT_ENV] ?? 0;
+    let gainEnv = v.scalF64[F64_GAIN_ENV] ?? 0;
 
-    let creakEnv = this.#creakEnv;
-    let spindriftEnv = this.#spindriftEnv;
-    let meltEnv = this.#meltEnv;
-    let gainEnv = this.#gainEnv;
+    let creakPhaseL = v.scalF64[F64_CREAK_PHASE_L] ?? 0;
+    let creakPhaseR = v.scalF64[F64_CREAK_PHASE_R] ?? 1.1;
+    let groanLfoPhase = v.scalF64[F64_GROAN_LFO_PHASE] ?? 0;
+    let strainEnv = v.scalF64[F64_STRAIN_ENV] ?? 0;
+    let strainFreq = v.scalF64[F64_STRAIN_FREQ] ?? 112;
+    let strainPhase = v.scalF64[F64_STRAIN_PHASE] ?? 0;
+    let strainCountdown = v.scalI32[I32_STRAIN_COUNTDOWN] ?? 0;
 
-    let creakPhaseL = this.#creakPhaseL;
-    let creakPhaseR = this.#creakPhaseR;
-    let groanLfoPhase = this.#groanLfoPhase;
-    let strainEnv = this.#strainEnv;
-    let strainFreq = this.#strainFreq;
-    let strainPhase = this.#strainPhase;
-    let strainCountdown = this.#strainCountdown;
+    let calveCrackEnv = v.scalF64[F64_CALVE_CRACK_ENV] ?? 0;
+    let calveRumbleEnv = v.scalF64[F64_CALVE_RUMBLE_ENV] ?? 0;
+    let calveLp1 = v.scalF64[F64_CALVE_LP1] ?? 0;
+    let calveLp2 = v.scalF64[F64_CALVE_LP2] ?? 0;
+    let calveCountdown = v.scalI32[I32_CALVE_COUNTDOWN] ?? 0;
 
-    let calveCrackEnv = this.#calveCrackEnv;
-    let calveRumbleEnv = this.#calveRumbleEnv;
-    let calveLp1 = this.#calveLp1;
-    let calveLp2 = this.#calveLp2;
-    let calveCountdown = this.#calveCountdown;
-
-    let prevNoiseL = this.#prevNoiseL;
-    let prevNoiseR = this.#prevNoiseR;
-    let spinLpL = this.#spinLpL;
-    let spinBpL = this.#spinBpL;
-    let spinLpR = this.#spinLpR;
-    let spinBpR = this.#spinBpR;
-    let gustPhaseL = this.#gustPhaseL;
-    let gustPhaseR = this.#gustPhaseR;
-    let rivCountdown = this.#rivCountdown;
-    let peak = this.#peakAbs;
+    let prevNoiseL = v.scalF64[F64_PREV_NOISE_L] ?? 0;
+    let prevNoiseR = v.scalF64[F64_PREV_NOISE_R] ?? 0;
+    let spinLpL = v.scalF64[F64_SPIN_LP_L] ?? 0;
+    let spinBpL = v.scalF64[F64_SPIN_BP_L] ?? 0;
+    let spinLpR = v.scalF64[F64_SPIN_LP_R] ?? 0;
+    let spinBpR = v.scalF64[F64_SPIN_BP_R] ?? 0;
+    let gustPhaseL = v.scalF64[F64_GUST_PHASE_L] ?? 0;
+    let gustPhaseR = v.scalF64[F64_GUST_PHASE_R] ?? 2.1;
+    let rivCountdown = v.scalI32[I32_RIV_COUNTDOWN] ?? 0;
+    let peak = v.scalF64[F64_PEAK_ABS] ?? 0;
 
     const creakStepL = TWO_PI * 52 * invSr;
     const creakStepR = TWO_PI * 52.8 * invSr;
@@ -386,9 +453,11 @@ export class AlpineGlacierEngine {
         if (calveCountdown <= 0) {
           const str = 0.45 + 0.5 * this.#nextUniform();
           const pan = (this.#nextUniform() * 2 - 1) * 0.85;
+          v.scalF64[F64_CALVE_CRACK_ENV] = calveCrackEnv;
+          v.scalF64[F64_CALVE_RUMBLE_ENV] = calveRumbleEnv;
           this.triggerCalving(str, pan);
-          calveCrackEnv = this.#calveCrackEnv;
-          calveRumbleEnv = this.#calveRumbleEnv;
+          calveCrackEnv = v.scalF64[F64_CALVE_CRACK_ENV] ?? 0;
+          calveRumbleEnv = v.scalF64[F64_CALVE_RUMBLE_ENV] ?? 0;
           const rateHz = (0.35 + 1.15 * tgtCalve) * (reduced ? 0.45 : 1);
           calveCountdown = Math.max(
             384,
@@ -406,8 +475,8 @@ export class AlpineGlacierEngine {
         calveLp2 += (calveLp1 - calveLp2) * calveLpA;
         const rumbleSig = calveLp2 * calveRumbleEnv * 2.1;
         const combined = crackSig + rumbleSig;
-        calveL = combined * this.#calvePanL;
-        calveR = combined * this.#calvePanR;
+        calveL = combined * (v.scalF64[F64_CALVE_PAN_L] ?? Math.SQRT1_2);
+        calveR = combined * (v.scalF64[F64_CALVE_PAN_R] ?? Math.SQRT1_2);
         calveCrackEnv *= crackDecay;
         calveRumbleEnv *= rumbleDecay;
       }
@@ -455,22 +524,22 @@ export class AlpineGlacierEngine {
 
       let rivL = 0;
       let rivR = 0;
-      for (let v = 0; v < ALPINE_GLACIER_MAX_RIVULETS; v++) {
-        if (this.#rivActive[v] === 0) continue;
-        const env = (this.#rivEnv[v] ?? 0) * (this.#rivDecay[v] ?? 0.99);
+      for (let slot = 0; slot < ALPINE_GLACIER_MAX_RIVULETS; slot++) {
+        if (v.rivActive[slot] === 0) continue;
+        const env = (v.rivEnv[slot] ?? 0) * (v.rivDecay[slot] ?? 0.99);
         if (env < 5e-4) {
-          this.#rivActive[v] = 0;
-          this.#rivEnv[v] = 0;
+          v.rivActive[slot] = 0;
+          v.rivEnv[slot] = 0;
           continue;
         }
-        let ph = (this.#rivPhase[v] ?? 0) + TWO_PI * (this.#rivFreq[v] ?? 880) * invSr;
+        let ph = (v.rivPhase[slot] ?? 0) + TWO_PI * (v.rivFreq[slot] ?? 880) * invSr;
         if (ph >= TWO_PI) ph -= TWO_PI;
-        this.#rivPhase[v] = ph;
-        this.#rivEnv[v] = env;
+        v.rivPhase[slot] = ph;
+        v.rivEnv[slot] = env;
 
         const sig = Math.sin(ph) * env * meltEnv * 0.55;
-        rivL += sig * (this.#rivPanL[v] ?? Math.SQRT1_2);
-        rivR += sig * (this.#rivPanR[v] ?? Math.SQRT1_2);
+        rivL += sig * (v.rivPanL[slot] ?? Math.SQRT1_2);
+        rivR += sig * (v.rivPanR[slot] ?? Math.SQRT1_2);
       }
 
       let l = softLimit((iceL + calveL + spinL + rivL) * gainEnv);
@@ -489,31 +558,32 @@ export class AlpineGlacierEngine {
       if (absR > peak) peak = absR;
     }
 
-    this.#creakEnv = flushDenormal(creakEnv);
-    this.#spindriftEnv = flushDenormal(spindriftEnv);
-    this.#meltEnv = flushDenormal(meltEnv);
-    this.#gainEnv = flushDenormal(gainEnv);
-    this.#creakPhaseL = creakPhaseL;
-    this.#creakPhaseR = creakPhaseR;
-    this.#groanLfoPhase = groanLfoPhase;
-    this.#strainEnv = flushDenormal(strainEnv);
-    this.#strainFreq = strainFreq;
-    this.#strainPhase = strainPhase;
-    this.#strainCountdown = strainCountdown;
-    this.#calveCrackEnv = flushDenormal(calveCrackEnv);
-    this.#calveRumbleEnv = flushDenormal(calveRumbleEnv);
-    this.#calveLp1 = flushDenormal(calveLp1);
-    this.#calveLp2 = flushDenormal(calveLp2);
-    this.#calveCountdown = calveCountdown;
-    this.#prevNoiseL = prevNoiseL;
-    this.#prevNoiseR = prevNoiseR;
-    this.#spinLpL = flushDenormal(spinLpL);
-    this.#spinBpL = flushDenormal(spinBpL);
-    this.#spinLpR = flushDenormal(spinLpR);
-    this.#spinBpR = flushDenormal(spinBpR);
-    this.#gustPhaseL = gustPhaseL;
-    this.#gustPhaseR = gustPhaseR;
-    this.#rivCountdown = rivCountdown;
-    this.#peakAbs = peak;
+    v.scalI32[I32_STRAIN_COUNTDOWN] = strainCountdown;
+    v.scalI32[I32_CALVE_COUNTDOWN] = calveCountdown;
+    v.scalI32[I32_RIV_COUNTDOWN] = rivCountdown;
+
+    v.scalF64[F64_CREAK_ENV] = flushDenormal(creakEnv);
+    v.scalF64[F64_SPIN_ENV] = flushDenormal(spindriftEnv);
+    v.scalF64[F64_MELT_ENV] = flushDenormal(meltEnv);
+    v.scalF64[F64_GAIN_ENV] = flushDenormal(gainEnv);
+    v.scalF64[F64_CREAK_PHASE_L] = creakPhaseL;
+    v.scalF64[F64_CREAK_PHASE_R] = creakPhaseR;
+    v.scalF64[F64_GROAN_LFO_PHASE] = groanLfoPhase;
+    v.scalF64[F64_STRAIN_ENV] = flushDenormal(strainEnv);
+    v.scalF64[F64_STRAIN_FREQ] = strainFreq;
+    v.scalF64[F64_STRAIN_PHASE] = strainPhase;
+    v.scalF64[F64_CALVE_CRACK_ENV] = flushDenormal(calveCrackEnv);
+    v.scalF64[F64_CALVE_RUMBLE_ENV] = flushDenormal(calveRumbleEnv);
+    v.scalF64[F64_CALVE_LP1] = flushDenormal(calveLp1);
+    v.scalF64[F64_CALVE_LP2] = flushDenormal(calveLp2);
+    v.scalF64[F64_PREV_NOISE_L] = prevNoiseL;
+    v.scalF64[F64_PREV_NOISE_R] = prevNoiseR;
+    v.scalF64[F64_SPIN_LP_L] = flushDenormal(spinLpL);
+    v.scalF64[F64_SPIN_BP_L] = flushDenormal(spinBpL);
+    v.scalF64[F64_SPIN_LP_R] = flushDenormal(spinLpR);
+    v.scalF64[F64_SPIN_BP_R] = flushDenormal(spinBpR);
+    v.scalF64[F64_GUST_PHASE_L] = gustPhaseL;
+    v.scalF64[F64_GUST_PHASE_R] = gustPhaseR;
+    v.scalF64[F64_PEAK_ABS] = peak;
   }
 }
