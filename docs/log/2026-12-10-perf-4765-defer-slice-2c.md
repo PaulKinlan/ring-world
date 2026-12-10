@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-10
 - **Tool / Model:** Antigravity (`gemini-flash-next`, swarm role `player-controller`)
-- **Issue:** `Refs #4765` (Slice #2c: remaining default-on bare-`/` feature deferrals, idle timer elimination, and `@arcward/light` dynamic import narrowing)
+- **Issue:** `Refs #4765` (Slice #2c: remaining default-on bare-`/` feature deferrals and idle timer elimination)
 - **Branch:** `antigravity/perf-4765-defer-slice-2c` (off `origin/main` `420abfdb1`)
 
 ## Summary of Changes
@@ -17,11 +17,8 @@
    - **`apps/web/src/flags/controls-guide.ts` + `apps/web/src/controls-guide/stub.ts`:** Mounts resting `button.aw-cg-trigger` (`?`, `data-panel="controls-guide"`, responsive + Clean View + `forced-colors` CSS) until clicked or `?` / `Shift+/` pressed, cleanly swapping stub DOM before `attachControlsGuide(app).open()`.
    - **`apps/web/src/flags/photo-mode.ts` + `apps/web/src/photo-mode/stub.ts`:** Mounts 0 DOM at rest and defers `photo-mode/boot.ts` (`38.0 kB`) until `Shift+P`, activating immediately (`setActive(true)`).
 
-3. **Narrowed dynamic `import('@arcward/light')` call sites (`ui-adaptive-scrim`, `stings-boot`, `soundscape-boot`):**
-   - Destructured `{ createLightSample, lightAtInto }` directly inside `apps/web/src/flags/ui-adaptive-scrim.ts`, `apps/web/src/audio/stings-boot.ts`, and `apps/web/src/audio/soundscape-boot.ts` (leaving `audio-director/boot.ts` untouched for `#4781`).
-
-4. **Tests:**
-   - Added `apps/web/src/flags/defer-slice-2c.test.ts` covering deferred bare-`/` behavior, Clean View / modal / editable guards, activation triggers & replay, idle `setInterval` avoidance on `field-guide`, explicit `?flags=<name>` eager loading, and `ui-adaptive-scrim` narrowed light loading.
+3. **Tests:**
+   - Added `apps/web/src/flags/defer-slice-2c.test.ts` covering deferred bare-`/` behavior, Clean View / modal / editable guards, activation triggers & replay, idle `setInterval` avoidance on `field-guide`, and explicit `?flags=<name>` eager loading.
 
 ## Measured Bundle Impact (`pnpm --filter @arcward/web build`, stacked on `origin/main` `420abfdb1`)
 
@@ -37,5 +34,5 @@
 
 ## Verification
 
-- Targeted `--repeats 10` (`7/7` files, `22/22` tests x10 in `1.34 s`, incl. `defer-slice-2c.test.ts`, `clean-view-coverage.test.ts`, `bundle-diet.test.ts`, `core-graduation-w{2,4,5,6}.test.ts`) + feature unit suites (`9/9` files, `79/79` tests in `1.27 s`): passed.
+- Targeted `--repeats 10` (`7/7` files, `21/21` tests x10, incl. `defer-slice-2c.test.ts`, `clean-view-coverage.test.ts`, `bundle-diet.test.ts`, `core-graduation-w{2,4,5,6}.test.ts`) + feature unit suites (`9/9` files): passed.
 - Off-GPU `pnpm check --browser=none` and full `[chromium-slot]` `pnpm check`: recorded on PR.

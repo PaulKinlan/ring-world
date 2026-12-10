@@ -1,6 +1,5 @@
 // Deterministic unit tests for Slice #2c default-on cold-boot deferrals (#4765):
-// live-presence, shared-edits, shared-world-sync, field-guide, controls-guide, photo-mode,
-// and narrowed @arcward/light dynamic import on ui-adaptive-scrim.
+// live-presence, shared-edits, shared-world-sync, field-guide, controls-guide, and photo-mode.
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -16,7 +15,6 @@ import livePresenceFlag, { LIVE_PRESENCE_FLAG } from './live-presence.ts';
 import photoModeFlag, { PHOTO_MODE_FLAG } from './photo-mode.ts';
 import sharedEditsFlag, { SHARED_EDITS_FLAG } from './shared-edits.ts';
 import sharedWorldSyncFlag, { SHARED_WORLD_SYNC_FLAG } from './shared-world-sync.ts';
-import uiAdaptiveScrimFlag from './ui-adaptive-scrim.ts';
 
 afterEach(async () => {
   await vi.dynamicImportSettled();
@@ -622,20 +620,5 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
     stop2?.();
-  });
-
-  it('handles ui-adaptive-scrim with narrowed @arcward/light dynamic import and cleans dataset cleanly', async () => {
-    const env = createFakeEnv();
-    const { app, emitSim } = createFakeApp();
-    const stop = uiAdaptiveScrimFlag.apply?.(app);
-    await vi.dynamicImportSettled();
-
-    emitSim('view', {
-      pos: { ts0: 0, s: 0, u: 0, h: 20 },
-      timeS: 1000,
-    });
-    expect(Object.keys(env.doc.documentElement.dataset).length).toBeGreaterThanOrEqual(1);
-    stop?.();
-    expect(Object.keys(env.doc.documentElement.dataset).length).toBe(0);
   });
 });

@@ -28,9 +28,7 @@ const flag: FeatureFlag = {
     let lastTimeS = 0;
     let repairedMask = 0;
     let lastQuantized = -1;
-    let lightMod:
-      | Pick<typeof import('@arcward/light'), 'lightAtInto' | 'createLightSample'>
-      | undefined;
+    let lightMod: typeof import('@arcward/light') | undefined;
     let sceneLuminanceKeys: { readonly datasetKey: string; readonly eventName: string } | undefined;
     let scratch: LightSample | undefined;
 
@@ -78,10 +76,7 @@ const flag: FeatureFlag = {
     });
 
     void Promise.all([
-      import('@arcward/light').then(({ createLightSample, lightAtInto }) => ({
-        createLightSample,
-        lightAtInto,
-      })),
+      import('@arcward/light'),
       import('@arcward/ui').then(({ SCENE_LUMINANCE_DATASET_KEY, SCENE_LUMINANCE_EVENT }) => ({
         datasetKey: SCENE_LUMINANCE_DATASET_KEY,
         eventName: SCENE_LUMINANCE_EVENT,
