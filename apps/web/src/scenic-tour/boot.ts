@@ -101,7 +101,7 @@ export function isScenicCleanViewActive(doc: Document | undefined): boolean {
   }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    return doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null;
   } catch {
     return false;
   }
@@ -177,10 +177,18 @@ export function isPlayerTakeoverKey(e: KeyboardEvent): boolean {
 }
 
 function readPlayerPos(app: App): RingPos {
-  const live = app.readLiveView?.();
-  if (live?.pos) return live.pos;
-  const cur = app.readCurrentView?.();
-  if (cur?.pos) return cur.pos;
+  try {
+    const live = app.readLiveView?.();
+    if (live?.pos) return live.pos;
+  } catch {
+    // Isolate live view read errors.
+  }
+  try {
+    const cur = app.readCurrentView?.();
+    if (cur?.pos) return cur.pos;
+  } catch {
+    // Isolate current view read errors.
+  }
   return { ts0: 0, s: 0, u: 0, h: 12 };
 }
 
@@ -228,6 +236,7 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
 }
 html.aw-clean .aw-st-root,
 body.aw-clean .aw-st-root,
+.aw-clean .aw-st-root,
 body:has(.aw-ui.aw-clean) .aw-st-root,
 .aw-ui.aw-clean .aw-st-root {
   display: none;
@@ -333,6 +342,7 @@ body:has(.aw-ui.aw-clean) .aw-st-root,
 }
 .aw-st-sub {
   pointer-events: auto;
+  box-sizing: border-box;
   margin: 0;
   padding: 4px 12px;
   border-radius: 999px;
@@ -342,6 +352,7 @@ body:has(.aw-ui.aw-clean) .aw-st-root,
   font-size: 11px;
   text-align: center;
   max-width: min(560px, calc(100vw - 28px));
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .aw-st-copy-status {
@@ -390,6 +401,13 @@ body:has(.aw-ui.aw-clean) .aw-st-root,
 .aw-st-alt-btn:focus-visible {
   outline: 2px solid #7ee7ff;
   outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .aw-st-btn,
+  .aw-st-pace-btn,
+  .aw-st-alt-btn {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-st-btn,
