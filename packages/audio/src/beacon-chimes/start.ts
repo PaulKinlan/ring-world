@@ -9,8 +9,8 @@ import {
   mergeBeaconChimeParams,
   sanitizeBeaconChimeParams,
 } from './types.ts';
+import WORKLET_URL from './worklet.ts?worker&url';
 
-const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
 const loadedModules = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
 const STATS_TIMEOUT_MS = 500;
 

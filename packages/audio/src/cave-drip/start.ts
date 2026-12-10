@@ -10,6 +10,7 @@ import {
   emptyCaveDripSample,
   mergeCaveDripSample,
 } from './types.ts';
+import WORKLET_URL from './worklet.ts?worker&url';
 
 export interface StartCaveDripOptions {
   readonly initialSample?: Readonly<CaveDripSampleInput>;
@@ -47,10 +48,6 @@ function clampFinite(value: unknown, min: number, max: number, fallback: number)
   if (value < min) return min;
   if (value > max) return max;
   return value;
-}
-
-function defaultWorkletUrl(): string {
-  return new URL('./worklet.ts', import.meta.url).href;
 }
 
 function safeObsError(err: unknown, where: string): void {
@@ -170,7 +167,7 @@ export function startCaveDrip(
     resolvePendingStats();
   };
 
-  const url = safeOptions.workletUrl ?? defaultWorkletUrl();
+  const url = safeOptions.workletUrl ?? WORKLET_URL;
   const ready = loadModule(ctx, url)
     .then(() => {
       if (stopped || isContextClosed(ctx)) {

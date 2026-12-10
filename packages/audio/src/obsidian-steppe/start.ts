@@ -10,6 +10,7 @@ import {
   type ObsidianSteppeStats,
   type ObsidianSteppeTargets,
 } from './types.ts';
+import WORKLET_URL from './worklet.ts?worker&url';
 
 export interface StartObsidianSteppeOptions {
   readonly initialSample?: Readonly<ObsidianSteppeSampleInput>;
@@ -47,10 +48,6 @@ function clampFinite(value: unknown, min: number, max: number, fallback: number)
   if (value < min) return min;
   if (value > max) return max;
   return value;
-}
-
-function defaultWorkletUrl(): string {
-  return new URL('./worklet.ts', import.meta.url).href;
 }
 
 function safeObsError(err: unknown, where: string): void {
@@ -170,7 +167,7 @@ export function startObsidianSteppe(
     resolvePendingStats();
   };
 
-  const workletUrl = safeOptions.workletUrl ?? defaultWorkletUrl();
+  const workletUrl = safeOptions.workletUrl ?? WORKLET_URL;
   const ready = loadModule(ctx, workletUrl)
     .then(() => {
       if (stopped || isContextClosed(ctx)) {
