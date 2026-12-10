@@ -99,7 +99,10 @@ const CRAFT_GHOST_TIERS = new Set<string>(['flycycle', 'ship']);
 
 const RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,95}$/;
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const AGENT_ID_RE = /^agent:[a-z0-9][a-z0-9_-]{0,23}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
 const COURSE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
 
 export interface ValidatedRingPos {
   readonly ts0: number;
@@ -139,6 +142,14 @@ export interface ValidatedWorldOpInput {
   readonly simTimeS: number;
   readonly payload: Record<string, unknown>;
   readonly isCreateAction: boolean;
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function normZero(n: number): number {
+  return Object.is(n, -0) ? 0 : n;
 }
 
 function isPlainObj(v: unknown): v is Record<string, unknown> {
@@ -189,16 +200,24 @@ export function parseAuthorId(raw: unknown): string | null {
 
 function validatePos(raw: unknown): ValidatedRingPos | null {
   if (!isPlainObj(raw)) return null;
-  const { ts0, s, u, h } = raw;
-  if (!isFiniteNum(ts0) || !Number.isSafeInteger(ts0)) return null;
+  const ts0 = own(raw, 'ts0');
+  const s = own(raw, 's');
+  const u = own(raw, 'u');
+  const h = own(raw, 'h');
+  if (!isFiniteNum(ts0) || !Number.isSafeInteger(ts0) || ts0 < INT32_MIN || ts0 > INT32_MAX) {
+    return null;
+  }
   if (!isFiniteNum(s) || !isFiniteNum(u) || !isFiniteNum(h)) return null;
   if (Math.abs(s) > 1e6 || Math.abs(u) > 1e10 || Math.abs(h) > 1e7) return null;
-  return { ts0: ts0 === 0 ? 0 : ts0, s, u, h };
+  return { ts0: normZero(ts0), s: normZero(s), u: normZero(u), h: normZero(h) };
 }
 
 function validatePhrase(raw: unknown): ValidatedCairnPhrase | null {
   if (!isPlainObj(raw)) return null;
-  const { direction, subject, distance, glyph } = raw;
+  const direction = own(raw, 'direction');
+  const subject = own(raw, 'subject');
+  const distance = own(raw, 'distance');
+  const glyph = own(raw, 'glyph');
   if (typeof direction !== 'string' || !CAIRN_DIRECTIONS.has(direction)) return null;
   if (typeof subject !== 'string' || !CAIRN_SUBJECTS.has(subject)) return null;
   if (typeof distance !== 'string' || !CAIRN_DISTANCES.has(distance)) return null;
@@ -398,33 +417,37 @@ function validatePayload(
 /** Validates and canonicalizes a `POST /_/w/:ringKey/ops` submission (strict MP2, zero free text). */
 export function checkWorldOpInput(data: unknown): Check<ValidatedWorldOpInput> {
   if (!isPlainObj(data)) return { ok: false, error: 'op body must be an object' };
-  const rs = parseRegionCoord(data.rs);
-  const ru = parseRegionCoord(data.ru);
+  const rs = parseRegionCoord(own(data, 'rs'));
+  const ru = parseRegionCoord(own(data, 'ru'));
   if (rs === null || ru === null) return { ok: false, error: 'rs or ru invalid' };
-  if (!isWorldOpKind(data.kind)) return { ok: false, error: 'kind invalid' };
-  if (typeof data.action !== 'string' || !ID_RE.test(data.action)) {
+  const kind = own(data, 'kind');
+  if (!isWorldOpKind(kind)) return { ok: false, error: 'kind invalid' };
+  const action = own(data, 'action');
+  if (typeof action !== 'string' || !ID_RE.test(action)) {
     return { ok: false, error: 'action invalid' };
   }
-  const entityId = parseAuthorId(data.entityId);
+  const entityId = parseAuthorId(own(data, 'entityId'));
   if (!entityId) return { ok: false, error: 'entityId invalid' };
-  const clientOpId = parseAuthorId(data.clientOpId);
+  const clientOpId = parseAuthorId(own(data, 'clientOpId'));
   if (!clientOpId) return { ok: false, error: 'clientOpId invalid' };
-  const authorId = parseAuthorId(data.authorId);
+  const authorId = parseAuthorId(own(data, 'authorId'));
   if (!authorId) return { ok: false, error: 'authorId invalid' };
-  if (typeof data.authorKind !== 'string' || !AUTHOR_KIND_SET.has(data.authorKind)) {
+  const rawAuthorKind = own(data, 'authorKind');
+  if (typeof rawAuthorKind !== 'string' || !AUTHOR_KIND_SET.has(rawAuthorKind)) {
     return { ok: false, error: 'authorKind invalid' };
   }
-  const authorKind = data.authorKind as WorldAuthorKind;
-  if (authorKind === 'agent' && !authorId.startsWith('agent:')) {
-    return { ok: false, error: 'agent authorId must start with "agent:"' };
+  const authorKind = rawAuthorKind as WorldAuthorKind;
+  if (authorKind === 'agent' && !AGENT_ID_RE.test(authorId)) {
+    return { ok: false, error: 'agent authorId must match "agent:<provider>:<slug>"' };
   }
   if (authorKind === 'human' && authorId.toLowerCase().startsWith('agent:')) {
     return { ok: false, error: 'human authorId cannot use "agent:" prefix' };
   }
-  if (!isFiniteNum(data.simTimeS) || data.simTimeS < 0 || data.simTimeS > 1e12) {
+  const simTimeS = own(data, 'simTimeS');
+  if (!isFiniteNum(simTimeS) || simTimeS < 0 || simTimeS > 1e12) {
     return { ok: false, error: 'simTimeS invalid' };
   }
-  const checkedPayload = validatePayload(data.kind, data.action, data.payload);
+  const checkedPayload = validatePayload(kind, action, own(data, 'payload'));
   if (!checkedPayload.ok) return checkedPayload;
 
   return {
@@ -432,13 +455,13 @@ export function checkWorldOpInput(data: unknown): Check<ValidatedWorldOpInput> {
     value: {
       rs,
       ru,
-      kind: data.kind,
-      action: data.action,
+      kind,
+      action,
       entityId,
       clientOpId,
       authorId,
       authorKind,
-      simTimeS: data.simTimeS === 0 ? 0 : data.simTimeS,
+      simTimeS: normZero(simTimeS),
       payload: checkedPayload.value.payload,
       isCreateAction: checkedPayload.value.isCreateAction,
     },

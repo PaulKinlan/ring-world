@@ -15,6 +15,8 @@ const MAX_MESSAGE = 1024;
 const MAX_STACK = 8192;
 const MAX_DATA = 4096;
 const MAX_CACHED_ORIGINS = 4;
+const UTF8_ENCODER = new TextEncoder();
+const FORBIDDEN_COL_NAMES = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
 /** Isolate-scoped LRU source-map stores keyed by ASSETS binding and request origin. */
 const mapStores = new WeakMap<Fetcher, Map<string, SourceMapStore>>();
@@ -179,7 +181,7 @@ export async function planBatch(
   return { rows, analytics };
 }
 
-/** JSON of `value`, or a valid marker object when it is longer than `max`. */
+/** JSON of `value`, or a valid marker object when its UTF-8 encoding exceeds `max` bytes. */
 function boundedJson(value: unknown, max: number): string {
   let text: string | undefined;
   try {
@@ -188,14 +190,15 @@ function boundedJson(value: unknown, max: number): string {
     return JSON.stringify({ truncated: true, unserializable: true });
   }
   if (text === undefined) return 'null';
-  return text.length > max ? JSON.stringify({ truncated: true, length: text.length }) : text;
+  const byteLength = UTF8_ENCODER.encode(text).byteLength;
+  return byteLength > max ? JSON.stringify({ truncated: true, length: byteLength }) : text;
 }
 
 /** Analytics Engine indexes are at most 96 bytes: long names are replaced by a hash. */
 const MAX_INDEX_BYTES = 96;
 export async function analyticsIndex(name: string): Promise<string> {
   const safe = typeof name === 'string' ? name : '';
-  if (new TextEncoder().encode(safe).byteLength <= MAX_INDEX_BYTES) return safe;
+  if (UTF8_ENCODER.encode(safe).byteLength <= MAX_INDEX_BYTES) return safe;
   return `#${await shortHash(safe, 32)}`;
 }
 
@@ -233,7 +236,7 @@ export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
     throw new RangeError(`insertStatement: row for "${row.table}" has no columns`);
   }
   for (const col of cols) {
-    if (!IDENTIFIER_RE.test(col)) {
+    if (!IDENTIFIER_RE.test(col) || FORBIDDEN_COL_NAMES.has(col)) {
       throw new RangeError(`insertStatement: invalid column "${col}"`);
     }
   }
@@ -247,7 +250,9 @@ export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
       ' resolved_stack = COALESCE(excluded.resolved_stack, errors.resolved_stack),' +
       ' session = excluded.session, thread = excluded.thread';
   }
-  return db.prepare(sql).bind(...cols.map((c) => row.values[c] ?? null));
+  return db
+    .prepare(sql)
+    .bind(...cols.map((c) => (Object.hasOwn(row.values, c) ? (row.values[c] ?? null) : null)));
 }
 
 /** Rows that agents watch in `wrangler dev` output, printed as one JSON line each. */
@@ -262,6 +267,10 @@ export function devLog(rows: Row[]): void {
 export async function handleObs(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
   if (hasOptedOut(request)) return noContent();
+  const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
+  if (ct !== 'application/json') {
+    return json({ error: 'unsupported content type' }, 415);
+  }
   let text: string;
   try {
     text = await readLimited(request, OBS_MAX_BATCH_BYTES);

@@ -177,5 +177,44 @@ describe('planBatch privacy and limits', () => {
     });
     const res = await handleObs(req, env);
     expect(res.status).toBe(204);
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+
+    // Non-JSON Content-Type rejected with 415 + no-store + nosniff.
+    const badCt = await handleObs(
+      new Request('https://arcward.test/_/obs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: '{}',
+      }),
+      env,
+    );
+    expect(badCt.status).toBe(415);
+    expect(badCt.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(badCt.headers.get('Cache-Control')).toBe('no-store');
+
+    // Multibyte UTF-8 event payload (>4096 UTF-8 bytes despite <=4096 UTF-16 code units) is truncated cleanly.
+    const utf8Plan = await planBatch(
+      batch([{ k: 'event', n: 'utf8', th: 'main', t: 1, d: { s: '€'.repeat(1_500) } }]),
+      'dev',
+      1,
+    );
+    const utf8Data = JSON.parse(String(utf8Plan.rows[0]?.values.data_json)) as {
+      truncated?: boolean;
+      length?: number;
+    };
+    expect(utf8Data.truncated).toBe(true);
+    expect(utf8Data.length).toBeGreaterThan(4096);
+
+    // Prototype-polluting column identifiers are rejected by insertStatement.
+    expect(() =>
+      insertStatement(fakeDb, {
+        table: 'events',
+        values: Object.defineProperty({}, '__proto__', { value: 'x', enumerable: true }),
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      insertStatement(fakeDb, { table: 'events', values: { constructor: 'x' } }),
+    ).toThrow(RangeError);
   });
 });
