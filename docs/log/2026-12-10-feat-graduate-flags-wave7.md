@@ -1,0 +1,50 @@
+# 2026-12-10 — Flag Graduation Wave 7: Ring-Native Travel Mechanics
+
+- **Author:** `[antigravity opus-5.5-high]` (`worldgen-terrain`)
+- **Branch:** `antigravity/feat-graduate-flags-wave7` (off `origin/main` `c6667ebad`)
+- **Decision:** `2026-12-09-graduate-flags-to-core-with-options` (Paul: "I don't want so much to be behind flags. I want them in core").
+
+## What changed
+
+Three travel-mechanic flags are now `defaultEnabled: true` (`251 flags, 51 -> 54 on by default`):
+
+| Flag | Toggle | Preview |
+| --- | --- | --- |
+| `coriolis-hops` | `Alt+Shift+\` | `Alt+Shift+-` hop preview |
+| `rim-ascender` | `Alt+Shift+'` | ``Alt+Shift+` `` 3-phase preview |
+| `hydro-skimmer` | `Alt+Shift+Home` | `Alt+Shift+/` skim preview |
+
+### Hidden until the hotkey on a default boot
+
+The coordinator's brief (`#11685`) assumed all five candidates were dormant at boot. Reading the code showed none were (`#11694`):
+
+- `coriolis-hops`, `rim-ascender` and `hydro-skimmer` started with `let visible = true`. Their first `sampleNow()` dispatched `{ active: true, visible: true }`, and `mountUi` → `discoverPanels()` (`packages/ui/src/mount.ts:75`) mounts every `@arcward/ui` panel, so each gauge appeared as soon as its flag attached. Their browser tests (`coriolis-hops.browser.test.ts:33`, `rim-ascender.browser.test.ts:28`) assert exactly that.
+- `audio-compass` mounts a visible `.aw-ac-pill` launcher (`boot.ts:808-826`). `photo-studio` appends a visible `Photo Studio · Alt+Shift+9` trigger to `body` (`boot.ts:1094-1123`). Both were left out of this wave.
+
+The fix is small and changes nothing for existing users:
+
+- Each of the three `attach*` functions takes a new `initialVisible?: boolean` option, defaulting to `true`. Explicit callers and the existing tests behave as before.
+- Each flag file passes `initialVisible: isExplicitFlag(app, NAME)`, which checks `app.address.flags` (the link's own `?flags=`). On a default boot the gauge starts hidden and the toggle or preview hotkey reveals it. A `?flags=<name>` link still shows it straight away.
+
+The 10 Hz sampling loop still runs on default boots (`sampleNow` measures `0.0009–0.0018 ms`/call). Gating it on `visible` is a possible follow-up.
+
+## Files
+
+- `apps/web/src/flags/{coriolis-hops,rim-ascender,hydro-skimmer}.ts`: `defaultEnabled: true` + `initialVisible`
+- `apps/web/src/{coriolis-hops,rim-ascender,hydro-skimmer}/boot.ts`: `initialVisible` option
+- `apps/web/src/{coriolis-hops,rim-ascender,hydro-skimmer}/*.test.ts`: `defaultEnabled` assertions flipped from `undefined` to `true`
+- `apps/web/src/flags/core-graduation-w7.test.ts` (new):
+  - registration, lazy `import()` and no eager heavy imports;
+  - default activation plus `no-`/`-` opt-outs;
+  - `initialVisible: false` hidden → toggle → visible, while the default stays visible;
+  - zero `/r/` fetches, with `vi.dynamicImportSettled()` in `afterEach` and before the assertion (`#4723` pattern).
+- `README.md`: regenerated with `pnpm --filter @arcward/web run flags:doc` (`251 flags, 54 on by default.`)
+
+## Pending
+
+- **Options Drawer (`PR #4728`):** after `#4728` lands, its anti-drift test requires `defaultOn: true` for these three entries in `apps/web/src/options-drawer/preferences.ts` (`L317-340`). I will merge `origin/main` and flip them on my `[gpu-lock]` turn.
+
+## Checks
+
+- `vitest --project node` on `core-graduation-w7` + `coriolis-hops` + `rim-ascender` + `hydro-skimmer`: `4/4` files, `19/19` tests pass.
+- `pnpm check --browser=none`: passed in `17 s` (`17/17` repo checks; `@arcward/web` lint, typecheck, build, node `269/269` files / `1,531/1,531` tests).

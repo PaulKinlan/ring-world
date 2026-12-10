@@ -163,10 +163,10 @@ function createStubHost() {
 }
 
 describe('?flags=rim-ascender live web bridge (Refs #173 Mechanic #3)', () => {
-  it('registers lazily without touching bare `/` defaults and cancels cleanly if stopped mid-load', async () => {
+  it('registers lazily as a core default-on flag (Wave 7) outside SKELETON_DEFAULT_FLAGS and cancels cleanly if stopped mid-load', async () => {
     expect(rimAscenderFlag.name).toBe(RIM_ASCENDER_FLAG);
     expect(rimAscenderFlag.task).toBe('sim-rim-ascender');
-    expect(rimAscenderFlag.defaultEnabled).toBeUndefined();
+    expect(rimAscenderFlag.defaultEnabled).toBe(true);
     expect(rimAscenderFlag.configure).toBeUndefined();
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(RIM_ASCENDER_FLAG);
     expect(allFlags().some((f) => f.name === RIM_ASCENDER_FLAG)).toBe(true);
