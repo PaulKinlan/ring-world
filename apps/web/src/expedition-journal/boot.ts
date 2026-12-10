@@ -539,24 +539,46 @@ body:has(.aw-ui.aw-clean) .aw-ej-host,
   }
 }
 @media (forced-colors: active) {
-  .aw-ej-trigger,
   dialog.aw-ej-dialog,
   .aw-ej-stat,
   .aw-ej-milestone,
-  .aw-ej-entry-item,
-  .aw-ej-stamp-chip,
+  .aw-ej-entry-item {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid ButtonBorder;
+  }
+  .aw-ej-stamp-chip {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+  }
   dialog.aw-ej-dialog input.aw-ej-note-input,
-  dialog.aw-ej-dialog input.aw-ej-search-input,
+  dialog.aw-ej-dialog input.aw-ej-search-input {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border: 1px solid ButtonText;
+  }
+  .aw-ej-trigger,
+  .aw-ej-trigger:hover,
   dialog.aw-ej-dialog button.aw-ej-search-clear,
+  dialog.aw-ej-dialog button.aw-ej-search-clear:hover,
   dialog.aw-ej-dialog button.aw-ej-filter-btn,
   dialog.aw-ej-dialog button.aw-ej-pin-btn,
   dialog.aw-ej-dialog button.aw-ej-del-btn,
   dialog.aw-ej-dialog button.aw-ej-log-btn,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:hover,
   dialog.aw-ej-dialog button.aw-ej-copy-log-btn,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:hover,
   .aw-ej-primary,
+  .aw-ej-primary:hover,
   .aw-ej-secondary,
-  .aw-ej-close {
+  .aw-ej-secondary:hover,
+  .aw-ej-close,
+  .aw-ej-close:hover {
     forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
     border: 1px solid ButtonText;
   }
   dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"],
@@ -564,6 +586,21 @@ body:has(.aw-ui.aw-clean) .aw-ej-host,
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-ej-trigger:focus-visible,
+  dialog.aw-ej-dialog input.aw-ej-note-input:focus-visible,
+  dialog.aw-ej-dialog input.aw-ej-search-input:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-search-clear:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:focus-visible,
+  .aw-ej-primary:focus-visible,
+  .aw-ej-secondary:focus-visible,
+  .aw-ej-close:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
