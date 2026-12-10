@@ -651,7 +651,9 @@ export function stepCapsule(
       const R = spin.radiusM;
       const omega = spin.omegaRadS;
       const gScale =
-        spin.gravityScale !== undefined && Number.isFinite(spin.gravityScale) && spin.gravityScale > 0
+        spin.gravityScale !== undefined &&
+        Number.isFinite(spin.gravityScale) &&
+        spin.gravityScale > 0
           ? spin.gravityScale
           : 1;
       // The frame's acceleration with the at-rest (centrifugal) radial part scaled by `gScale`.
