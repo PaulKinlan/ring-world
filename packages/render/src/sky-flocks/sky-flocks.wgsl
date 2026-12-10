@@ -13,9 +13,22 @@
 
 struct SkyFlocksParams {
   // x: animTimeS (wrapped), y: motionScale (0 when reducedMotion, 1 otherwise),
-  // z: drawDistanceM, w: reserved
+  // z: drawDistanceM, w: hdrCap (hue-preserving linear radiance cap)
   config: vec4<f32>,
 };
+
+const SF_HDR_CAP: f32 = 2.2;
+
+fn clampSkyFlockHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(SF_HDR_CAP, capIn, capIn == capIn && capIn > 0.0);
+  let r = select(0.0, rgb.x, rgb.x == rgb.x && rgb.x > 0.0);
+  let g = select(0.0, rgb.y, rgb.y == rgb.y && rgb.y > 0.0);
+  let b = select(0.0, rgb.z, rgb.z == rgb.z && rgb.z > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = select(1.0, cap / peak, peak > cap);
+  return clean * scale;
+}
 
 struct SkyBirdInstance {
   // xyz: camera-relative tangent ds, du, absH (m); w: wingspanM
@@ -166,7 +179,11 @@ fn vsSkyBird(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.03, 0.045, 0.075));
   let groundBounce = vec3<f32>(0.085, 0.075, 0.058) * (0.30 + 0.70 * sunVis);
   let hemi = mix(groundBounce, skyCol, upFactor);
-  let color = max(albedo * hemi + direct, vec3<f32>(0.0));
+  let color = clamp(
+    clampSkyFlockHdr(albedo * hemi + direct, sfParams.config.w),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
 
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.colorFade = sfvec4(sfvec3(color), sff16(distFade));

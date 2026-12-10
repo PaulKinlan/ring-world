@@ -28,6 +28,7 @@ import {
   SKY_FLOCK_DEFAULT_DRAW_DIST_M,
   SKY_FLOCK_MAX_BIRDS,
   SKY_FLOCKS_FLAG,
+  SKY_FLOCKS_HDR_CAP,
   SKY_FLOCKS_PASS_ORDER,
   type SkyFlockGroundSampler,
   type SkyFlocksPassStats,
@@ -37,6 +38,12 @@ import skyFlocksBodyWgsl from './sky-flocks.wgsl?raw';
 
 /** Feature flag gating high-altitude soaring thermal bird flocks (`?flags=sky-flocks`). */
 export const flag = SKY_FLOCKS_FLAG;
+export { SKY_FLOCKS_HDR_CAP, SKY_FLOCKS_PASS_ORDER };
+
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
 
 const SF_F32_ALIASES = [
   'alias sff16 = f32;',
@@ -66,18 +73,34 @@ export function buildSkyFlocksShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+/** Full composed WGSL shader sources (`f32` fallback and `shader-f16` variant exported for unit/browser inspection). */
 export const SKY_FLOCKS_SHADER_WGSL = buildSkyFlocksShaderWgsl(false);
+export const SKY_FLOCKS_SHADER_F16_WGSL = buildSkyFlocksShaderWgsl(true);
 
 const SF_PARAMS_BYTES = 16;
+// Numeric WebGPU bitflag constants so Node mock-device tests need zero global stubs.
+const SHADER_STAGE_VERTEX = 0x1;
+const BUFFER_USAGE_COPY_DST = 0x0008;
+const BUFFER_USAGE_INDEX = 0x0010;
+const BUFFER_USAGE_VERTEX = 0x0020;
+const BUFFER_USAGE_UNIFORM = 0x0040;
+const BUFFER_USAGE_STORAGE = 0x0080;
 
 export interface SkyFlocksDebugOverride {
   readonly sunVisible?: number;
 }
 
+export interface SkyFlocksPassOptions {
+  enabled?: boolean;
+  reducedMotion?: boolean;
+  drawDistanceM?: number;
+  groundSampler?: SkyFlockGroundSampler | null;
+}
+
 export class SkyFlocksPass implements RenderPass {
   readonly name = 'sky-flocks';
   readonly order = SKY_FLOCKS_PASS_ORDER;
+  lastUsedF16 = false;
 
   readonly stats: SkyFlocksPassStats = {
     lastVisibleCount: 0,
@@ -89,6 +112,7 @@ export class SkyFlocksPass implements RenderPass {
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -125,12 +149,32 @@ export class SkyFlocksPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts?: SkyFlocksPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.drawDistanceM !== undefined) this.setDrawDistanceM(opts.drawDistanceM);
+    if (opts?.groundSampler !== undefined) this.setGroundSampler(opts.groundSampler);
     this.#passDesc = {
       label: 'sky-flocks',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get drawDistanceM(): number {
+    return this.#drawDistanceM;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   /** Enables or disables soaring flock rendering (0-draw fast-skip when disabled). */
@@ -177,11 +221,10 @@ export class SkyFlocksPass implements RenderPass {
 
     try {
       const mesh = buildSkyBirdMesh();
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const hasF16 = deviceHasShaderF16(device);
       const module = device.createShaderModule({
         label: 'sky-flocks',
-        code: hasF16 ? buildSkyFlocksShaderWgsl(true) : SKY_FLOCKS_SHADER_WGSL,
+        code: hasF16 ? SKY_FLOCKS_SHADER_F16_WGSL : SKY_FLOCKS_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -189,17 +232,17 @@ export class SkyFlocksPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -264,27 +307,27 @@ export class SkyFlocksPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'sky-flocks-vertices',
         size: mesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, mesh.vertices as Float32Array<ArrayBuffer>);
 
       indexBuffer = device.createBuffer({
         label: 'sky-flocks-indices',
         size: mesh.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(indexBuffer, 0, mesh.indices as Uint32Array<ArrayBuffer>);
 
       instanceBuffer = device.createBuffer({
         label: 'sky-flocks-instances',
         size: SKY_FLOCK_MAX_BIRDS * SKY_BIRD_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'sky-flocks-params',
         size: SF_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -304,6 +347,7 @@ export class SkyFlocksPass implements RenderPass {
       this.#indexCount = mesh.indices.length;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
@@ -328,6 +372,7 @@ export class SkyFlocksPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.lastUsedF16 = false;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'disabled';
@@ -335,8 +380,15 @@ export class SkyFlocksPass implements RenderPass {
     }
 
     const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.encoder && shared?.hasDepth && hifiCtx.prepassRan !== true);
+    const shared = hifiCtx?.sharedColorPass;
+    // Depth-writing pass (`depthWriteEnabled: true`) must NOT coalesce into a read-only depth pass.
+    const coalesced = Boolean(
+      shared?.encoder &&
+        shared?.hasDepth &&
+        shared.hasReadOnlyDepth !== true &&
+        hifiCtx.prepassRan !== true,
+    );
+    const ring = this.#ring ?? ctx?.ring ?? null;
 
     if (
       this.#destroyed ||
@@ -349,7 +401,8 @@ export class SkyFlocksPass implements RenderPass {
       this.#indexCount <= 0 ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring ||
+      !ring ||
+      !ctx?.view ||
       !ctx.frameUniforms ||
       (!coalesced &&
         (!ctx.colorView ||
@@ -371,7 +424,6 @@ export class SkyFlocksPass implements RenderPass {
       return;
     }
 
-    const ring = this.#ring;
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
@@ -420,16 +472,17 @@ export class SkyFlocksPass implements RenderPass {
     const animTime = Math.fround(this.#reducedMotion ? 0 : safeTimeS % 1024);
     const motionScale = this.#reducedMotion ? 0 : 1;
     const drawDist = Math.fround(this.#drawDistanceM);
+    const hdrCap = Math.fround(SKY_FLOCKS_HDR_CAP);
     if (
       this.#paramsData[0] !== animTime ||
       this.#paramsData[1] !== motionScale ||
       this.#paramsData[2] !== drawDist ||
-      this.#paramsData[3] !== 0
+      this.#paramsData[3] !== hdrCap
     ) {
       this.#paramsData[0] = animTime;
       this.#paramsData[1] = motionScale;
       this.#paramsData[2] = drawDist;
-      this.#paramsData[3] = 0;
+      this.#paramsData[3] = hdrCap;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
@@ -504,11 +557,14 @@ export class SkyFlocksPass implements RenderPass {
     this.stats.lastDrawCalls = 1;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
+    this.lastUsedF16 = this.#usingF16;
   }
 
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
     this.#device = null;
     this.#pipeline = null;
     this.#opaquePipeline = null;
@@ -539,5 +595,10 @@ export class SkyFlocksPass implements RenderPass {
   }
 }
 
-const factory: RenderPassFactory = () => new SkyFlocksPass();
-export default factory;
+export function createSkyFlocksPass(opts?: SkyFlocksPassOptions): SkyFlocksPass {
+  return new SkyFlocksPass(opts);
+}
+
+const _factoryCheck: RenderPassFactory = createSkyFlocksPass;
+void _factoryCheck;
+export default createSkyFlocksPass;

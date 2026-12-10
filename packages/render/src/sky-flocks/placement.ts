@@ -3,14 +3,23 @@
 // of articulated soaring birds (40..700 m AGL, visible to 2.0 km) above sunlit cliffs, coastal
 // bays, and O'Neill cylinder valleys. Wrap-safe across s = 0 / C, zero per-frame allocations,
 // O'Neill radius & Option B window-strip safe, and strict 0-draw fast-skip at night / vacuum.
-import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 export const SKY_FLOCKS_FLAG = 'sky-flocks';
 /** Runs after hero-landmarks (234), before groundcover (240) & sceneCopy (270). */
 export const SKY_FLOCKS_PASS_ORDER = PASS_ORDER.trees + 18; // 238
+/** Hue-preserving linear HDR radiance cap for sunlit soaring plumage. */
+export const SKY_FLOCKS_HDR_CAP = 2.2;
 
 export const SKY_FLOCK_CELL_M = 640;
 export const SKY_FLOCK_DEFAULT_DRAW_DIST_M = 2_000;
@@ -114,6 +123,67 @@ export function skyFlocksSkipReason(
   return 'none';
 }
 
+/**
+ * Normalizes O'Neill Option B land+window pair count for soaring flocks:
+ * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) -> `0`
+ * - Explicit Option B (`bands >= 2`, even `6` -> `3`, odd `3` -> `3`) -> `windowBandPairCount(ring)`
+ * - Defaulted Option B (`ends === 'caps'`, `generator === 'oneill-banded-v1'`, omitted/non-finite `bands`) -> `3` (`3L+3W`).
+ */
+export function skyFlocksOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicitPairs = windowBandPairCount(ring);
+  if (explicitPairs > 0) return explicitPairs;
+  if (
+    ring.generator === 'oneill-banded-v1' &&
+    (ring.bands === undefined || !Number.isFinite(ring.bands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isSNormInOptionBWindow(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  return floorMod(f * pairs, 1) >= 0.5;
+}
+
+/**
+ * True when `worldS` falls inside an O'Neill Option B glass window strip (or within `marginM`
+ * of a window/land seam), including defaulted `oneill-banded-v1` rings with omitted `bands`.
+ */
+export function isSkyFlockInOneillWindow(
+  ring: RingSpec | null | undefined,
+  worldS: number,
+  marginM = 0,
+): boolean {
+  const C = ring?.circumferenceM ?? 0;
+  if (!ring || !Number.isFinite(C) || C <= 0 || !Number.isFinite(worldS)) return true;
+  const pairs = skyFlocksOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const sNorm = floorMod(worldS, C) / C;
+  if (isSNormInOptionBWindow(pairs, sNorm)) return true;
+  if (Number.isFinite(marginM) && marginM > 0) {
+    const dNorm = marginM / C;
+    if (
+      isSNormInOptionBWindow(pairs, sNorm + dNorm) ||
+      isSNormInOptionBWindow(pairs, sNorm - dNorm)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Multi-tile `RingPos` helper resolving `absS(pos)` across `ts0 * TILE_BASE_M + s`. */
+export function isSkyFlockPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+  marginM = 0,
+): boolean {
+  return isSkyFlockInOneillWindow(ring, absS(pos), marginM);
+}
+
 // Crisp naturalistic sunlit plumage palettes (linear RGB: seabird ivory, cliff-hawk slate, ochre kite).
 const PLUMAGE_PALETTES: readonly (readonly [number, number, number])[] = [
   [0.54, 0.52, 0.48], // oceanic albatross ivory-grey
@@ -201,8 +271,9 @@ export function packSkyFlocksInto(
       const centerU = (cu + 0.15 + jy * 0.7) * SKY_FLOCK_CELL_M;
       if (Math.abs(centerU) > halfSafeW) continue;
 
-      // Skip O'Neill Option B glass window strips so birds thermal over warm sunlit land strips.
-      if (isOneillWindowStrip(ring, centerS / C)) continue;
+      // Skip O'Neill Option B glass window strips (including defaulted `oneill-banded-v1` & seam margin)
+      // so birds thermal over warm sunlit land strips.
+      if (isSkyFlockInOneillWindow(ring, centerS, 48)) continue;
 
       const cTs0 = Math.floor(centerS / TILE_BASE_M);
       const cS = centerS - cTs0 * TILE_BASE_M;
@@ -247,7 +318,10 @@ export function packSkyFlocksInto(
         // Spread birds loosely around the rising helical thermal column.
         const theta = flockPhase + u1 * Math.PI * 2 + safeTime * omega;
         const r = flockRadiusM * (0.55 + 0.6 * u2);
-        const birdDs = cDs + Math.cos(theta) * r;
+        const cosOffset = Math.cos(theta) * r;
+        const birdS = floorMod(centerS + cosOffset, C);
+        if (isSkyFlockInOneillWindow(ring, birdS, 12)) continue;
+        const birdDs = cDs + cosOffset;
         const birdDu = cDu + Math.sin(theta) * r;
         const climbWave = Math.sin(theta * 0.5 + u3 * 6.2831853) * 14.0;
         const birdH = Math.min(
