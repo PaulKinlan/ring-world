@@ -1353,11 +1353,12 @@ describe('ModelPass PBR material realism polish (WebGPU)', () => {
   });
 
   it('compiles MODEL_SHADER_F16_WGSL and matches f32 ModelPass output across close + distant macro tiers (#736)', async (t) => {
-    const adapter = await navigator.gpu?.requestAdapter();
-    if (!adapter) return t.skip();
-    if (!adapter.features.has('shader-f16')) return t.skip();
+    const probe = await navigator.gpu?.requestAdapter();
+    if (!probe || !probe.features.has('shader-f16')) return t.skip();
 
     const renderMode = async (enableF16: boolean) => {
+      const adapter = await navigator.gpu?.requestAdapter();
+      if (!adapter) throw new Error('WebGPU adapter unavailable');
       const device = await adapter.requestDevice({
         requiredFeatures: enableF16 ? ['shader-f16'] : [],
       });

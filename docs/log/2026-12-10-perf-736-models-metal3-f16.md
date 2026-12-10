@@ -40,5 +40,8 @@ Expanded Apple Metal 3 `shader-f16` (`f16`) precision coverage across the instan
   - `@arcward/render:typecheck`: clean (`0` errors).
   - Targeted Node tests (`--project node --repeats 10`): `3/3` files (`material.test.ts`, `model.wgsl.test.ts`, `pass.test.ts`), `48/48` tests passed (`516 ms`).
   - `pnpm check --browser=none`: passed in `25 s` (`17/17` repo checks, `@arcward/render:lint` `1136` files, `@arcward/render:typecheck`, `@arcward/render:test:node`, `@arcward/web:test:node` `263/263` / `1503/1503`, `@arcward/web:build`).
-- **Real Apple Metal 3 GPU verification (pending `[gpu-lock]`):**
-  - Targeted `chromium-isolated` browser parity & perf tests (`material.browser.test.ts`, `pass.browser.test.ts`) + full uncached `pnpm check` will run once `[gpu-lock]` is acquired.
+- **Real Apple Metal 3 GPU verification (passed):**
+  - Targeted `chromium-isolated` WebGPU browser tests (`material.browser.test.ts`, `pass.browser.test.ts`): **`2/2` files, `18/18` tests passed in `2.50 s`** (`0` uncaptured GPU errors, `f16=true`):
+    - `material.browser.test.ts` (`4/4` in `67 ms`): `modelMaterialWgsl(0, 0, { useF16: true })` compiled with `0` errors and matched `f32` across all 8 roles x 4 conditions x 3 provinces (`maxDiff < 0.015`).
+    - `pass.browser.test.ts` (`14/14` in `1346 ms`): `MODEL_SHADER_F16_WGSL` compiled with `0` errors and matched `f32` `ModelPass` across close (`5 m`) and distant macro (`120 m`) tiers (`meanDiff < 0.006`, `maxDiff < 0.04`); prepass equal-depth parity `eqMaxDiff=0.00e+0`; extreme `1e6` + `NaN`/`+Inf` star radiance 100% finite with warm hue preserved `<= 3.2`; Metal 3 `gpu.models` (`64` mixed PBR instances): **`1080p p50=0.7719 ms p95=0.7876 ms`**, **`1440p p50=1.2018 ms p95=1.2171 ms`**.
+  - Full `pnpm check` on merged `HEAD`: running next.
