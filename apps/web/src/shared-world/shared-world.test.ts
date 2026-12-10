@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachSharedWorldSync, SHARED_WORLD_SYNC_EVENT } from './boot.ts';
 import { createSharedWorldSyncClient, type SharedWorldRejectedOp } from './client.ts';
-import { createSharedWorldStoreBridge } from './store-bridge.ts';
+import {
+  createSharedWorldStoreBridge,
+  type SharedWorldOptimisticRollback,
+} from './store-bridge.ts';
 import {
   isSharedWorldPathname,
   neighborRegionCoords,
@@ -12,6 +15,7 @@ import {
   SHARED_WORLD_REGION_EDGE_M,
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
+  type SharedWorldRegionHandoffEvent,
   type SharedWorldSyncStatus,
 } from './types.ts';
 
@@ -818,6 +822,227 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
     expect(echoLog.get('local-es1')).toBeNull();
     expect(markingLog.get('local-m1')).toBeUndefined();
     expect(cairnLog.get('local-c2')).toBeNull();
+
+    bridge.stop();
+    client.stop();
+  });
+
+  it('triggers eager multi-region handoff pulls, prunes distant cursors, and handles in-flight resyncs across s = 0 / C', async () => {
+    const pulledRegions: string[] = [];
+    const handoffs: SharedWorldRegionHandoffEvent[] = [];
+    const gateHold: { release: (() => void) | null } = { release: null };
+    let firstPullGate: Promise<void> | null = new Promise<void>((resolve) => {
+      gateHold.release = resolve;
+    });
+
+    const fetchMock: typeof fetch = async (input) => {
+      const u = new URL(String(input));
+      const m = u.pathname.match(/\/region\/(-?\d+)\/(-?\d+)$/);
+      const rs = Number(m?.[1] ?? 0);
+      const ru = Number(m?.[2] ?? 0);
+      pulledRegions.push(`${rs}:${ru}`);
+      if (firstPullGate && rs === 0 && ru === 0) {
+        const gate = firstPullGate;
+        firstPullGate = null;
+        await gate;
+      }
+      return new Response(
+        JSON.stringify({
+          ringKey: 'amber-hollow',
+          region: { rs, ru, edgeM: SHARED_WORLD_REGION_EDGE_M },
+          since: 0,
+          nextSeq: 1,
+          hasMore: false,
+          ops: [],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      maxTrackedCursors: 4,
+      pollIntervalMs: 60_000,
+      fetchFn: fetchMock,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+      onRegionHandoff: (ev) => handoffs.push(ev),
+    });
+
+    // Initial position in region (0, 0) center — no handoff yet.
+    client.setPosition(makePos(1000, 1000));
+    expect(handoffs).toHaveLength(0);
+
+    // Start client -> kicks off initial pull for (0, 0), paused at gate.
+    client.start();
+    // While initial pull is in-flight, step near the s = 0 / C wrap border (rs=0 + neighbor rs=127)!
+    client.setPosition(makePos(50, 1000));
+    expect(handoffs).toHaveLength(1);
+    expect(handoffs[0]?.enteredRegions).toEqual([{ rs: 127, ru: 0 }]);
+
+    // Release gate -> in-flight syncNow drains pending handoff resync and pulls (127:0) automatically!
+    gateHold.release?.();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(pulledRegions).toContain('127:0');
+    expect(client.telemetry().handoffCount).toBe(1);
+
+    // Traverse 6 distinct regions -> trackedCursors stays strictly bounded <= maxTrackedCursors (4).
+    for (let idx = 1; idx <= 6; idx++) {
+      client.setPosition(makePos(idx * 2048 + 1000, 1000));
+      await client.syncNow();
+    }
+    expect(client.telemetry().trackedCursors).toBeLessThanOrEqual(4);
+    expect(client.status().activeRegions).toEqual([{ rs: 6, ru: 0 }]);
+
+    client.stop();
+  });
+
+  it('honors Retry-After, records retry/exhausted/evicted telemetry, and rolls back rejected optimistic store ops', async () => {
+    let clock = 50_000;
+    let retryHits = 0;
+    const rejected: SharedWorldRejectedOp[] = [];
+    const rollbacks: SharedWorldOptimisticRollback[] = [];
+
+    const fetchMock: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as SharedWorldOpSubmission;
+      if (body.entityId === 'cairn-403') {
+        return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 });
+      }
+      if (body.entityId === 'echo-exhaust') {
+        retryHits += 1;
+        return new Response(JSON.stringify({ error: 'busy' }), {
+          status: 429,
+          headers: { 'Retry-After': '3' },
+        });
+      }
+      if (body.entityId === 'mark-ok') {
+        return new Response(JSON.stringify({ ok: true, duplicate: false }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ error: 'retry' }), { status: 503 });
+    };
+
+    const cairnLog = new RingCairnLog('amber-hollow');
+    const echoLog = new RingEchoStoneLog('amber-hollow');
+    const markingLog = new RingMarkingLog('amber-hollow');
+    const cairnSave = vi.fn();
+    const echoSave = vi.fn();
+
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      maxPendingOps: 3,
+      maxAttempts: 2,
+      baseBackoffMs: 500,
+      fetchFn: fetchMock,
+      now: () => clock,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+      onOpRejected: (info) => rejected.push(info),
+    });
+
+    const bridge = createSharedWorldStoreBridge(client, {
+      circumferenceM: () => SMALL_CIRC_M,
+      authorId: 'guest:local-1',
+      cairns: { log: cairnLog, store: { save: cairnSave } },
+      echoStones: { log: echoLog, store: { save: echoSave } },
+      markings: { log: markingLog },
+      onRollback: (info) => rollbacks.push(info),
+    });
+
+    const pos = makePos(4200, 100);
+    const cEvict = cairnLog.applyPlace(
+      pos,
+      'trail',
+      VALID_PHRASE,
+      10,
+      SMALL_CIRC_M,
+      'guest:local-1',
+      'cairn-evict',
+      undefined,
+      false,
+    );
+    const cForbidden = cairnLog.applyPlace(
+      pos,
+      'trail',
+      VALID_PHRASE,
+      11,
+      SMALL_CIRC_M,
+      'guest:local-1',
+      'cairn-403',
+      undefined,
+      false,
+    );
+    const eExhaust = echoLog.applyPlace(
+      pos,
+      'crystal',
+      'welcome',
+      VALID_PHRASE,
+      12,
+      SMALL_CIRC_M,
+      'guest:local-1',
+      'echo-exhaust',
+      undefined,
+      false,
+    );
+    const mOk = markingLog.applyStamp(
+      pos,
+      [0, 1, 0],
+      [1, 0, 0],
+      0.5,
+      'glyph-star',
+      'ochre',
+      false,
+      13,
+      SMALL_CIRC_M,
+      'guest:local-1',
+      'mark-ok',
+    );
+
+    // Enqueue 4 ops into maxPendingOps=3 -> cairn-evict is evicted & immediately rolled back!
+    expect(bridge.pushCairnOp(cEvict.op)).toBe(true);
+    expect(bridge.pushCairnOp(cForbidden.op)).toBe(true);
+    expect(bridge.pushEchoStoneOp(eExhaust.op)).toBe(true);
+    expect(bridge.pushMarkingOp(mOk.op)).toBe(true);
+
+    expect(cairnLog.get('cairn-evict')).toBeNull();
+    expect(client.telemetry().evictedCount).toBe(1);
+    expect(rollbacks[0]?.kind).toBe('evicted');
+    expect(rollbacks[0]?.rolledBack).toBe(true);
+
+    // Flush 1: cairn-403 permanently rejected -> rolled back; echo-exhaust gets 429 Retry-After: 3s; mark-ok acked!
+    const f1 = await client.flushQueue();
+    expect(f1).toEqual({ sent: 1, failed: 2, remaining: 1 });
+    expect(cairnLog.get('cairn-403')).toBeNull();
+    expect(markingLog.get('mark-ok')?.stampId).toBe('glyph-star');
+    expect(client.telemetry().retryCount).toBe(1);
+    expect(client.telemetry().lastRetryDelayMs).toBe(3_000);
+    expect(bridge.pendingOptimisticCount()).toBe(1);
+
+    // After 1s (< Retry-After 3s), echo-exhaust is NOT retried yet.
+    clock += 1_000;
+    expect((await client.flushQueue()).failed).toBe(0);
+    expect(retryHits).toBe(1);
+
+    // After 3s total, 2nd attempt hits maxAttempts=2 -> exhausted & rolled back cleanly!
+    clock += 2_000;
+    const f2 = await client.flushQueue();
+    expect(f2).toEqual({ sent: 0, failed: 1, remaining: 0 });
+    expect(retryHits).toBe(2);
+    expect(echoLog.get('echo-exhaust')).toBeNull();
+    expect(echoSave).toHaveBeenCalledTimes(1);
+    expect(client.telemetry().exhaustedCount).toBe(1);
+    expect(client.telemetry().rejectedCount).toBe(3);
+    expect(client.telemetry().sentCount).toBe(1);
+    expect(bridge.rollbackCount()).toBe(3);
+    expect(bridge.pendingOptimisticCount()).toBe(0);
+    expect(rejected.map((r) => r.kind)).toEqual(['evicted', 'permanent', 'exhausted']);
 
     bridge.stop();
     client.stop();

@@ -54,14 +54,41 @@ export interface SharedWorldRegionPage {
   readonly ops: readonly SharedWorldOpRecord[];
 }
 
+export type SharedWorldRejectionKind = 'permanent' | 'exhausted' | 'evicted';
+
+export interface SharedWorldRegionHandoffEvent {
+  readonly ringKey: string;
+  readonly from: SharedWorldRegionCoord | null;
+  readonly to: SharedWorldRegionCoord;
+  readonly enteredRegions: readonly SharedWorldRegionCoord[];
+  readonly activeRegions: readonly SharedWorldRegionCoord[];
+  readonly handoffCount: number;
+}
+
+export interface SharedWorldSyncTelemetry {
+  readonly handoffCount: number;
+  readonly sentCount: number;
+  readonly retryCount: number;
+  readonly rejectedCount: number;
+  readonly exhaustedCount: number;
+  readonly evictedCount: number;
+  readonly lastRetryDelayMs: number;
+  readonly trackedCursors: number;
+}
+
 export interface SharedWorldSyncStatus {
   readonly active: boolean;
   readonly sharedMode: boolean;
   readonly ringKey: string;
   readonly region: SharedWorldRegionCoord | null;
+  readonly activeRegions: readonly SharedWorldRegionCoord[];
   readonly hideAgents: boolean;
   readonly pendingCount: number;
   readonly appliedCount: number;
+  readonly handoffCount: number;
+  readonly retryCount: number;
+  readonly rejectedCount: number;
+  readonly evictedCount: number;
   readonly online: boolean;
   readonly lastError: string | null;
 }

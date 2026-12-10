@@ -13,6 +13,7 @@ import {
   isSharedWorldPathname,
   type SharedWorldRegionCoord,
   type SharedWorldSyncStatus,
+  type SharedWorldSyncTelemetry,
 } from './types.ts';
 
 /** CustomEvent dispatched on `document` whenever shared-world sync status updates. */
@@ -29,6 +30,7 @@ export interface AttachSharedWorldSyncOptions
 export interface SharedWorldSyncController {
   readonly client: SharedWorldSyncClient;
   status(): SharedWorldSyncStatus;
+  telemetry(): SharedWorldSyncTelemetry;
   refreshPosition(): SharedWorldRegionCoord | null;
   setHideAgents(hide: boolean): void;
   syncNow(): Promise<{ sent: number; applied: number }>;
@@ -149,6 +151,7 @@ export function attachSharedWorldSync(
   return {
     client,
     status: () => client.status(),
+    telemetry: () => client.telemetry(),
     refreshPosition: () => {
       if (stopped) return null;
       return client.setPosition(readAppPos(app));
