@@ -22,6 +22,12 @@ During concurrent `pnpm check` runs on Apple Metal 3, two render browser tests h
 - `pnpm --filter @arcward/render exec vitest run --project node src/space-tethers/ src/sea-phosphor/`: PASS
 - `node --experimental-strip-types tools/check/src/cli.ts`: PASS (`17/17` repo checks)
 
-## Pending `[gpu-lock]` Check
+## Verification
 
-- Merge latest `origin/main` and run `pnpm install --frozen-lockfile --prefer-offline && pnpm check` under `[gpu-lock]`.
+- **Merged latest `origin/main` (`d3fb9b0ec`) + uncached `pnpm check` (`1b93ce0b4`, `pnpm install --frozen-lockfile --prefer-offline`):**
+  - `pnpm check passed on 1b93ce0b4 in 33 s`
+  - `repo checks`: `17/17` passed in `2.9 s`
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `13.0 s` (`@arcward/render:test:node` `294/294` files `2041/2041` tests, `@arcward/web:test:node` `253/253` files `1463/1463` tests)
+  - `@arcward/render:test:browser`: `177 passed | 1 skipped (178)` files, `525 passed | 1 skipped (526)` tests in `15.8 s` (`1` pre-existing skip in `src/models/material/screenshots.browser.test.ts`):
+    - `[space-tethers metal3 1080p] f16=true sw=false visible=24 p50=0.1186ms p95=0.1193ms (n=22)` (cap `1.2 ms`)
+    - `[sea-phosphor] gpu.sea-phosphor 1080p high (f16=true, sw=false, drawn=159, calls=1): p50=0.0662 ms p95=0.0745 ms (n=16)` (cap `2.0 ms`)
