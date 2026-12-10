@@ -13,7 +13,7 @@ import {
   type RingThermalsHudDetail,
 } from './types.ts';
 
-const CSS = `
+export const THERMALS_CSS = `
 .aw-panel.aw-p-thermals {
   min-width: 13.5em;
   max-width: 17.5em;
@@ -26,7 +26,10 @@ const CSS = `
 }
 .aw-panel.aw-p-thermals[hidden],
 html.aw-clean .aw-panel.aw-p-thermals,
-.aw-ui.aw-clean .aw-panel.aw-p-thermals {
+body.aw-clean .aw-panel.aw-p-thermals,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-thermals,
+.aw-ui.aw-clean .aw-panel.aw-p-thermals,
+.aw-clean .aw-panel.aw-p-thermals {
   display: none;
 }
 .aw-p-thermals .aw-th-head {
@@ -122,6 +125,7 @@ html.aw-clean .aw-panel.aw-p-thermals,
 }
 @media (forced-colors: active) {
   .aw-panel.aw-p-thermals {
+    forced-color-adjust: auto;
     background: Canvas;
     background-color: Canvas;
     color: CanvasText;
@@ -134,16 +138,22 @@ html.aw-clean .aw-panel.aw-p-thermals,
   }
   .aw-p-thermals .aw-th-fill-pos,
   .aw-p-thermals .aw-th-fill-neg {
+    forced-color-adjust: none;
     background: Highlight;
   }
   .aw-p-thermals .aw-th-bar {
+    forced-color-adjust: none;
+    background: Canvas;
     border-color: CanvasText;
   }
   .aw-p-thermals .aw-th-zero {
+    forced-color-adjust: none;
     background: CanvasText;
   }
 }
 `;
+
+const CSS = THERMALS_CSS;
 
 const panel: Panel = {
   id: 'thermals',
@@ -225,8 +235,11 @@ const panel: Panel = {
       }
       if (barEl) {
         // Inside the calm deadband report exactly 0.0 (never "-0.0") to assistive tech.
-        const clampedVal =
-          lift.polarity === 'calm' ? 0 : Math.max(-16, Math.min(16, detail.liftMps));
+        const safeLift =
+          typeof detail.liftMps === 'number' && Number.isFinite(detail.liftMps)
+            ? detail.liftMps
+            : 0;
+        const clampedVal = lift.polarity === 'calm' ? 0 : Math.max(-16, Math.min(16, safeLift));
         setAttr(barEl, 'aria-valuenow', clampedVal.toFixed(1));
         setAttr(barEl, 'aria-valuetext', `${lift.text} ${sourceLabel}`);
       }
