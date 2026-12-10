@@ -661,10 +661,6 @@ export class ModelPass implements FrameHookPass {
 
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'models',
-        code: buildModelShaderWgsl(undefined, hasF16),
-      });
       const casterModule = device.createShaderModule({
         label: 'models.shadow',
         code: MODEL_CASTER_WGSL,
@@ -698,7 +694,6 @@ export class ModelPass implements FrameHookPass {
         frontFace: 'cw',
         cullMode: 'back',
       };
-      const vertex: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers };
       const writeDepth: GPUDepthStencilState = {
         format: 'depth32float',
         depthWriteEnabled: true,
@@ -713,24 +708,60 @@ export class ModelPass implements FrameHookPass {
         typeof device.createRenderPipelineAsync === 'function'
           ? device.createRenderPipelineAsync(desc)
           : Promise.resolve(device.createRenderPipeline(desc));
-      const lit = (label: string, entryPoint: string, depthStencil: GPUDepthStencilState) =>
-        compilePipeline({
-          label,
-          layout,
-          vertex,
-          fragment: { module, entryPoint, targets: litTargets },
-          primitive,
-          depthStencil,
+      const compileMain = async (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'models.f16' : 'models',
+          code: buildModelShaderWgsl(undefined, useF16),
         });
-      const pre = (label: string, entryPoint: string) =>
-        compilePipeline({
-          label,
-          layout,
+        const vertex: GPUVertexState = { module, entryPoint: 'vs', buffers: vertexBuffers };
+        const lit = (label: string, entryPoint: string, depthStencil: GPUDepthStencilState) =>
+          compilePipeline({
+            label,
+            layout,
+            vertex,
+            fragment: { module, entryPoint, targets: litTargets },
+            primitive,
+            depthStencil,
+          });
+        const pre = (label: string, entryPoint: string) =>
+          compilePipeline({
+            label,
+            layout,
+            vertex,
+            fragment: { module, entryPoint, targets: prepassTargets },
+            primitive,
+            depthStencil: writeDepth,
+          });
+        const [pPrepass, pPrepassFade, pLit, pLitFade, pLitEqual] = await Promise.all([
+          pre('models.prepass', 'fsPrepass'),
+          pre('models.prepass.fade', 'fsPrepassFade'),
+          lit('models.lit', 'fs', writeDepth),
+          lit('models.lit.fade', 'fsFade', writeDepth),
+          lit('models.lit.equal', 'fs', {
+            format: 'depth32float',
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          }),
+        ]);
+        return {
+          module,
           vertex,
-          fragment: { module, entryPoint, targets: prepassTargets },
-          primitive,
-          depthStencil: writeDepth,
-        });
+          pPrepass,
+          pPrepassFade,
+          pLit,
+          pLitFade,
+          pLitEqual,
+          usingF16: useF16,
+        };
+      };
+      const compileMainWithFallback = async () => {
+        try {
+          return await compileMain(hasF16);
+        } catch (err) {
+          if (!hasF16 || this.#initGen !== gen || this.#device !== device) throw err;
+          return await compileMain(false);
+        }
+      };
       const casterVertex: GPUVertexState = {
         module: casterModule,
         entryPoint: 'vsShadow',
@@ -742,38 +773,30 @@ export class ModelPass implements FrameHookPass {
         cullMode: 'back',
       };
 
-      const [pPrepass, pPrepassFade, pLit, pLitFade, pLitEqual, pShadow, pShadowFade] =
-        await Promise.all([
-          pre('models.prepass', 'fsPrepass'),
-          pre('models.prepass.fade', 'fsPrepassFade'),
-          lit('models.lit', 'fs', writeDepth),
-          lit('models.lit.fade', 'fsFade', writeDepth),
-          lit('models.lit.equal', 'fs', {
-            format: 'depth32float',
-            depthWriteEnabled: false,
-            depthCompare: 'equal',
-          }),
-          compilePipeline({
-            label: 'models.shadow',
-            layout: casterLayout,
-            vertex: casterVertex,
-            primitive: casterPrimitive,
-            depthStencil: SHADOW_DEPTH_STENCIL,
-          }),
-          compilePipeline({
-            label: 'models.shadow.fade',
-            layout: casterLayout,
-            vertex: casterVertex,
-            fragment: { module: casterModule, entryPoint: 'fsShadowFade', targets: [] },
-            primitive: casterPrimitive,
-            depthStencil: SHADOW_DEPTH_STENCIL,
-          }),
-        ]);
+      const [main, pShadow, pShadowFade] = await Promise.all([
+        compileMainWithFallback(),
+        compilePipeline({
+          label: 'models.shadow',
+          layout: casterLayout,
+          vertex: casterVertex,
+          primitive: casterPrimitive,
+          depthStencil: SHADOW_DEPTH_STENCIL,
+        }),
+        compilePipeline({
+          label: 'models.shadow.fade',
+          layout: casterLayout,
+          vertex: casterVertex,
+          fragment: { module: casterModule, entryPoint: 'fsShadowFade', targets: [] },
+          primitive: casterPrimitive,
+          depthStencil: SHADOW_DEPTH_STENCIL,
+        }),
+      ]);
       if (this.#initGen !== gen || this.#device !== device) {
         shadows.release();
         ambient.release();
         return;
       }
+      const { module, vertex, pPrepass, pPrepassFade, pLit, pLitFade, pLitEqual, usingF16 } = main;
       rolesBuffer = device.createBuffer({
         label: 'models.roles',
         size: this.#roles.byteLength,
@@ -791,7 +814,7 @@ export class ModelPass implements FrameHookPass {
       });
       this.#shadows = shadows;
       this.#ambient = ambient;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usingF16;
       this.#groupLayout = groupLayout;
       this.#rolesBuffer = rolesBuffer;
       this.#rolesDirty = true;

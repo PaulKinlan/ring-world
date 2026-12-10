@@ -1030,4 +1030,66 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     part.destroy();
     resources.release();
   });
+
+  it('falls back cleanly from shader-f16 to f32 when f16 pipeline compilation fails (#736)', async () => {
+    const gpu = makeMockGpu();
+    (gpu.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const moduleLabels: string[] = [];
+    const origModule = gpu.device.createShaderModule.bind(gpu.device);
+    (gpu.device as { createShaderModule: typeof origModule }).createShaderModule = (desc) => {
+      moduleLabels.push(desc.label ?? '');
+      return { label: desc.label } as unknown as GPUShaderModule;
+    };
+    const origPipe = gpu.device.createRenderPipelineAsync.bind(gpu.device);
+    (gpu.device as { createRenderPipelineAsync: typeof origPipe }).createRenderPipelineAsync = (
+      desc,
+    ) => {
+      const mod = desc.vertex.module as unknown as { label?: string };
+      if (mod?.label === 'models.f16') {
+        return Promise.reject(new Error('simulated f16 backend error'));
+      }
+      return origPipe(desc);
+    };
+
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+    await pass.waitForPendingPipelines();
+    expect(pass.usingF16).toBe(false);
+    expect(moduleLabels).toEqual(['models.shadow', 'models.f16', 'models']);
+    pass.destroy();
+  });
+
+  it('does not trigger f32 fallback when destroyed mid-flight during f16 compile rejection (#736)', async () => {
+    const gpu = makeMockGpu();
+    (gpu.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const moduleLabels: string[] = [];
+    const rejectF16: Array<(err: Error) => void> = [];
+    (gpu.device as { createShaderModule: GPUDevice['createShaderModule'] }).createShaderModule = (
+      desc,
+    ) => {
+      moduleLabels.push(desc.label ?? '');
+      return { label: desc.label } as unknown as GPUShaderModule;
+    };
+    const origPipe = gpu.device.createRenderPipelineAsync.bind(gpu.device);
+    (gpu.device as { createRenderPipelineAsync: typeof origPipe }).createRenderPipelineAsync = (
+      desc,
+    ) => {
+      const mod = desc.vertex.module as unknown as { label?: string };
+      if (mod?.label === 'models.f16') {
+        return new Promise<GPURenderPipeline>((_res, rej) => {
+          rejectF16.push(rej);
+        });
+      }
+      return origPipe(desc);
+    };
+
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    const initP = pass.init(gpu.device, RING);
+    // Destroy before f16 pipelines settle -> rejection must NOT spawn a fallback `models` (f32) module.
+    pass.destroy();
+    for (const rej of rejectF16) rej(new Error('aborted f16'));
+    await expect(initP).rejects.toThrow('aborted f16');
+    expect(pass.usingF16).toBe(false);
+    expect(moduleLabels).toEqual(['models.shadow', 'models.f16']);
+  });
 });
