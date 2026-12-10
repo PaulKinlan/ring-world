@@ -11,7 +11,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -69,6 +69,15 @@ export function buildFaunaShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (f32 fallback exported for unit/browser inspection). */
 export const FAUNA_SHADER_WGSL = buildFaunaShaderWgsl(false);
 
+/** Hardware `shader-f16` WGSL shader variant exported for inspection and unit tests. */
+export const FAUNA_SHADER_F16_WGSL = buildFaunaShaderWgsl(true);
+
+/** Optional constructor settings for `FaunaPass`. */
+export interface FaunaPassOptions {
+  /** Initial `prefers-reduced-motion` state freezing locomotion and bioluminescent pulse. */
+  readonly reducedMotion?: boolean;
+}
+
 const FAUNA_PARAMS_BYTES = 16;
 
 export class FaunaPass implements RenderPass {
@@ -101,6 +110,7 @@ export class FaunaPass implements RenderPass {
 
   #batch: FaunaRenderBatch | null = null;
   #reducedMotion = false;
+  #usingF16 = false;
   #drawDistanceM = FAUNA_DRAW_DISTANCE_M;
 
   // Pre-allocated CPU scratch (zero heap allocations in encode()).
@@ -119,12 +129,23 @@ export class FaunaPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts?: FaunaPassOptions) {
+    this.#reducedMotion = opts?.reducedMotion === true;
     this.#passDesc = {
       label: 'fauna',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  /** True when the active GPU pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` freezes fauna locomotion and bioluminescent pulse. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
   }
 
   /** Supplies the active creature SoA batch rendered by `FaunaPass` (`null` resets to 0 draws). */
@@ -168,7 +189,7 @@ export class FaunaPass implements RenderPass {
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
         label: 'fauna',
-        code: hasF16 ? buildFaunaShaderWgsl(true) : FAUNA_SHADER_WGSL,
+        code: hasF16 ? FAUNA_SHADER_F16_WGSL : FAUNA_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -279,6 +300,7 @@ export class FaunaPass implements RenderPass {
       }
 
       this.#device = device;
+      this.#usingF16 = hasF16;
       this.#pipeline = pipeline;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
@@ -323,6 +345,7 @@ export class FaunaPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
 
+    const ring = this.#ring ?? ctx.ring;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -334,7 +357,8 @@ export class FaunaPass implements RenderPass {
       !this.#paramsBuffer ||
       !this.#shadows ||
       !this.#ambient ||
-      !this.#ring ||
+      !ring ||
+      !ctx.frameUniforms ||
       !this.#batch ||
       this.#batch.count <= 0
     ) {
@@ -350,6 +374,18 @@ export class FaunaPass implements RenderPass {
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    // When M1.5 prepass ran, the coalesced opaque color pass (Terrain/Trees/GroundCover)
+    // is opened with `depthReadOnly: true`. FaunaPass does not write prepass depth and needs
+    // `depthWriteEnabled: true` for self-occlusion and downstream water/SSR depth, so it must
+    // open its own writable-depth pass (flushing the read-only shared pass) rather than binding
+    // a depth-writing pipeline into a read-only-depth sharedColorPass.
+    const coalesced = Boolean(shared?.hasDepth && shared.encoder && hifiCtx.prepassRan !== true);
+    if (!coalesced && (!ctx.encoder || !ctx.colorView || !ctx.depthView)) {
+      return;
+    }
+
     this.#camPos.ts0 = ctx.view.ts0;
     this.#camPos.s = ctx.view.s;
     this.#camPos.u = ctx.view.u;
@@ -359,7 +395,7 @@ export class FaunaPass implements RenderPass {
       this.#batch,
       this.#camPos,
       ctx.view.yaw,
-      this.#ring,
+      ring,
       this.#scratch,
       this.#drawDistanceM,
       MAX_VISIBLE_FAUNA,
@@ -408,43 +444,31 @@ export class FaunaPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    // When M1.5 prepass ran, the coalesced opaque color pass (Terrain/Trees/GroundCover)
-    // is opened with `depthReadOnly: true`. FaunaPass does not write prepass depth and needs
-    // `depthWriteEnabled: true` for self-occlusion and downstream water/SSR depth, so it must
-    // open its own writable-depth pass (flushing the read-only shared pass) rather than binding
-    // a depth-writing pipeline into a read-only-depth sharedColorPass.
-    const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
+    const targets = hifiCtx.targets;
     this.#shadows.flush();
     let pass: GPURenderPassEncoder | null = null;
     let draws = 0;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
+        applySharedColorViewport(
+          pass,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
       pass.setPipeline(this.#pipeline);
@@ -488,6 +512,7 @@ export class FaunaPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
     this.#device = null;
     this.#pipeline = null;
     this.#layout = null;
