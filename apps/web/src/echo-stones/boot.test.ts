@@ -33,6 +33,11 @@ import {
 } from './boot.ts';
 import type { EchoStoneStore } from './store.ts';
 
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
+
 class FakeDoc extends EventTarget {
   documentElement = {
     dataset: {} as Record<string, string>,

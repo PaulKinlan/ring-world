@@ -2,7 +2,7 @@ import type { RingSpec, SimToMain } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { AUDIO_SOUNDSCAPE_CUE_EVENT, type AudioCaptionCue } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, LiveViewPose, WorkerKind } from '../app.ts';
 import {
   attachTerminatorWeather,
@@ -13,6 +13,11 @@ import {
   TERMINATOR_WEATHER_PORT_FLAG,
 } from '../weather-terminator/render-bridge.ts';
 import flag, { TERMINATOR_WEATHER_FLAG } from './terminator-weather.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeFakeApp(spec: RingSpec, getView: () => LiveViewPose | null, initialTimeS: number) {
   const viewListeners = new Set<(m: Extract<SimToMain, { type: 'view' }>) => void>();

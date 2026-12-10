@@ -7,10 +7,15 @@ import {
   type A11yPreferences,
   DEFAULT_A11Y_PREFERENCES,
 } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachA11ySettings } from '../a11y-settings/boot.ts';
 import type { App } from '../app.ts';
 import a11ySettingsFlag from './a11y-settings.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('flags/a11y-settings (#1364)', () => {
   it('registers behind ?flags=a11y-settings cleanly and stays inert without app.spec', () => {

@@ -2,12 +2,17 @@ import type { RingSpec, WorkerScope } from '@arcward/core';
 import { createLightSample, dayLengthS, lightAtInto } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flag from '../flags/starwell-beams.ts';
 import { attachStarwellBeams, shouldIgnoreStarwellKeyEvent } from './boot.ts';
 import { attachStarwellBeamsRenderBridge, type StarwellBeamsPassTaker } from './render-bridge.ts';
 import { computeStarwellBeamField } from './shafts.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeEarthRing(): RingSpec {
   return ringSpecFromName('amber-hollow', {}).spec;

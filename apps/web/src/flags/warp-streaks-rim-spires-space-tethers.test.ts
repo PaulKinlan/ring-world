@@ -1,6 +1,6 @@
 import type { Quality, RenderPass, RingPos, WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, AppRingUpdate, AppViewSnapshot } from '../app.ts';
 import { clearCraftTelemetry, publishCraftTelemetry } from '../craft/bridge.ts';
 import { attachRimSpires } from '../rim-spires/boot.ts';
@@ -32,6 +32,11 @@ import {
 import rimSpiresFlag, { RIM_SPIRES_FLAG } from './rim-spires.ts';
 import spaceTethersFlag, { SPACE_TETHERS_FLAG } from './space-tethers.ts';
 import warpStreaksFlag, { WARP_STREAKS_FLAG } from './warp-streaks.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeWorkerScopePair(): {
   scope: Pick<WorkerScope, 'addEventListener'>;
