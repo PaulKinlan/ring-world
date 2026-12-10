@@ -106,6 +106,8 @@ describe('OceanSpoutsPass (Node)', () => {
     expect(f16Wgsl).toContain('@location(3) animPhase: f32');
     expect(f16Wgsl).toContain('let phasePeriod = 31.41592653589793;');
     expect(f32Wgsl).toContain('cylinderCamRelPos(');
+    expect(f32Wgsl).not.toContain('discard;');
+    expect(f16Wgsl).not.toContain('discard;');
     expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
     expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
   });
@@ -336,6 +338,42 @@ describe('OceanSpoutsPass (Node)', () => {
       `[ocean-spouts] CPU warm pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
+
+    // Standalone fallback also applies 640x360 viewport and clears attachment views even if end() throws.
+    mock.reset();
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const standalonePass = new OceanSpoutsPass();
+    standalonePass.setHeightSampler(deepOcean);
+    standalonePass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.6, 0.2, 0.72] });
+    await standalonePass.init(mock.device, ring);
+    const throwingEncoder = {
+      beginRenderPass(desc: GPURenderPassDescriptor) {
+        capturedDesc = desc;
+        return {
+          ...mock.passEnc,
+          end() {
+            throw new Error('simulated-end');
+          },
+        } as unknown as GPURenderPassEncoder;
+      },
+    } as unknown as GPUCommandEncoder;
+    const viewStandalone = emptyViewState();
+    viewStandalone.s = 4000;
+    viewStandalone.h = 42;
+    const standaloneCtx: HifiFrameContext = {
+      ...ctx,
+      view: viewStandalone,
+      sharedColorPass: undefined,
+      encoder: throwingEncoder,
+    };
+    expect(() => standalonePass.encode(standaloneCtx)).toThrow('simulated-end');
+    expect(mock.getViewports()).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(mock.getScissors()).toEqual([[0, 0, 640, 360]]);
+    const descAfter = capturedDesc as GPURenderPassDescriptor | undefined;
+    const colAtt = (descAfter?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0];
+    expect(colAtt?.view).toBeUndefined();
+    expect(descAfter?.depthStencilAttachment?.view).toBeUndefined();
+    standalonePass.destroy();
 
     pass.destroy();
   });

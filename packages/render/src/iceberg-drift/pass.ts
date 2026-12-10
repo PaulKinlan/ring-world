@@ -320,7 +320,15 @@ export class IcebergDriftPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const storageBuf = this.#storageBuffer;
-    if (!device || !pipeline || !uniformBuf || !storageBuf || !this.#layout) {
+    if (
+      !device ||
+      !pipeline ||
+      !uniformBuf ||
+      !storageBuf ||
+      !this.#layout ||
+      !ctx?.view ||
+      !ctx.frameUniforms
+    ) {
       this.#recordSkip('uninitialized');
       return;
     }
@@ -483,11 +491,27 @@ export class IcebergDriftPass implements RenderPass {
       shared.encoder.draw(ICEBERG_DRIFT_VERTS_PER_INSTANCE, visible, 0, 0);
       coalesced = true;
     } else {
+      if (
+        !ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function'
+      ) {
+        this.#recordSkip('uninitialized');
+        return;
+      }
       let pass: GPURenderPassEncoder | null = null;
       try {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(ICEBERG_DRIFT_VERTS_PER_INSTANCE, visible, 0, 0);
@@ -544,6 +568,8 @@ export class IcebergDriftPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

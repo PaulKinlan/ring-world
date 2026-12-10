@@ -155,22 +155,21 @@ fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
   let hueSeed = traits.z;
   let distFade = traits.w;
   if (distFade <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
-  let mieBoost = optics.x;
+  let mieBoost = in.optics.x;
   let windLean = optics.y;
   let flukeScale = optics.z;
   let animPhase = in.animPhase;
-  let daylight = osParams.timing.z;
-  let sunTint = osParams.sunTint.xyz;
-  let lightLevel = 0.20 + 0.80 * daylight;
+  let lightLevel = osf16(0.20 + 0.80 * osParams.timing.z);
+  let sunTint = osvec3(osParams.sunTint.xyz);
 
   if (kind >= 0.5) {
     // Horizontal expanding pale-turquoise splash & foam ring on the ocean surface.
     let r = length(uv);
     if (r >= 1.0) {
-      discard;
+      return vec4<f32>(0.0);
     }
 
     // Two concentric expanding splash rings driven cleanly by surfacing `lifeU`.
@@ -189,14 +188,18 @@ fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
     let rippleMod = 0.78 + 0.22 * sin(atan2(uv.y, uv.x) * 7.0 + animPhase);
     let foamMask = max(max(ring1, ring2 * 0.85), coreBoil * 0.7) * rippleMod;
     if (foamMask <= 0.02) {
-      discard;
+      return vec4<f32>(0.0);
     }
 
-    let turquoiseFoam = vec3<f32>(0.54, 0.86, 0.88) * lightLevel;
-    let brightCrest = vec3<f32>(0.94, 0.98, 1.0) * sunTint * lightLevel;
-    let rgb = mix(turquoiseFoam, brightCrest, clamp(ring1 * 0.75 + 0.2 * mieBoost, 0.0, 0.92));
-    let alpha = clamp(foamMask * distFade * 0.44, 0.0, 0.46);
-    return vec4<f32>(rgb * alpha, alpha);
+    let turquoiseFoam = osvec3(osf16(0.54), osf16(0.86), osf16(0.88)) * lightLevel;
+    let brightCrest = osvec3(osf16(0.94), osf16(0.98), osf16(1.0)) * sunTint * lightLevel;
+    let rgb = mix(
+      turquoiseFoam,
+      brightCrest,
+      clamp(osf16(ring1) * osf16(0.75) + osf16(0.2) * mieBoost, osf16(0.0), osf16(0.92)),
+    );
+    let alpha = clamp(osf16(foamMask * distFade * 0.44), osf16(0.0), osf16(0.46));
+    return vec4<f32>(vec3<f32>(rgb * alpha), f32(alpha));
   }
 
   // Upright quad (kind 0): V-shaped sunlit blow-spout mist plume + dark surfacing whale fluke.
@@ -253,19 +256,29 @@ fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
 
   let totalAlpha = max(mistAlpha, flukeAlpha);
   if (totalAlpha <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Sunlit backlit mist plume (cool pearl in shade, radiant white-gold toward sun).
-  let shadeMist = vec3<f32>(0.76, 0.86, 0.92) * lightLevel;
-  let sunlitMist = vec3<f32>(1.0, 0.97, 0.90) * sunTint * lightLevel;
-  let mistCol = mix(shadeMist, sunlitMist, clamp(0.45 + 0.45 * mieBoost, 0.0, 0.95));
+  let shadeMist = osvec3(osf16(0.76), osf16(0.86), osf16(0.92)) * lightLevel;
+  let sunlitMist = osvec3(osf16(1.0), osf16(0.97), osf16(0.90)) * sunTint * lightLevel;
+  let mistCol = mix(
+    shadeMist,
+    sunlitMist,
+    clamp(osf16(0.45) + osf16(0.45) * mieBoost, osf16(0.0), osf16(0.95)),
+  );
 
   // Wet dark pelagic whale skin with subtle sky/water sheen along upper curve.
-  let flukeCol = mix(vec3<f32>(0.05, 0.09, 0.14), vec3<f32>(0.14, 0.24, 0.30) * sunTint, clamp(v * 2.5, 0.0, 0.6)) * lightLevel;
+  let flukeCol = mix(
+    osvec3(osf16(0.05), osf16(0.09), osf16(0.14)),
+    osvec3(osf16(0.14), osf16(0.24), osf16(0.30)) * sunTint,
+    clamp(in.uv.y * osf16(2.5), osf16(0.0), osf16(0.6)),
+  ) * lightLevel;
 
   // Composite dark wet fluke cleanly over/through the mist base (premultiplied alpha).
-  let outRgb = flukeCol * flukeAlpha + mistCol * mistAlpha * (1.0 - flukeAlpha);
-  let outA = clamp(flukeAlpha + mistAlpha * (1.0 - flukeAlpha), 0.0, 0.94);
-  return vec4<f32>(outRgb, outA);
+  let mA = osf16(mistAlpha);
+  let fA = osf16(flukeAlpha);
+  let outRgb = flukeCol * fA + mistCol * mA * (osf16(1.0) - fA);
+  let outA = clamp(fA + mA * (osf16(1.0) - fA), osf16(0.0), osf16(0.94));
+  return vec4<f32>(vec3<f32>(outRgb), f32(outA));
 }

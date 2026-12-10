@@ -30,10 +30,10 @@ struct IcebergInstance {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  // xyz: world-local surface normal, w: partId (0 = snow top, 1 = ice flank, 2 = underwater shelf)
-  @location(0) normalAndPart: ibvec4,
+  // rgb: pre-shaded base linear color, w: partId (0 = snow top, 1 = ice flank, 2 = underwater shelf)
+  @location(0) baseAndPart: ibvec4,
   // x: shelfEdgeFade (1 = inner rim -> 0 = outer shelf tip), y: heightFrac (0 = waterline -> 1 = top),
-  // z: distFade (0..1), w: facetShade (0.85..1.15)
+  // z: distFade (0..1), w: waterlineAmbScale (0.4 + 0.6 * ambGain)
   @location(1) shadeInfo: ibvec4,
 };
 
@@ -200,10 +200,34 @@ fn vs(
   let dist = length(camRel);
   let farFade = 1.0 - smoothstep(820.0, 1280.0, dist);
 
+  let sunGain = ib.params.y;
+  let ambGain = ib.params.z;
+  let ndotl = max(dot(normal, ib.sunDir.xyz), 0.0);
+  var baseRgb = vec3<f32>(0.0);
+  if (partId > 1.5) {
+    baseRgb = ib.shelfColor.rgb * ((0.36 * ambGain + 0.64 * sunGain) * facetShade);
+  } else if (partId > 0.5) {
+    let direct = ndotl * sunGain;
+    let flankAlbedo = mix(
+      ib.ceruleanColor.rgb,
+      ib.snowColor.rgb * vec3<f32>(0.88, 0.95, 1.0),
+      smoothstep(0.08, 0.72, direct),
+    );
+    baseRgb = flankAlbedo * ((0.38 * ambGain + 0.72 * direct) * facetShade);
+  } else {
+    let directTop = (0.35 + 0.65 * ndotl) * sunGain;
+    baseRgb = ib.snowColor.rgb * ((0.42 * ambGain + 0.68 * directTop) * facetShade);
+  }
+
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.normalAndPart = ibvec4(ibf16(normal.x), ibf16(normal.y), ibf16(normal.z), ibf16(partId));
-  out.shadeInfo = ibvec4(ibf16(shelfFade), ibf16(heightFrac), ibf16(farFade), ibf16(facetShade));
+  out.baseAndPart = ibvec4(ibf16(baseRgb.x), ibf16(baseRgb.y), ibf16(baseRgb.z), ibf16(partId));
+  out.shadeInfo = ibvec4(
+    ibf16(shelfFade),
+    ibf16(heightFrac),
+    ibf16(farFade),
+    ibf16(0.4 + 0.6 * ambGain),
+  );
   return out;
 }
 
@@ -211,47 +235,31 @@ fn vs(
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let distFade = f32(in.shadeInfo.z);
   if (distFade <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
-  let n = normalize(vec3<f32>(f32(in.normalAndPart.x), f32(in.normalAndPart.y), f32(in.normalAndPart.z)));
-  let partId = f32(in.normalAndPart.w);
-  let shelfFade = f32(in.shadeInfo.x);
-  let heightFrac = f32(in.shadeInfo.y);
-  let facetShade = f32(in.shadeInfo.w);
-
-  let ndotl = max(dot(n, ib.sunDir.xyz), 0.0);
-  let sunGain = ib.params.y;
-  let ambGain = ib.params.z;
+  let partId = f32(in.baseAndPart.w);
+  let baseRgb = vec3<f32>(f32(in.baseAndPart.x), f32(in.baseAndPart.y), f32(in.baseAndPart.z));
 
   if (partId > 1.5) {
     // Translucent aquamarine submerged underwater ice shelf.
-    let edgeSoft = smoothstep(0.0, 0.92, shelfFade);
+    let edgeSoft = smoothstep(0.0, 0.92, f32(in.shadeInfo.x));
     let alpha = edgeSoft * edgeSoft * distFade * 0.68;
     if (alpha <= 0.005) {
-      discard;
+      return vec4<f32>(0.0);
     }
-    let shelfLit = (0.36 * ambGain + 0.64 * sunGain) * facetShade;
-    let rgb = ib.shelfColor.rgb * shelfLit;
-    return vec4<f32>(rgb * alpha, alpha);
+    return vec4<f32>(baseRgb * alpha, alpha);
   }
 
   if (partId > 0.5) {
-    // Sculpted glacial cliff flanks: crisp sunlit ice ivory-cyan vs rich cerulean shadow faces.
-    let direct = ndotl * sunGain;
-    let flankAlbedo = mix(ib.ceruleanColor.rgb, ib.snowColor.rgb * vec3<f32>(0.88, 0.95, 1.0), smoothstep(0.08, 0.72, direct));
-    // Subtle turquoise waterline under-glow near the sea surface.
-    let waterlineBounce = (1.0 - smoothstep(0.0, 0.32, heightFrac)) * 0.24;
-    let lit = (0.38 * ambGain + 0.72 * direct) * facetShade;
-    let rgb = flankAlbedo * lit + ib.shelfColor.rgb * waterlineBounce * (0.4 + 0.6 * ambGain);
+    // Sculpted glacial cliff flanks with subtle turquoise waterline under-glow near the sea surface.
+    let waterlineBounce = (1.0 - smoothstep(0.0, 0.32, f32(in.shadeInfo.y))) * 0.24;
+    let rgb = baseRgb + ib.shelfColor.rgb * (waterlineBounce * f32(in.shadeInfo.w));
     let alpha = distFade * 0.98;
     return vec4<f32>(rgb * alpha, alpha);
   }
 
   // Sunlit snow-cap plateau top.
-  let directTop = (0.35 + 0.65 * ndotl) * sunGain;
-  let skyFill = 0.42 * ambGain;
-  let rgb = ib.snowColor.rgb * (skyFill + 0.68 * directTop) * facetShade;
   let alpha = distFade * 0.99;
-  return vec4<f32>(rgb * alpha, alpha);
+  return vec4<f32>(baseRgb * alpha, alpha);
 }

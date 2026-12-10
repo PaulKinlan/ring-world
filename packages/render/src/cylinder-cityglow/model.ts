@@ -69,7 +69,7 @@ export function cylinderCityglowLandMask(sNorm: number, bandPairs: number): numb
 
 /**
  * Pure fast-skip classifier + left-handed Arcward camera basis & uniform packer (`out.length >= 32`).
- * - Open Ringworlds (`ends !== 'caps'`), airless (`density <= 0.02`), `wrecked`, bright daytime
+ * - Open rings (`ends !== 'caps'`), airless (`density <= 0.02`), `wrecked`, bright daytime
  *   (`daylight >= 0.45`), and disabled overrides return `active: false` (`0` GPU draws).
  * - Matches `packages/render/src/frame/camera.ts` left-handed basis (`camRight = (-sin(yaw), cos(yaw), 0)`).
  */
