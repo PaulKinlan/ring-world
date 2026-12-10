@@ -13,6 +13,7 @@ import {
   BARE_ROOT_LAZY_WORKER_FLAGS,
   type BareLauncherId,
   type BareRenderPortToken,
+  type BareSimPortToken,
 } from './bare-launchers.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
 
@@ -189,19 +190,21 @@ export function startSkeleton(
     }
   }
   let renderWorker: Worker | null = null;
+  let simWorker: Worker | null = null;
   if (lazyWorkerFlags.length > 0) {
     const configuredWorkers = boot.workers ?? defaultWorkers;
     boot.workers = (kind, index) => {
       const worker = configuredWorkers(kind, index);
       if (kind === 'render' && !renderWorker) renderWorker = worker;
+      else if (kind === 'sim' && !simWorker) simWorker = worker;
       return worker;
     };
   }
-  const openRenderPort = (token: BareRenderPortToken): MessagePort | null => {
-    if (stopped || !renderWorker || typeof MessageChannel !== 'function') return null;
+  const openWorkerPort = (target: Worker | null, token: string): MessagePort | null => {
+    if (stopped || !target || typeof MessageChannel !== 'function') return null;
     const channel = new MessageChannel();
     try {
-      renderWorker.postMessage({ [token]: true, port: channel.port2 }, [channel.port2]);
+      target.postMessage({ [token]: true, port: channel.port2 }, [channel.port2]);
       return channel.port1;
     } catch {
       try {
@@ -217,6 +220,10 @@ export function startSkeleton(
       return null;
     }
   };
+  const openRenderPort = (token: BareRenderPortToken): MessagePort | null =>
+    openWorkerPort(renderWorker, token);
+  const openSimPort = (token: BareSimPortToken): MessagePort | null =>
+    openWorkerPort(simWorker, token);
   let app: App;
   try {
     app = startApp(boot);
@@ -249,6 +256,7 @@ export function startSkeleton(
       if (enableBareLaunchers) {
         const launchers = attachBareRootLaunchers(app, {
           openRenderPort,
+          openSimPort,
           activeFlagNames,
         });
         stops.push(() => launchers.stop());
