@@ -20,6 +20,7 @@ import { composeWgsl } from '../wgsl/index.ts';
 import canopyMistBodyWgsl from './canopy-mist.wgsl?raw';
 import {
   CANOPY_MIST_FLAG,
+  CANOPY_MIST_HDR_CAP,
   CANOPY_MIST_INSTANCE_BYTES,
   CANOPY_MIST_INSTANCE_FLOATS,
   CANOPY_MIST_MAX_ALPHA,
@@ -40,7 +41,7 @@ import {
 
 /** Feature flag gating rising forest-canopy transpiration mist (`?flags=canopy-mist`). */
 export const flag = CANOPY_MIST_FLAG;
-export { CANOPY_MIST_PASS_ORDER };
+export { CANOPY_MIST_HDR_CAP, CANOPY_MIST_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
@@ -48,8 +49,14 @@ const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 
-const CM_F32_ALIASES = 'alias cmf16 = f32;\nalias cmvec4 = vec4<f32>;';
-const CM_F16_ALIASES = 'enable f16;\nalias cmf16 = f16;\nalias cmvec4 = vec4<f16>;';
+const CM_F32_ALIASES = 'alias cmf16 = f32;\nalias cmvec3 = vec3<f32>;\nalias cmvec4 = vec4<f32>;';
+const CM_F16_ALIASES =
+  'enable f16;\nalias cmf16 = f16;\nalias cmvec3 = vec3<f16>;\nalias cmvec4 = vec4<f16>;';
+
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
 
 /** Composes WGSL for `CanopyMistPass` (`shader-f16` packed varyings or `f32` fallback). */
 export function buildCanopyMistShaderWgsl(useF16 = false): string {
@@ -61,8 +68,9 @@ export function buildCanopyMistShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
+/** Full composed WGSL sources (`f32` fallback and `shader-f16` variant exported for unit/static checks). */
 export const CANOPY_MIST_SHADER_WGSL = buildCanopyMistShaderWgsl(false);
+export const CANOPY_MIST_SHADER_F16_WGSL = buildCanopyMistShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -138,6 +146,8 @@ export class CanopyMistPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
+  lastUsedF16 = false;
+
   constructor(opts: CanopyMistPassOptions = {}) {
     this.#active = opts.active ?? true;
     this.#reducedMotion = opts.reducedMotion ?? false;
@@ -152,6 +162,10 @@ export class CanopyMistPass implements RenderPass {
 
   get stats(): Readonly<CanopyMistPassStats> {
     return this.#stats;
+  }
+
+  get usingF16(): boolean {
+    return this.#usedF16;
   }
 
   get active(): boolean {
@@ -209,12 +223,15 @@ export class CanopyMistPass implements RenderPass {
     this.#ring = ring;
     this.#cache.invalidate();
     this.#destroyResources();
-    this.#device = device;
+    this.#device = null;
+    this.#usedF16 = false;
+    this.lastUsedF16 = false;
+    this.#stats.usedF16 = false;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const useF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'canopy-mist.bgl',
         entries: [
@@ -240,7 +257,7 @@ export class CanopyMistPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
       const module = device.createShaderModule({
-        label: 'canopy-mist.shader',
+        label: useF16 ? 'canopy-mist.shader-f16' : 'canopy-mist.shader',
         code: buildCanopyMistShaderWgsl(useF16),
       });
       const pipeline = await device.createRenderPipelineAsync({
@@ -293,6 +310,7 @@ export class CanopyMistPass implements RenderPass {
         return;
       }
 
+      this.#device = device;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
@@ -315,6 +333,7 @@ export class CanopyMistPass implements RenderPass {
   }
 
   encode(baseCtx: FrameContext): void {
+    this.lastUsedF16 = false;
     const ctx = baseCtx as HifiFrameContext;
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -441,6 +460,13 @@ export class CanopyMistPass implements RenderPass {
     u[14] = 0.86;
     u[15] = 0;
 
+    const shared = ctx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && shared.hasDepth);
+    if (!canCoalesce && typeof ctx.encoder?.beginRenderPass !== 'function') {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+
     device.queue.writeBuffer(uniformBuf, 0, u);
     device.queue.writeBuffer(
       storageBuf,
@@ -463,9 +489,8 @@ export class CanopyMistPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
     let coalesced = false;
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -483,6 +508,13 @@ export class CanopyMistPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(6, visible, 0, 0);
@@ -501,6 +533,7 @@ export class CanopyMistPass implements RenderPass {
     this.#stats.lastCoalesced = coalesced;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
+    this.lastUsedF16 = this.#usedF16;
     this.#stats.cacheHit = this.#packResult.cacheHit;
     this.#stats.probesThisFrame = this.#packResult.probes;
   }
@@ -512,6 +545,7 @@ export class CanopyMistPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.lastUsedF16 = false;
     this.#stats.visibleCount = 0;
     this.#stats.drawCalls = 0;
     this.#stats.lastCoalesced = false;

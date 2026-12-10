@@ -159,6 +159,8 @@ describe('CanopyMistPass (WebGPU, ?flags=canopy-mist)', () => {
     expect(backlitTotals.r).toBeGreaterThan(backlitTotals.b);
     if (device?.features.has('shader-f16')) {
       expect(pass.stats.usedF16).toBe(true);
+      expect(pass.usingF16).toBe(true);
+      expect(pass.lastUsedF16).toBe(true);
     }
 
     // 3. Shaded anti-solar woodland mist (sun behind along -s): cool misty pearl-blue B > R + warm 0-probe cache hit!
@@ -237,6 +239,20 @@ describe('CanopyMistPass (WebGPU, ?flags=canopy-mist)', () => {
     expect(pass.stats.visibleCount).toBeGreaterThan(8);
     expect(pass.stats.drawCalls).toBe(1);
     expect(rgbTotals(landStripFrame.rgba).total).toBeGreaterThan(0);
+
+    // 5b. Defaulted O'Neill Option B (`ends === 'caps', bands === undefined, generator === 'oneill-banded-v1'`)
+    //     normalizes to 3 pairs and excludes Window Strip 1 with exact 0 wisps & 0 RGB!
+    const oneillDefaulted: RingSpec = {
+      ...oneillOptionB,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(oneillDefaulted);
+    view.set({ ts0: 0, s: oneillOptionB.circumferenceM * (1.5 / 6) }, true);
+    const defWinFrame = await captureFrame(r);
+    expect(pass.stats.visibleCount).toBe(0);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();
@@ -339,5 +355,9 @@ describe('CanopyMistPass (WebGPU, ?flags=canopy-mist)', () => {
       );
       expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.5);
     }
+
+    benchPass.destroy();
+    expect(benchPass.usingF16).toBe(false);
+    expect(benchPass.lastUsedF16).toBe(false);
   });
 });

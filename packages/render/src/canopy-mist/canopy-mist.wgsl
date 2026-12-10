@@ -40,6 +40,15 @@ struct VOut {
 @group(0) @binding(2) var<storage, read> wisps: array<CanopyMistWisp>;
 
 const CM_TAU: f32 = 6.28318530718;
+const CM_HDR_CAP: f32 = 2.4;
+
+fn cmClampHdr(rgb: vec3<f32>) -> cmvec3 {
+  // Pre-cast clamp to [0, 64] guarantees finite f16 arithmetic even under extreme radiance.
+  let finite = clamp(max(rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  let scaled = select(finite, finite * (CM_HDR_CAP / max(peak, 1e-5)), peak > CM_HDR_CAP);
+  return cmvec3(cmf16(scaled.x), cmf16(scaled.y), cmf16(scaled.z));
+}
 
 // Algebraic Henyey-Greenstein forward scatter phase normalized to [0, 1] (zero power calls).
 fn hgCanopyScatter(cosTheta: f32, g: f32) -> f32 {
@@ -114,8 +123,18 @@ fn vs(
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.uvDensMie = cmvec4(cmf16(u), cmf16(v), cmf16(density * distFade), cmf16(mie));
-  out.curlInfo = cmvec4(cmf16(phase01), cmf16(w.curlParams.y), cmf16(0.0), cmf16(0.0));
+  out.uvDensMie = cmvec4(
+    cmf16(u),
+    cmf16(v),
+    cmf16(clamp(density * distFade, 0.0, 64.0)),
+    cmf16(clamp(mie, 0.0, 1.0)),
+  );
+  out.curlInfo = cmvec4(
+    cmf16(clamp(phase01, 0.0, 1.0)),
+    cmf16(clamp(w.curlParams.y, 0.1, 64.0)),
+    cmf16(0.0),
+    cmf16(0.0),
+  );
   return out;
 }
 
@@ -153,12 +172,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Warm backlit golden-hour rim-glow vs cool misty pearl-blue shaded woodland vapor.
-  let sunGain = cm.params.z;
-  let ambGain = cm.params.w;
+  let sunGain = clamp(cm.params.z, 0.0, 4.0);
+  let ambGain = clamp(cm.params.w, 0.0, 4.0);
   let forwardW = clamp(smoothstep(0.18, 0.72, mie) * sunGain, 0.0, 1.0);
   let baseTint = mix(cm.shadeColor.rgb, cm.litColor.rgb, forwardW);
-  let brightness = mix(0.32, 0.94, ambGain) + 0.52 * forwardW;
-  let rgb = baseTint * brightness;
+  let brightness = mix(0.32, 0.94, clamp(ambGain, 0.0, 1.0)) + 0.52 * forwardW;
+  let cappedRgb = cmClampHdr(baseTint * brightness);
+  let safeAlpha = cmf16(clamp(alpha, 0.0, 1.0));
+  let premul = cappedRgb * safeAlpha;
 
-  return vec4<f32>(rgb * alpha, alpha);
+  return vec4<f32>(f32(premul.x), f32(premul.y), f32(premul.z), f32(safeAlpha));
 }

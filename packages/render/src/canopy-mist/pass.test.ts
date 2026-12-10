@@ -1,4 +1,4 @@
-import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { emptyViewState, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -6,9 +6,12 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import {
   buildCanopyMistShaderWgsl,
+  CANOPY_MIST_HDR_CAP,
   CANOPY_MIST_PASS_ORDER,
+  CANOPY_MIST_SHADER_F16_WGSL,
   CANOPY_MIST_SHADER_WGSL,
   createCanopyMistPass,
+  deviceHasShaderF16,
   flag,
 } from './pass.ts';
 import {
@@ -16,9 +19,11 @@ import {
   CANOPY_MIST_MAX_ELEV_M,
   CANOPY_MIST_MAX_WISPS,
   CanopyMistCellCache,
+  canopyMistOneillBandPairCount,
   canopyMistSkipReason,
   computeCanopyCeilingM,
   isCanopyMistInOneillWindow,
+  isCanopyMistPosInOneillWindow,
   type PackCanopyMistResult,
   packCanopyMistInto,
 } from './placement.ts';
@@ -277,5 +282,188 @@ describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
     pass.encode({} as never);
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
     expect(pass.stats.drawCalls).toBe(0);
+  });
+
+  it('pins WGSL f16/f32 HDR cap, zero pow/derivatives/meta, ordered smoothstep, defaulted Option B 3L+3W, standalone 5-arg viewport, and throwing rp.end() cleanup', async () => {
+    expect(CANOPY_MIST_SHADER_F16_WGSL).toBe(buildCanopyMistShaderWgsl(true));
+    expect(CANOPY_MIST_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(CANOPY_MIST_SHADER_WGSL.startsWith('enable f16;')).toBe(false);
+
+    for (const wgsl of [CANOPY_MIST_SHADER_WGSL, CANOPY_MIST_SHADER_F16_WGSL]) {
+      const code = wgsl.replace(/\/\/[^\n]*/g, '');
+      expect(code).toContain(`const CM_HDR_CAP: f32 = ${CANOPY_MIST_HDR_CAP};`);
+      expect(code).toContain('fn cmClampHdr(');
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+      expect(code).not.toMatch(/\bmeta\s*:/);
+
+      const smoothsteps = [
+        ...code.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g),
+      ];
+      expect(smoothsteps.length).toBeGreaterThanOrEqual(7);
+      for (const match of smoothsteps) {
+        expect(Number(match[1])).toBeLessThan(Number(match[2]));
+      }
+    }
+
+    // Defaulted O'Neill Option B normalization (even 6, odd 3, omitted bands on oneill-banded-v1 -> 3; Option A & open -> 0).
+    const openRing = debugRing();
+    const optionA: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+      circumferenceM: 24_000,
+    };
+    const optionBEven: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+    };
+    const optionBDefaulted: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+    };
+
+    expect(canopyMistOneillBandPairCount(openRing)).toBe(0);
+    expect(canopyMistOneillBandPairCount(optionA)).toBe(0);
+    expect(canopyMistOneillBandPairCount(optionBEven)).toBe(3);
+    expect(canopyMistOneillBandPairCount(optionBDefaulted)).toBe(3);
+
+    // Multi-tile absS(pos) check across tile-seam wrap.
+    const windowAbsS = 6_000 + 24_000 * 7;
+    const windowTs0 = Math.floor(windowAbsS / TILE_BASE_M);
+    const windowPos = { ts0: windowTs0, s: windowAbsS - windowTs0 * TILE_BASE_M, u: 0, h: 150 };
+    const landAbsS = 2_000 + 24_000 * 7;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    const landPos = { ts0: landTs0, s: landAbsS - landTs0 * TILE_BASE_M, u: 0, h: 150 };
+
+    expect(isCanopyMistPosInOneillWindow(optionBDefaulted, windowPos)).toBe(true);
+    expect(isCanopyMistPosInOneillWindow(optionBDefaulted, landPos)).toBe(false);
+    expect(isCanopyMistPosInOneillWindow(optionA, windowPos)).toBe(false);
+
+    // Defaulted Option B omits all wisps over Window Strip 1 center.
+    const out = new Float32Array(CANOPY_MIST_MAX_WISPS * CANOPY_MIST_INSTANCE_FLOATS);
+    const cache = new CanopyMistCellCache();
+    const res: PackCanopyMistResult = { count: 0, cacheHit: false, probes: 0 };
+    const winCount = packCanopyMistInto(
+      optionBDefaulted,
+      { ...emptyViewState(), ...windowPos },
+      () => 85,
+      cache,
+      out,
+      res,
+      { spawnChance: 0.9 },
+    );
+    expect(winCount).toBe(0);
+
+    // Standalone 5-arg viewport, zero-writeBuffer skip on invalid encoder, throwing rp.end() cleanup, and usingF16/lastUsedF16 reset.
+    let writeCalls = 0;
+    const fakeDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    expect(deviceHasShaderF16(fakeDevice)).toBe(true);
+    const pass = createCanopyMistPass({ heightSampler: () => 85.0 });
+    await pass.init(fakeDevice, openRing);
+    expect(pass.usingF16).toBe(true);
+
+    // Missing beginRenderPass skips BEFORE writeBuffer.
+    pass.encode({
+      ring: openRing,
+      view: { ...emptyViewState(), h: 150, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {} as GPUCommandEncoder,
+    } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(writeCalls).toBe(0);
+
+    // Standalone path applies 5-arg applySharedColorViewport & clears views even when rp.end() throws.
+    const standaloneViewports: number[][] = [];
+    const standaloneScissors: number[][] = [];
+    let capturedDesc: GPURenderPassDescriptor | null = null;
+    expect(() =>
+      pass.encode({
+        ring: openRing,
+        view: { ...emptyViewState(), h: 150, timeS: 10 },
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        targets: { internalWidth: 640, internalHeight: 360 },
+        frameUniforms: {} as GPUBuffer,
+        colorView: { tag: 'color' } as unknown as GPUTextureView,
+        depthView: { tag: 'depth' } as unknown as GPUTextureView,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setViewport: (...args: number[]) => standaloneViewports.push(args),
+              setScissorRect: (...args: number[]) => standaloneScissors.push(args),
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {
+                throw new Error('simulated canopy rp.end throw');
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+      } as never),
+    ).toThrow('simulated canopy rp.end throw');
+    expect(standaloneViewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(standaloneScissors).toEqual([[0, 0, 640, 360]]);
+    const descObj = capturedDesc as GPURenderPassDescriptor | null;
+    const colorAtts = descObj?.colorAttachments as Array<{ view?: unknown }> | undefined;
+    expect(colorAtts?.[0]?.view).toBeUndefined();
+    expect(
+      (descObj?.depthStencilAttachment as { view?: unknown } | undefined)?.view,
+    ).toBeUndefined();
+
+    // Normal standalone draw sets lastUsedF16 === true; destroy() resets both.
+    pass.encode({
+      ring: openRing,
+      view: { ...emptyViewState(), h: 150, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      } as unknown as GPUCommandEncoder,
+    } as never);
+    expect(pass.lastUsedF16).toBe(true);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });
