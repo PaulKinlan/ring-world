@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { measureBudget } from '../../packages/perfkit/src/index.ts';
-import { mountKzintiGarage } from './main.ts';
+import { mountKzintiGarage, renderEnvelopeSvg } from './main.ts';
 import {
   GARAGE_CRAFTS,
   GARAGE_RINGS,
+  type GarageCraftId,
+  type GarageEvaluation,
+  type GarageInput,
+  type GarageRingId,
   computeEffectiveGravity,
   evaluateCraftEnvelope,
   normZero,
@@ -152,6 +156,61 @@ describe('kzinti-flycycle-garage physics & demo', () => {
     expect(host.children.length).toBe(4);
     expect(nodes.some((n) => n.ns === 'http://www.w3.org/2000/svg')).toBe(true);
     dispose();
+    dispose();
     expect(host.children.length).toBe(0);
+
+    // Nullish mount inputs return safe no-op disposer.
+    const noop = mountKzintiGarage(
+      null as unknown as HTMLElement,
+      null as unknown as Document,
+    );
+    expect(() => noop()).not.toThrow();
+  });
+
+  it('guards prototype-polluted IDs, nullish inputs, and non-finite SVG curve points', () => {
+    const protoRes = evaluateCraftEnvelope({
+      ringId: 'toString' as GarageRingId,
+      craftId: 'constructor' as GarageCraftId,
+      direction: 'spinward',
+      throttlePct: 100,
+      boostGainPct: 100,
+    });
+    expect(protoRes.ringId).toBe('great');
+    expect(protoRes.craftId).toBe('flycycle');
+
+    const nullRes = evaluateCraftEnvelope(null as unknown as GarageInput);
+    expect(nullRes.ringId).toBe('great');
+    expect(nullRes.craftId).toBe('flycycle');
+
+    const pathDValues: string[] = [];
+    const makeNode = (tag: string, ns: string | null = null) => ({
+      tagName: tag.toUpperCase(),
+      namespaceURI: ns,
+      children: [] as unknown[],
+      setAttribute(k: string, v: string) {
+        if (tag === 'path' && k === 'd') pathDValues.push(v);
+      },
+      appendChild(c: unknown) {
+        this.children.push(c);
+        return c;
+      },
+    });
+    const fakeDoc = {
+      createElementNS: (ns: string, tag: string) => makeNode(tag, ns),
+    };
+    const badEv = {
+      ...protoRes,
+      boostPeakSpeedMps: Number.NaN,
+      curve: [
+        { timeS: 0, speedMps: Number.NaN, heatPct: Number.POSITIVE_INFINITY, effectiveG: 1 },
+        { timeS: 1, speedMps: -50, heatPct: Number.NaN, effectiveG: 1 },
+      ],
+    } as unknown as GarageEvaluation;
+    renderEnvelopeSvg(fakeDoc as unknown as Document, badEv);
+    expect(pathDValues.length).toBe(2);
+    for (const d of pathDValues) {
+      expect(d).not.toContain('NaN');
+      expect(d).not.toContain('Infinity');
+    }
   });
 });
