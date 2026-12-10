@@ -36,6 +36,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalFistOfGodTileWasm } from './fist-of-god-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -402,6 +403,17 @@ function fistGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const invC = 1 / c;
   const amp = fistAmplitudeM(ctx);
   const impactCount = fistImpactCount(ctx);
+  const wasmResult = evalFistOfGodTileWasm(ctx, step, baseSM, baseUM, safeOct, amp, impactCount);
+  if (wasmResult !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmResult.heights,
+      material: wasmResult.material,
+      minH: wasmResult.minH,
+      maxH: wasmResult.maxH,
+    };
+  }
   const spillHarm = fistSpillHarmonic(impactCount);
   const phaseShift = floorMod(ctx.builderBandPhase * INV_TWO_PI, 1);
   const rotC = dcos(ctx.builderBandPhase);
