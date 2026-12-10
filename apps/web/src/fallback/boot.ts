@@ -485,22 +485,26 @@ export function mountPreviewFallback(opts: MountPreviewFallbackOptions): Preview
       audioBtn.textContent = 'Listen to Soundscape';
       statusEl.textContent = 'Soundscape paused.';
     } else {
-      void Promise.resolve()
-        .then(() => acoustic.start())
-        .then(
-          (ok) => {
-            if (disposed) return;
-            audioBtn.setAttribute('aria-pressed', ok ? 'true' : 'false');
-            audioBtn.textContent = ok ? 'Mute Soundscape' : 'Audio Unavailable';
-            statusEl.textContent = ok ? 'Playing ring soundscape.' : 'Web Audio unavailable here.';
-          },
-          () => {
-            if (disposed) return;
-            audioBtn.setAttribute('aria-pressed', 'false');
-            audioBtn.textContent = 'Audio Unavailable';
-            statusEl.textContent = 'Web Audio unavailable here.';
-          },
-        );
+      let startPromise: Promise<boolean>;
+      try {
+        startPromise = Promise.resolve(acoustic.start());
+      } catch (err: unknown) {
+        startPromise = Promise.reject(err);
+      }
+      void startPromise.then(
+        (ok) => {
+          if (disposed) return;
+          audioBtn.setAttribute('aria-pressed', ok ? 'true' : 'false');
+          audioBtn.textContent = ok ? 'Mute Soundscape' : 'Audio Unavailable';
+          statusEl.textContent = ok ? 'Playing ring soundscape.' : 'Web Audio unavailable here.';
+        },
+        () => {
+          if (disposed) return;
+          audioBtn.setAttribute('aria-pressed', 'false');
+          audioBtn.textContent = 'Audio Unavailable';
+          statusEl.textContent = 'Web Audio unavailable here.';
+        },
+      );
     }
   };
   const onCopyClick = (): void => {

@@ -6,6 +6,7 @@
 // deferring `@arcward/audio` until first user gesture or craft activation (#4765).
 import { CRAFT_FLAG } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { AUDIO_UNLOCK_GESTURE_EVENTS } from '../audio/gesture-unlock.ts';
 import type { CraftAudioBridgeHandle } from '../craft/audio.ts';
 import {
   publishCraftTelemetry,
@@ -45,11 +46,12 @@ const flag: FeatureFlag = {
     const detachGesture = (): void => {
       if (!gestureAttached || !win) return;
       gestureAttached = false;
-      try {
-        win.removeEventListener('pointerdown', onFirstGesture);
-        win.removeEventListener('keydown', onFirstGesture);
-      } catch {
-        // Ignore restricted host teardown errors.
+      for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+        try {
+          win.removeEventListener(type, onFirstGesture);
+        } catch {
+          // Ignore restricted host teardown errors.
+        }
       }
     };
 
@@ -130,11 +132,12 @@ const flag: FeatureFlag = {
 
     if (win && typeof win.addEventListener === 'function') {
       gestureAttached = true;
-      try {
-        win.addEventListener('pointerdown', onFirstGesture, { passive: true });
-        win.addEventListener('keydown', onFirstGesture, { passive: true });
-      } catch {
-        gestureAttached = false;
+      for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+        try {
+          win.addEventListener(type, onFirstGesture, { passive: true });
+        } catch {
+          // Ignore restricted host attach errors.
+        }
       }
     }
 

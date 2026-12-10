@@ -31,15 +31,10 @@ export const IP_HYGIENE_RE =
  * Zero occurrences are allowed anywhere outside this map; removing legacy hits passes automatically.
  */
 export const LEGACY_IP_HYGIENE_ALLOWLIST: Readonly<Record<string, number>> = {
-  'apps/collector/src/mcp/catalog.ts': 9,
-  'apps/collector/src/mcp/compare-brief.ts': 6,
-  'apps/collector/src/mcp/profile.ts': 1,
-  'apps/collector/src/mcp/resources-prompts.ts': 15,
-  'apps/collector/src/mcp/scenic-circuit.ts': 4,
-  'apps/collector/src/mcp/tools.ts': 4,
-  'apps/collector/src/mcp/v9-orbital-shared-transit.ts': 8,
-  'apps/collector/src/mcp/vista-profile.ts': 5,
-  'apps/collector/src/mcp/world-session.ts': 3,
+  'apps/collector/src/mcp/catalog.ts': 5,
+  'apps/collector/src/mcp/resources-prompts.ts': 3,
+  'apps/collector/src/mcp/v9-orbital-shared-transit.ts': 1,
+  'apps/collector/src/mcp/world-session.ts': 2,
   'apps/collector/src/routes/shared-directory.ts': 3,
   'apps/web/src/agent-explorer/personas.ts': 3,
   'apps/web/src/arch-sunbeams/rays.ts': 1,
