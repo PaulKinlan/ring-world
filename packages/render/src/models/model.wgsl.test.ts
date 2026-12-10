@@ -33,8 +33,17 @@ describe('model.wgsl optimization invariants (#736, #1116)', () => {
   it('branches around full 3D material noise at far distances and keeps custom surface support', () => {
     expect(MODEL_SHADER_WGSL).toContain('fn modelSurfaceMacro(');
     expect(MODEL_SHADER_WGSL).toContain('fn modelRoughnessMacro(');
-    expect(MODEL_SHADER_WGSL).toContain('if (dist2 >= MODEL_DISTANT_MAT_DIST2)');
+    expect(MODEL_SHADER_WGSL).toContain('override MODEL_MACRO_ONLY: bool = false;');
+    expect(MODEL_SHADER_WGSL).toContain(
+      'if (MODEL_MACRO_ONLY || dist2 >= MODEL_DISTANT_MAT_DIST2)',
+    );
     expect(MODEL_SHADER_WGSL).toContain('if (dist2 >= MODEL_PREPASS_MAT_DIST2)');
+    expect(MODEL_SHADER_WGSL).toContain('fn modelSurfaceCore(');
+    expect(MODEL_SHADER_WGSL).toContain('@location(8) @interpolate(flat) jitMul: vec3<f32>');
+    expect(MODEL_SHADER_WGSL).not.toContain('enable f16;');
+    const f16Wgsl = buildModelShaderWgsl(undefined, true);
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias mf16 = f16;');
     // Ensure we never regress into select(modelSurface(s), ...) which would evaluate both arms.
     expect(MODEL_SHADER_WGSL).not.toContain('select(modelSurface(');
 
