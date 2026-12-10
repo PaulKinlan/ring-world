@@ -18,9 +18,11 @@ import {
 } from './cache.ts';
 import {
   buildTerrainShaderWgsl,
+  MAX_TERRAIN_DIG_CUTOUTS,
   TERRAIN_HDR_CAP,
   TERRAIN_SHADER_F16_WGSL,
   TERRAIN_SHADER_WGSL,
+  type TerrainDigCutoutRect,
   TerrainPass,
   terrainBandPairCount,
 } from './pass.ts';
@@ -805,6 +807,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(specCalls[1]?.constants).toEqual({
       TER_SURFACES_ACTIVE: 0,
       TER_HAS_WINDOW_CUTOUT: 0,
+      TER_HAS_DIG_CUTOUT: 0,
     });
     expect(pass.pendingSpecializedPipelineCount).toBe(1);
 
@@ -1935,5 +1938,207 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       maxStrataDiff = Math.max(maxStrataDiff, Math.abs(band32 - band16));
     }
     expect(maxStrataDiff).toBeLessThan(0.01);
+  });
+
+  it('gates TER_HAS_DIG_CUTOUT specialization, deduplicates vertical stacks, caps nearest 256, stitches adjacent seams, and resets on setRing/destroy', async () => {
+    const ring = debugRing();
+    const specCalls: Array<{
+      entryPoint: string;
+      constants?: Record<string, number>;
+    }> = [];
+    const cutoutUploads: Array<{ u32: Uint32Array; f32: Float32Array }> = [];
+    let cutoutBufferRef: unknown = null;
+
+    const passEnc = {
+      setViewport() {},
+      setPipeline() {},
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      limits: { maxTextureArrayLayers: 64 },
+      createBuffer(desc: { label?: string; size: number }) {
+        const buf = { label: desc.label, size: desc.size, destroy() {} };
+        if (desc.label === 'terrain dig cutouts') cutoutBufferRef = buf;
+        return buf;
+      },
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createSampler: () => ({}),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createRenderPipeline: () => ({}),
+      createRenderPipelineAsync(desc: {
+        fragment?: { entryPoint?: string; constants?: Record<string, number> };
+      }) {
+        if (desc.fragment?.constants) {
+          specCalls.push({
+            entryPoint: desc.fragment.entryPoint ?? '',
+            constants: desc.fragment.constants,
+          });
+        }
+        return Promise.resolve({});
+      },
+      queue: {
+        writeBuffer(
+          buf: unknown,
+          _off: number,
+          data: ArrayBuffer | ArrayBufferView,
+          dataOffset = 0,
+          size?: number,
+        ) {
+          if (buf !== cutoutBufferRef) return;
+          const bytes =
+            data instanceof ArrayBuffer
+              ? new Uint8Array(data, dataOffset, size ?? data.byteLength - dataOffset)
+              : new Uint8Array(
+                  data.buffer,
+                  data.byteOffset + dataOffset,
+                  size ?? data.byteLength - dataOffset,
+                );
+          const copy = bytes.slice();
+          cutoutUploads.push({
+            u32: new Uint32Array(copy.buffer),
+            f32: new Float32Array(copy.buffer),
+          });
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new TerrainPass({
+      ringKey: 'dig-cutout-ring',
+      initialQuality: 'high',
+      surfaces: true,
+      surfaceAutoStream: false,
+      cacheConfig: { capacity: 32 },
+    });
+    await pass.init(device, ring);
+
+    const cam = { ts0: 0, s: 8, u: 8, h: 20 };
+    const sel = selectTiles({
+      ring,
+      cam,
+      yaw: 0,
+      pitch: -0.25,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: 'high',
+      refH: 10,
+      frustumCull: true,
+      maxTiles: 32,
+    });
+    for (const s of sel) {
+      pass.preloadTile(generateSyntheticTile(ring, 'dig-cutout-ring', s.key));
+    }
+
+    const mkCtx = (seq: number): FrameContext =>
+      ({
+        encoder: { beginRenderPass: () => passEnc },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: cam.ts0,
+          s: cam.s,
+          u: cam.u,
+          h: cam.h,
+          yaw: 0,
+          pitch: -0.25,
+          fovRad: 1.2,
+        },
+        origin: { absS: cam.s, u: cam.u, h: cam.h },
+        ring,
+        timeS: seq,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        frameSeq: seq,
+        prepassRan: true,
+      }) as unknown as FrameContext;
+
+    // 1. With 0 cutouts: TER_HAS_DIG_CUTOUT specializes to 0 everywhere and steady-state writes 0 bytes.
+    const uploadsAfterInit = cutoutUploads.length;
+    pass.prepass(mkCtx(1), passEnc);
+    pass.encode(mkCtx(1));
+    expect(cutoutUploads.length).toBe(uploadsAfterInit);
+    expect(specCalls.length).toBeGreaterThan(0);
+    for (const call of specCalls) {
+      expect(call.constants?.TER_HAS_DIG_CUTOUT).toBe(0);
+    }
+
+    // 2. Register 2 adjacent horizontal chunks + 1 vertical stack duplicate + invalid entries.
+    specCalls.length = 0;
+    const mixed: TerrainDigCutoutRect[] = [
+      { key: '0,0,0', origin: { ts0: 0, s: 0, u: 0, h: 0 }, spanM: 16 },
+      // Vertical duplicate at ch=1 shares (s=0, u=0, spanM=16) and must deduplicate.
+      { key: '0,0,1', origin: { ts0: 0, s: 0, u: 0, h: 16 }, spanM: 16 },
+      // Adjacent +s neighbor shares seam at s = 15.5 (ds = 7.5 relative to cam.s = 8).
+      { key: '1,0,0', origin: { ts0: 0, s: 16, u: 0, h: 0 }, spanM: 16 },
+      // Invalid entries must be silently ignored.
+      { key: '', origin: { ts0: 0, s: 0, u: 0, h: 0 }, spanM: 16 },
+      { key: 'bad-span', origin: { ts0: 0, s: 0, u: 0, h: 0 }, spanM: 0 },
+      { key: 'bad-nan', origin: { ts0: 0, s: Number.NaN, u: 0, h: 0 }, spanM: 16 },
+    ];
+    pass.setDigCutouts(mixed);
+    expect(pass.digCutoutCount).toBe(3);
+
+    pass.prepass(mkCtx(2), passEnc);
+    pass.encode(mkCtx(2));
+    expect(specCalls.length).toBeGreaterThan(0);
+    for (const call of specCalls) {
+      expect(call.constants?.TER_HAS_DIG_CUTOUT).toBe(1);
+    }
+    const latest = cutoutUploads[cutoutUploads.length - 1];
+    expect(latest).toBeDefined();
+    // Deduplicated to 2 horizontal cutouts.
+    expect(latest?.u32[0]).toBe(2);
+    // Chunk 0 (s=0 -> ds=-8, dual [-8.5, 7.5]): outer -s inset (+0.05 -> -8.45), shared +s seam exact 7.5.
+    expect(latest?.f32[8]).toBeCloseTo(-8.45, 4);
+    expect(latest?.f32[10]).toBeCloseTo(7.5, 4);
+    // Chunk 1 (s=16 -> ds=+8, dual [7.5, 23.5]): shared -s seam exact 7.5, outer +s inset (-0.05 -> 23.45).
+    expect(latest?.f32[12]).toBeCloseTo(7.5, 4);
+    expect(latest?.f32[14]).toBeCloseTo(23.45, 4);
+
+    // 3. Steady-state frame at identical camera skips re-uploading the uniform buffer.
+    const uploadsBeforeSteady = cutoutUploads.length;
+    pass.prepass(mkCtx(3), passEnc);
+    expect(cutoutUploads.length).toBe(uploadsBeforeSteady);
+
+    // 4. Overflow > 256 footprints keeps nearest 256 to the camera.
+    const many: TerrainDigCutoutRect[] = [];
+    for (let i = 0; i < MAX_TERRAIN_DIG_CUTOUTS + 20; i++) {
+      many.push({
+        key: `far-${i}`,
+        origin: { ts0: 0, s: (i + 1) * 32, u: 0, h: 0 },
+        spanM: 16,
+      });
+    }
+    // Add one right at camera at the very end of the array.
+    many.push({ key: 'nearest', origin: { ts0: 0, s: 0, u: 0, h: 0 }, spanM: 16 });
+    pass.setDigCutouts(many);
+    pass.prepass(mkCtx(4), passEnc);
+    const capped = cutoutUploads[cutoutUploads.length - 1];
+    expect(capped?.u32[0]).toBe(MAX_TERRAIN_DIG_CUTOUTS);
+    // Nearest chunk (ds = -8, sMin = -8.45) must be kept inside union bounds.
+    expect(capped?.f32[4]).toBeCloseTo(-8.45, 3);
+
+    // 5. setRing to a different ring resets cutouts cleanly and re-enables TER_HAS_DIG_CUTOUT = 0.
+    pass.setRing({ ...ring, name: 'other-ring' }, 'other-ring-key');
+    expect(pass.digCutoutCount).toBe(0);
+
+    // 6. destroy() also clears active cutouts.
+    pass.setDigCutouts([{ key: 'c0', origin: { ts0: 0, s: 0, u: 0, h: 0 }, spanM: 16 }]);
+    expect(pass.digCutoutCount).toBe(1);
+    pass.destroy();
+    expect(pass.digCutoutCount).toBe(0);
   });
 });

@@ -16,6 +16,7 @@ alias tv4 = vec4<f32>;
 override TER_HAS_DETAIL: bool = true;
 override TER_HAS_SUPPRESS: bool = true;
 override TER_HAS_WINDOW_CUTOUT: bool = true;
+override TER_HAS_DIG_CUTOUT: bool = true;
 override TER_HAS_WATER: bool = true;
 
 const TERRAIN_HDR_CAP: f32 = 32.0;
@@ -51,6 +52,15 @@ struct TileInstance {
   tileInfo: vec4<u32>,
 };
 
+struct DigCutoutBuffer {
+  // x: active cutout count (0..256), yzw: unused
+  header: vec4<u32>,
+  // xy: union (dsMin, duMin), zw: union (dsMax, duMax) in camera-relative metres
+  bounds: vec4<f32>,
+  // xy: rect (dsMin, duMin), zw: rect (dsMax, duMax) in camera-relative metres
+  rects: array<vec4<f32>, 256>,
+};
+
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> terrain: TerrainParams;
 @group(0) @binding(2) var<storage, read> tiles: array<TileInstance>;
@@ -58,6 +68,7 @@ struct TileInstance {
 @group(0) @binding(4) var slopeTex: texture_2d_array<f32>;
 @group(0) @binding(5) var materialTex: texture_2d_array<f32>;
 @group(0) @binding(6) var linearSampler: sampler;
+@group(0) @binding(7) var<uniform> digCutouts: DigCutoutBuffer;
 
 struct VIn {
   // x: gridX (0..64), y: gridY (0..64), z: skirtFlag (0 or 1), w: unused
@@ -78,7 +89,27 @@ struct VOut {
   @location(5) waterState: vec4<f32>,
   // x: resident layer, y: packedParent bitfield
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
+  // Camera-relative tangent (ds, du) in metres for exact digging cutout discard (DCE'd when !TER_HAS_DIG_CUTOUT)
+  @location(7) digSU: vec2<f32>,
 };
+
+fn isInDigCutout(su: vec2<f32>) -> bool {
+  let count = digCutouts.header.x;
+  if (count == 0u) {
+    return false;
+  }
+  let b = digCutouts.bounds;
+  if (su.x < b.x || su.x > b.z || su.y < b.y || su.y > b.w) {
+    return false;
+  }
+  for (var i: u32 = 0u; i < count; i++) {
+    let r = digCutouts.rects[i];
+    if (su.x >= r.x && su.x <= r.z && su.y >= r.y && su.y <= r.w) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // sin(x) / x without cancellation near 0 (exact to float32 precision everywhere).
 fn sincSafe(x: f32) -> f32 {
@@ -607,6 +638,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let sBandCoord = select(0.0, frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w, TER_HAS_WINDOW_CUTOUT);
   out.waterState = vec4<f32>(h - waterLevel, surface.y, surface.z - waterLevel, sBandCoord);
   out.layerInfo = vec2<u32>(layer, packedParent);
+  out.digSU = vec2<f32>(ds, du);
   return out;
 }
 
@@ -804,6 +836,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;
     }
+  }
+  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
+    discard;
   }
 
   let L = normalize(frame.sunDir.xyz);

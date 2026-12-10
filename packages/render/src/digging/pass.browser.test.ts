@@ -1,5 +1,13 @@
 // WebGPU browser integration tests for DiggingPass (`docs/tasks/m2-digging-mesh.md`, #516).
-import { CIRC_QUANTUM_M, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  CIRC_QUANTUM_M,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -9,6 +17,7 @@ import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { PrepassPass } from '../prepass/pass.ts';
+import { TerrainPass, flag as terrainFlag } from '../terrain/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import {
@@ -421,5 +430,181 @@ describe('DiggingPass (WebGPU)', () => {
 
     r.destroy();
     expect(pass.usingF16).toBe(false);
+  }, 120_000);
+
+  it('cuts holes in TerrainPass over active DiggingPass chunks so carved craters render visibly (and restores 0-diff when cleared)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = 'dig-terrain-cutout-test';
+    const flatH = 10;
+
+    const makeFlatTile = (level: number, ts: number, tu: number): TileData => {
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+      heights.fill(flatH);
+      const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+      material.fill(2); // Grass
+      return { key: { level, ts, tu }, ringKey, heights, material, minH: flatH, maxH: flatH };
+    };
+
+    const makeCarvedChunk = (
+      originS: number,
+      originU: number,
+      originH: number,
+      centerS: number,
+      centerU: number,
+      radiusM: number,
+    ): DensityChunkView =>
+      makeChunk(
+        16,
+        (ls, lu, lh) => {
+          const s = originS + ls;
+          const u = originU + lu;
+          const h = originH + lh;
+          const ground = flatH - h;
+          const crater = Math.hypot(s - centerS, u - centerU, h - (flatH + 0.2)) - radiusM;
+          return Math.min(ground, crater);
+        },
+        (_ls, _lu, lh) => (originH + lh >= flatH - 1.2 ? 2 : 3),
+      );
+
+    const W = 160;
+    const H = 96;
+    const view = new FakeView();
+    view.set({ ts0: 0, s: -4, u: 8, h: 17, yaw: 0, pitch: -0.52, fovRad: 1.1 }, true);
+    const prepass = new PrepassPass();
+    const terrain = new TerrainPass({ ringKey, initialQuality: 'high', surfaces: false });
+    const digging = new DiggingPass({ maxUploadsPerFrame: 8, uploadSliceMs: 100 });
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([HIFI_FLAG, terrainFlag, DIG_FLAG]),
+      quality: 'high',
+      passes: [
+        { id: 'prepass', module: { default: () => prepass } },
+        { id: 'terrain', module: { default: () => terrain } },
+        { id: 'digging', module: { default: () => digging } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 3);
+
+    for (let tu = -2; tu <= 2; tu++) {
+      for (let ts = -2; ts <= 2; ts++) {
+        terrain.preloadTile(makeFlatTile(0, ts, tu));
+        terrain.preloadTile(makeFlatTile(1, ts, tu));
+      }
+    }
+
+    // 1. BEFORE dig: 0 cutouts, untouched green grass across center crater ROI.
+    expect(terrain.digCutoutCount).toBe(0);
+    r.frame();
+    await terrain.waitForPendingPipelines();
+    await digging.waitForPendingPipelines();
+    const beforeShot = await captureFrame(r);
+
+    const roiStats = (rgba: Uint8Array) => {
+      let count = 0;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      for (let y = Math.floor(H * 0.42); y < Math.floor(H * 0.62); y++) {
+        for (let x = Math.floor(W * 0.42); x < Math.floor(W * 0.58); x++) {
+          const i = (y * W + x) * 4;
+          sumR += rgba[i] ?? 0;
+          sumG += rgba[i + 1] ?? 0;
+          sumB += rgba[i + 2] ?? 0;
+          count++;
+        }
+      }
+      return { r: sumR / count, g: sumG / count, b: sumB / count };
+    };
+
+    const beforeRoi = roiStats(beforeShot.rgba);
+    // Untouched terrain center is distinctly green grass (g > r + 20).
+    expect(beforeRoi.g - beforeRoi.r).toBeGreaterThan(20);
+
+    // 2. AFTER dig WITH TerrainPass cutout: carved grey-brown rock crater is clearly visible.
+    digging.enqueueDensityChunk(
+      '0,0,0',
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      makeCarvedChunk(0, 0, 0, 8, 8, 4.0),
+    );
+    terrain.setDigCutouts([{ key: '0,0,0', origin: { ts0: 0, s: 0, u: 0, h: 0 }, spanM: 16 }]);
+    expect(terrain.digCutoutCount).toBe(1);
+    r.frame();
+    await terrain.waitForPendingPipelines();
+    await digging.waitForPendingPipelines();
+    const afterShot = await captureFrame(r);
+
+    const afterRoi = roiStats(afterShot.rgba);
+    // Exposed rock crater interior loses the grass green dominance completely (neutral grey-brown rock).
+    expect(beforeRoi.g - beforeRoi.r - (afterRoi.g - afterRoi.r)).toBeGreaterThan(25);
+    let roiDiffPx = 0;
+    for (let y = Math.floor(H * 0.42); y < Math.floor(H * 0.62); y++) {
+      for (let x = Math.floor(W * 0.42); x < Math.floor(W * 0.58); x++) {
+        const i = (y * W + x) * 4;
+        const d = Math.max(
+          Math.abs((beforeShot.rgba[i] ?? 0) - (afterShot.rgba[i] ?? 0)),
+          Math.abs((beforeShot.rgba[i + 1] ?? 0) - (afterShot.rgba[i + 1] ?? 0)),
+          Math.abs((beforeShot.rgba[i + 2] ?? 0) - (afterShot.rgba[i + 2] ?? 0)),
+        );
+        if (d > 20) roiDiffPx++;
+      }
+    }
+    expect(roiDiffPx).toBeGreaterThan(200);
+
+    // 3. 2x2 cross-chunk crater centered on the 4-way seam (15.5, 15.5): zero floating grass strip across shared seam.
+    digging.clearChunks();
+    view.set({ ts0: 0, s: 2, u: 15.5, h: 19, yaw: 0, pitch: -0.58, fovRad: 1.1 }, true);
+    const seamCoords: Array<[number, number]> = [
+      [0, 0],
+      [16, 0],
+      [0, 16],
+      [16, 16],
+    ];
+    for (const [cs, cu] of seamCoords) {
+      digging.enqueueDensityChunk(
+        `${cs},${cu},0`,
+        { ts0: 0, s: cs, u: cu, h: 0 },
+        makeCarvedChunk(cs, cu, 0, 15.5, 15.5, 5.2),
+      );
+    }
+    terrain.setDigCutouts(
+      seamCoords.map(([cs, cu]) => ({
+        key: `${cs},${cu},0`,
+        origin: { ts0: 0, s: cs, u: cu, h: 0 },
+        spanM: 16,
+      })),
+    );
+    r.frame();
+    await terrain.waitForPendingPipelines();
+    await digging.waitForPendingPipelines();
+    const seamShot = await captureFrame(r);
+    const seamRoi = roiStats(seamShot.rgba);
+    // Center of the 4-way seam must be exposed neutral rock (not green uncut terrain grass).
+    expect(Math.abs(seamRoi.g - seamRoi.r)).toBeLessThan(15);
+
+    // 4. Clearing cutouts & chunks restores bit-exact untouched TerrainPass pixels (TER_HAS_DIG_CUTOUT = 0).
+    digging.clearChunks();
+    terrain.setDigCutouts([]);
+    expect(terrain.digCutoutCount).toBe(0);
+    view.set({ ts0: 0, s: -4, u: 8, h: 17, yaw: 0, pitch: -0.52, fovRad: 1.1 }, true);
+    r.frame();
+    await terrain.waitForPendingPipelines();
+    const restoredShot = await captureFrame(r);
+    let restoredDiffs = 0;
+    for (let i = 0; i < beforeShot.rgba.length; i += 4) {
+      const d = Math.max(
+        Math.abs((beforeShot.rgba[i] ?? 0) - (restoredShot.rgba[i] ?? 0)),
+        Math.abs((beforeShot.rgba[i + 1] ?? 0) - (restoredShot.rgba[i + 1] ?? 0)),
+        Math.abs((beforeShot.rgba[i + 2] ?? 0) - (restoredShot.rgba[i + 2] ?? 0)),
+      );
+      if (d > 1) restoredDiffs++;
+    }
+    expect(restoredDiffs).toBe(0);
   }, 120_000);
 });
