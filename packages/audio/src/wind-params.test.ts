@@ -58,6 +58,10 @@ describe('windStrength', () => {
     expect(windCutoffHz(1)).toBeGreaterThan(windCutoffHz(0.2));
     expect(windGain(2)).toBe(windGain(1));
     expect(windStrength(Number.NaN, 0)).toBe(windStrength(0, 0));
+    expect(windStrength(Number.POSITIVE_INFINITY, 0)).toBe(windStrength(0, 0));
+    expect(windStrength(0, Number.POSITIVE_INFINITY)).toBe(windStrength(0, 0));
+    expect(windGain(Number.POSITIVE_INFINITY)).toBe(windGain(0));
+    expect(windCutoffHz(Number.POSITIVE_INFINITY)).toBe(windCutoffHz(0));
   });
 });
 

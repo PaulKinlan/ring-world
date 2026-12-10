@@ -322,4 +322,22 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
     ).not.toThrow();
     handle.stop();
   });
+
+  it('calls cancelAndHoldAtTime with non-negative time in setVolume for click-free mid-ramp smoothing', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx, output } = makeMockCtx();
+    (ctx as { currentTime: number }).currentTime = -1;
+    const cancelAndHoldAtTime = vi.fn();
+    (
+      output.gain as unknown as { cancelAndHoldAtTime?: ReturnType<typeof vi.fn> }
+    ).cancelAndHoldAtTime = cancelAndHoldAtTime;
+
+    const handle = startAudio(ctx, null);
+    await handle.ready;
+    handle.setVolume(0.8);
+    expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+    expect(output.gain.setTargetAtTime).toHaveBeenCalledWith(0.8, 0, 0.05);
+    handle.stop();
+  });
 });
