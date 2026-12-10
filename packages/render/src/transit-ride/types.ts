@@ -1,6 +1,7 @@
 // Pure CPU state mapping and WCAG flicker clamping for `render-transit-ride`
 // (?flags=transit, docs/tasks/render-transit-ride.md, docs/design/13-fast-travel.md).
-import { PASS_ORDER } from '@arcward/core';
+import { absS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating transit visuals behind `?flags=transit` (OFF by default). */
 export const TRANSIT_RIDE_FLAG = 'transit';
@@ -13,6 +14,56 @@ export const TRANSIT_WCAG_MAX_FLICKER_HZ = 2.5;
 
 /** Calmer ceiling when `prefers-reduced-motion` / user reduced motion is enabled. */
 export const TRANSIT_REDUCED_MOTION_HZ = 1.5;
+
+/** Option B glass-bay seam safety margin (fraction of band pitch). */
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
+
+/**
+ * Returns the Option B `(land + window)` strip-pair count for a closed O'Neill cylinder,
+ * normalizing omitted/non-finite `bands` on `ends === 'caps' && generator === 'oneill-banded-v1'`
+ * to `3` pairs (`0` for Option A `bands <= 1` or open rings).
+ */
+export function transitRideOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  if (
+    (rawBands === undefined || (typeof rawBands === 'number' && !Number.isFinite(rawBands))) &&
+    ring.generator === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+/** Multi-tile wrap-safe Option B glass skylight bay predicate (`absS(pos)` + `0.015` seam margin). */
+export function isTransitRidePosInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const pairs = transitRideOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circM =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
+  if (circM <= 0) return false;
+  const totalS = absS(pos);
+  if (!Number.isFinite(totalS)) return false;
+  const sNorm = floorMod(totalS, circM) / circM;
+  const phase = floorMod(sNorm * pairs, 1);
+  return (
+    phase >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    phase < ONEILL_WINDOW_SEAM_MARGIN ||
+    phase > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
 
 export const TRANSIT_RIDE_UNIFORM_FLOATS = 20;
 export const TRANSIT_RIDE_UNIFORM_BYTES = TRANSIT_RIDE_UNIFORM_FLOATS * 4;
@@ -117,11 +168,11 @@ export function computeTransitRideUniformsInto(
   out[2] = weightlessFactor;
   out[3] = progress;
 
-  // params1: dirSign, bandPhaseRad, clampedPulseAlpha, timeS
+  // params1: dirSign, bandPhaseRad, clampedPulseAlpha, timeS (frozen to 0 under reducedMotion)
   out[4] = dirSign;
   out[5] = bandPhase * Math.PI * 2;
   out[6] = clampedPulseAlpha;
-  out[7] = safeTime;
+  out[7] = reducedMotion ? 0 : safeTime;
 
   // params2: sunVisible, reducedMotion, altFactor, activeFlag
   out[8] = sunVisible;

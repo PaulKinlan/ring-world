@@ -9,6 +9,15 @@ alias trvec3 = vec3<f32>;
 const TR_TWO_PI: f32 = 6.283185307179586;
 const TR_HDR_CAP: f32 = 0.42;
 
+fn clampTransitRideHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > TR_HDR_CAP) {
+    return clean * (TR_HDR_CAP / peak);
+  }
+  return clean;
+}
+
 override TR_USE_SPEC: bool = false;
 override TR_IS_RIM: bool = false;
 override TR_HAS_STREAKS: bool = true;
@@ -92,7 +101,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   let r = sqrt(r2);
   let periphMask = smoothstep(0.34, 0.92, r);
-  let periphH = trf16(periphMask);
+  let periphH = trf16(clamp(periphMask, 0.0, 64.0));
 
   let speedNorm = tr.params0.x;
   let isRim = select(tr.params0.y > 0.5, TR_IS_RIM, TR_USE_SPEC);
@@ -146,7 +155,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         trvec3(trf16(0.76), trf16(0.84), trf16(0.94)),
         isCylinder,
       );
-      totalRgb += vec3<f32>(ribRgb * trf16(ribBand * archMask * periphMask * ribGain * 0.62));
+      totalRgb += vec3<f32>(
+        ribRgb * trf16(clamp(ribBand * archMask * periphMask * ribGain * 0.62, 0.0, 64.0)),
+      );
 
       // 2b. Overhead arched skylight bays showing WCAG-clamped passing day/night light bands.
       if (skylightGain > 0.002 && p.y > 0.16) {
@@ -164,7 +175,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           let skyNightRgb = trvec3(trf16(0.24), trf16(0.48), trf16(0.86));
           let skyMix = trf16(clamp(sunVis * (0.35 + 0.65 * bandWave), 0.0, 1.0));
           let bayCol = mix(skyNightRgb, skyDayRgb, skyMix);
-          totalRgb += vec3<f32>(bayCol * trf16(crownMask * bayWindow * periphMask * skylightGain));
+          totalRgb += vec3<f32>(
+            bayCol * trf16(clamp(crownMask * bayWindow * periphMask * skylightGain, 0.0, 64.0)),
+          );
         }
       }
 
@@ -175,7 +188,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let railMask = (1.0 - smoothstep(0.03, 0.18, railDist)) * smoothstep(0.18, 0.45, -p.y);
         let railPulse = 0.65 + 0.35 * sin((zDepth * 2.0 - ribScroll * 2.0) * TR_TWO_PI);
         let railRgb = trvec3(trf16(0.30), trf16(0.86), trf16(0.96));
-        totalRgb += vec3<f32>(railRgb * trf16(railMask * railPulse * periphMask * ribGain * 0.72));
+        totalRgb += vec3<f32>(
+          railRgb * trf16(clamp(railMask * railPulse * periphMask * ribGain * 0.72, 0.0, 64.0)),
+        );
       }
     } else {
       // 2d. Anti-spinward rim-wall vacuum track guide pylons sweeping along lower-side horizon.
@@ -185,39 +200,47 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let horizonBand = (1.0 - smoothstep(0.05, 0.55, abs(p.y + 0.24))) *
           smoothstep(0.36, 0.78, abs(p.x));
         let pylonRgb = trvec3(trf16(0.56), trf16(0.88), trf16(1.0));
-        totalRgb += vec3<f32>(pylonRgb * trf16(pylonBand * horizonBand * periphMask * ribGain * 0.78));
+        totalRgb += vec3<f32>(
+          pylonRgb * trf16(clamp(pylonBand * horizonBand * periphMask * ribGain * 0.78, 0.0, 64.0)),
+        );
       }
     }
   }
 
   // 3. Evacuated tube rim shimmer or weightless anti-spinward arch edge glow.
   if (r2 > 0.3025) {
-    let rimEdge = smoothstep(trf16(0.55), trf16(1.25), trf16(r));
+    let rimEdge = smoothstep(trf16(0.55), trf16(1.25), trf16(clamp(r, 0.0, 64.0)));
     totalRgb += tr.rimTubeRgb.rgb * f32(rimEdge);
     if ((!TR_USE_SPEC || TR_HAS_RIM_HALO) && isRim && tr.rimTint.w > 0.002) {
-      let bandArc = trf16(0.65) + trf16(0.35) * cos(trf16(p.x * 1.4 + tr.params1.x * 0.4));
+      let bandArc = trf16(0.65) + trf16(0.35) * cos(trf16(clamp(p.x * 1.4 + tr.params1.x * 0.4, -64.0, 64.0)));
       let weightlessCrown = select(
         trf16(1.0),
-        trf16(1.0 + 0.35 * smoothstep(0.05, 0.65, p.y)),
+        trf16(clamp(1.0 + 0.35 * smoothstep(0.05, 0.65, p.y), 0.0, 64.0)),
         tr.params0.z > 0.01,
       );
-      totalRgb += tr.rimTint.rgb * f32(rimEdge * trf16(tr.rimTint.w) * bandArc * weightlessCrown);
+      let rimGainH = trf16(clamp(tr.rimTint.w, 0.0, 64.0));
+      totalRgb += tr.rimTint.rgb * f32(rimEdge * rimGainH * bandArc * weightlessCrown);
     }
   }
 
-  // 4. WCAG-safe shadow-square day/night band shimmer across distant/sky depth pixels.
+  // 4. WCAG-safe shadow-square day/night band shimmer across distant/sky depth pixels (bounds-clamped).
   if ((!TR_USE_SPEC || TR_HAS_FLICKER) && tr.params1.z > 0.002) {
-    let sceneDepth = textureLoad(depthTex, vec2<i32>(in.pos.xy), 0);
-    // Modulate distant terrain + sky arch (far depth < 0.015), avoiding foreground strobe.
-    if (sceneDepth < 0.015) {
-      let farMask = trf16(1.0 - smoothstep(0.0, 0.015, sceneDepth));
-      totalRgb += tr.bandCol.rgb * f32(farMask * (trf16(0.45) + trf16(0.55) * periphH));
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x > 0 && dims.y > 0) {
+      let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+      let sceneDepth = textureLoad(depthTex, px, 0);
+      // Modulate distant terrain + sky arch (far depth < 0.015), avoiding foreground strobe.
+      if (sceneDepth < 0.015) {
+        let farMask = trf16(clamp(1.0 - smoothstep(0.0, 0.015, sceneDepth), 0.0, 1.0));
+        totalRgb += tr.bandCol.rgb * f32(farMask * (trf16(0.45) + trf16(0.55) * periphH));
+      }
     }
   }
 
-  let peak = max(totalRgb.r, max(totalRgb.g, totalRgb.b));
+  let cappedRgb = clampTransitRideHdr(totalRgb);
+  let peak = max(cappedRgb.r, max(cappedRgb.g, cappedRgb.b));
   if (peak <= 1e-4) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(totalRgb * min(1.0, TR_HDR_CAP / peak), 0.0);
+  return vec4<f32>(cappedRgb, 0.0);
 }

@@ -10,6 +10,8 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createTransitRidePass, {
   flag,
   TRANSIT_RIDE_PASS_ORDER,
+  TRANSIT_RIDE_SHADER_F16_WGSL,
+  TRANSIT_RIDE_SHADER_WGSL,
   type TransitRidePass,
 } from './pass.ts';
 
@@ -96,6 +98,10 @@ describe('TransitRidePass (WebGPU, #1334)', () => {
     r.setRing(ring);
     await r.start();
 
+    const device = r.device;
+    expect(device).not.toBeNull();
+    device?.pushErrorScope('validation');
+
     // 1. Stationary/idle frame produces 0 draws and 0 pixels.
     pass.setRideTelemetry(null);
     const idleFrame = await captureFrame(r);
@@ -148,6 +154,8 @@ describe('TransitRidePass (WebGPU, #1334)', () => {
     const rmA = await captureFrame(r);
     view.set({ timeS: 460 }, true);
     const rmB = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.usingF16).toBe(pass.lastUsedF16);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 400 }, true);
@@ -217,9 +225,35 @@ describe('TransitRidePass (WebGPU, #1334)', () => {
     expect(coalPass.lastCoalesced).toBe(true);
     expect(sumRgb(coalFrame.rgba)).toBeGreaterThan(150);
 
+    const validationErr = await device?.popErrorScope();
+    expect(validationErr).toBeNull();
+
+    // Verify both pure-f32 and conditional shader-f16 WGSL compile cleanly with 0 errors.
+    const ad32 = await navigator.gpu.requestAdapter();
+    expect(ad32).not.toBeNull();
+    if (ad32) {
+      const dev32 = await ad32.requestDevice();
+      const mod32 = dev32.createShaderModule({ code: TRANSIT_RIDE_SHADER_WGSL });
+      const info32 = await mod32.getCompilationInfo();
+      expect(info32.messages.filter((m) => m.type === 'error')).toEqual([]);
+      dev32.destroy();
+    }
+    if (ad32?.features.has('shader-f16')) {
+      const ad16 = await navigator.gpu.requestAdapter();
+      if (ad16?.features.has('shader-f16')) {
+        const dev16 = await ad16.requestDevice({ requiredFeatures: ['shader-f16'] });
+        const mod16 = dev16.createShaderModule({ code: TRANSIT_RIDE_SHADER_F16_WGSL });
+        const info16 = await mod16.getCompilationInfo();
+        expect(info16.messages.filter((m) => m.type === 'error')).toEqual([]);
+        dev16.destroy();
+      }
+    }
+
     // 5. Frame encode CPU timing well below 10x budget (software-adapter guarded).
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
     const m = await measureBudget(() => r.frame(), { rounds: 5, warmups: 1 });
     console.log(
       `[transit-ride] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)}, f16=${pass.usingF16}, sw=${isSoftware} (GPU budget <= 0.30 ms hero / 0.15 ms laptop)`,
