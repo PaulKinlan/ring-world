@@ -18,6 +18,7 @@ import {
   OPTIONS_OPEN_EVENT,
   OPTIONS_PANEL_ID,
   OPTIONS_QUICK_LAUNCHERS,
+  OPTIONS_STORAGE_KEY,
   OPTIONS_STYLE_ID,
   OPTIONS_UI_SCALE_CHOICES,
   type OptionsQuickLauncher,
@@ -827,10 +828,30 @@ const optionsPanel: Panel = {
       setAttr(triggerBtn, 'aria-expanded', isOpen ? 'true' : 'false');
     };
 
+    let unsubQuality: (() => void) | undefined;
+
+    const detachQualitySub = (): void => {
+      unsubQuality?.();
+      unsubQuality = undefined;
+    };
+
     const openModal = (): void => {
       if (destroyed || dialog.open) return;
       api.exitPointerLock?.();
       api.releaseGameInput?.();
+      const liveQuality = api.getQualityInfo?.().quality;
+      if (liveQuality && liveQuality !== settings.quality) {
+        settings = { ...settings, quality: liveQuality };
+      }
+      if (!unsubQuality && typeof api.subscribeQuality === 'function') {
+        unsubQuality = api.subscribeQuality((info) => {
+          if (destroyed) return;
+          if (info.quality !== settings.quality) {
+            settings = { ...settings, quality: info.quality };
+            syncControls();
+          }
+        });
+      }
       syncControls();
       dialog.hidden = false;
       try {
@@ -843,6 +864,7 @@ const optionsPanel: Panel = {
     };
 
     const closeModal = (restoreFocus = false): void => {
+      detachQualitySub();
       if (!dialog.open) {
         dialog.hidden = true;
         return;
@@ -1017,6 +1039,7 @@ const optionsPanel: Panel = {
       closeModal(true);
     };
     const onDialogClose = (): void => {
+      detachQualitySub();
       dialog.hidden = true;
       syncExpanded(false);
     };
@@ -1068,14 +1091,6 @@ const optionsPanel: Panel = {
       return [{ btn, fn }];
     });
 
-    const unsubQuality = api.subscribeQuality?.((info) => {
-      if (destroyed) return;
-      if (info.quality !== settings.quality) {
-        settings = { ...settings, quality: info.quality };
-        syncControls();
-      }
-    });
-
     triggerBtn.addEventListener('click', onTriggerClick);
     closeBtn.addEventListener('click', onCloseClick);
     resetBtn.addEventListener('click', onResetClick);
@@ -1101,15 +1116,25 @@ const optionsPanel: Panel = {
 
     el.append(triggerBtn, dialog);
     syncControls();
-    // Apply persisted non-quality visual/audio preferences on mount without overriding URL `?q=`.
-    applyOptionsToRuntime({
-      settings,
-      api,
-      doc,
-      uiRoot: findUiRoot(el),
-      storage,
-      applyQuality: false,
-    });
+    // Apply persisted non-quality preferences only when explicitly saved (zero cold-mount side effects).
+    let hasPersistedOptions = false;
+    if (storage) {
+      try {
+        hasPersistedOptions = Boolean(storage.getItem(OPTIONS_STORAGE_KEY));
+      } catch {
+        hasPersistedOptions = false;
+      }
+    }
+    if (hasPersistedOptions) {
+      applyOptionsToRuntime({
+        settings,
+        api,
+        doc,
+        uiRoot: findUiRoot(el),
+        storage,
+        applyQuality: false,
+      });
+    }
 
     return {
       render(changed) {
@@ -1124,7 +1149,7 @@ const optionsPanel: Panel = {
         if (destroyed) return;
         destroyed = true;
         ownerDoc = OPTIONS_NO_ACTIVE_DOC;
-        unsubQuality?.();
+        detachQualitySub();
         if (dialog.open) closeModal(false);
         triggerBtn.removeEventListener('click', onTriggerClick);
         closeBtn.removeEventListener('click', onCloseClick);
