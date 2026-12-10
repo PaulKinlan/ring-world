@@ -10,7 +10,11 @@ import {
   SYSTEM_SPACE_SHADER_WGSL,
   SystemSpacePass,
 } from './pass.ts';
-import { buildSystemSpaceUniformsInto } from './scene.ts';
+import {
+  buildSystemSpaceUniformsInto,
+  computeSystemSpaceTransition,
+  resolveSystemSpaceHabitatMode,
+} from './scene.ts';
 import {
   SYSTEM_SPACE_FLAG,
   SYSTEM_SPACE_PASS_ORDER,
@@ -466,6 +470,7 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       expect(pendingResolvers).toHaveLength(1);
       const specDescBehind = descriptors[2];
       expect(specDescBehind?.fragment?.constants).toEqual({
+        SS_IS_ONEILL: 0,
         SS_HAS_SHADOWS: ring.light?.kind === 'squares' ? 1 : 0,
         SS_HAS_BREACHES: 0,
         SS_HAS_GATES: 0,
@@ -560,6 +565,128 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       pass.encode(ctx);
       expect(syncCalls).toBe(4); // 2 base pipelines in init() + 1 sync spec + 1 sync beacon pipeline
       expect(usedPipelines.at(-1)?.tag).toMatch(/^sync-system-space-beacon-/);
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('classifies O’Neill Option A/B exterior geometry (even 6 & odd 3 bands), preserves true cylinder aspect ratios, computes smooth surface-to-space transitions, and specializes SS_IS_ONEILL', async () => {
+    const base = debugRing();
+    const openRing = { ...base, ends: 'rim' as const, rimWallHeightM: 10_000 };
+    const optionA = {
+      ...base,
+      ends: 'caps' as const,
+      bands: 1,
+      radiusM: 3_200,
+      circumferenceM: Math.round(2 * Math.PI * 3_200),
+      widthM: 32_000,
+    };
+    const optionB6 = { ...optionA, bands: 6 };
+    const optionB3 = { ...optionA, bands: 3 };
+
+    expect(resolveSystemSpaceHabitatMode(openRing)).toBe('open-ring');
+    expect(resolveSystemSpaceHabitatMode(optionA)).toBe('oneill-option-a');
+    expect(resolveSystemSpaceHabitatMode(optionB6)).toBe('oneill-option-b');
+    expect(resolveSystemSpaceHabitatMode(optionB3)).toBe('oneill-option-b');
+
+    // Seamless C1 Hermite surface-to-space transition on open Ringworld & O'Neill cylinder
+    expect(computeSystemSpaceTransition(openRing, 5_000).active).toBe(false);
+    const midOpen = computeSystemSpaceTransition(openRing, 11_000);
+    expect(midOpen.active).toBe(true);
+    expect(midOpen.blendAlpha).toBeGreaterThan(0.1);
+    expect(midOpen.blendAlpha).toBeLessThan(0.9);
+    expect(computeSystemSpaceTransition(openRing, 16_000).blendAlpha).toBe(1);
+
+    expect(computeSystemSpaceTransition(optionB6, 2_000).active).toBe(false);
+    const midCyl = computeSystemSpaceTransition(optionB6, 3_360);
+    expect(midCyl.active).toBe(true);
+    expect(midCyl.mode).toBe('oneill-option-b');
+    expect(midCyl.blendAlpha).toBeGreaterThan(0.1);
+    expect(midCyl.blendAlpha).toBeLessThan(0.9);
+    expect(computeSystemSpaceTransition(optionB6, 4_500).blendAlpha).toBe(1);
+
+    // Uniform packing preserves true Island Three cigar ratio (`halfWidthR = 5.0`) and normalizes even 6 & odd 3 bands
+    const view = emptyViewState();
+    const out6 = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const out3 = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const outA = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+    const snap = {
+      active: true,
+      camStarPosM: [3_200 * 6, 3_200 * 3, 3_200 * 5] as const,
+      camForward: [-0.7, -0.35, -0.62] as const,
+      camRight: [-0.45, 0.89, 0] as const,
+      camUp: [-0.55, -0.28, 0.78] as const,
+      mirrorDeploy: 0.85,
+      coronalStreamers: 0.9,
+    };
+
+    expect(buildSystemSpaceUniformsInto(optionB6, view, 1920, 1080, snap, false, out6)).toBe(true);
+    expect(buildSystemSpaceUniformsInto(optionB3, view, 1920, 1080, snap, false, out3)).toBe(true);
+    expect(buildSystemSpaceUniformsInto(optionA, view, 1920, 1080, snap, false, outA)).toBe(true);
+
+    expect(out6[20]).toBeCloseTo(5.0, 3); // true 16 km / 3.2 km halfWidthR
+    expect(out6[25]).toBe(0); // O'Neill cylinder disables Ringworld shadow-square ring
+    expect(out6[64]).toBe(2); // oneill-option-b
+    expect(out6[65]).toBe(3); // normalized 3L+3W pairs
+    expect(out6[66]).toBeCloseTo(0.85, 5); // 45-deg solar mirror deployment
+    expect(out6[67]).toBeCloseTo(0.9, 5); // coronal streamer prominence
+    expect(out3[64]).toBe(2);
+    expect(out3[65]).toBe(3); // odd 3 also normalizes to 3 pairs
+    expect(outA[64]).toBe(1); // oneill-option-a
+    expect(outA[65]).toBe(0);
+    expect(outA[66]).toBe(0); // Option A has no exterior solar mirrors
+
+    // SystemSpacePass requests SS_IS_ONEILL: 1 specialized pipeline for O'Neill cylinders
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    try {
+      const descriptors: GPURenderPipelineDescriptor[] = [];
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+          descriptors.push(desc);
+          return { label: desc.label } as unknown as GPURenderPipeline;
+        },
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      const enc = {
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      } as unknown as GPURenderPassEncoder;
+      const pass = new SystemSpacePass();
+      await pass.init(device, optionB6);
+      pass.setSystemState({ ...snap, gateAnglesRad: [], launchArcProgress: 0 });
+      pass.encode({
+        device,
+        encoder: { beginRenderPass: () => enc } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring: optionB6,
+        timeS: 0,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+      });
+      expect(pass.stats.lastHabitatMode).toBe('oneill-option-b');
+      const oneillSpec = descriptors.find(
+        (d) =>
+          d.label?.startsWith('system-space-spec-') && d.fragment?.constants?.SS_IS_ONEILL === 1,
+      );
+      expect(oneillSpec).toBeDefined();
+      expect(oneillSpec?.fragment?.constants?.SS_HAS_SHADOWS).toBe(0);
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();

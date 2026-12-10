@@ -240,4 +240,107 @@ describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Esc
       dialog?.querySelector<HTMLButtonElement>('button[data-altitude-preset="high-1600"]')?.hidden,
     ).toBe(false);
   });
+
+  it('wires v3 Contour Follow, 4-Stop Scenic Circuit, Copy Circuit Link, and maintains 0 px bounding-box overlap with RING/TIME/PERFORMANCE and .aw-rf-dock', async () => {
+    const copied: string[] = [];
+    const app = {
+      spec: makeOneillSpec(),
+      address: { ring: 'island-three-banded', overrides: {}, flags: [FLIGHT_AUTOPILOT_FLAG] },
+      flags: [FLIGHT_AUTOPILOT_FLAG],
+      sim: { send: () => {}, on: () => () => {} },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 26, s: 44, u: 0, h: 160 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 26, s: 44, u: 0, h: 160 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'fly' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    activeCtrl = attachFlightAutopilot(app, {
+      autoStartLoop: false,
+      reducedMotion: true,
+      sampleHeightM: () => 25,
+      baseHref: 'https://arcward.app/r/island-three-banded?flags=flight-autopilot',
+      copyText: (text) => {
+        copied.push(text);
+      },
+    });
+
+    const host = document.querySelector<HTMLElement>('.aw-fa-host');
+    if (!host) throw new Error('expected .aw-fa-host');
+
+    // Bounding-box 0-overlap verification against left-rail RING/TIME/PERFORMANCE stack (top: 12..354px)
+    // and #3093's .aw-rf-dock Flight Tools pill (left: 14px; top: 422px;).
+    const fixtureWrap = document.createElement('div');
+    const leftRail = document.createElement('div');
+    leftRail.style.cssText = 'position:fixed;left:14px;top:12px;width:220px;height:342px;';
+    const rfDock = document.createElement('div');
+    rfDock.className = 'aw-rf-dock';
+    rfDock.style.cssText = 'position:fixed;left:14px;top:422px;width:160px;height:36px;';
+    fixtureWrap.append(leftRail, rfDock);
+    document.body.appendChild(fixtureWrap);
+    try {
+      const hostRect = host.getBoundingClientRect();
+      const railRect = leftRail.getBoundingClientRect();
+      const dockRect = rfDock.getBoundingClientRect();
+      expect(hostRect.top).toBeGreaterThanOrEqual(railRect.bottom);
+      expect(dockRect.top - hostRect.bottom).toBeGreaterThanOrEqual(10);
+    } finally {
+      fixtureWrap.remove();
+    }
+
+    // Open dialog and test Contour Follow toggle + AGL chip + 4-Stop Circuit + Loop + Copy Circuit Link.
+    activeCtrl.setOpen(true);
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-fa-dialog');
+    const contourBadge = dialog?.querySelector<HTMLElement>('[data-fa-contour="true"]');
+    const contourToggle = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-fa-contour-toggle="true"]',
+    );
+    const agl240Btn = dialog?.querySelector<HTMLButtonElement>('button[data-contour-agl="240"]');
+    const circuitBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-fa-action="start-circuit"]',
+    );
+    const loopBtn = dialog?.querySelector<HTMLButtonElement>('button[data-fa-circuit-loop="true"]');
+    const circuitReadout = dialog?.querySelector<HTMLElement>('[data-fa-circuit-readout="true"]');
+    const copyBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-fa-action="copy-circuit-link"]',
+    );
+    const statusEl = dialog?.querySelector<HTMLElement>('.aw-fa-status');
+
+    expect(contourBadge?.textContent).toBe('Contour · +140 m AGL');
+    agl240Btn?.click();
+    expect(activeCtrl.contourTargetAglM).toBe(240);
+    expect(contourBadge?.textContent).toBe('Contour · +240 m AGL');
+    expect(agl240Btn?.getAttribute('aria-pressed')).toBe('true');
+
+    contourToggle?.click();
+    expect(activeCtrl.contourFollow).toBe(false);
+    expect(contourBadge?.textContent).toBe('Contour · Off');
+    contourToggle?.click();
+    expect(activeCtrl.contourFollow).toBe(true);
+
+    circuitBtn?.click();
+    expect(activeCtrl.active).toBe(true);
+    expect(activeCtrl.preset).toBe('circuit');
+    expect(circuitReadout?.textContent).toContain('Stop 1/4 · Lap 1');
+    expect(circuitBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    loopBtn?.click();
+    expect(activeCtrl.circuitLoop).toBe(false);
+    expect(loopBtn?.getAttribute('aria-checked')).toBe('false');
+
+    copyBtn?.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain('apMode=circuit');
+    expect(copied[0]).toContain('apAgl=240');
+    expect(statusEl?.textContent).toContain('Copied shareable 4-Stop Scenic Circuit link');
+  });
 });

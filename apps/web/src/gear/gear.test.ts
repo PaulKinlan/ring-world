@@ -8,12 +8,19 @@ import {
   type GearActionDetail,
   type GearHudDetail,
   type GearSnapshot,
+  INVENTORY_HUD_EVENT,
 } from '@arcward/sim';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import gearFlag from '../flags/gear.ts';
 import { allFlags } from '../skeleton/flags.ts';
-import { createGearBridge, shouldIgnoreGearHotkey, shouldIgnoreVisorHotkey } from './bridge.ts';
+import {
+  createGearBridge,
+  GEAR_BEACON_DEPLOYED_EVENT,
+  isGearPosOnOptionBWindow,
+  shouldIgnoreGearHotkey,
+  shouldIgnoreVisorHotkey,
+} from './bridge.ts';
 import { type GearPortPayload, isGearPortMessage } from './render-bridge.ts';
 import {
   createBrowserGearStorage,
@@ -521,5 +528,79 @@ describe('web-gear-flag (#1472)', () => {
     expect(sent).toHaveLength(1);
     expect(isGearPortMessage(sent[0])).toBe(true);
     cancel?.();
+  });
+
+  it('guards O’Neill Option B glass strips on deploy-beacon, emits beacon-deployed event & syncs materials from survival inventory', () => {
+    const { doc, win, dispatched } = makeStubEnv();
+    let pos = { ts0: 0, s: 3_000, u: 0, h: -8 };
+    const bandedSpec = {
+      ...ringSpecFromName('amber-reach').spec,
+      ends: 'caps' as const,
+      bands: 6,
+      circumferenceM: 12_000,
+    };
+    const bandedOdd = { ...bandedSpec, bands: 3 };
+    expect(isGearPosOnOptionBWindow(bandedSpec, pos)).toBe(true);
+    expect(isGearPosOnOptionBWindow(bandedOdd, pos)).toBe(true);
+    expect(isGearPosOnOptionBWindow(bandedSpec, { ts0: 0, s: 1_000, u: 0, h: 12 })).toBe(false);
+
+    const app = {
+      spec: bandedSpec,
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const mem = new Map<string, GearSnapshot>();
+    const storage: GearStorageBackend = {
+      read: (k) => mem.get(k) ?? null,
+      write: (k, s) => {
+        mem.set(k, s);
+      },
+    };
+
+    const ctrl = createGearBridge(app, { doc, win, storage, seedStarterKit: false });
+
+    // Refuses beacon deployment over Option B glass window strip
+    expect(ctrl.handleAction({ action: 'deploy-beacon', label: 'Glass Bad' })).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+
+    // Live cross-bridge material sync from ?flags=survival INVENTORY_HUD_EVENT
+    doc.dispatchEvent({
+      type: INVENTORY_HUD_EVENT,
+      detail: {
+        active: true,
+        slots: [
+          {
+            itemId: 'shelter-beacon',
+            label: 'Shelter Respawn Beacon',
+            kind: 'gear',
+            count: 2,
+            maxStack: 2,
+            unitWeightKg: 2.8,
+            totalWeightKg: 5.6,
+          },
+          {
+            itemId: 'builder-alloy',
+            label: 'Builder Alloy',
+            kind: 'salvage',
+            count: 3,
+            maxStack: 12,
+            unitWeightKg: 1.4,
+            totalWeightKg: 4.2,
+          },
+        ],
+      },
+    });
+
+    // Move onto solid Land Strip 1 -> beacon deploys and broadcasts GEAR_BEACON_DEPLOYED_EVENT
+    pos = { ts0: 0, s: 1_000, u: 0, h: 12 };
+    const okRes = ctrl.handleAction({ action: 'deploy-beacon', label: 'Land Strip Camp' });
+    expect(okRes.ok).toBe(true);
+    const deployedEv = dispatched.find((e) => e.type === GEAR_BEACON_DEPLOYED_EVENT);
+    expect(deployedEv).toBeTruthy();
+
+    ctrl.stop();
   });
 });
