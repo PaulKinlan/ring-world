@@ -6,6 +6,10 @@ import { GpuTimer, MAX_PASS_WRITES, MAX_SEGMENTS, TIME_EVERY } from './gpu-timer
 // Full WebGPU usage/map constants installed per-test via `vi.stubGlobal` so shared-worker
 // (`nodeIsolate: false`, #4625/#4627) tests that mutate partial `GPUBufferUsage` cannot drop
 // `MAP_READ` or `QUERY_RESOLVE`.
+const g = globalThis as unknown as {
+  GPUBufferUsage?: Record<string, number>;
+  GPUMapMode?: Record<string, number>;
+};
 const GPU_TIMER_BUFFER_USAGE = {
   MAP_READ: 0x0001,
   MAP_WRITE: 0x0002,
