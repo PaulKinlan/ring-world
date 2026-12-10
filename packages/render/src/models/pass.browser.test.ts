@@ -833,14 +833,40 @@ describe('ModelPass shadows (WebGPU)', () => {
     r.pass.setInstances(CUBE, 1);
     const [under, beside] = await sample();
     expect(part.stats.casters).toBeGreaterThanOrEqual(1);
+    expect(r.pass.shadowCascadeMask & 1).toBe(1);
     expect(r.pass.stats.drawsShadow).toBeGreaterThan(0);
     expect(under).toBe(0);
     expect(beside).toBe(1);
 
-    // No instances: nothing shaded.
+    // No instances: first frame clears stale depth (under === 1), steady-state frame opens 0 passes.
     r.pass.setInstances(CUBE, 0);
     const [underEmpty] = await sample();
+    expect(r.pass.shadowCascadeMask).toBe(0);
+    expect(r.pass.stats.drawsShadow).toBe(0);
     expect(underEmpty).toBe(1);
+    const [underSteady] = await sample();
+    expect(r.pass.shadowCascadeMask).toBe(0);
+    expect(part.stats.passes).toBe(0);
+    expect(r.pass.stats.drawsShadow).toBe(0);
+    expect(underSteady).toBe(1);
+
+    // Out-of-range cube (2000 m ahead, beyond shadow distance): mask === 0 and 0 passes opened.
+    r.pass.setInstances(instances([2000, 0, GROUND_Z, 0, 2, 1]), 1);
+    const [underOutOfRange] = await sample();
+    expect(r.pass.shadowCascadeMask).toBe(0);
+    expect(part.stats.passes).toBe(0);
+    expect(r.pass.stats.drawsShadow).toBe(0);
+    expect(underOutOfRange).toBe(1);
+
+    // Cube strictly beyond cascade 0's sphere, inside outer cascade: skips cascade 0!
+    const far0 = part.frame.farM[0] as number;
+    const farLast = part.frame.farM[part.stats.cascades - 1] as number;
+    const outerX = Math.max(far0 + 60, (far0 + farLast) * 0.5);
+    r.pass.setInstances(instances([outerX, 0, GROUND_Z, 0, 2, 1]), 1);
+    await sample();
+    expect(r.pass.shadowCascadeMask & 1).toBe(0);
+    expect(r.pass.shadowCascadeMask).toBeGreaterThan(0);
+    expect(part.stats.passes).toBeLessThan(part.stats.cascades);
     expect(await r.settled()).toEqual([]);
   });
 });
