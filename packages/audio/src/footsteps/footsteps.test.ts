@@ -523,6 +523,29 @@ describe('FootstepVoice & stride cadence (#1172)', () => {
         nodeRef.current?.port.onmessage?.({ data: null } as unknown as MessageEvent),
       ).not.toThrow();
       handle.stop();
+      expect(setTargetAtTime).toHaveBeenCalledWith(0, 0, 0.005);
+
+      const closedOutput = {
+        gain: { value: 1, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      const addModuleClosed = vi.fn(() => Promise.resolve());
+      const closedCtx = {
+        state: 'closed',
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: () => closedOutput,
+        audioWorklet: { addModule: addModuleClosed },
+      } as unknown as BaseAudioContext;
+      const protoOpts = Object.create({ volume: 1.7 });
+      const hClosed = startFootstepAudio(closedCtx, protoOpts);
+      expect(closedOutput.gain.value).toBe(0.55);
+      await hClosed.ready;
+      expect(addModuleClosed).not.toHaveBeenCalled();
+      expect(closedOutput.disconnect).toHaveBeenCalledTimes(1);
+      await expect(hClosed.stats()).rejects.toThrow('audio is not running');
     } finally {
       vi.unstubAllGlobals();
     }

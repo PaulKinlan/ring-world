@@ -2,6 +2,7 @@ import { emptyViewState, SEQ_INDEX, VIEW_SNAPSHOT_BYTES, writeView } from '@arcw
 import { createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AMBIENCE_PROCESSOR, type AmbienceOut } from './protocol.ts';
+import { startAmbienceAudio } from './start.ts';
 
 interface WorkletInstance {
   port: {
@@ -112,5 +113,51 @@ describe('AmbienceProcessor snapshot sequence wraparound (#930)', () => {
     const stats = proc.port.postMessage.mock.calls.at(-1)?.[0] as AmbienceOut | undefined;
     expect(stats?.sharedView).toBe(false);
     expect(stats?.sharedParams).toBe(false);
+
+    // Mismatched stereo & surround channel lengths never throw RangeError, and stop zeros dirty buffers.
+    const l128 = new Float32Array(128).fill(0.5);
+    const r64 = new Float32Array(64).fill(0.5);
+    const s32 = new Float32Array(32).fill(0.5);
+    expect(proc.process([], [[l128, r64, s32]])).toBe(true);
+    expect(l128[127]).toBe(0);
+
+    const callsBeforeBadId = proc.port.postMessage.mock.calls.length;
+    proc.port.onmessage?.({ data: { type: 'stats', id: Number.NaN } } as MessageEvent);
+    expect(proc.port.postMessage.mock.calls.length).toBe(callsBeforeBadId);
+
+    proc.port.onmessage?.({ data: { type: 'stop' } } as MessageEvent);
+    l128.fill(0.5);
+    r64.fill(-0.5);
+    expect(proc.process([], [[l128, r64]])).toBe(false);
+    expect(l128.every((v) => v === 0)).toBe(true);
+    expect(r64.every((v) => v === 0)).toBe(true);
+  });
+
+  it('guards closed AudioContext, prototype-inherited opts, and click-free stop ramp in startAmbienceAudio', async () => {
+    const setTargetAtTime = vi.fn();
+    const output = {
+      gain: { value: 1, setTargetAtTime },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const closedCtx = {
+      state: 'closed',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => output,
+      audioWorklet: { addModule: vi.fn(() => Promise.resolve()) },
+    } as unknown as BaseAudioContext;
+
+    const protoOpts = Object.create({ volume: 1.8 });
+    const handle = startAmbienceAudio(closedCtx, null, protoOpts);
+    expect(output.gain.value).toBe(0.6);
+    await handle.ready;
+    expect(closedCtx.audioWorklet.addModule).not.toHaveBeenCalled();
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+    await expect(handle.stats()).rejects.toThrow('audio is not running');
+
+    handle.stop();
+    expect(setTargetAtTime).toHaveBeenCalledWith(0, 0, 0.005);
   });
 });

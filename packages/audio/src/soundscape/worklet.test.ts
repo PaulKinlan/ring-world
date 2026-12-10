@@ -185,5 +185,23 @@ describe('SoundscapeProcessor snapshot sequence & motion guards (#998)', () => {
     const stats = proc.port.postMessage.mock.calls.at(-1)?.[0] as SoundscapeOut | undefined;
     expect(stats?.sharedView).toBe(false);
     expect(stats?.sharedParams).toBe(false);
+
+    // Mismatched stereo & surround channel lengths never throw RangeError, and stop zeros dirty buffers.
+    const l128 = new Float32Array(128).fill(0.5);
+    const r64 = new Float32Array(64).fill(0.5);
+    const s32 = new Float32Array(32).fill(0.5);
+    expect(proc.process([], [[l128, r64, s32]])).toBe(true);
+    expect(l128[127]).toBe(0);
+
+    const callCountBeforeBadStats = proc.port.postMessage.mock.calls.length;
+    proc.port.onmessage?.({ data: { type: 'stats', id: Number.NaN } } as MessageEvent);
+    expect(proc.port.postMessage.mock.calls.length).toBe(callCountBeforeBadStats);
+
+    proc.port.onmessage?.({ data: { type: 'stop' } } as MessageEvent);
+    l128.fill(0.75);
+    r64.fill(-0.75);
+    expect(proc.process([], [[l128, r64]])).toBe(false);
+    expect(l128.every((v) => v === 0)).toBe(true);
+    expect(r64.every((v) => v === 0)).toBe(true);
   });
 });

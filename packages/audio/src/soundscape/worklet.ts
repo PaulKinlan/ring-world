@@ -94,8 +94,12 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
       this.#speedMps = initS;
       this.#hasLiveMotion = true;
     }
+    const safeSr =
+      typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0
+        ? sampleRate
+        : 48_000;
     this.#voice = new SoundscapeVoice(
-      sampleRate,
+      safeSr,
       opts.seed ?? 0x9e37_79b9,
       this.#params,
       initH,
@@ -127,6 +131,7 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
             : Math.min(1, Math.max(0, m.strength));
         break;
       case 'stats': {
+        if (typeof m.id !== 'number' || !Number.isFinite(m.id)) break;
         const out: SoundscapeOut = {
           type: 'stats',
           id: m.id,
@@ -159,11 +164,17 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
   }
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
-    if (this.#stopped) return false;
-    const out = outputs[0];
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
+    if (this.#stopped) {
+      if (out) {
+        for (let c = 0; c < out.length; c++) out[c]?.fill(0);
+      }
+      return false;
+    }
     const left = out?.[0];
     if (!left) return true;
     const right = out[1] ?? null;
+    const n = right ? Math.min(left.length, right.length) : left.length;
 
     if (this.#blocks % READ_EVERY_BLOCKS === 0) {
       if (this.#viewReader) {
@@ -191,16 +202,19 @@ class SoundscapeProcessor extends AudioWorkletProcessor {
 
     const override =
       this.#windOverride >= 0 ? this.#windOverride : this.#hasLiveMotion ? -1 : this.#fixedStrength;
-    this.#voice.render(
-      left,
-      right,
-      left.length,
-      this.#heightM,
-      this.#speedMps,
-      this.#params,
-      override,
-    );
-    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    this.#voice.render(left, right, n, this.#heightM, this.#speedMps, this.#params, override);
+    if (left.length > n) left.fill(0, n);
+    if (right && right.length > n) right.fill(0, n);
+    for (let c = 2; c < out.length; c++) {
+      const ch = out[c];
+      if (!ch) continue;
+      if (ch.length === left.length) ch.set(left);
+      else {
+        const copyLen = Math.min(ch.length, left.length);
+        for (let i = 0; i < copyLen; i++) ch[i] = left[i] ?? 0;
+        if (ch.length > copyLen) ch.fill(0, copyLen);
+      }
+    }
     this.#blocks++;
     return true;
   }
