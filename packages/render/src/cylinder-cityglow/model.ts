@@ -1,5 +1,5 @@
 // Pure CPU fast-skip gates, left-handed Arcward camera basis, and uniform packing for `?flags=cylinder-cityglow`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { absS, floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
 import { clampSkyBasinHeightM, writeSkyCameraUniforms } from '../sky/geometry.ts';
@@ -87,6 +87,39 @@ function mixSeedPhase(seed: bigint): number {
 }
 
 /**
+ * Resolves O'Neill Option B strip pair count (`0` on open rings or explicit Option A `bands < 2`):
+ * normalizes explicit `bands >= 2` via `windowBandPairCount(ring)` and defaults omitted or
+ * non-finite `bands` on `ends === 'caps'` + trimmed case-insensitive `'oneill-banded-v1'` to `3` (`3L+3W`).
+ */
+export function cylinderCityglowBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const raw = 'bands' in ring ? ring.bands : undefined;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return windowBandPairCount(ring);
+  }
+  const gen = 'generator' in ring && typeof ring.generator === 'string' ? ring.generator : '';
+  return gen.trim().toLowerCase() === 'oneill-banded-v1' ? 3 : 0;
+}
+
+function wrapCityglowAbsS(view: Readonly<ViewState>, circM: number): number {
+  const rawAbsS = absS(view);
+  if (Number.isFinite(rawAbsS)) return floorMod(rawAbsS, circM);
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  const s = Number.isFinite(view.s) ? view.s : 0;
+  const tilesPerCirc = circM / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0) {
+    return floorMod(floorMod(ts0, tilesPerCirc) * TILE_BASE_M + s, circM);
+  }
+  return floorMod(s, circM);
+}
+
+/**
  * Pure Option B window-strip land mask matching `cylinder-cityglow.wgsl`'s `cgLandMask(sNorm, bandPairs)` verbatim:
  * - On Option A (`bandPairs <= 0`), returns `1.0` across all `360°`.
  * - On Option B (`bandPairs >= 1`, e.g., 3+3 Island Three), returns `> 0` strictly on land strips
@@ -149,9 +182,9 @@ export function packCylinderCityglowInto(
     return writeCylinderCityglowResult(scratch.result, false, 'zero-viewport', null, 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const camAbsS = wrapCityglowAbsS(view, ring.circumferenceM);
+  const lightTimeS = reducedMotion ? 0 : timeS;
+  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
   const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 0));
   const skyLight = clamp01(finiteOr(scratch.light.skyLight, 0));
   const computedDaylight = clamp01(Math.max(sunVis, skyLight * 0.92));
@@ -164,7 +197,7 @@ export function packCylinderCityglowInto(
     return writeCylinderCityglowResult(scratch.result, false, 'daytime', null, 0, daylight, 0);
   }
 
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = cylinderCityglowBandPairCount(ring);
   const mode: CylinderCityglowMode = bandPairs >= 1 ? 'option-b' : 'option-a';
   const airFactor = clamp01((density - CYLINDER_CITYGLOW_VACUUM_DENSITY) / 0.85);
   const nightFactor = 1 - smoothstepCG(0.08, CYLINDER_CITYGLOW_MAX_DAYLIGHT, daylight);
@@ -188,7 +221,7 @@ export function packCylinderCityglowInto(
 
   const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
   const sky = scratch.skyUniforms;
-  writeSkyCameraUniforms(ring, view.ts0, view.s, view.u, safeH, timeS, 0, sky, 0);
+  writeSkyCameraUniforms(ring, view.ts0, view.s, view.u, safeH, lightTimeS, 0, sky, 0);
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
   const cy = Math.cos(view.yaw);

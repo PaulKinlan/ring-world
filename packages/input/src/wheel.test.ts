@@ -91,4 +91,13 @@ describe('wheel limiter', () => {
     expect(next).toBe(25);
     expect(w.apply(-10, 'toString' as unknown as number, 1e308)).toBe(10);
   });
+
+  it('decays across valid negative timestamps without returning -0', () => {
+    const w = createWheelLimiter(100, 0.5);
+    expect(w.apply(-100, 0, -500)).toBe(100);
+    // Out-of-order earlier negative timestamp must not grant decay or move clock backwards.
+    expect(Object.is(w.apply(-100, 0, -600), 0)).toBe(true);
+    // 200 ms elapsed from -500 to -300 decays the full 100 px burst at 0.5 px/ms.
+    expect(w.apply(-100, 0, -300)).toBe(100);
+  });
 });

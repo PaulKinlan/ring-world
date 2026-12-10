@@ -1,3 +1,4 @@
+import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
@@ -32,6 +33,11 @@ import {
   createSystemSpaceSender,
   type SystemSpaceRenderSnapshot,
 } from './render-bridge.ts';
+import {
+  DiscoveredUniverseStore,
+  MAX_UNIVERSE_STORAGE_BYTES,
+  UNIVERSE_STORE_KEY,
+} from './store.ts';
 
 function fakeDoc(): {
   doc: Document;
@@ -1061,5 +1067,175 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     expect(docListeners.get(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
     expect(winListeners.get(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
     expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+  });
+
+  it('hardens Option A/open-ring gates, prototype/array payload sanitization, store payload cap, and v4 mobile/Clean View/forced-colors CSS invariants', () => {
+    const base = ringSpecFromName('salt-reef', { ringClass: 'bishop' }).spec;
+
+    // 1. Explicit Option A (bands: 1) AND open rings (ends !== 'caps') NEVER return 3L+3W even on oneill-banded-v1
+    const explicitOptionA = {
+      ...base,
+      ends: 'caps' as const,
+      bands: 1,
+      generator: 'oneill-banded-v1' as const,
+    };
+    expect(normalizeSystemSpaceOptionBBandPairs(explicitOptionA)).toBe(0);
+    const optionAExt = resolveSystemSpaceOneillExterior(explicitOptionA, 'on-ring', null);
+    expect(optionAExt.isOneillCylinder).toBe(true);
+    expect(optionAExt.bandPairs).toBe(0);
+    expect(optionAExt.mirrorDeploy).toBe(0);
+    expect(optionAExt.mirrorBankDeg).toBe(0);
+
+    const openRingWithBandedGen = {
+      ...base,
+      ends: 'rim' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1' as const,
+    };
+    expect(normalizeSystemSpaceOptionBBandPairs(openRingWithBandedGen)).toBe(0);
+    const openExt = resolveSystemSpaceOneillExterior(openRingWithBandedGen, 'on-ring', null);
+    expect(openExt.isOneillCylinder).toBe(false);
+    expect(openExt.bandPairs).toBe(0);
+    expect(openExt.mirrorDeploy).toBe(0);
+
+    // NaN bands on closed ends:'caps' + mixed-case ' ONEILL-BANDED-V1 ' defaults cleanly to 3 pairs
+    const nanBandedCaps = {
+      ...base,
+      ends: 'caps' as const,
+      bands: Number.NaN,
+      generator: ' ONEILL-BANDED-V1 ' as RingSpec['generator'],
+    };
+    expect(normalizeSystemSpaceOptionBBandPairs(nanBandedCaps)).toBe(3);
+
+    // 2. Prototype-chain & array payloads rejected/isolated in sanitizeSystemSpaceCraftEnvelope
+    const arrWithRegime = Object.assign([], { regime: 'orbital-handoff', altitudeM: 60_000 });
+    expect(sanitizeSystemSpaceCraftEnvelope(arrWithRegime)).toBeNull();
+    const protoDetail = Object.create({
+      regime: 'orbital-handoff',
+      altitudeM: 55_000,
+      orbitalHandoffReady: true,
+    });
+    expect(sanitizeSystemSpaceCraftEnvelope(protoDetail)).toBeNull();
+    const ownRegimeProtoFields = Object.assign(
+      Object.create({
+        altitudeM: 99_999,
+        orbitalHandoffReady: true,
+        landingSafe: false,
+        landingWarning: 'inherited-spoof',
+      }),
+      { regime: 'surface-aero' },
+    );
+    const cleanSnap = sanitizeSystemSpaceCraftEnvelope(ownRegimeProtoFields);
+    expect(cleanSnap).not.toBeNull();
+    expect(cleanSnap?.altitudeM).toBe(0);
+    expect(cleanSnap?.orbitalHandoffReady).toBe(false);
+    expect(cleanSnap?.landingSafe).toBe(true);
+    expect(cleanSnap?.landingWarning).toBeNull();
+
+    // 3. DiscoveredUniverseStore caps oversized raw storage blobs & supports /w/ addresses safely
+    const bigRaw = JSON.stringify([
+      {
+        id: 'oversized-ring',
+        name: 'Oversized Ring',
+        starClass: 'yellow',
+        ringClass: 'great',
+        address: `/r/${'a'.repeat(MAX_UNIVERSE_STORAGE_BYTES + 128)}`,
+      },
+    ]);
+    expect(bigRaw.length).toBeGreaterThan(MAX_UNIVERSE_STORAGE_BYTES);
+    const oversizedStore = new DiscoveredUniverseStore({
+      getItem: (k) => (k === UNIVERSE_STORE_KEY ? bigRaw : null),
+      setItem: () => {},
+    });
+    expect(oversizedStore.find('oversized-ring')).toBeNull();
+
+    const validRaw = JSON.stringify([
+      {
+        id: 'shared-oasis',
+        name: 'Shared Oasis',
+        starClass: 'white',
+        ringClass: 'orbital',
+        address: '/w/shared-oasis?class=orbital',
+        gateLinked: true,
+        discovered: true,
+      },
+      {
+        id: 'unsafe-addr',
+        name: 'Unsafe Addr',
+        address: 'javascript:alert(1)',
+      },
+    ]);
+    const safeStore = new DiscoveredUniverseStore({
+      getItem: (k) => (k === UNIVERSE_STORE_KEY ? validRaw : null),
+      setItem: () => {},
+    });
+    expect(safeStore.find('shared-oasis')?.address).toBe('/w/shared-oasis?class=orbital');
+    expect(safeStore.find('unsafe-addr')?.address).toBe('/r/unsafe-addr');
+
+    // 4. Prototype-spoofed / array UNIVERSE_CHART_ACTION_EVENT payloads are ignored safely
+    const { doc } = fakeDoc();
+    const ringUpdates: unknown[] = [];
+    const ctrl = attachSystemSpace(
+      {
+        spec: base,
+        address: { ring: base.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({ tick: 1, pos: { ts0: 1e305, s: 12, u: 0, h: 10 }, look: [0, 0] }),
+        readCurrentView: () => ({
+          pos: { ts0: 1e305, s: 12, u: 0, h: 10 },
+          look: [0, 0],
+          timeS: 4,
+          mode: 'walk',
+        }),
+        onRingChange: () => () => {},
+        sim: { send: () => {}, on: () => () => {} } as unknown as NonNullable<
+          Parameters<typeof attachSystemSpace>[0]['sim']
+        >,
+        updateRing: (next) => ringUpdates.push(next),
+      },
+      { doc, pollMs: 0, storage: null },
+    );
+    const protoAction = Object.create({ action: 'jump-system', systemId: 'pale-span' });
+    doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail: protoAction }));
+    doc.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, {
+        detail: Object.assign([], { action: 'jump-system', systemId: 'pale-span' }),
+      }),
+    );
+    expect(ringUpdates).toHaveLength(0);
+    // Extreme ts0 = 1e305 produces finite orbital telemetry without NaN
+    expect(ctrl.launchFromRimPort()).toBe(true);
+    ctrl.stepFlight(0.25);
+    const extremeTelem = ctrl.getOrbitalTelemetry();
+    expect(extremeTelem.shipStarPosM.every(Number.isFinite)).toBe(true);
+    expect(extremeTelem.shipStarVelMps.every(Number.isFinite)).toBe(true);
+    ctrl.stop();
+
+    // 5. CSS v4 hygiene: all 5 Clean View selectors (strip & dialog), mobile clamp, HUD yields, forced-color-adjust: auto last
+    expect(SYSTEM_SPACE_V3_CSS).not.toContain('!important');
+    for (const sel of [
+      'html.aw-clean .aw-ss-v3-strip',
+      'body.aw-clean .aw-ss-v3-strip',
+      '.aw-clean .aw-ss-v3-strip',
+      '.aw-ui.aw-clean .aw-ss-v3-strip',
+      'body:has(.aw-ui.aw-clean) .aw-ss-v3-strip',
+      'html.aw-clean dialog.aw-uchart-dialog',
+      'body.aw-clean dialog.aw-uchart-dialog',
+      '.aw-clean dialog.aw-uchart-dialog',
+      '.aw-ui.aw-clean dialog.aw-uchart-dialog',
+      'body:has(.aw-ui.aw-clean) dialog.aw-uchart-dialog',
+      ':where(body:has(.aw-live-presence:not([hidden]))) dialog.aw-uchart-dialog',
+      ':where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-uchart-dialog',
+      '@media (max-width: 600px)',
+      'forced-color-adjust: auto;',
+    ]) {
+      expect(SYSTEM_SPACE_V3_CSS).toContain(sel);
+    }
+    const mobileIdx = SYSTEM_SPACE_V3_CSS.indexOf('@media (max-width: 600px)');
+    const forcedIdx = SYSTEM_SPACE_V3_CSS.indexOf('@media (forced-colors: active)');
+    expect(mobileIdx).toBeGreaterThan(-1);
+    expect(forcedIdx).toBeGreaterThan(mobileIdx);
+    const forcedBlock = SYSTEM_SPACE_V3_CSS.slice(forcedIdx);
+    expect(forcedBlock).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
   });
 });

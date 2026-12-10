@@ -2,14 +2,16 @@ import { emptyViewState, type FrameContext, PASS_ORDER, type RingSpec } from '@a
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createOrbitalRelaysPackResult,
   createOrbitalRelaysScratch,
+  orbitalRelaysOneillBandPairCount,
   orbitalRelaysWindowMask,
   packOrbitalRelaysInto,
   resolveOrbitalRelaysHabitatMode,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   flag,
   ORBITAL_RELAYS_PASS_ORDER,
@@ -53,7 +55,7 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
     expect(ORBITAL_RELAYS_PASS_ORDER).toBeGreaterThan(331);
     expect(ORBITAL_RELAYS_PASS_ORDER).toBeLessThan(335);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'orbital-relays', module: localPassModule }] satisfies PassEntry[];
     const withFlag = enabledPasses(discovered, new Set([ORBITAL_RELAYS_FLAG]));
     const withoutFlag = enabledPasses(discovered, new Set());
     const found = withFlag.find((p) => p.id === 'orbital-relays');
@@ -338,5 +340,122 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
     });
     console.info(`packOrbitalRelaysInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
     expect(m.normalisedMs).toBeLessThan(0.5);
+  });
+
+  it('normalizes defaulted Option B 3L+3W, eliminates f16 overflow/bare normalize, coalesces without standalone colorView, and uploads 0 B on steady-state reducedMotion', async () => {
+    const baseOptB = makeOneillRing('option-b', 6);
+    const defaultedOptB = {
+      ...baseOptB,
+      ends: 'caps' as const,
+      generator: ' ONEILL-BANDED-V1 ',
+      bands: undefined,
+    } as unknown as RingSpec;
+    const nanBandsOptB = { ...defaultedOptB, bands: Number.NaN } as unknown as RingSpec;
+    const explicitOptA = { ...defaultedOptB, bands: 1 } as unknown as RingSpec;
+
+    expect(orbitalRelaysOneillBandPairCount(defaultedOptB)).toBe(3);
+    expect(orbitalRelaysOneillBandPairCount(nanBandsOptB)).toBe(3);
+    expect(orbitalRelaysOneillBandPairCount(explicitOptA)).toBe(0);
+    expect(resolveOrbitalRelaysHabitatMode(defaultedOptB)).toEqual({
+      mode: 'oneill-option-b',
+      bandPairs: 3,
+    });
+    expect(resolveOrbitalRelaysHabitatMode(explicitOptA)).toEqual({
+      mode: 'oneill-option-a',
+      bandPairs: 0,
+    });
+
+    // WGSL hardening: f32 NaN-safe HDR cap, no bare normalize, f32 denominators (no or_f(45000.0) overflow), depth dims guard.
+    for (const src of [ORBITAL_RELAYS_SHADER_WGSL, ORBITAL_RELAYS_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn clampOrbitalRelaysHdr(');
+      expect(src).not.toContain('normalize(in.rawRay)');
+      expect(src).not.toContain('or_f(45000.0)');
+      expect(src).not.toContain('or_f(22000.0)');
+      expect(src).toContain('if (dim.x > 0u && dim.y > 0u)');
+    }
+
+    let writeBufferCalls = 0;
+    const fakeDevice = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeBufferCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new OrbitalRelaysPass({ reducedMotion: true });
+    const ring = makeOpenRing();
+    await pass.init(fakeDevice, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(pass.reducedMotion).toBe(true);
+
+    let sharedDraws = 0;
+    const sharedEnc = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {
+        sharedDraws++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    // Coalesces into sharedColorPass even when standalone colorView & encoder are omitted!
+    const sharedCtx = {
+      device: fakeDevice,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 80, yaw: 0, pitch: 0.45, fovRad: 1.0, timeS: 10 },
+      ring,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.encode(sharedCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(ORBITAL_RELAYS_UNIFORM_BYTES);
+    expect(writeBufferCalls).toBe(1);
+
+    // Frame 2 under reducedMotion with large advancing timeS draws with 0 bytes uploaded!
+    pass.encode({
+      ...sharedCtx,
+      timeS: 40_000,
+      view: { ...sharedCtx.view, timeS: 40_000 },
+    } as unknown as FrameContext);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBufferCalls).toBe(1);
+    expect(sharedDraws).toBe(2);
+
+    // Turning reducedMotion off resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({
+      ...sharedCtx,
+      timeS: 40_010,
+      view: { ...sharedCtx.view, timeS: 40_010 },
+    } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBe(ORBITAL_RELAYS_UNIFORM_BYTES);
+    expect(writeBufferCalls).toBe(2);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

@@ -106,5 +106,22 @@ describe('testing/software-adapter (#1496)', () => {
     );
     expect(customHw.laptop).toEqual({ width: 1920, height: 1080, frames: 12 });
     expect(customHw.hero).toEqual({ width: 2560, height: 1440, frames: 24 });
+
+    // Arrays, nullish opts, and throwing getters do not crash adapter classification.
+    expect(isSoftwareWebGpuAdapter([] as unknown as { isFallbackAdapter?: boolean })).toBe(false);
+    expect(isSoftwareWebGpuAdapterInfo([] as unknown as { vendor?: string })).toBe(false);
+    const throwingAdapter = {
+      get isFallbackAdapter(): boolean {
+        throw new Error('lost adapter');
+      },
+      get info(): undefined {
+        throw new Error('lost info');
+      },
+    };
+    expect(isSoftwareWebGpuAdapter(throwingAdapter)).toBe(false);
+    expect(
+      tierForAdapter(throwingAdapter, null as unknown as Parameters<typeof tierForAdapter>[1])
+        .laptop,
+    ).toEqual(DEFAULT_HARDWARE_LAPTOP_TIER);
   });
 });

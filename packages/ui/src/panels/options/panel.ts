@@ -83,6 +83,7 @@ button.aw-opt-launcher:focus-visible,
 }
 dialog.aw-opt-dialog {
   pointer-events: auto;
+  box-sizing: border-box;
   width: min(44em, calc(100dvw - 24px));
   max-height: calc(100dvh - 36px);
   overflow-y: auto;
@@ -97,33 +98,18 @@ dialog.aw-opt-dialog {
 dialog.aw-opt-dialog::backdrop {
   background: rgb(4 7 14 / 0.66);
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-opt-dialog,
-:where(body:has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
-  max-height: calc(100dvh - 196px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-opt-dialog,
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
-  max-height: calc(100dvh - 248px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
-  max-height: calc(100dvh - 300px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-opt-dialog {
-  max-height: calc(100dvh - 220px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-opt-dialog,
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
-  max-height: calc(100dvh - 276px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
-  max-height: calc(100dvh - 328px);
-}
+/* dialog.aw-opt-dialog opens via showModal() in the top layer with max-height: calc(100dvh - 36px),
+   so it must not shrink by 196-328px for underlying canvas-layer toasts, captions, or banner pills
+   (which would crush the Options modal to ~62px tall on 844x390 landscape phones). */
 .aw-opt-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75em;
   margin-bottom: 0.8em;
+}
+.aw-opt-head > div {
+  min-width: 0;
 }
 .aw-opt-title {
   margin: 0;
@@ -138,7 +124,7 @@ dialog.aw-opt-dialog::backdrop {
 }
 .aw-opt-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(18em, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(18em, 100%), 1fr));
   gap: 0.72em;
 }
 .aw-opt-section {
@@ -204,6 +190,8 @@ dialog.aw-opt-dialog::backdrop {
 button.aw-opt-btn,
 .aw-ui button.aw-opt-chip,
 button.aw-opt-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
   min-width: 32px;
   min-height: 30px;
   padding: 0.26em 0.66em;

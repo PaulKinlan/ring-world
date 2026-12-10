@@ -90,6 +90,7 @@ export const BARE_LAUNCHER_CSS = `
   color: #e6f0ff;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   text-align: end;
+  overflow-wrap: anywhere;
 }
 .aw-bare-craft-bar {
   display: flex;
@@ -112,12 +113,14 @@ export const BARE_LAUNCHER_CSS = `
   font: 500 11.5px/1.3 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #c2d4ea;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .aw-bare-craft-hint,
 .aw-bare-pilot-hint {
   margin: 0;
   font: 500 11.5px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #c9daf0;
+  overflow-wrap: anywhere;
 }
 .aw-ui button.aw-bare-btn,
 button.aw-bare-btn {
@@ -164,19 +167,29 @@ html.aw-clean .aw-bare-dock-strip,
 body.aw-clean .aw-bare-dock-strip,
 body:has(.aw-ui.aw-clean) .aw-bare-dock-strip,
 .aw-ui.aw-clean .aw-bare-dock-strip,
+.aw-clean .aw-bare-dock-strip,
 html.aw-clean .aw-bare-dock-hint,
 body.aw-clean .aw-bare-dock-hint,
 body:has(.aw-ui.aw-clean) .aw-bare-dock-hint,
 .aw-ui.aw-clean .aw-bare-dock-hint,
+.aw-clean .aw-bare-dock-hint,
 html.aw-clean .aw-bare-craft-bar,
 body.aw-clean .aw-bare-craft-bar,
 body:has(.aw-ui.aw-clean) .aw-bare-craft-bar,
 .aw-ui.aw-clean .aw-bare-craft-bar,
+.aw-clean .aw-bare-craft-bar,
 html.aw-clean .aw-bare-autopilot-group,
 body.aw-clean .aw-bare-autopilot-group,
 body:has(.aw-ui.aw-clean) .aw-bare-autopilot-group,
-.aw-ui.aw-clean .aw-bare-autopilot-group {
+.aw-ui.aw-clean .aw-bare-autopilot-group,
+.aw-clean .aw-bare-autopilot-group {
   display: none;
+}
+@media (max-width: 600px) {
+  .aw-ui button.aw-bare-btn,
+  button.aw-bare-btn {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-bare-btn,
@@ -463,14 +476,31 @@ function sendFlyModeIfNeeded(app: App): void {
  * Attaches bare-`/` lazy launchers into the live `@arcward/ui` Movement/Fly panel and Tool Dock.
  * Loads zero heavy feature modules until the user clicks a launcher or invokes `launch(id)`.
  */
+function safeObsEvent(name: string, data: Record<string, unknown>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry errors from interactive launcher clicks.
+  }
+}
+
+function safeObsError(err: unknown, data: Record<string, unknown>): void {
+  try {
+    obs.error(err, data);
+  } catch {
+    // Isolate telemetry errors from launcher error paths.
+  }
+}
+
 export function attachBareRootLaunchers(
   app: App,
   opts: AttachBareRootLaunchersOptions = {},
 ): BareLaunchersController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const activeFlagNames = opts.activeFlagNames ?? new Set<string>();
-  const loaders = opts.loaders ?? {};
+  const safeOpts: AttachBareRootLaunchersOptions = opts && typeof opts === 'object' ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const activeFlagNames = safeOpts.activeFlagNames ?? new Set<string>();
+  const loaders = safeOpts.loaders ?? {};
 
   let stopped = false;
   let styleAcquired = false;
@@ -577,18 +607,26 @@ export function attachBareRootLaunchers(
 
   const markLoaded = (id: BareLauncherId): void => {
     loaded.add(id);
-    opts.onStateChange?.(id, true);
+    if (typeof safeOpts.onStateChange === 'function') {
+      try {
+        safeOpts.onStateChange(id, true);
+      } catch (err) {
+        safeObsError(err, { kind: 'bare-launcher.state', id });
+      }
+    }
   };
 
   const runLaunch = async (
     id: BareLauncherId,
     launchOpts: LaunchOptions = {},
   ): Promise<boolean> => {
-    if (stopped) return false;
-    obs.event('bare_launcher.click', { id });
+    if (stopped || typeof id !== 'string' || !Object.hasOwn(BARE_TOOL_HINTS, id)) return false;
+    const safeLaunchOpts: LaunchOptions =
+      launchOpts && typeof launchOpts === 'object' ? launchOpts : {};
+    safeObsEvent('bare_launcher.click', { id });
 
     if (id === 'flight-autopilot') {
-      const mode = launchOpts.autopilotMode ?? 'panel';
+      const mode = safeLaunchOpts.autopilotMode ?? 'panel';
       if (activeFlagNames.has('flight-autopilot') && !autopilotCtrl) {
         triggerExistingSelector('.aw-fa-pill');
         activeAutopilotMode = mode === 'panel' ? null : mode;
@@ -607,35 +645,40 @@ export function attachBareRootLaunchers(
           autopilotCtrl = next;
           markLoaded(id);
         } catch (err) {
-          obs.error(err, { kind: 'bare-launcher.load', id });
+          safeObsError(err, { kind: 'bare-launcher.load', id });
           return false;
         } finally {
           setLoading(id, false);
         }
       }
-      if (mode === 'panel') {
-        autopilotCtrl.setOpen(!autopilotCtrl.open);
-        if (!autopilotCtrl.active) activeAutopilotMode = null;
-      } else {
-        sendFlyModeIfNeeded(app);
-        if (mode === 'cruise') {
-          autopilotCtrl.setPreset('scenic');
-        } else if (mode === 'tour') {
-          autopilotCtrl.startScenicCircuit();
-        } else if (mode === 'terrain-follow') {
-          autopilotCtrl.setContourFollow(true);
-          autopilotCtrl.setPreset('low-skim');
-        } else if (mode === 'orbital-climb') {
-          autopilotCtrl.startOrbitalClimb();
+      try {
+        if (mode === 'panel') {
+          autopilotCtrl.setOpen(!autopilotCtrl.open);
+          if (!autopilotCtrl.active) activeAutopilotMode = null;
+        } else {
+          sendFlyModeIfNeeded(app);
+          if (mode === 'cruise') {
+            autopilotCtrl.setPreset('scenic');
+          } else if (mode === 'tour') {
+            autopilotCtrl.startScenicCircuit();
+          } else if (mode === 'terrain-follow') {
+            autopilotCtrl.setContourFollow(true);
+            autopilotCtrl.setPreset('low-skim');
+          } else if (mode === 'orbital-climb') {
+            autopilotCtrl.startOrbitalClimb();
+          }
+          activeAutopilotMode = mode;
         }
-        activeAutopilotMode = mode;
+      } catch (err) {
+        safeObsError(err, { kind: 'bare-launcher.action', id });
+        return false;
       }
       syncAutopilotUi();
       return true;
     }
 
     if (id === 'craft') {
-      const requestedTier = launchOpts.craftTier;
+      const requestedTier = safeLaunchOpts.craftTier;
       if (activeFlagNames.has('craft') && !craftHandles) {
         triggerExistingSelector('[data-panel="craft"] button');
         craftBarOpen = !craftBarOpen;
@@ -665,24 +708,29 @@ export function attachBareRootLaunchers(
           craftHandles = next;
           markLoaded(id);
         } catch (err) {
-          obs.error(err, { kind: 'bare-launcher.load', id });
+          safeObsError(err, { kind: 'bare-launcher.load', id });
           return false;
         } finally {
           setLoading(id, false);
         }
       }
 
-      if (requestedTier !== undefined) {
-        currentCraftTier = requestedTier;
-        craftHandles.ctrl.setCraftTier(requestedTier);
-        craftBarOpen = true;
-      } else if (!wasLoaded || currentCraftTier === 'none') {
-        // First click immediately mounts Flycycle so the player can fly a craft right away.
-        currentCraftTier = 'flycycle';
-        craftHandles.ctrl.setCraftTier('flycycle');
-        craftBarOpen = true;
-      } else {
-        craftBarOpen = !craftBarOpen;
+      try {
+        if (requestedTier !== undefined) {
+          currentCraftTier = requestedTier;
+          craftHandles.ctrl.setCraftTier(requestedTier);
+          craftBarOpen = true;
+        } else if (!wasLoaded || currentCraftTier === 'none') {
+          // First click immediately mounts Flycycle so the player can fly a craft right away.
+          currentCraftTier = 'flycycle';
+          craftHandles.ctrl.setCraftTier('flycycle');
+          craftBarOpen = true;
+        } else {
+          craftBarOpen = !craftBarOpen;
+        }
+      } catch (err) {
+        safeObsError(err, { kind: 'bare-launcher.action', id });
+        return false;
       }
       syncCraftUi();
       return true;
@@ -705,7 +753,7 @@ export function attachBareRootLaunchers(
         setLoading(id, true);
         let port: MessagePort | null = null;
         try {
-          port = opts.openRenderPort?.('__arcwardDiggingRenderPort') ?? null;
+          port = safeOpts.openRenderPort?.('__arcwardDiggingRenderPort') ?? null;
           const load = loaders.loadDigging ?? defaultLoadDigging;
           const next = await load(app, port);
           port = null;
@@ -717,16 +765,21 @@ export function attachBareRootLaunchers(
           markLoaded(id);
         } catch (err) {
           closePortQuietly(port);
-          obs.error(err, { kind: 'bare-launcher.load', id });
+          safeObsError(err, { kind: 'bare-launcher.load', id });
           return false;
         } finally {
           setLoading(id, false);
         }
       }
-      const openNext = wasLoaded ? !diggingCtrl.panelOpen : true;
-      diggingCtrl.setPanelOpen(openNext);
-      activeDockTool = openNext ? 'digging' : null;
-      activeDockHint = openNext ? BARE_TOOL_HINTS.digging : '';
+      try {
+        const openNext = wasLoaded ? !diggingCtrl.panelOpen : true;
+        diggingCtrl.setPanelOpen(openNext);
+        activeDockTool = openNext ? 'digging' : null;
+        activeDockHint = openNext ? BARE_TOOL_HINTS.digging : '';
+      } catch (err) {
+        safeObsError(err, { kind: 'bare-launcher.action', id });
+        return false;
+      }
       syncDockUi();
       return true;
     }
@@ -747,7 +800,7 @@ export function attachBareRootLaunchers(
         setLoading(id, true);
         let port: MessagePort | null = null;
         try {
-          port = opts.openRenderPort?.('__arcwardWorldMarkingsPort') ?? null;
+          port = safeOpts.openRenderPort?.('__arcwardWorldMarkingsPort') ?? null;
           const load = loaders.loadWorldMarkings ?? defaultLoadWorldMarkings;
           const next = await load(app, port);
           port = null;
@@ -759,13 +812,18 @@ export function attachBareRootLaunchers(
           markLoaded(id);
         } catch (err) {
           closePortQuietly(port);
-          obs.error(err, { kind: 'bare-launcher.load', id });
+          safeObsError(err, { kind: 'bare-launcher.load', id });
           return false;
         } finally {
           setLoading(id, false);
         }
       }
-      markingsCtrl.toggleKit();
+      try {
+        markingsCtrl.toggleKit();
+      } catch (err) {
+        safeObsError(err, { kind: 'bare-launcher.action', id });
+        return false;
+      }
       activeDockTool = 'world-markings';
       activeDockHint = BARE_TOOL_HINTS['world-markings'];
       syncDockUi();
@@ -789,7 +847,7 @@ export function attachBareRootLaunchers(
       setLoading(id, true);
       let port: MessagePort | null = null;
       try {
-        port = opts.openRenderPort?.('__arcwardBuildingRenderPort') ?? null;
+        port = safeOpts.openRenderPort?.('__arcwardBuildingRenderPort') ?? null;
         const load = loaders.loadBuilding ?? defaultLoadBuilding;
         const next = await load(app, port);
         port = null;
@@ -801,16 +859,21 @@ export function attachBareRootLaunchers(
         markLoaded(id);
       } catch (err) {
         closePortQuietly(port);
-        obs.error(err, { kind: 'bare-launcher.load', id });
+        safeObsError(err, { kind: 'bare-launcher.load', id });
         return false;
       } finally {
         setLoading(id, false);
       }
     }
-    const openNext = wasLoaded ? !buildingCtrl.panelOpen : true;
-    buildingCtrl.setPanelOpen(openNext);
-    activeDockTool = openNext ? 'building' : null;
-    activeDockHint = openNext ? BARE_TOOL_HINTS.building : '';
+    try {
+      const openNext = wasLoaded ? !buildingCtrl.panelOpen : true;
+      buildingCtrl.setPanelOpen(openNext);
+      activeDockTool = openNext ? 'building' : null;
+      activeDockHint = openNext ? BARE_TOOL_HINTS.building : '';
+    } catch (err) {
+      safeObsError(err, { kind: 'bare-launcher.action', id });
+      return false;
+    }
     syncDockUi();
     return true;
   };
@@ -1015,8 +1078,29 @@ export function attachBareRootLaunchers(
   };
 
   const onCaptureEscape = (ev: KeyboardEvent): void => {
-    if (stopped || ev.key !== 'Escape' || ev.defaultPrevented) return;
-    if (isEditableKeyTarget(ev.target, NO_ACTIVE_DOC)) return;
+    if (
+      stopped ||
+      ev.key !== 'Escape' ||
+      ev.defaultPrevented ||
+      ev.repeat ||
+      ev.isComposing ||
+      ev.keyCode === 229 ||
+      ev.altKey ||
+      ev.ctrlKey ||
+      ev.metaKey ||
+      ev.shiftKey
+    ) {
+      return;
+    }
+    let rawTarget: EventTarget | null = ev.target;
+    if (typeof ev.composedPath === 'function') {
+      try {
+        rawTarget = (ev.composedPath()[0] as EventTarget | undefined) ?? ev.target;
+      } catch {
+        rawTarget = ev.target;
+      }
+    }
+    if (isEditableKeyTarget(rawTarget, doc ?? NO_ACTIVE_DOC)) return;
     if (doc && hasOpenModalDialog(doc)) return;
     if (craftBarOpen) {
       ev.preventDefault();
@@ -1027,19 +1111,23 @@ export function attachBareRootLaunchers(
   };
   win?.addEventListener('keydown', onCaptureEscape as EventListener, true);
 
-  const offRingChange =
-    typeof app.onRingChange === 'function'
-      ? app.onRingChange(() => {
-          if (stopped) return;
-          currentCraftTier = 'none';
-          activeAutopilotMode = null;
-          activeDockTool = null;
-          activeDockHint = '';
-          syncCraftUi();
-          syncAutopilotUi();
-          syncDockUi();
-        })
-      : undefined;
+  let offRingChange: (() => void) | undefined;
+  if (typeof app?.onRingChange === 'function') {
+    try {
+      offRingChange = app.onRingChange(() => {
+        if (stopped) return;
+        currentCraftTier = 'none';
+        activeAutopilotMode = null;
+        activeDockTool = null;
+        activeDockHint = '';
+        syncCraftUi();
+        syncAutopilotUi();
+        syncDockUi();
+      });
+    } catch {
+      offRingChange = undefined;
+    }
+  }
 
   if (!mountIntoUi() && doc && typeof MutationObserver !== 'undefined') {
     const root = doc.getElementById('arcward-ui') ?? doc.body ?? doc.documentElement;
@@ -1066,14 +1154,22 @@ export function attachBareRootLaunchers(
     stop(): void {
       if (stopped) return;
       stopped = true;
-      win?.removeEventListener('keydown', onCaptureEscape as EventListener, true);
+      try {
+        win?.removeEventListener('keydown', onCaptureEscape as EventListener, true);
+      } catch {
+        // Ignore listener removal errors during teardown.
+      }
       try {
         offRingChange?.();
       } catch {
         // Ignore ring-change teardown errors.
       }
       if (observer) {
-        observer.disconnect();
+        try {
+          observer.disconnect();
+        } catch {
+          // Ignore MutationObserver disconnect errors.
+        }
         observer = null;
       }
       for (const fn of [

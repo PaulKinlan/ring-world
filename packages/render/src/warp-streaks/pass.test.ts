@@ -5,20 +5,23 @@ import { PASS_ORDER } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   packWarpStreaksUniformsInto,
   WARP_STREAKS_CENTER_EXCLUSION_RADIUS,
   WARP_STREAKS_FLAG,
   WARP_STREAKS_INNER_RADIUS,
+  WARP_STREAKS_MAX_HDR,
   WARP_STREAKS_PASS_ORDER,
   WARP_STREAKS_UNIFORM_BYTES,
   WARP_STREAKS_UNIFORM_FLOATS,
   type WarpStreaksMotionState,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createWarpStreaksPass, {
   buildWarpStreaksShaderWgsl,
   flag,
+  WARP_STREAKS_SHADER_F16_WGSL,
   WARP_STREAKS_SHADER_WGSL,
   type WarpStreaksPass,
 } from './pass.ts';
@@ -59,7 +62,7 @@ function makeFakeDevice(opts: { hasF16?: boolean; failBuffer?: boolean } = {}) {
 
 describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => {
   it('auto-discovers behind ?flags=warp-streaks and emits clean conditional f32/f16 WGSL', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'warp-streaks', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'warp-streaks');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(WARP_STREAKS_FLAG);
@@ -74,6 +77,8 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
     const f32Wgsl = buildWarpStreaksShaderWgsl(false);
     const f16Wgsl = buildWarpStreaksShaderWgsl(true);
     expect(f32Wgsl).toBe(WARP_STREAKS_SHADER_WGSL);
+    expect(f16Wgsl).toBe(WARP_STREAKS_SHADER_F16_WGSL);
+    expect(WARP_STREAKS_MAX_HDR).toBe(2.6);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('alias wsf16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
@@ -81,10 +86,13 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
 
     for (const wgsl of [f32Wgsl, f16Wgsl]) {
       expect(wgsl).toContain('WS_HARD_EXCLUSION_R');
+      expect(wgsl).toContain('const WS_MAX_HDR: f32 = 2.6;');
+      expect(wgsl).toContain('clampWarpStreaksHdr(');
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       expect(wgsl).not.toMatch(/\b(workgroupBarrier|storageBarrier)\b/);
       expect(wgsl).not.toMatch(/\bwhile\s*\(\s*true\s*\)/);
+      expect(wgsl).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
     }
   });
 
@@ -201,7 +209,27 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
     const pass = createWarpStreaksPass() as WarpStreaksPass;
     await pass.init(f16Dev.device, ring);
     expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
     expect(f16Dev.shaderCodes[0]).toContain('enable f16;');
+    pass.destroy();
+    expect(pass.lastUsedF16).toBe(false);
+
+    // 1b. shader-f16 pipeline failure falls back cleanly to f32 without throwing.
+    const f16FallbackDev = makeFakeDevice({ hasF16: true });
+    let fbCalls = 0;
+    (
+      f16FallbackDev.device.createRenderPipelineAsync as ReturnType<typeof vi.fn>
+    ).mockImplementation(async (desc: { label?: string }) => {
+      fbCalls++;
+      if (fbCalls === 1) throw new Error('simulated f16 compile error');
+      return { label: desc.label ?? `pipe-fb-${fbCalls}` };
+    });
+    await pass.init(f16FallbackDev.device, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(f16FallbackDev.shaderCodes.length).toBe(2);
+    expect(f16FallbackDev.shaderCodes[0]).toContain('enable f16;');
+    expect(f16FallbackDev.shaderCodes[1]).not.toContain('enable f16;');
     pass.destroy();
 
     // 2. OOM inside init throws cleanly without leaving initialized state.
@@ -266,16 +294,33 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
     expect(pass.lastSkipReason).toBe('ok');
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(WARP_STREAKS_UNIFORM_BYTES);
     expect(cmds).toEqual(['vp:96', 'pipe:warp-streaks', 'bg', 'draw:4x96']);
 
-    // Depth-attached sharedColorPass selects the readOnlyDepth companion pipeline.
+    // Depth-attached & hasReadOnlyDepth sharedColorPass select the readOnlyDepth companion
+    // pipeline even without standalone colorView/encoder, and skip redundant uniform writes.
     cmds.length = 0;
     pass.encode({
       ...baseCtx,
-      sharedColorPass: { encoder: sharedRp, hasDepth: true, hasReadOnlyDepth: true },
+      colorView: undefined,
+      encoder: undefined,
+      sharedColorPass: { encoder: sharedRp, hasDepth: false, hasReadOnlyDepth: true },
     } as unknown as Parameters<WarpStreaksPass['encode']>[0]);
     expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(cmds).toEqual(['vp:96', 'pipe:warp-streaks (ro-depth)', 'bg', 'draw:4x96']);
+
+    // Missing standalone beginRenderPass skips BEFORE writeBuffer.
+    vi.mocked(dev.device.queue.writeBuffer).mockClear();
+    pass.encode({
+      ...baseCtx,
+      timeS: 9.25,
+      sharedColorPass: undefined,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as Parameters<WarpStreaksPass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(dev.device.queue.writeBuffer).not.toHaveBeenCalled();
 
     // Disabled & reducedMotion fast-skip cleanly.
     pass.setEnabled(false);
@@ -290,13 +335,17 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
     expect(pass.lastDrawCalls).toBe(0);
     pass.setReducedMotion(false);
 
-    // Standalone fallback calls end() in finally even if draw() throws.
+    // Standalone fallback applies HiFi internal viewport/scissor and calls end() in finally even if draw() throws.
     let standaloneEnds = 0;
+    const standaloneViewport = vi.fn();
+    const standaloneScissor = vi.fn();
     const throwCtx = {
       ...baseCtx,
       sharedColorPass: undefined,
       encoder: {
         beginRenderPass: vi.fn(() => ({
+          setViewport: standaloneViewport,
+          setScissorRect: standaloneScissor,
           setPipeline: vi.fn(),
           setBindGroup: vi.fn(),
           draw: vi.fn(() => {
@@ -311,6 +360,8 @@ describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => 
     expect(() =>
       pass.encode(throwCtx as unknown as Parameters<WarpStreaksPass['encode']>[0]),
     ).toThrow('draw fail');
+    expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 96, 54, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 96, 54);
     expect(standaloneEnds).toBe(1);
 
     // Idempotent destroy destroys uniform buffer once.

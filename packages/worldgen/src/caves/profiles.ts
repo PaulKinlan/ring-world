@@ -6,6 +6,9 @@ import type { CaveTheme } from './types.ts';
 /** Default normalized circumferential safety margin around Option B mullion seams (`1.5%`). */
 export const ONEILL_CAVE_WINDOW_MARGIN_FRAC = 0.015;
 
+/** Maximum alternating O'Neill Option B land/window pair count honored by cave profiles. */
+export const MAX_CAVE_OPTION_B_PAIRS = 12;
+
 /** Generator-specific cave density, starwell scale, and geological theme profile. */
 export interface GeneratorCaveProfile {
   readonly generatorId: string;
@@ -293,22 +296,29 @@ const GENERATOR_CAVE_PROFILES: Readonly<Record<string, GeneratorCaveProfile>> = 
 /**
  * Resolves the geological cave & undercroft profile for any built-in or future generator ID.
  * Always returns neutral `1.0` multipliers for `'ring-v1'` / `undefined` so canonical `ring-v1`
- * golden hashes and WASM parity stay bit-exact.
+ * golden hashes and WASM parity stay bit-exact. Rejects prototype keys (`toString`, `__proto__`).
  */
 export function resolveGeneratorCaveProfile(generatorId?: string): GeneratorCaveProfile {
-  if (!generatorId || generatorId === 'ring-v1') return NEUTRAL_GENERATOR_PROFILE;
-  const known = GENERATOR_CAVE_PROFILES[generatorId];
-  if (known) return known;
-  return {
+  if (typeof generatorId !== 'string') return NEUTRAL_GENERATOR_PROFILE;
+  const trimmed = generatorId.trim();
+  if (trimmed.length === 0) return NEUTRAL_GENERATOR_PROFILE;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'ring-v1') return NEUTRAL_GENERATOR_PROFILE;
+  if (Object.hasOwn(GENERATOR_CAVE_PROFILES, lower)) {
+    const known = GENERATOR_CAVE_PROFILES[lower];
+    if (known) return known;
+  }
+  return Object.freeze({
     ...NEUTRAL_GENERATOR_PROFILE,
-    generatorId,
-  };
+    generatorId: trimmed,
+  });
 }
 
-/** Returns `true` when `generatorId` has an explicit curated cave profile entry. */
+/** Returns `true` when `generatorId` has an explicit curated cave profile entry (prototype-safe). */
 export function hasCuratedCaveProfile(generatorId?: string): boolean {
-  if (!generatorId) return false;
-  return Object.hasOwn(GENERATOR_CAVE_PROFILES, generatorId);
+  if (typeof generatorId !== 'string') return false;
+  const lower = generatorId.trim().toLowerCase();
+  return lower.length > 0 && Object.hasOwn(GENERATOR_CAVE_PROFILES, lower);
 }
 
 /**
@@ -319,7 +329,7 @@ export function hasCuratedCaveProfile(generatorId?: string): boolean {
 export function resolveCaveProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorCaveProfile {
-  if (!spec) return NEUTRAL_GENERATOR_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_GENERATOR_PROFILE;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit) return resolveGeneratorCaveProfile(explicit);
   if (spec.ends !== 'caps') return NEUTRAL_GENERATOR_PROFILE;
@@ -330,20 +340,58 @@ export function resolveCaveProfileForSpec(
 }
 
 /**
- * Normalizes O'Neill Option B band pairs (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`,
- * defaulted `oneill-banded-v1` -> `3 pairs`; `0` for open rings and Option A cylinders).
+ * Normalizes O'Neill Option B band pairs (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`, capped at
+ * `MAX_CAVE_OPTION_B_PAIRS = 12`; defaulted `oneill-banded-v1` -> `3 pairs`; `0` for open rings
+ * and explicit Option A `bands < 2`).
  */
 export function optionBCaveWindowPairCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const rawBands = spec.bands;
-  if (typeof rawBands === 'number' && Number.isFinite(rawBands) && rawBands >= 2) {
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
     const b = Math.floor(rawBands);
-    return b % 2 === 0 ? b / 2 : b;
+    if (b < 2) return 0;
+    const pairs = b % 2 === 0 ? b / 2 : b;
+    return Math.min(MAX_CAVE_OPTION_B_PAIRS, Math.max(1, pairs));
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  if (
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
   return 0;
+}
+
+/**
+ * Overflow-safe wrap of `(ts0, s)` into `[0, circumferenceM)` using `TILE_BASE_M`, staying finite
+ * even at extreme `ts0 = 1e305` and normalizing `-0 -> 0`.
+ */
+export function wrapCaveAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const direct = ts0 * TILE_BASE_M + s;
+  let wrapped: number;
+  if (Number.isFinite(direct)) {
+    wrapped = floorMod(direct, circumferenceM);
+  } else {
+    const tilesPerRing = circumferenceM / TILE_BASE_M;
+    const tsPart =
+      Number.isInteger(tilesPerRing) && tilesPerRing > 0
+        ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+        : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+    const sPart = floorMod(s, circumferenceM);
+    wrapped = floorMod(tsPart + sPart, circumferenceM);
+  }
+  if (!Number.isFinite(wrapped) || wrapped === 0) return 0;
+  return wrapped;
 }
 
 /**
@@ -366,7 +414,7 @@ export function isOneillOptionBCaveWindow(
 }
 
 /**
- * Multi-tile `(ts0, s)` Option B window-bay check using exact `ts0 * TILE_BASE_M + s` and
+ * Multi-tile `(ts0, s)` Option B window-bay check using overflow-safe `wrapCaveAbsS` and
  * `floorMod` wrapping around `spec.circumferenceM`.
  */
 export function isCavePosInOneillWindow(
@@ -375,10 +423,18 @@ export function isCavePosInOneillWindow(
   s: number,
   marginFrac = ONEILL_CAVE_WINDOW_MARGIN_FRAC,
 ): boolean {
-  if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return false;
+  }
   if (!Number.isFinite(ts0) || !Number.isFinite(s)) return false;
-  const absS = ts0 * TILE_BASE_M + s;
-  if (!Number.isFinite(absS)) return false;
+  const absS = wrapCaveAbsS(ts0, s, spec.circumferenceM);
   const sNorm = floorMod(absS / spec.circumferenceM, 1);
+  if (!Number.isFinite(sNorm)) return false;
   return isOneillOptionBCaveWindow(spec, sNorm, marginFrac);
 }

@@ -202,7 +202,51 @@ describe('options panel pure model & guards', () => {
 
     expect(OPTIONS_CSS).not.toContain('!important');
     expect(OPTIONS_CSS).toContain('body.aw-clean .aw-panel.aw-p-options');
+    expect(OPTIONS_CSS).toContain('max-height: calc(100dvh - 36px);');
+    expect(OPTIONS_CSS).not.toContain('calc(100dvh - 196px)');
+    expect(OPTIONS_CSS).not.toContain('calc(100dvh - 328px)');
     expect(OPTIONS_CSS).toContain('@media (forced-colors: active)');
     expect(OPTIONS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+  });
+
+  it('blocks protocol-relative paths, merges repeated flags, clamps NaN audio gains, caps storage size, and ignores prototype keys', () => {
+    // Protocol-relative open redirect & non-string inputs fall back safely to `/`.
+    expect(buildOptionsFlagPath('//evil.example/r/x', '?t=0.5', 'craft')).toBe(
+      '/?t=0.5&flags=craft',
+    );
+    expect(buildOptionsFlagPath(null as never, undefined as never, ' Craft ')).toBe(
+      '/?flags=craft',
+    );
+    expect(
+      buildOptionsFlagPath('/w/island-three', '?flags=hud&flags=no-craft,world-lab', 'craft'),
+    ).toBe('/w/island-three?flags=hud%2Cworld-lab%2Ccraft');
+    expect(buildOptionsFlagPath('/r/x', '?t=0.5', 'bad flag!')).toBe('/r/x?t=0.5');
+
+    // Inherited prototype fields must not override fallback settings; oversized storage payloads are ignored.
+    const inherited = Object.create({ quality: 'low', uiScale: 2, audioMuted: true });
+    expect(normalizeOptionsSettings(inherited, DEFAULT_OPTIONS_SETTINGS)).toEqual(
+      DEFAULT_OPTIONS_SETTINGS,
+    );
+    const store = memoryStorage();
+    store.setItem(OPTIONS_STORAGE_KEY, 'x'.repeat(20_000));
+    expect(loadOptionsSettings(store, 'low').quality).toBe('low');
+
+    // Non-finite audio gains clamp safely before touching AudioDirector.
+    const gains: number[] = [];
+    applyOptionsAudioToDirector(
+      {
+        ...DEFAULT_OPTIONS_SETTINGS,
+        masterVolume: Number.NaN,
+        effectsVolume: Number.POSITIVE_INFINITY,
+      },
+      {
+        director: {
+          setMasterVolume: (v) => gains.push(v),
+          setCategoryGain: (_c, g) => gains.push(g),
+        },
+      },
+    );
+    expect(gains.length).toBeGreaterThan(0);
+    expect(gains.every((g) => Number.isFinite(g) && g >= 0 && g <= 1)).toBe(true);
   });
 });

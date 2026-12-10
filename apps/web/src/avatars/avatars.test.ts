@@ -5,7 +5,13 @@ import type { App } from '../app.ts';
 import explorerAvatarsFlag, { EXPLORER_AVATARS_FLAG } from '../flags/explorer-avatars.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { collectRenderWorkerBridgeAttachers } from '../workers/render-bridges.ts';
-import { attachExplorerAvatars, buildPreviewAvatars, EXPLORER_AVATARS_EVENT } from './boot.ts';
+import {
+  attachExplorerAvatars,
+  buildPreviewAvatars,
+  EXPLORER_AVATARS_EVENT,
+  shouldIgnoreExplorerAvatarsKeyEvent,
+} from './boot.ts';
+import { safeDeltaAvatarS, WebAvatarInterpolator } from './interpolator.ts';
 import {
   type AvatarBridgeItem,
   attachExplorerAvatarsRenderBridge,
@@ -256,5 +262,90 @@ describe('explorer-avatars flag, render bridge, and interpolation controller', (
 
     const _payloadCheck: ExplorerAvatarsPortPayload = { type: 'clear' };
     expect(_payloadCheck.type).toBe('clear');
+  });
+
+  it('guards maxTracks NaN, ts0=1e305 wrap overflow, prototype-inherited payloads, tickMs NaN/32-bit cap, and composedPath/Clean View hotkeys', () => {
+    const spec = makeSpec('amber-hollow');
+    const circ = spec.circumferenceM;
+
+    // 1. maxTracks: NaN falls back to bounded capacity (64) instead of unbounded NaN comparison.
+    const interp = new WebAvatarInterpolator({ maxTracks: Number.NaN });
+    const flood: AvatarBridgeItem[] = [];
+    for (let i = 0; i < 80; i++) {
+      flood.push({
+        id: `peer-${i}`,
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: i * 2, u: 0, h: 1 },
+        yawRad: 0,
+      });
+    }
+    interp.ingest(flood, 10, spec);
+    expect(interp.size).toBe(64);
+
+    // 2. Overflow-safe delta at ts0 = 1e305 and null/array/inherited guards.
+    const dsExtreme = safeDeltaAvatarS(
+      { ts0: 1e305, s: 10, u: 0, h: 0 },
+      { ts0: 1e305, s: 25, u: 0, h: 0 },
+      circ,
+    );
+    expect(Number.isFinite(dsExtreme)).toBe(true);
+    expect(interp.sample(10, null as unknown as RingSpec)).toEqual([]);
+    const inheritedItem = Object.create({
+      id: 'inherited-peer',
+      actorKind: 'agent',
+      form: 'ship',
+      pos: { ts0: 0, s: 10, u: 0, h: 0 },
+      yawRad: 0,
+    });
+    expect(sanitizeAvatarBridgeItem(inheritedItem)).toBeNull();
+
+    // 3. Hotkey guard walks full composedPath, checks .aw-clean, IME keyCode=229, and throwing querySelector.
+    expect(shouldIgnoreExplorerAvatarsKeyEvent(null, null)).toBe(true);
+    expect(
+      shouldIgnoreExplorerAvatarsKeyEvent({ keyCode: 229 } as unknown as KeyboardEvent, null),
+    ).toBe(true);
+    expect(
+      shouldIgnoreExplorerAvatarsKeyEvent(
+        {
+          composedPath: () => [
+            { tagName: 'SPAN' },
+            { tagName: 'TEXTAREA', isContentEditable: false },
+          ],
+        } as unknown as KeyboardEvent,
+        null,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreExplorerAvatarsKeyEvent(
+        { code: 'KeyV' } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // 4. buildPreviewAvatars handles nullish origin; attachExplorerAvatars handles NaN/huge tickMs and throwing app hooks.
+    const fallbackPreview = buildPreviewAvatars(
+      null as unknown as { ts0: number; s: number; u: number; h: number },
+    );
+    expect(fallbackPreview).toHaveLength(2);
+    expect(Number.isFinite(fallbackPreview[0]?.pos.s)).toBe(true);
+
+    const throwingApp = {
+      spec,
+      onRingChange: () => {
+        throw new Error('ring hook boom');
+      },
+    } as unknown as App;
+    const ctrl = attachExplorerAvatars(throwingApp, {
+      tickMs: Number.NaN,
+      nowS: () => {
+        throw new Error('clock boom');
+      },
+    });
+    expect(() => ctrl.stop()).not.toThrow();
   });
 });

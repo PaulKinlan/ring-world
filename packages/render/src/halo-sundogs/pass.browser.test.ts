@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createHaloSundogsPass, flag, HALO_SUNDOGS_PASS_ORDER } from './pass.ts';
 
 function rgbRegion(
@@ -99,7 +100,7 @@ describe('HaloSundogsPass (WebGPU, ?flags=halo-sundogs)', () => {
   });
 
   it('renders prismatic 22-deg halo, twin sun dogs & upper tangent arc on Metal 3, freezes under reducedMotion, honors O’Neill A/B & reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'halo-sundogs', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'halo-sundogs')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'halo-sundogs')).toBe(true);
     expect(HALO_SUNDOGS_PASS_ORDER).toBe(PASS_ORDER.clouds + 50);
@@ -243,6 +244,7 @@ describe('HaloSundogsPass (WebGPU, ?flags=halo-sundogs)', () => {
     view.set({ timeS: 70.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();

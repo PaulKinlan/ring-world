@@ -26,6 +26,7 @@ import {
   parseMcpConnectHealth,
   REMOTE_MCP_TOOL_NAMES,
   SAFE_AGENT_GUARDRAILS,
+  sanitizeOrigin,
   shouldToggleMcpConnectKey,
   WEBMCP_TOOL_NAMES,
 } from './model.ts';
@@ -682,5 +683,128 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     expect(handle.getHostedHealth()?.shortCommit).toBe('ecdebb60');
     expect(handle.getExplorerPrompt()).toContain('Hosted Build: ecdebb60 · prod');
     handle.stop();
+  });
+
+  it('hardens Option B NaN bands, health prototype/control-char safety, relative URL backslashes, extreme prompt coords & nullish guards (v5)', async () => {
+    // 1. Non-finite bands (NaN/Infinity) on ends:'caps' + oneill-banded-v1 defaults cleanly to 3L+3W.
+    const nanOptionB = describeOptionBBands({
+      ends: 'caps',
+      bands: Number.NaN,
+      generator: ' ONEILL-BANDED-V1 ',
+    });
+    expect(nanOptionB.isOptionB).toBe(true);
+    expect(nanOptionB.bandPairs).toBe(3);
+    expect(nanOptionB.totalStrips).toBe(6);
+
+    // 2. parseMcpConnectHealth rejects prototype-inherited ok/status and strips C0/DEL control bytes.
+    expect(parseMcpConnectHealth(Object.create({ ok: true, status: 'ok' }))).toBeNull();
+    const cleaned = parseMcpConnectHealth({
+      ok: true,
+      status: 'ok',
+      env: 'prod\n- Injected: evil',
+      branch: 'main\u001b[31m',
+      shortCommit: 'ecdebb60',
+    });
+    expect(cleaned?.env).toBe('prod - Injected: evil');
+    expect(cleaned?.env).not.toContain('\n');
+    expect(
+      Array.from(cleaned?.branch ?? '').some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 0x20 || code === 0x7f;
+      }),
+    ).toBe(false);
+
+    // 3. Relative URL safety blocks non-strings, backslashes, and control chars; hash strips CR/LF.
+    expect(isSafeRelativeNavigationUrl(null as unknown as string)).toBe(false);
+    expect(isSafeRelativeNavigationUrl('/\\evil.example')).toBe(false);
+    expect(isSafeRelativeNavigationUrl('/w/amber\n-reach')).toBe(false);
+    expect(
+      buildSharedWorldRelativeUrl({ ringName: 'amber-reach', hash: '#look=1\n2' }),
+    ).not.toContain('\n');
+
+    // 4. Extreme ts0 / non-finite pos never emits s = NaN m or Infinity into AI Explorer prompt.
+    const prompt = buildExplorerPrompt({
+      origin: 'https://arcward.app',
+      ringName: 'amber-reach',
+      worldSummary: 'Open Ringworld',
+      sharedRelativeUrl: '/w/amber-reach',
+      pos: { ts0: 1e308, s: 10, u: Number.NaN, h: Number.POSITIVE_INFINITY },
+    });
+    expect(prompt).toContain('Rendezvous Coordinates: s = 0 m, u = 0 m, h = 12 m');
+    expect(prompt).not.toContain('NaN');
+    expect(prompt).not.toContain('Infinity');
+
+    // 5. buildMcpServerConfigJson guards non-string/overlong agentId; nullish key & non-array flags safe.
+    const cfg = JSON.parse(
+      buildMcpServerConfigJson('https://arcward.app', `agent:a:${'x'.repeat(80)}`),
+    ) as { mcpServers: { arcward: { headers: Record<string, string> } } };
+    expect(cfg.mcpServers.arcward.headers['X-Arcward-Agent-Id']).toBe('agent:claude:explorer');
+    expect(shouldToggleMcpConnectKey(null as unknown as never)).toBe(false);
+    expect(detectWebMcpStatus(undefined, null as unknown as string[], '/w/amber').flagEnabled).toBe(
+      false,
+    );
+
+    // 6. C1 controls rejected in URLs/health, full composedPath walk & .aw-clean guard, WeakMap ref-counted style, and error body cancel.
+    expect(isSafeRelativeNavigationUrl('/w/amber\u0085reach')).toBe(false);
+    expect(sanitizeOrigin('http://evil..com')).toBe('https://arcward.app');
+    const c1Health = parseMcpConnectHealth({ ok: true, status: 'ok', env: 'prod\u009btest' });
+    expect(c1Health?.env).toBe('prod test');
+    expect(
+      shouldToggleMcpConnectKey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 0,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyN',
+          target: null,
+          composedPath: () =>
+            [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }] as unknown as EventTarget[],
+        },
+        null,
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleMcpConnectKey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 0,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyN',
+          target: null,
+        },
+        {
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+
+    let cancelled = false;
+    const errHealth = await fetchMcpConnectHealth({
+      origin: 'https://arcward.app',
+      fetchFn: async () =>
+        ({
+          ok: false,
+          status: 503,
+          body: {
+            cancel: async () => {
+              cancelled = true;
+            },
+          },
+        }) as unknown as Response,
+    });
+    expect(errHealth).toBeNull();
+    expect(cancelled).toBe(true);
+    expect(MCP_CONNECT_CSS).toContain('100dvw');
   });
 });

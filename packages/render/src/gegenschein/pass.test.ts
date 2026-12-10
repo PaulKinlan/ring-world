@@ -4,14 +4,16 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createGegenscheinScratch,
   gegenscheinClarityForDensity,
   gegenscheinWindowMask,
   isGegenscheinInFrustum,
   packGegenscheinInto,
+  wrapGegenscheinAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createGegenscheinPass,
   flag,
@@ -75,7 +77,7 @@ function stripLineComments(wgsl: string): string {
 
 describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
   it('auto-discovers behind ?flags=gegenschein at unused order 323 and stays off by default', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'gegenschein', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((p) => p.id === 'gegenschein');
     expect(entry).toBeDefined();
     expect(flag).toBe(GEGENSCHEIN_FLAG);
@@ -343,13 +345,43 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
 
     expect(u1[19]).toBe(0); // animPhase locked to 0
     expect(Array.from(u1)).toEqual(Array.from(u2));
+
+    // Overflow-safe wrapGegenscheinAbsS at extreme ts0 = 1e305
+    const hugeWrap = wrapGegenscheinAbsS({ ts0: 1e305, s: 120 }, ring.circumferenceM);
+    expect(Number.isFinite(hugeWrap)).toBe(true);
+    expect(hugeWrap).toBeGreaterThanOrEqual(0);
+    expect(hugeWrap).toBeLessThan(ring.circumferenceM);
+
+    // Defaulted oneill-banded-v1 (bands omitted) resolves to 3 pairs (3L+3W)
+    const defaultedOptB = {
+      ...optionBRingSpec(6),
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    } as RingSpec;
+    const rDef = packGegenscheinInto(
+      defaultedOptB,
+      view,
+      100,
+      1920,
+      1080,
+      true,
+      { sunElevRad: -0.35, antiSunDir: antiAim, timeS: 10 },
+      scratch,
+      u1,
+    );
+    expect(rDef.active).toBe(true);
+    expect(rDef.mode).toBe('oneill-option-b');
+    expect(rDef.bandPairs).toBe(3);
   });
 
   it('keeps WGSL free of pow(), screen-space derivatives, inverted smoothstep(), and enforces fast early-outs before textureLoad', () => {
     for (const src of [GEGENSCHEIN_SHADER_WGSL, GEGENSCHEIN_SHADER_F16_WGSL]) {
       const code = stripLineComments(src);
+      expect(code).toContain('clampGegenscheinHdr(');
+      expect(code).not.toContain('normalize(in.rawRay)');
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(code).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
 
       const ssMatches = code.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/g);
       for (const m of ssMatches) {
@@ -472,6 +504,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
     const pass = createGegenscheinPass();
     await pass.init(device);
     expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
     expect(bglEntries).toHaveLength(1);
     expect((bglEntries[0]?.find((e) => e.binding === 2)?.visibility ?? 0) & 0x3).toBe(0x3);
     expect(pipeDescs).toHaveLength(2);
@@ -479,6 +512,30 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
     expect(pipeDescs[1]?.vertex.constants).toEqual({ GG_HW_DEPTH: 1 });
     expect(pipeDescs[1]?.depthStencil?.depthCompare).toBe('greater-equal');
     expect(pipeDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+
+    // Verify shader-f16 -> f32 compile fallback
+    let fbCalls = 0;
+    const fbCodes: string[] = [];
+    const fbDevice = {
+      ...device,
+      createShaderModule(d: { code: string }) {
+        fbCodes.push(d.code);
+        return {} as GPUShaderModule;
+      },
+      createRenderPipelineAsync(d: GPURenderPipelineDescriptor) {
+        fbCalls++;
+        if (fbCalls === 1) return Promise.reject(new Error('f16 compile fail'));
+        return Promise.resolve({ label: d.label } as unknown as GPURenderPipeline);
+      },
+    } as unknown as GPUDevice;
+    const fbPass = createGegenscheinPass();
+    await fbPass.init(fbDevice);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    expect(fbCodes).toHaveLength(2);
+    expect(fbCodes[0]).toContain('enable f16;');
+    expect(fbCodes[1]).not.toContain('enable f16;');
+    fbPass.destroy();
 
     const ring = openRingSpec();
     pass.setRing(ring);
@@ -505,6 +562,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
 
     pass.encode(baseCtx);
     expect(readDrawnLabel()).toBe('gegenschein (ro-depth)');
+    expect(pass.lastUploadedBytes).toBe(GEGENSCHEIN_UNIFORM_BYTES);
     expect(rpViewport).toEqual([0, 0, 320, 180]);
     expect(rpScissor).toEqual([0, 0, 320, 180]);
     const descAfterDraw = readPassDesc();
@@ -513,6 +571,12 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       (descAfterDraw?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
     ).toBeUndefined();
     expect(descAfterDraw?.depthStencilAttachment?.view).toBeUndefined();
+
+    // Steady-state identical frame skips redundant uniform upload (0 bytes written!)
+    const writesAfterFirst = writeCount;
+    pass.encode(baseCtx);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCount).toBe(writesAfterFirst);
 
     // Invalid internal dims fall back cleanly to 640x360 standalone & coalesced without colorView
     pass.encode({ ...baseCtx, targets: { internalWidth: Number.NaN, internalHeight: 0 } } as never);

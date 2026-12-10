@@ -75,6 +75,7 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
 export function isFlagDisabled(requested: ReadonlySet<string>, flag: string): boolean {
+  if (!requested || typeof requested.has !== 'function' || typeof flag !== 'string') return false;
   return requested.has(`no-${flag}`) || requested.has(`-${flag}`);
 }
 
@@ -89,8 +90,10 @@ export function isFlagDisabled(requested: ReadonlySet<string>, flag: string): bo
  * - Individual default flags can be disabled via `no-<flag>` or `-<flag>`.
  */
 export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): string[] {
-  const hifiRequested = requested.has('render-hifi');
-  const hifiDisabled = !hifiRequested && isFlagDisabled(requested, 'render-hifi');
+  const safeReq: ReadonlySet<string> =
+    requested && typeof requested.has === 'function' ? requested : new Set<string>();
+  const hifiRequested = safeReq.has('render-hifi');
+  const hifiDisabled = !hifiRequested && isFlagDisabled(safeReq, 'render-hifi');
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (f: string) => {
@@ -101,12 +104,12 @@ export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): str
   };
   for (const f of SKELETON_DEFAULT_FLAGS) {
     if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
-    if (isFlagDisabled(requested, f)) continue;
+    if (isFlagDisabled(safeReq, f)) continue;
     add(f);
   }
   if (hifiRequested) {
     for (const f of M15_HIFI_VISUAL_FLAGS) {
-      if (isFlagDisabled(requested, f)) continue;
+      if (isFlagDisabled(safeReq, f)) continue;
       add(f);
     }
   }
@@ -119,8 +122,10 @@ export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): str
  * reloading the page or eagerly importing main-thread feature code.
  */
 export function resolveBareRootWorkerFlags(requested: ReadonlySet<string>, hud = true): string[] {
-  if (hud === false || isFlagDisabled(requested, 'ui-onboarding-and-privacy')) return [];
-  return BARE_ROOT_LAZY_WORKER_FLAGS.filter((f) => !isFlagDisabled(requested, f));
+  const safeReq: ReadonlySet<string> =
+    requested && typeof requested.has === 'function' ? requested : new Set<string>();
+  if (hud === false || isFlagDisabled(safeReq, 'ui-onboarding-and-privacy')) return [];
+  return BARE_ROOT_LAZY_WORKER_FLAGS.filter((f) => !isFlagDisabled(safeReq, f));
 }
 
 /** Shown once the first frame is drawn, until the player presses something. */
@@ -138,6 +143,7 @@ export interface Skeleton {
   /** Resolves once every flag's `apply` has run, or false if the game could not start. */
   readonly applied: Promise<boolean>;
   stop(): void;
+  stopAsync?(): Promise<void>;
 }
 
 export interface SkeletonOptions extends AppOptions {
@@ -155,13 +161,14 @@ export function startSkeleton(
   flags: readonly FeatureFlag[] = allFlags(),
 ): Skeleton {
   const loc = opts.location ?? globalThis.location;
-  const requested = parseFlags(loc.search);
+  const requested = parseFlags(typeof loc?.search === 'string' ? loc.search : '');
   const defaults = resolveSkeletonDefaultFlags(requested);
   const lazyWorkerFlags = resolveBareRootWorkerFlags(requested, opts.hud);
   const on = flagsOn([...requested, ...defaults], flags);
   const combinedWorkerFlags: string[] = [];
   const seenWorkerFlags = new Set<string>();
-  for (const f of [...(opts.workerFlags ?? []), ...defaults, ...lazyWorkerFlags]) {
+  const extraWorkerFlags = Array.isArray(opts.workerFlags) ? opts.workerFlags : [];
+  for (const f of [...extraWorkerFlags, ...defaults, ...lazyWorkerFlags]) {
     if (!seenWorkerFlags.has(f)) {
       seenWorkerFlags.add(f);
       combinedWorkerFlags.push(f);
@@ -256,19 +263,18 @@ export function startSkeleton(
           const lazyLaunchers = Object.fromEntries(
             lazyIds.map((id) => [id, () => launchers.launch(id)]),
           );
-          void import('../tool-dock/boot.ts').then(
-            ({ attachToolDock }) => {
+          void import('../tool-dock/boot.ts')
+            .then(({ attachToolDock }) => {
               if (stopped) return;
               const detachDock = attachToolDock(app, {
                 lazyLaunchers,
                 isLazyLoaded: (id) => launchers.isLoaded(id as BareLauncherId),
               });
               stops.push(detachDock);
-            },
-            (err: unknown) => {
+            })
+            .catch((err: unknown) => {
               obs.error(err, { kind: 'bare-launcher.tool-dock' });
-            },
-          );
+            });
         }
       }
       return applyFlagsStaggered(on, app, {
@@ -302,6 +308,10 @@ export function startSkeleton(
         obs.error(e, { kind: 'skeleton.stop' });
       }
     },
+    async stopAsync(): Promise<void> {
+      skeleton.stop();
+      await app.stopAsync?.();
+    },
   };
   // Development builds only: tools (tools/bench/gpu-checks/walking-skeleton.ts) reach the
   // running page here, e.g. to add an obs sink. Production builds drop this branch.
@@ -334,6 +344,7 @@ function statusMessages(app: App, el: HTMLElement, showHint = true): () => void 
     show(NO_FRAME_MESSAGE, 'warning');
     obs.event('skeleton.no-frame', { ms: NO_FRAME_MS });
   }, NO_FRAME_MS);
+  (timer as { unref?: () => void }).unref?.();
   void app.firstFrame
     .then(() => {
       if (stopped) return;
@@ -376,8 +387,12 @@ export function statusText(
 }
 
 function safeWrappedDeltaS(prev: RingPos, next: RingPos, circumferenceM: number): number {
-  const direct = deltaPosS(prev, next, circumferenceM);
-  if (Number.isFinite(direct)) return direct;
+  try {
+    const direct = deltaPosS(prev, next, circumferenceM);
+    if (Number.isFinite(direct)) return direct;
+  } catch {
+    // Non-quantised circumferences throw RangeError in deltaPosS; fall through to modular wrap.
+  }
   const tiles = circumferenceM / TILE_BASE_M;
   if (!Number.isFinite(tiles) || tiles <= 0) return 0;
   const prevS = floorMod(

@@ -41,6 +41,10 @@ export type EnvWithOptionalShardDo = Env & {
   readonly REGION_SHARD_DO?: RegionShardNamespaceLike;
 };
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 /**
  * Classifies whether an MCP tool request explicitly targets a shared `/w/<ring>` world,
  * a private `/r/<ring>` world, or left world mode unspecified.
@@ -48,16 +52,22 @@ export type EnvWithOptionalShardDo = Env & {
 export function classifyWorldAccess(
   args: Record<string, unknown>,
 ): 'shared' | 'private' | 'unspecified' {
-  const rawRing = typeof args.ringKey === 'string' ? args.ringKey.trim().toLowerCase() : '';
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    return 'unspecified';
+  }
+  const rawRingVal = own(args, 'ringKey');
+  const rawRing = typeof rawRingVal === 'string' ? rawRingVal.trim().toLowerCase() : '';
   if (rawRing.startsWith('/r/') || rawRing.startsWith('r/')) return 'private';
-  if (args.shared === false) return 'private';
-  if (typeof args.worldMode === 'string') {
-    const m = args.worldMode.trim().toLowerCase();
+  if (own(args, 'shared') === false) return 'private';
+  const worldMode = own(args, 'worldMode');
+  if (typeof worldMode === 'string') {
+    const m = worldMode.trim().toLowerCase();
     if (m === 'private' || m === 'r') return 'private';
     if (m === 'shared' || m === 'w') return 'shared';
   }
-  if (typeof args.worldPath === 'string') {
-    const p = args.worldPath.trim().toLowerCase();
+  const worldPath = own(args, 'worldPath');
+  if (typeof worldPath === 'string') {
+    const p = worldPath.trim().toLowerCase();
     if (p.startsWith('/r/') || p.startsWith('r/')) return 'private';
     if (p.startsWith('/w/') || p.startsWith('w/')) return 'shared';
     if (p.length > 0) return 'private';
@@ -91,6 +101,17 @@ export async function emitAgentPresencePose(
   env: Env,
   onAgentPose?: (event: McpAgentPresenceEvent) => void | Promise<void>,
 ): Promise<{ readonly emitted: boolean; readonly shardId: string }> {
+  if (
+    !Number.isFinite(params.circumferenceM) ||
+    params.circumferenceM <= 0 ||
+    !params.pos ||
+    !Number.isFinite(params.pos.ts0) ||
+    !Number.isFinite(params.pos.s) ||
+    !Number.isFinite(params.pos.u) ||
+    !Number.isFinite(params.pos.h)
+  ) {
+    return { emitted: false, shardId: '' };
+  }
   const { rs, ru } = regionCoordForPos(params.pos, params.circumferenceM);
   const shardId = regionShardDoId(params.ringKey, rs, ru, params.circumferenceM);
   const ns = (env as EnvWithOptionalShardDo).REGION_SHARD_DO;
@@ -135,13 +156,14 @@ export async function emitAgentPresencePose(
   if (ns && typeof ns.idFromName === 'function' && typeof ns.get === 'function') {
     try {
       const stub = ns.get(ns.idFromName(shardId));
-      await stub.fetch(
+      const res = await stub.fetch(
         new Request('https://region-shard.internal/internal/agent-pose', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         }),
       );
+      await res.body?.cancel().catch(() => {});
       emitted = true;
     } catch {
       // Best-effort DO bridge must never fail an MCP tool call.

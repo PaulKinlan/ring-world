@@ -5,8 +5,14 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createGreenFlashScratch, isGreenFlashInFrustum, packGreenFlashInto } from './model.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import {
+  createGreenFlashScratch,
+  isGreenFlashInFrustum,
+  packGreenFlashInto,
+  wrapGreenFlashAbsS,
+} from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createGreenFlashPass,
   flag,
@@ -80,7 +86,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
     expect(GREEN_FLASH_PASS_ORDER).toBe(PASS_ORDER.clouds + 69);
     expect(GREEN_FLASH_PASS_ORDER).toBe(379);
 
-    const all = discoverPasses();
+    const all = [{ id: 'green-flash', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === GREEN_FLASH_FLAG)).toBe(false);
     const active = enabledPasses(all, new Set([GREEN_FLASH_FLAG]));
     const entry = active.find((p) => p.id === GREEN_FLASH_FLAG);
@@ -298,6 +304,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
   it('satisfies WGSL static safety invariants (f16 + f32, zero pow/derivatives, lo < hi smoothstep, horizon & azimuth early-outs before depth load)', () => {
     for (const src of [GREEN_FLASH_SHADER_WGSL, GREEN_FLASH_SHADER_F16_WGSL]) {
       const codeOnly = src.replace(/\/\/[^\n]*/g, '');
+      expect(codeOnly).toContain('clampGreenFlashHdr(');
       expect(codeOnly).not.toMatch(/\bpow\s*\(/);
       expect(codeOnly).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       const horizonIdx = codeOnly.indexOf('if (absZ > 0.09)');
@@ -404,7 +411,10 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
       } as unknown as GPUCommandEncoder,
     } as unknown as FrameContext;
     pass.encode(saCtx);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.encode(saCtx);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(saViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
@@ -578,5 +588,70 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
     expect(() => pass.encode(mkSaCtx({ iw: 640, ih: 360 }))).toThrow('boom');
     expect(Array.from(readPassDesc()?.colorAttachments ?? [])[0]?.view).toBeUndefined();
     expect(readPassDesc()?.depthStencilAttachment?.view).toBeUndefined();
+  });
+
+  it('handles extreme ts0 overflow, trimmed mixed-case wrecked, non-bigint seed, and shader-f16->f32 fallback', async () => {
+    const ring = openRingSpec();
+    const wrapped = wrapGreenFlashAbsS({ ts0: 1e305, s: 77.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    const out = new Float32Array(GREEN_FLASH_UNIFORM_FLOATS);
+    const scratch = createGreenFlashScratch();
+    const numSeedRing = { ...ring, seed: 42 } as unknown as RingSpec;
+    const res = packGreenFlashInto(
+      numSeedRing,
+      baseView({ ts0: 1e305, s: 77.5, yaw: 0, pitch: 0.01 }),
+      -12.5,
+      1280,
+      720,
+      false,
+      { sunElevRad: 0.005, sunVisible: 0.85, sunAzimuthRad: 0 },
+      scratch,
+      out,
+    );
+    expect(res.active).toBe(true);
+    expect(Number.isFinite(out[17])).toBe(true);
+    expect(Number.isFinite(out[18])).toBe(true);
+
+    const wreckedMixed = { ...ring, condition: ' WRECKED ' } as unknown as RingSpec;
+    expect(
+      packGreenFlashInto(
+        wreckedMixed,
+        baseView(),
+        100,
+        1280,
+        720,
+        false,
+        { sunElevRad: 0.005, sunVisible: 0.85, sunAzimuthRad: 0 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('wrecked');
+
+    let attempts = 0;
+    const f16RejectDev = {
+      features: new Set(['shader-f16']),
+      createShaderModule: ({ code }: { code: string }) => ({ code }) as unknown as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        attempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return { label: 'f32-fallback' } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = createGreenFlashPass();
+    await pass.init(f16RejectDev);
+    expect(attempts).toBe(3); // 1 rejected f16 + 2 f32 pipelines
+    expect(pass.usingF16).toBe(false);
+    pass.destroy();
   });
 });

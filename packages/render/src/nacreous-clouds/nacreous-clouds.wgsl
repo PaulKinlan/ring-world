@@ -51,9 +51,21 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   out.ndc = ndc;
   let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
   if (depthDims.x <= 0 || depthDims.y <= 0) {
-    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   }
   return out;
+}
+
+fn clampNacreousCloudsHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / max(peak, 1e-6)), peak > maxHdr);
 }
 
 // Evaluates a single smooth lenticular stratospheric wave cloud + its radial optical-depth coordinate.
@@ -101,7 +113,7 @@ fn ncIridescence(r: f32, shimmer: f32) -> nc_vec3 {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = nc.sunBasis.w;
-  if (strength <= 1e-4) {
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
@@ -137,7 +149,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   } else {
     let dirLen2Alt = h2 + rz2;
-    if (dirLen2Alt <= 1e-12) {
+    if (!(dirLen2Alt > 1e-12) || !(dirLen2Alt <= 1e20)) {
       return vec4<f32>(0.0);
     }
     let dirAlt = rawDir * inverseSqrt(dirLen2Alt);
@@ -160,7 +172,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let dirLen2 = h2 + rz2;
-  if (dirLen2 <= 1e-12) {
+  if (!(dirLen2 > 1e-12) || !(dirLen2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
@@ -258,7 +270,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   );
 
   let rgb = colSum * tint;
-  let maxHdr = nc.camUp.w;
-  let finalRgb = min(vec3<f32>(rgb) * (strength * sectorMask * 0.24), vec3<f32>(maxHdr));
+  let finalRgb = clampNacreousCloudsHdr(vec3<f32>(rgb) * (strength * sectorMask * 0.24), nc.camUp.w);
   return vec4<f32>(finalRgb, 0.0);
 }

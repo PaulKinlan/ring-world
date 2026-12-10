@@ -131,8 +131,10 @@ export function attachBoostOverdrive(
   app: App,
   opts: AttachBoostOverdriveOptions = {},
 ): BoostOverdriveController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachBoostOverdriveOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
 
   const state = createCraftManeuverState('ship');
   const stepOut = createManeuverStepOutput();
@@ -159,7 +161,12 @@ export function attachBoostOverdrive(
   }
 
   const computeDtS = (): number => {
-    const viewTime = app.readCurrentView?.()?.timeS;
+    let viewTime: number | undefined;
+    try {
+      viewTime = app?.readCurrentView?.()?.timeS;
+    } catch {
+      viewTime = undefined;
+    }
     if (typeof viewTime === 'number' && Number.isFinite(viewTime)) {
       const dt = Number.isFinite(prevViewTimeS) ? viewTime - prevViewTimeS : DEFAULT_DT_S;
       prevViewTimeS = viewTime;
@@ -226,16 +233,21 @@ export function attachBoostOverdrive(
       resetCraftManeuverState(state, { preserveBest: true });
     }
 
-    const view = app.readCurrentView?.();
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | null | undefined;
+    try {
+      view = app?.readCurrentView?.();
+    } catch {
+      view = undefined;
+    }
     const speedMps =
       typeof telemetry.speedMps === 'number' && Number.isFinite(telemetry.speedMps)
         ? Math.max(0, telemetry.speedMps)
         : 0;
+    const altAglM = Number.isFinite(telemetry.altAglM) ? Math.max(0, telemetry.altAglM) : 0;
     const altitudeM =
       typeof view?.pos?.h === 'number' && Number.isFinite(view.pos.h)
         ? Math.max(0, view.pos.h)
-        : Math.max(0, telemetry.altAglM ?? 0);
-    const altAglM = Number.isFinite(telemetry.altAglM) ? Math.max(0, telemetry.altAglM) : 0;
+        : altAglM;
     const airDensity = Number.isFinite(telemetry.airDensity)
       ? Math.max(0, telemetry.airDensity)
       : 1;
@@ -248,7 +260,10 @@ export function attachBoostOverdrive(
     pendingBarrelDir = 0;
     pendingSplitS = false;
 
-    const dtS = overrideDtS !== undefined ? overrideDtS : computeDtS();
+    const dtS =
+      typeof overrideDtS === 'number' && Number.isFinite(overrideDtS) && overrideDtS >= 0
+        ? Math.min(MAX_FRAME_DT_S, overrideDtS)
+        : computeDtS();
     stepCraftManeuversInto(
       state,
       {
@@ -267,17 +282,25 @@ export function attachBoostOverdrive(
     );
 
     if (stepOut.sonicBoomTriggered) {
-      obs.event('sim.maneuver.sonic_boom', {
-        tier: telemetry.tier,
-        machRatio: Number(stepOut.machRatio.toFixed(2)),
-      });
+      try {
+        obs.event('sim.maneuver.sonic_boom', {
+          tier: telemetry.tier,
+          machRatio: Number(stepOut.machRatio.toFixed(2)),
+        });
+      } catch {
+        // Isolate telemetry failures.
+      }
     }
     if (stepOut.overdriveTier !== lastOverdriveTier) {
       lastOverdriveTier = stepOut.overdriveTier;
-      obs.event('sim.maneuver.overdrive_tier', {
-        tier: telemetry.tier,
-        overdriveTier: stepOut.overdriveTier,
-      });
+      try {
+        obs.event('sim.maneuver.overdrive_tier', {
+          tier: telemetry.tier,
+          overdriveTier: stepOut.overdriveTier,
+        });
+      } catch {
+        // Isolate telemetry failures.
+      }
     }
 
     latestDetail = buildActiveDetail(telemetry.tier, speedMps, effectiveReduced);
@@ -290,7 +313,11 @@ export function attachBoostOverdrive(
       dispatchOverdriveDetail(doc, latestDetail);
     }
   };
-  doc?.addEventListener?.(FLIGHT_OVERDRIVE_READY_EVENT, onReady);
+  try {
+    doc?.addEventListener?.(FLIGHT_OVERDRIVE_READY_EVENT, onReady);
+  } catch {
+    // Isolate host DOM listener failures.
+  }
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
@@ -309,35 +336,55 @@ export function attachBoostOverdrive(
     }
     stepAndEmit(lastCraft, DEFAULT_DT_S);
   };
-  win?.addEventListener?.('keydown', onKeyDown);
+  try {
+    win?.addEventListener?.('keydown', onKeyDown);
+  } catch {
+    // Isolate host window listener failures.
+  }
 
   const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
+    reducedMotion = Boolean(ev?.matches);
     if (isFlightCraft(lastCraft)) {
       stepAndEmit(lastCraft, 0);
     }
   };
-  mql?.addEventListener?.('change', onReducedMotionChange);
+  try {
+    mql?.addEventListener?.('change', onReducedMotionChange);
+  } catch {
+    // Isolate media query listener failures.
+  }
 
-  unsubCraft = subscribeCraftTelemetry(app, (telemetry) => {
-    if (stopped) return;
-    lastCraft = telemetry;
-    stepAndEmit(telemetry);
-  });
+  try {
+    unsubCraft = subscribeCraftTelemetry(app, (telemetry) => {
+      if (stopped) return;
+      lastCraft = telemetry;
+      stepAndEmit(telemetry);
+    });
+  } catch {
+    unsubCraft = undefined;
+  }
 
   if (!lastCraft) {
-    lastCraft = readLatestCraftTelemetry(app);
+    try {
+      lastCraft = readLatestCraftTelemetry(app);
+    } catch {
+      lastCraft = undefined;
+    }
     if (lastCraft) stepAndEmit(lastCraft, 0);
   }
 
-  unsubRing = app.onRingChange?.(() => {
-    if (stopped) return;
-    prevViewTimeS = Number.NaN;
-    lastCraft = undefined;
-    resetCraftManeuverState(state, { preserveBest: true });
-    stepAndEmit(undefined, 0);
-  });
+  try {
+    unsubRing = app?.onRingChange?.(() => {
+      if (stopped) return;
+      prevViewTimeS = Number.NaN;
+      lastCraft = undefined;
+      resetCraftManeuverState(state, { preserveBest: true });
+      stepAndEmit(undefined, 0);
+    });
+  } catch {
+    unsubRing = undefined;
+  }
 
   return {
     get state() {
@@ -356,7 +403,7 @@ export function attachBoostOverdrive(
     },
     triggerBarrelRoll(dir: -1 | 1) {
       if (stopped || !isFlightCraft(lastCraft)) return;
-      pendingBarrelDir = dir;
+      pendingBarrelDir = dir === -1 ? -1 : 1;
       stepAndEmit(lastCraft, DEFAULT_DT_S);
     },
     triggerSplitS() {
@@ -366,17 +413,31 @@ export function attachBoostOverdrive(
     },
     refreshNow() {
       if (stopped) return;
-      lastCraft = readLatestCraftTelemetry(app) ?? lastCraft;
+      try {
+        lastCraft = readLatestCraftTelemetry(app) ?? lastCraft;
+      } catch {
+        // Keep lastCraft on read failure.
+      }
       stepAndEmit(lastCraft, 0);
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubCraft?.();
-      unsubRing?.();
-      doc?.removeEventListener?.(FLIGHT_OVERDRIVE_READY_EVENT, onReady);
-      win?.removeEventListener?.('keydown', onKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
+      for (const cleanup of [
+        () => unsubCraft?.(),
+        () => unsubRing?.(),
+        () => doc?.removeEventListener?.(FLIGHT_OVERDRIVE_READY_EVENT, onReady),
+        () => win?.removeEventListener?.('keydown', onKeyDown),
+        () => mql?.removeEventListener?.('change', onReducedMotionChange),
+      ]) {
+        try {
+          cleanup();
+        } catch {
+          // Isolate teardown failures.
+        }
+      }
+      unsubCraft = undefined;
+      unsubRing = undefined;
       latestDetail = { ...DORMANT_HUD_DETAIL, reducedMotion };
       dispatchOverdriveDetail(doc, latestDetail);
     },

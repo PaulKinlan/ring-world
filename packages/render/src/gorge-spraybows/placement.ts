@@ -89,6 +89,7 @@ export interface GorgeSpraybowsPassStats {
   lastCoalesced: boolean;
   lastSkipReason: GorgeSpraybowsSkipReason;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export type GorgeSpraybowsHeightSampler = (ring: RingSpec, sM: number, uM: number) => number;
@@ -156,11 +157,49 @@ function seedLowBits(seed: bigint | number | undefined): number {
   return 0x4e7c92a5;
 }
 
+/** Overflow-safe wrapped circumferential camera coordinate `s` on `[0, circumferenceM)`. */
+export function wrapGorgeSpraybowsAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 /** Shortest signed wrap-safe circumferential delta `s - camS` on `[-C/2, +C/2)`. */
 export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): number {
   if (!(circumferenceM > 0)) return absS - camS;
   const half = circumferenceM * 0.5;
   return floorMod(absS - camS + half, circumferenceM) - half;
+}
+
+/**
+ * Normalizes O'Neill Option B land/window strip pair count across explicit `bands`
+ * (even `6 -> 3`, odd `3 -> 3`, capped `<= 12`) and defaulted `'oneill-banded-v1'` (`-> 3`).
+ */
+export function gorgeSpraybowsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const base = windowBandPairCount(ring);
+  if (Number.isFinite(base) && base > 0) {
+    return Math.min(12, Math.floor(base));
+  }
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 2) {
+    const pairs = bands >= 4 && bands % 2 === 0 ? bands / 2 : bands;
+    return Math.min(12, Math.max(1, Math.floor(pairs)));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (bands === undefined && gen === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
 }
 
 /**
@@ -173,7 +212,7 @@ export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): 
 export function gorgeSpraybowsBiomeMode(
   ring: RingSpec | null | undefined,
 ): GorgeSpraybowsBiomeMode {
-  const gen = ring?.generator ?? '';
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
   if (DRY_EXCLUDED_GENERATORS.has(gen)) return 'dry-excluded';
   if (GORGE_RICH_GENERATORS.has(gen)) return 'gorge-rich';
   return 'standard';
@@ -182,22 +221,27 @@ export function gorgeSpraybowsBiomeMode(
 /**
  * True when circumferential coordinate `absSM` (or either mist-arc edge `absSM +- halfSpanM`)
  * falls inside (or within `1.5%` margin of) an O'Neill Option B glass window strip.
- * Handles both even (`6`) and odd (`3`) band counts cleanly.
+ * Handles both even (`6`), odd (`3`), and defaulted `'oneill-banded-v1'` band counts cleanly.
  */
 export function isGorgeSpraybowInOneillWindow(
   ring: RingSpec | null | undefined,
   absSM: number,
   halfSpanM = 0,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  if (!ring) return false;
+  const pairs = gorgeSpraybowsOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return false;
   const spanNorm = Math.max(0, halfSpanM) / circ;
   const margin = WINDOW_STRIP_MARGIN + spanNorm;
   const sNorm = floorMod(absSM, circ) / circ;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm - margin, 1))) return true;
+  const useHelper = windowBandPairCount(ring) > 0;
+  const inStrip = (u: number): boolean =>
+    useHelper ? isOneillWindowStrip(ring, u) : floorMod(u * pairs, 1) >= 0.5;
+  if (inStrip(sNorm)) return true;
+  if (inStrip(floorMod(sNorm + margin, 1))) return true;
+  if (inStrip(floorMod(sNorm - margin, 1))) return true;
   return false;
 }
 

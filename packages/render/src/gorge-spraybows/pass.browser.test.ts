@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createGorgeSpraybowsPass, flag, GORGE_SPRAYBOWS_PASS_ORDER } from './pass.ts';
 import { GORGE_SPRAYBOWS_MAX_ALT_M, type GorgeSpraybowsHeightSampler } from './placement.ts';
 
@@ -79,7 +80,7 @@ describe('GorgeSpraybowsPass (WebGPU, ?flags=gorge-spraybows)', () => {
   });
 
   it('renders prismatic gorge spray-bows on Metal 3, hits warm 0-probe cache, freezes under reducedMotion, animates when unreduced, excludes dry/night/vacuum/wrecked/high-alt/flat/O’Neill windows, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'gorge-spraybows', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'gorge-spraybows')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'gorge-spraybows')).toBe(true);
     expect(GORGE_SPRAYBOWS_PASS_ORDER).toBe(PASS_ORDER.clouds + 86);
@@ -226,6 +227,7 @@ describe('GorgeSpraybowsPass (WebGPU, ?flags=gorge-spraybows)', () => {
     view.set({ timeS: 45.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     const validationErr = await device?.popErrorScope();

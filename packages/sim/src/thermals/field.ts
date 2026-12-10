@@ -104,28 +104,96 @@ const TERMINATOR_PENUMBRA_EPS = 1e-4;
 const TERMINATOR_RATE_EPS = 1e-4;
 const MAX_CASCADE_SCAN_SPAN_CELLS = 16_384;
 const DEFAULT_OPTION_B_PAIR_COUNT = 3;
+/** Maximum O'Neill Option B land/window band pairs allowed (caps pathological `bands` inputs). */
+export const MAX_THERMAL_OPTION_B_PAIRS = 12;
 
 /** Seam margin fraction around O'Neill Option B alternating glass strips (`1.5%`). */
 export const THERMAL_OPTION_B_WINDOW_MARGIN_FRAC = 0.015;
 
+function isOneillBandedGenerator(generator: unknown): boolean {
+  return typeof generator === 'string' && generator.trim().toLowerCase() === 'oneill-banded-v1';
+}
+
+function isPlainPos(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
+  return pos != null && typeof pos === 'object' && !Array.isArray(pos);
+}
+
+/**
+ * Overflow-safe circumferential arc position `[0, circumferenceM)` handling both canonical
+ * coordinates and extreme `ts0`/`s` (e.g. `1e308`) or non-tile-quantised cylinders.
+ */
+export function wrapThermalAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !isPlainPos(pos) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const direct = pos.ts0 * TILE_BASE_M + pos.s;
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const tileTerm = floorMod(ts0Mod * TILE_BASE_M, circumferenceM);
+  return floorMod(tileTerm + sMod, circumferenceM);
+}
+
+/**
+ * Overflow-safe shortest signed circumferential delta `[-C/2, C/2)` from `from` to `to`,
+ * preserving exact `deltaPosS` on canonical coordinates while avoiding `ts0 = 1e308` overflow.
+ */
+export function wrapThermalDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !isPlainPos(from) ||
+    !isPlainPos(to) ||
+    !Number.isFinite(from.ts0) ||
+    !Number.isFinite(from.s) ||
+    !Number.isFinite(to.ts0) ||
+    !Number.isFinite(to.s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const direct = deltaPosS(from, to, circumferenceM);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapThermalAbsS(from, circumferenceM);
+  const b = wrapThermalAbsS(to, circumferenceM);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  const halfC = circumferenceM * 0.5;
+  return floorMod(b - a + halfC, circumferenceM) - halfC;
+}
+
 /**
  * Normalizes O'Neill Option B land/window pair count (`3` for `3L+3W` on explicit `bands: 6`,
- * odd `bands: 3`, or omitted/non-finite `bands` on `generator === 'oneill-banded-v1'`;
- * `0` on solid Option A cylinders `bands < 2` and open rings).
+ * odd `bands: 3`, or omitted/non-finite `bands` on `generator === 'oneill-banded-v1'`, capped
+ * at `MAX_THERMAL_OPTION_B_PAIRS = 12`; `0` on solid Option A cylinders `bands < 2` and open rings).
  */
 export function resolveThermalOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   if (spec.bands === undefined || spec.bands === null) {
-    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+    return isOneillBandedGenerator(spec.generator) ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
   }
   if (typeof spec.bands !== 'number' || !Number.isFinite(spec.bands)) {
-    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+    return isOneillBandedGenerator(spec.generator) ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
   }
   const raw = Math.floor(spec.bands);
   if (raw < 2) return 0;
-  return raw % 2 === 0 ? Math.floor(raw / 2) : raw;
+  return Math.min(MAX_THERMAL_OPTION_B_PAIRS, raw % 2 === 0 ? Math.floor(raw / 2) : raw);
 }
 
 /**
@@ -137,11 +205,13 @@ export function isThermalPosInOneillWindow(
   pos: Readonly<RingPos> | null | undefined,
 ): boolean {
   const pairs = resolveThermalOptionBBandPairs(spec);
-  if (pairs <= 0 || !spec || !pos || !isFiniteRingPos(pos)) return false;
+  if (pairs <= 0 || !spec || !isPlainPos(pos) || !isFiniteRingPos(pos)) return false;
   const C = spec.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
+  const wrapped = wrapThermalAbsS(pos, C);
+  if (!Number.isFinite(wrapped)) return false;
   const stripCount = pairs * 2;
-  const phase = (wrapTileAbsS(pos, C) / C) * stripCount;
+  const phase = (wrapped / C) * stripCount;
   const idx = Math.floor(phase) % stripCount;
   if (idx % 2 === 1) return true;
   const localFrac = phase - Math.floor(phase);
@@ -161,11 +231,13 @@ export function resolveThermalOptionBLandNudgeDir(
   pos: Readonly<RingPos> | null | undefined,
 ): -1 | 0 | 1 {
   const pairs = resolveThermalOptionBBandPairs(spec);
-  if (pairs <= 0 || !spec || !pos || !isFiniteRingPos(pos)) return 0;
+  if (pairs <= 0 || !spec || !isPlainPos(pos) || !isFiniteRingPos(pos)) return 0;
   const C = spec.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return 0;
+  const wrapped = wrapThermalAbsS(pos, C);
+  if (!Number.isFinite(wrapped)) return 0;
   const stripCount = pairs * 2;
-  const phase = (wrapTileAbsS(pos, C) / C) * stripCount;
+  const phase = (wrapped / C) * stripCount;
   const idx = Math.floor(phase) % stripCount;
   const localFrac = phase - Math.floor(phase);
   if (idx % 2 === 1) {
@@ -206,11 +278,8 @@ function isValidRingGeom(spec: RingSpec | null | undefined): boolean {
 }
 
 function wrapTileAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawAbsS = wrappedTs0 * TILE_BASE_M + pos.s;
-  return Number.isFinite(rawAbsS) ? floorMod(rawAbsS, circumferenceM) : 0;
+  const wrapped = wrapThermalAbsS(pos, circumferenceM);
+  return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
 function finiteOr(v: number, fallback: number): number {
@@ -829,7 +898,7 @@ export function evaluateThermalField(
       const zAbove = safePos.h - col.pos.h;
       if (zAbove < -40 || zAbove >= col.heightM) continue;
 
-      const ds = deltaPosS(col.pos, safePos, C);
+      const ds = wrapThermalDeltaS(col.pos, safePos, C);
       const du = safePos.u - col.pos.u;
       if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
       const distSq = ds * ds + du * du;

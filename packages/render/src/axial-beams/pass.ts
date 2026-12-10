@@ -90,6 +90,8 @@ export class AxialBeamsPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(AXIAL_BEAMS_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(AXIAL_BEAMS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createAxialBeamsScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -106,6 +108,10 @@ export class AxialBeamsPass implements RenderPass {
   lastMode: AxialBeamsMode | null = null;
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** Bytes uploaded via `queue.writeBuffer` on the last frame (`0` on steady-state `reducedMotion`). */
+  lastUploadedBytes = 0;
+  /** True when the active pipeline was compiled with `shader-f16`. */
+  lastUsedF16 = false;
 
   constructor(opts: AxialBeamsOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -142,11 +148,6 @@ export class AxialBeamsPass implements RenderPass {
     try {
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? AXIAL_BEAMS_SHADER_F16_WGSL : AXIAL_BEAMS_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'axial-beams.f16' : 'axial-beams',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'axial-beams',
         entries: [
@@ -175,35 +176,62 @@ export class AxialBeamsPass implements RenderPass {
           alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
         },
       };
-      const baseDescOptB: GPURenderPipelineDescriptor = {
-        label: 'axial-beams-optB',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { AB_OPTION_B: 1 },
-          targets: [colorTarget],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
-      const baseDescOptA: GPURenderPipelineDescriptor = {
-        ...baseDescOptB,
-        label: 'axial-beams-optA',
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { AB_OPTION_B: 0 },
-          targets: [colorTarget],
-        },
+      const abortCheck = () => this.#initToken !== token || this.#destroyed;
+
+      const compileAllPipelines = async (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'axial-beams.f16' : 'axial-beams',
+          code: useF16 ? AXIAL_BEAMS_SHADER_F16_WGSL : AXIAL_BEAMS_SHADER_WGSL,
+        });
+        const baseDescOptB: GPURenderPipelineDescriptor = {
+          label: 'axial-beams-optB',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { AB_OPTION_B: 1 },
+            targets: [colorTarget],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const baseDescOptA: GPURenderPipelineDescriptor = {
+          ...baseDescOptB,
+          label: 'axial-beams-optA',
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { AB_OPTION_B: 0 },
+            targets: [colorTarget],
+          },
+        };
+        const [pipesOptB, pipesOptA] = await Promise.all([
+          createSharedColorPipelines(device, baseDescOptB, abortCheck),
+          createSharedColorPipelines(device, baseDescOptA, abortCheck),
+        ]);
+        if (!pipesOptB || !pipesOptA || abortCheck()) {
+          return null;
+        }
+        return { pipesOptB, pipesOptA };
       };
 
-      const abortCheck = () => this.#initToken !== token || this.#destroyed;
-      const [pipesOptB, pipesOptA] = await Promise.all([
-        createSharedColorPipelines(device, baseDescOptB, abortCheck),
-        createSharedColorPipelines(device, baseDescOptA, abortCheck),
-      ]);
-      if (!pipesOptB || !pipesOptA || this.#initToken !== token || this.#destroyed) {
+      let usedF16 = hasF16;
+      let compiled: Awaited<ReturnType<typeof compileAllPipelines>>;
+      if (hasF16) {
+        try {
+          compiled = await compileAllPipelines(true);
+        } catch {
+          if (abortCheck()) {
+            return;
+          }
+          usedF16 = false;
+          compiled = await compileAllPipelines(false);
+        }
+      } else {
+        compiled = await compileAllPipelines(false);
+      }
+
+      if (!compiled || abortCheck()) {
         return;
       }
 
@@ -212,15 +240,20 @@ export class AxialBeamsPass implements RenderPass {
         size: AXIAL_BEAMS_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (abortCheck()) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipelineOptB = pipesOptB.depthless;
-      this.#readOnlyDepthOptB = pipesOptB.readOnlyDepth;
-      this.#pipelineOptA = pipesOptA.depthless;
-      this.#readOnlyDepthOptA = pipesOptA.readOnlyDepth;
+      this.#pipelineOptB = compiled.pipesOptB.depthless;
+      this.#readOnlyDepthOptB = compiled.pipesOptB.readOnlyDepth;
+      this.#pipelineOptA = compiled.pipesOptA.depthless;
+      this.#readOnlyDepthOptA = compiled.pipesOptA.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usedF16;
+      this.lastUsedF16 = usedF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -238,10 +271,12 @@ export class AxialBeamsPass implements RenderPass {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastMode = null;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipelineOptB = this.#pipelineOptB;
     const pipelineOptA = this.#pipelineOptA;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     if (
@@ -249,13 +284,12 @@ export class AxialBeamsPass implements RenderPass {
       !device ||
       !pipelineOptB ||
       !pipelineOptA ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder
+      !ctx.depthView
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -274,7 +308,7 @@ export class AxialBeamsPass implements RenderPass {
     if (
       !hasCoalescedDepthless &&
       !hasCoalescedRo &&
-      typeof ctx.encoder.beginRenderPass !== 'function'
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -293,7 +327,9 @@ export class AxialBeamsPass implements RenderPass {
     const frameIndex =
       typeof ctxFrameIdx === 'number' && Number.isFinite(ctxFrameIdx)
         ? ctxFrameIdx
-        : this.#frameCounter++;
+        : this.#reducedMotion
+          ? 0
+          : this.#frameCounter++;
 
     const packed = packAxialBeamsInto(
       ring,
@@ -318,25 +354,36 @@ export class AxialBeamsPass implements RenderPass {
     const pipeline = isOptB ? pipelineOptB : pipelineOptA;
     const roPipeline = isOptB ? this.#readOnlyDepthOptB : this.#readOnlyDepthOptA;
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      AXIAL_BEAMS_UNIFORM_BYTES,
-    );
+    let dirty = !this.#hasUploadedUniforms;
+    if (!dirty) {
+      for (let i = 0; i < AXIAL_BEAMS_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          dirty = true;
+          break;
+        }
+      }
+    }
+    if (dirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        AXIAL_BEAMS_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = AXIAL_BEAMS_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'axial-beams',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -392,6 +439,9 @@ export class AxialBeamsPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
+    this.lastUsedF16 = false;
   }
 }
 

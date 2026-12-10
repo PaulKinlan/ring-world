@@ -24,12 +24,24 @@ import {
   CURATED_WEBMCP_GENERATOR_PROFILES,
   fetchHostedHealth,
   hasCuratedWebMcpGeneratorProfile,
+  inspectWebMcpSessionCapabilities,
   parseHostedHealthResponse,
   resolveWebMcpGeneratorProfile,
 } from './capabilities.ts';
-import { classifyWebMcpHabitatStrip, resolveWebMcpOptionBBands } from './habitat.ts';
-import { normalizeOptionBStrips } from './navigation-v4.ts';
 import {
+  classifyWebMcpHabitatStrip,
+  resolveWebMcpOptionBBands,
+  safeWebMcpAbsS,
+} from './habitat.ts';
+import {
+  buildWebMcpDetailedWorldCatalog,
+  normalizeOptionBStrips,
+  planWebMcpHabitatNavigation,
+} from './navigation-v4.ts';
+import {
+  createWebMcpLiveActivityTracker,
+  parseWebMcpWeatherSnapshot,
+  previewWebMcpWorldGenerator,
   WEBMCP_BUILDING_ENCLOSURE_EVENT,
   WEBMCP_CRAFT_ENVELOPE_EVENT,
   WEBMCP_DIG_SALVAGE_EVENT,
@@ -1808,5 +1820,168 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
 
     narrowCtrl.stop();
     ctrl.stop();
+  });
+
+  it('hardens explicit Option A bands<2, non-finite nav inputs, health proto/control/origin guards, repeated flags & throwing view readers (v11)', async () => {
+    // 1. Explicit Option A bands < 2 (including bands: 0 / 0.5) on oneill-banded-v1 must stay Option A (1),
+    // while omitted/NaN bands on ends:'caps' + oneill-banded-v1 resolves to 6 (3L+3W).
+    expect(
+      resolveWebMcpOptionBBands({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+    ).toBe(1);
+    expect(
+      resolveWebMcpOptionBBands({ ends: 'caps', bands: 0.5, generator: 'oneill-banded-v1' }),
+    ).toBe(1);
+    expect(
+      resolveWebMcpOptionBBands({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(1);
+    expect(
+      resolveWebMcpOptionBBands({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(6);
+
+    // 2. planWebMcpHabitatNavigation rejects non-finite s / u / altitudeM cleanly and isolates throwing sampleGroundH.
+    const bandedSpec: RingSpec = {
+      ...ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec,
+      ends: 'caps',
+      bands: 6,
+    };
+    const originPos: RingPos = { ts0: 0, s: 100, u: 0, h: 10 };
+    expect(planWebMcpHabitatNavigation(bandedSpec, originPos, { s: Number.NaN }).ok).toBe(false);
+    expect(
+      planWebMcpHabitatNavigation(bandedSpec, originPos, { u: Number.POSITIVE_INFINITY }).ok,
+    ).toBe(false);
+    expect(planWebMcpHabitatNavigation(bandedSpec, originPos, { altitudeM: Number.NaN }).ok).toBe(
+      false,
+    );
+    const throwingGround = planWebMcpHabitatNavigation(
+      bandedSpec,
+      originPos,
+      { s: 500, mode: 'walk' },
+      () => {
+        throw new Error('terrain boom');
+      },
+    );
+    expect(throwingGround.ok).toBe(true);
+    if (throwingGround.ok) {
+      expect(Number.isFinite(throwingGround.result.h)).toBe(true);
+    }
+
+    // 3. parseHostedHealthResponse enforces Object.hasOwn & strips C0/DEL control bytes;
+    // fetchHostedHealth rejects non-http(s) origins instead of silently falling back to '/health'.
+    expect(parseHostedHealthResponse(Object.create({ ok: true, status: 'ok' }))).toBeNull();
+    const cleaned = parseHostedHealthResponse({
+      ok: true,
+      status: 'ok',
+      env: 'prod\ninjected',
+      branch: 'main\u001b[31m',
+      shortCommit: 'ecdebb60',
+    });
+    expect(cleaned?.env).toBe('prod injected');
+    expect(cleaned?.env).not.toContain('\n');
+    expect(
+      Array.from(cleaned?.branch ?? '').some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 0x20 || code === 0x7f;
+      }),
+    ).toBe(false);
+
+    let fetched = 0;
+    const badProtoHealth = await fetchHostedHealth({
+      origin: 'javascript:alert(1)',
+      fetchFn: async () => {
+        fetched++;
+        return new Response('{}');
+      },
+    });
+    expect(badProtoHealth).toEqual({ available: false, health: null, reason: 'invalid-origin' });
+    expect(fetched).toBe(0);
+
+    // 4. buildWebMcpDetailedWorldCatalog & inspectWebMcpSessionCapabilities isolate throwing view readers
+    // and parse repeated ?flags= query params via getAll('flags').
+    const throwingApp = {
+      spec: bandedSpec,
+      address: { ring: 'island-three-banded', overrides: {}, flags: [] },
+      readLiveView: () => {
+        throw new Error('live boom');
+      },
+      readCurrentView: () => {
+        throw new Error('current boom');
+      },
+    } as unknown as App;
+    expect(() => buildWebMcpDetailedWorldCatalog(throwingApp)).not.toThrow();
+    const caps = await inspectWebMcpSessionCapabilities({
+      app: throwingApp,
+      win: {
+        location: {
+          pathname: '/w/island-three-banded',
+          search: '?flags=webmcp&flags=live-presence,shared-edits',
+          origin: 'https://arcward.app',
+        },
+      } as unknown as Window,
+    });
+    expect(caps.activeFlags).toEqual(['live-presence', 'shared-edits', 'webmcp']);
+    expect(caps.optionB.isOptionB).toBe(true);
+
+    // 5. safeWebMcpAbsS guards NaN ts0 & s=1e308; telemetry & weather parsers enforce Object.hasOwn & C1 stripping;
+    // shouldIgnoreWebMcpHotkey walks full composedPath & checks .aw-clean; WEBMCP_CSS includes 100dvw & .aw-ui.aw-clean.
+    const extremeAbs = safeWebMcpAbsS({ ts0: Number.NaN, s: 1e308, u: 0, h: 0 }, 20_480);
+    expect(Number.isFinite(extremeAbs)).toBe(true);
+    expect(Object.is(extremeAbs, -0)).toBe(false);
+
+    const tracker = createWebMcpLiveActivityTracker();
+    tracker.applyEvent(WEBMCP_BUILDING_ENCLOSURE_EVENT, Object.create({ enclosed: true }));
+    expect(tracker.snapshot().shelter).toBeNull();
+    expect(parseWebMcpWeatherSnapshot(Object.create({ severity: 'warning' }))).toBeNull();
+    expect(parseWebMcpWeatherSnapshot([] as unknown as Record<string, unknown>)).toBeNull();
+    const cleanedWeather = parseWebMcpWeatherSnapshot({
+      severity: 'watch\u0085storm',
+      forecastSummary: 'Gusts\u009bcoming',
+    });
+    expect(cleanedWeather?.severity).toBe('watch storm');
+    expect(cleanedWeather?.forecastSummary).toBe('Gusts coming');
+
+    expect(
+      shouldIgnoreWebMcpHotkey(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyM',
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+        } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: () => null,
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreWebMcpHotkey(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyM',
+        } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(WEBMCP_CSS).toContain('100dvw');
+    expect(WEBMCP_CSS).toContain('.aw-ui.aw-clean');
+    expect(
+      previewWebMcpWorldGenerator(
+        null as unknown as Parameters<typeof previewWebMcpWorldGenerator>[0],
+      ).ok,
+    ).toBe(false);
   });
 });

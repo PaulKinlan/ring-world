@@ -2,8 +2,15 @@
 // (`?flags=ocean-spouts`, order 288 = PASS_ORDER.water + 8). Zero per-frame heap allocations on
 // warm frames (cached per 384 m camera cell; wrap-safe across s = 0 / C via `floorMod`/`wrapDeltaS`),
 // strictly excludes dry land, shallow reefs (`bedH > -14 m`), and O'Neill Option B window strips.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating deep-ocean surfacing whale flukes & sunlit blow-spout mist plumes. */
@@ -11,6 +18,9 @@ export const OCEAN_SPOUTS_FLAG = 'ocean-spouts';
 
 /** Pass order (288): cleanly between iceberg-drift (287) and shore-glow (290). */
 export const OCEAN_SPOUTS_PASS_ORDER = PASS_ORDER.water + 8;
+
+/** Hue-preserving linear HDR radiance cap for backlit whale blow-spouts and splash foam. */
+export const OCEAN_SPOUTS_HDR_CAP = 1.45;
 
 /** Maximum concurrent instanced quads (2 per active pod: upright spout/fluke + splash ring). */
 export const OCEAN_SPOUTS_MAX_INSTANCES = 48;
@@ -110,20 +120,51 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * Normalizes O'Neill Option B land+window pair count for deep-ocean whale spouts:
+ * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) -> `0`
+ * - Explicit Option B (`bands >= 2`, even `6` -> `3`, odd `3` -> `3`) -> `windowBandPairCount(ring)`
+ * - Defaulted Option B (`ends === 'caps'`, `generator === 'oneill-banded-v1'`, omitted/non-finite `bands`) -> `3` (`3L+3W`).
+ */
+export function oceanSpoutsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicitPairs = windowBandPairCount(ring);
+  if (explicitPairs > 0) return explicitPairs;
+  if (
+    ring.generator === 'oneill-banded-v1' &&
+    (ring.bands === undefined || !Number.isFinite(ring.bands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isSNormInOptionBWindow(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  return floorMod(f * pairs, 1) >= 0.5;
+}
+
+/**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`bands >= 2`).
+ * a transparent O'Neill Option B glass window strip (including defaulted `oneill-banded-v1`).
  */
 export function isSpoutInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+  const pairs = oceanSpoutsOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return false;
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isSNormInOptionBWindow(pairs, sNorm) ||
+    isSNormInOptionBWindow(pairs, floorMod(sNorm - margin, 1)) ||
+    isSNormInOptionBWindow(pairs, floorMod(sNorm + margin, 1))
   );
+}
+
+/** Multi-tile `RingPos` helper resolving `absS(pos)` across `ts0 * TILE_BASE_M + s`. */
+export function isSpoutPosInOneillWindow(ring: RingSpec, pos: RingPos): boolean {
+  return isSpoutInOneillWindow(ring, absS(pos));
 }
 
 /**
@@ -266,7 +307,7 @@ export function packOceanSpoutsInto(
   const wrappedCamS = floorMod(camAbsS, C);
   const centerCellS = Math.floor(wrappedCamS / cellStepS) % totalCellsS;
   const centerCellU = Math.floor(camU / OCEAN_SPOUTS_CELL_M);
-  const bands = typeof ring.bands === 'number' ? ring.bands : 0;
+  const bands = oceanSpoutsOneillBandPairCount(ring);
   const ends = ring.ends ?? 'rim';
 
   const cacheHit =

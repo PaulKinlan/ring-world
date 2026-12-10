@@ -8,18 +8,25 @@ import { createWorld, setRing } from '../core/world.ts';
 import {
   advanceBuildingWeathering,
   BUILDING_FLAG,
+  BUILDING_SNAPSHOT_VERSION,
   BUILDING_STEP_H_M,
   BUILDING_WEATHER_WEAR_PER_HOUR,
+  type BuildingWeatherExposure,
   system as buildingSystem,
   createShelterEnclosureSample,
   evaluateBuildingSiteSafety,
   evaluateShelterEnclosureInto,
   getBuildingInstanceBuffer,
+  getBuildingLog,
+  importWorldBuildingSnapshot,
   isBuildingSiteOnOptionBWindow,
   placeWorldBuildingPart,
   repairBuildingWeathering,
   resolveBuildingOptionBBandPairs,
   setBuildingGround,
+  snapBuildingGridPos,
+  wrapBuildingAbsS,
+  wrapBuildingDeltaS,
 } from './index.ts';
 
 const FLAT_GROUND: Ground = {
@@ -193,5 +200,143 @@ describe('sim-building M5 Thermal Enclosure, Option B Guard, Gravity Stability &
       `[sim-building-enclosure] evaluateShelterEnclosureInto=${(perCallMs * 1000).toFixed(3)}us/call (factor=${budget.runnerFactor.toFixed(2)}, budget=50us)`,
     );
     expect(perCallMs).toBeLessThan(0.5);
+  });
+
+  it('enforces Option B glass-bay exclusion in place & importSnapshot, defaulted bands, overflow-safe ts0, prototype-safe weathering & throwing ground guards', () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const optionB = {
+      ...base,
+      ends: 'caps' as const,
+      bands: 6,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionBDefaulted = { ...optionB, bands: undefined };
+    const optionBNaN = { ...optionB, bands: Number.NaN };
+    expect(resolveBuildingOptionBBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolveBuildingOptionBBandPairs(optionBNaN)).toBe(3);
+
+    const C = optionB.circumferenceM;
+    const periodM = C / 3;
+    const landAbsS = periodM * 0.25;
+    const glassAbsS = periodM * 0.75;
+    const landPos: RingPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 0, h: 0 };
+    const glassPos: RingPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 0 };
+
+    // 1. placeWorldBuildingPart rejects Option B glass bay before calling ground.heightAt, and succeeds on solid land.
+    let heightCalls = 0;
+    const spyGround: Ground = {
+      heightAt: () => {
+        heightCalls++;
+        return 0;
+      },
+      sweepCapsule: (_from, to) => ({ hit: false, t: 1, pos: to, normal: [0, 0, 1] }),
+    };
+    const world = createWorld([BUILDING_FLAG]);
+    setRing(world, optionB, glassPos, [0, 0]);
+    setBuildingGround(world, spyGround);
+    const onGlass = placeWorldBuildingPart(world, { kind: 'stone-wall', pos: glassPos });
+    expect(onGlass.placed).toBe(false);
+    expect(onGlass.reason).toBe('out-of-bounds');
+    expect(heightCalls).toBe(0);
+
+    world.view.pos = { ...landPos };
+    const onLand = placeWorldBuildingPart(world, { kind: 'stone-wall', pos: landPos });
+    expect(onLand.placed).toBe(true);
+    expect(heightCalls).toBeGreaterThan(0);
+
+    // 2. importWorldBuildingSnapshot strips Option B glass-bay parts while keeping solid land-strip parts.
+    const ok = importWorldBuildingSnapshot(world, {
+      v: BUILDING_SNAPSHOT_VERSION,
+      nextId: 10,
+      parts: [
+        {
+          id: 1,
+          kind: 'stone-wall',
+          pos: landPos,
+          yawRad: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+          patina: 0,
+          seed: 1,
+          createdTick: 0,
+        },
+        {
+          id: 2,
+          kind: 'roof-slate',
+          pos: glassPos,
+          yawRad: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+          patina: 0,
+          seed: 2,
+          createdTick: 0,
+        },
+      ],
+    });
+    expect(ok).toBe(true);
+    expect(getBuildingLog(world).parts.map((p) => p.id)).toEqual([1]);
+
+    // 3. Prototype-key exposure & non-finite probe/repair inputs never produce NaN.
+    const protoWear = advanceBuildingWeathering(
+      world,
+      'toString' as unknown as BuildingWeatherExposure,
+      10,
+    );
+    expect(protoWear).toEqual({ updatedCount: 0, meanPatina: 0, maxPatina: 0 });
+    expect(Number.isFinite(getBuildingLog(world).parts[0]?.patina)).toBe(true);
+
+    const sample = createShelterEnclosureSample();
+    const buf = getBuildingInstanceBuffer(world);
+    evaluateShelterEnclosureInto(
+      buf,
+      optionB,
+      { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+      { windIntensity: Number.NaN },
+      sample,
+    );
+    expect(sample.sheltered).toBe(false);
+    expect(Number.isFinite(sample.enclosureFactor)).toBe(true);
+    const badRepair = repairBuildingWeathering(world, { ts0: Number.NaN, s: 0, u: 0, h: 0 });
+    expect(badRepair.repairedCount).toBe(0);
+
+    // 4. Throwing Ground provider never crashes placeWorldBuildingPart.
+    const boomGround: Ground = {
+      heightAt: () => {
+        throw new Error('ground boom');
+      },
+      sweepCapsule: (_from, to) => ({ hit: false, t: 1, pos: to, normal: [0, 0, 1] }),
+    };
+    setBuildingGround(world, boomGround);
+    const landOffset: RingPos = { ts0: landPos.ts0, s: landPos.s + 4, u: 0, h: 0 };
+    const boomRes = placeWorldBuildingPart(world, { kind: 'timber-beam', pos: landOffset });
+    expect(boomRes.placed).toBe(true);
+
+    // 5. Overflow-safe wrap on huge safe-integer ts0 preserves exact Option B land/glass classification.
+    const tilesPerRing = Math.round(C / 64);
+    const hugeLand: RingPos = {
+      ts0: landPos.ts0 + tilesPerRing * 1_000_000,
+      s: landPos.s,
+      u: 0,
+      h: 0,
+    };
+    const hugeGlass: RingPos = {
+      ts0: glassPos.ts0 + tilesPerRing * 1_000_000,
+      s: glassPos.s,
+      u: 0,
+      h: 0,
+    };
+    expect(Math.abs(wrapBuildingAbsS(hugeLand, C) - landAbsS)).toBeLessThan(1e-6);
+    expect(
+      Math.abs(wrapBuildingDeltaS(landPos.ts0, landPos.s, hugeLand.ts0, hugeLand.s, C)),
+    ).toBeLessThan(1e-6);
+    expect(isBuildingSiteOnOptionBWindow(optionB, hugeLand)).toBe(false);
+    expect(isBuildingSiteOnOptionBWindow(optionB, hugeGlass)).toBe(true);
+    const snappedHuge = snapBuildingGridPos(hugeLand, C);
+    expect(isBuildingSiteOnOptionBWindow(optionB, snappedHuge)).toBe(false);
   });
 });

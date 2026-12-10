@@ -5,16 +5,9 @@
 // twilight/night intensity boost (`sunElevRad <= 0.25`, strict 0-draw `'high-noon'` skip above),
 // warm-frame 0-probe cache, strict O'Neill Option B glass window-strip exclusion (even `6` & odd `3`
 // bands, 1.5% margin), WCAG-calm 0.48 HDR cap, and exact 0-byte `reducedMotion` freeze.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 /** Feature flag enabling the volcanic caldera magma-fissure glow pass (`?flags=caldera-glow`). */
@@ -216,7 +209,51 @@ function isWreckedRing(ring: Readonly<RingSpec>): boolean {
     readonly condition?: unknown;
     readonly wrecked?: unknown;
   };
-  return rec.condition === 'wrecked' || rec.wrecked === true;
+  return (
+    (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+    rec.wrecked === true
+  );
+}
+
+/**
+ * Overflow-safe wrapped circumferential camera coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapCalderaGlowAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Normalizes O'Neill Option B land/window strip pair count across explicit `bands`
+ * (even `6 -> 3`, odd `3 -> 3`, capped `<= 12`) and defaulted `generator: 'oneill-banded-v1'` (`-> 3`).
+ */
+export function calderaGlowOneillBandPairCount(ring: Readonly<RingSpec>): number {
+  if (!isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (Number.isFinite(base) && base > 0) {
+    return Math.min(12, Math.floor(base));
+  }
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 2) {
+    const pairs = bands >= 4 && bands % 2 === 0 ? bands / 2 : bands;
+    return Math.min(12, Math.max(1, Math.floor(pairs)));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (bands === undefined && gen === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
 }
 
 export function resolveCalderaGeneratorId(ring: Readonly<RingSpec>): string {
@@ -256,18 +293,21 @@ export function isCalderaGlowInOneillWindow(
   worldSM: number,
   halfWidthM = 0,
 ): boolean {
-  const pairs = windowBandPairCount(ring);
+  const pairs = calderaGlowOneillBandPairCount(ring);
   if (pairs <= 0 || !(ring.circumferenceM > 0)) return false;
   const circ = ring.circumferenceM;
   const marginM = (CALDERA_GLOW_ONEILL_MARGIN_FRAC / pairs) * circ;
   const padM = Math.max(0, halfWidthM) + marginM;
+  const useHelper = windowBandPairCount(ring) > 0;
+  const check = (sNorm: number): boolean =>
+    useHelper ? isOneillWindowStrip(ring, sNorm) : floorMod(sNorm * pairs, 1) >= 0.5;
 
   const sCenter = floorMod(worldSM / circ, 1);
-  if (isOneillWindowStrip(ring, sCenter)) return true;
+  if (check(sCenter)) return true;
   const sMinus = floorMod((worldSM - padM) / circ, 1);
-  if (isOneillWindowStrip(ring, sMinus)) return true;
+  if (check(sMinus)) return true;
   const sPlus = floorMod((worldSM + padM) / circ, 1);
-  if (isOneillWindowStrip(ring, sPlus)) return true;
+  if (check(sPlus)) return true;
   return false;
 }
 
@@ -348,14 +388,14 @@ export function packCalderaGlowInto(
   }
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = floorMod(absS(view), ring.circumferenceM);
+  const camS = wrapCalderaGlowAbsS(view, ring.circumferenceM);
 
   // Evaluate solar elevation for dusk / twilight / night intensity boost (0-draw at high noon).
   let sunElevRad = 0;
   if (override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad)) {
     sunElevRad = clamp(override.sunElevRad, -Math.PI * 0.5, Math.PI * 0.5);
   } else {
-    lightAtInto(ring, camS, view.u, safeTime, scratch.light);
+    lightAtInto(ring, camS, view.u, reducedMotion ? 0 : safeTime, scratch.light);
     const sz = clamp(scratch.light.sunDirLocal[2], -1, 1);
     sunElevRad = Math.asin(sz);
   }
@@ -381,7 +421,7 @@ export function packCalderaGlowInto(
 
   const sampler = heightSampler ?? syntheticHeightAt;
   const cap = qualityHigh ? CALDERA_GLOW_MAX_VENTS_HIGH : CALDERA_GLOW_MAX_VENTS_LOW;
-  const bands = windowBandPairCount(ring);
+  const bands = calderaGlowOneillBandPairCount(ring);
   const cellS = Math.floor(camS / CALDERA_GLOW_CELL_M);
   const cellU = Math.floor(view.u / CALDERA_GLOW_CELL_M);
   const circ = ring.circumferenceM;

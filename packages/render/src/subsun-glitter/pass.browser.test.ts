@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createSubsunGlitterPass, flag, SUBSUN_GLITTER_PASS_ORDER } from './pass.ts';
 
 function rgbTotals(rgba: Uint8Array): {
@@ -73,7 +74,7 @@ describe('SubsunGlitterPass (WebGPU, ?flags=subsun-glitter)', () => {
   });
 
   it('renders stretched Subsun & plate-crystal mirror pillar over ice-cloud depth on Metal 3, stays 0-px over empty open sky, freezes exact 0-byte under reducedMotion, honors Option B Land vs Glass & skips night/vacuum/wrecked/looking-away with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'subsun-glitter', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'subsun-glitter')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'subsun-glitter')).toBe(true);
     expect(SUBSUN_GLITTER_PASS_ORDER).toBe(PASS_ORDER.clouds + 5);
@@ -165,6 +166,7 @@ describe('SubsunGlitterPass (WebGPU, ?flags=subsun-glitter)', () => {
     const rm0 = await captureFrame(r);
     view.set({ timeS: 70.0 }, true);
     const rm1 = await captureFrame(r);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
     pass.setReducedMotion(false);
 

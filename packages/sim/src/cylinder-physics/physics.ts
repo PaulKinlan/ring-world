@@ -46,6 +46,13 @@ export interface CylinderAcceleration {
   readonly ah: number;
 }
 
+/** Mutable scratch target for zero-allocation `coriolisAccelerationInto`. */
+export interface MutableCylinderAcceleration {
+  as: number;
+  au: number;
+  ah: number;
+}
+
 /** Options controlling Coriolis scaling. */
 export interface CoriolisOptions {
   /**
@@ -97,6 +104,8 @@ export interface AxialMicrogravityState {
   readonly coriolisDeflectionHint: CoriolisDeflectionHint;
 }
 
+const MAX_SPIN_RATIO_MAG = 1e6;
+
 function clamp01(v: number): number {
   if (!Number.isFinite(v) || v <= 0) return 0;
   return Math.min(v, 1);
@@ -107,13 +116,19 @@ function cleanZero(v: number): number {
 }
 
 function surfaceGravityMps2(spec: CylinderPhysicsSpec | null | undefined): number {
-  const gG = spec && Number.isFinite(spec.gravityG) && spec.gravityG >= 0 ? spec.gravityG : 1;
-  return gG * CYLINDER_G0_MPS2;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return CYLINDER_G0_MPS2;
+  const gG =
+    typeof spec.gravityG === 'number' && Number.isFinite(spec.gravityG) && spec.gravityG >= 0
+      ? spec.gravityG
+      : 1;
+  const g0 = gG * CYLINDER_G0_MPS2;
+  return Number.isFinite(g0) ? g0 : CYLINDER_G0_MPS2;
 }
 
 /** True when `spec` describes a closed rotating O'Neill cylinder (`ends === 'caps'`, positive finite radius). */
 export function isClosedCylinderPhysics(spec: CylinderPhysicsSpec | null | undefined): boolean {
   return (
+    Boolean(spec && typeof spec === 'object' && !Array.isArray(spec)) &&
     spec?.ends === 'caps' &&
     typeof spec.radiusM === 'number' &&
     Number.isFinite(spec.radiusM) &&
@@ -126,12 +141,25 @@ export function isClosedCylinderPhysics(spec: CylinderPhysicsSpec | null | undef
  * Returns `0` for degenerate/zero-gravity specs.
  */
 export function cylinderRimSpeedMps(spec: CylinderPhysicsSpec | null | undefined): number {
-  if (!spec || !Number.isFinite(spec.radiusM) || spec.radiusM <= 0) return 0;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    typeof spec.radiusM !== 'number' ||
+    !Number.isFinite(spec.radiusM) ||
+    spec.radiusM <= 0
+  ) {
+    return 0;
+  }
   if (typeof spec.spinMps === 'number' && Number.isFinite(spec.spinMps) && spec.spinMps > 0) {
     return spec.spinMps;
   }
   const g0 = surfaceGravityMps2(spec);
-  return g0 > 0 ? Math.sqrt(g0 * spec.radiusM) : 0;
+  if (g0 <= 0) return 0;
+  const prod = g0 * spec.radiusM;
+  if (Number.isFinite(prod)) return Math.sqrt(prod);
+  const split = Math.sqrt(g0) * Math.sqrt(spec.radiusM);
+  return Number.isFinite(split) ? split : 0;
 }
 
 /**
@@ -142,7 +170,8 @@ export function cylinderAngularVelocityRadS(spec: CylinderPhysicsSpec | null | u
   if (!isClosedCylinderPhysics(spec) || !spec) return 0;
   const vRim = cylinderRimSpeedMps(spec);
   if (vRim <= 0) return 0;
-  return vRim / spec.radiusM;
+  const omega = vRim / spec.radiusM;
+  return Number.isFinite(omega) ? omega : 0;
 }
 
 /**
@@ -171,8 +200,51 @@ export function effectiveGravityAt(
   const vs = Number.isFinite(spinwardSpeedMps) ? spinwardSpeedMps : 0;
   const vRim = cylinderRimSpeedMps(spec);
   if (vRim <= 0 || vs === 0) return g0 * radialFraction;
-  const spinRatio = 1 + vs / vRim;
-  return g0 * radialFraction * spinRatio * spinRatio;
+  const rawSpinRatio = 1 + vs / vRim;
+  const spinRatio = Number.isFinite(rawSpinRatio)
+    ? Math.max(-MAX_SPIN_RATIO_MAG, Math.min(MAX_SPIN_RATIO_MAG, rawSpinRatio))
+    : vs > 0
+      ? MAX_SPIN_RATIO_MAG
+      : -MAX_SPIN_RATIO_MAG;
+  const gEff = g0 * radialFraction * spinRatio * spinRatio;
+  return Number.isFinite(gEff) ? gEff : g0 * radialFraction;
+}
+
+/**
+ * Zero-allocation rotating-frame Coriolis acceleration `-2 * (omegaVec x v)` scaled by
+ * `comfortScale` (m/s^2), written directly into `out`.
+ */
+export function coriolisAccelerationInto(
+  spec: CylinderPhysicsSpec | null | undefined,
+  vel: CylinderVelocity | null | undefined,
+  out: MutableCylinderAcceleration,
+  options?: CoriolisOptions | null,
+): void {
+  if (!out || typeof out !== 'object') return;
+  const omega = cylinderAngularVelocityRadS(spec);
+  if (omega <= 0 || !vel || typeof vel !== 'object') {
+    out.as = 0;
+    out.au = 0;
+    out.ah = 0;
+    return;
+  }
+  const safeOpts = options && typeof options === 'object' ? options : undefined;
+  const scale = clamp01(safeOpts?.comfortScale ?? DEFAULT_CORIOLIS_COMFORT_SCALE);
+  if (scale <= 0) {
+    out.as = 0;
+    out.au = 0;
+    out.ah = 0;
+    return;
+  }
+
+  const vs = Number.isFinite(vel.vs) ? vel.vs : 0;
+  const vh = Number.isFinite(vel.vh) ? vel.vh : 0;
+  const twoOmegaScaled = 2 * omega * scale;
+  const as = twoOmegaScaled * vh;
+  const ah = -twoOmegaScaled * vs;
+  out.as = Number.isFinite(as) ? cleanZero(as) : 0;
+  out.au = 0;
+  out.ah = Number.isFinite(ah) ? cleanZero(ah) : 0;
 }
 
 /**
@@ -189,19 +261,9 @@ export function coriolisAcceleration(
   vel: CylinderVelocity,
   options?: CoriolisOptions,
 ): CylinderAcceleration {
-  const omega = cylinderAngularVelocityRadS(spec);
-  if (omega <= 0) return { as: 0, au: 0, ah: 0 };
-  const scale = clamp01(options?.comfortScale ?? DEFAULT_CORIOLIS_COMFORT_SCALE);
-  if (scale <= 0) return { as: 0, au: 0, ah: 0 };
-
-  const vs = Number.isFinite(vel.vs) ? vel.vs : 0;
-  const vh = Number.isFinite(vel.vh) ? vel.vh : 0;
-  const twoOmegaScaled = 2 * omega * scale;
-  return {
-    as: cleanZero(twoOmegaScaled * vh),
-    au: 0,
-    ah: cleanZero(-twoOmegaScaled * vs),
-  };
+  const out: MutableCylinderAcceleration = { as: 0, au: 0, ah: 0 };
+  coriolisAccelerationInto(spec, vel, out, options);
+  return out;
 }
 
 /**
@@ -241,10 +303,13 @@ export function axialMicrogravityState(
   const effectiveGravityMps2 = cleanZero(g0 * radialFraction);
   const effectiveGravityG = cleanZero(effectiveGravityMps2 / CYLINDER_G0_MPS2);
   const vRim = cylinderRimSpeedMps(spec);
-  const omega = vRim > 0 ? vRim / spec.radiusM : 0;
+  const rawOmega = vRim > 0 ? vRim / spec.radiusM : 0;
+  const omega = Number.isFinite(rawOmega) ? rawOmega : 0;
   const localSpinSpeedMps = cleanZero(vRim * radialFraction);
-  const scale = clamp01(options?.comfortScale ?? DEFAULT_CORIOLIS_COMFORT_SCALE);
-  const couplingRadS = cleanZero(2 * omega * scale);
+  const safeOpts = options && typeof options === 'object' ? options : undefined;
+  const scale = clamp01(safeOpts?.comfortScale ?? DEFAULT_CORIOLIS_COMFORT_SCALE);
+  const rawCoupling = 2 * omega * scale;
+  const couplingRadS = Number.isFinite(rawCoupling) ? cleanZero(rawCoupling) : 0;
 
   let zone: MicrogravityZone = 'surface';
   if (zeroGFactor >= 0.95) zone = 'zero-g';
@@ -256,7 +321,9 @@ export function axialMicrogravityState(
   else if (couplingRadS >= 0.02) intensity = 'moderate';
   else if (couplingRadS > 0) intensity = 'subtle';
 
-  const shift10 = vRim > 0 ? (1 + 10 / vRim) * (1 + 10 / vRim) - 1 : 0;
+  const shiftRatio = vRim > 0 ? 1 + 10 / vRim : 1;
+  const rawShift10 = Number.isFinite(shiftRatio) ? shiftRatio * shiftRatio - 1 : 0;
+  const shift10 = Number.isFinite(rawShift10) ? rawShift10 : 0;
 
   return {
     active: true,

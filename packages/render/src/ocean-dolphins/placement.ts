@@ -3,9 +3,16 @@
 // Wrap-safe 80 m coastal-bay grid (`~640 m` radius) with warm-frame `0`-probe cache, zero
 // per-frame heap allocations, coastal-bay seabed gating (`-45 m <= h <= -4 m`), strict exclusion
 // of `glacial-icecap-v1`, frigid stars, dry land, shallow mudflats, deep abyssal ocean, night,
-// and O'Neill Option B glass window strips (`bands >= 2`, even & odd band counts).
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+// and O'Neill Option B glass window strips (explicit `bands >= 2` or defaulted `ends: 'caps'`
+// + `generator: 'oneill-banded-v1'`).
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating breaching coastal dolphin pods & sunlit silver splash arcs. */
@@ -54,6 +61,9 @@ export const OCEAN_DOLPHINS_MIN_AIR_DENSITY = 0.02;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const OCEAN_DOLPHINS_FROZEN_TIME_S = 11.2;
 
+/** WCAG-calm HDR linear radiance ceiling (`OD_HDR_CAP <= 0.42`). */
+export const OCEAN_DOLPHINS_HDR_CAP = 0.42;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
@@ -75,6 +85,8 @@ export interface OceanDolphinsPassStats {
   lastDaylight: number;
   lastSkippedReason: OceanDolphinsSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable signed raw bathymetry sampler `(ring, absS, u) -> signedHeightM` (`< 0` underwater). */
@@ -116,20 +128,51 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
+ * Returns the number of alternating `(land, window)` band pairs on an O'Neill Option B cylinder:
+ * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) return `0`.
+ * - Explicit even `bands` (`6 -> 3`, `4 -> 2`, `2 -> 1`) and odd `bands` (`3 -> 3`) normalize cleanly.
+ * - Defaulted Option B (`ends === 'caps'` with omitted/non-finite `bands` and
+ *   `generator === 'oneill-banded-v1'`) returns `3` (`3L + 3W`).
  */
-export function isOceanDolphinsInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+export function oceanDolphinsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  if (typeof ring.bands === 'number' && Number.isFinite(ring.bands)) {
+    const rounded = Math.round(ring.bands);
+    if (rounded <= 1) return 0;
+    return rounded % 2 === 0 ? rounded / 2 : rounded;
+  }
+  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
+ * a transparent O'Neill Option B glass window strip (`bands >= 2` or defaulted `oneill-banded-v1`).
+ */
+export function isOceanDolphinsInOneillWindow(
+  ring: RingSpec | null | undefined,
+  absSM: number,
+): boolean {
+  const pairs = oceanDolphinsOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return false;
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
-  return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
-  );
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
+  const isStrip = (sn: number): boolean => floorMod(floorMod(sn, 1) * pairs, 1) >= 0.5;
+  return isStrip(sNorm) || isStrip(sNorm - margin) || isStrip(sNorm + margin);
+}
+
+/**
+ * Multi-tile overload checking whether a `RingPos` (`ts0 * TILE_BASE_M + s`) falls in an O'Neill
+ * Option B glass window strip.
+ */
+export function isOceanDolphinsPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+): boolean {
+  const rawAbsS = absS(pos);
+  if (!Number.isFinite(rawAbsS)) return false;
+  return isOceanDolphinsInOneillWindow(ring, rawAbsS);
 }
 
 /**
@@ -165,10 +208,12 @@ export function oceanDolphinsSkipReason(
 ): OceanDolphinsSkipReason {
   if (!enabled) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
-  if (ring.atmosphere.density <= OCEAN_DOLPHINS_MIN_AIR_DENSITY) return 'airless';
+  const air = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
+  if (air <= OCEAN_DOLPHINS_MIN_AIR_DENSITY) return 'airless';
   if (isOceanDolphinsFrozenBiome(ring)) return 'frozen-biome';
   if (!Number.isFinite(camH) || camH > OCEAN_DOLPHINS_MAX_ALT_M) return 'high-altitude';
-  if (ring.oceanFraction <= 0.005) return 'no-bays';
+  const oceanFrac = Number.isFinite(ring.oceanFraction) ? ring.oceanFraction : 0;
+  if (oceanFrac <= 0.005) return 'no-bays';
   if (computeDolphinDaylight(sunElevRad, sunVisible) <= 0.005) return 'night';
   return 'none';
 }
@@ -366,7 +411,7 @@ function rebuildOceanDolphinsCache(
   scratch.cacheCircumferenceM = C;
   scratch.cacheHalfWidthM = halfWidthM;
   scratch.cacheEnds = ring.ends ?? '';
-  scratch.cacheBands = ring.bands ?? 0;
+  scratch.cacheBands = oceanDolphinsOneillBandPairCount(ring);
   scratch.cacheGenerator = ring.generator ?? '';
   scratch.cacheCellS = camCellS;
   scratch.cacheCellU = camCellU;
@@ -399,14 +444,16 @@ export function packOceanDolphinsInto(
     return resultOut;
   }
 
+  const safeCamAbsS = Number.isFinite(camAbsS) ? camAbsS : 0;
+  const safeCamU = Number.isFinite(camU) ? camU : 0;
   const totalCellsS = Math.max(1, Math.floor(C / OCEAN_DOLPHINS_CELL_M));
-  const wrappedCamS = floorMod(camAbsS, C);
+  const wrappedCamS = floorMod(safeCamAbsS, C);
   const camCellS = floorMod(Math.floor(wrappedCamS / OCEAN_DOLPHINS_CELL_M), totalCellsS);
-  const camCellU = Math.floor(camU / OCEAN_DOLPHINS_CELL_M);
+  const camCellU = Math.floor(safeCamU / OCEAN_DOLPHINS_CELL_M);
   const cappedMax = Math.max(0, Math.min(OCEAN_DOLPHINS_MAX_INSTANCES, Math.floor(maxInstances)));
   const halfWidthM = ring.widthM * 0.5;
   const ends = ring.ends ?? '';
-  const bands = ring.bands ?? 0;
+  const bands = oceanDolphinsOneillBandPairCount(ring);
   const generator = ring.generator ?? '';
 
   const cacheHit =
@@ -444,7 +491,7 @@ export function packOceanDolphinsInto(
     if (!a) break;
 
     const ds = wrapDeltaS(wrappedCamS, a.absS, C);
-    const du = a.u - camU;
+    const du = a.u - safeCamU;
     const d2 = ds * ds + du * du;
     if (d2 > maxR2) continue;
 

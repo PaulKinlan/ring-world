@@ -13,7 +13,14 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import { buildShadowSquaresShaderWgsl, createShadowSquaresPass, flag } from './pass.ts';
+import {
+  buildShadowSquaresShaderWgsl,
+  createShadowSquaresPass,
+  flag,
+  SHADOW_SQUARES_SHADER_F16_WGSL,
+  SHADOW_SQUARES_SHADER_WGSL,
+} from './pass.ts';
+import { SHADOW_SQUARES_UNIFORM_BYTES } from './types.ts';
 
 function skyBackdropPass(r: number, g: number, b: number): RenderPass {
   return {
@@ -453,6 +460,161 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
       querySet?.destroy();
       resolveBuf?.destroy();
       readBuf?.destroy();
+      device.destroy();
+    }
+  });
+
+  it('compiles prebuilt f32 & f16 WGSL cleanly on Metal 3, keeps high-HDR diamond ring NaN/Inf-free, and deduplicates steady-state reducedMotion uploads', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const hasF16 = adapter.features.has('shader-f16');
+    const device = await adapter.requestDevice({
+      requiredFeatures: hasF16 ? ['shader-f16'] : [],
+    });
+
+    const f32Mod = device.createShaderModule({ code: SHADOW_SQUARES_SHADER_WGSL });
+    const f32Info = await f32Mod.getCompilationInfo();
+    expect(f32Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
+
+    if (hasF16) {
+      const f16Mod = device.createShaderModule({ code: SHADOW_SQUARES_SHADER_F16_WGSL });
+      const f16Info = await f16Mod.getCompilationInfo();
+      expect(f16Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
+    }
+
+    const baseGreat = ringSpecFromName('niven-metal3-hdr', presets.great).spec;
+    const hotStarRing = {
+      ...baseGreat,
+      star: {
+        ...baseGreat.star,
+        colorRGB: [4, 2, 0.8] as [number, number, number],
+      },
+    };
+    const pass = createShadowSquaresPass({ reducedMotion: true, intensity: 2 });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    // 32 px * 8 B/px (rgba16float) = 256 B/row (256-byte aligned for copyTextureToBuffer).
+    const width = 32;
+    const height = 32;
+    const bytesPerRow = 256;
+    const colorTex = device.createTexture({
+      size: [width, height],
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depthTex = device.createTexture({
+      size: [width, height],
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const readback = device.createBuffer({
+      size: bytesPerRow * height,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    try {
+      device.pushErrorScope('validation');
+      await pass.init(device, hotStarRing);
+      expect(pass.lastUsedF16).toBe(hasF16);
+      pass.setDebugOverride({ eclipseAmount: 0.5, platePhase: 0.24, intensity: 2 });
+
+      const colorView = colorTex.createView();
+      const depthView = depthTex.createView();
+      const writer = new FrameUniformWriter();
+      const toCamera = new Float64Array([0, 0, 120]);
+      const viewState = emptyViewState();
+      viewState.h = 120;
+      viewState.yaw = 0;
+      viewState.pitch = Math.PI * 0.48;
+      viewState.fovRad = 1.1;
+
+      for (let f = 0; f < 2; f++) {
+        viewState.timeS = f * 1200;
+        const uniformData = writer.write({
+          view: viewState,
+          ring: hotStarRing,
+          toCamera,
+          width,
+          height,
+          frameIndex: f,
+          exposure: 1,
+        });
+        device.queue.writeBuffer(
+          frameUniforms,
+          0,
+          uniformData.buffer,
+          uniformData.byteOffset,
+          FRAME_UNIFORMS_BYTES,
+        );
+        const encoder = device.createCommandEncoder();
+        encoder
+          .beginRenderPass({
+            colorAttachments: [
+              {
+                view: colorView,
+                clearValue: { r: 0.04, g: 0.06, b: 0.1, a: 1 },
+                loadOp: 'clear',
+                storeOp: 'store',
+              },
+            ],
+            depthStencilAttachment: {
+              view: depthView,
+              depthClearValue: 0,
+              depthLoadOp: 'clear',
+              depthStoreOp: 'store',
+            },
+          })
+          .end();
+
+        const ctx: HifiFrameContext = {
+          device,
+          encoder,
+          colorView,
+          depthView,
+          frameUniforms,
+          view: viewState,
+          origin: { absS: 0, u: 0, h: 0 },
+          ring: hotStarRing,
+          timeS: viewState.timeS,
+          dtS: 1 / 60,
+          quality: 'high',
+          width,
+          height,
+        };
+        pass.encode(ctx);
+        if (f === 1) {
+          encoder.copyTextureToBuffer({ texture: colorTex }, { buffer: readback, bytesPerRow }, [
+            width,
+            height,
+            1,
+          ]);
+        }
+        device.queue.submit([encoder.finish()]);
+
+        expect(pass.lastDrawn).toBe(true);
+        expect(pass.lastUploadedBytes).toBe(f === 0 ? SHADOW_SQUARES_UNIFORM_BYTES : 0);
+      }
+
+      await readback.mapAsync(GPUMapMode.READ);
+      const rawHalf = new Uint16Array(readback.getMappedRange());
+      let nonFiniteHalfs = 0;
+      for (let i = 0; i < rawHalf.length; i++) {
+        const bits = rawHalf[i] ?? 0;
+        if ((bits & 0x7c00) === 0x7c00) nonFiniteHalfs++;
+      }
+      readback.unmap();
+      expect(nonFiniteHalfs).toBe(0);
+
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+    } finally {
+      pass.destroy();
+      readback.destroy();
+      colorTex.destroy();
+      depthTex.destroy();
+      frameUniforms.destroy();
       device.destroy();
     }
   });

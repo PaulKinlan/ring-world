@@ -1,6 +1,12 @@
 // Deterministic rim-wall launch ports positioned above atmospheric height on both rims.
-import { deltaPosS, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
-import { wrapPos } from '../core/pos.ts';
+import {
+  deltaPosS,
+  floorMod,
+  fromAbsS,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { isFiniteRingPos } from '../player/capsule.ts';
 import { type RimLaunchPort, SYSTEM_SPACE_PORT_ABOVE_RIM_M } from './types.ts';
 
@@ -33,17 +39,60 @@ const CONDITION_FACTOR = {
 } as const;
 
 /**
- * Returns O'Neill Option B land/window pair count (`3` for `bands: 6` or `bands: 3`),
- * or `0` on open rings and unbanded Option A cylinders.
+ * Returns O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
+ * or defaulted `ends === 'caps'` + `generator === 'oneill-banded-v1'` with omitted/non-finite
+ * `bands`), or `0` on open rings and explicit Option A (`bands < 2`) cylinders.
  */
 export function resolveSystemSpaceBandPairs(
-  ring: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  ring: Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>> | null | undefined,
 ): number {
   if (ring?.ends !== 'caps') return 0;
   const raw = ring.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Computes overflow-safe circumferential distance `absS` wrapped into `[0, circumferenceM)`.
+ */
+export function wrapSystemSpaceAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : pos.ts0;
+  const wrappedS = floorMod(pos.s, circumferenceM);
+  const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  return Number.isFinite(wrapped) ? wrapped : 0;
+}
+
+/**
+ * True when `pos` sits inside an O'Neill Option B transparent window strip (`p >= 0.5 - margin`
+ * or `p < margin` when `margin > 0`).
+ */
+export function isSystemSpacePosOnOptionBWindow(
+  ring:
+    | (Pick<RingSpec, 'circumferenceM'> & Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>)
+    | null
+    | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+  margin = 0.04,
+): boolean {
+  if (!ring || !pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const pairs = resolveSystemSpaceBandPairs(ring);
+  const C = ring.circumferenceM;
+  if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.24, margin)) : 0.04;
+  const wrappedAbsS = wrapSystemSpaceAbsS(pos, C);
+  const p = floorMod((wrappedAbsS / C) * pairs, 1);
+  return p >= 0.5 - safeMargin || (safeMargin > 0 && p < safeMargin);
 }
 
 /**
@@ -51,7 +100,8 @@ export function resolveSystemSpaceBandPairs(
  * Land Strip phase `[0.06, 0.44]` when `bandPairs > 0`, keeping ports off Option B glass strips.
  */
 export function snapPortSNormToLandStrip(sNorm: number, bandPairs: number): number {
-  const wrapped = ((sNorm % 1) + 1) % 1;
+  const safeS = Number.isFinite(sNorm) ? sNorm : 0;
+  const wrapped = ((safeS % 1) + 1) % 1;
   if (!Number.isFinite(bandPairs) || bandPairs <= 0) return wrapped;
   const scaled = wrapped * bandPairs;
   const pairIdx = Math.floor(scaled);
@@ -123,7 +173,9 @@ export function rimPortsForRing(ring: RingSpec): readonly RimLaunchPort[] {
   const dockH = isClosedCylinder
     ? Math.min(rimTopH + 200, Math.max(100, Math.floor(safeRadiusM * 0.85)))
     : rimTopH + 400;
-  const condFactor = CONDITION_FACTOR[ring.condition] ?? 0.9;
+  const condFactor = Object.hasOwn(CONDITION_FACTOR, ring.condition)
+    ? CONDITION_FACTOR[ring.condition]
+    : 0.9;
   const spinMps = Number.isFinite(ring.spinMps) ? ring.spinMps : 0;
   const ports: RimLaunchPort[] = [];
 
@@ -194,11 +246,12 @@ export function nearestRimPortInto(
     return;
   }
   const circ = ring.circumferenceM;
-  wrappedPosScratch.ts0 = pos.ts0;
-  wrappedPosScratch.s = pos.s;
+  const wrappedAbsS = wrapSystemSpaceAbsS(pos, circ);
+  const ts0 = Math.floor(wrappedAbsS / TILE_BASE_M);
+  wrappedPosScratch.ts0 = ts0;
+  wrappedPosScratch.s = wrappedAbsS - ts0 * TILE_BASE_M;
   wrappedPosScratch.u = pos.u;
   wrappedPosScratch.h = pos.h;
-  wrapPos(wrappedPosScratch, circ);
 
   let bestPort: RimLaunchPort | null = null;
   let bestDistSq = Number.POSITIVE_INFINITY;

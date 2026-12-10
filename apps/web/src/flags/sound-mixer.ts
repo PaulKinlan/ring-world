@@ -7,6 +7,14 @@ import type { SoundMixerController } from '../sound-mixer/boot.ts';
 /** Canonical query flag enabling the interactive soundscape & acoustic mixer (`?flags=sound-mixer`). */
 export const SOUND_MIXER_FLAG = 'sound-mixer';
 
+function safeObsError(err: unknown, source: string): void {
+  try {
+    obs.error(err, { source });
+  } catch {
+    // Telemetry errors must never break flag teardown.
+  }
+}
+
 const flag: FeatureFlag = {
   name: SOUND_MIXER_FLAG,
   task: 'feat-web-sound-mixer',
@@ -22,13 +30,19 @@ const flag: FeatureFlag = {
         ctrl = attachSoundMixer(app);
       })
       .catch((err: unknown) => {
-        obs.error(err, { source: 'sound-mixer-flag' });
+        if (!stopped) safeObsError(err, 'sound-mixer-flag');
       });
 
     return () => {
+      if (stopped) return;
       stopped = true;
-      ctrl?.stop();
+      const active = ctrl;
       ctrl = null;
+      try {
+        active?.stop();
+      } catch {
+        // Isolate teardown errors.
+      }
     };
   },
 };

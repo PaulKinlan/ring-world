@@ -24,6 +24,33 @@ export function histKey(th: ThreadId, n: string): string {
 export const METRIC_STALE_MS = 15_000;
 /** Memory is sampled once a minute (obs `observeMemory`), so it is kept longer. */
 export const MEMORY_STALE_MS = 150_000;
+/** Upper bound on distinct histogram / counter keys held in MetricStore before pruning. */
+export const MAX_METRIC_STORE_ENTRIES = 512;
+/** Maximum accepted URL search length when reading `?quality=` / `?q=`. */
+const MAX_QUALITY_SEARCH_CHARS = 4096;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function sliceSafe(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const end =
+    max > 0 && s.charCodeAt(max - 1) >= 0xd800 && s.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return s.slice(0, end);
+}
+
+function sanitizeQualityLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let clean = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    clean += raw[i] ?? '';
+  }
+  const trimmed = sliceSafe(clean.trim(), 32);
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 /** Non-colour budget state shown alongside every HUD bar (30-accessibility). */
 export type BudgetStatus = 'ok' | 'warn' | 'over';
@@ -104,52 +131,80 @@ export class MetricStore {
     if (!Array.isArray(records)) return false;
     let added = false;
     for (const r of records) {
-      if (!r || typeof r !== 'object') continue;
-      if (r.k === 'event') {
-        const d = r.d && typeof r.d === 'object' && !Array.isArray(r.d) ? r.d : null;
-        if (r.n === 'gpu' && d) {
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      const rec = r as unknown as Record<string, unknown>;
+      const k = own(rec, 'k');
+      if (k === 'event') {
+        const rawD = own(rec, 'd');
+        const d =
+          rawD && typeof rawD === 'object' && !Array.isArray(rawD)
+            ? (rawD as Record<string, unknown>)
+            : null;
+        const n = own(rec, 'n');
+        if (n === 'gpu' && d) {
           this.adapter = { ...d };
         } else if (
-          (r.n === 'quality.start' || r.n === 'quality.scale' || r.n === 'quality.refresh') &&
+          (n === 'quality.start' || n === 'quality.scale' || n === 'quality.refresh') &&
           d
         ) {
-          const q = d.quality ?? d.tier;
-          if (typeof q === 'string' && q.length > 0) this.quality = q;
+          const rawQ = Object.hasOwn(d, 'quality')
+            ? d.quality
+            : Object.hasOwn(d, 'tier')
+              ? d.tier
+              : undefined;
+          const q = sanitizeQualityLabel(rawQ);
+          if (q !== null) this.quality = q;
         }
         continue;
       }
-      if (r.k !== 'hist' && r.k !== 'count') continue;
-      if (typeof r.n !== 'string' || typeof r.th !== 'string') continue;
-      if (!Number.isFinite(r.t)) continue;
-      const cls = classifyMetric(r.k, r.n, r.th);
+      if (k !== 'hist' && k !== 'count') continue;
+      const n = own(rec, 'n');
+      const th = own(rec, 'th');
+      const t = own(rec, 't');
+      if (typeof n !== 'string' || typeof th !== 'string') continue;
+      if (typeof t !== 'number' || !Number.isFinite(t)) continue;
+      const cls = classifyMetric(k, n, th as ThreadId);
       if (cls === null) continue;
-      const key = histKey(r.th, r.n);
-      if (r.k === 'hist') {
+      const key = histKey(th as ThreadId, n);
+      if (k === 'hist') {
+        const count = own(rec, 'count');
+        const p50 = own(rec, 'p50');
+        const p95 = own(rec, 'p95');
+        const p99 = own(rec, 'p99');
+        const max = own(rec, 'max');
         if (
-          !Number.isFinite(r.count) ||
-          r.count < 0 ||
-          !Number.isFinite(r.p50) ||
-          !Number.isFinite(r.p95) ||
-          !Number.isFinite(r.p99) ||
-          !Number.isFinite(r.max)
+          typeof count !== 'number' ||
+          !Number.isFinite(count) ||
+          count < 0 ||
+          typeof p50 !== 'number' ||
+          !Number.isFinite(p50) ||
+          typeof p95 !== 'number' ||
+          !Number.isFinite(p95) ||
+          typeof p99 !== 'number' ||
+          !Number.isFinite(p99) ||
+          typeof max !== 'number' ||
+          !Number.isFinite(max)
         ) {
           continue;
         }
+        if (!this.hists.has(key) && this.hists.size >= MAX_METRIC_STORE_ENTRIES) continue;
         this.hists.set(key, {
-          th: r.th,
-          n: r.n,
-          t: r.t,
-          count: r.count,
-          p50: r.p50,
-          p95: r.p95,
-          p99: r.p99,
-          max: r.max,
+          th: th as ThreadId,
+          n,
+          t,
+          count,
+          p50,
+          p95,
+          p99,
+          max,
           cls,
         });
         added = true;
       } else if (cls.group === 'counter') {
-        if (!Number.isFinite(r.v)) continue;
-        this.counts.set(key, { th: r.th, n: r.n, t: r.t, v: r.v, bytes: cls.bytes });
+        const v = own(rec, 'v');
+        if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+        if (!this.counts.has(key) && this.counts.size >= MAX_METRIC_STORE_ENTRIES) continue;
+        this.counts.set(key, { th: th as ThreadId, n, t, v, bytes: cls.bytes });
         added = true;
       }
     }
@@ -262,21 +317,33 @@ export interface PerfSnapshot {
 }
 
 function resolveSnapshotUrl(api: Pick<UiApi, 'origin'>, state: Pick<UiState, 'address'>): string {
-  const path = formatAddress(state.address);
-  const origin = api.origin ?? globalThis.location?.origin;
-  if (!origin) return path;
+  const addr = state?.address;
+  const path = addr && typeof addr === 'object' && !Array.isArray(addr) ? formatAddress(addr) : '/';
+  const origin = api?.origin ?? globalThis.location?.origin;
+  if (typeof origin !== 'string' || origin.length === 0) return path;
   try {
-    return new URL(path, origin).href;
+    const base = new URL(origin);
+    if (base.protocol !== 'http:' && base.protocol !== 'https:') return path;
+    return new URL(path, base.origin).href;
   } catch {
     return path;
   }
 }
 
 function queryQuality(search: string | undefined): string | null {
-  if (!search) return null;
-  const params = new URLSearchParams(search);
-  const q = params.get('quality') ?? params.get('q');
-  return q && q.length > 0 ? q : null;
+  if (
+    typeof search !== 'string' ||
+    search.length === 0 ||
+    search.length > MAX_QUALITY_SEARCH_CHARS
+  ) {
+    return null;
+  }
+  try {
+    const params = new URLSearchParams(search);
+    return sanitizeQualityLabel(params.get('quality') ?? params.get('q'));
+  } catch {
+    return null;
+  }
 }
 
 /** Builds a serializable performance snapshot for 1-click JSON export in bug reports (#288). */
@@ -318,7 +385,7 @@ export function buildPerfSnapshot(
     const key = c.th === 'main' && !Object.hasOwn(counters, c.n) ? c.n : `${c.n} (${c.th})`;
     counters[key] = { th: c.th, n: c.n, value: c.v, bytes: c.bytes };
   }
-  if (typeof jsHeapBytes === 'number' && Number.isFinite(jsHeapBytes)) {
+  if (typeof jsHeapBytes === 'number' && Number.isFinite(jsHeapBytes) && jsHeapBytes >= 0) {
     counters['mem.jsHeap.main'] = {
       th: 'main',
       n: 'mem.jsHeap.main',

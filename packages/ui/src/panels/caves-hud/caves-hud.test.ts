@@ -101,6 +101,31 @@ describe('ui-caves-hud sanitization, hazard derivation & formatting', () => {
     expect(formatCaveDepthReadout(poisoned)).toBe('Surface · 0 m');
     expect(formatShaftDistance(poisoned)).not.toContain('NaN');
     expect(formatChamberSummary(poisoned)).not.toContain('NaN');
+    expect(
+      formatShaftDistance({
+        ...zeroNeg,
+        shaftKind: 'starwell',
+        nearestShaftDistM: 999.6,
+        shaftBearingDeg: 0,
+      }),
+    ).toBe('Starwell Opening 1.0 km N');
+
+    const protoPayload = Object.create({
+      active: true,
+      depthBelowM: 80,
+      enclosure: 0.9,
+      flooded: true,
+      shaftKind: 'sinkhole',
+      nearestShaftDistM: 120,
+      headlampOn: true,
+    });
+    const normProto = normalizeCavesHudDetail(protoPayload);
+    expect(normProto?.active).toBe(false);
+    expect(normProto?.flooded).toBe(false);
+    expect(deriveCaveHazard(protoPayload)).toBe('safe');
+    expect(formatCaveDepthReadout(protoPayload)).toBe('Surface · 0 m');
+    expect(formatShaftDistance(protoPayload)).toBe('Sealed Rock · 0% enclosed');
+    expect(formatChamberSummary(protoPayload)).toBe('Sky 50% · Lamp Off');
   });
 
   it('includes zero-!important Clean View, #3053/#3088 HUD-yield, and complete forced-colors hover/disabled CSS rules', () => {
@@ -111,9 +136,12 @@ describe('ui-caves-hud sanitization, hazard derivation & formatting', () => {
     expect(CAVES_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-caves-hud');
     expect(CAVES_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-caves-hud');
     expect(CAVES_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-caves-hud');
+    expect(CAVES_HUD_CSS).toContain('.aw-clean .aw-panel.aw-p-caves-hud');
+    expect(CAVES_HUD_CSS).toContain('100dvw');
     expect(CAVES_HUD_CSS).toContain('calc(100dvh - 328px)');
     const fcBlock = CAVES_HUD_CSS.slice(CAVES_HUD_CSS.indexOf('@media (forced-colors: active)'));
     expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('forced-color-adjust: none');
     expect(fcBlock).toContain('.aw-ui button.aw-ch-btn:hover:not(:disabled)');
     expect(fcBlock).toContain('.aw-ui button.aw-ch-btn[aria-pressed="true"]:hover:not(:disabled)');
     expect(fcBlock).toContain('.aw-ui button.aw-ch-btn:disabled');

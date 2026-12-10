@@ -4,17 +4,33 @@
 // `SunGlitterHeightSampler` (`bedH <= -0.5 m`), strictly excludes dry land, beaches, and
 // O'Neill Option B glass window strips (`bands >= 2`), and fast-skips night, airless, wrecked,
 // dry-world, away-from-sun, or no-ocean frames with 0 GPU work.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+
+/**
+ * Overflow-safe wrapped along-ring coordinate in `[0, circM)` for `SunGlitterPass`.
+ * Uses the exact `ts0 * TILE_BASE_M + s` fast path when finite and falls back to modular
+ * `TILE_BASE_M` reduction so extreme tile indices (`ts0 = 1e305`) stay finite without NaN/Inf.
+ */
+export function wrapSunGlitterAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(tilesPerCirc) && tilesPerCirc > 0
+      ? floorMod(ts0, tilesPerCirc) * TILE_BASE_M
+      : floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM);
+  const wrapped = floorMod(tilePart + floorMod(s, circM), circM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 export const SUN_GLITTER_FLAG = 'sun-glitter';
 export const SUN_GLITTER_PASS_ORDER = PASS_ORDER.water + 9; // 289: cleanly after ocean-spouts (288), before shore-glow (290)
@@ -198,12 +214,16 @@ function sampleSignedHeight(
  * Computes physical ocean sun-glitter strength from atmospheric density, ocean fraction,
  * solar visibility, and solar elevation (> 0.01 rad).
  */
+function isWreckedCondition(condition: unknown): boolean {
+  return typeof condition === 'string' && condition.trim().toLowerCase() === 'wrecked';
+}
+
 export function computeSunGlitterStrength(
   ring: Readonly<RingSpec>,
   sunVisible: number,
   sunElevRad: number,
 ): number {
-  if (ring.condition === 'wrecked') return 0;
+  if (isWreckedCondition(ring.condition)) return 0;
   const density = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   const ocean = Number.isFinite(ring.oceanFraction) ? ring.oceanFraction : 0;
   if (
@@ -336,7 +356,7 @@ export function packSunGlitterInto(
     resultOut.reason = 'zero-viewport';
     return resultOut;
   }
-  if (ring.condition === 'wrecked') {
+  if (isWreckedCondition(ring.condition)) {
     resultOut.reason = 'wrecked';
     return resultOut;
   }
@@ -353,8 +373,9 @@ export function packSunGlitterInto(
     return resultOut;
   }
 
+  const circ = ring.circumferenceM;
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = absS(view);
+  const wrappedCamS = wrapSunGlitterAbsS(view, circ);
   const camU = Number.isFinite(view.u) ? view.u : 0;
 
   let sx: number;
@@ -378,7 +399,7 @@ export function packSunGlitterInto(
     }
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    lightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];
@@ -434,8 +455,6 @@ export function packSunGlitterInto(
     return resultOut;
   }
 
-  const circ = ring.circumferenceM;
-  const wrappedCamS = circ > 0 ? floorMod(camS, circ) : camS;
   const cellS = Math.floor(wrappedCamS / SUN_GLITTER_CACHE_CELL_M);
   const cellU = Math.floor(camU / SUN_GLITTER_CACHE_CELL_M);
   // Quantize solar azimuth into 5-degree buckets (72 buckets) so cache stays warm for minutes.
@@ -516,8 +535,9 @@ export function packSunGlitterInto(
   const tintB = rawB * (1 - 0.44 * goldMix);
 
   const u = scratch.uniforms;
+  const wrappedAnim = reducedMotion ? 0 : floorMod(safeTime, 3600);
   // vec4[0]: animTimeS (0 when reducedMotion), strength, maxHdrCap (0.45), motionScale
-  u[0] = reducedMotion ? 0 : safeTime % 3600;
+  u[0] = wrappedAnim === 0 ? 0 : wrappedAnim;
   u[1] = strength;
   u[2] = SUN_GLITTER_MAX_HDR_CAP;
   u[3] = reducedMotion ? 0 : 1;

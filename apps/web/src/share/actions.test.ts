@@ -5,6 +5,8 @@ import {
   activateAndShareLiveLocation,
   buildLiveLocationLink,
   captureAndShareScreenshot,
+  MAX_SHARE_FLAG_CHARS,
+  MAX_SHARE_FLAGS,
 } from './actions.ts';
 import { createShareActionsUiApi } from './api.ts';
 
@@ -202,5 +204,127 @@ describe('bare-/ Share Screenshot & Live Location actions (#5323 Items #1 & #2)'
     expect(typeof binding.api.shareScreenshot).toBe('function');
     expect(typeof binding.api.shareLiveLocation).toBe('function');
     binding.dispose();
+  });
+
+  it('hardens malformed/non-http origins, throwing canShare/downloadBlob, non-finite live views, and flag sanitization', async () => {
+    // 1. Malformed or non-http(s) origin falls back cleanly to https://arcward.app instead of throwing TypeError.
+    const addr = makeAddress({ flags: ['  hud  ', '', '   '] });
+    const badOriginLink = buildLiveLocationLink('javascript:alert(1)', addr);
+    expect(badOriginLink.url.startsWith('https://arcward.app/w/amber-hollow/')).toBe(true);
+    expect(badOriginLink.liveAddress.flags).toEqual(['hud', 'live-presence', 'shared-edits']);
+    const invalidUrlLink = buildLiveLocationLink('not a valid url', addr);
+    expect(invalidUrlLink.url.startsWith('https://arcward.app/w/amber-hollow/')).toBe(true);
+
+    // 2. Non-finite readCurrentView falls back safely to the provided address without throwing.
+    const badViewApp = {
+      address: makeAddress(),
+      spec: { name: 'amber-hollow' },
+      readCurrentView: () => ({
+        pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        look: [Number.NaN, 0],
+        timeS: Number.NaN,
+      }),
+    } as unknown as App;
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+    const writeText = vi.fn(async () => {});
+
+    // 3. Throwing navigator.canShare and throwing downloadBlob never abort clipboard URL fallback.
+    const res = await captureAndShareScreenshot(badViewApp, makeAddress(), {
+      origin: 'not-an-origin',
+      capturePngBlob: async () => ({ blob: pngBlob, filename: 'arcward-amber-hollow.png' }),
+      downloadBlob: () => {
+        throw new Error('download blocked');
+      },
+      navigator: {
+        canShare: () => {
+          throw new TypeError('canShare unsupported');
+        },
+        share: async () => {
+          throw new Error('share unavailable');
+        },
+        clipboard: { writeText },
+      },
+    });
+    expect(res).toEqual({
+      outcome: 'downloaded',
+      filename: 'arcward-amber-hollow.png',
+      url: 'https://arcward.app/r/amber-hollow/kalo/1.5,-2?t=0.38&look=90,5',
+      copiedUrl: true,
+    });
+    expect(writeText).toHaveBeenCalledWith(res.url);
+
+    // 4. Disposed ShareActionsUiBinding never activates live sync on subsequent shareLiveLocation calls.
+    const disposedApp = makeFakeApp(makeAddress());
+    const binding = createShareActionsUiApi(disposedApp);
+    binding.dispose();
+    const afterDispose = await binding.api.shareLiveLocation?.(makeAddress());
+    expect(afterDispose?.url.startsWith('https://arcward.app/w/amber-hollow/')).toBe(true);
+  });
+
+  it('enforces v2 flag token/count bounds, prototype-safe views, control-char stripping & nullish deps/state', async () => {
+    // Flag count cap, token length cap, and invalid flag token filtering.
+    const dirtyFlags = [
+      'bad flag\r\n',
+      'a'.repeat(MAX_SHARE_FLAG_CHARS + 1),
+      ...Array.from({ length: MAX_SHARE_FLAGS + 20 }, (_, i) => `Flag-${i}`),
+    ];
+    const bounded = buildLiveLocationLink(
+      'https://arcward.app',
+      makeAddress({ flags: dirtyFlags }),
+    );
+    expect(bounded.liveAddress.flags.length).toBe(MAX_SHARE_FLAGS);
+    expect(bounded.liveAddress.flags).toContain('live-presence');
+    expect(bounded.liveAddress.flags).toContain('shared-edits');
+    expect(bounded.liveAddress.flags.every((f) => /^[a-z0-9-]+$/.test(f))).toBe(true);
+
+    // Prototype-inherited flags or view coordinates are ignored cleanly.
+    const protoAddr = Object.assign(Object.create({ flags: ['evil-proto'] }), {
+      ring: 'amber-hollow',
+      overrides: {},
+    }) as WorldAddress;
+    const protoBuilt = buildLiveLocationLink('https://arcward.app', protoAddr);
+    expect(protoBuilt.liveAddress.flags).toEqual(['live-presence', 'shared-edits']);
+
+    const protoViewApp = {
+      address: makeAddress(),
+      spec: { name: 'amber-hollow' },
+      readCurrentView: () =>
+        Object.create({ pos: { ts0: 0, s: 1, u: 0, h: 1 }, look: [0, 0], timeS: 10 }),
+    } as unknown as App;
+    const shareCalls: ShareData[] = [];
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+    const res = await captureAndShareScreenshot(
+      protoViewApp,
+      makeAddress({ ring: 'amber\r\n\u0007-hollow' }),
+      {
+        origin: 'https://arcward.app',
+        capturePngBlob: async () => ({
+          blob: pngBlob,
+          filename: 'shot\r\n\u001b.png',
+        }),
+        downloadBlob: () => {},
+        navigator: {
+          share: async (data) => {
+            shareCalls.push(data);
+          },
+        },
+      },
+    );
+    expect(res.filename).toBe('shot.png');
+    expect(shareCalls[0]?.title).toBe('Arcward — amber-hollow');
+
+    // Nullish state/deps never throw in activateAndShareLiveLocation.
+    const liveRes = await activateAndShareLiveLocation(
+      makeFakeApp(makeAddress()),
+      makeAddress(),
+      null as never,
+      {
+        origin: 'https://arcward.app',
+        activateLiveSync: async () => () => {},
+        navigator: {},
+      },
+    );
+    expect(liveRes.outcome).toBe('fallback');
+    expect(liveRes.liveSyncActivated).toBe(true);
   });
 });

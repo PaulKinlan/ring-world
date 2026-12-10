@@ -4,6 +4,7 @@ import { buildGlyphArcPath, renderGlyphSvg } from './svg.ts';
 import {
   formatScriptBearing,
   formatScriptHistoryAge,
+  MAX_SCRIPT_DECODER_TEXT_LEN,
   normalizeScriptDecoderDetail,
   SCRIPT_DECODER_ACTION_EVENT,
   SCRIPT_DECODER_EVENT,
@@ -208,5 +209,77 @@ describe('ui/panels/script-decoder types & svg math (#1297)', () => {
     expect(fcBlock).toContain('.aw-ui button.aw-decoder-card[data-decoded="true"]');
     expect(fcBlock).toContain('button.aw-decoder-open:focus-visible');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('fixes formatScriptHistoryAge rounding/overflow, blocks prototype-inherited fields, strips control chars & ships 5th Clean View + 100dvw clamp', () => {
+    expect(formatScriptHistoryAge(0.9994)).toBe('999 Ma ago');
+    expect(formatScriptHistoryAge(0.9996)).toBe('1.00 Ga ago');
+    expect(formatScriptHistoryAge(1e308)).toBe('1000000.00 Ga ago');
+    expect(formatScriptBearing('spinward', 1e308)).toBe('Spinward · 1,000,000,000,000 km');
+
+    const protoDetail = Object.create({
+      active: true,
+      openDialog: true,
+      ringLabel: 'Inherited Ring',
+      styleFamily: 'lattice',
+      ageBillionsY: 2.5,
+      glyphs: [{ concept: 'water', decoded: true, sightings: 5, strokes: [] }],
+      inscriptions: [{ siteId: 'proto-site', tokens: [] }],
+      events: [{ id: 'ev-proto', headline: 'Proto', concept: 'water', yearsAgoB: 1 }],
+    });
+    expect(normalizeScriptDecoderDetail(protoDetail)).toEqual({
+      active: false,
+      openDialog: undefined,
+      ringLabel: undefined,
+      styleFamily: undefined,
+      ageBillionsY: undefined,
+      glyphs: undefined,
+      inscriptions: undefined,
+      events: undefined,
+    });
+
+    const cleaned = normalizeScriptDecoderDetail({
+      active: true,
+      ringLabel: `Amber\u0007\u001b ${'R'.repeat(60)}`,
+      glyphs: [
+        {
+          concept: 'water',
+          decoded: true,
+          sightings: 3,
+          signature: 'sig\u0000\u007f01',
+          strokes: [{ kind: 'arc', cx: 0.5, cy: 0.5, r: 0.3, startRad: -0, endRad: -0 }],
+        },
+      ],
+      inscriptions: [
+        {
+          siteId: 'site\u0008-1',
+          targetKind: 'station\u009b',
+          bearing: 'spinward',
+          distanceKm: -0,
+          tokens: [],
+        },
+      ],
+      events: [
+        {
+          id: 'ev\u0000-1',
+          yearsAgoB: 1.5,
+          headline: `Epoch\u0007 ${'H'.repeat(MAX_SCRIPT_DECODER_TEXT_LEN + 20)}`,
+          concept: 'water',
+        },
+      ],
+    });
+    expect(cleaned?.ringLabel?.length).toBe(48);
+    expect(cleaned?.ringLabel).not.toContain('\u0007');
+    expect(cleaned?.glyphs?.[0]?.signature).toBe('sig01');
+    const arc = cleaned?.glyphs?.[0]?.strokes[0];
+    expect(arc?.kind === 'arc' && Object.is(arc.startRad, 0)).toBe(true);
+    expect(cleaned?.inscriptions?.[0]?.siteId).toBe('site-1');
+    expect(cleaned?.inscriptions?.[0]?.targetKind).toBe('station');
+    expect(Object.is(cleaned?.inscriptions?.[0]?.distanceKm, 0)).toBe(true);
+    expect(cleaned?.events?.[0]?.id).toBe('ev-1');
+    expect(cleaned?.events?.[0]?.headline.length).toBe(MAX_SCRIPT_DECODER_TEXT_LEN);
+
+    expect(SCRIPT_DECODER_CSS).toContain('.aw-clean .aw-panel.aw-p-script-decoder');
+    expect(SCRIPT_DECODER_CSS).toContain('width: min(720px, calc(100dvw - 24px));');
   });
 });

@@ -154,9 +154,9 @@ function safeGroundH(ground: Ground, pos: Readonly<RingPos>): number {
 
 /** Normalizes Option B O'Neill cylinder band counts (even `6` & odd `3` -> `3` land/window pairs). */
 export function normalizeOptionBBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string },
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): number {
-  if (spec.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const fallbackBands =
     typeof spec.generator === 'string' && spec.generator.trim().toLowerCase() === 'oneill-banded-v1'
       ? 6
@@ -168,26 +168,89 @@ export function normalizeOptionBBandPairs(
   return raw % 2 === 0 ? Math.min(12, Math.floor(raw / 2)) : Math.min(12, raw);
 }
 
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
+export function wrapScenicAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+  const sPart = s % circumferenceM;
+  const w = floorMod(tsPart + sPart, circumferenceM);
+  return !Number.isFinite(w) || w === 0 ? 0 : w;
+}
+
 /** True when `pos` lies over an Option B O'Neill transparent glass window strip (odd strip index). */
 export function isScenicPosOnOptionBWindow(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & { readonly generator?: string },
-  pos: Readonly<RingPos>,
+  spec:
+    | (Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & { readonly generator?: string })
+    | null
+    | undefined,
+  pos: Readonly<RingPos> | null | undefined,
 ): boolean {
   const pairs = normalizeOptionBBandPairs(spec);
-  if (pairs <= 0 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+  if (
+    pairs <= 0 ||
+    !spec ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
     return false;
   }
   const stripCount = pairs * 2;
-  const absS = floorMod(
-    (Number.isFinite(pos.ts0) ? pos.ts0 : 0) * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0),
-    spec.circumferenceM,
-  );
+  const absS = wrapScenicAbsS(pos, spec.circumferenceM);
   const stripIdx = Math.floor((absS / spec.circumferenceM) * stripCount) % stripCount;
   return stripIdx % 2 === 1;
 }
 
-export function classifyScenicWorldKind(spec: RingSpec): ScenicTourWorldKind {
-  if (spec.ends !== 'caps') return 'ringworld';
+export function classifyScenicWorldKind(spec: RingSpec | null | undefined): ScenicTourWorldKind {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') {
+    return 'ringworld';
+  }
   return normalizeOptionBBandPairs(spec) > 0 ? 'oneill-banded' : 'oneill-continuous';
 }
 
@@ -1053,8 +1116,10 @@ export function getScenicGeneratorProfile(generatorId?: string): ScenicGenerator
     typeof generatorId === 'string' && generatorId.trim().length > 0
       ? generatorId.trim().toLowerCase()
       : DEFAULT_WORLD_GENERATOR;
-  const known = GENERATOR_TOUR_PROFILES[normalized];
-  if (known) return known;
+  if (Object.hasOwn(GENERATOR_TOUR_PROFILES, normalized)) {
+    const known = GENERATOR_TOUR_PROFILES[normalized];
+    if (known) return known;
+  }
 
   const displayName = formatGeneratorDisplayName(normalized);
   const base = GENERATOR_TOUR_PROFILES['ring-v1'] as ScenicGeneratorTourProfile;
@@ -1086,7 +1151,7 @@ function buildOneillRoute(
   const altScale = SCENIC_ALTITUDE_PROFILE_SCALES[altitudeProfile];
 
   // Stop 1: Land-Strip Overlook (centered safely in Land Strip 1 at phase 0.25 when banded).
-  const landStripS = bandPairs > 0 ? C / (4 * bandPairs) : origin.ts0 * TILE_BASE_M + origin.s;
+  const landStripS = bandPairs > 0 ? C / (4 * bandPairs) : wrapScenicAbsS(origin, C);
   const valleyBase = normalisePos({ ts0: 0, s: landStripS, u: 0, h: 0 }, C);
   const valleyH = clampCylinderH(
     Math.max(0, safeGroundH(ground, valleyBase)) + scaleAgl(26, altitudeProfile),
@@ -1321,16 +1386,19 @@ export function computeScenicLegMetrics(
   paceMultiplier = 1.0,
 ): ScenicLegMetrics {
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 1_000_000;
-  const fromAbsS = fromStop.pos.ts0 * 64 + fromStop.pos.s;
-  const toAbsS = toStop.pos.ts0 * 64 + toStop.pos.s;
-  let ds = (toAbsS - fromAbsS) % safeC;
+  const fromAbsS = wrapScenicAbsS(fromStop.pos, safeC);
+  const toAbsS = wrapScenicAbsS(toStop.pos, safeC);
+  let ds = floorMod(toAbsS - fromAbsS, safeC);
   if (ds > safeC * 0.5) ds -= safeC;
-  if (ds < -safeC * 0.5) ds += safeC;
-  const du = toStop.pos.u - fromStop.pos.u;
-  const dh = toStop.pos.h - fromStop.pos.h;
-  const distanceM = Math.hypot(ds, du, dh);
+  const fromU = Number.isFinite(fromStop.pos.u) ? fromStop.pos.u : 0;
+  const toU = Number.isFinite(toStop.pos.u) ? toStop.pos.u : 0;
+  const fromH = Number.isFinite(fromStop.pos.h) ? fromStop.pos.h : 0;
+  const toH = Number.isFinite(toStop.pos.h) ? toStop.pos.h : 0;
+  const distanceM = Math.hypot(ds, toU - fromU, toH - fromH);
   const safePace = Number.isFinite(paceMultiplier) && paceMultiplier > 0 ? paceMultiplier : 1.0;
-  const etaS = Math.max(1, Math.round(fromStop.transitS / safePace));
+  const safeTransitS =
+    Number.isFinite(fromStop.transitS) && fromStop.transitS > 0 ? fromStop.transitS : 1;
+  const etaS = Math.max(1, Math.round(safeTransitS / safePace));
   return { distanceM, etaS };
 }
 
@@ -1341,21 +1409,49 @@ export function formatScenicLegDistance(distanceM: number): string {
   return `${Math.round(distanceM)} m`;
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+function normZeroInt(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const rounded = Math.round(value);
+  return rounded === 0 ? 0 : rounded;
+}
+
 /** Builds a clean shareable Arcward URL capturing the active world, stop coordinates, pace & altitude profile. */
 export function buildScenicTourShareUrl(
   spec: RingSpec,
   stop: ScenicTourStop,
   opts: ScenicTourShareUrlOptions = {},
 ): string {
-  const baseHref = opts.baseHref ?? 'https://arcward.app/r/';
+  const safeOpts: ScenicTourShareUrlOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const rawBaseHref =
+    typeof safeOpts.baseHref === 'string' && !hasControlChar(safeOpts.baseHref)
+      ? safeOpts.baseHref
+      : 'https://arcward.app/r/';
   let url: URL;
   try {
-    url = new URL(baseHref);
+    const parsed = new URL(rawBaseHref);
+    url =
+      parsed.protocol === 'http:' || parsed.protocol === 'https:'
+        ? parsed
+        : new URL('https://arcward.app/r/');
   } catch {
     url = new URL('https://arcward.app/r/');
   }
-  if (opts.pathname?.startsWith('/')) {
-    url.pathname = opts.pathname;
+  if (
+    typeof safeOpts.pathname === 'string' &&
+    safeOpts.pathname.startsWith('/') &&
+    !safeOpts.pathname.startsWith('//') &&
+    !hasControlChar(safeOpts.pathname)
+  ) {
+    url.pathname = safeOpts.pathname;
   }
   const existingFlags = (url.searchParams.get('flags') ?? '')
     .split(',')
@@ -1365,21 +1461,28 @@ export function buildScenicTourShareUrl(
     existingFlags.push(SCENIC_TOUR_FLAG);
   }
   url.searchParams.set('flags', existingFlags.join(','));
-  const absS = Math.round(stop.pos.ts0 * 64 + stop.pos.s);
+  const rawAbsS =
+    (Number.isFinite(stop.pos.ts0) ? stop.pos.ts0 : 0) * TILE_BASE_M +
+    (Number.isFinite(stop.pos.s) ? stop.pos.s : 0);
+  const absS = Number.isFinite(rawAbsS)
+    ? normZeroInt(rawAbsS)
+    : normZeroInt(wrapScenicAbsS(stop.pos, spec.circumferenceM));
+  const safeU = normZeroInt(stop.pos.u);
+  const safeAlt = normZeroInt(stop.pos.h);
   url.searchParams.set('s', String(absS));
-  url.searchParams.set('u', String(Math.round(stop.pos.u)));
-  url.searchParams.set('alt', String(Math.round(stop.pos.h)));
+  url.searchParams.set('u', String(safeU));
+  url.searchParams.set('alt', String(safeAlt));
   if (spec.generator && spec.generator !== DEFAULT_WORLD_GENERATOR) {
     url.searchParams.set('generator', spec.generator);
   }
-  if (typeof opts.stopIndex === 'number' && Number.isFinite(opts.stopIndex)) {
-    url.searchParams.set('tourStop', String(Math.max(1, Math.floor(opts.stopIndex) + 1)));
+  if (typeof safeOpts.stopIndex === 'number' && Number.isFinite(safeOpts.stopIndex)) {
+    url.searchParams.set('tourStop', String(Math.max(1, Math.floor(safeOpts.stopIndex) + 1)));
   }
-  if (opts.pace) {
-    url.searchParams.set('tourPace', opts.pace);
+  if (typeof safeOpts.pace === 'string' && safeOpts.pace.length > 0) {
+    url.searchParams.set('tourPace', safeOpts.pace);
   }
-  if (opts.altitudeProfile && opts.altitudeProfile !== 'vista-cruise') {
-    url.searchParams.set('tourAlt', opts.altitudeProfile);
+  if (safeOpts.altitudeProfile && safeOpts.altitudeProfile !== 'vista-cruise') {
+    url.searchParams.set('tourAlt', safeOpts.altitudeProfile);
   } else {
     url.searchParams.delete('tourAlt');
   }
@@ -1392,8 +1495,10 @@ export function buildScenicTourRoute(
   originPos: RingPos,
   opts: BuildScenicTourOptions = {},
 ): ScenicTourRoute {
-  const ground = opts.ground ?? getGround(spec);
-  const altitudeProfile = normalizeAltitudeProfile(opts.altitudeProfile);
+  const safeOpts: BuildScenicTourOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const ground = safeOpts.ground ?? getGround(spec);
+  const altitudeProfile = normalizeAltitudeProfile(safeOpts.altitudeProfile);
   if (spec.ends === 'caps') {
     return buildOneillRoute(spec, originPos, ground, altitudeProfile);
   }

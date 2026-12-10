@@ -21,5 +21,6 @@ export {
   windBladeDisplacement,
   windOffset,
   windTreeDisplacement,
+  wrapWindOriginPos,
   wrapWindOriginSU,
 } from './wind.ts';

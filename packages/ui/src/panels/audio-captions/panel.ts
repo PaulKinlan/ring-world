@@ -45,15 +45,26 @@ const CSS = `
   align-items: center;
   gap: 0.35em;
   width: min(28em, calc(100dvw - 32px));
+  box-sizing: border-box;
 }
-.aw-panel.aw-p-audio-captions:empty { display: none; }
+@media (min-width: 720px) and (max-width: 1120px) {
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
+    width: min(28em, max(188px, calc(100dvw - 676px)));
+  }
+}
+.aw-panel.aw-p-audio-captions:empty,
+.aw-panel.aw-p-audio-captions[hidden],
+html.aw-clean .aw-panel.aw-p-audio-captions,
 .aw-ui.aw-clean .aw-panel.aw-p-audio-captions,
 body.aw-clean .aw-panel.aw-p-audio-captions,
-body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions,
+.aw-clean .aw-panel.aw-p-audio-captions { display: none; }
 .aw-cap-list {
   list-style: none;
   margin: 0;
   padding: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -62,6 +73,11 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  text-align: center;
+  max-width: 100%;
+  box-sizing: border-box;
   gap: 0.48em;
   padding: 0.34em 0.78em;
   border-radius: var(--aw-radius, 0.8em);
@@ -87,6 +103,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
 }
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-label {
   color: var(--aw-text, #f3f6fb);
+  overflow-wrap: anywhere;
 }
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-controls {
   display: inline-flex;
@@ -134,6 +151,15 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
   max-width: calc(100dvw / 3 - 16px);
   box-sizing: border-box;
 }
+.aw-ui.aw-phone .aw-phone-top > .aw-panel.aw-p-audio-captions,
+.aw-ui.aw-phone .aw-phone-bottom > .aw-panel.aw-p-audio-captions {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  width: 100%;
+  max-width: 100%;
+}
 .aw-ui.aw-phone .aw-panel.aw-p-audio-captions .aw-cap-list {
   max-width: 100%;
 }
@@ -160,6 +186,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
 }
 @media (forced-colors: active) {
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill {
+    forced-color-adjust: auto;
     background: Canvas;
     background-color: Canvas;
     color: CanvasText;
@@ -173,10 +200,18 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute:hover,
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"],
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"]:hover {
+    forced-color-adjust: auto;
     background: ButtonFace;
     background-color: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+  }
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:disabled,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"]:hover,
@@ -279,7 +314,7 @@ const panel: Panel = {
     let enabled = store.getItem(AUDIO_CAPTIONS_STORAGE_KEY) !== 'off';
     let slots: CaptionSlot[] = [];
     let expireTimer: ReturnType<typeof setTimeout> | undefined;
-    let lastRing = state.address.ring;
+    let lastRing = state.address?.ring ?? '';
     const crossTracker = createCrossFeatureCaptionTracker();
     const handledCrossEvents = new WeakSet<Event>();
     const win = doc.defaultView;
@@ -347,10 +382,11 @@ const panel: Panel = {
     const shouldActivate = () =>
       activatedByEvent ||
       activatedByStateEvent ||
-      state.address.flags.includes('audio-soundscape') ||
+      (Array.isArray(state.address?.flags) && state.address.flags.includes('audio-soundscape')) ||
       doc.documentElement?.getAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR) === 'on';
 
     muteBtn.addEventListener('click', () => {
+      if (destroyed) return;
       muted = !muted;
       writeStoredAudioMuted(muted, store);
       syncMute();
@@ -360,6 +396,7 @@ const panel: Panel = {
     });
 
     toggle.addEventListener('click', () => {
+      if (destroyed) return;
       enabled = !enabled;
       store.setItem(AUDIO_CAPTIONS_STORAGE_KEY, enabled ? 'on' : 'off');
       if (!enabled) {
@@ -385,7 +422,7 @@ const panel: Panel = {
     const onCue = (e: Event) => {
       if (destroyed) return;
       const detail = (e as CustomEvent<unknown>).detail;
-      if (!detail || typeof detail !== 'object') return;
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
       pushCue(detail as AudioCaptionCue);
     };
 
@@ -403,21 +440,26 @@ const panel: Panel = {
 
     const onSoundscapeState = (e: Event) => {
       if (destroyed) return;
-      const detail = (e as CustomEvent<{ active?: unknown }> | undefined)?.detail;
-      if (detail?.active === true) {
+      const detail = (e as CustomEvent<unknown> | undefined)?.detail;
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+      const rec = detail as Record<string, unknown>;
+      if (!Object.hasOwn(rec, 'active')) return;
+      if (rec.active === true) {
         activatedByStateEvent = true;
         ensureDom();
-      } else if (detail?.active === false) {
+      } else if (rec.active === false) {
         activatedByStateEvent = false;
       }
     };
 
     const onMuteChange = (e: Event) => {
       if (destroyed) return;
-      const detail = (e as CustomEvent<{ muted?: unknown }> | undefined)?.detail;
-      if (!detail || typeof detail !== 'object' || typeof detail.muted !== 'boolean') return;
-      if (detail.muted === muted) return;
-      muted = detail.muted;
+      const detail = (e as CustomEvent<unknown> | undefined)?.detail;
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+      const rec = detail as Record<string, unknown>;
+      if (!Object.hasOwn(rec, 'muted') || typeof rec.muted !== 'boolean') return;
+      if (rec.muted === muted) return;
+      muted = rec.muted;
       syncMute();
     };
 
@@ -434,13 +476,15 @@ const panel: Panel = {
     return {
       render() {
         if (destroyed) return;
-        if (state.address.ring !== lastRing) {
-          lastRing = state.address.ring;
+        const curRing = state.address?.ring ?? '';
+        if (curRing !== lastRing) {
+          lastRing = curRing;
           resetCrossFeatureCaptionTracker(crossTracker);
         }
         if (shouldActivate()) ensureDom();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         clearExpire();
         resetCrossFeatureCaptionTracker(crossTracker);

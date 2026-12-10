@@ -38,7 +38,7 @@ fn depthHeatmap(t: f32) -> vec3<f32> {
 }
 
 fn evalDepthColor(depth: f32, nearM: f32, maxLogRange: f32) -> vec3<f32> {
-  if (depth <= 0.0) {
+  if (!(depth > 0.0) || !(depth <= 1.0)) {
     return vec3<f32>(0.02, 0.025, 0.06);
   }
   let linearM = nearM / max(depth, 1e-30);
@@ -49,7 +49,7 @@ fn evalDepthColor(depth: f32, nearM: f32, maxLogRange: f32) -> vec3<f32> {
 }
 
 fn evalNormalColor(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec3<f32> {
-  if (depthC <= 0.0) {
+  if (!(depthC > 0.0) || !(depthC <= 1.0)) {
     return vec3<f32>(0.02, 0.025, 0.06);
   }
   let nInfo = reconstructSurfaceNormal(px, dims, depthC);
@@ -57,7 +57,7 @@ fn evalNormalColor(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec3<f32> {
 }
 
 fn evalDistanceContours(px: vec2<i32>, dims: vec2<i32>, depthC: f32, nearM: f32, maxLogRange: f32) -> vec3<f32> {
-  if (depthC <= 0.0) {
+  if (!(depthC > 0.0) || !(depthC <= 1.0)) {
     return vec3<f32>(0.02, 0.025, 0.06);
   }
   let pC = unprojectPixel(px, dims, depthC);
@@ -106,5 +106,10 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
       col = evalNormalColor(px, dims, depthC);
     }
   }
-  return vec4<f32>(col, 1.0);
+  let safeCol = select(
+    vec3<f32>(0.02, 0.025, 0.06),
+    col,
+    (col >= vec3<f32>(0.0)) & (col <= vec3<f32>(4.0)),
+  );
+  return vec4<f32>(safeCol, 1.0);
 }

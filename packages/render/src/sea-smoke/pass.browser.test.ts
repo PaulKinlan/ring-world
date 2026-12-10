@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createSeaSmokePass, flag, SEA_SMOKE_PASS_ORDER } from './pass.ts';
 import { SEA_SMOKE_MAX_ALT_M, type SeaSmokeHeightSampler } from './placement.ts';
 
@@ -78,7 +79,7 @@ describe('SeaSmokePass (WebGPU, ?flags=sea-smoke)', () => {
   });
 
   it('renders silver-cyan fjord sea-smoke on Metal 3, hits warm 0-probe cache, freezes under reducedMotion, animates when unreduced, excludes non-polar/vacuum/wrecked/high-alt/land/O’Neill windows, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sea-smoke', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sea-smoke')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sea-smoke')).toBe(true);
     expect(SEA_SMOKE_PASS_ORDER).toBe(PASS_ORDER.clouds + 75);
@@ -184,6 +185,18 @@ describe('SeaSmokePass (WebGPU, ?flags=sea-smoke)', () => {
     expect(pass.getStats().drawCalls).toBe(0);
     expect(rgbTotals(winFrame.rgba).total).toBe(0);
 
+    // Defaulted capped `oneill-banded-v1` (omitted `bands`, cool red star) also excludes window strips
+    const { bands: _omittedBands, ...oneillNoBands } = oneillRing;
+    r.setRing({
+      ...oneillNoBands,
+      generator: 'oneill-banded-v1',
+      star: { ...oneillRing.star, starClass: 'red', luminositySun: 0.2 },
+    });
+    const defWinFrame = await captureFrame(r);
+    expect(pass.getStats().drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
+    r.setRing(oneillRing);
+
     view.set({ s: circ * (1 / 12), u: 0, h: 18, timeS: 10.0 }, true);
     const landFrame = await captureFrame(r);
     expect(pass.getStats().drawCalls).toBe(1);
@@ -217,6 +230,7 @@ describe('SeaSmokePass (WebGPU, ?flags=sea-smoke)', () => {
     view.set({ timeS: 45.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     const validationErr = await device?.popErrorScope();

@@ -1,16 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BROWSER_CONNECT_TIMEOUT_MS,
   BROWSER_LAUNCH_TIMEOUT_MS,
   BROWSER_MAX_WORKERS,
+  BROWSER_WS_ENDPOINT_ENV,
   browserTest,
   CI_BROWSER_MAX_WORKERS,
   defaultBrowserMaxWorkers,
+  resolveBrowserWsEndpoint,
   webgpuLaunchArgs,
   webgpuLaunchOptions,
 } from './index.ts';
 
 describe('browserTest', () => {
+  // `pnpm check` runs dependent packages with ARCWARD_NODE_ONLY=1, which drops the Chromium
+  // project. These tests describe the full config, so they run with it unset; the last test
+  // covers the node-only switch itself.
+  beforeEach(() => {
+    vi.stubEnv('ARCWARD_NODE_ONLY', '');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('sends isolation headers by default and none when asked not to', () => {
     expect(browserTest().server?.headers).toMatchObject({
       'Cross-Origin-Opener-Policy': 'same-origin',
@@ -94,5 +106,74 @@ describe('browserTest', () => {
     const custom = browserTest({ maxWorkers: 2 });
     const browserProject = (custom.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
     expect(browserProject.test?.maxWorkers).toBe(2);
+
+    // Whitespace-only executablePath falls back to native channel, and invalid maxWorkers falls back to default.
+    expect(webgpuLaunchOptions('   ', 'darwin')).toEqual({
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+    const badWorkers = browserTest({ maxWorkers: Number.NaN });
+    const badProject = (badWorkers.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
+    expect(badProject.test?.maxWorkers).toBe(defaultBrowserMaxWorkers());
+    const arrayOpts = browserTest([] as unknown as import('./index.ts').BrowserTestOptions);
+    expect(arrayOpts.server?.headers).toMatchObject({
+      'Cross-Origin-Opener-Policy': 'same-origin',
+    });
+  });
+
+  it('drops the Chromium project when ARCWARD_NODE_ONLY=1', () => {
+    vi.stubEnv('ARCWARD_NODE_ONLY', '1');
+    const names = (browserTest().test?.projects ?? []).map(
+      (p) => (p as { test?: { name?: string } }).test?.name,
+    );
+    expect(names).toEqual(['node']);
+  });
+
+  it('validates ARCWARD_BROWSER_WS_ENDPOINT, wires connectOptions, and isolates Vite cacheDirs', () => {
+    expect(resolveBrowserWsEndpoint({})).toBeUndefined();
+    expect(resolveBrowserWsEndpoint({ [BROWSER_WS_ENDPOINT_ENV]: '   ' })).toBeUndefined();
+    expect(
+      resolveBrowserWsEndpoint({ [BROWSER_WS_ENDPOINT_ENV]: 'http://127.0.0.1:9222' }),
+    ).toBeUndefined();
+    expect(
+      resolveBrowserWsEndpoint(
+        Object.create({ [BROWSER_WS_ENDPOINT_ENV]: 'ws://127.0.0.1:9222/proto' }),
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveBrowserWsEndpoint({ [BROWSER_WS_ENDPOINT_ENV]: '  ws://127.0.0.1:9222/abc  ' }),
+    ).toBe('ws://127.0.0.1:9222/abc');
+    expect(
+      resolveBrowserWsEndpoint({ [BROWSER_WS_ENDPOINT_ENV]: 'wss://127.0.0.1:9222/secure' }),
+    ).toBe('wss://127.0.0.1:9222/secure');
+
+    vi.stubEnv(BROWSER_WS_ENDPOINT_ENV, 'ws://127.0.0.1:43210/shared');
+    const isolatedCfg = browserTest();
+    const copyCfg = browserTest({ isolated: false });
+    const customCacheCfg = browserTest({ cacheDir: 'node_modules/.vite-custom' });
+
+    expect(isolatedCfg.cacheDir).toBe('node_modules/.vite-vitest-isolated');
+    expect(copyCfg.cacheDir).toBe('node_modules/.vite-vitest-copy');
+    expect(customCacheCfg.cacheDir).toBe('node_modules/.vite-custom');
+    expect(isolatedCfg.optimizeDeps?.holdUntilCrawlEnd).toBe(false);
+
+    const browserProject = (isolatedCfg.test?.projects ?? [])[1] as {
+      test?: {
+        browser?: {
+          provider?: { options?: { connectOptions?: { wsEndpoint?: string } } };
+        };
+      };
+    };
+    expect(browserProject.test?.browser?.provider?.options?.connectOptions).toEqual({
+      wsEndpoint: 'ws://127.0.0.1:43210/shared',
+    });
+
+    // nodeIsolate defaults to true (safe default) and supports explicit opt-in to false.
+    const defaultNode = (isolatedCfg.test?.projects ?? [])[0] as { test?: { isolate?: boolean } };
+    expect(defaultNode.test?.isolate).toBe(true);
+    const fastNode = (browserTest({ nodeIsolate: false }).test?.projects ?? [])[0] as {
+      test?: { isolate?: boolean };
+    };
+    expect(fastNode.test?.isolate).toBe(false);
   });
 });

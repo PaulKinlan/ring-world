@@ -102,6 +102,13 @@ class FakeDocument {
   getElementById(id: string): FakeNode | null {
     return this.rootNode.findAll((n) => n.id === id)[0] ?? null;
   }
+  querySelectorImpl: ((sel: string) => FakeNode | null) | null = null;
+  querySelector(sel: string): FakeNode | null {
+    return this.querySelectorImpl ? this.querySelectorImpl(sel) : null;
+  }
+  dispatchWin(type: string, ev: unknown): void {
+    for (const fn of this.winListeners.get(type) ?? []) fn(ev);
+  }
 }
 
 const BASE_STATE: UiState = {
@@ -133,6 +140,7 @@ describe('mode/panel (#1955)', () => {
     expect(MODE_CSS).toContain('body.aw-clean .aw-panel.aw-p-mode');
     expect(MODE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode');
     expect(MODE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-mode');
+    expect(MODE_CSS).toContain('.aw-clean .aw-panel.aw-p-mode');
     expect(MODE_CSS).toContain('calc(100dvh - 328px)');
     expect(MODE_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = MODE_CSS.slice(MODE_CSS.indexOf('@media (forced-colors: active)'));
@@ -189,5 +197,89 @@ describe('mode/panel (#1955)', () => {
     instB.destroy?.();
     expect(doc.winListeners.get('keydown')?.size ?? 0).toBe(0);
     expect(doc.getElementById(MODE_STYLE_ID)).toBeNull();
+  });
+
+  it('guards speed-preset wheel/key clearing against open aria-modals, IME 229, Clean View, textbox roles, and nullish address', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    let modalOpen = true;
+    let bodyClean = false;
+    (doc.body as unknown as { classList: { contains: (c: string) => boolean } }).classList = {
+      contains: (c: string) => c === 'aw-clean' && bodyClean,
+    };
+    doc.querySelectorImpl = (sel: string) => {
+      if (modalOpen && sel.includes('aria-modal="true"')) return doc.createElement('div');
+      return null;
+    };
+
+    const setCalls: Partial<UiState>[] = [];
+    const state: UiState = {
+      ...BASE_STATE,
+      mode: 'fly',
+      flySpeedLog10: 4,
+      address: null as unknown as UiState['address'],
+    };
+    const api: UiApi = {
+      presets: [],
+      initial: state,
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+      setFlySpeedLog10() {},
+    };
+
+    const el = doc.createElement('section');
+    doc.body.append(el);
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set(patch: Partial<UiState>) {
+        Object.assign(state, patch);
+        setCalls.push(patch);
+      },
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+
+    inst.render?.(new Set());
+
+    // Open aria-modal="true" blocks both wheel and keydown from wiping selected fly speed.
+    doc.dispatchWin('wheel', {});
+    doc.dispatchWin('keydown', { code: 'BracketLeft', keyCode: 219, target: { tagName: 'BODY' } });
+    expect(setCalls).toHaveLength(0);
+
+    // IME 229, role="textbox", and body.aw-clean all preserve selected fly speed.
+    modalOpen = false;
+    doc.dispatchWin('keydown', {
+      code: 'BracketLeft',
+      keyCode: 229,
+      isComposing: true,
+      target: { tagName: 'BODY' },
+    });
+    doc.dispatchWin('keydown', {
+      code: 'BracketRight',
+      keyCode: 221,
+      target: { tagName: 'DIV', getAttribute: (k: string) => (k === 'role' ? 'textbox' : null) },
+    });
+    bodyClean = true;
+    doc.dispatchWin('wheel', {});
+    doc.dispatchWin('keydown', { code: 'BracketLeft', keyCode: 219, target: { tagName: 'BODY' } });
+    expect(setCalls).toHaveLength(0);
+
+    // Once modal & Clean View close, plain wheel clears the selected preset normally.
+    bodyClean = false;
+    doc.dispatchWin('wheel', {});
+    expect(setCalls).toEqual([{ flySpeedLog10: undefined }]);
+
+    // Prototype-inherited address.sector must not leak into mode readout, and throwing host hooks are isolated.
+    state.address = Object.create({ sector: 'proto-sector' }) as UiState['address'];
+    inst.render?.(new Set(['address']));
+    const readout = el.findAll((n) => n.getAttribute('data-role') === 'mode-readout')[0];
+    expect(readout?.textContent).not.toContain('proto-sector');
+
+    inst.destroy?.();
   });
 });

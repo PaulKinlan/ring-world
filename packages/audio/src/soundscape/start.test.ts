@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TptSvf } from './dsp.ts';
 import { startSoundscapeAudio } from './start.ts';
 
 interface MockPort {
@@ -295,5 +296,55 @@ describe('startSoundscapeAudio teardown lifecycle', () => {
       mock.created[0]?.port.onmessage?.({ data: null } as unknown as MessageEvent),
     ).not.toThrow();
     handle.stop();
+  });
+
+  it('calls cancelAndHoldAtTime with non-negative time in setVolume for click-free mid-ramp smoothing', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx, output } = makeMockCtx();
+    (ctx as { currentTime: number }).currentTime = -2;
+    const cancelAndHoldAtTime = vi.fn();
+    (
+      output.gain as unknown as { cancelAndHoldAtTime?: ReturnType<typeof vi.fn> }
+    ).cancelAndHoldAtTime = cancelAndHoldAtTime;
+
+    const handle = startSoundscapeAudio(ctx, null, { forceCopyParams: true });
+    await handle.ready;
+    handle.setVolume(0.75);
+    expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+    expect(output.gain.setTargetAtTime).toHaveBeenCalledWith(0.75, 0, 0.05);
+    handle.stop();
+    expect(output.gain.setTargetAtTime).toHaveBeenCalledWith(0, 0, 0.005);
+  });
+
+  it('guards closed AudioContext, prototype-inherited opts, missing audioWorklet, and TptSvf NaN self-healing', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const { ctx, output } = makeMockCtx();
+    (ctx as { state?: string }).state = 'closed';
+    const protoOpts = Object.create({ volume: 1.9, forceCopyParams: true });
+
+    const handle = startSoundscapeAudio(ctx, null, protoOpts);
+    expect(output.gain.value).toBe(0.6);
+    await handle.ready;
+    expect(mock.created).toHaveLength(0);
+    expect(output.disconnect).toHaveBeenCalledTimes(1);
+    await expect(handle.stats()).rejects.toThrow('audio is not running');
+
+    const { ctx: noWorkletCtx } = makeMockCtx();
+    (noWorkletCtx as { audioWorklet?: unknown }).audioWorklet = undefined;
+    const h2 = startSoundscapeAudio(noWorkletCtx, null);
+    await expect(h2.ready).rejects.toThrow('AudioWorklet is unavailable');
+
+    const svf = new TptSvf();
+    svf.set(800, 1.5, 48_000);
+    svf.ic1 = Number.NaN;
+    svf.ic2 = Number.POSITIVE_INFINITY;
+    expect(svf.stepBand(0.25)).toBe(0);
+    expect(svf.ic1).toBe(0);
+    expect(svf.ic2).toBe(0);
+    svf.ic1 = Number.NaN;
+    expect(svf.stepLow(0.25)).toBe(0);
+    expect(Number.isFinite(svf.stepLow(0.25))).toBe(true);
   });
 });

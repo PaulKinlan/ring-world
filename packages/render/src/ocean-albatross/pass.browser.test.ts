@@ -10,12 +10,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createOceanAlbatrossPass, {
   buildOceanAlbatrossShaderWgsl,
   flag,
@@ -142,7 +143,7 @@ describe('OceanAlbatrossPass (WebGPU, ?flags=ocean-albatross)', () => {
   it('coalesces 1 draw of dynamic-soaring pelagic albatross with live S-curve banking and exact 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'ocean-albatross', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'ocean-albatross')).toBe(false);
     expect(
       enabledPasses(all, new Set([OCEAN_ALBATROSS_FLAG])).some((e) => e.id === 'ocean-albatross'),
@@ -211,6 +212,7 @@ describe('OceanAlbatrossPass (WebGPU, ?flags=ocean-albatross)', () => {
     const frozenA = (await captureFrame(r)).rgba;
     view.set({ timeS: 27.0 }, true);
     const frozenB = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(30);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
     expect(fatalErrors).toEqual([]);
@@ -274,6 +276,24 @@ describe('OceanAlbatrossPass (WebGPU, ?flags=ocean-albatross)', () => {
     await captureFrame(r);
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-ocean');
+
+    // 2b. Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted `bands`):
+    // window strip -> exact 0 draws, land strip -> active!
+    const defB: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defB);
+    view.set({ s: windowCenterS, h: 22 }, true);
+    await captureFrame(r);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-ocean');
+    view.set({ s: landCenterS, h: 22 }, true);
+    await captureFrame(r);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
+    r.setRing(cyl);
 
     // 3. High AGL (> 320 m) -> strictly 0 draws
     view.set({ s: landCenterS, h: 420 }, true);
@@ -363,6 +383,7 @@ describe('OceanAlbatrossPass (WebGPU, ?flags=ocean-albatross)', () => {
       }
 
       await pass.init(device, ring);
+      expect(pass.usingF16).toBe(hasF16);
 
       const width = 1920;
       const height = 1080;
@@ -489,6 +510,7 @@ describe('OceanAlbatrossPass (WebGPU, ?flags=ocean-albatross)', () => {
 
         await device.queue.onSubmittedWorkDone();
         expect(pass.stats.lastVisibleCount).toBeGreaterThan(20);
+        expect(pass.stats.lastUsedF16).toBe(hasF16);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;

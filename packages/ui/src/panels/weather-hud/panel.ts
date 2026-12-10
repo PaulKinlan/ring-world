@@ -21,7 +21,8 @@ import {
 export const WEATHER_HUD_CSS = `
 .aw-panel.aw-p-weather-hud {
   min-width: 14.5em;
-  max-width: 19.5em;
+  max-width: min(19.5em, calc(100vw - 24px));
+  max-width: min(19.5em, calc(100dvw - 24px));
   max-height: calc(100dvh - 140px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -37,7 +38,8 @@ export const WEATHER_HUD_CSS = `
 html.aw-clean .aw-panel.aw-p-weather-hud,
 body.aw-clean .aw-panel.aw-p-weather-hud,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-weather-hud,
-.aw-ui.aw-clean .aw-panel.aw-p-weather-hud {
+.aw-ui.aw-clean .aw-panel.aw-p-weather-hud,
+.aw-clean .aw-panel.aw-p-weather-hud {
   display: none;
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-weather-hud,
@@ -198,6 +200,7 @@ button.aw-wh-btn[aria-pressed="true"] {
     color: CanvasText;
   }
   .aw-p-weather-hud .aw-wh-fill {
+    forced-color-adjust: none;
     background: Highlight;
   }
   .aw-ui button.aw-wh-btn,
@@ -265,11 +268,17 @@ const panel: Panel = {
 
     const emitAction = (action: WeatherHudActionDetail['action']): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<WeatherHudActionDetail>(WEATHER_PRECIP_HUD_ACTION_EVENT, {
-          detail: { action, muted },
-        }),
-      );
+      try {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(
+            new CustomEvent<WeatherHudActionDetail>(WEATHER_PRECIP_HUD_ACTION_EVENT, {
+              detail: { action, muted },
+            }),
+          );
+        }
+      } catch {
+        // Isolate throwing host listeners so HUD buttons remain responsive.
+      }
     };
 
     const ensureDom = (): void => {
@@ -401,8 +410,18 @@ const panel: Panel = {
       applySnapshot(detail);
     };
 
-    doc.addEventListener(WEATHER_PRECIP_HUD_EVENT, onWeatherEvent);
-    doc.dispatchEvent(new CustomEvent(WEATHER_PRECIP_HUD_READY_EVENT));
+    try {
+      doc.addEventListener(WEATHER_PRECIP_HUD_EVENT, onWeatherEvent);
+    } catch {
+      // Isolate minimal host documents without event listener support.
+    }
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(WEATHER_PRECIP_HUD_READY_EVENT));
+      }
+    } catch {
+      // Isolate throwing replay listeners on mount.
+    }
 
     return {
       // Strictly event-driven: render() performs zero work during regular UI flushes.
@@ -411,9 +430,16 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         built = false;
-        doc.removeEventListener(WEATHER_PRECIP_HUD_EVENT, onWeatherEvent);
+        lastScaleTransform = '';
+        lastAnnounceKey = '';
+        try {
+          doc.removeEventListener(WEATHER_PRECIP_HUD_EVENT, onWeatherEvent);
+        } catch {
+          // Ignore teardown errors on minimal host documents.
+        }
         styleEl?.remove();
         el.replaceChildren();
+        el.removeAttribute('aria-label');
         el.hidden = true;
         styleEl = null;
         forecastEl = null;

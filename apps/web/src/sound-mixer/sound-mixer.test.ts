@@ -24,6 +24,7 @@ import {
   hasCuratedSoundscapeProfile,
   isSoundMixerCleanViewActive,
   loadSoundMixerState,
+  MAX_SOUND_MIXER_STORAGE_BYTES,
   normalizeSoundMixerState,
   resolveSoundMixerBandPairs,
   resolveSoundMixerGeneratorSoundscape,
@@ -32,6 +33,7 @@ import {
   type StorageLike,
   shouldCloseSoundMixerOnEscape,
   shouldToggleSoundMixer,
+  wrapSoundMixerAbsS,
 } from './model.ts';
 
 function makeMemoryStorage(): StorageLike & { readonly map: Map<string, string> } {
@@ -1223,5 +1225,263 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(silentChips.find((c) => c.id === 'tidal-estuary')?.detail).toBe('Standby');
     expect(silentChips.find((c) => c.id === 'redwood-canopy')?.active).toBe(false);
     expect(silentChips.find((c) => c.id === 'redwood-canopy')?.detail).toBe('Standby');
+  });
+
+  it('Sound Mixer v9: exposes live obsidian-steppe telemetry chip, vacuum/Option B honesty, generator layer parity & case-insensitive defaulted Option B normalization', () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+
+    // 1. Curated generator soundscape layer parity for obsidian-steppe across basalt/obsidian/sea-stack/mesa worlds.
+    for (const gen of [
+      'obsidian-steppes-v1',
+      'basalt-columns-v1',
+      'sea-stacks-v1',
+      'mesa-buttes-v1',
+    ]) {
+      expect(
+        resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: gen }).layers,
+      ).toContain('obsidian-steppe');
+    }
+
+    // 2. Case-insensitive / non-finite defaulted Option B `oneill-banded-v1` resolves to 3 pairs, while explicit `bands: 1` stays Option A (0).
+    expect(
+      resolveSoundMixerBandPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveSoundMixerBandPairs({
+        ends: 'caps',
+        bands: 1,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(0);
+
+    // 3. Live `obsidianSteppe` AudioDirectorStatus telemetry extraction across modes.
+    const activeChips = extractDirectorTelemetry(
+      {
+        obsidianSteppe: {
+          active: true,
+          mode: 'obsidian-plain',
+          steppePresence: 0.86,
+          inOptionBWindow: false,
+          vacuumSilent: false,
+          optionBSilent: false,
+        },
+      },
+      false,
+    );
+    expect(activeChips.find((c) => c.id === 'obsidian-steppe')).toEqual({
+      id: 'obsidian-steppe',
+      label: 'Obsidian Steppe',
+      active: true,
+      detail: 'Obsidian Plain 86%',
+    });
+
+    // Vacuum & Option B glass bays keep obsidian-steppe Standby.
+    const optionBSilent = extractDirectorTelemetry(
+      {
+        obsidianSteppe: {
+          active: true,
+          mode: 'basalt-harp',
+          steppePresence: 0.9,
+          inOptionBWindow: true,
+          optionBSilent: true,
+          vacuumSilent: false,
+        },
+      },
+      false,
+    );
+    expect(optionBSilent.find((c) => c.id === 'obsidian-steppe')?.active).toBe(false);
+    expect(optionBSilent.find((c) => c.id === 'obsidian-steppe')?.detail).toBe('Standby');
+
+    const vacSilent = extractDirectorTelemetry(
+      {
+        obsidianSteppe: {
+          active: true,
+          mode: 'sea-stack',
+          steppePresence: 0.9,
+          inOptionBWindow: false,
+          optionBSilent: false,
+          vacuumSilent: true,
+        },
+      },
+      false,
+    );
+    expect(vacSilent.find((c) => c.id === 'obsidian-steppe')?.active).toBe(false);
+    expect(vacSilent.find((c) => c.id === 'obsidian-steppe')?.detail).toBe('Standby');
+  });
+
+  it('Sound Mixer v10: exposes live coral-lagoon telemetry chip across all 4 reef modes, vacuum/Option B honesty & generator layer parity', () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+
+    // 1. Curated generator soundscape layer parity for coral-lagoon across atoll/archipelago/biolum worlds.
+    for (const gen of ['coral-atoll-v1', 'archipelago-v1', 'bioluminescent-fjords-v1']) {
+      expect(
+        resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: gen }).layers,
+      ).toContain('coral-lagoon');
+    }
+
+    // 2. Live `coralLagoon` AudioDirectorStatus telemetry extraction across modes.
+    const modeChecks: ReadonlyArray<readonly [string, string]> = [
+      ['atoll-reef', 'Atoll Reef 88%'],
+      ['kelp-cove', 'Kelp Cove 88%'],
+      ['tide-pool', 'Tide Pool 88%'],
+      ['biolum-shoal', 'Biolum Shoal 88%'],
+    ];
+    for (const [mode, expectedDetail] of modeChecks) {
+      const chips = extractDirectorTelemetry(
+        {
+          coralLagoon: {
+            active: true,
+            mode,
+            lagoonPresence: 0.88,
+            inOptionBWindow: false,
+            vacuumSilent: false,
+            optionBSilent: false,
+          },
+        },
+        false,
+      );
+      expect(chips.find((c) => c.id === 'coral-lagoon')).toEqual({
+        id: 'coral-lagoon',
+        label: 'Coral Lagoon',
+        active: true,
+        detail: expectedDetail,
+      });
+    }
+
+    // 3. Vacuum & O'Neill Option B glass bays keep coral-lagoon Standby.
+    const optionBSilent = extractDirectorTelemetry(
+      {
+        coralLagoon: {
+          active: true,
+          mode: 'atoll-reef',
+          lagoonPresence: 0.9,
+          inOptionBWindow: true,
+          optionBSilent: true,
+          vacuumSilent: false,
+        },
+      },
+      false,
+    );
+    expect(optionBSilent.find((c) => c.id === 'coral-lagoon')?.active).toBe(false);
+    expect(optionBSilent.find((c) => c.id === 'coral-lagoon')?.detail).toBe('Standby');
+
+    const vacSilent = extractDirectorTelemetry(
+      {
+        coralLagoon: {
+          active: true,
+          mode: 'kelp-cove',
+          lagoonPresence: 0.9,
+          inOptionBWindow: false,
+          optionBSilent: false,
+          vacuumSilent: true,
+        },
+      },
+      false,
+    );
+    expect(vacSilent.find((c) => c.id === 'coral-lagoon')?.active).toBe(false);
+    expect(vacSilent.find((c) => c.id === 'coral-lagoon')?.detail).toBe('Standby');
+  });
+
+  it('Sound Mixer v11: adds salar-saltflats telemetry & layer parity, fixes ts0 = 1e307 strip overflow, enforces Object.hasOwn/storage caps, walks full composedPath, and clamps mobile CSS', () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+
+    // 1. Generator soundscape layer parity for salar-saltflats on salt-flats-v1.
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'salt-flats-v1' }).layers,
+    ).toContain('salar-saltflats');
+
+    // 2. Live `salarSaltflats` AudioDirectorStatus telemetry extraction across all 4 modes.
+    const modeChecks: ReadonlyArray<readonly [string, string]> = [
+      ['mirror-basin', 'Mirror Basin 84%'],
+      ['polygon-crust', 'Polygon Crust 84%'],
+      ['brine-terrace', 'Brine Terrace 84%'],
+      ['halite-spire', 'Halite Spire 84%'],
+    ];
+    for (const [mode, expectedDetail] of modeChecks) {
+      const chips = extractDirectorTelemetry(
+        {
+          salarSaltflats: {
+            active: true,
+            mode,
+            salarPresence: 0.84,
+            inOptionBWindow: false,
+            vacuumSilent: false,
+            optionBSilent: false,
+          },
+        },
+        false,
+      );
+      expect(chips.find((c) => c.id === 'salar-saltflats')).toEqual({
+        id: 'salar-saltflats',
+        label: 'Salar Salt Flats',
+        active: true,
+        detail: expectedDetail,
+      });
+    }
+    expect(
+      extractDirectorTelemetry(
+        {
+          salarSaltflats: {
+            active: true,
+            mode: 'mirror-basin',
+            salarPresence: 0.9,
+            inOptionBWindow: true,
+          },
+        },
+        false,
+      ).find((c) => c.id === 'salar-saltflats')?.active,
+    ).toBe(false);
+
+    // 3. Overflow-safe Option B strip classification at huge ts0 = 1e307 (no NaN strip!).
+    const bandedSpec = {
+      ...ringSpecFromName('island-three', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    };
+    expect(Number.isFinite(wrapSoundMixerAbsS({ ts0: 1e307, s: 12 }, 20_480))).toBe(true);
+    const hugePosStatus = classifySoundMixerHabitatStatus(bandedSpec, { ts0: 1e307, s: 12 });
+    expect(Number.isFinite(hugePosStatus.stripNumber)).toBe(true);
+    expect(hugePosStatus.stripLabel).not.toContain('NaN');
+
+    // 4. Prototype-pollution & storage-size cap hardening.
+    const protoState = Object.create({ master: 0.11, muted: true, mono: true });
+    expect(normalizeSoundMixerState(protoState)).toEqual(DEFAULT_SOUND_MIXER_STATE);
+    const oversizedStorage = {
+      getItem: () => 'x'.repeat(MAX_SOUND_MIXER_STORAGE_BYTES + 1),
+      setItem: () => {},
+    };
+    expect(loadSoundMixerState(oversizedStorage)).toEqual(DEFAULT_SOUND_MIXER_STATE);
+    expect(
+      extractDirectorTelemetry([] as unknown as Record<string, unknown>, false).every(
+        (c) => !c.active,
+      ),
+    ).toBe(true);
+
+    // 5. Full composedPath() walk catches nested non-editable span inside contenteditable ancestor.
+    const editableAncestor = { isContentEditable: true };
+    expect(
+      shouldToggleSoundMixer({
+        code: 'Digit4',
+        altKey: true,
+        shiftKey: true,
+        target: { tagName: 'SPAN' },
+        composedPath: () => [{ tagName: 'SPAN' }, editableAncestor],
+      }),
+    ).toBe(false);
+
+    // 6. Null/array options on attachSoundMixer never crash & CSS includes 5th Clean View + mobile clamp.
+    const nullCtrl = attachSoundMixer({ spec: baseOpen } as unknown as App, null);
+    expect(nullCtrl.getState().preset).toBe('balanced');
+    nullCtrl.stop();
+
+    expect(SOUND_MIXER_CSS).toContain('html:has(.aw-ui.aw-clean) .aw-sm-root');
+    expect(SOUND_MIXER_CSS).toContain('@media (max-width: 720px)');
+    expect(SOUND_MIXER_CSS).toContain('100dvw');
   });
 });

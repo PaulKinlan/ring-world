@@ -20,6 +20,7 @@ import {
   ECOLOGY_GENERATOR_FLAVORS,
   type EcologyGeneratorFlavor,
   type EcologyOptionBStripInfo,
+  hasCuratedEcologyGenerator,
   listEcologyFlavorGeneratorIds,
   resolveEcologyMigrationFlavor,
   resolveEcologyOptionBPairCount,
@@ -103,14 +104,20 @@ export function formatMigrationBearing(
 
 /** Formats concise Migration HUD row text without allocating intermediate arrays. */
 export function formatMigrationHudText(summary: Readonly<WebEcologyMigrationSummary>): string {
+  if (!summary || typeof summary !== 'object') return 'steady';
   if (summary.onOptionBGlass) {
     return 'glass bay (structural)';
   }
-  if (summary.intensity < 0.05 || summary.headingLabel === 'local') {
-    return `${summary.seasonQuarter} · steady`;
+  const safeIntensity = Number.isFinite(summary.intensity) ? summary.intensity : 0;
+  if (safeIntensity < 0.05 || summary.headingLabel === 'local') {
+    return `${summary.seasonQuarter || 'spring-bloom'} · steady`;
   }
-  const pct = Math.round(Math.max(0, Math.min(1, summary.intensity)) * 100);
-  return `${summary.headingLabel} ${pct}% (${summary.activeCorridorCount} corr)`;
+  const pct = Math.round(Math.max(0, Math.min(1, safeIntensity)) * 100);
+  const safeCorr =
+    typeof summary.activeCorridorCount === 'number' && Number.isFinite(summary.activeCorridorCount)
+      ? Math.max(0, Math.floor(summary.activeCorridorCount))
+      : 0;
+  return `${summary.headingLabel} ${pct}% (${safeCorr} corr)`;
 }
 
 /** Allocates a reusable `WebEcologyMigrationSummary` scratch struct. */
@@ -159,11 +166,20 @@ export function sampleWebEcologyMigrationInto(
   flowScratch: EcologyMigrationFlow,
   out: WebEcologyMigrationSummary,
 ): WebEcologyMigrationSummary {
-  const onOptionBGlass = isOneillOptionBEcologyWindow(spec, sNorm);
+  if (!out || typeof out !== 'object') {
+    return createWebEcologyMigrationSummary();
+  }
+  if (!spec || typeof spec !== 'object' || !grid || !flowScratch) {
+    resetWebEcologyMigrationSummary(out);
+    return out;
+  }
+  const safeSNorm = Number.isFinite(sNorm) ? sNorm : 0;
+  const safeUNorm = Number.isFinite(uNorm) ? uNorm : 0;
+  const onOptionBGlass = isOneillOptionBEcologyWindow(spec, safeSNorm);
   const c = spec.circumferenceM;
   const halfW = spec.widthM * 0.5;
-  const sM = Number.isFinite(c) && c > 0 ? floorMod(sNorm, 1) * c : 0;
-  const uM = Number.isFinite(halfW) && halfW > 0 ? Math.max(-1, Math.min(1, uNorm)) * halfW : 0;
+  const sM = Number.isFinite(c) && c > 0 ? floorMod(safeSNorm, 1) * c : 0;
+  const uM = Number.isFinite(halfW) && halfW > 0 ? Math.max(-1, Math.min(1, safeUNorm)) * halfW : 0;
 
   sampleMigrationFlowInto(grid, sM, uM, flowScratch, {
     seasonForcing,
@@ -172,7 +188,9 @@ export function sampleWebEcologyMigrationInto(
 
   out.seasonQuarter = flowScratch.seasonQuarter;
   out.onOptionBGlass = onOptionBGlass;
-  out.activeCorridorCount = Math.max(0, Math.floor(activeCorridorCount));
+  out.activeCorridorCount = Number.isFinite(activeCorridorCount)
+    ? Math.max(0, Math.floor(activeCorridorCount))
+    : 0;
 
   if (onOptionBGlass) {
     out.dirS = 1;
@@ -241,6 +259,7 @@ export {
   ECOLOGY_GENERATOR_FLAVORS,
   type EcologyGeneratorFlavor,
   type EcologyOptionBStripInfo,
+  hasCuratedEcologyGenerator,
   listEcologyFlavorGeneratorIds,
   resolveEcologyMigrationFlavor,
   resolveEcologyOptionBPairCount,

@@ -544,4 +544,47 @@ describe('survival/boot (#1379)', () => {
       expect(win.counts.get(evt) ?? 0).toBe(0);
     }
   });
+
+  it('respects injected opts.storage for inventory pack, rejects unknown field actions without consuming relay kits, and enforces own-property event guards', () => {
+    const doc = new MockDoc();
+    const writes = new Map<string, string>();
+    const customStorage = {
+      getItem: (k: string) => writes.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        writes.set(k, v);
+      },
+    };
+    const { app } = makeFakeApp('amber-arc');
+    const ctrl = attachSurvivalBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      intervalMs: 0,
+      audio: null,
+      mountFieldHud: false,
+      storage: customStorage,
+      getGroundHeightM: () => 12,
+    });
+
+    // Unknown field action must fail cleanly instead of falling through to repairTransitRelay!
+    const bogusOut = ctrl.performFieldAction('bogus-action' as unknown as 'forage');
+    expect(bogusOut.ok).toBe(false);
+    expect(bogusOut.message).toContain('Unknown');
+    expect(ctrl.getSnapshot().progression.repairedRelayCount).toBe(0);
+
+    // Dispatching bogus field-action event or prototype-inherited survival action must be ignored
+    const beforeRespawns = ctrl.getSnapshot().survival.respawnCount;
+    const protoAction = Object.create({ action: 'respawn' });
+    doc.dispatchEvent(new CustomEvent(SURVIVAL_ACTION_EVENT, { detail: protoAction }));
+    expect(ctrl.getSnapshot().survival.respawnCount).toBe(beforeRespawns);
+
+    // Perform a valid forage action -> pack & progress both persist into customStorage (not only global localStorage)
+    const forageOut = ctrl.performFieldAction('forage');
+    expect(forageOut.ok).toBe(true);
+    expect([...writes.keys()].some((k) => k.startsWith('arcward.survival.v1.'))).toBe(true);
+    expect([...writes.keys()].some((k) => k.startsWith('arcward.survival.progress.v1.'))).toBe(
+      true,
+    );
+
+    ctrl.stop();
+  });
 });

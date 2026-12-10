@@ -15,6 +15,8 @@ export const PHOTO_STUDIO_CONTEXT_EVENTS = [
 
 /** Transient wildlife calls stay stamped for 30 s so postcards reflect fresh local sightings. */
 export const PHOTO_STUDIO_FAUNA_TTL_MS = 30_000;
+/** Maximum sanitized character length for dynamic labels extracted from live context events. */
+export const MAX_PHOTO_STUDIO_CONTEXT_LABEL_CHARS = 64;
 
 export type PhotoStudioContextKind = 'shelter' | 'fauna' | 'flight';
 
@@ -40,14 +42,46 @@ function asRecord(raw: unknown): Record<string, unknown> | null {
   return raw as Record<string, unknown>;
 }
 
-function readFinite(v: unknown): number | null {
+function readOwn(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function readOwnBool(rec: Record<string, unknown>, key: string): boolean | null {
+  const v = readOwn(rec, key);
+  return typeof v === 'boolean' ? v : null;
+}
+
+function readOwnFinite(rec: Record<string, unknown>, key: string): number | null {
+  const v = readOwn(rec, key);
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-function readString(v: unknown): string | null {
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
+export function sanitizePhotoStudioContextLabel(
+  v: unknown,
+  maxLen: number = MAX_PHOTO_STUDIO_CONTEXT_LABEL_CHARS,
+): string | null {
   if (typeof v !== 'string') return null;
-  const trimmed = v.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  let cleaned = '';
+  for (let i = 0; i < v.length; i++) {
+    const code = v.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += ' ';
+    } else {
+      cleaned += v[i];
+    }
+  }
+  const normalized = cleaned.replace(/\s+/g, ' ').trim();
+  if (normalized.length === 0) return null;
+  return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
+}
+
+function readOwnString(
+  rec: Record<string, unknown>,
+  key: string,
+  maxLen: number = MAX_PHOTO_STUDIO_CONTEXT_LABEL_CHARS,
+): string | null {
+  return sanitizePhotoStudioContextLabel(readOwn(rec, key), maxLen);
 }
 
 function formatSlug(slug: string): string {
@@ -75,13 +109,16 @@ export function parsePhotoStudioContextEvent(
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
 
   if (eventType === PHOTO_STUDIO_SHELTER_EVENT) {
+    const boolEnclosed = readOwnBool(rec, 'enclosed');
     const rawFactor =
-      readFinite(rec.enclosureFactor) ??
-      readFinite(rec.enclosure) ??
-      (typeof rec.enclosed === 'boolean' ? (rec.enclosed ? 1 : 0) : null);
-    const warm = (readFinite(rec.hearthWarmth) ?? 0) >= 0.25 || rec.hearthActive === true;
-    if (rawFactor === null && !warm && typeof rec.enclosed !== 'boolean') return null;
-    const enclosed = rec.enclosed === true || (rawFactor ?? 0) >= 0.4;
+      readOwnFinite(rec, 'enclosureFactor') ??
+      readOwnFinite(rec, 'enclosure') ??
+      (boolEnclosed !== null ? (boolEnclosed ? 1 : 0) : null);
+    const warm =
+      (readOwnFinite(rec, 'hearthWarmth') ?? 0) >= 0.25 ||
+      readOwnBool(rec, 'hearthActive') === true;
+    if (rawFactor === null && !warm && boolEnclosed === null) return null;
+    const enclosed = boolEnclosed === true || (rawFactor ?? 0) >= 0.4;
     if (!enclosed && !warm) {
       return { action: 'clear', kind: 'shelter' };
     }
@@ -98,11 +135,11 @@ export function parsePhotoStudioContextEvent(
 
   if (eventType === PHOTO_STUDIO_FAUNA_EVENT) {
     const rawSpecies =
-      readString(rec.speciesName) ??
-      readString(rec.species) ??
-      readString(rec.speciesId) ??
-      readString(rec.label);
-    const callKind = readString(rec.callKind) ?? readString(rec.vocalisation);
+      readOwnString(rec, 'speciesName') ??
+      readOwnString(rec, 'species') ??
+      readOwnString(rec, 'speciesId') ??
+      readOwnString(rec, 'label');
+    const callKind = readOwnString(rec, 'callKind') ?? readOwnString(rec, 'vocalisation');
     if (!rawSpecies && !callKind) return null;
     const speciesLabel = rawSpecies ? formatSlug(rawSpecies) : 'Wildlife';
     return {
@@ -117,11 +154,11 @@ export function parsePhotoStudioContextEvent(
   }
 
   if (eventType === PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT) {
-    const regime = (readString(rec.regime) ?? '').toLowerCase();
-    const rcsAuthority = readFinite(rec.rcsAuthority) ?? 0;
-    const handoffReady = rec.orbitalHandoffReady === true;
-    const overWindow = rec.overOptionBWindow === true;
-    const ceilingExceeded = rec.ceilingExceeded === true;
+    const regime = (readOwnString(rec, 'regime') ?? '').toLowerCase();
+    const rcsAuthority = readOwnFinite(rec, 'rcsAuthority') ?? 0;
+    const handoffReady = readOwnBool(rec, 'orbitalHandoffReady') === true;
+    const overWindow = readOwnBool(rec, 'overOptionBWindow') === true;
+    const ceilingExceeded = readOwnBool(rec, 'ceilingExceeded') === true;
 
     let badge: string | null = null;
     if (handoffReady || regime === 'orbital-handoff' || regime === 'orbital') {
@@ -191,7 +228,11 @@ export function applyPhotoStudioContextUpdate(
   if (update.action === 'set') {
     live.push(update.tag);
   }
-  live.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
+  live.sort((a, b) => {
+    const orderA = Object.hasOwn(KIND_ORDER, a.kind) ? KIND_ORDER[a.kind] : 99;
+    const orderB = Object.hasOwn(KIND_ORDER, b.kind) ? KIND_ORDER[b.kind] : 99;
+    return orderA - orderB;
+  });
   return live;
 }
 

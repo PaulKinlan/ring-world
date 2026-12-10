@@ -2,15 +2,17 @@ import { type FrameContext, PASS_ORDER, type RingPos, TILE_BASE_M } from '@arcwa
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
-import createArtifactsPass, {
+import * as localPassModule from './pass.ts';
+import createArtifactsPassDefault, {
   ARTIFACTS_HDR_CAP,
   ARTIFACTS_PASS_ORDER,
   ARTIFACTS_SHADER_F16_WGSL,
   ARTIFACTS_SHADER_WGSL,
   ArtifactsPass,
   buildArtifactsShaderWgsl,
+  createArtifactsPass,
   flag,
 } from './pass.ts';
 import {
@@ -23,6 +25,7 @@ import {
   ARTIFACT_VERTEX_FLOATS,
   ARTIFACT_VISUAL_KINDS,
   type ArtifactRenderItem,
+  artifactsOneillBandPairCount,
   buildArtifactMesh,
   createArtifactPackResult,
   createArtifactPackScratch,
@@ -125,7 +128,7 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
     expect(ARTIFACTS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.groundcover);
     expect(ARTIFACTS_PASS_ORDER).toBeLessThan(PASS_ORDER.sceneCopy);
 
-    const all = discoverPasses();
+    const all = [{ id: 'artifacts', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'artifacts');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(PHYSICAL_ARTIFACTS_FLAG);
@@ -134,7 +137,7 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
       enabledPasses(all, new Set([PHYSICAL_ARTIFACTS_FLAG])).some((p) => p.id === 'artifacts'),
     ).toBe(true);
 
-    const instance = createArtifactsPass();
+    const instance = createArtifactsPassDefault();
     expect(instance).toBeInstanceOf(ArtifactsPass);
     expect(instance.order).toBe(252);
   });
@@ -421,5 +424,142 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
     await initP;
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     expect(pass.usingF16).toBe(false);
+  });
+
+  it('normalizes defaulted Option B oneill-banded-v1, promotes f32 NaN-safe HDR cap & f16 clamps, guards hasReadOnlyDepth coalescing, and uploads 0 bytes on steady-state reducedMotion', async () => {
+    for (const src of [ARTIFACTS_SHADER_WGSL, ARTIFACTS_SHADER_F16_WGSL]) {
+      expect(src).toContain('const ARTIFACT_HDR_CAP: f32 = 2.4;');
+      expect(src).toContain('fn clampArtifactHdr(rgb: vec3<f32>) -> vec3<f32>');
+      expect(src).toContain('vec3<f32>(1e20)');
+      expect(src).toContain('vec3<f32>(64.0)');
+      expect(src).toContain('frame.sunDir.w >= 0.0');
+      expect(src).toContain('frame.sunColor.rgb >= vec3<f32>(0.0)');
+    }
+
+    const base = debugRing();
+    const defaultedOptionB = {
+      ...buildOneillCylinderRingSpec(base, 'island-three-banded', { bands: 6 }),
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const nanOptionB = { ...defaultedOptionB, bands: Number.NaN } as unknown as typeof base;
+    const optionA = { ...defaultedOptionB, bands: 1 };
+
+    expect(artifactsOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(artifactsOneillBandPairCount(nanOptionB)).toBe(3);
+    expect(artifactsOneillBandPairCount(optionA)).toBe(0);
+    expect(artifactsOneillBandPairCount(base)).toBe(0);
+
+    const c = defaultedOptionB.circumferenceM;
+    const landPos: RingPos = { ts0: 0, s: c * 0.08, u: 0, h: 0 };
+    const glassAbsS = c * 0.25;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    const wrappedGlassPos: RingPos = {
+      ts0: glassTs0,
+      s: glassAbsS - glassTs0 * TILE_BASE_M,
+      u: 0,
+      h: 2,
+    };
+    expect(isArtifactInOneillWindow(defaultedOptionB, landPos)).toBe(false);
+    expect(isArtifactInOneillWindow(defaultedOptionB, wrappedGlassPos)).toBe(true);
+    expect(isArtifactInOneillWindow(nanOptionB, wrappedGlassPos)).toBe(true);
+    expect(isArtifactInOneillWindow(optionA, wrappedGlassPos)).toBe(false);
+
+    const scratch = createArtifactPackScratch(MAX_VISIBLE_ARTIFACTS);
+    const out = createArtifactPackResult();
+    const kept = packVisibleArtifactsInto(
+      [
+        { kind: 'bottle', pos: landPos },
+        { kind: 'relic', pos: wrappedGlassPos },
+      ],
+      landPos,
+      c,
+      scratch,
+      c,
+      defaultedOptionB,
+      out,
+    );
+    expect(kept).toBe(1);
+    expect(out.filteredOptionBCount).toBe(1);
+
+    // Named options factory + hasReadOnlyDepth coalescing guard + 0-byte reducedMotion upload skip.
+    const { device, writeCalls } = makeFakeDevice({ hasF16: true });
+    const pass = createArtifactsPass({ reducedMotion: true, drawDistanceM: 180 });
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(device, base);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    pass.setArtifacts([
+      { kind: 'chime', pos: { ts0: 0, s: 12, u: 0, h: 1 }, material: 'brass', scaleMode: 'dorian' },
+    ]);
+
+    const rpMock = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+      end: vi.fn(),
+    };
+    const roSharedMock = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed: vi.fn(),
+    };
+    const ctx = {
+      encoder: { beginRenderPass: vi.fn(() => rpMock) },
+      colorView: { label: 'color' },
+      depthView: { label: 'depth' },
+      frameUniforms: { label: 'frame-u' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring: base,
+      view: {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.1,
+        timeS: 10,
+        tileBaseM: TILE_BASE_M,
+      },
+      // Read-only depth sharedColorPass must NOT be coalesced because ArtifactsPass writes depth!
+      sharedColorPass: { encoder: roSharedMock, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.encode(ctx);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(roSharedMock.drawIndexed).not.toHaveBeenCalled();
+    expect(rpMock.drawIndexed).toHaveBeenCalledTimes(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(pass.stats.lastUploadedBytes).toBe(pass.lastUploadedBytes);
+    const writesAfterFirst = writeCalls.length;
+
+    // Second frame with advancing timeS under reducedMotion === true uploads 0 bytes!
+    pass.encode({ ...ctx, timeS: 80 } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeCalls.length).toBe(writesAfterFirst);
+
+    // Turning reducedMotion off immediately resumes params upload.
+    pass.setReducedMotion(false);
+    pass.encode({ ...ctx, timeS: 81 } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeCalls.length).toBe(writesAfterFirst + 1);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

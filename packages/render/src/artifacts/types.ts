@@ -2,7 +2,7 @@
 // zero-alloc camera-relative packer, and procedural CW-wound 3D geometry for M4 Physical Artifacts
 // (`?flags=physical-artifacts`, unused order 252 = PASS_ORDER.groundcover + 12, Refs #194).
 import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 
 /** Canonical URL flag gating physical world artifacts (`?flags=physical-artifacts`, #194). */
 export const PHYSICAL_ARTIFACTS_FLAG = 'physical-artifacts';
@@ -146,13 +146,45 @@ export function createArtifactPackResult(): ArtifactPackResult {
 }
 
 /**
- * Returns `true` when `pos` falls inside an O'Neill Option B transparent window panel
- * (normalizing even `6` and odd `3` band configurations to `3L + 3W` with a `1.5%` seam margin)
- * so physical artifacts never float on glass strips.
+ * Returns the Option B `(land + window)` strip-pair count for a closed O'Neill cylinder,
+ * normalizing omitted/non-finite `bands` on `ends === 'caps' && generator === 'oneill-banded-v1'`
+ * to `3` pairs (`0` for Option A `bands <= 1` or open rings).
  */
-export function isArtifactInOneillWindow(ring: RingSpec | null | undefined, pos: RingPos): boolean {
+export function artifactsOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  if (
+    (rawBands === undefined || (typeof rawBands === 'number' && !Number.isFinite(rawBands))) &&
+    ring.generator === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isOneillWindowNorm(uNorm: number, pairs: number): boolean {
+  return floorMod(floorMod(uNorm, 1) * pairs, 1) >= 0.5;
+}
+
+/**
+ * Returns `true` when `pos` falls inside an O'Neill Option B transparent window panel
+ * (normalizing even `6`, odd `3`, and defaulted omitted/non-finite `bands` on `oneill-banded-v1`
+ * to `3L + 3W` with a `1.5%` seam margin) so physical artifacts never float on glass strips.
+ */
+export function isArtifactInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: RingPos,
+): boolean {
   if (!ring || typeof ring !== 'object') return false;
-  const pairs = windowBandPairCount(ring);
+  const pairs = artifactsOneillBandPairCount(ring);
   if (pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return false;
@@ -160,9 +192,9 @@ export function isArtifactInOneillWindow(ring: RingSpec | null | undefined, pos:
   if (!Number.isFinite(rawS)) return false;
   const uNorm = floorMod(rawS, circ) / circ;
   return (
-    isOneillWindowStrip(ring, uNorm) ||
-    isOneillWindowStrip(ring, floorMod(uNorm - ONEILL_WINDOW_SEAM_MARGIN, 1)) ||
-    isOneillWindowStrip(ring, floorMod(uNorm + ONEILL_WINDOW_SEAM_MARGIN, 1))
+    isOneillWindowNorm(uNorm, pairs) ||
+    isOneillWindowNorm(uNorm - ONEILL_WINDOW_SEAM_MARGIN, pairs) ||
+    isOneillWindowNorm(uNorm + ONEILL_WINDOW_SEAM_MARGIN, pairs)
   );
 }
 
@@ -225,7 +257,7 @@ export function packVisibleArtifactsInto(
   const cap = scratch.maxInstances;
   const distSqArr = scratch.distSq;
   const idxArr = scratch.indexOrder;
-  const checkWindow = Boolean(ring && windowBandPairCount(ring) > 0);
+  const checkWindow = artifactsOneillBandPairCount(ring) > 0;
   const circ =
     Number.isFinite(ringCircumferenceM) && ringCircumferenceM > 0 ? ringCircumferenceM : 1;
 

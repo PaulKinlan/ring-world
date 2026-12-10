@@ -26,15 +26,29 @@ struct VsOut {
   @location(0) rawDir: vec3<f32>,
 }
 
+// Metal-3-fast-math-safe ordered-comparison HDR cap preserving emerald/cyan/gold dispersion hue.
+fn clampGreenFlashHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.42, maxHdr, maxHdr > 0.0 && maxHdr <= 2.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 1e20), rgb.r > 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 1e20), rgb.g > 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 1e20), rgb.b > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > cap) {
+    return clean * (cap / max(peak, 1e-6));
+  }
+  return clean;
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   // Retain VS depthTex dimensions check on all variants so Metal 3 keeps readOnlyDepth scheduling hazard-free.
   let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
   let depthMissing = depthDims.x <= 0 || depthDims.y <= 0;
-  let outZ = select(select(0.0, 1e-6, GF_HW_DEPTH), 2.0, depthMissing);
+  let outZ = select(0.0, 1e-6, GF_HW_DEPTH);
   var out: VsOut;
-  if (depthMissing || gf.params.x <= 1e-4) {
-    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  if (depthMissing || !(gf.params.x > 1e-4) || !(gf.params.x <= 4.0)) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.rawDir = gf.camFwd.xyz;
     return out;
   }
@@ -73,7 +87,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let rawBy0 = max(-1.0, minY - 0.04);
     let rawBy1 = min(1.0, maxY + 0.04);
     if (rawBx0 >= rawBx1 || rawBy0 >= rawBy1) {
-      out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
       out.rawDir = gf.camFwd.xyz;
       return out;
     }
@@ -111,7 +125,11 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   // Reconstruct unit view ray in Arcward left-handed camera-local frame.
-  let ray = normalize(in.rawDir);
+  let dirLen2 = dot(in.rawDir, in.rawDir);
+  if (!(dirLen2 > 1e-8) || !(dirLen2 <= 1e20)) {
+    return vec4<f32>(0.0);
+  }
+  let ray = in.rawDir * inverseSqrt(dirLen2);
 
   // Fast horizon band early-out BEFORE reading `depthTex`.
   let absZ = abs(ray.z);
@@ -190,7 +208,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   let combined16 =
     (emeraldCol * emeraldAmp + cyanCol * cyanAmp + goldCol * goldAmp) *
-    (gf_f(gf.params.x) * windowFade);
-  let maxH = gf_vec3(gf_f(gf.params.w));
-  return vec4<f32>(vec3<f32>(min(max(combined16, gf_vec3(gf_f(0.0))), maxH)), 0.0);
+    (gf_f(clamp(gf.params.x, 0.0, 2.0)) * windowFade);
+  return vec4<f32>(clampGreenFlashHdr(vec3<f32>(combined16), gf.params.w), 0.0);
 }

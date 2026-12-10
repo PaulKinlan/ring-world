@@ -8,14 +8,40 @@
 // hashes & coordinates stay f32; fragment catchlight, sheen, tint & HDR cap use wf16 / wvec3.
 // Zero pow(), zero fragment derivatives (`dpdx`/`dpdy`/`fwidth`), dynamic-res safe via `textureDimensions(depthTex)`.
 
+const WEATHER_HDR_CAP_F32: f32 = 1.6;
 const WEATHER_HDR_CAP: wf16 = wf16(1.6);
 
+fn wxSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let lenSq = dot(v, v);
+  let ok = lenSq > 1e-12 && lenSq <= 1e20;
+  return select(fallback, v * inverseSqrt(max(lenSq, 1e-12)), ok);
+}
+
+fn wxSafeF16Vec3(v: vec3<f32>) -> wvec3 {
+  let okX = v.x >= -65504.0 && v.x <= 65504.0;
+  let okY = v.y >= -65504.0 && v.y <= 65504.0;
+  let okZ = v.z >= -65504.0 && v.z <= 65504.0;
+  let safe = vec3<f32>(
+    select(0.0, clamp(v.x, -65504.0, 65504.0), okX),
+    select(0.0, clamp(v.y, -65504.0, 65504.0), okY),
+    select(0.0, clamp(v.z, -65504.0, 65504.0), okZ),
+  );
+  return wvec3(safe);
+}
+
 fn clampWeatherHdr(rgb: wvec3) -> wvec3 {
-  let peak = max(rgb.x, max(rgb.y, rgb.z));
-  if (peak > WEATHER_HDR_CAP) {
-    return rgb * (WEATHER_HDR_CAP / peak);
-  }
-  return max(rgb, wvec3(wf16(0.0)));
+  let c = vec3<f32>(rgb);
+  let okR = c.r >= 0.0 && c.r <= 1e20;
+  let okG = c.g >= 0.0 && c.g <= 1e20;
+  let okB = c.b >= 0.0 && c.b <= 1e20;
+  let safeRgb = vec3<f32>(
+    select(0.0, c.r, okR),
+    select(0.0, c.g, okG),
+    select(0.0, c.b, okB),
+  );
+  let peak = max(safeRgb.r, max(safeRgb.g, safeRgb.b));
+  let scale = select(1.0, WEATHER_HDR_CAP_F32 / max(peak, 1e-6), peak > WEATHER_HDR_CAP_F32);
+  return wvec3(safeRgb * scale);
 }
 
 // Pipeline specialization overrides: default W_USE_SPEC = false reads runtime uniforms
@@ -200,9 +226,9 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
 
   var outRgb = wvec3(wf16(0.0));
   var outAlpha = wf16(0.0);
-  let tintH = wvec3(wu.tint.xyz);
+  let tintH = wxSafeF16Vec3(wu.tint.xyz);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let starColH = wvec3(max(frame.sunColor.rgb, vec3<f32>(0.25, 0.25, 0.25)));
+  let starColH = wxSafeF16Vec3(max(frame.sunColor.rgb, vec3<f32>(0.25, 0.25, 0.25)));
 
   // 0. World-coupled atmospheric storm-front horizon darkening & looming squall curtain.
   if (hasCoupledFront && (!hasSolid || dist > 280.0)) {
@@ -259,13 +285,12 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let gustWave = mix(1.0, 0.84 + 0.16 * sin(t * 1.7 + uv.x * 3.4 - rightWind * 0.08), coupled);
 
     // Power-free star-tinted forward-scatter raindrop & snowflake catchlight (0 at night).
-    let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
-    let sunDirUnit = select(
-      vec3<f32>(0.0, 0.0, 1.0),
-      frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
-      sunLen2 > 1e-8,
+    let sunDirUnit = wxSafeNorm3(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
+    let camViewUnit = wxSafeNorm3(
+      vec3<f32>(wu.coupled.y, wu.coupled.z, sin(wu.coupled.w)),
+      vec3<f32>(1.0, 0.0, 0.0),
     );
-    let fwdCos = clamp(dot(normalize(vec3<f32>(wu.coupled.y, wu.coupled.z, sin(wu.coupled.w))), sunDirUnit), 0.0, 1.0);
+    let fwdCos = clamp(dot(camViewUnit, sunDirUnit), 0.0, 1.0);
     let fwd2 = fwdCos * fwdCos;
     let starCatchlight = wf16((0.12 + 0.34 * fwd2 * fwd2) * sunVis);
 
@@ -335,5 +360,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     }
   }
 
-  return vec4<f32>(vec3<f32>(clampWeatherHdr(outRgb)), clamp(f32(outAlpha), 0.0, 0.85));
+  let rawAlpha = f32(outAlpha);
+  let safeAlpha = select(0.0, clamp(rawAlpha, 0.0, 0.85), rawAlpha >= 0.0 && rawAlpha <= 1e20);
+  return vec4<f32>(vec3<f32>(clampWeatherHdr(outRgb)), safeAlpha);
 }

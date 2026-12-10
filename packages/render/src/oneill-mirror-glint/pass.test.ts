@@ -2,12 +2,14 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createOneillMirrorGlintScratch,
+  oneillMirrorGlintBandPairCount,
   oneillMirrorWindowMask,
   packOneillMirrorGlintInto,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createOneillMirrorGlintPass,
   flag,
@@ -15,7 +17,11 @@ import {
   ONEILL_MIRROR_GLINT_SHADER_F16_WGSL,
   ONEILL_MIRROR_GLINT_SHADER_WGSL,
 } from './pass.ts';
-import { ONEILL_MIRROR_GLINT_MAX_HDR, ONEILL_MIRROR_GLINT_UNIFORM_FLOATS } from './types.ts';
+import {
+  ONEILL_MIRROR_GLINT_MAX_HDR,
+  ONEILL_MIRROR_GLINT_UNIFORM_BYTES,
+  ONEILL_MIRROR_GLINT_UNIFORM_FLOATS,
+} from './types.ts';
 
 function islandThreeRing(bands: 1 | 3 | 6, overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -213,7 +219,9 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(flag).toBe('oneill-mirror-glint');
     expect(ONEILL_MIRROR_GLINT_PASS_ORDER).toBe(371);
 
-    const discovered = discoverPasses();
+    const discovered = [
+      { id: 'oneill-mirror-glint', module: localPassModule },
+    ] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'oneill-mirror-glint')).toBe(false);
 
@@ -500,5 +508,110 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
       `[oneill-mirror-glint] packOneillMirrorGlintInto normalised=${(perFrameMs * 1e6).toFixed(1)} ns/frame (${perFrameMs.toFixed(5)} ms)`,
     );
     expect(perFrameMs).toBeLessThan(0.5);
+  });
+
+  it('activates defaulted Option B 3L+3W, uses f32 NaN-safe HDR cap, coalesces without standalone views, and uploads 0 B on steady-state reducedMotion', async () => {
+    const baseOptB = islandThreeRing(6);
+    const defaultedOptB = {
+      ...baseOptB,
+      ends: 'caps' as const,
+      generator: ' ONEILL-BANDED-V1 ',
+      bands: undefined,
+    } as unknown as RingSpec;
+    const nanBandsOptB = { ...defaultedOptB, bands: Number.NaN } as unknown as RingSpec;
+    const explicitOptA = { ...defaultedOptB, bands: 1 } as unknown as RingSpec;
+
+    expect(oneillMirrorGlintBandPairCount(defaultedOptB)).toBe(3);
+    expect(oneillMirrorGlintBandPairCount(nanBandsOptB)).toBe(3);
+    expect(oneillMirrorGlintBandPairCount(explicitOptA)).toBe(0);
+    expect(oneillMirrorGlintBandPairCount(debugRing())).toBe(0);
+
+    const scratch = createOneillMirrorGlintScratch();
+    const out = new Float32Array(ONEILL_MIRROR_GLINT_UNIFORM_FLOATS);
+    const packed = packOneillMirrorGlintInto(
+      defaultedOptB,
+      baseView(),
+      42,
+      1920,
+      1080,
+      false,
+      { sunElevRad: 0.45 },
+      scratch,
+      out,
+    );
+    expect(packed.active).toBe(true);
+    expect(packed.bandPairs).toBe(3);
+
+    for (const src of [ONEILL_MIRROR_GLINT_SHADER_WGSL, ONEILL_MIRROR_GLINT_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn clampMirrorGlintHdr(');
+      expect(src).toContain('let mirrorRgbSafe = clamp(');
+      expect(src).toContain('let mullionRgbSafe = clamp(');
+    }
+
+    let writeCalls = 0;
+    const mock = makeMockDevice({ hasF16: true });
+    const origWrite = mock.device.queue.writeBuffer.bind(mock.device.queue);
+    mock.device.queue.writeBuffer = (...args: Parameters<GPUQueue['writeBuffer']>) => {
+      writeCalls++;
+      return origWrite(...args);
+    };
+
+    const pass = createOneillMirrorGlintPass({ reducedMotion: true });
+    await pass.init(mock.device, defaultedOptB);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(pass.reducedMotion).toBe(true);
+
+    let sharedDraws = 0;
+    const sharedEnc = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {
+        sharedDraws++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    // Coalesces cleanly into sharedColorPass even when standalone colorView & encoder are omitted!
+    const sharedCtx = {
+      device: mock.device,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: baseView(),
+      ring: defaultedOptB,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.encode(sharedCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(ONEILL_MIRROR_GLINT_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    // Frame 2 under reducedMotion with large advancing timeS draws with 0 bytes uploaded!
+    pass.encode({ ...sharedCtx, timeS: 40_000 } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
+    expect(sharedDraws).toBe(2);
+
+    // Turning reducedMotion off at daytime immediately resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({ ...sharedCtx, timeS: 20 } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBe(ONEILL_MIRROR_GLINT_UNIFORM_BYTES);
+    expect(writeCalls).toBe(2);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

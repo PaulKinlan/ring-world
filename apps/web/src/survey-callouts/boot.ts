@@ -5,9 +5,11 @@
 import {
   type AtlasEntry,
   deltaPosS,
+  floorMod,
   type RingPos,
   type RingSpec,
   type SurveyResult,
+  TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -25,6 +27,9 @@ import {
 import type { App } from '../app.ts';
 
 const DEDUPE_RADIUS_M = 25;
+
+/** Maximum number of atlas entries retained for survey callout pin resolution. */
+export const MAX_SURVEY_ATLAS_ENTRIES = 4_096;
 
 export interface SurveyCalloutsController {
   isVisible(): boolean;
@@ -68,11 +73,84 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
     pos !== null &&
     pos !== undefined &&
     typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    Object.hasOwn(pos, 'ts0') &&
+    Object.hasOwn(pos, 's') &&
+    Object.hasOwn(pos, 'u') &&
+    Object.hasOwn(pos, 'h') &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
     Number.isFinite(pos.h)
   );
+}
+
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
+export function wrapSurveyCalloutAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+  const sPart = s % circumferenceM;
+  const w = floorMod(tsPart + sPart, circumferenceM);
+  return !Number.isFinite(w) || w === 0 ? 0 : w;
+}
+
+function safeSurveyDeltaS(a: RingPos, b: RingPos, circ: number): number {
+  try {
+    const ds = deltaPosS(a, b, circ);
+    if (Number.isFinite(ds)) return ds;
+  } catch {
+    // Fall through to overflow-safe modular wrap.
+  }
+  if (!Number.isFinite(circ) || circ <= 0) return Number.NaN;
+  const sa = wrapSurveyCalloutAbsS(a, circ);
+  const sb = wrapSurveyCalloutAbsS(b, circ);
+  let d = floorMod(sb - sa, circ);
+  if (d > circ * 0.5) d -= circ;
+  return d;
 }
 
 function isFiniteLook(
@@ -98,15 +176,21 @@ function safeRun(fn: (() => void) | undefined): void {
  */
 export function shouldIgnoreSurveyCalloutsHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  const pathTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
-  if (
-    isEditableTarget(pathTarget ?? null) ||
-    isEditableTarget(e.target) ||
-    isEditableTarget(doc.activeElement)
-  ) {
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (isEditableTarget(node)) return true;
+        }
+      }
+    } catch {
+      // Ignore composedPath errors on synthetic events.
+    }
+  }
+  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) {
     return true;
   }
   if (typeof doc.querySelector === 'function') {
@@ -114,11 +198,15 @@ export function shouldIgnoreSurveyCalloutsHotkey(e: KeyboardEvent, doc: Document
       if (doc.querySelector('dialog[open]') != null) return true;
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
       if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-clean') != null) return true;
     } catch {
       // Ignore querySelector errors on stub documents.
     }
   }
-  if (doc.documentElement?.classList?.contains('aw-clean')) {
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    doc.body?.classList?.contains('aw-clean')
+  ) {
     return true;
   }
   return false;
@@ -127,7 +215,7 @@ export function shouldIgnoreSurveyCalloutsHotkey(e: KeyboardEvent, doc: Document
 function sameSpot(spec: RingSpec, a: RingPos, b: RingPos): boolean {
   if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
   if (!isFinitePos(a) || !isFinitePos(b)) return false;
-  const ds = deltaPosS(a, b, spec.circumferenceM);
+  const ds = safeSurveyDeltaS(a, b, spec.circumferenceM);
   const du = b.u - a.u;
   if (!Number.isFinite(ds) || !Number.isFinite(du)) return false;
   return Math.hypot(ds, du) <= DEDUPE_RADIUS_M;
@@ -141,10 +229,13 @@ export function attachSurveyCallouts(
   app: Pick<App, 'spec' | 'sim' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachSurveyCalloutsOptions = {},
 ): SurveyCalloutsController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachSurveyCalloutsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
 
-  let spec: RingSpec | undefined = app.spec;
+  const safeApp = app && typeof app === 'object' && !Array.isArray(app) ? app : null;
+  let spec: RingSpec | undefined = safeApp?.spec;
   let visible = true;
   let stopped = false;
   let nextPinSeq = 1;
@@ -155,14 +246,14 @@ export function attachSurveyCallouts(
     if (stopped || !out || typeof out !== 'object') return false;
     let live: ReturnType<App['readLiveView']> = null;
     try {
-      live = app.readLiveView?.() ?? null;
+      live = safeApp?.readLiveView?.() ?? null;
     } catch {
       live = null;
     }
     let cur: ReturnType<NonNullable<App['readCurrentView']>> = null;
     if (!live) {
       try {
-        cur = app.readCurrentView?.() ?? null;
+        cur = safeApp?.readCurrentView?.() ?? null;
       } catch {
         cur = null;
       }
@@ -203,102 +294,130 @@ export function attachSurveyCallouts(
     safeRun(() => doc.dispatchEvent(new CustomEvent(SURVEY_CALLOUTS_EVENT, { detail })));
   };
 
-  if (doc?.documentElement?.dataset) {
-    doc.documentElement.dataset[SURVEY_CALLOUTS_DATASET_KEY] = '1';
-  }
+  safeRun(() => {
+    if (doc?.documentElement?.dataset) {
+      doc.documentElement.dataset[SURVEY_CALLOUTS_DATASET_KEY] = '1';
+    }
+  });
   dispatch(true);
 
   const onReady = () => {
     if (stopped) return;
     dispatch(true);
   };
-  doc?.addEventListener(SURVEY_CALLOUTS_READY_EVENT, onReady);
+  safeRun(() => doc?.addEventListener(SURVEY_CALLOUTS_READY_EVENT, onReady));
 
-  const offAtlas = app.sim?.on('atlas', (m) => {
-    if (stopped) return;
-    const entries = m?.snapshot?.entries;
-    atlasEntries = Array.isArray(entries) ? entries : [];
+  let offAtlas: (() => void) | undefined;
+  safeRun(() => {
+    offAtlas = safeApp?.sim?.on('atlas', (m) => {
+      if (stopped || !m || typeof m !== 'object' || Array.isArray(m)) return;
+      if (!Object.hasOwn(m, 'snapshot')) return;
+      const snap = m.snapshot;
+      const entries =
+        snap && typeof snap === 'object' && !Array.isArray(snap) && Object.hasOwn(snap, 'entries')
+          ? snap.entries
+          : null;
+      atlasEntries = Array.isArray(entries)
+        ? entries.length > MAX_SURVEY_ATLAS_ENTRIES
+          ? entries.slice(0, MAX_SURVEY_ATLAS_ENTRIES)
+          : entries
+        : [];
+    });
   });
 
-  const offSurvey = app.sim?.on('survey', (msg) => {
-    if (stopped || !spec || !msg || typeof msg !== 'object') return;
-    if (
-      !Number.isFinite(spec.radiusM) ||
-      spec.radiusM <= 0 ||
-      !Number.isFinite(spec.circumferenceM) ||
-      spec.circumferenceM <= 0
-    ) {
-      return;
-    }
-    const survey: SurveyResult = msg;
-    let live: ReturnType<App['readLiveView']> = null;
-    try {
-      live = app.readLiveView?.() ?? null;
-    } catch {
-      live = null;
-    }
-    let cur: ReturnType<NonNullable<App['readCurrentView']>> = null;
-    if (!live) {
-      try {
-        cur = app.readCurrentView?.() ?? null;
-      } catch {
-        cur = null;
+  let offSurvey: (() => void) | undefined;
+  safeRun(() => {
+    offSurvey = safeApp?.sim?.on('survey', (msg) => {
+      if (stopped || !spec || !msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+      if (!Object.hasOwn(msg, 'kind')) return;
+      if (
+        !Number.isFinite(spec.radiusM) ||
+        spec.radiusM <= 0 ||
+        !Number.isFinite(spec.circumferenceM) ||
+        spec.circumferenceM <= 0
+      ) {
+        return;
       }
-    }
-    const poseSrc = live ?? cur;
-    const pose =
-      poseSrc && isFinitePos(poseSrc.pos) && isFiniteLook(poseSrc.look)
-        ? {
-            pos: poseSrc.pos,
-            yaw: poseSrc.look[0],
-            pitch: poseSrc.look[1],
-          }
-        : null;
+      const survey: SurveyResult = msg;
+      let live: ReturnType<App['readLiveView']> = null;
+      try {
+        live = safeApp?.readLiveView?.() ?? null;
+      } catch {
+        live = null;
+      }
+      let cur: ReturnType<NonNullable<App['readCurrentView']>> = null;
+      if (!live) {
+        try {
+          cur = safeApp?.readCurrentView?.() ?? null;
+        } catch {
+          cur = null;
+        }
+      }
+      const poseSrc = live ?? cur;
+      const pose =
+        poseSrc && isFinitePos(poseSrc.pos) && isFiniteLook(poseSrc.look)
+          ? {
+              pos: poseSrc.pos,
+              yaw: poseSrc.look[0],
+              pitch: poseSrc.look[1],
+            }
+          : null;
 
-    let hitPos: RingPos | null = null;
-    try {
-      hitPos = resolveSurveyCalloutPos(
-        survey,
-        atlasEntries,
-        pose,
-        spec.radiusM,
-        spec.circumferenceM,
-      );
-    } catch {
-      hitPos = null;
-    }
-    if (!isFinitePos(hitPos)) return;
+      let hitPos: RingPos | null = null;
+      try {
+        hitPos = resolveSurveyCalloutPos(
+          survey,
+          atlasEntries,
+          pose,
+          spec.radiusM,
+          spec.circumferenceM,
+        );
+      } catch {
+        hitPos = null;
+      }
+      if (!isFinitePos(hitPos)) return;
 
-    const id = `sc-${nextPinSeq++}`;
-    let nextPrimary: SurveyCalloutPin;
-    try {
-      nextPrimary = buildSurveyCalloutPin(survey, hitPos, true, id);
-    } catch {
-      return;
-    }
-    const activeSpec = spec;
-    const kept: SurveyCalloutPin[] = [nextPrimary];
-    for (let i = 0; i < pins.length && kept.length < MAX_SURVEY_CALLOUTS; i++) {
-      const existing = pins[i];
-      if (!existing) continue;
-      if (sameSpot(activeSpec, existing.pos, hitPos)) continue;
-      kept.push(
-        existing.isPrimary || existing.scaleHint !== null
-          ? { ...existing, isPrimary: false, scaleHint: null }
-          : existing,
-      );
-    }
-    pins = kept;
-    dispatch(true);
-    obs.event('ui.survey_callouts.pin', { kind: survey.kind, count: pins.length });
+      const id = `sc-${nextPinSeq++}`;
+      let nextPrimary: SurveyCalloutPin;
+      try {
+        nextPrimary = buildSurveyCalloutPin(survey, hitPos, true, id);
+      } catch {
+        return;
+      }
+      const activeSpec = spec;
+      const kept: SurveyCalloutPin[] = [nextPrimary];
+      for (let i = 0; i < pins.length && kept.length < MAX_SURVEY_CALLOUTS; i++) {
+        const existing = pins[i];
+        if (!existing) continue;
+        if (sameSpot(activeSpec, existing.pos, hitPos)) continue;
+        kept.push(
+          existing.isPrimary || existing.scaleHint !== null
+            ? { ...existing, isPrimary: false, scaleHint: null }
+            : existing,
+        );
+      }
+      pins = kept;
+      dispatch(true);
+      safeRun(() => obs.event('ui.survey_callouts.pin', { kind: survey.kind, count: pins.length }));
+    });
   });
 
-  const offRing = app.onRingChange?.((next) => {
-    if (stopped || !next || typeof next !== 'object' || Array.isArray(next)) return;
-    if (next.spec && typeof next.spec === 'object') spec = next.spec;
-    atlasEntries = [];
-    pins = [];
-    dispatch(true);
+  let offRing: (() => void) | undefined;
+  safeRun(() => {
+    offRing = safeApp?.onRingChange?.((next) => {
+      if (stopped || !next || typeof next !== 'object' || Array.isArray(next)) return;
+      if (
+        Object.hasOwn(next, 'spec') &&
+        next.spec &&
+        typeof next.spec === 'object' &&
+        !Array.isArray(next.spec)
+      ) {
+        spec = next.spec;
+      }
+      atlasEntries = [];
+      pins = [];
+      dispatch(true);
+    });
   });
 
   const setVisible = (next: boolean) => {
@@ -307,7 +426,7 @@ export function attachSurveyCallouts(
     if (clamped === visible) return;
     visible = clamped;
     dispatch(true);
-    obs.event('ui.survey_callouts.toggle', { visible });
+    safeRun(() => obs.event('ui.survey_callouts.toggle', { visible }));
   };
 
   const toggleVisible = (): boolean => {
@@ -321,7 +440,7 @@ export function attachSurveyCallouts(
     e.preventDefault();
     toggleVisible();
   };
-  win?.addEventListener('keydown', onKeyDown);
+  safeRun(() => win?.addEventListener('keydown', onKeyDown));
 
   return {
     isVisible: () => visible,

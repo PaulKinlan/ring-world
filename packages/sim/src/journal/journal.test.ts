@@ -13,6 +13,14 @@ import {
 } from './catalog.ts';
 import { FieldJournalLog } from './log.ts';
 import {
+  isJournalPosOnOptionBWindow,
+  JOURNAL_OPTION_B_WINDOW_MARGIN,
+  normaliseJournalPosSafe,
+  resolveJournalOptionBBandPairs,
+  snapJournalPosToLandStripInto,
+  wrapJournalAbsS,
+} from './option-b.ts';
+import {
   exportWorldJournalSnapshot,
   fieldJournalEnabled,
   getWorldFieldJournal,
@@ -445,5 +453,118 @@ describe('packages/sim/src/journal (#1109)', () => {
 
     const wDegen = makeWorld({ ...ring, circumferenceM: 0 }, [FIELD_JOURNAL_FLAG]);
     expect(getWorldJournalSummary(wDegen)).toBeNull();
+  });
+
+  it('excludes Option B glass bays from province visits, snaps land strips, blocks prototype authors/control-char IDs & inherited snapshot props', () => {
+    const base = makeRing(77);
+    const optionB: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optionBOdd: RingSpec = { ...optionB, bands: 3 };
+    const optionBDefaulted: RingSpec = { ...optionB, bands: undefined };
+    const optionBNaN: RingSpec = { ...optionB, bands: Number.NaN };
+    const optionA: RingSpec = { ...optionB, bands: 1, generator: 'oneill-banded-v1' };
+
+    expect(resolveJournalOptionBBandPairs(optionB)).toBe(3);
+    expect(resolveJournalOptionBBandPairs(optionBOdd)).toBe(3);
+    expect(resolveJournalOptionBBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolveJournalOptionBBandPairs(optionBNaN)).toBe(3);
+    expect(resolveJournalOptionBBandPairs(optionA)).toBe(0);
+    expect(resolveJournalOptionBBandPairs(base)).toBe(0);
+    expect(resolveJournalOptionBBandPairs(null)).toBe(0);
+
+    const C = optionB.circumferenceM;
+    const periodM = C / 3;
+    const landAbsS = periodM * 0.25;
+    const glassAbsS = periodM * 0.75;
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / TILE_BASE_M),
+      s: landAbsS % TILE_BASE_M,
+      u: 0,
+      h: 12,
+    };
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / TILE_BASE_M),
+      s: glassAbsS % TILE_BASE_M,
+      u: 0,
+      h: 12,
+    };
+
+    expect(isJournalPosOnOptionBWindow(optionB, landPos, JOURNAL_OPTION_B_WINDOW_MARGIN)).toBe(
+      false,
+    );
+    expect(isJournalPosOnOptionBWindow(optionB, glassPos)).toBe(true);
+    expect(isJournalPosOnOptionBWindow(optionA, glassPos)).toBe(false);
+
+    const snapped: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(snapJournalPosToLandStripInto(optionB, glassPos, snapped)).toBe(true);
+    expect(isJournalPosOnOptionBWindow(optionB, snapped, JOURNAL_OPTION_B_WINDOW_MARGIN)).toBe(
+      false,
+    );
+    expect(snapJournalPosToLandStripInto(optionB, landPos, snapped)).toBe(false);
+
+    // 1. recordWorldProvinceVisit skips Option B glass bays and logs solid land strips normally.
+    const world = makeWorld(optionB, [FIELD_JOURNAL_FLAG]);
+    expect(recordWorldProvinceVisit(world, 7, glassPos)).toBeNull();
+    expect(getWorldFieldJournal(world)?.hasVisitedProvince(7)).toBe(false);
+    const landOutcome = recordWorldProvinceVisit(world, 7, landPos);
+    expect(landOutcome?.ok).toBe(true);
+    expect(getWorldFieldJournal(world)?.hasVisitedProvince(7)).toBe(true);
+
+    // 2. Prototype-key authors sanitize to 'local', nullish req/filter/world never throw.
+    const protoOutcome = recordWorldJournalEntry(world, {
+      kind: 'survey',
+      pos: landPos,
+      author: '__proto__',
+    });
+    expect(protoOutcome.ok).toBe(true);
+    if (protoOutcome.ok) expect(protoOutcome.entry.author).toBe('local');
+    const ctorOutcome = recordWorldJournalEntry(world, {
+      kind: 'survey',
+      pos: landPos,
+      author: 'Constructor',
+    });
+    expect(ctorOutcome.ok).toBe(true);
+    if (ctorOutcome.ok) expect(ctorOutcome.entry.author).toBe('local');
+    expect(
+      recordWorldJournalEntry(
+        world,
+        null as unknown as Parameters<typeof recordWorldJournalEntry>[1],
+      ).ok,
+    ).toBe(false);
+    expect(getWorldFieldJournal(world)?.queryEntries(null)).toHaveLength(3);
+    expect(fieldJournalEnabled(null)).toBe(false);
+    expect(() => stepFieldJournal(null as unknown as ReturnType<typeof createWorld>)).not.toThrow();
+
+    // 3. Snapshot import rejects control-char entry IDs and inherited prototype envelope/entry props.
+    const log = getWorldFieldJournal(world);
+    if (!log) throw new Error('expected active journal log');
+    const snap = log.exportSnapshot();
+    const copy = new FieldJournalLog(log.ringKey, C);
+    expect(
+      copy.importSnapshot({
+        ...snap,
+        entries: [{ ...snap.entries[0], id: 'j-bad\u0007id' }],
+      }),
+    ).toBe(false);
+    const inheritedSnap = Object.create(snap) as unknown;
+    expect(copy.importSnapshot(inheritedSnap)).toBe(false);
+    const inheritedEntry = Object.create(snap.entries[0] ?? null) as unknown;
+    expect(copy.importSnapshot({ ...snap, entries: [inheritedEntry] })).toBe(false);
+
+    // 4. Overflow-safe wrap preserves exact sub-metre Option B wrap on huge safe-integer ts0.
+    const tilesPerRing = Math.round(C / TILE_BASE_M);
+    const hugeLand: RingPos = {
+      ts0: landPos.ts0 + tilesPerRing * 1_000_000,
+      s: landPos.s,
+      u: 0,
+      h: 12,
+    };
+    expect(Math.abs(wrapJournalAbsS(hugeLand, C) - landAbsS)).toBeLessThan(1e-6);
+    const norm = normaliseJournalPosSafe(hugeLand, C);
+    expect(isJournalPosOnOptionBWindow(optionB, norm)).toBe(false);
   });
 });

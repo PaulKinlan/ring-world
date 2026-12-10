@@ -76,9 +76,10 @@ const runtimes = new WeakMap<World, DiggingState>();
 
 /** True when `?flags=digging` (or an explicit `setWorldDigging(world, true)`) is active. */
 export function diggingEnabled(world: { flags: ReadonlySet<string> }): boolean {
+  if (!world || typeof world !== 'object') return false;
   const rt = runtimes.get(world as World);
   if (rt?.enabledOverride !== undefined) return rt.enabledOverride;
-  return world.flags.has(DIGGING_FLAG);
+  return typeof world.flags?.has === 'function' ? world.flags.has(DIGGING_FLAG) : false;
 }
 
 function defaultFillMaterial(ring: RingSpec | null): MaterialId {
@@ -118,6 +119,7 @@ export function getDiggingState(world: World): DiggingState {
 
 /** Peek existing per-world digging runtime without allocating (for zero-alloc idle ticks). */
 export function peekDiggingState(world: World): DiggingState | undefined {
+  if (!world || typeof world !== 'object') return undefined;
   return runtimes.get(world);
 }
 
@@ -165,6 +167,9 @@ const VALID_KINDS = new Set<DigBrushKind>(['dig', 'fill', 'flatten', 'smooth']);
 /** Updates the active brush tool with safe clamping and foundation-fill blocking. */
 export function setDigBrush(world: World, patch: DigBrushPatch): DigBrushTool {
   const rt = getDiggingState(world);
+  if (!patch || typeof patch !== 'object') {
+    return { ...rt.tool };
+  }
   if (patch.kind !== undefined && VALID_KINDS.has(patch.kind)) {
     rt.tool.kind = patch.kind;
   }

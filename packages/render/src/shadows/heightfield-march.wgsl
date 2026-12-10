@@ -386,7 +386,7 @@ fn march(@builtin(global_invocation_id) id: vec3<u32>) {
     if (up.w > 0.5 && inside(at)) {
       let uv = (at + 0.5) / HF_TEXELS;
       let beyond = textureSampleLevel(liveFar, linearSampler, uv, level + 1, 0.0);
-      let beyondVis = hf(clamp(beyond.r, 0.0, 1.0));
+      let beyondVis = hf(select(1.0, clamp(beyond.r, 0.0, 1.0), beyond.r >= 0.0));
       r.fullVis = f32(hf(r.fullVis) * beyondVis);
       r.farVis = f32(hf(r.farVis) * beyondVis);
       if (beyond.a > 0.01) {
@@ -399,10 +399,12 @@ fn march(@builtin(global_invocation_id) id: vec3<u32>) {
       }
     }
   }
-  textureStore(outShadow, cell, vec4<f32>(r.fullVis, r.darkFull, r.clearFull, r.farVis));
+  let fullVis = select(1.0, clamp(r.fullVis, 0.0, 1.0), r.fullVis >= 0.0);
+  let farVis = select(1.0, clamp(r.farVis, 0.0, 1.0), r.farVis >= 0.0);
+  textureStore(outShadow, cell, vec4<f32>(fullVis, r.darkFull, r.clearFull, farVis));
   textureStore(
     outFar,
     cell,
-    vec4<f32>(r.farVis, r.darkFar, r.clearFar, select(0.0, 1.0, r.hasFar)),
+    vec4<f32>(farVis, r.darkFar, r.clearFar, select(0.0, 1.0, r.hasFar)),
   );
 }

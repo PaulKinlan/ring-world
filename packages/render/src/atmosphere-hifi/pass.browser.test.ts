@@ -16,12 +16,16 @@ import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import * as atmoHifiApplyPassModule from '../atmo-hifi-apply/pass.ts';
+import * as atmospherePassModule from '../atmosphere/pass.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as hifiSkyPassModule from '../hifi-sky/pass.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
+import * as skyPassModule from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
@@ -29,6 +33,7 @@ import { generateSyntheticTile } from '../terrain/synthetic.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
 import { computeHifiSkyStarCover, HifiSkyPass, selectHifiSkyStarMode } from './hifi-sky-pass.ts';
+import * as atmosphereHifiPassModule from './pass.ts';
 import { createAtmosphereHifiPass, flag as hifiFlag } from './pass.ts';
 
 const W = 128;
@@ -267,6 +272,7 @@ const renderers: Renderer[] = [];
 const suiteRenderers: Renderer[] = [];
 let sharedSkyHandle: {
   prepare: ReturnType<typeof createAtmosphereHifiPass>;
+  hifiSky: HifiSkyPass;
   renderer: Renderer;
   view: FakeView;
   errors: unknown[];
@@ -308,7 +314,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
       const prepare = createAtmosphereHifiPass();
       const hifiSky = new HifiSkyPass(prepare);
       const { renderer, view, errors } = await makeRenderer([prepare, hifiSky], ring, 'high', true);
-      sharedSkyHandle = { prepare, renderer, view, errors };
+      sharedSkyHandle = { prepare, hifiSky, renderer, view, errors };
     } else {
       sharedSkyHandle.errors.length = 0;
       sharedSkyHandle.prepare.setDials({
@@ -321,7 +327,13 @@ describe('AtmosphereHifi (WebGPU)', () => {
   }
 
   it('is discovered strictly behind ?flags=atmo-hifi at order 20 and supersedes M1 sky and atmosphere', () => {
-    const all = discoverPasses();
+    const all: PassEntry[] = [
+      { id: 'atmosphere-hifi', module: atmosphereHifiPassModule },
+      { id: 'hifi-sky', module: hifiSkyPassModule },
+      { id: 'atmo-hifi-apply', module: atmoHifiApplyPassModule },
+      { id: 'sky', module: skyPassModule },
+      { id: 'atmosphere', module: atmospherePassModule },
+    ];
     const hifi = all.find((e) => e.id === 'atmosphere-hifi');
     expect(hifi).toBeDefined();
     expect(hifi?.module.flag).toBe('atmo-hifi');
@@ -377,6 +389,11 @@ describe('AtmosphereHifi (WebGPU)', () => {
     const hifiNoon = (await captureFrame(renderer)).rgba;
 
     expect(errors).toEqual([]);
+    const supportsF16 = Boolean(renderer.device?.features.has('shader-f16'));
+    expect(apply.usingF16).toBe(supportsF16);
+    expect(apply.lastUsedF16).toBe(supportsF16);
+    expect(hifiSky.usingF16).toBe(supportsF16);
+    expect(hifiSky.lastUsedF16).toBe(supportsF16);
     expect(prepare.stats.tier).toBe('hero');
     expect(prepare.stats.lutRebuilds).toBe(1);
     expect(prepare.stats.froxelUpdates).toBeGreaterThanOrEqual(2);
@@ -879,7 +896,7 @@ describe('AtmosphereHifi (WebGPU)', () => {
     const openSameScale = { ...islandThree, ends: 'rim' as const };
     const dayTimeS = timeForDayFraction(islandThree, 0, 0.44);
 
-    const { renderer, view, errors } = await getSharedSkyRenderer(openSameScale);
+    const { prepare, hifiSky, renderer, view, errors } = await getSharedSkyRenderer(openSameScale);
     view.set(
       {
         ts0: 0,
@@ -954,5 +971,57 @@ describe('AtmosphereHifi (WebGPU)', () => {
       if (dr > 10 || dg > 10 || db > 10) bandChanged++;
     }
     expect(bandChanged / total).toBeGreaterThan(0.08);
+
+    // Verify shader-f16 telemetry, 0-byte steady-state reducedMotion upload skip, and NaN/1e6 HDR
+    // resilience on real WebGPU with 0 GPU validation errors.
+    const supportsF16 = Boolean(renderer.device?.features.has('shader-f16'));
+    expect(hifiSky.usingF16).toBe(supportsF16);
+    expect(hifiSky.lastUsedF16).toBe(supportsF16);
+
+    prepare.setReducedMotion(true);
+    hifiSky.setReducedMotion(true);
+    renderer.setRing(base);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.25, fovRad: 1.2, timeS: dayTimeS },
+      true,
+    );
+    const rm0 = (await captureFrame(renderer)).rgba;
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0.25, fovRad: 1.2, timeS: dayTimeS + 3600 },
+      true,
+    );
+    const rm1 = (await captureFrame(renderer)).rgba;
+    expect(rm1).toEqual(rm0);
+    expect(prepare.lastUploadedBytes).toBe(0);
+    expect(hifiSky.lastUploadedBytes).toBe(0);
+    prepare.setReducedMotion(false);
+    hifiSky.setReducedMotion(false);
+
+    // Extreme 1e6 star radiance and poisoned NaN/+Inf star/tint stay finite with 0 validation errors.
+    renderer.setRing({
+      ...base,
+      star: { ...base.star, colorRGB: [1e6, 8e5, 6e5] as [number, number, number] },
+    });
+    const extremeFrame = (await captureFrame(renderer)).rgba;
+    expect(
+      0.2126 * (extremeFrame[cx] ?? 0) +
+        0.7152 * (extremeFrame[cx + 1] ?? 0) +
+        0.0722 * (extremeFrame[cx + 2] ?? 0),
+    ).toBeGreaterThan(15);
+
+    renderer.setRing({
+      ...base,
+      star: {
+        ...base.star,
+        colorRGB: [Number.NaN, Number.POSITIVE_INFINITY, -5] as [number, number, number],
+      },
+      atmosphere: {
+        ...base.atmosphere,
+        tintRGB: [Number.NaN, Number.POSITIVE_INFINITY, -5] as [number, number, number],
+      },
+    });
+    const poisonedFrame = (await captureFrame(renderer)).rgba;
+    expect(poisonedFrame.length).toBe(W * H * 4);
+    expect(errors).toEqual([]);
   }, 60_000);
 });

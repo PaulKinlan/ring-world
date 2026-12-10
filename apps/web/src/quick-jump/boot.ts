@@ -24,6 +24,216 @@ const ARRIVAL_FADE_MS = 220;
 /** Screen-edge padding for the floating reticle readout badge, CSS px. */
 const BADGE_MARGIN_PX = 12;
 
+/** Ref-counted style element ID for `?flags=quick-jump` WCAG 2.2 AA, Clean View & mobile yields. */
+export const QUICK_JUMP_STYLE_ID = 'aw-quick-jump-style';
+
+/** Zero-`!important` ref-counted stylesheet for Quick-Jump button, reticle, badge, Clean View, yields & forced-colors. */
+export const QUICK_JUMP_CSS = `
+.aw-qj-btn {
+  position: fixed;
+  right: 16px;
+  bottom: 58px;
+  z-index: 20;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 200, 114, 0.45);
+  background: rgba(10, 13, 20, 0.88);
+  color: #f3f6fb;
+  font: 500 13px/1.2 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.aw-qj-btn:hover {
+  background: rgba(24, 32, 48, 0.94);
+  border-color: #ffc872;
+}
+.aw-qj-btn[aria-pressed="true"] {
+  background: rgba(48, 36, 14, 0.94);
+  border-color: #ffc872;
+  color: #fff6e0;
+}
+.aw-qj-btn[aria-pressed="true"]:hover {
+  background: rgba(62, 46, 18, 0.96);
+  border-color: #ffe0a3;
+}
+.aw-qj-btn:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
+.aw-qj-btn--hosted {
+  position: static;
+  right: auto;
+  bottom: auto;
+  z-index: auto;
+  pointer-events: auto;
+  flex: 0 0 auto;
+  align-self: flex-end;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) > .aw-qj-btn:not(.aw-qj-btn--hosted) {
+  bottom: 116px;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) > .aw-qj-btn:not(.aw-qj-btn--hosted) {
+  bottom: 148px;
+}
+:where(body:has(.aw-toast.aw-show)) > .aw-qj-btn:not(.aw-qj-btn--hosted) {
+  bottom: 116px;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) > .aw-qj-btn:not(.aw-qj-btn--hosted) {
+  bottom: 168px;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) > .aw-qj-btn:not(.aw-qj-btn--hosted) {
+  bottom: 196px;
+}
+.aw-qj-overlay {
+  position: fixed;
+  inset: 0;
+  cursor: crosshair;
+  pointer-events: auto;
+  user-select: none;
+}
+.aw-qj-overlay[hidden] {
+  display: none;
+}
+.aw-qj-reticle {
+  position: fixed;
+  width: 28px;
+  height: 28px;
+  margin-left: -14px;
+  margin-top: -14px;
+  border-radius: 50%;
+  border: 2px solid #ffc872;
+  box-shadow: 0 0 0 1px rgba(10, 13, 20, 0.9), inset 0 0 0 1px rgba(10, 13, 20, 0.9);
+  pointer-events: none;
+}
+.aw-qj-badge {
+  position: fixed;
+  box-sizing: border-box;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 200, 114, 0.45);
+  background: rgba(10, 13, 20, 0.92);
+  color: #f3f6fb;
+  font: 500 12px/1.3 system-ui, -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.aw-qj-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 16;
+  background: #0a0d14;
+  opacity: 0;
+  pointer-events: none;
+}
+html.aw-clean .aw-qj-btn,
+body.aw-clean .aw-qj-btn,
+.aw-clean .aw-qj-btn,
+body:has(.aw-ui.aw-clean) .aw-qj-btn,
+html.aw-clean .aw-qj-overlay,
+body.aw-clean .aw-qj-overlay,
+.aw-clean .aw-qj-overlay,
+body:has(.aw-ui.aw-clean) .aw-qj-overlay,
+html.aw-clean .aw-qj-veil,
+body.aw-clean .aw-qj-veil,
+.aw-clean .aw-qj-veil,
+body:has(.aw-ui.aw-clean) .aw-qj-veil {
+  display: none;
+}
+@media (max-width: 600px) {
+  .aw-qj-btn {
+    min-height: 44px;
+    max-width: calc(100dvw - 24px);
+    padding: 10px 14px;
+  }
+  .aw-qj-badge {
+    max-width: calc(100dvw - 24px);
+    white-space: normal;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-qj-btn,
+  .aw-qj-veil {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-qj-btn {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-qj-btn:hover {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: Highlight;
+  }
+  .aw-qj-btn[aria-pressed="true"],
+  .aw-qj-btn[aria-pressed="true"]:hover {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-qj-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .aw-qj-badge {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-qj-reticle {
+    forced-color-adjust: auto;
+    border-color: Highlight;
+    box-shadow: none;
+  }
+}
+`;
+
+const quickJumpStyleRefs = new WeakMap<Document, number>();
+
+function acquireQuickJumpStyle(doc: Document | undefined): void {
+  if (!doc) return;
+  const prev = quickJumpStyleRefs.get(doc) ?? 0;
+  quickJumpStyleRefs.set(doc, prev + 1);
+  if (prev > 0) return;
+  if (typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') return;
+  try {
+    if (doc.getElementById(QUICK_JUMP_STYLE_ID)) return;
+    const style = doc.createElement('style');
+    style.id = QUICK_JUMP_STYLE_ID;
+    style.textContent = QUICK_JUMP_CSS;
+    const host = doc.head ?? doc.documentElement;
+    host?.appendChild?.(style);
+  } catch {
+    // Isolate stylesheet injection errors on minimal document stubs.
+  }
+}
+
+function releaseQuickJumpStyle(doc: Document | undefined): void {
+  if (!doc) return;
+  const count = quickJumpStyleRefs.get(doc) ?? 0;
+  if (count <= 0) return;
+  if (count > 1) {
+    quickJumpStyleRefs.set(doc, count - 1);
+    return;
+  }
+  quickJumpStyleRefs.delete(doc);
+  if (typeof doc.getElementById !== 'function') return;
+  try {
+    doc.getElementById(QUICK_JUMP_STYLE_ID)?.remove?.();
+  } catch {
+    // Isolate teardown errors on minimal document stubs.
+  }
+}
+
 export interface AttachQuickJumpOptions {
   /** Vertical field of view used to unproject pointer coordinates, radians. */
   fovRad?: number;
@@ -117,6 +327,7 @@ type DocShellSnapshot = {
   readonly activeElement?: Element | null;
   readonly defaultView?: Window | null;
   readonly documentElement?: { readonly classList?: { contains(token: string): boolean } } | null;
+  readonly body?: { readonly classList?: { contains(token: string): boolean } } | null;
   readonly querySelector?: (selector: string) => Element | null;
 };
 
@@ -127,17 +338,30 @@ function getDocSnapshot(doc?: DocShellSnapshot): DocShellSnapshot | undefined {
 function hasOpenModalDialog(doc?: DocShellSnapshot): boolean {
   const d = getDocSnapshot(doc);
   if (!d || typeof d.querySelector !== 'function') return false;
-  return (
-    d.querySelector('dialog[open]') !== null ||
-    d.querySelector('[aria-modal="true"]:not([hidden])') !== null
-  );
+  try {
+    return (
+      d.querySelector('dialog[open]') !== null ||
+      d.querySelector('[aria-modal="true"]:not([hidden])') !== null
+    );
+  } catch {
+    return false;
+  }
 }
 
 function isCleanViewActive(doc?: DocShellSnapshot): boolean {
   const d = getDocSnapshot(doc);
   if (!d) return false;
-  if (d.documentElement?.classList?.contains('aw-clean')) return true;
-  return typeof d.querySelector === 'function' && d.querySelector('.aw-ui.aw-clean') !== null;
+  try {
+    if (d.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (d.body?.classList?.contains?.('aw-clean')) return true;
+    if (typeof d.querySelector === 'function') {
+      if (d.querySelector('.aw-ui.aw-clean') !== null) return true;
+      if (d.querySelector('.aw-clean') !== null) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 function prefersReducedMotion(): boolean {
@@ -170,15 +394,34 @@ export function resolveQuickJumpKeyAction(
     | 'altKey'
     | 'shiftKey'
     | 'target'
-  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => EventTarget[];
+  },
   active: boolean,
   doc?: DocShellSnapshot,
 ): QuickJumpKeyAction {
-  if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) {
+  if (
+    ev.defaultPrevented ||
+    ev.repeat ||
+    ev.isComposing ||
+    ev.keyCode === 229 ||
+    ev.ctrlKey ||
+    ev.metaKey ||
+    ev.altKey
+  ) {
     return 'ignore';
   }
   const d = getDocSnapshot(doc);
-  const composedTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
+  let composedTarget: EventTarget | undefined;
+  if (typeof ev.composedPath === 'function') {
+    try {
+      composedTarget = ev.composedPath()[0];
+    } catch {
+      composedTarget = undefined;
+    }
+  }
   if (
     isEditableTarget(ev.target) ||
     isEditableTarget(composedTarget) ||
@@ -247,21 +490,25 @@ export function clampBadgePosition(
 
 /** Attaches the `?flags=quick-jump` targeting mode, shortcut (`T`), and floating toggle button. */
 export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): () => void {
+  const safeOpts: AttachQuickJumpOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const fovRad =
-    typeof opts.fovRad === 'number' && Number.isFinite(opts.fovRad) && opts.fovRad > 0
-      ? opts.fovRad
+    typeof safeOpts.fovRad === 'number' && Number.isFinite(safeOpts.fovRad) && safeOpts.fovRad > 0
+      ? safeOpts.fovRad
       : DEFAULT_FOV_RAD;
   const hoverThrottleMs =
-    typeof opts.hoverThrottleMs === 'number' &&
-    Number.isFinite(opts.hoverThrottleMs) &&
-    opts.hoverThrottleMs >= 0
-      ? opts.hoverThrottleMs
+    typeof safeOpts.hoverThrottleMs === 'number' &&
+    Number.isFinite(safeOpts.hoverThrottleMs) &&
+    safeOpts.hoverThrottleMs >= 0
+      ? safeOpts.hoverThrottleMs
       : HOVER_THROTTLE_MS;
-  const resolveTargetFn = opts.resolveTarget ?? resolveQuickJumpTarget;
-  const planLandingFn = opts.planLanding ?? planQuickJumpLanding;
+  const resolveTargetFn =
+    typeof safeOpts.resolveTarget === 'function' ? safeOpts.resolveTarget : resolveQuickJumpTarget;
+  const planLandingFn =
+    typeof safeOpts.planLanding === 'function' ? safeOpts.planLanding : planQuickJumpLanding;
   const fadeMs =
-    typeof opts.fadeMs === 'number' && Number.isFinite(opts.fadeMs) && opts.fadeMs >= 0
-      ? opts.fadeMs
+    typeof safeOpts.fadeMs === 'number' && Number.isFinite(safeOpts.fadeMs) && safeOpts.fadeMs >= 0
+      ? Math.min(10_000, safeOpts.fadeMs)
       : ARRIVAL_FADE_MS;
 
   let disposed = false;
@@ -284,6 +531,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
   let reticle: HTMLDivElement | null = null;
   let badge: HTMLDivElement | null = null;
   let veil: HTMLDivElement | null = null;
+  let styleDoc: Document | undefined;
 
   const getContext = (spec: RingSpec): RingContext | null => {
     if (cachedSpec !== spec || !cachedCtx) {
@@ -297,8 +545,13 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     return cachedCtx;
   };
 
-  const readPose = (spec: RingSpec): LiveViewPose | null =>
-    app.readLiveView() ?? (lastSimSpec === spec ? lastSimView : null);
+  const readPose = (spec: RingSpec): LiveViewPose | null => {
+    try {
+      return app.readLiveView?.() ?? (lastSimSpec === spec ? lastSimView : null);
+    } catch {
+      return lastSimSpec === spec ? lastSimView : null;
+    }
+  };
 
   const viewportSize = (): { width: number; height: number } => {
     const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -375,6 +628,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       fadeTimer = null;
       if (veil) veil.style.opacity = '0';
     }, fadeMs + 20);
+    (fadeTimer as unknown as { unref?: () => void }).unref?.();
   };
 
   const setActive = (next: boolean) => {
@@ -447,20 +701,28 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       return false;
     }
     if (target.kind === 'arch') triggerArrivalVeil();
-    sim.send({ v: 1, type: 'setMode', mode: landing.mode });
-    sim.send({
-      v: 1,
-      type: 'teleport',
-      pos: landing.pos,
-      look: [landing.look[0], landing.look[1]],
-    });
-    obs.event('quick_jump.teleport', {
-      kind: target.kind,
-      sector: target.sector,
-      distanceM: Math.round(target.distanceM),
-      mode: landing.mode,
-      exact: landing.exact,
-    });
+    try {
+      sim.send({ v: 1, type: 'setMode', mode: landing.mode });
+      sim.send({
+        v: 1,
+        type: 'teleport',
+        pos: landing.pos,
+        look: [landing.look[0], landing.look[1]],
+      });
+    } catch {
+      // Ignore sim send throws during teardown/worker restart.
+    }
+    try {
+      obs.event('quick_jump.teleport', {
+        kind: target.kind,
+        sector: target.sector,
+        distanceM: Math.round(target.distanceM),
+        mode: landing.mode,
+        exact: landing.exact,
+      });
+    } catch {
+      // Ignore telemetry sink errors.
+    }
     setActive(false);
     return true;
   };
@@ -516,27 +778,12 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     setActive(false);
   };
 
-  void app.started.then(
+  void Promise.resolve(app?.started).then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
 
-      const btnBaseStyle = [
-        'padding:8px 12px',
-        'border-radius:999px',
-        'border:1px solid rgba(255,200,114,0.45)',
-        'background:rgba(10,13,20,0.84)',
-        'color:#f3f6fb',
-        'font:500 13px/1.2 system-ui,-apple-system,sans-serif',
-        'cursor:pointer',
-        'backdrop-filter:blur(6px)',
-      ];
       const applyBtnPlacement = (hosted: boolean) => {
-        btn.style.cssText = [
-          ...(hosted
-            ? ['pointer-events:auto', 'flex:0 0 auto', 'align-self:flex-end']
-            : ['position:fixed', 'right:16px', 'bottom:58px', 'z-index:20']),
-          ...btnBaseStyle,
-        ].join(';');
+        btn.className = hosted ? 'aw-qj-btn aw-qj-btn--hosted' : 'aw-qj-btn';
       };
 
       const btn = document.createElement('button');
@@ -556,67 +803,35 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       });
 
       const ov = document.createElement('div');
+      ov.className = 'aw-qj-overlay';
       ov.dataset.flag = 'quick-jump-overlay';
       ov.hidden = true;
       // Keep targeting overlay strictly below `.aw-ui` (z-index: 10) when the toggle button is
       // hosted inside `.aw-area.aw-bottom-right` so `Cancel jump (Esc)` remains clickable (#1337).
-      ov.style.cssText = [
-        'position:fixed',
-        'inset:0',
-        'z-index:15',
-        'display:none',
-        'cursor:crosshair',
-        'pointer-events:auto',
-        'user-select:none',
-      ].join(';');
+      ov.style.zIndex = '15';
+      ov.style.display = 'none';
       ov.addEventListener('pointermove', onPointerMove);
       ov.addEventListener('pointerdown', onPointerDown);
       ov.addEventListener('contextmenu', onContextMenu);
 
       const ret = document.createElement('div');
+      ret.className = 'aw-qj-reticle';
       ret.dataset.role = 'quick-jump-reticle';
       ret.setAttribute('aria-hidden', 'true');
-      ret.style.cssText = [
-        'position:fixed',
-        'width:28px',
-        'height:28px',
-        'margin-left:-14px',
-        'margin-top:-14px',
-        'border-radius:50%',
-        'border:2px solid #ffc872',
-        'box-shadow:0 0 0 1px rgba(10,13,20,0.9), inset 0 0 0 1px rgba(10,13,20,0.9)',
-        'pointer-events:none',
-      ].join(';');
 
       const bdg = document.createElement('div');
+      bdg.className = 'aw-qj-badge';
       bdg.dataset.role = 'quick-jump-badge';
       bdg.setAttribute('role', 'status');
       bdg.setAttribute('aria-live', 'polite');
-      bdg.style.cssText = [
-        'position:fixed',
-        'padding:5px 10px',
-        'border-radius:8px',
-        'border:1px solid rgba(255,200,114,0.45)',
-        'background:rgba(10,13,20,0.9)',
-        'color:#f3f6fb',
-        'font:500 12px/1.3 system-ui,-apple-system,sans-serif',
-        'font-variant-numeric:tabular-nums',
-        'white-space:nowrap',
-        'pointer-events:none',
-        'box-shadow:0 6px 20px rgba(0,0,0,0.45)',
-      ].join(';');
 
       const vEl = document.createElement('div');
+      vEl.className = 'aw-qj-veil';
       vEl.dataset.role = 'quick-jump-veil';
       vEl.setAttribute('aria-hidden', 'true');
-      vEl.style.cssText = [
-        'position:fixed',
-        'inset:0',
-        'z-index:16',
-        'background:#0a0d14',
-        'opacity:0',
-        'pointer-events:none',
-      ].join(';');
+
+      styleDoc = document;
+      acquireQuickJumpStyle(styleDoc);
 
       const mountInBottomRight = (): boolean => {
         const area =
@@ -704,6 +919,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     const ovRef = overlay;
     const veilRef = veil;
     const btnRef = toggleBtn;
+    const docRef = styleDoc;
     offRingChange = undefined;
     offView = undefined;
     shellObserver = null;
@@ -712,6 +928,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     badge = null;
     veil = null;
     toggleBtn = null;
+    styleDoc = undefined;
     for (const cleanup of [
       () => stopRing?.(),
       () => stopView?.(),
@@ -724,6 +941,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       () => ovRef?.remove(),
       () => veilRef?.remove(),
       () => btnRef?.remove(),
+      () => releaseQuickJumpStyle(docRef),
     ]) {
       try {
         cleanup();

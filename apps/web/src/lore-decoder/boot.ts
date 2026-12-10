@@ -1,6 +1,13 @@
 // Lazy-loaded `?flags=lore-decoder` ring lore, inscription scanner & Script Decoder bridge
 // (docs/tasks/web-lore-decoder-flag.md, Wave M4-D, #1353, #1801).
-import { deltaPosS, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  deltaPosS,
+  floorMod,
+  fromAbsS,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
@@ -48,6 +55,9 @@ export const LORE_SCAN_INTERVAL_MS = 1000;
 
 /** Minimum movement before refreshing local site inscriptions, metres. */
 export const LORE_RESCAN_DISTANCE_M = 256;
+
+/** Conservative seam margin (fraction of one Option B pair) around glass window bays. */
+export const LORE_OPTION_B_SEAM_MARGIN = 0.04;
 
 const FEATURE_QUERY_RADIUS_M = 2000;
 const LANDMARK_INSCRIPTION_RANGE_M = 175;
@@ -149,14 +159,22 @@ function sanitizeRingPos(pos: RingPos | null | undefined): RingPos {
 
 /**
  * Guards `Shift+L` hotkey against unshifted `KeyL` (thermals HUD), conflicting modifiers,
- * key repeats, editable controls, open modal dialogs, and `.aw-clean` Clean View.
+ * key repeats, IME composition (`isComposing` / `keyCode === 229`), editable controls,
+ * open modal dialogs, and `.aw-clean` Clean View.
  */
 export function shouldIgnoreLoreHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyL') return true;
-  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
+  let composedFirst: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      composedFirst = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+    } catch {
+      composedFirst = null;
+    }
+  }
   if (
     isEditableKeyTarget(e.target) ||
     isEditableKeyTarget(composedFirst) ||
@@ -165,11 +183,17 @@ export function shouldIgnoreLoreHotkey(e: KeyboardEvent, doc: Document): boolean
     return true;
   }
   if (hasOpenModalDialog(doc)) return true;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    doc.body?.classList?.contains('aw-clean')
+  ) {
+    return true;
+  }
   if (typeof doc.querySelector === 'function') {
     try {
       if (
         doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('.aw-clean') != null ||
         doc.querySelector('[aria-modal="true"]:not([hidden])') != null
       ) {
         return true;
@@ -199,15 +223,71 @@ function absSFromPos(pos: RingPos, circumferenceM: number): number {
   const s = Number.isFinite(pos.s) ? pos.s : 0;
   const raw = ts0 * TILE_BASE_M + s;
   if (Number.isFinite(raw)) {
-    const mod = ((raw % circumferenceM) + circumferenceM) % circumferenceM;
-    return Number.isFinite(mod) ? mod : 0;
+    const mod = floorMod(raw, circumferenceM);
+    return mod === 0 ? 0 : mod;
   }
   const tiles = circumferenceM / TILE_BASE_M;
   if (!Number.isFinite(tiles) || tiles <= 0) return 0;
-  const tsMod = ((ts0 % tiles) + tiles) % tiles;
-  const sMod = ((s % circumferenceM) + circumferenceM) % circumferenceM;
-  const combined = (tsMod * TILE_BASE_M + sMod) % circumferenceM;
-  return Number.isFinite(combined) && combined >= 0 ? combined : 0;
+  const tsMod = floorMod(ts0, tiles);
+  const sMod = floorMod(s, circumferenceM);
+  const combined = floorMod(tsMod * TILE_BASE_M + sMod, circumferenceM);
+  return combined === 0 ? 0 : combined;
+}
+
+function safeLoreDeltaS(a: RingPos, b: RingPos, circumferenceM: number): number {
+  try {
+    const ds = deltaPosS(a, b, circumferenceM);
+    if (Number.isFinite(ds)) return ds;
+  } catch {
+    // Fall through to overflow-safe modular delta.
+  }
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return Number.NaN;
+  const sa = absSFromPos(a, circumferenceM);
+  const sb = absSFromPos(b, circumferenceM);
+  let d = floorMod(sb - sa, circumferenceM);
+  if (d > circumferenceM * 0.5) d -= circumferenceM;
+  return d;
+}
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase `oneill-banded-v1`),
+ * returning `0` on open rings (`ends !== 'caps'`) and explicit Option A (`bands < 2`).
+ */
+export function resolveLoreOptionBBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** True when `pos` lies over an O'Neill Option B transparent glass skylight bay or seam margin. */
+export function isLorePosInOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  margin = LORE_OPTION_B_SEAM_MARGIN,
+): boolean {
+  const pairs = resolveLoreOptionBBandPairs(spec);
+  if (
+    pairs <= 0 ||
+    !spec ||
+    !pos ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return false;
+  }
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0;
+  const sAbs = absSFromPos({ ts0: pos.ts0, s: pos.s, u: 0, h: 0 }, spec.circumferenceM);
+  const phase = floorMod((sAbs / spec.circumferenceM) * pairs, 1);
+  return phase >= 0.5 - safeMargin || phase < safeMargin;
 }
 
 /**
@@ -329,6 +409,8 @@ export function attachLoreDecoder(
         const sampleAbsS = baseAbsS + off[0];
         const sampleU = Math.max(-halfW, Math.min(halfW, pos.u + off[1]));
         const wrapped = fromAbsS(sampleAbsS, C);
+        // Never anchor builder stone inscriptions over an O'Neill Option B glass skylight bay.
+        if (isLorePosInOptionBWindow(currentSpec, wrapped)) continue;
         const rawGroundH = heightAt(ctx, wrapped.ts0, wrapped.s, sampleU);
         const siteH = Number.isFinite(rawGroundH) ? rawGroundH : pos.h;
         const sitePos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: siteH };
@@ -350,7 +432,8 @@ export function attachLoreDecoder(
       if (!lm?.pos) continue;
       try {
         const lmRawPos = sanitizeRingPos(lm.pos);
-        const ds = deltaPosS(pos, lmRawPos, C);
+        if (isLorePosInOptionBWindow(currentSpec, lmRawPos)) continue;
+        const ds = safeLoreDeltaS(pos, lmRawPos, C);
         const du = lmRawPos.u - pos.u;
         if (!Number.isFinite(ds) || !Number.isFinite(du) || ds * ds + du * du > rangeSq) continue;
         const lmGroundH = heightAt(ctx, lmRawPos.ts0, lmRawPos.s, lmRawPos.u);
@@ -525,7 +608,10 @@ export function attachLoreDecoder(
     if (stopped || !currentSpec) return null;
     const pos = currentViewPos();
     const movedM = hasLastScan
-      ? Math.hypot(deltaPosS(pos, lastScanPos, currentSpec.circumferenceM), pos.u - lastScanPos.u)
+      ? Math.hypot(
+          safeLoreDeltaS(pos, lastScanPos, currentSpec.circumferenceM),
+          pos.u - lastScanPos.u,
+        )
       : Number.POSITIVE_INFINITY;
 
     if (!force && hasLastScan && movedM < LORE_RESCAN_DISTANCE_M) {
@@ -553,12 +639,22 @@ export function attachLoreDecoder(
 
   const onAction = (ev: Event): void => {
     if (stopped || !ev) return;
-    const detail = (ev as CustomEvent<ScriptDecoderActionDetail>).detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    if (detail.action === 'study-inscription' && typeof detail.siteId === 'string') {
+    const rawDetail = (ev as CustomEvent<ScriptDecoderActionDetail>).detail as unknown;
+    if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) return;
+    const detail = rawDetail as Record<string, unknown>;
+    if (!Object.hasOwn(detail, 'action')) return;
+    if (
+      detail.action === 'study-inscription' &&
+      Object.hasOwn(detail, 'siteId') &&
+      typeof detail.siteId === 'string'
+    ) {
       studyInscription(detail.siteId);
-    } else if (detail.action === 'select-concept' && typeof detail.concept === 'string') {
-      selectedConcept = detail.concept;
+    } else if (
+      detail.action === 'select-concept' &&
+      Object.hasOwn(detail, 'concept') &&
+      typeof detail.concept === 'string'
+    ) {
+      selectedConcept = detail.concept as LoreConceptId;
       safeCall(() =>
         obs.event('lore.concept.selected', {
           decoded: selectedConcept !== null && decodedSet.has(selectedConcept),
@@ -596,7 +692,8 @@ export function attachLoreDecoder(
     | { on?: (fn: (msg: { type?: string }) => void) => () => void }
     | undefined;
   const offSim = simChannel?.on?.((msg) => {
-    if (stopped || !msg || typeof msg !== 'object') return;
+    if (stopped || !msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+    if (!Object.hasOwn(msg, 'type')) return;
     if (msg.type === 'survey' || msg.type === 'discovery') {
       const first = localInscriptions[0];
       if (first) studyInscription(first.siteId);

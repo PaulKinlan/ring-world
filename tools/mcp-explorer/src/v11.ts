@@ -172,6 +172,29 @@ export function extractSafeCliCoordinateTail(pathname: string | undefined | null
   return normalized.length > 0 ? `/${normalized.join('/')}` : '';
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function hasControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
 /** Builds a canonical signed-coordinate `/w/<ring>[/<sector>/<x>,<y>]` join URL cleanly. */
 export function buildSignedCliSharedWorldUrl(input: {
   readonly origin?: string | null;
@@ -180,6 +203,7 @@ export function buildSignedCliSharedWorldUrl(input: {
   readonly search?: string | null;
   readonly hash?: string | null;
 }): string | null {
+  if (!input || typeof input.ringKey !== 'string') return null;
   const slug = input.ringKey.trim().toLowerCase();
   if (!SAFE_RING_SLUG_RE.test(slug)) return null;
   let base = 'https://arcward.app';
@@ -194,12 +218,11 @@ export function buildSignedCliSharedWorldUrl(input: {
     }
   }
   const tail = extractSafeCliCoordinateTail(input.pathname);
-  const qs =
-    typeof input.search === 'string' && input.search.trim().length > 0
-      ? `?${input.search.trim().replace(/^\?/, '')}`
-      : '';
+  const rawSearch = typeof input.search === 'string' ? stripControlChars(input.search).trim() : '';
+  const cleanSearch = rawSearch.replace(/^\?/, '').split('#', 1)[0] ?? '';
+  const qs = cleanSearch.length > 0 ? `?${cleanSearch}` : '';
   const hash =
-    typeof input.hash === 'string' && input.hash.startsWith('#') && !/[\r\n]/.test(input.hash)
+    typeof input.hash === 'string' && input.hash.startsWith('#') && !hasControlChar(input.hash)
       ? input.hash
       : '';
   return `${base}/w/${encodeURIComponent(slug)}${tail}${qs}${hash}`;
@@ -219,7 +242,7 @@ export interface HostedHealthPayload {
 
 function safeStr(v: unknown, maxLen = 128): string | null {
   if (typeof v !== 'string') return null;
-  const trimmed = v.trim();
+  const trimmed = stripControlChars(v).trim();
   return trimmed.length > 0 ? trimmed.slice(0, maxLen) : null;
 }
 
@@ -227,30 +250,31 @@ function safeStr(v: unknown, maxLen = 128): string | null {
 export function parseHostedHealthPayload(payload: unknown): HostedHealthPayload | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const rec = payload as Record<string, unknown>;
-  if (typeof rec.ok !== 'boolean') return null;
-  const status = safeStr(rec.status, 32);
+  const rawOk = own(rec, 'ok');
+  if (typeof rawOk !== 'boolean') return null;
+  const status = safeStr(own(rec, 'status'), 32);
   if (status !== 'ok' && status !== 'degraded') return null;
-  const rawCommit = safeStr(rec.commit, 64);
+  const rawCommit = safeStr(own(rec, 'commit'), 64);
   const commit = rawCommit && COMMIT_SHA_RE.test(rawCommit) ? rawCommit.toLowerCase() : null;
-  const rawShort = safeStr(rec.shortCommit, 16);
+  const rawShort = safeStr(own(rec, 'shortCommit'), 16);
   const shortCommit =
     rawShort && COMMIT_SHA_RE.test(rawShort)
       ? rawShort.toLowerCase()
       : commit
         ? commit.slice(0, 8)
         : null;
-  const rawUrl = safeStr(rec.commitUrl, 200);
+  const rawUrl = safeStr(own(rec, 'commitUrl'), 200);
   const commitUrl = rawUrl && GITHUB_COMMIT_URL_RE.test(rawUrl) ? rawUrl : null;
   return {
-    ok: rec.ok,
+    ok: rawOk,
     status,
-    env: safeStr(rec.env, 32),
-    isolation: safeStr(rec.isolation, 32),
+    env: safeStr(own(rec, 'env'), 32),
+    isolation: safeStr(own(rec, 'isolation'), 32),
     commit,
     shortCommit,
     commitUrl,
-    branch: safeStr(rec.branch, 96),
-    builtAt: safeStr(rec.builtAt, 64),
+    branch: safeStr(own(rec, 'branch'), 96),
+    builtAt: safeStr(own(rec, 'builtAt'), 64),
   };
 }
 
@@ -316,8 +340,12 @@ export function formatHostedHealthReport(report: HostedHealthReport, asJson = fa
     const wgSummary = wg
       ? `${wg.registeredGeneratorsCount} generators (${wg.wasmAcceleratedCount} WASM, curated=${wg.curatedProfileCount})`
       : `${report.curatedGeneratorCount} curated WASM generators`;
+    const serverName = safeStr(d.name, 64) ?? 'unknown';
+    const serverVersion = safeStr(d.version, 32) ?? '0.0.0';
+    const protoVer = safeStr(d.protocolVersion, 32) ?? 'unknown';
+    const toolsCount = Array.isArray(d.tools) ? d.tools.length : 0;
     lines.push(
-      `MCP Server: ${d.name} v${d.version} · protocol ${d.protocolVersion} · ${d.tools.length} tools`,
+      `MCP Server: ${serverName} v${serverVersion} · protocol ${protoVer} · ${toolsCount} tools`,
       `Worldgen:   ${wgSummary}`,
     );
   }

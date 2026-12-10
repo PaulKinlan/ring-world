@@ -288,4 +288,84 @@ describe('waypoint cylindrical ring projection', () => {
     expect(Number.isNaN(nullView.distanceM)).toBe(true);
     expect(nullView.offScreen).toBe(true);
   });
+
+  it('handles non-quantised circumference, extreme ts0=1e305 wrap, prototype-only RingPos, and huge off-screen projections safely', () => {
+    const nonQuantisedC = CIRC_QUANTUM_M * 4 + 123.45;
+    const nonQuantisedR = nonQuantisedC / (Math.PI * 2);
+
+    const nqProj = projectRingPos(
+      pose(),
+      { ts0: 1, s: 36, u: 0, h: 0 },
+      nonQuantisedR,
+      W,
+      H,
+      nonQuantisedC,
+    );
+    expect(nqProj.offScreen).toBe(false);
+    expect(nqProj.distanceM).toBeCloseTo(100, 1);
+
+    const extremeProj = projectRingPos(
+      pose({ pos: { ts0: 1e305, s: 0, u: 0, h: 0 } }),
+      { ts0: 1e305, s: 100, u: 0, h: 0 },
+      SMALL_R,
+      W,
+      H,
+      SMALL_C,
+    );
+    expect(extremeProj.offScreen).toBe(false);
+    expect(extremeProj.distanceM).toBeCloseTo(100, 1);
+
+    // Prototype-inherited RingPos coordinates and arrays are rejected safely.
+    const protoPos = Object.create({ ts0: 0, s: 10, u: 0, h: 0 }) as ViewPose['pos'];
+    expect(Number.isNaN(projectRingPos(pose(), protoPos, SMALL_R, W, H, SMALL_C).distanceM)).toBe(
+      true,
+    );
+    expect(
+      Number.isNaN(
+        projectRingPos(pose(), [] as unknown as ViewPose['pos'], SMALL_R, W, H, SMALL_C).distanceM,
+      ),
+    ).toBe(true);
+
+    // Huge off-screen projection keeps x/y/arrowDeg finite instead of Infinity/Infinity -> NaN.
+    const hugeOffScreen = projectRingPos(
+      pose(),
+      { ts0: 0, s: 0, u: 1e307, h: 0 },
+      SMALL_R,
+      W,
+      H,
+      SMALL_C,
+    );
+    expect(hugeOffScreen.offScreen).toBe(true);
+    expect(Number.isFinite(hugeOffScreen.x)).toBe(true);
+    expect(Number.isFinite(hugeOffScreen.y)).toBe(true);
+    expect(Number.isFinite(hugeOffScreen.arrowDeg)).toBe(true);
+
+    // estimateSurveyHitPos on non-quantised C and extreme ts0 = 1e305 never throws.
+    const nqHit = estimateSurveyHitPos(
+      { pos: { ts0: 1, s: 0, u: 5, h: 2 }, yaw: 0, pitch: 0 },
+      50,
+      nonQuantisedR,
+      nonQuantisedC,
+    );
+    expect(nqHit).not.toBeNull();
+    expect(nqHit?.u).toBeCloseTo(5, 6);
+
+    const extremeLocal = estimateSurveyHitPos(
+      { pos: { ts0: 1e305, s: 0, u: 0, h: 0 }, yaw: 0, pitch: 0 },
+      50,
+      SMALL_R,
+      SMALL_C,
+    );
+    expect(extremeLocal).not.toBeNull();
+    expect(Number.isFinite(extremeLocal?.ts0 ?? Number.NaN)).toBe(true);
+
+    const extremeArch = estimateSurveyHitPos(
+      { pos: { ts0: 1e305, s: 0, u: 0, h: 0 }, yaw: 0, pitch: Math.PI / 4 },
+      SMALL_R * Math.SQRT2,
+      SMALL_R,
+      SMALL_C,
+    );
+    expect(extremeArch).not.toBeNull();
+    expect(Number.isFinite(extremeArch?.ts0 ?? Number.NaN)).toBe(true);
+  });
 });

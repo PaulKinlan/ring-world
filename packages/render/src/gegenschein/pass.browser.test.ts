@@ -131,7 +131,7 @@ describe('GegenscheinPass (WebGPU, ?flags=gegenschein)', () => {
     const airlessStats = analyzeFrame(airlessFrame.rgba, 192, 128);
     expect(airlessStats.total).toBeGreaterThan(denseStats.total);
 
-    // 3. Exact 0-byte reducedMotion freeze across +420 s
+    // 3. Exact 0-byte reducedMotion freeze across +420 s & 0-byte uniform upload dedup
     pass.setDebugOverride({
       sunElevRad: -0.35,
       antiSunDir: antiAim,
@@ -140,6 +140,8 @@ describe('GegenscheinPass (WebGPU, ?flags=gegenschein)', () => {
     });
     const rm2 = await captureFrame(renderer);
     expect(maxByteDiff(airlessFrame.rgba, rm2.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
 
     // 4. Daylight skip -> strict 0-draw & exact 0 px
     renderer.setRing(ring);

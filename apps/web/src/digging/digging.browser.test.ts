@@ -286,6 +286,45 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
 
       activeCtrl.stop();
       uiHost.remove();
+
+      // Standalone digging HUD yields cleanly upward for bare-/ audio-captions & toast on 390x844 mobile
+      await page.viewport(390, 844);
+      const capBox = document.createElement('section');
+      capBox.className = 'aw-panel aw-p-audio-captions';
+      capBox.style.cssText =
+        'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);height:64px;width:260px';
+      const cap1 = document.createElement('div');
+      cap1.className = 'aw-cap-pill';
+      cap1.textContent = 'Wind';
+      const cap2 = document.createElement('div');
+      cap2.className = 'aw-cap-pill';
+      cap2.textContent = 'Digging';
+      capBox.append(cap1, cap2);
+      const toast = document.createElement('div');
+      toast.className = 'aw-toast aw-show';
+      toast.style.cssText =
+        'position:fixed;bottom:152px;left:50%;transform:translateX(-50%);height:32px;width:220px';
+      document.body.append(capBox, toast);
+      try {
+        activeCtrl = attachDiggingBridge(app, { mountHud: true });
+        activeCtrl.setPanelOpen(true);
+        const standaloneHud = document.querySelector<HTMLElement>('.aw-digging-hud');
+        expect(standaloneHud).not.toBeNull();
+        expect(getComputedStyle(standaloneHud as HTMLElement).bottom).toBe('196px');
+        const btn = standaloneHud?.querySelector<HTMLButtonElement>('.aw-digging-btn');
+        expect((btn as HTMLButtonElement).getBoundingClientRect().height).toBeGreaterThanOrEqual(
+          32,
+        );
+        const sRect = (standaloneHud as HTMLElement).getBoundingClientRect();
+        expect(sRect.left).toBeGreaterThanOrEqual(0);
+        expect(sRect.right).toBeLessThanOrEqual(390.5);
+        expect(rectsOverlap(sRect, toast.getBoundingClientRect())).toBe(false);
+        activeCtrl.stop();
+        activeCtrl = null;
+      } finally {
+        capBox.remove();
+        toast.remove();
+      }
     } finally {
       document.removeEventListener(DIG_SALVAGE_YIELD_EVENT, onSalvage);
     }

@@ -15,12 +15,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createBlossomDriftPass, {
   BlossomDriftPass,
   buildBlossomDriftShaderWgsl,
@@ -148,7 +149,7 @@ describe('BlossomDriftPass (WebGPU, ?flags=blossom-drift)', () => {
   it('renders coalesced sakura petals & golden leaves with live tumbling motion vs 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'blossom-drift', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'blossom-drift')).toBe(false);
     expect(
       enabledPasses(all, new Set([BLOSSOM_DRIFT_FLAG])).some((e) => e.id === 'blossom-drift'),
@@ -219,6 +220,7 @@ describe('BlossomDriftPass (WebGPU, ?flags=blossom-drift)', () => {
     const frozenA = (await captureFrame(r)).rgba;
     view.set({ timeS: 17.0 }, true);
     const frozenB = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(40);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
     expect(fatalErrors).toEqual([]);
@@ -279,12 +281,24 @@ describe('BlossomDriftPass (WebGPU, ?flags=blossom-drift)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(diffPixels(bare, landShot, 4)).toBeGreaterThan(30);
 
-    // O'Neill Option B Window Strip -> exact 0 draws / 0 changed pixels
+    // O'Neill Option B Window Strip -> exact 0 draws / 0 changed pixels (explicit bands=6 & defaulted oneill-banded-v1)
     view.set({ s: windowCenterS }, true);
     const winShot = (await captureFrame(r)).rgba;
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-woodland');
     expect(diffPixels(bare, winShot, 0)).toBe(0);
+
+    const defaultBanded: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultBanded);
+    const defaultWinShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-woodland');
+    expect(diffPixels(bare, defaultWinShot, 0)).toBe(0);
+    r.setRing(cyl);
 
     // High altitude (> 110 m AGL) -> exact 0 draws
     view.set({ s: landCenterS, h: 195 }, true);

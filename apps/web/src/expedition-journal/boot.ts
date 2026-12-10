@@ -30,6 +30,7 @@ import {
   MAX_JOURNAL_ENTRIES,
   mergeExpeditionRecords,
   mergeJournalEntries,
+  resolveExpeditionJournalOrigin,
   resolveJournalGeneratorId,
   resolveJournalHabitatClass,
   resolveJournalStripLabel,
@@ -83,7 +84,7 @@ export const EXPEDITION_JOURNAL_CSS = `
 dialog.aw-ej-dialog {
   box-sizing: border-box;
   width: min(468px, calc(100vw - 24px));
-  max-height: min(84vh, calc(100vh - 36px));
+  max-height: min(84dvh, calc(100dvh - 36px));
   margin: auto;
   padding: 14px 16px;
   border-radius: 14px;
@@ -110,6 +111,7 @@ dialog.aw-ej-dialog::backdrop {
   font-size: 14px;
   font-weight: 700;
   color: #edf6ff;
+  overflow-wrap: anywhere;
 }
 .aw-ej-close {
   appearance: none;
@@ -471,6 +473,7 @@ dialog.aw-ej-dialog button.aw-ej-filter-btn:focus-visible {
   background: #1c2c40;
   color: #d8e6f5;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
 }
 .aw-ej-entry-btns {
   display: inline-flex;
@@ -521,6 +524,7 @@ dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible {
   min-height: 16px;
   font-size: 11px;
   color: #c4dcf2;
+  overflow-wrap: anywhere;
 }
 html.aw-clean .aw-ej-host,
 body.aw-clean .aw-ej-host,
@@ -534,26 +538,30 @@ body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
 }
 :where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden]))) dialog.aw-ej-dialog,
 :where(body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) dialog.aw-ej-dialog {
-  max-height: min(74vh, calc(100vh - 216px));
+  max-height: min(74dvh, calc(100dvh - 216px));
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog {
-  max-height: min(74vh, calc(100vh - 216px));
+  max-height: min(74dvh, calc(100dvh - 216px));
 }
 :where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog,
 :where(body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog {
-  max-height: min(68vh, calc(100vh - 260px));
+  max-height: min(68dvh, calc(100dvh - 260px));
 }
 @media (max-width: 640px) {
   .aw-ej-host {
     left: 10px;
     max-width: calc(100vw - 20px);
   }
-  .aw-ej-trigger {
-    min-height: 32px;
+  .aw-ej-trigger,
+  .aw-ej-close,
+  .aw-ej-primary,
+  .aw-ej-secondary,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn {
+    min-height: 36px;
   }
   dialog.aw-ej-dialog {
-    width: calc(100vw - 24px);
-    max-width: calc(100vw - 24px);
+    width: calc(100dvw - 24px);
+    max-width: calc(100dvw - 24px);
     padding: 12px;
   }
 }
@@ -1144,6 +1152,8 @@ function mountJournalDom(
       handlers.onClose();
     };
     const onDialogClose = () => {
+      // Ignore stale queued HTML <dialog> 'close' events when already synchronously reopened.
+      if (dialog.open) return;
       handlers.onClose();
     };
     dialog.addEventListener('cancel', onCancel);
@@ -1490,10 +1500,7 @@ export function attachExpeditionJournal(
   };
 
   const buildDeepLink = (): string => {
-    const origin =
-      typeof win?.location?.origin === 'string' && win.location.origin !== 'null'
-        ? win.location.origin
-        : 'https://arcward.app';
+    const origin = resolveExpeditionJournalOrigin(win?.location?.origin);
     if (activeSpec && app?.address) {
       try {
         const sample = readPoseSample(app);
@@ -1507,7 +1514,8 @@ export function attachExpeditionJournal(
         // Fall through to current window location.
       }
     }
-    const path = typeof win?.location?.pathname === 'string' ? win.location.pathname : '/';
+    const rawPath = typeof win?.location?.pathname === 'string' ? win.location.pathname : '/';
+    const path = rawPath.startsWith('/') && !rawPath.startsWith('//') ? rawPath : '/';
     const search = typeof win?.location?.search === 'string' ? win.location.search : '';
     return `${origin}${path}${search}`;
   };
@@ -1787,6 +1795,7 @@ export function attachExpeditionJournal(
 
   const onStorage = (ev: StorageEvent): void => {
     if (stopped) return;
+    if (ev.storageArea != null && storage != null && ev.storageArea !== storage) return;
     if (ev.key !== null && ev.key !== EXPEDITION_JOURNAL_STORAGE_KEY) return;
     const remoteStore = loadJournalStore(storage);
     const remoteRec = remoteStore.rings[currentKey];

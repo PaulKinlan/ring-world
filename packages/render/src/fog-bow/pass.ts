@@ -84,6 +84,13 @@ export class FogBowPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(FOG_BOW_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    FOG_BOW_UNIFORM_FLOATS,
+  );
+  readonly #uploadedUniforms = new Uint32Array(FOG_BOW_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createFogBowScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -98,6 +105,8 @@ export class FogBowPass implements RenderPass {
   lastSkipReason: FogBowSkipReason = 'uninitialized';
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** Uniform bytes uploaded via `writeBuffer` on the last frame (`0` when deduplicated/skipped). */
+  lastUploadedBytes = 0;
 
   constructor(opts: FogBowOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -132,13 +141,8 @@ export class FogBowPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? FOG_BOW_SHADER_F16_WGSL : FOG_BOW_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'fog-bow.f16' : 'fog-bow',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'fog-bow',
         entries: [
@@ -169,59 +173,91 @@ export class FogBowPass implements RenderPass {
           },
         },
       ];
-      const depthlessDesc: GPURenderPipelineDescriptor = {
-        label: 'fog-bow',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { FB_HW_DEPTH: 0 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { FB_HW_DEPTH: 0 },
-          targets,
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      const createPipe = (desc: GPURenderPipelineDescriptor) => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          return device.createRenderPipelineAsync(desc).catch((err) => {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw err;
+          });
+        }
+        return Promise.resolve(device.createRenderPipeline(desc));
       };
-      const roDepthDesc: GPURenderPipelineDescriptor = {
-        label: 'fog-bow (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { FB_HW_DEPTH: 1 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { FB_HW_DEPTH: 1 },
-          targets,
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'less',
-        },
+      const buildPair = async (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'fog-bow.f16' : 'fog-bow',
+          code: useF16 ? FOG_BOW_SHADER_F16_WGSL : FOG_BOW_SHADER_WGSL,
+        });
+        const depthlessDesc: GPURenderPipelineDescriptor = {
+          label: 'fog-bow',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { FB_HW_DEPTH: 0 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { FB_HW_DEPTH: 0 },
+            targets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const roDepthDesc: GPURenderPipelineDescriptor = {
+          label: 'fog-bow (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { FB_HW_DEPTH: 1 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { FB_HW_DEPTH: 1 },
+            targets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'less',
+          },
+        };
+        const depthlessPipe = await createPipe(depthlessDesc);
+        if (this.#initToken !== token || this.#destroyed) return null;
+        const readOnlyDepthPipe = await createPipe(roDepthDesc);
+        if (this.#initToken !== token || this.#destroyed) return null;
+        return { depthlessPipe, readOnlyDepthPipe };
       };
 
-      const depthlessPipe =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(depthlessDesc)
-          : device.createRenderPipeline(depthlessDesc);
-      if (this.#initToken !== token || this.#destroyed) return;
-      const readOnlyDepthPipe =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(roDepthDesc)
-          : device.createRenderPipeline(roDepthDesc);
-      if (this.#initToken !== token || this.#destroyed) return;
+      let usedF16 = wantsF16;
+      let pair: { depthlessPipe: GPURenderPipeline; readOnlyDepthPipe: GPURenderPipeline } | null;
+      if (wantsF16) {
+        try {
+          pair = await buildPair(true);
+        } catch {
+          if (this.#initToken !== token || this.#destroyed) return;
+          usedF16 = false;
+          pair = await buildPair(false);
+        }
+      } else {
+        pair = await buildPair(false);
+      }
+      if (!pair || this.#initToken !== token || this.#destroyed) return;
 
       paramsBuffer = device.createBuffer({
         label: 'fog-bow-uniforms',
         size: FOG_BOW_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthlessPipe;
-      this.#readOnlyDepthPipeline = readOnlyDepthPipe;
+      this.#pipeline = pair.depthlessPipe;
+      this.#readOnlyDepthPipeline = pair.readOnlyDepthPipe;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#hasUploadedUniforms = false;
+      this.#usingF16 = usedF16;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -238,28 +274,35 @@ export class FogBowPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
+    const canCoalesce = Boolean(shared && sharedPipe);
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!canCoalesce &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -288,22 +331,33 @@ export class FogBowPass implements RenderPass {
 
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      FOG_BOW_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < FOG_BOW_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#uploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        FOG_BOW_UNIFORM_BYTES,
+      );
+      this.#uploadedUniforms.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = FOG_BOW_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'fog-bow',
         layout: this.#layout,
@@ -317,20 +371,13 @@ export class FogBowPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (canCoalesce && shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(FOG_BOW_VERTEX_COUNT, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -357,6 +404,8 @@ export class FogBowPass implements RenderPass {
     this.#destroyed = true;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
     this.#layout = null;

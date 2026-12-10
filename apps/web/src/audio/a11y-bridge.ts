@@ -47,6 +47,9 @@ function clampGain(value: unknown, fallback: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+/** Maximum persisted JSON payload length accepted from `localStorage` before `JSON.parse`. */
+export const MAX_AUDIO_A11Y_PREFS_BYTES = 4_096;
+
 /** Normalizes partial or untrusted preference payloads into clamped audio accessibility settings. */
 export function normalizeAudioA11yPreferences(
   raw: unknown,
@@ -54,11 +57,15 @@ export function normalizeAudioA11yPreferences(
 ): AudioA11yPreferences {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
   const r = raw as Record<string, unknown>;
+  const monoVal = Object.hasOwn(r, 'monoAudio') ? r.monoAudio : undefined;
+  const ambVal = Object.hasOwn(r, 'ambienceGain') ? r.ambienceGain : undefined;
+  const fxVal = Object.hasOwn(r, 'effectsGain') ? r.effectsGain : undefined;
+  const uiVal = Object.hasOwn(r, 'uiGain') ? r.uiGain : undefined;
   return {
-    monoAudio: typeof r.monoAudio === 'boolean' ? r.monoAudio : base.monoAudio,
-    ambienceGain: clampGain(r.ambienceGain, base.ambienceGain),
-    effectsGain: clampGain(r.effectsGain, base.effectsGain),
-    uiGain: clampGain(r.uiGain, base.uiGain),
+    monoAudio: typeof monoVal === 'boolean' ? monoVal : base.monoAudio,
+    ambienceGain: clampGain(ambVal, base.ambienceGain),
+    effectsGain: clampGain(fxVal, base.effectsGain),
+    uiGain: clampGain(uiVal, base.uiGain),
   };
 }
 
@@ -87,7 +94,9 @@ export function readStoredAudioA11yPreferences(
   if (!target || typeof target.getItem !== 'function') return DEFAULT_AUDIO_A11Y_PREFERENCES;
   try {
     const raw = target.getItem(AUDIO_A11Y_STORAGE_KEY);
-    if (!raw) return DEFAULT_AUDIO_A11Y_PREFERENCES;
+    if (typeof raw !== 'string' || !raw || raw.length > MAX_AUDIO_A11Y_PREFS_BYTES) {
+      return DEFAULT_AUDIO_A11Y_PREFERENCES;
+    }
     return normalizeAudioA11yPreferences(JSON.parse(raw));
   } catch {
     return DEFAULT_AUDIO_A11Y_PREFERENCES;
@@ -119,13 +128,19 @@ export interface AudioA11ySubscription {
  */
 export function subscribeAudioA11yPreferences(
   onChange: (prefs: AudioA11yPreferences) => void,
-  opts: SubscribeAudioA11yOptions = {},
+  opts: SubscribeAudioA11yOptions | null = {},
 ): AudioA11ySubscription {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const doc: AudioA11yEventTarget | null =
-    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const safeOpts: SubscribeAudioA11yOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const hasDoc = Object.hasOwn(safeOpts, 'doc') && safeOpts.doc !== undefined;
+  const doc: AudioA11yEventTarget | null = hasDoc
+    ? (safeOpts.doc ?? null)
+    : typeof document !== 'undefined'
+      ? document
+      : null;
+  const storageOpt = Object.hasOwn(safeOpts, 'storage') ? safeOpts.storage : undefined;
 
-  let current = readStoredAudioA11yPreferences(safeOpts.storage);
+  let current = readStoredAudioA11yPreferences(storageOpt);
   let stopped = false;
 
   const applyRaw = (raw: unknown) => {
@@ -152,6 +167,8 @@ export function subscribeAudioA11yPreferences(
       !detail ||
       typeof detail !== 'object' ||
       Array.isArray(detail) ||
+      !Object.hasOwn(detail, 'active') ||
+      !Object.hasOwn(detail, 'preferences') ||
       !detail.active ||
       !detail.preferences ||
       Array.isArray(detail.preferences)
@@ -161,8 +178,16 @@ export function subscribeAudioA11yPreferences(
     applyRaw(detail.preferences);
   };
 
-  doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
-  doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+  try {
+    doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
+  } catch {
+    // Isolate listener registration errors so hydration listener still attaches.
+  }
+  try {
+    doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+  } catch {
+    // Isolate listener registration errors.
+  }
 
   return {
     get: () => current,
@@ -234,19 +259,26 @@ export interface AudioMuteSubscription {
  */
 export function subscribeAudioMutePreference(
   onChange: (muted: boolean) => void,
-  opts: SubscribeAudioA11yOptions = {},
+  opts: SubscribeAudioA11yOptions | null = {},
 ): AudioMuteSubscription {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const doc: AudioA11yEventTarget | null =
-    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const safeOpts: SubscribeAudioA11yOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const hasDoc = Object.hasOwn(safeOpts, 'doc') && safeOpts.doc !== undefined;
+  const doc: AudioA11yEventTarget | null = hasDoc
+    ? (safeOpts.doc ?? null)
+    : typeof document !== 'undefined'
+      ? document
+      : null;
+  const storageOpt = Object.hasOwn(safeOpts, 'storage') ? safeOpts.storage : undefined;
 
-  let muted = readStoredAudioMuted(safeOpts.storage);
+  let muted = readStoredAudioMuted(storageOpt);
   let stopped = false;
 
   const onMuteEvent = (ev: Event) => {
     if (stopped) return;
     const detail = (ev as CustomEvent<{ muted?: unknown }> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (!Object.hasOwn(detail, 'muted')) return;
     if (typeof detail.muted !== 'boolean' || detail.muted === muted) return;
     muted = detail.muted;
     try {
@@ -256,7 +288,11 @@ export function subscribeAudioMutePreference(
     }
   };
 
-  doc?.addEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteEvent);
+  try {
+    doc?.addEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteEvent);
+  } catch {
+    // Isolate listener registration errors.
+  }
 
   return {
     get: () => muted,

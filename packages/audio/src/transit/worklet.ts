@@ -28,12 +28,19 @@ class TransitProcessor extends AudioWorkletProcessor {
   #stopped = false;
   #blocks = 0;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<TransitWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts: Partial<TransitWorkletOptions> =
+      rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts)
+        ? (rawOpts as Partial<TransitWorkletOptions>)
+        : {};
     if (opts.initialParams) sanitizeTransitAudioParams(opts.initialParams, this.#params);
-    this.#voice = new TransitVoice(sampleRate, opts.seed ?? 0x71a2_5170, this.#params);
-    this.port.onmessage = (ev: MessageEvent<TransitAudioIn>) => this.#onMessage(ev?.data);
+    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    this.#voice = new TransitVoice(sr, opts.seed ?? 0x71a2_5170, this.#params);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<TransitAudioIn>) => this.#onMessage(ev?.data);
+    }
   }
 
   #onMessage(m: TransitAudioIn | null | undefined): void {
@@ -54,7 +61,7 @@ class TransitProcessor extends AudioWorkletProcessor {
           totalTriggers: this.#voice.totalTriggers,
         };
         try {
-          this.port.postMessage(out);
+          this.port?.postMessage(out);
         } catch {
           // Ignore closed-port errors if main thread tore down mid-reply.
         }
@@ -68,8 +75,9 @@ class TransitProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
-    const out = outputs[0];
-    const left = out?.[0];
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
+    if (!Array.isArray(out)) return true;
+    const left = out[0];
     if (!left) return true;
     const right = out[1] ?? null;
     this.#voice.render(left, right, left.length, this.#params);
@@ -87,4 +95,6 @@ class TransitProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(TRANSIT_PROCESSOR, TransitProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor(TRANSIT_PROCESSOR, TransitProcessor);
+}

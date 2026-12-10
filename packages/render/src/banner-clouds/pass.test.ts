@@ -5,7 +5,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import {
   BANNER_CLOUDS_PASS_ORDER,
   BANNER_CLOUDS_SHADER_F16_WGSL,
@@ -18,6 +19,7 @@ import {
   isBannerCloudInOneillWindow,
   packBannerCloudsInto,
   shortestDeltaS,
+  wrapBannerCloudsAbsS,
 } from './placement.ts';
 import {
   BANNER_CLOUDS_FLAG,
@@ -109,7 +111,7 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
     expect(BANNER_CLOUDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 77);
     expect(BANNER_CLOUDS_PASS_ORDER).toBe(387);
 
-    const all = discoverPasses();
+    const all = [{ id: 'banner-clouds', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === BANNER_CLOUDS_FLAG)).toBe(false);
     const active = enabledPasses(all, new Set([BANNER_CLOUDS_FLAG]));
     const entry = active.find((p) => p.id === BANNER_CLOUDS_FLAG);
@@ -344,12 +346,14 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
     expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 960, 540);
     expect(standaloneDraw).toHaveBeenCalledTimes(1);
 
-    // Calm wind skips with exact 0 draws and 0 extra writeBuffers
+    // Calm wind skips with exact 0 draws and 0 extra writeBuffers (and identical standalone frame uploaded 0 bytes via dedup)
+    expect(pass.lastStats.lastUploadedBytes).toBe(0);
     pass.setDebugOverride({ windSpeedMps: 0.5, windDirRad: 0 });
     pass.encode(baseCtx as unknown as FrameContext);
     expect(pass.lastStats.drawCalls).toBe(0);
     expect(pass.lastStats.lastSkipReason).toBe('calm-wind');
-    expect(writeBuffer).toHaveBeenCalledTimes(4);
+    expect(pass.lastStats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
 
     // Destroy cleans both uniform & instance buffers and blocks subsequent encodes
     pass.destroy();
@@ -409,6 +413,171 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
     } as unknown as FrameContext);
     expect(pass.lastStats.drawCalls).toBe(0);
     expect(pass.lastStats.lastSkipReason).toBe('uninitialized');
+    pass.destroy();
+  });
+
+  it('hardens wrapBannerCloudsAbsS at ts0=1e305, trimmed wrecked & numeric seed, Metal-3 HDR cap, f16->f32 fallback, pre-writeBuffer guard, and 0-byte upload dedup', async () => {
+    const ring = debugRing();
+    const circ = ring.circumferenceM;
+
+    const hugeWrapped = wrapBannerCloudsAbsS({ ts0: 1e305, s: 42.5 }, circ);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(circ);
+    expect(Object.is(wrapBannerCloudsAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+
+    const cache = new BannerCloudsCellCache();
+    const out = new Float32Array(BANNER_CLOUDS_MAX_INSTANCES * BANNER_CLOUDS_INSTANCE_FLOATS);
+    const sampler = alpinePeakSampler(220, 0, 560);
+    expect(
+      packBannerCloudsInto(
+        { ...ring, condition: '  Wrecked  ' } as unknown as RingSpec,
+        0,
+        0,
+        500,
+        1280,
+        720,
+        true,
+        1,
+        10,
+        0,
+        sampler,
+        cache,
+        out,
+      ).skipReason,
+    ).toBe('wrecked');
+    expect(
+      packBannerCloudsInto(
+        { ...ring, wrecked: true } as unknown as RingSpec,
+        0,
+        0,
+        500,
+        1280,
+        720,
+        true,
+        1,
+        10,
+        0,
+        sampler,
+        cache,
+        out,
+      ).skipReason,
+    ).toBe('wrecked');
+    expect(
+      packBannerCloudsInto(
+        { ...ring, seed: 4242 as unknown as bigint },
+        0,
+        0,
+        500,
+        1280,
+        720,
+        true,
+        1,
+        10,
+        0,
+        sampler,
+        cache,
+        out,
+      ).skipReason,
+    ).toBe('ok');
+    expect(isBannerCloudInOneillWindow(ring, Number.NaN, 100)).toBe(false);
+
+    // Static Metal-3 WGSL safety: offscreen cull, safeBannerUnit, clampBannerHdr, zero bare normalize/self-equality.
+    for (const src of [BANNER_CLOUDS_SHADER_WGSL, BANNER_CLOUDS_SHADER_F16_WGSL]) {
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).toContain('fn safeBannerUnit');
+      expect(src).toContain('fn clampBannerHdr');
+      expect(src).toContain('cap / max(peak, 1e-6)');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+      expect(src).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
+    }
+
+    // shader-f16 -> f32 compile fallback, pre-writeBuffer standalone guard, coalesced-without-standalone, and 0-byte dedup.
+    const compiledCodes: string[] = [];
+    let attempt = 0;
+    const writeBuffer = vi.fn();
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createBindGroupLayout: vi.fn(() => ({}) as unknown as GPUBindGroupLayout),
+      createPipelineLayout: vi.fn(() => ({}) as unknown as GPUPipelineLayout),
+      createShaderModule: vi.fn(({ code }: { code: string }) => {
+        compiledCodes.push(code);
+        return {} as unknown as GPUShaderModule;
+      }),
+      createRenderPipelineAsync: vi.fn(async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('simulated-f16-compile-error');
+        return {} as unknown as GPURenderPipeline;
+      }),
+      createRenderPipeline: vi.fn(() => {
+        if (attempt === 1) throw new Error('simulated-f16-sync-error');
+        return {} as unknown as GPURenderPipeline;
+      }),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+      createBindGroup: vi.fn(() => ({}) as unknown as GPUBindGroup),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const hugeCamS = wrapBannerCloudsAbsS({ ts0: 1e305, s: 0 }, circ);
+    const pass = createBannerCloudsPass({
+      heightSampler: alpinePeakSampler(hugeCamS + 220, 0, 560),
+    });
+    await pass.init(fallbackDevice);
+    expect(pass.usingF16).toBe(false);
+    expect(compiledCodes.length).toBe(2);
+    expect(compiledCodes[0]).toContain('enable f16;');
+    expect(compiledCodes[1]).not.toContain('enable f16;');
+    pass.setRing(ring);
+    pass.setDebugOverride({ windSpeedMps: 10, windDirRad: 0 });
+
+    // Unusable standalone encoder skips BEFORE writeBuffer!
+    pass.encode({
+      view: baseView({ ts0: 1e305 }),
+      width: 1280,
+      height: 720,
+      timeS: -20,
+      frameUniforms: {} as GPUBuffer,
+      encoder: {} as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastStats.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastStats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(0);
+
+    // Coalesced read-only depth draw works without standalone views, and reducedMotion 2nd frame uploads 0 bytes!
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const frameUniforms = {} as GPUBuffer;
+    pass.setReducedMotion(true);
+    pass.encode({
+      view: baseView({ ts0: 1e305 }),
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+    expect(pass.lastStats.drawCalls).toBe(1);
+    expect(pass.lastStats.lastCoalesced).toBe(true);
+    expect(pass.lastStats.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    writeBuffer.mockClear();
+    pass.encode({
+      view: baseView({ ts0: 1e305 }),
+      width: 1280,
+      height: 720,
+      timeS: 888,
+      frameUniforms,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+    expect(pass.lastStats.drawCalls).toBe(1);
+    expect(pass.lastStats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(0);
     pass.destroy();
   });
 });

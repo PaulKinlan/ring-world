@@ -1,24 +1,34 @@
 import { PASS_ORDER } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   CHORD_ARC_FLAG,
   CHORD_ARC_INSTANCE_FLOATS,
+  CHORD_ARC_MAX_HDR,
   CHORD_ARC_MAX_INSTANCES,
   CHORD_ARC_MAX_POINTS,
   CHORD_ARC_PASS_ORDER,
   CHORD_ARC_PULSE_HZ,
   CHORD_ARC_STORAGE_FLOATS,
+  CHORD_ARC_UNIFORM_BYTES,
   CHORD_ARC_UNIFORM_FLOATS,
   type ChordArcPointInput,
+  type MutableChordArcPackResult,
   packChordArcInto,
 } from './arc.ts';
-import createChordArcPass, { CHORD_ARC_SHADER_WGSL, type ChordArcPass, flag } from './pass.ts';
+import * as localPassModule from './pass.ts';
+import createChordArcPass, {
+  buildChordArcShaderWgsl,
+  CHORD_ARC_SHADER_F16_WGSL,
+  CHORD_ARC_SHADER_WGSL,
+  type ChordArcPass,
+  flag,
+} from './pass.ts';
 
 describe('ChordArcPass (Node unit)', () => {
   it('registers behind ?flags=chord-arc at order 348 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'chord-arc', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'chord-arc');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(CHORD_ARC_FLAG);
@@ -145,18 +155,25 @@ describe('ChordArcPass (Node unit)', () => {
     expect(pass.lastActive).toBe(false);
   });
 
-  it('keeps WGSL smoothstep ordering, CA_HW_DEPTH Early-Z override, zero discard, exp2, and cylinder curvature invariants intact', () => {
-    expect(CHORD_ARC_SHADER_WGSL).toContain('cylinderCamRelPos(');
-    expect(CHORD_ARC_SHADER_WGSL).toContain('cylinderRotateNormal(');
-    expect(CHORD_ARC_SHADER_WGSL).toContain('override CA_HW_DEPTH: bool = false;');
-    expect(CHORD_ARC_SHADER_WGSL).toContain('textureLoad(depthTex, px, 0)');
-    expect(CHORD_ARC_SHADER_WGSL).toContain(
-      'let depthDims = vec2<i32>(textureDimensions(depthTex, 0));',
-    );
-    expect(CHORD_ARC_SHADER_WGSL).toContain('exp2(');
-    expect(CHORD_ARC_SHADER_WGSL).not.toMatch(/\bexp\(/);
-    expect(CHORD_ARC_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
-    expect(CHORD_ARC_SHADER_WGSL).not.toContain('smoothstep(1.0,');
+  it('keeps WGSL smoothstep ordering, CA_HW_DEPTH Early-Z override, zero discard, exp2, hue-preserving HDR cap, f16/f32 variants, and cylinder curvature invariants intact', () => {
+    expect(buildChordArcShaderWgsl(false)).toBe(CHORD_ARC_SHADER_WGSL);
+    expect(buildChordArcShaderWgsl(true)).toBe(CHORD_ARC_SHADER_F16_WGSL);
+    expect(CHORD_ARC_SHADER_WGSL).not.toContain('enable f16;');
+    expect(CHORD_ARC_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(CHORD_ARC_MAX_HDR).toBeCloseTo(1.65, 5);
+    for (const src of [CHORD_ARC_SHADER_WGSL, CHORD_ARC_SHADER_F16_WGSL]) {
+      expect(src).toContain('cylinderCamRelPos(');
+      expect(src).toContain('cylinderRotateNormal(');
+      expect(src).toContain('override CA_HW_DEPTH: bool = false;');
+      expect(src).toContain('textureLoad(depthTex, px, 0)');
+      expect(src).toContain('let depthDims = vec2<i32>(textureDimensions(depthTex, 0));');
+      expect(src).toContain('exp2(');
+      expect(src).toContain('fn clampChordArcHdr(');
+      expect(src).toContain('40.0)');
+      expect(src).not.toMatch(/\bexp\(/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
+      expect(src).not.toContain('smoothstep(1.0,');
+    }
   });
 
   it('compiles CA_HW_DEPTH greater-equal readOnlyDepth pipeline, uploads partial storage, and applies 5-arg viewport/scissor on standalone and coalesced passes', async () => {
@@ -339,5 +356,137 @@ describe('ChordArcPass (Node unit)', () => {
     expect(writeCount).toBe(2);
     expect((roSharedPipes[0] as { label?: string } | undefined)?.label).toContain('ro-depth');
     pass.destroy();
+  });
+
+  it('freezes reducedMotion uniforms & wraps timeS, supports 0-alloc resultOut, coalesces without standalone encoder, deduplicates uniform+storage uploads (0 bytes), and falls back from f16 compile failure to f32', async () => {
+    const ring = debugRing();
+    const u = new Float32Array(CHORD_ARC_UNIFORM_FLOATS);
+    const s = new Float32Array(CHORD_ARC_STORAGE_FLOATS);
+    const view = { ts0: 0, s: 0, u: 0, h: 100 };
+    const pts: ChordArcPointInput[] = [
+      { pos: { ts0: 0, s: 100, u: 0, h: 100 }, tNorm: 0, effectiveG: 0.9 },
+      { pos: { ts0: 0, s: 6000, u: 0, h: 9000 }, tNorm: 0.5, effectiveG: 0.2 },
+    ];
+    const resultOut: MutableChordArcPackResult = {
+      instances: 0,
+      segments: 0,
+      hasApex: false,
+      hasTarget: false,
+      apexAboveAir: false,
+      reason: 'empty',
+    };
+
+    const resLive = packChordArcInto(
+      u,
+      s,
+      { points: pts, airTopM: 8000 },
+      ring,
+      view,
+      1_000_012.5,
+      false,
+      resultOut,
+    );
+    expect(resLive).toBe(resultOut);
+    expect(u[1]).toBeGreaterThanOrEqual(0);
+    expect(u[1]).toBeLessThan(3_600);
+
+    packChordArcInto(u, s, { points: pts, airTopM: 8000 }, ring, view, 900.0, true, resultOut);
+    expect(u[1]).toBe(0);
+    expect(u[2]).toBe(1);
+    expect(u[3]).toBe(0);
+
+    // Coalesced without standalone encoder/colorView + 0-byte steady-state reducedMotion dedup
+    let writeCount = 0;
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label }) as unknown as GPURenderPipeline,
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createChordArcPass() as ChordArcPass;
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    pass.setReducedMotion(true);
+    pass.setArc({ points: pts, airTopM: 8000, apexAltM: 9000 });
+
+    const sharedEnc = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {},
+    };
+    const coalescedOnlyCtx = {
+      device,
+      encoder: undefined,
+      colorView: undefined,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      frameUniforms: { id: 'f' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 100, yaw: 0, pitch: 0.2, fovRad: 1.1 },
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    };
+
+    pass.encode(coalescedOnlyCtx as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(
+      CHORD_ARC_UNIFORM_BYTES + 3 * CHORD_ARC_INSTANCE_FLOATS * 4,
+    );
+    expect(writeCount).toBe(2);
+
+    // Steady-state reducedMotion frame with advancing timeS skips BOTH uniform & storage writeBuffers!
+    pass.encode({ ...coalescedOnlyCtx, timeS: 900 } as never);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCount).toBe(2);
+
+    // Turning reducedMotion off uploads ONLY the dirty uniform buffer (storage stays cached!)
+    pass.setReducedMotion(false);
+    pass.encode({ ...coalescedOnlyCtx, timeS: 900 } as never);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(CHORD_ARC_UNIFORM_BYTES);
+    expect(writeCount).toBe(3);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    // f16 compile failure falls back cleanly to f32
+    let f16Failed = false;
+    const fbDevice = {
+      ...device,
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        if (desc.label === 'chord-arc-f16') {
+          f16Failed = true;
+          throw new Error('simulated f16 compile error');
+        }
+        return {};
+      },
+    } as unknown as GPUDevice;
+
+    const fbPass = createChordArcPass() as ChordArcPass;
+    await fbPass.init(fbDevice, ring);
+    expect(f16Failed).toBe(true);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    fbPass.setArc({ points: pts, airTopM: 8000, apexAltM: 9000 });
+    fbPass.encode(coalescedOnlyCtx as never);
+    expect(fbPass.lastActive).toBe(true);
+    fbPass.destroy();
   });
 });

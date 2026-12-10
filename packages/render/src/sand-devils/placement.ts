@@ -2,7 +2,7 @@
 // order 306 = PASS_ORDER.atmosphere + 6). Zero per-frame heap allocations on warm frames (cached
 // per 180 m camera cell; wrap-safe across s = 0 / C via `floorMod` / `wrapDeltaS`), strictly
 // excludes ocean, alpine snow, night (`daylight < 0.30`), and O'Neill Option B window strips.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -62,6 +62,8 @@ export interface SandDevilsPassStats {
   lastDaylight: number;
   lastSkippedReason: SandDevilsSkipReason;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes: number;
+  usedF16: boolean;
 }
 
 /** Injectable terrain height sampler `(ring, absS, u) -> heightM` (zero allocations). */
@@ -87,10 +89,40 @@ function u01(h: bigint): number {
   return Number((h >> 11n) & 0x1fffffffffffffn) / 9007199254740992;
 }
 
+/** Overflow-safe wrapped circumferential position in `[0, circumferenceM)` (`-0 -> 0`). */
+export function wrapSandDevilsAbsS(
+  view: Readonly<Pick<ViewState, 'ts0' | 's'>> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!view || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  const s = Number.isFinite(view.s) ? view.s : 0;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(ts0Mod * tileMod + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+function seedToBigInt(seed: bigint | number | undefined): bigint {
+  if (typeof seed === 'bigint') return seed & MASK64;
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    return BigInt(Math.trunc(seed)) & MASK64;
+  }
+  return 0x6a09e667bb67ae85n;
+}
+
+function isSandWrecked(ring: RingSpec | null | undefined): boolean {
+  if (!ring || typeof ring !== 'object') return false;
+  if ((ring as { wrecked?: unknown }).wrecked === true) return true;
+  return typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked';
+}
+
 function wrapDeltaS(fromS: number, toS: number, circumferenceM: number): number {
+  if (!Number.isFinite(fromS) || !Number.isFinite(toS)) return 0;
   let d = floorMod(toS - fromS, circumferenceM);
   if (d > 0.5 * circumferenceM) d -= circumferenceM;
-  return d;
+  return d === 0 ? 0 : d;
 }
 
 function clamp01(v: number): number {
@@ -125,11 +157,13 @@ export function computeSandBasinCeilingM(ring: RingSpec): number {
  * a transparent O'Neill Option B glass window strip (`bands >= 2`).
  */
 export function isSandInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+  if (!ring || !Number.isFinite(absSM)) return false;
+  const pairs = windowBandPairCount(ring);
+  if (pairs <= 0) return false;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
   return (
     isOneillWindowStrip(ring, sNorm) ||
     isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
@@ -154,8 +188,8 @@ export function sandDevilsSkipReason(
   daylight: number,
   enabled = true,
 ): SandDevilsSkipReason {
-  if (!enabled) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  if (!enabled || !ring) return 'inactive';
+  if (isSandWrecked(ring)) return 'wrecked';
   const air = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   if (air <= SAND_DEVILS_MIN_AIR_DENSITY) return 'airless';
   if (!Number.isFinite(daylight) || daylight < SAND_DEVILS_MIN_DAYLIGHT) return 'night';
@@ -240,7 +274,7 @@ export function packSandDevilsInto(
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
-  if (C <= 0) {
+  if (C <= 0 || !Number.isFinite(camAbsS) || !Number.isFinite(camU)) {
     scratch.lastCacheHit = false;
     scratch.lastProbeCount = 0;
     return 0;
@@ -253,10 +287,11 @@ export function packSandDevilsInto(
   const centerCellU = Math.floor(camU / SAND_DEVILS_CELL_M);
   const bands = typeof ring.bands === 'number' ? ring.bands : 0;
   const ends = ring.ends ?? 'rim';
+  const seed = seedToBigInt(ring.seed);
 
   const cacheHit =
     scratch.cachedRing === ring &&
-    scratch.cachedSeed === ring.seed &&
+    scratch.cachedSeed === seed &&
     scratch.cachedC === C &&
     scratch.cachedBands === bands &&
     scratch.cachedEnds === ends &&
@@ -268,7 +303,7 @@ export function packSandDevilsInto(
 
   if (!cacheHit) {
     scratch.cachedRing = ring;
-    scratch.cachedSeed = ring.seed;
+    scratch.cachedSeed = seed;
     scratch.cachedC = C;
     scratch.cachedBands = bands;
     scratch.cachedEnds = ends;
@@ -278,7 +313,6 @@ export function packSandDevilsInto(
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
     const ceilingM = computeSandBasinCeilingM(ring);
-    const seed = ring.seed;
     const R = SAND_DEVILS_CELL_RADIUS;
     const cap = scratch.capacity;
     let count = 0;

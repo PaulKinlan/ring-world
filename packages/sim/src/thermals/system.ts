@@ -3,7 +3,7 @@
 // allocations) unless `?flags=ring-thermals` is present in `world.flags`.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
+import { type Ground, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
@@ -32,7 +32,12 @@ import {
   sharedRingContext,
   waterEnabled,
 } from '../water/state.ts';
-import { collectThermalColumns, evaluateThermalField, isWithinDist2D } from './field.ts';
+import {
+  collectThermalColumns,
+  evaluateThermalField,
+  isWithinDist2D,
+  wrapThermalDeltaS,
+} from './field.ts';
 import { stepThermalGlide } from './glide.ts';
 import {
   getOrCreateThermalRuntime,
@@ -99,7 +104,8 @@ function posChangedExternally(
   copyPos(lastEye, scratchEyeWrap);
   wrapPos(scratchPrevWrap, circumferenceM);
   wrapPos(scratchEyeWrap, circumferenceM);
-  if (Math.abs(deltaPosS(scratchPrevWrap, scratchEyeWrap, circumferenceM)) > 1e-6) return true;
+  const ds = wrapThermalDeltaS(scratchPrevWrap, scratchEyeWrap, circumferenceM);
+  if (!Number.isFinite(ds) || Math.abs(ds) > 1e-6) return true;
   if (Math.abs(viewPrev.u - lastEye.u) > 1e-6) return true;
   if (Math.abs(viewPrev.h - lastEye.h) <= 1e-6) return false;
   // `player/system.ts` clamps `view.prev.h` upward to `groundH + EYE_HEIGHT_M` when
@@ -178,7 +184,7 @@ function maybeRefreshColumns(
   const C = ring.circumferenceM;
   let needRefresh = !rt.hasColumns || ringChanged;
   if (!needRefresh) {
-    const ds = deltaPosS(rt.columnOrigin, pos, C);
+    const ds = wrapThermalDeltaS(rt.columnOrigin, pos, C);
     const du = pos.u - rt.columnOrigin.u;
     const threshold = DEFAULT_THERMAL_TUNING.spireRefreshDistM;
     if (!isWithinDist2D(ds, du, threshold)) {

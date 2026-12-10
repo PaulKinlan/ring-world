@@ -81,18 +81,42 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   // Non-DCE depthTex retention in VS unlocks Metal 3 HW Early-Z (depthCompare: greater-equal at 1e-6).
   let dDims = textureDimensions(depthTex, 0);
   let hasDepthTex = dDims.x > 0u && dDims.y > 0u;
-  let hwZ = select(2.0 * max(vFwd, 1.0), 1e-6 * vFwd, hasDepthTex);
-  let zClip = select(0.0, hwZ, NC_HW_DEPTH);
+  let zClip = select(0.0, 1e-6 * vFwd, NC_HW_DEPTH);
 
   var out: VOut;
+  if (!hasDepthTex) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.localRay = vec3<f32>(1.0, 0.0, 0.0);
+    return out;
+  }
   out.pos = vec4<f32>(vRight * nc.camRight.w, vUp * nc.camFwd.w, zClip, vFwd);
   out.localRay = vec3<f32>(cosAz * cosE, sinAz * cosE, sinE);
   return out;
 }
 
+fn clampNoctilucentCloudsHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / max(peak, 1e-6)), peak > maxHdr);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let lr = normalize(in.localRay);
+  let strength = nc.params.x;
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
+    return vec4<f32>(0.0);
+  }
+  let lrLen2 = dot(in.localRay, in.localRay);
+  if (!(lrLen2 > 1e-12) || !(lrLen2 <= 1e20)) {
+    return vec4<f32>(0.0);
+  }
+  let lr = in.localRay * inverseSqrt(lrLen2);
   let horizDot = lr.x;
   let sideCoord = lr.y;
   let rayZ = lr.z;
@@ -171,11 +195,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let baseColor = mix(electricBlue, iceSilver, crestMix * ncf16(0.65));
   let tinted = mix(baseColor, warmLipTint, lowLip * ncf16(0.32));
-  let starTint = ncvec3(nc.starAndWarmth.xyz);
+  let safeStarR = select(1.0, clamp(nc.starAndWarmth.x, 0.0, 2.0), nc.starAndWarmth.x >= 0.0 && nc.starAndWarmth.x <= 1e6);
+  let safeStarG = select(1.0, clamp(nc.starAndWarmth.y, 0.0, 2.0), nc.starAndWarmth.y >= 0.0 && nc.starAndWarmth.y <= 1e6);
+  let safeStarB = select(1.0, clamp(nc.starAndWarmth.z, 0.0, 2.0), nc.starAndWarmth.z >= 0.0 && nc.starAndWarmth.z <= 1e6);
+  let starTint = ncvec3(ncf16(safeStarR), ncf16(safeStarG), ncf16(safeStarB));
 
   // Gentle vertical brightness lift near the middle of the arch (4 deg..14 deg).
   let archLift = ncf16(0.75 + 0.35 * smoothstep(0.04, 0.16, rayZ));
-  let combined = tinted * starTint * density * archLift * ncf16(nc.params.x * 0.44);
-  let hdr = min(vec3<f32>(combined), vec3<f32>(nc.params.z));
+  let combined = tinted * starTint * density * archLift * ncf16(clamp(strength, 0.0, 2.0) * 0.44);
+  let hdr = clampNoctilucentCloudsHdr(vec3<f32>(combined), nc.params.z);
   return vec4<f32>(hdr, 0.0);
 }

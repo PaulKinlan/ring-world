@@ -584,6 +584,40 @@ export function hasCuratedAutopilotGenerator(generatorId?: string): boolean {
   return Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, normalized);
 }
 
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+/** Overflow-safe wrapped along-ring coordinate in `[0, circumferenceM)`. */
+export function wrapAutopilotAbsS(pos: RingPos, circumferenceM: number): number {
+  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return 0;
+  const tiles = circumferenceM * INV_TILE_BASE;
+  if (tiles > 0 && Number.isFinite(tiles)) {
+    const wrapped = floorMod(
+      floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, circumferenceM),
+      circumferenceM,
+    );
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const raw = absS(pos);
+  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
+}
+
+function safeSampleHeight(
+  sampleHeightM: FlightAutopilotHeightSampler | null | undefined,
+  ts0: number,
+  s: number,
+  u: number,
+): number {
+  if (!sampleHeightM) return 0;
+  try {
+    const h = sampleHeightM(ts0, s, u);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Resolves generator-aware cruise defaults (title, AGL, speed) with deterministic 27+ fallback. */
 export function resolveAutopilotGeneratorDefaults(
   spec: { readonly generator?: string } | null | undefined,
@@ -594,8 +628,16 @@ export function resolveAutopilotGeneratorDefaults(
   readonly defaultAglM: number;
   readonly speedMps: number;
 } {
-  const rawGen = (spec?.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
-  const known = CIRCUIT_GENERATOR_PROFILES[rawGen];
+  const rawGen = (
+    typeof spec?.generator === 'string' && spec.generator.trim().length > 0
+      ? spec.generator
+      : DEFAULT_WORLD_GENERATOR
+  )
+    .trim()
+    .toLowerCase();
+  const known = Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, rawGen)
+    ? CIRCUIT_GENERATOR_PROFILES[rawGen]
+    : undefined;
   if (known) {
     return {
       generatorId: rawGen,
@@ -762,7 +804,7 @@ export function resolveOneillStripCorridor(
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > TILE_BASE_M
       ? spec.circumferenceM
       : 20_480;
-  const f = floorMod(absS(pos), C) / C;
+  const f = wrapAutopilotAbsS(pos, C) / C;
   const pairFloat = f * bandPairs;
   const pairIdx = Math.floor(pairFloat) % bandPairs;
   const phase = pairFloat - Math.floor(pairFloat);
@@ -863,33 +905,32 @@ const VALID_CRAFT_REGIMES = new Set<FlightAutopilotCraftRegime>([
 export function sanitizeCraftEnvelopeSnapshot(
   detail: unknown,
 ): FlightAutopilotCraftEnvelopeSnapshot | null {
-  if (!detail || typeof detail !== 'object') return null;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const d = detail as Record<string, unknown>;
-  const regime = d.regime;
+  const regime = ownProp(d, 'regime');
   if (
     typeof regime !== 'string' ||
     !VALID_CRAFT_REGIMES.has(regime as FlightAutopilotCraftRegime)
   ) {
     return null;
   }
+  const rawAltitude = ownProp(d, 'altitudeM');
+  const rawAero = ownProp(d, 'aeroAuthority');
+  const rawRcs = ownProp(d, 'rcsAuthority');
+  const rawGrav = ownProp(d, 'localGravityG');
+  const rawWarn = ownProp(d, 'landingWarning');
   const altitudeM =
-    typeof d.altitudeM === 'number' && Number.isFinite(d.altitudeM) ? Math.max(0, d.altitudeM) : 0;
+    typeof rawAltitude === 'number' && Number.isFinite(rawAltitude) ? Math.max(0, rawAltitude) : 0;
   const aeroAuthority =
-    typeof d.aeroAuthority === 'number' && Number.isFinite(d.aeroAuthority)
-      ? clamp(d.aeroAuthority, 0, 1)
-      : 0;
+    typeof rawAero === 'number' && Number.isFinite(rawAero) ? clamp(rawAero, 0, 1) : 0;
   const rcsAuthority =
-    typeof d.rcsAuthority === 'number' && Number.isFinite(d.rcsAuthority)
-      ? clamp(d.rcsAuthority, 0, 1)
+    typeof rawRcs === 'number' && Number.isFinite(rawRcs)
+      ? clamp(rawRcs, 0, 1)
       : clamp(1 - aeroAuthority, 0, 1);
   const localGravityG =
-    typeof d.localGravityG === 'number' && Number.isFinite(d.localGravityG)
-      ? clamp(d.localGravityG, 0, 5)
-      : 1;
+    typeof rawGrav === 'number' && Number.isFinite(rawGrav) ? clamp(rawGrav, 0, 5) : 1;
   const landingWarning =
-    typeof d.landingWarning === 'string' && d.landingWarning.trim().length > 0
-      ? d.landingWarning.trim()
-      : null;
+    typeof rawWarn === 'string' && rawWarn.trim().length > 0 ? rawWarn.trim() : null;
 
   return {
     regime: regime as FlightAutopilotCraftRegime,
@@ -897,11 +938,11 @@ export function sanitizeCraftEnvelopeSnapshot(
     aeroAuthority,
     rcsAuthority,
     localGravityG,
-    orbitalHandoffReady: Boolean(d.orbitalHandoffReady),
-    isOneillCylinder: Boolean(d.isOneillCylinder),
-    ceilingExceeded: Boolean(d.ceilingExceeded),
-    overOptionBWindow: Boolean(d.overOptionBWindow),
-    landingSafe: d.landingSafe !== false,
+    orbitalHandoffReady: ownProp(d, 'orbitalHandoffReady') === true,
+    isOneillCylinder: ownProp(d, 'isOneillCylinder') === true,
+    ceilingExceeded: ownProp(d, 'ceilingExceeded') === true,
+    overOptionBWindow: ownProp(d, 'overOptionBWindow') === true,
+    landingSafe: ownProp(d, 'landingSafe') !== false,
     landingWarning,
   };
 }
@@ -1109,8 +1150,16 @@ export function buildAutopilotScenicCircuit(
     readonly aglM?: number;
   } = {},
 ): FlightAutopilotCircuitPlan {
-  const rawGen = (spec.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
-  const profile = CIRCUIT_GENERATOR_PROFILES[rawGen] ?? {
+  const rawGen = (
+    typeof spec.generator === 'string' && spec.generator.trim().length > 0
+      ? spec.generator
+      : DEFAULT_WORLD_GENERATOR
+  )
+    .trim()
+    .toLowerCase();
+  const profile = (Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, rawGen)
+    ? CIRCUIT_GENERATOR_PROFILES[rawGen]
+    : undefined) ?? {
     title: `${rawGen.replace(/-v\d+$/i, '').replace(/[-_]+/g, ' ')} 4-Stop Circuit`,
     stops: ['Origin Leg', 'Ridge Crest', 'Valley Sweep', 'Horizon Return'] as const,
     defaultAglM: 180,
@@ -1159,12 +1208,12 @@ export function buildAutopilotScenicCircuit(
   if (bandPairs > 0) {
     // Keep all 4 waypoints strictly inside the nearest habitable Land Strip (`phase in [0.16, 0.34]`)
     // forming a crisp axial-and-circumferential loop along the land corridor.
-    const originS = floorMod(absS(originPos), C);
+    const originS = wrapAutopilotAbsS(originPos, C);
     const pairIdx = Math.floor((originS / C) * bandPairs) % bandPairs;
     const stripWidthS = C / bandPairs;
     const baseStripS = pairIdx * stripWidthS;
     const uSpan = Math.min(2_600, maxU * 0.55);
-    const baseU = clamp(originPos.u, -maxU * 0.4, maxU * 0.4);
+    const baseU = clamp(Number.isFinite(originPos.u) ? originPos.u : 0, -maxU * 0.4, maxU * 0.4);
     const stripNum = pairIdx + 1;
     const waypoints: readonly FlightAutopilotCircuitWaypoint[] = [
       makeStop(
@@ -1195,21 +1244,22 @@ export function buildAutopilotScenicCircuit(
     return { generatorId: rawGen, title: profile.title, waypoints };
   }
 
-  const originS = floorMod(absS(originPos), C);
+  const originS = wrapAutopilotAbsS(originPos, C);
+  const safeOriginU = Number.isFinite(originPos.u) ? originPos.u : 0;
   const legS = Math.min(2_200, C * 0.08);
   const legU = Math.min(1_200, maxU * 0.45);
   const waypoints: readonly FlightAutopilotCircuitWaypoint[] = [
-    makeStop(originS + legS * 0.55, originPos.u + legU * 0.35, profile.stops[0], 0.9),
-    makeStop(originS + legS * 1.15, originPos.u + legU * 0.85, profile.stops[1], 1.15),
-    makeStop(originS + legS * 1.7, originPos.u - legU * 0.45, profile.stops[2], 1.05),
-    makeStop(originS + legS * 0.35, originPos.u - legU * 0.65, profile.stops[3], 1.0),
+    makeStop(originS + legS * 0.55, safeOriginU + legU * 0.35, profile.stops[0], 0.9),
+    makeStop(originS + legS * 1.15, safeOriginU + legU * 0.85, profile.stops[1], 1.15),
+    makeStop(originS + legS * 1.7, safeOriginU - legU * 0.45, profile.stops[2], 1.05),
+    makeStop(originS + legS * 0.35, safeOriginU - legU * 0.65, profile.stops[3], 1.0),
   ];
   return { generatorId: rawGen, title: profile.title, waypoints };
 }
 
 /** Builds a shareable Arcward URL capturing active Flight Autopilot circuit & contour settings. */
 export function buildAutopilotCircuitShareUrl(
-  spec: Pick<RingSpec, 'generator'>,
+  spec: Pick<RingSpec, 'generator'> & { readonly circumferenceM?: number },
   pos: RingPos,
   opts: {
     readonly baseHref?: string;
@@ -1222,11 +1272,19 @@ export function buildAutopilotCircuitShareUrl(
 ): string {
   let url: URL;
   try {
-    url = new URL(opts.baseHref ?? 'https://arcward.app/r/');
+    const candidate = new URL(opts.baseHref ?? 'https://arcward.app/r/');
+    url =
+      candidate.protocol === 'http:' || candidate.protocol === 'https:'
+        ? candidate
+        : new URL('https://arcward.app/r/');
   } catch {
     url = new URL('https://arcward.app/r/');
   }
-  if (opts.pathname?.startsWith('/')) {
+  if (
+    typeof opts.pathname === 'string' &&
+    opts.pathname.startsWith('/') &&
+    !opts.pathname.startsWith('//')
+  ) {
     url.pathname = opts.pathname;
   }
   const flags = (url.searchParams.get('flags') ?? '')
@@ -1235,9 +1293,17 @@ export function buildAutopilotCircuitShareUrl(
     .filter(Boolean);
   if (!flags.includes('flight-autopilot')) flags.push('flight-autopilot');
   url.searchParams.set('flags', flags.join(','));
-  url.searchParams.set('s', String(Math.round(absS(pos))));
-  url.searchParams.set('u', String(Math.round(pos.u)));
-  url.searchParams.set('alt', String(Math.round(pos.h)));
+  const rawS = absS(pos);
+  const safeS = Number.isFinite(rawS)
+    ? rawS
+    : typeof spec.circumferenceM === 'number' &&
+        Number.isFinite(spec.circumferenceM) &&
+        spec.circumferenceM > 0
+      ? wrapAutopilotAbsS(pos, spec.circumferenceM)
+      : 0;
+  url.searchParams.set('s', String(Math.round(safeS)));
+  url.searchParams.set('u', String(Math.round(Number.isFinite(pos.u) ? pos.u : 0)));
+  url.searchParams.set('alt', String(Math.round(Number.isFinite(pos.h) ? pos.h : 0)));
   if (spec.generator && spec.generator !== DEFAULT_WORLD_GENERATOR) {
     url.searchParams.set('generator', spec.generator);
   }
@@ -1332,7 +1398,7 @@ export function engageAutopilotPreset(
     // along its current heading instead of snapping across the center.
     const centerYaw = session.yawRad + Math.PI * 0.5;
     const rawS = floorMod(
-      absS(currentPose.pos) + Math.cos(centerYaw) * orbitRadiusM,
+      wrapAutopilotAbsS(currentPose.pos, spec.circumferenceM) + Math.cos(centerYaw) * orbitRadiusM,
       spec.circumferenceM,
     );
     const ts0 = Math.floor(rawS * INV_TILE_BASE);
@@ -1399,11 +1465,25 @@ export function stepAutopilotSession(
       ? { ...spec, bands: effectivePairs * 2 }
       : spec;
 
+  const guardedSampler: FlightAutopilotHeightSampler | null = sampleHeightM
+    ? (ts0, s, u) => safeSampleHeight(sampleHeightM, ts0, s, u)
+    : null;
+  const wrappedOriginS = wrapAutopilotAbsS(session.pos, spec.circumferenceM);
+  const guidancePos: RingPos =
+    Math.abs(session.pos.ts0) < 1e11
+      ? session.pos
+      : {
+          ts0: Math.floor(wrappedOriginS * INV_TILE_BASE),
+          s: wrappedOriginS - Math.floor(wrappedOriginS * INV_TILE_BASE) * TILE_BASE_M,
+          u: Number.isFinite(session.pos.u) ? session.pos.u : 0,
+          h: Number.isFinite(session.pos.h) ? session.pos.h : 0,
+        };
+
   const guidance = stepFlightAutopilot(
     session.guidance,
     {
       spec: guidanceSpec,
-      pos: session.pos,
+      pos: guidancePos,
       yawRad: session.yawRad,
       speedMps: Math.max(12, session.speedMps),
       verticalSpeedMps: session.verticalSpeedMps,
@@ -1423,7 +1503,7 @@ export function stepAutopilotSession(
       contourFollow: isOrbitalClimb ? false : session.contourFollow,
       stayOnLandStrip: stripGuard,
       reducedMotion,
-      sampleHeightM: sampleHeightM ?? null,
+      sampleHeightM: guardedSampler,
     },
     safeDt,
   );
@@ -1452,7 +1532,10 @@ export function stepAutopilotSession(
   const distM = session.speedMps * safeDt;
   const ds = Math.cos(session.yawRad) * distM;
   const du = Math.sin(session.yawRad) * distM;
-  const rawS = floorMod(absS(session.pos) + ds, spec.circumferenceM);
+  const rawS = floorMod(
+    wrapAutopilotAbsS(session.pos, spec.circumferenceM) + ds,
+    spec.circumferenceM,
+  );
   const ts0 = Math.floor(rawS * INV_TILE_BASE);
   const s = rawS - ts0 * TILE_BASE_M;
 
@@ -1470,8 +1553,7 @@ export function stepAutopilotSession(
   } else {
     session.verticalSpeedMps = guidance.commandedClimbMps;
   }
-  const groundH = sampleHeightM ? sampleHeightM(ts0, s, u) : 0;
-  const safeGroundH = Number.isFinite(groundH) ? groundH : 0;
+  const safeGroundH = safeSampleHeight(sampleHeightM, ts0, s, u);
   session.lastGroundH = safeGroundH;
 
   let peakGroundH = safeGroundH;
@@ -1481,8 +1563,8 @@ export function stepAutopilotSession(
     const lookTs0 = Math.floor(lookRawS * INV_TILE_BASE);
     const lookS = lookRawS - lookTs0 * TILE_BASE_M;
     const lookU = clamp(u + Math.sin(session.yawRad) * lookDistM, -maxU, maxU);
-    const lookH = sampleHeightM(lookTs0, lookS, lookU);
-    if (Number.isFinite(lookH) && lookH > peakGroundH) {
+    const lookH = safeSampleHeight(sampleHeightM, lookTs0, lookS, lookU);
+    if (lookH > peakGroundH) {
       peakGroundH = lookH;
     }
   }
@@ -1571,7 +1653,13 @@ export function buildAutopilotTelemetry(
     : 'Contour · Off';
 
   const circuitActive = session.preset === 'circuit' && Boolean(session.circuitPlan);
-  const rawGen = (spec?.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
+  const rawGen = (
+    typeof spec?.generator === 'string' && spec.generator.trim().length > 0
+      ? spec.generator
+      : DEFAULT_WORLD_GENERATOR
+  )
+    .trim()
+    .toLowerCase();
   const plan = session.circuitPlan;
   const stopCount = plan?.waypoints.length ?? 4;
   const stopIndex = circuitActive
@@ -1581,7 +1669,11 @@ export function buildAutopilotTelemetry(
   const lapNumber = Math.max(1, session.guidance.completedLaps + 1);
   const stopLabel = plan?.waypoints[stopIndex]?.label ?? 'Ready';
   const circuitTitle =
-    plan?.title ?? CIRCUIT_GENERATOR_PROFILES[rawGen]?.title ?? '4-Stop Scenic Circuit';
+    plan?.title ??
+    (Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, rawGen)
+      ? CIRCUIT_GENERATOR_PROFILES[rawGen]?.title
+      : undefined) ??
+    '4-Stop Scenic Circuit';
   const circuit: FlightAutopilotCircuitStatus = {
     active: circuitActive,
     generatorId: plan?.generatorId ?? rawGen,

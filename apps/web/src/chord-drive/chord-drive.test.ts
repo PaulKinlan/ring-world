@@ -30,7 +30,9 @@ import {
   buildChordPreviewPoints,
   CHORD_DRIVE_TARGET_KEY,
   resolveChordAimTarget,
+  safeChordDeltaS,
   shouldIgnoreChordHotkey,
+  wrapChordAbsS,
 } from './boot.ts';
 
 function makeSpec(id: 'small' | 'tuned' | 'great'): RingSpec {
@@ -694,5 +696,110 @@ describe('chord-drive controller (Node)', () => {
     clockMs = 1_000;
     expect(ctrl.sampleNow()?.phase).toBe('standby');
     expect(() => ctrl.stop()).not.toThrow();
+  });
+
+  it('wraps extreme ts0 without overflow, walks full composedPath, guards keyCode 229 & body.aw-clean, and pauses rAF on visibilitychange', () => {
+    const spec = makeSpec('small');
+    const C = spec.circumferenceM;
+
+    const extremePos = { ts0: 1e305, s: 1e308, u: 0, h: craftAirThicknessM(spec) + 1_500 };
+    const wrapped = wrapChordAbsS(extremePos, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(safeChordDeltaS(extremePos, extremePos, C)).toBe(0);
+    expect(safeChordDeltaS([] as never, extremePos, C)).toBe(0);
+    expect(resolveChordAimTarget([] as never, null, extremePos, [0, 0]).distanceM).toBe(0);
+    const resolvedExtreme = resolveChordAimTarget(spec, null, extremePos, [0, 0.2], {
+      getGroundHeightM: () => 50,
+      getSectorName: () => 'extreme-sector',
+    });
+    expect(Number.isFinite(resolvedExtreme.distanceM)).toBe(true);
+    expect(Number.isFinite(resolvedExtreme.bearingDeg)).toBe(true);
+
+    // Full composedPath walk catches nested Shadow DOM inputs beyond index 0 + keyCode 229 + body.aw-clean.
+    const stubDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+    } as unknown as Document;
+    const plainKey = {
+      code: CHORD_DRIVE_TARGET_KEY,
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(
+      shouldIgnoreChordHotkey(
+        {
+          ...plainKey,
+          composedPath: () => [{ tagName: 'DIV' }, { tagName: 'TEXTAREA' }],
+        } as unknown as KeyboardEvent,
+        stubDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreChordHotkey({ ...plainKey, keyCode: 229 } as unknown as KeyboardEvent, stubDoc),
+    ).toBe(true);
+    expect(
+      shouldIgnoreChordHotkey(plainKey, {
+        ...stubDoc,
+        body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      } as unknown as Document),
+    ).toBe(true);
+
+    // visibilitychange cancels active flight rAF when hidden and resumes when visible.
+    let hidden = false;
+    const docVis = new MockEventTarget();
+    Object.defineProperty(docVis, 'hidden', { get: () => hidden, configurable: true });
+    (docVis as unknown as Record<string, unknown>).documentElement = {
+      classList: { contains: () => false },
+    };
+    let rafCount = 0;
+    let cancelCount = 0;
+    const winVis = {
+      requestAnimationFrame: () => {
+        rafCount += 1;
+        return rafCount;
+      },
+      cancelAnimationFrame: () => {
+        cancelCount += 1;
+      },
+    } as unknown as Window;
+    const pos = fromAbsS(100_000, C, 0, craftAirThicknessM(spec) + 1_500);
+    const visApp: Pick<
+      App,
+      'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'
+    > = {
+      spec,
+      sim: { send() {}, on: () => () => {} } as unknown as App['sim'],
+      render: { send() {}, on: () => () => {} } as unknown as App['render'],
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0.2] }),
+      readCurrentView: () => ({ pos, look: [0, 0.2], timeS: 0, mode: 'fly' }),
+      onRingChange: () => () => {},
+    };
+    const ctrl = attachChordDrive(visApp, {
+      doc: docVis as unknown as Document,
+      win: winVis,
+      pollMs: 60_000,
+      getGroundHeightM: () => 50,
+      getSectorName: () => 'vis-sector',
+    });
+    expect(ctrl.lockTarget()?.valid).toBe(true);
+    expect(ctrl.engage()).toBe(true);
+    expect(rafCount).toBe(1);
+
+    hidden = true;
+    docVis.dispatchEvent({ type: 'visibilitychange' });
+    expect(cancelCount).toBe(1);
+
+    hidden = false;
+    docVis.dispatchEvent({ type: 'visibilitychange' });
+    expect(rafCount).toBe(2);
+    ctrl.stop();
   });
 });

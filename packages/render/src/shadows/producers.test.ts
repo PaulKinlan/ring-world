@@ -82,13 +82,15 @@ function createMockDevice() {
 }
 
 describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () => {
-  it('dispatches workgroups matching @compute @workgroup_size(16, 16) in contact.wgsl', () => {
+  it('dispatches workgroups matching @compute @workgroup_size(8, 8) in contact.wgsl', () => {
     const wgMatch = /@compute\s+@workgroup_size\((\d+),\s*(\d+)\)/.exec(contactBodyWgsl);
     expect(wgMatch).not.toBeNull();
     const wgX = Number(wgMatch?.[1] ?? 0);
     const wgY = Number(wgMatch?.[2] ?? 0);
-    expect([wgX, wgY]).toEqual([16, 16]);
-    expect(wgX * wgY).toBeLessThanOrEqual(256);
+    expect([wgX, wgY]).toEqual([8, 8]);
+    expect(wgX * wgY).toBe(64);
+    expect(CONTACT_SHADER_WGSL).toContain('@compute @workgroup_size(8, 8)');
+    expect(CONTACT_SHADER_F16_WGSL).toContain('@compute @workgroup_size(8, 8)');
 
     const device = createMockDevice();
     const resources = ShadowResources.acquire(device);
@@ -112,9 +114,11 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     try {
       const sizes: Array<[number, number]> = [
         [1, 1],
-        [15, 17],
-        [16, 16],
-        [17, 17],
+        [7, 9],
+        [8, 8],
+        [9, 9],
+        [960, 540],
+        [1366, 768],
         [1920, 1080],
         [2560, 1440],
       ];
@@ -182,7 +186,7 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     expect(contactBodyWgsl).toContain('let s1 = s0 + sd;');
     expect(contactBodyWgsl).toContain('let bothInBounds =');
     expect(contactBodyWgsl).toContain('fn octUnnormContact(e: vec2<f32>) -> vec3<f32>');
-    expect(contactBodyWgsl).toContain('if (len2 > 1e-8 && dot(rawN, frame.sunDir.xyz) <= 0.0)');
+    expect(contactBodyWgsl).toContain('if (len2 > 1e-8 && !(dot(rawN, frame.sunDir.xyz) > 0.0))');
 
     // Convexity check: when s0 and s1 have positive w inside (0, w)^2, all t in [0.02, 1] stay in (0, 1)^2.
     let seed = 137;
@@ -309,7 +313,7 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     expect(f16Code).toContain('override CS_HAS_NR: bool = true;');
     expect(f16Code).toContain('override CS_SAME_DIMS: bool = false;');
     // Normal decode, terminator cull, depth reconstruction, and ray clip math stay strictly f32.
-    expect(f16Code).toContain('if (len2 > 1e-8 && dot(rawN, frame.sunDir.xyz) <= 0.0)');
+    expect(f16Code).toContain('if (len2 > 1e-8 && !(dot(rawN, frame.sunDir.xyz) > 0.0))');
     expect(f16Code).toContain('let clipStart = frame.viewProj * vec4<f32>(start, 1.0);');
 
     const modules: string[] = [];

@@ -671,9 +671,18 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(gtaoWgsl).not.toContain('normalize(cross(orthoDir, V))');
     expect(gtaoWgsl).not.toContain('pow(');
     expect(gtaoWgsl).toContain('exp2(log2(max(rawAo, 1e-6)) * max(cfg.grading.x, 0.01))');
-    expect(gtaoWgsl).toContain('select(1.0, ao, ao == ao)');
-    expect(AMBIENT_BLIT_WGSL).toContain('select(1.0, packed.x, packed.x == packed.x)');
-    expect(AMBIENT_PACK_R8_WGSL).toContain('select(1.0, v, v == v)');
+    expect(gtaoWgsl).toContain('select(1.0, clamp(ao, 0.0, 1.0), ao >= 0.0)');
+    expect(gtaoWgsl).toContain(
+      'select(MAX_PACKED_DEPTH_M, clamp(linZ, 0.0, MAX_PACKED_DEPTH_M), linZ >= 0.0)',
+    );
+    expect(gtaoWgsl).not.toContain('ao == ao');
+    expect(gtaoWgsl).not.toContain('linZ == linZ');
+    expect(AMBIENT_BLIT_WGSL).toContain('select(1.0, clamp(packed.x, 0.0, 1.0), packed.x >= 0.0)');
+    expect(AMBIENT_BLIT_WGSL).not.toContain('packed.x == packed.x');
+    expect(AMBIENT_PACK_R8_WGSL).toContain('select(1.0, clamp(v, 0.0, 1.0), v >= 0.0)');
+    expect(AMBIENT_PACK_R8_WGSL).toContain('raw4 >= vec4<f32>(0.0)');
+    expect(AMBIENT_PACK_R8_WGSL).not.toContain('v == v');
+    expect(AMBIENT_PACK_R8_WGSL).not.toContain('raw4 == raw4');
     expect(GTAO_SHADER_WGSL).not.toContain('pow(');
     expect(GTAO_SHADER_F16_WGSL).not.toContain('pow(');
     expect(GTAO_SHADER_F16_WGSL).toBe(buildGtaoShaderWgsl(true));
@@ -758,6 +767,8 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     await Promise.all([initP, waitP]);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
 
     const vpCalls: string[] = [];
     const makeCtx = (): FrameContext =>
@@ -807,12 +818,17 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
       }) as FrameContext;
 
     // Under reducedMotion = true, controls.z (temporal R2 rotation index) stays frozen at 0 across frames,
-    // and the fallback blit pass applies explicit half-res viewport/scissor.
+    // and steady-state static frames skip redundant uniform uploads (0 bytes).
     pass.encode(makeCtx());
+    expect(pass.lastUploadedBytes).toBe(128);
     pass.encode(makeCtx());
+    expect(pass.lastUploadedBytes).toBe(128);
     expect(uniformWrites.length).toBe(2);
     expect(uniformWrites[0]?.[26]).toBe(0);
     expect(uniformWrites[1]?.[26]).toBe(0);
+    pass.encode(makeCtx());
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(uniformWrites.length).toBe(2);
     expect(vpCalls[0]).toBe('vp:0,0,64,36');
     expect(vpCalls[1]).toBe('sc:0,0,64,36');
 
@@ -824,9 +840,48 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     pass.encode(makeCtx());
     expect(uniformWrites[2]?.[26]).toBe(0);
     expect(uniformWrites[3]?.[26]).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(128);
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
+  });
+
+  it('falls back cleanly from shader-f16 to f32 when f16 compute compilation rejects', async () => {
+    vi.unstubAllGlobals();
+    const compiledCodes: string[] = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        compiledCodes.push(desc.code);
+        return { code: desc.code };
+      },
+      createComputePipelineAsync: async (desc: GPUComputePipelineDescriptor) => {
+        const mod = desc.compute.module as unknown as { code?: string };
+        if (mod.code?.includes('enable f16;')) {
+          throw new Error('simulated driver rejection of shader-f16');
+        }
+        return {};
+      },
+      createRenderPipelineAsync: async () => ({}),
+    } as unknown as GPUDevice;
+
+    const pass = new AmbientPass();
+    const testRing = ringSpecFromSeed(1n, 'ambient-f16-fallback', presets.orbital).spec;
+    await pass.init(device, testRing);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(compiledCodes.some((c) => c.includes('enable f16;'))).toBe(true);
+    expect(compiledCodes.some((c) => c.includes('alias bilat_v2 = vec2<f32>;'))).toBe(true);
+    pass.destroy();
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

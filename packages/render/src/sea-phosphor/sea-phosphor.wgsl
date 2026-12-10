@@ -2,11 +2,27 @@
 // order 309 = PASS_ORDER.atmosphere + 9).
 // Uses `cylinderCamRelPos` from `CYLINDER_MATH_WGSL` so coastal surf ribbons and shallow-reef
 // blooms curve seamlessly along the ring/cylinder water surface. Pure algebraic wave-pulse
-// shimmer: zero exponential exponentiation calls, zero derivatives, all smoothstep(lo < hi),
-// WCAG-calm HDR clamp (<= 0.42), and exact 0-px reduced-motion freeze.
+// shimmer: zero `discard;` (Metal TBDR Early-Z preserved under additive blend via zero output),
+// zero exponential exponentiation calls, zero derivatives, all smoothstep(lo < hi), hue-preserving
+// NaN/+Inf-safe WCAG-calm HDR clamp (<= 0.42), and exact 0-px reduced-motion freeze.
+
+const SP_HDR_CAP: f32 = 0.42;
+
+fn clampSeaPhosphorHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(SP_HDR_CAP, clamp(capIn, 0.05, 4.0), capIn > 0.0 && capIn < 1e9);
+  let r = select(0.0, max(0.0, rgbIn.x), rgbIn.x >= 0.0 && rgbIn.x < 1e9);
+  let g = select(0.0, max(0.0, rgbIn.y), rgbIn.y >= 0.0 && rgbIn.y < 1e9);
+  let b = select(0.0, max(0.0, rgbIn.z), rgbIn.z >= 0.0 && rgbIn.z < 1e9);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.x, max(safe.y, safe.z));
+  if (peak > cap) {
+    return safe * (cap / peak);
+  }
+  return safe;
+}
 
 struct SeaPhosphorParams {
-  // x = simTimeS, y = nightGain [0, 1], z = reducedMotion (0 or 1), w = hdrCap (0.42)
+  // x = simTimeS (wrapped [0, 8192)), y = nightGain [0, 1], z = reducedMotion (0 or 1), w = hdrCap (0.42)
   anim: vec4<f32>,
   // x = archlightBoost [0, 0.25], y = ambientStarWarmth, z = unused, w = unused
   env: vec4<f32>,
@@ -82,13 +98,25 @@ fn vsMain(
   let camRel = cylinderCamRelPos(ds, du, h0, frame.cameraRing.z, frame.ring.x);
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
 
-  let gain = params.anim.y * inst.style.z * inst.style.w;
-  out.uvPhaseKind = spvec4(spf16(corner.x), spf16(corner.y), spf16(phase), spf16(kind));
+  let gain = clamp(params.anim.y * inst.style.z * inst.style.w, 0.0, 2.0);
+  if (gain <= 0.002) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.uvPhaseKind = spvec4(spf16(0.0), spf16(0.0), spf16(0.0), spf16(0.0));
+    out.glowInfo = spvec4(spf16(0.0), spf16(0.0), spf16(0.0), spf16(0.0));
+    return out;
+  }
+
+  out.uvPhaseKind = spvec4(
+    spf16(corner.x),
+    spf16(corner.y),
+    spf16(clamp(phase, 0.0, 1.0)),
+    spf16(clamp(kind, 0.0, 1.0)),
+  );
   out.glowInfo = spvec4(
-    spf16(inst.style.y),
+    spf16(clamp(inst.style.y, 0.0, 1.0)),
     spf16(gain),
-    spf16(inst.posLen.w * 0.03125),
-    spf16(inst.orient.z * 0.0625),
+    spf16(clamp(inst.posLen.w * 0.03125, 0.0, 16.0)),
+    spf16(clamp(inst.orient.z * 0.0625, 0.0, 16.0)),
   );
   return out;
 }
@@ -98,16 +126,16 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let uv = vec2<f32>(f32(in.uvPhaseKind.x), f32(in.uvPhaseKind.y));
   let phase = f32(in.uvPhaseKind.z);
   let kind = f32(in.uvPhaseKind.w);
-  let hueTint = f32(in.glowInfo.x);
-  let baseGain = f32(in.glowInfo.y);
+  let hueTint = clamp(f32(in.glowInfo.x), 0.0, 1.0);
+  let baseGain = clamp(f32(in.glowInfo.y), 0.0, 2.0);
 
   let simT = params.anim.x;
   let hdrCap = params.anim.w;
-  let archBoost = params.env.x;
+  let archBoost = clamp(params.env.x, 0.0, 0.5);
 
   let r2 = dot(uv, uv);
   if (r2 >= 1.0 || baseGain <= 0.002) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Soft elliptical outer envelope (exact 0 at quad edge, no hard corners)
@@ -148,7 +176,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let intensity = pattern * edgeSoft * baseGain * (1.0 + archBoost);
   if (intensity <= 0.002) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Bioluminescent dinoflagellate palette: electric cyan-blue (#16d4ff) <-> marine teal (#20ebcf)
@@ -159,7 +187,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let crestWhite = vec3<f32>(0.38, 0.95, 1.00);
 
   let rawColor = mix(surfTint, crestWhite, clamp(crestSpark * 0.55, 0.0, 0.55)) * intensity;
-  // WCAG-calm HDR clamp (<= 0.42 per channel) so nocturnal shorelines glow serenely without clipping.
-  let calmRgb = min(rawColor, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  // Hue-preserving NaN/+Inf-safe WCAG-calm HDR clamp (<= 0.42 peak) so shorelines glow cleanly without hue shift.
+  let calmRgb = clampSeaPhosphorHdr(rawColor, hdrCap);
   return vec4<f32>(calmRgb, 1.0);
 }

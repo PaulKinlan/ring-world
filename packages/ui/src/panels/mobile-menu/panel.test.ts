@@ -2,7 +2,12 @@
 // tests for `packages/ui/src/panels/mobile-menu/panel.ts` (#1923).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
-import panel, { MOBILE_MENU_CSS, MOBILE_MENU_STYLE_ID } from './panel.ts';
+import panel, {
+  buildQualityNavigationPath,
+  currentQuality,
+  MOBILE_MENU_CSS,
+  MOBILE_MENU_STYLE_ID,
+} from './panel.ts';
 
 class FakeNode {
   readonly ownerDocument: FakeDocument;
@@ -168,11 +173,31 @@ class FakeEvent {
   readonly type: string;
   readonly key: string;
   readonly code: string;
-  defaultPrevented = false;
-  constructor(type: string, init?: { key?: string; code?: string }) {
+  readonly target: FakeNode | null;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
+  readonly repeat: boolean;
+  defaultPrevented: boolean;
+  constructor(
+    type: string,
+    init?: {
+      key?: string;
+      code?: string;
+      target?: FakeNode | null;
+      isComposing?: boolean;
+      keyCode?: number;
+      repeat?: boolean;
+      defaultPrevented?: boolean;
+    },
+  ) {
     this.type = type;
     this.key = init?.key ?? '';
     this.code = init?.code ?? '';
+    this.target = init?.target ?? null;
+    this.isComposing = init?.isComposing ?? false;
+    this.keyCode = init?.keyCode ?? 0;
+    this.repeat = init?.repeat ?? false;
+    this.defaultPrevented = init?.defaultPrevented ?? false;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -264,7 +289,7 @@ describe('mobile-menu/panel (#1923)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes zero-!important focus-visible, Clean View, HUD-yield, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, full-100dvh modal sheet, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
     expect(MOBILE_MENU_CSS).not.toContain('!important');
     expect(MOBILE_MENU_CSS).toContain(':focus-visible');
     expect(MOBILE_MENU_CSS).toContain('@media (prefers-reduced-motion: reduce)');
@@ -272,7 +297,13 @@ describe('mobile-menu/panel (#1923)', () => {
     expect(MOBILE_MENU_CSS).toContain('body.aw-clean .aw-panel.aw-p-mobile-menu');
     expect(MOBILE_MENU_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mobile-menu');
     expect(MOBILE_MENU_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-mobile-menu');
-    expect(MOBILE_MENU_CSS).toContain('calc(100dvh - 328px)');
+    // Top-layer modal `.aw-sheet` keeps full 100dvh height and never yields to underlying toasts/captions.
+    expect(MOBILE_MENU_CSS).toContain('height: 100dvh;');
+    expect(MOBILE_MENU_CSS).toContain('max-height: 100dvh;');
+    expect(MOBILE_MENU_CSS).not.toContain('calc(100dvh - 196px)');
+    expect(MOBILE_MENU_CSS).not.toContain('calc(100dvh - 248px)');
+    expect(MOBILE_MENU_CSS).not.toContain('calc(100dvh - 300px)');
+    expect(MOBILE_MENU_CSS).not.toContain('calc(100dvh - 328px)');
     expect(MOBILE_MENU_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = MOBILE_MENU_CSS.slice(
       MOBILE_MENU_CSS.indexOf('@media (forced-colors: active)'),
@@ -380,5 +411,143 @@ describe('mobile-menu/panel (#1923)', () => {
     expect(doc.getElementById(MOBILE_MENU_STYLE_ID)).not.toBeNull();
     instB.destroy?.();
     expect(doc.getElementById(MOBILE_MENU_STYLE_ID)).toBeNull();
+  });
+
+  it('sanitizes quality navigation URLs and parses quality query parameters safely', () => {
+    expect(buildQualityNavigationPath('https://arcward.app/r/amber?foo=1#cam', 'low')).toBe(
+      '/r/amber?foo=1&q=low#cam',
+    );
+    expect(buildQualityNavigationPath('http://localhost:5173/w/shared?q=low', 'high')).toBe(
+      '/w/shared?q=high',
+    );
+    // Protocol-relative pathnames collapse to a single leading slash so assign/navigate stays same-origin.
+    expect(buildQualityNavigationPath('https://arcward.app//evil.example/hijack?x=1', 'low')).toBe(
+      '/evil.example/hijack?x=1&q=low',
+    );
+    expect(buildQualityNavigationPath('https://arcward.app///triple/path', 'high')).toBe(
+      '/triple/path?q=high',
+    );
+    // Rejects non-http(s) and malformed URLs without throwing.
+    expect(buildQualityNavigationPath('about:srcdoc', 'low')).toBeNull();
+    expect(buildQualityNavigationPath('javascript:alert(1)', 'high')).toBeNull();
+    expect(buildQualityNavigationPath('data:text/html,hi', 'low')).toBeNull();
+    expect(buildQualityNavigationPath('not a url', 'low')).toBeNull();
+    expect(buildQualityNavigationPath(undefined, 'low')).toBeNull();
+    expect(
+      buildQualityNavigationPath('https://arcward.app/', 'ultra' as unknown as 'low'),
+    ).toBeNull();
+
+    expect(currentQuality('?q=low')).toBe('low');
+    expect(currentQuality('?foo=1&q=HIGH')).toBe('high');
+    expect(currentQuality('?q=medium')).toBeNull();
+    expect(currentQuality('')).toBeNull();
+    expect(currentQuality(undefined)).toBeNull();
+  });
+
+  it('guards mobile-menu hotkeys, IME Escape, ARIA modals, Clean View roots, and quality clicks', () => {
+    expect(MOBILE_MENU_CSS).toContain('.aw-clean .aw-panel.aw-p-mobile-menu');
+    expect(MOBILE_MENU_CSS).toContain('.aw-clean .aw-ui.aw-phone dialog.aw-sheet');
+
+    const doc = new FakeDocument(true);
+    let modalOpen = false;
+    (doc as unknown as { querySelector?: (sel: string) => FakeNode | null }).querySelector = (
+      sel: string,
+    ) => (sel.includes('aria-modal') && modalOpen ? doc.createElement('div') : null);
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const state = makeTestState();
+    const host = doc.createElement('div');
+    host.className = 'aw-ui';
+    const el = doc.createElement('section');
+    host.append(el);
+    doc.body.append(host);
+
+    const navigate = vi.fn();
+    const inst = panel.mount({
+      api: {
+        presets: [],
+        initial: state,
+        dev: false,
+        mobileLayout: true,
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+        navigate,
+      },
+      state,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+    inst.render?.(new Set());
+
+    const sheet = host.querySelector('.aw-sheet') as FakeNode;
+    const fireDocKey = (ev: FakeEvent) => {
+      for (const fn of doc.docListeners.get('keydown') ?? []) fn(ev);
+    };
+
+    // Blocked by defaultPrevented, IME composing, keyCode 229, ARIA textbox, contenteditable.
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT', defaultPrevented: true }));
+    expect(sheet.open).toBe(false);
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT', isComposing: true }));
+    expect(sheet.open).toBe(false);
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT', keyCode: 229 }));
+    expect(sheet.open).toBe(false);
+
+    const textbox = doc.createElement('div');
+    textbox.setAttribute('role', 'textbox');
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT', target: textbox }));
+    expect(sheet.open).toBe(false);
+
+    const ce = doc.createElement('div');
+    ce.setAttribute('contenteditable', 'true');
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT', target: ce }));
+    expect(sheet.open).toBe(false);
+
+    // Blocked by html.aw-clean, body.aw-clean, and [aria-modal="true"] dialogs.
+    doc.documentElement.classList.add('aw-clean');
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT' }));
+    expect(sheet.open).toBe(false);
+    doc.documentElement.classList.remove('aw-clean');
+
+    doc.body.classList.add('aw-clean');
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT' }));
+    expect(sheet.open).toBe(false);
+    doc.body.classList.remove('aw-clean');
+
+    modalOpen = true;
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT' }));
+    expect(sheet.open).toBe(false);
+    modalOpen = false;
+
+    // Unobstructed hotkey opens sheet cleanly.
+    fireDocKey(new FakeEvent('keydown', { code: 'KeyT' }));
+    expect(sheet.open).toBe(true);
+
+    // Escape during IME composition must not close the sheet.
+    sheet.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', isComposing: true }));
+    expect(sheet.open).toBe(true);
+    sheet.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', keyCode: 229 }));
+    expect(sheet.open).toBe(true);
+
+    // Quality click builds safe relative path and ignores invalid hrefs without throwing.
+    const lowBtn = sheet.findAll((n) => n.attrs.get('data-quality') === 'low')[0] as FakeNode;
+    doc.defaultView.location.href = 'https://arcward.test//evil.example/r/amber-reach';
+    lowBtn.click();
+    expect(navigate).toHaveBeenCalledWith('/evil.example/r/amber-reach?q=low');
+
+    navigate.mockClear();
+    doc.defaultView.location.href = 'about:srcdoc';
+    expect(() => lowBtn.click()).not.toThrow();
+    expect(navigate).not.toHaveBeenCalled();
+
+    // Real Escape closes the sheet, and post-destroy events stay inert.
+    sheet.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+    expect(sheet.open).toBe(false);
+
+    inst.destroy?.();
+    doc.defaultView.location.href = 'https://arcward.test/r/amber-reach';
+    lowBtn.click();
+    expect(navigate).not.toHaveBeenCalled();
   });
 });

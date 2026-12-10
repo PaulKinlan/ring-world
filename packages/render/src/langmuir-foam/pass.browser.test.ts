@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createLangmuirFoamPass, flag, LANGMUIR_FOAM_PASS_ORDER } from './pass.ts';
 import { LANGMUIR_FOAM_MAX_ALT_M, type LangmuirFoamHeightSampler } from './placement.ts';
 
@@ -78,7 +79,7 @@ describe('LangmuirFoamPass (WebGPU, ?flags=langmuir-foam)', () => {
   });
 
   it('renders wind-aligned open-ocean Langmuir foam lanes & whitecaps on Metal 3, hits warm 0-probe cache, freezes under reducedMotion, animates when unreduced, excludes arid/vacuum/wrecked/calm/high-alt/land/O’Neill windows, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'langmuir-foam', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'langmuir-foam')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'langmuir-foam')).toBe(true);
     expect(LANGMUIR_FOAM_PASS_ORDER).toBe(PASS_ORDER.clouds + 81);
@@ -194,6 +195,14 @@ describe('LangmuirFoamPass (WebGPU, ?flags=langmuir-foam)', () => {
     expect(pass.getStats().drawCalls).toBe(0);
     expect(rgbTotals(winFrame.rgba).total).toBe(0);
 
+    // Defaulted capped `oneill-banded-v1` (omitted `bands`) also excludes recessed -8 m glass strips
+    const { bands: _omittedBands, ...oneillNoBands } = oneillRing;
+    r.setRing({ ...oneillNoBands, generator: 'oneill-banded-v1' });
+    const defWinFrame = await captureFrame(r);
+    expect(pass.getStats().drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
+    r.setRing(oneillRing);
+
     view.set({ s: circ * (1 / 12), u: 0, h: 160, timeS: 10.0 }, true);
     const landFrame = await captureFrame(r);
     expect(pass.getStats().drawCalls).toBe(1);
@@ -228,6 +237,7 @@ describe('LangmuirFoamPass (WebGPU, ?flags=langmuir-foam)', () => {
     view.set({ timeS: 45.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     const validationErr = await device?.popErrorScope();

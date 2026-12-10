@@ -62,6 +62,16 @@ export class ShadowsPass implements RenderPass {
     return this.heightfield.usingF16;
   }
 
+  /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
+  get lastUsedF16(): boolean {
+    return this.heightfield.lastUsedF16;
+  }
+
+  /** Byte count uploaded by the most recent `ShadowResources.flush()` call (`0` when unchanged). */
+  get lastUploadedBytes(): number {
+    return this.#resources?.lastUploadedBytes ?? 0;
+  }
+
   /** True when stationary far cascades stay locked without cadence re-draws (`prefers-reduced-motion`). */
   get reducedMotion(): boolean {
     return this.cascades.reducedMotion;
@@ -121,7 +131,7 @@ export class ShadowsPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const resources = this.#resources;
-    if (!resources) return;
+    if (!resources || resources.destroyed || !ctx?.encoder || !ctx.view || !ctx.ring) return;
     const current = this.heightfield.terrainSource;
     if (current === null || current === this.#autoAdapter) {
       const tileSource = findTerrainTileSource((ctx as HifiFrameContext).passes);

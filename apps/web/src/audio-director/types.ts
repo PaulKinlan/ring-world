@@ -35,6 +35,11 @@ import {
   type CaveDripHandle,
   type CaveDripSample,
   type CaveDripTargets,
+  CORAL_LAGOON_VACUUM_DENSITY,
+  type CoralLagoonHandle,
+  type CoralLagoonMode,
+  type CoralLagoonSample,
+  type CoralLagoonTargets,
   CYLINDER_RESONANCE_VACUUM_DENSITY,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
@@ -44,9 +49,12 @@ import {
   computeBiomeAmbienceTargets,
   computeBuildersGateTargets,
   computeCaveDripTargets,
+  computeCoralLagoonTargets,
   computeCylinderResonanceTargets,
   computeDesertCanyonTargets,
   computeExcavationBedTargets,
+  computeObsidianSteppeTargets,
+  computeRedwoodCanopyTargets,
   computeShelterHearthTargets,
   computeSoaringWindTargets,
   computeTidalEstuaryTargets,
@@ -72,7 +80,17 @@ import {
   isShelterMaterialKind,
   isTransitMaglevLineMode,
   type MusicBloomKind,
+  OBSIDIAN_STEPPE_VACUUM_DENSITY,
+  type ObsidianSteppeHandle,
+  type ObsidianSteppeMode,
+  type ObsidianSteppeSample,
+  type ObsidianSteppeTargets,
   type PrecipitationKind,
+  REDWOOD_CANOPY_VACUUM_DENSITY,
+  type RedwoodCanopyHandle,
+  type RedwoodCanopyMode,
+  type RedwoodCanopySample,
+  type RedwoodCanopyTargets,
   type RingMusicProfile,
   type RingMusicSeedInput,
   SHELTER_HEARTH_VACUUM_DENSITY,
@@ -191,6 +209,24 @@ export const AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN = 0.66;
 
 /** Minimum cooldown (ms) between automatic wetland arrival mud-bubble bursts. */
 export const AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS = 18_000;
+
+/** Default base gain for `redwood-canopy` (M3 old-growth redwood groves, cloud forests & mist ravines). */
+export const AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN = 0.66;
+
+/** Minimum cooldown (ms) between automatic canopy arrival condensate needle-drip bursts. */
+export const AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS = 18_000;
+
+/** Default base gain for `obsidian-steppe` (M3 basalt wind-harps, obsidian plains, sea-stacks & mesa rims). */
+export const AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN = 0.64;
+
+/** Minimum cooldown (ms) between automatic basalt steppe arrival obsidian-shard clink bursts. */
+export const AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS = 18_000;
+
+/** Default base gain for `coral-lagoon` (M3 shallow coral atoll surf, lagoon swell, snapping shrimp & reef bubbles). */
+export const AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN = 0.66;
+
+/** Minimum cooldown (ms) between automatic reef arrival snapping-shrimp crackle bursts. */
+export const AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS = 18_000;
 
 /** Elapsed time (ms) after last dig yield before continuous excavation bed settles back to 0.0000 idle silence. */
 export const EXCAVATION_ACTIVITY_DECAY_MS = 1_800;
@@ -465,6 +501,63 @@ export interface AudioDirectorTidalEstuaryStatus {
   readonly callRateHz: number;
 }
 
+/** Live status snapshot for the `redwood-canopy` M3 old-growth redwood & cloud-forest AudioWorklet bridge. */
+export interface AudioDirectorRedwoodCanopyStatus {
+  readonly active: boolean;
+  readonly mode: RedwoodCanopyMode;
+  readonly canopyDensity: number;
+  readonly mistMoisture: number;
+  readonly windSpeedMps: number;
+  readonly duskFactor: number;
+  readonly airDensity: number;
+  readonly wrecked: boolean;
+  readonly inOptionBWindow: boolean;
+  readonly vacuumSilent: boolean;
+  readonly optionBSilent: boolean;
+  readonly needleLevel: number;
+  readonly trunkLevel: number;
+  readonly dripRateHz: number;
+  readonly callRateHz: number;
+}
+
+/** Live status snapshot for the `obsidian-steppe` M3 columnar basalt & volcanic-glass AudioWorklet bridge. */
+export interface AudioDirectorObsidianSteppeStatus {
+  readonly active: boolean;
+  readonly mode: ObsidianSteppeMode;
+  readonly steppePresence: number;
+  readonly mineralDryness: number;
+  readonly windSpeedMps: number;
+  readonly thermalShift: number;
+  readonly airDensity: number;
+  readonly wrecked: boolean;
+  readonly inOptionBWindow: boolean;
+  readonly vacuumSilent: boolean;
+  readonly optionBSilent: boolean;
+  readonly harpLevel: number;
+  readonly humLevel: number;
+  readonly shardRateHz: number;
+  readonly columnRateHz: number;
+}
+
+/** Live status snapshot for the `coral-lagoon` M3 shallow coral atoll & bioluminescent reef AudioWorklet bridge. */
+export interface AudioDirectorCoralLagoonStatus {
+  readonly active: boolean;
+  readonly mode: CoralLagoonMode;
+  readonly lagoonPresence: number;
+  readonly reefVitality: number;
+  readonly windSpeedMps: number;
+  readonly duskFactor: number;
+  readonly airDensity: number;
+  readonly wrecked: boolean;
+  readonly inOptionBWindow: boolean;
+  readonly vacuumSilent: boolean;
+  readonly optionBSilent: boolean;
+  readonly surfLevel: number;
+  readonly swellLevel: number;
+  readonly shrimpRateHz: number;
+  readonly bubbleRateHz: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -496,6 +589,9 @@ export interface AudioDirectorStatus {
   readonly caveDrip: AudioDirectorCaveDripStatus;
   readonly auroraChoir: AudioDirectorAuroraChoirStatus;
   readonly tidalEstuary: AudioDirectorTidalEstuaryStatus;
+  readonly redwoodCanopy: AudioDirectorRedwoodCanopyStatus;
+  readonly obsidianSteppe: AudioDirectorObsidianSteppeStatus;
+  readonly coralLagoon: AudioDirectorCoralLagoonStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -520,6 +616,9 @@ export interface AudioDirectorController {
   readonly caveDrip: CaveDripHandle | null;
   readonly auroraChoir: AuroraChoirHandle | null;
   readonly tidalEstuary: TidalEstuaryHandle | null;
+  readonly redwoodCanopy: RedwoodCanopyHandle | null;
+  readonly obsidianSteppe: ObsidianSteppeHandle | null;
+  readonly coralLagoon: CoralLagoonHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -2583,6 +2682,378 @@ export function resolveAudioDirectorTidalEstuaryStatus(
     tideLevel: t.tideLevel,
     bubbleRateHz: t.bubbleRateHz,
     callRateHz: t.callRateHz,
+  };
+}
+
+export interface BuildRedwoodCanopySampleInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly groundH: number;
+  readonly aglM: number;
+  readonly heightM: number;
+  readonly daylight: number;
+  readonly windSpeedMps: number;
+  readonly stormIntensity?: number;
+  readonly caveEnclosure?: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/** Resolves the curated old-growth forest acoustic mode for a RingSpec generator, or `null` if non-forest. */
+export function resolveRedwoodCanopyMode(
+  spec: Pick<RingSpec, 'generator'> | null | undefined,
+): RedwoodCanopyMode | null {
+  const gen = spec?.generator;
+  if (gen === 'redwood-calderas-v1') return 'redwood-grove';
+  if (gen === 'cloud-forest-v1') return 'cloud-canopy';
+  if (gen === 'terraced-garden-v1' || gen === 'karst-towers-v1') return 'mist-ravine';
+  if (gen === 'ring-v1' || gen === 'oneill-habitat-v1' || gen === 'oneill-banded-v1') {
+    return 'timber-ridge';
+  }
+  return null;
+}
+
+/**
+ * Maps live RingSpec, pose, elevation, AGL, daylight, wind, storm & cave occlusion into a
+ * vacuum-honest, Option-B-honest `RedwoodCanopySample` (exact `0.0000` silence in vacuum, on
+ * wrecked hulks, over O'Neill Option B glass skylight bays, underwater, or high above tree line).
+ */
+export function buildRedwoodCanopySample(
+  input: BuildRedwoodCanopySampleInput,
+): RedwoodCanopySample {
+  const spec = input.spec;
+  const wrecked = spec?.condition === 'wrecked';
+  const rawSpecDensity = spec?.atmosphere?.density;
+  const specAirDensity =
+    typeof rawSpecDensity === 'number' && Number.isFinite(rawSpecDensity)
+      ? Math.max(0, Math.min(4, rawSpecDensity))
+      : 1;
+  const airDensity =
+    wrecked || specAirDensity <= REDWOOD_CANOPY_VACUUM_DENSITY ? 0 : specAirDensity;
+  const inOptionBWindow = isPoseInOptionBSkylightWindow(spec, input.pos);
+  const groundH = Number.isFinite(input.groundH) ? input.groundH : 25;
+  const aglM = Number.isFinite(input.aglM) ? Math.max(0, input.aglM) : 0;
+  const heightM = Number.isFinite(input.heightM) ? input.heightM : groundH + aglM;
+  const windSpeedMps = Number.isFinite(input.windSpeedMps)
+    ? Math.max(0, Math.min(40, input.windSpeedMps))
+    : 0;
+  const storm = clamp01(input.stormIntensity ?? 0);
+  const caveOcclusion = clamp01(input.caveEnclosure ?? 0);
+  const duskFactor = clamp01(1 - clamp01(input.daylight));
+  const curatedMode = resolveRedwoodCanopyMode(spec);
+
+  const mode: RedwoodCanopyMode = curatedMode ?? 'redwood-grove';
+  let baseAffinity = 0;
+  if (curatedMode === 'redwood-grove') baseAffinity = 0.96;
+  else if (curatedMode === 'cloud-canopy') baseAffinity = 0.9;
+  else if (curatedMode === 'mist-ravine') baseAffinity = 0.72;
+  else if (curatedMode === 'timber-ridge') baseAffinity = 0.52;
+
+  const submerged = heightM < -0.5 || groundH < 2;
+  const elevFade = groundH <= 320 ? 1 : clamp01(1 - (groundH - 320) / 260);
+  const aglFade = aglM <= 110 ? 1 : clamp01(1 - (aglM - 110) / 240);
+  const openAir = clamp01(1 - caveOcclusion * 0.92);
+  const rawCanopy =
+    airDensity <= 0 || inOptionBWindow || submerged
+      ? 0
+      : clamp01(baseAffinity * elevFade * aglFade * openAir);
+
+  const mistMoisture = clamp01(
+    (curatedMode === 'cloud-canopy' ? 0.68 : curatedMode === 'redwood-grove' ? 0.55 : 0.35) +
+      storm * 0.35 +
+      duskFactor * 0.12,
+  );
+
+  return {
+    mode,
+    canopyDensity: rawCanopy,
+    mistMoisture,
+    windSpeedMps,
+    duskFactor,
+    airDensity,
+    wrecked,
+    inOptionBWindow,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x3b6d_8a27),
+  };
+}
+
+/** Resolves live `AudioDirectorRedwoodCanopyStatus` from a `RedwoodCanopySample` and active flag. */
+export function resolveAudioDirectorRedwoodCanopyStatus(
+  active: boolean,
+  sample: Readonly<RedwoodCanopySample>,
+  precomputed?: Readonly<RedwoodCanopyTargets> | null,
+): AudioDirectorRedwoodCanopyStatus {
+  const t = precomputed ?? computeRedwoodCanopyTargets(sample);
+  return {
+    active,
+    mode: sample.mode,
+    canopyDensity: sample.canopyDensity,
+    mistMoisture: sample.mistMoisture,
+    windSpeedMps: sample.windSpeedMps,
+    duskFactor: sample.duskFactor,
+    airDensity: sample.airDensity,
+    wrecked: sample.wrecked,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: t.vacuumSilent,
+    optionBSilent: t.optionBSilent,
+    needleLevel: t.needleLevel,
+    trunkLevel: t.trunkLevel,
+    dripRateHz: t.dripRateHz,
+    callRateHz: t.callRateHz,
+  };
+}
+
+export interface BuildObsidianSteppeSampleInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly groundH: number;
+  readonly aglM: number;
+  readonly heightM: number;
+  readonly daylight: number;
+  readonly windSpeedMps: number;
+  readonly stormIntensity?: number;
+  readonly caveEnclosure?: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/** Resolves the curated basalt/obsidian steppe acoustic mode for a RingSpec generator, or `null` if non-steppe. */
+export function resolveObsidianSteppeMode(
+  spec: Pick<RingSpec, 'generator'> | null | undefined,
+): ObsidianSteppeMode | null {
+  const gen = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (gen === 'basalt-columns-v1') return 'basalt-harp';
+  if (gen === 'obsidian-steppes-v1') return 'obsidian-plain';
+  if (gen === 'sea-stacks-v1') return 'sea-stack';
+  if (gen === 'mesa-buttes-v1' || gen === 'badlands-hoodoos-v1') return 'mesa-rim';
+  return null;
+}
+
+/**
+ * Maps live RingSpec, pose, elevation, AGL, daylight, wind, storm & cave occlusion into a
+ * vacuum-honest, Option-B-honest `ObsidianSteppeSample` (exact `0.0000` silence in vacuum, on
+ * wrecked hulks, over O'Neill Option B glass skylight bays, underwater, or high aloft).
+ */
+export function buildObsidianSteppeSample(
+  input: BuildObsidianSteppeSampleInput,
+): ObsidianSteppeSample {
+  const spec = input.spec;
+  const wrecked = spec?.condition === 'wrecked';
+  const rawSpecDensity = spec?.atmosphere?.density;
+  const specAirDensity =
+    typeof rawSpecDensity === 'number' && Number.isFinite(rawSpecDensity)
+      ? Math.max(0, Math.min(4, rawSpecDensity))
+      : 1;
+  const airDensity =
+    wrecked || specAirDensity <= OBSIDIAN_STEPPE_VACUUM_DENSITY ? 0 : specAirDensity;
+  const inOptionBWindow = isPoseInOptionBSkylightWindow(spec, input.pos);
+  const groundH = Number.isFinite(input.groundH) ? input.groundH : 25;
+  const aglM = Number.isFinite(input.aglM) ? Math.max(0, input.aglM) : 0;
+  const heightM = Number.isFinite(input.heightM) ? input.heightM : groundH + aglM;
+  const windSpeedMps = Number.isFinite(input.windSpeedMps)
+    ? Math.max(0, Math.min(40, input.windSpeedMps))
+    : 0;
+  const storm = clamp01(input.stormIntensity ?? 0);
+  const caveOcclusion = clamp01(input.caveEnclosure ?? 0);
+  const daylight = clamp01(input.daylight);
+  const curatedMode = resolveObsidianSteppeMode(spec);
+
+  const mode: ObsidianSteppeMode = curatedMode ?? 'basalt-harp';
+  let baseAffinity = 0;
+  if (curatedMode === 'basalt-harp') baseAffinity = 0.96;
+  else if (curatedMode === 'obsidian-plain') baseAffinity = 0.94;
+  else if (curatedMode === 'sea-stack') baseAffinity = 0.84;
+  else if (curatedMode === 'mesa-rim') baseAffinity = 0.72;
+
+  const submerged = heightM < -0.5 || groundH < -1;
+  const aglFade = aglM <= 140 ? 1 : clamp01(1 - (aglM - 140) / 260);
+  const openAir = clamp01(1 - caveOcclusion * 0.9);
+  const steppePresence =
+    airDensity <= 0 || inOptionBWindow || submerged ? 0 : clamp01(baseAffinity * aglFade * openAir);
+
+  const baseDryness =
+    curatedMode === 'obsidian-plain'
+      ? 0.88
+      : curatedMode === 'mesa-rim'
+        ? 0.8
+        : curatedMode === 'sea-stack'
+          ? 0.45
+          : 0.72;
+  const mineralDryness = clamp01(baseDryness - storm * 0.35);
+
+  // Peaks during dawn/dusk cooling gradients and remains elevated at night.
+  const twilightGradient = 1 - Math.abs(2 * daylight - 1);
+  const thermalShift = clamp01(0.25 + 0.55 * twilightGradient + 0.2 * (1 - daylight));
+
+  return {
+    mode,
+    steppePresence,
+    mineralDryness,
+    windSpeedMps,
+    thermalShift,
+    airDensity,
+    wrecked,
+    inOptionBWindow,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x5c2e_91b3),
+  };
+}
+
+/** Resolves live `AudioDirectorObsidianSteppeStatus` from an `ObsidianSteppeSample` and active flag. */
+export function resolveAudioDirectorObsidianSteppeStatus(
+  active: boolean,
+  sample: Readonly<ObsidianSteppeSample>,
+  precomputed?: Readonly<ObsidianSteppeTargets> | null,
+): AudioDirectorObsidianSteppeStatus {
+  const t = precomputed ?? computeObsidianSteppeTargets(sample);
+  return {
+    active,
+    mode: sample.mode,
+    steppePresence: sample.steppePresence,
+    mineralDryness: sample.mineralDryness,
+    windSpeedMps: sample.windSpeedMps,
+    thermalShift: sample.thermalShift,
+    airDensity: sample.airDensity,
+    wrecked: sample.wrecked,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: t.vacuumSilent,
+    optionBSilent: t.optionBSilent,
+    harpLevel: t.harpLevel,
+    humLevel: t.humLevel,
+    shardRateHz: t.shardRateHz,
+    columnRateHz: t.columnRateHz,
+  };
+}
+
+export interface BuildCoralLagoonSampleInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly groundH: number;
+  readonly aglM: number;
+  readonly heightM: number;
+  readonly daylight: number;
+  readonly windSpeedMps: number;
+  readonly stormIntensity?: number;
+  readonly caveEnclosure?: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/** Resolves the curated coral reef / lagoon acoustic mode for a RingSpec generator, or `null` if non-reef. */
+export function resolveCoralLagoonMode(
+  spec: Pick<RingSpec, 'generator'> | null | undefined,
+): CoralLagoonMode | null {
+  const gen = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (gen === 'coral-atoll-v1') return 'atoll-reef';
+  if (gen === 'bioluminescent-fjords-v1') return 'biolum-shoal';
+  if (gen === 'archipelago-v1') return 'tide-pool';
+  if (gen === 'sea-stacks-v1') return 'kelp-cove';
+  return null;
+}
+
+/**
+ * Maps live RingSpec, pose, elevation, AGL, daylight, wind, storm & cave occlusion into a
+ * vacuum-honest, Option-B-honest `CoralLagoonSample` (exact `0.0000` silence in vacuum, on
+ * wrecked hulks, over O'Neill Option B glass skylight bays, deep underwater, or high aloft).
+ */
+export function buildCoralLagoonSample(input: BuildCoralLagoonSampleInput): CoralLagoonSample {
+  const spec = input.spec;
+  const wrecked = spec?.condition === 'wrecked';
+  const rawSpecDensity = spec?.atmosphere?.density;
+  const specAirDensity =
+    typeof rawSpecDensity === 'number' && Number.isFinite(rawSpecDensity)
+      ? Math.max(0, Math.min(4, rawSpecDensity))
+      : 1;
+  const airDensity = wrecked || specAirDensity <= CORAL_LAGOON_VACUUM_DENSITY ? 0 : specAirDensity;
+  const inOptionBWindow = isPoseInOptionBSkylightWindow(spec, input.pos);
+  const groundH = Number.isFinite(input.groundH) ? input.groundH : 12;
+  const aglM = Number.isFinite(input.aglM) ? Math.max(0, input.aglM) : 0;
+  const heightM = Number.isFinite(input.heightM) ? input.heightM : groundH + aglM;
+  const windSpeedMps = Number.isFinite(input.windSpeedMps)
+    ? Math.max(0, Math.min(40, input.windSpeedMps))
+    : 0;
+  const storm = clamp01(input.stormIntensity ?? 0);
+  const caveOcclusion = clamp01(input.caveEnclosure ?? 0);
+  const daylight = clamp01(input.daylight);
+  const curatedMode = resolveCoralLagoonMode(spec);
+
+  const mode: CoralLagoonMode = curatedMode ?? 'atoll-reef';
+  let baseAffinity = 0;
+  if (curatedMode === 'atoll-reef') baseAffinity = 0.96;
+  else if (curatedMode === 'biolum-shoal') baseAffinity = 0.92;
+  else if (curatedMode === 'tide-pool') baseAffinity = 0.86;
+  else if (curatedMode === 'kelp-cove') baseAffinity = 0.72;
+
+  const deepSubmerged = heightM < -2.5;
+  const shoreProximity = groundH <= 35 ? 1 : clamp01(1 - (groundH - 35) / 115);
+  const aglFade = aglM <= 120 ? 1 : clamp01(1 - (aglM - 120) / 220);
+  const openAir = clamp01(1 - caveOcclusion * 0.9);
+  const lagoonPresence =
+    airDensity <= 0 || inOptionBWindow || deepSubmerged
+      ? 0
+      : clamp01(baseAffinity * shoreProximity * aglFade * openAir);
+
+  const baseVitality =
+    curatedMode === 'biolum-shoal'
+      ? 0.92
+      : curatedMode === 'atoll-reef'
+        ? 0.88
+        : curatedMode === 'tide-pool'
+          ? 0.76
+          : 0.68;
+  const reefVitality = clamp01(baseVitality - storm * 0.22);
+
+  // Crepuscular snapping-shrimp chorus peaks at dawn/dusk and stays elevated at night.
+  const twilightGradient = 1 - Math.abs(2 * daylight - 1);
+  const duskFactor = clamp01(0.2 + 0.55 * twilightGradient + 0.25 * (1 - daylight));
+
+  return {
+    mode,
+    lagoonPresence,
+    reefVitality,
+    windSpeedMps,
+    duskFactor,
+    airDensity,
+    wrecked,
+    inOptionBWindow,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x71a4_3d95),
+  };
+}
+
+/** Resolves live `AudioDirectorCoralLagoonStatus` from a `CoralLagoonSample` and active flag. */
+export function resolveAudioDirectorCoralLagoonStatus(
+  active: boolean,
+  sample: Readonly<CoralLagoonSample>,
+  precomputed?: Readonly<CoralLagoonTargets> | null,
+): AudioDirectorCoralLagoonStatus {
+  const t = precomputed ?? computeCoralLagoonTargets(sample);
+  return {
+    active,
+    mode: sample.mode,
+    lagoonPresence: sample.lagoonPresence,
+    reefVitality: sample.reefVitality,
+    windSpeedMps: sample.windSpeedMps,
+    duskFactor: sample.duskFactor,
+    airDensity: sample.airDensity,
+    wrecked: sample.wrecked,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: t.vacuumSilent,
+    optionBSilent: t.optionBSilent,
+    surfLevel: t.surfLevel,
+    swellLevel: t.swellLevel,
+    shrimpRateHz: t.shrimpRateHz,
+    bubbleRateHz: t.bubbleRateHz,
   };
 }
 

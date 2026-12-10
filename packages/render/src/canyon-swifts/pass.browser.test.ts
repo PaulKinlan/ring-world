@@ -10,12 +10,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createCanyonSwiftsPass, {
   buildCanyonSwiftsShaderWgsl,
   type CanyonSwiftsPass,
@@ -142,7 +143,7 @@ describe('CanyonSwiftsPass (WebGPU, ?flags=canyon-swifts)', () => {
   it('coalesces 1 draw of wheeling cliff swifts with live banking motion and exact 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'canyon-swifts', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'canyon-swifts')).toBe(false);
     expect(
       enabledPasses(all, new Set([CANYON_SWIFTS_FLAG])).some((e) => e.id === 'canyon-swifts'),
@@ -211,6 +212,7 @@ describe('CanyonSwiftsPass (WebGPU, ?flags=canyon-swifts)', () => {
     const frozenA = (await captureFrame(r)).rgba;
     view.set({ timeS: 23.0 }, true);
     const frozenB = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(25);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
     expect(fatalErrors).toEqual([]);
@@ -267,11 +269,22 @@ describe('CanyonSwiftsPass (WebGPU, ?flags=canyon-swifts)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
 
-    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws
+    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws (explicit bands=6 and defaulted oneill-banded-v1)
     view.set({ s: windowCenterS }, true);
     await captureFrame(r);
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-cliffs');
+
+    const defaultBanded: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultBanded);
+    await captureFrame(r);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-cliffs');
+    r.setRing(cyl);
 
     // 3. High AGL (> 260 m above cliff ground) -> strictly 0 draws
     view.set({ s: landCenterS, h: 420 }, true);

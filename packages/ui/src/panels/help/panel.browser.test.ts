@@ -129,4 +129,44 @@ describe('panels/help browser (Chromium 1440×900)', () => {
     ui.destroy();
     expect(document.getElementById(HELP_STYLE_ID)).toBeNull();
   });
+
+  it('keeps dialog.aw-help-dialog full calc(100dvh - 36px) height in 844x390 landscape even with active captions, toast, and banners', async () => {
+    await page.viewport(844, 390);
+    const extras: HTMLElement[] = [];
+    const { root, ui } = mountFake();
+    try {
+      const toastEl = root.querySelector<HTMLElement>('.aw-toast');
+      if (toastEl) {
+        toastEl.textContent = 'Link copied';
+        toastEl.classList.add('aw-show');
+      }
+      const captions = root.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+      if (captions) {
+        captions.hidden = false;
+        for (const text of ['Arch horizon chord', 'Canopy breeze']) {
+          const pill = document.createElement('div');
+          pill.className = 'aw-cap-pill';
+          pill.textContent = text;
+          captions.append(pill);
+          extras.push(pill);
+        }
+      }
+      for (const cls of ['aw-oneill-pill', 'aw-first-light']) {
+        const el = document.createElement('div');
+        el.className = cls;
+        document.body.append(el);
+        extras.push(el);
+      }
+
+      root.querySelector<HTMLButtonElement>('.aw-help-trigger')?.click();
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-help-dialog');
+      expect(dialog?.open).toBe(true);
+      const rect = dialog?.getBoundingClientRect();
+      expect(Math.round(rect?.height ?? 0)).toBeGreaterThanOrEqual(340);
+    } finally {
+      ui.destroy();
+      for (const el of extras) el.remove();
+      await page.viewport(1280, 720);
+    }
+  });
 });

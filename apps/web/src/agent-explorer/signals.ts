@@ -1,6 +1,6 @@
 // Passive M3/M4/M5 cross-feature world-signal parsers & perception formatters
 // for `?flags=agent-explorer` v5 (pure, zero-DOM, deterministic).
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 export const AGENT_BUILDING_ENCLOSURE_EVENT = 'arcward:building-enclosure';
 export const AGENT_FAUNA_CALL_EVENT = 'arcward:fauna-call';
@@ -45,25 +45,52 @@ function asRecord(raw: unknown): Record<string, unknown> | null {
   return raw as Record<string, unknown>;
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function readFinite(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function readTrimmedString(value: unknown): string | null {
+function readTrimmedString(value: unknown, maxLen = 96): string | null {
   if (typeof value !== 'string') return null;
-  const clean = value.trim();
-  return clean.length > 0 ? clean : null;
+  const clean = value
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 controls from world signal labels.
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > 0 ? clean.slice(0, maxLen) : null;
 }
 
 function readRingPos(raw: unknown): RingPos | null {
   const rec = asRecord(raw);
   if (!rec) return null;
-  const s = readFinite(rec.s);
-  const u = readFinite(rec.u);
+  const s = readFinite(own(rec, 's'));
+  const u = readFinite(own(rec, 'u'));
   if (s === null || u === null) return null;
-  const ts0 = readFinite(rec.ts0) ?? 0;
-  const h = readFinite(rec.h) ?? 0;
+  const ts0 = readFinite(own(rec, 'ts0')) ?? 0;
+  const h = readFinite(own(rec, 'h')) ?? 0;
   return { ts0, s, u, h };
+}
+
+function safeSignalDeltaS(from: RingPos, to: RingPos, circumferenceM: number): number {
+  const direct = deltaPosS(from, to, circumferenceM);
+  if (Number.isFinite(direct)) return direct === 0 ? 0 : direct;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const wrapAbs = (p: RingPos): number => {
+    const safeTs0 = Number.isFinite(p.ts0) ? p.ts0 : 0;
+    const safeS = Number.isFinite(p.s) ? p.s : 0;
+    const wrappedTs0 =
+      Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(safeTs0, tilesPerRing) : 0;
+    const total = wrappedTs0 * TILE_BASE_M + floorMod(safeS, circumferenceM);
+    return Number.isFinite(total) ? floorMod(total, circumferenceM) : 0;
+  };
+  let diff = wrapAbs(to) - wrapAbs(from);
+  const half = circumferenceM * 0.5;
+  if (diff > half) diff -= circumferenceM;
+  if (diff < -half) diff += circumferenceM;
+  return Number.isFinite(diff) ? (diff === 0 ? 0 : diff) : 0;
 }
 
 function resolveBearingAndDistance(
@@ -71,24 +98,31 @@ function resolveBearingAndDistance(
   anchorPos?: RingPos | null,
   spec?: Pick<RingSpec, 'circumferenceM'> | null,
 ): { readonly bearingDeg: number | null; readonly distanceM: number | null } {
-  const rawBearing = readFinite(rec.bearingDeg);
-  const rawDistance = readFinite(rec.distanceM);
+  const rawBearing = readFinite(own(rec, 'bearingDeg'));
+  const rawDistance = readFinite(own(rec, 'distanceM'));
   if (rawBearing !== null || rawDistance !== null) {
+    const normBrg =
+      rawBearing !== null ? Math.round((((rawBearing % 360) + 360) % 360) * 10) / 10 : null;
     return {
-      bearingDeg:
-        rawBearing !== null ? Math.round((((rawBearing % 360) + 360) % 360) * 10) / 10 : null,
+      bearingDeg: normBrg === 0 ? 0 : normBrg,
       distanceM: rawDistance !== null ? Math.max(0, Math.round(rawDistance)) : null,
     };
   }
-  const targetPos = readRingPos(rec.worldPos) ?? readRingPos(rec.pos);
-  if (targetPos && anchorPos && spec && spec.circumferenceM > 0) {
-    const ds = deltaPosS(anchorPos, targetPos, spec.circumferenceM);
-    const du = targetPos.u - anchorPos.u;
+  const targetPos = readRingPos(own(rec, 'worldPos')) ?? readRingPos(own(rec, 'pos'));
+  const safeAnchor =
+    anchorPos && typeof anchorPos === 'object' && !Array.isArray(anchorPos) ? anchorPos : null;
+  const circ = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec.circumferenceM : 0;
+  if (targetPos && safeAnchor && Number.isFinite(circ) && circ > 0) {
+    const ds = safeSignalDeltaS(safeAnchor, targetPos, circ);
+    const du =
+      (Number.isFinite(targetPos.u) ? targetPos.u : 0) -
+      (Number.isFinite(safeAnchor.u) ? safeAnchor.u : 0);
     const dist = Math.hypot(ds, du);
     const brg = (((Math.atan2(du, ds) * (180 / Math.PI)) % 360) + 360) % 360;
+    const roundedBrg = Number.isFinite(brg) ? Math.round(brg * 10) / 10 : 0;
     return {
-      bearingDeg: Math.round(brg * 10) / 10,
-      distanceM: Math.round(dist),
+      bearingDeg: roundedBrg === 0 ? 0 : roundedBrg,
+      distanceM: Number.isFinite(dist) ? Math.round(dist) : 0,
     };
   }
   return { bearingDeg: null, distanceM: null };
@@ -113,21 +147,26 @@ export function parseAgentBuildingEnclosureDetail(
 ): AgentWorldSignalRecord | null {
   const rec = asRecord(rawDetail);
   if (!rec) return null;
+  const rawEnclosed = own(rec, 'enclosed');
+  const rawHearthActive = own(rec, 'hearthActive');
   const rawFactor =
-    readFinite(rec.enclosureFactor) ??
-    readFinite(rec.enclosure) ??
-    (typeof rec.enclosed === 'boolean' ? (rec.enclosed ? 1 : 0) : null);
+    readFinite(own(rec, 'enclosureFactor')) ??
+    readFinite(own(rec, 'enclosure')) ??
+    (typeof rawEnclosed === 'boolean' ? (rawEnclosed ? 1 : 0) : null);
   const rawWarmth =
-    readFinite(rec.hearthWarmth) ??
-    readFinite(rec.warmth) ??
-    (typeof rec.hearthActive === 'boolean' ? (rec.hearthActive ? 1 : 0) : null);
-  if (rawFactor === null && rawWarmth === null && typeof rec.enclosed !== 'boolean') {
+    readFinite(own(rec, 'hearthWarmth')) ??
+    readFinite(own(rec, 'warmth')) ??
+    (typeof rawHearthActive === 'boolean' ? (rawHearthActive ? 1 : 0) : null);
+  if (rawFactor === null && rawWarmth === null && typeof rawEnclosed !== 'boolean') {
     return null;
   }
   const factor = Math.max(0, Math.min(1, rawFactor ?? 0));
   const pct = Math.round(factor * 100);
-  const warm = (rawWarmth ?? 0) >= 0.25 || rec.hearthActive === true;
-  const label = readTrimmedString(rec.shelterLabel) ?? readTrimmedString(rec.label) ?? 'Shelter';
+  const warm = (rawWarmth ?? 0) >= 0.25 || rawHearthActive === true;
+  const label =
+    readTrimmedString(own(rec, 'shelterLabel')) ??
+    readTrimmedString(own(rec, 'label')) ??
+    'Shelter';
   const stateWord =
     factor >= 0.75
       ? warm
@@ -155,11 +194,12 @@ export function parseAgentFaunaCallDetail(
   const rec = asRecord(rawDetail);
   if (!rec) return null;
   const rawSpecies =
-    readTrimmedString(rec.speciesName) ??
-    readTrimmedString(rec.species) ??
-    readTrimmedString(rec.speciesId) ??
-    readTrimmedString(rec.label);
-  const callKind = readTrimmedString(rec.callKind) ?? readTrimmedString(rec.vocalisation);
+    readTrimmedString(own(rec, 'speciesName')) ??
+    readTrimmedString(own(rec, 'species')) ??
+    readTrimmedString(own(rec, 'speciesId')) ??
+    readTrimmedString(own(rec, 'label'));
+  const callKind =
+    readTrimmedString(own(rec, 'callKind')) ?? readTrimmedString(own(rec, 'vocalisation'));
   if (!rawSpecies && !callKind) return null;
   const speciesLabel = rawSpecies ? formatReadableSlug(rawSpecies) : 'Wildlife';
   const detail = callKind ? `${speciesLabel} (${callKind})` : speciesLabel;
@@ -182,12 +222,13 @@ export function parseAgentTransitRelayDetail(
   const rec = asRecord(rawDetail);
   if (!rec) return null;
   const rawStation =
-    readTrimmedString(rec.stationName) ??
-    readTrimmedString(rec.stationId) ??
-    readTrimmedString(rec.relayId) ??
-    readTrimmedString(rec.label);
-  const stage = readTrimmedString(rec.stage) ?? 'online';
-  if (!rawStation && !readTrimmedString(rec.stage)) return null;
+    readTrimmedString(own(rec, 'stationName')) ??
+    readTrimmedString(own(rec, 'stationId')) ??
+    readTrimmedString(own(rec, 'relayId')) ??
+    readTrimmedString(own(rec, 'label'));
+  const rawStage = readTrimmedString(own(rec, 'stage'));
+  const stage = rawStage ?? 'online';
+  if (!rawStation && !rawStage) return null;
   const stationLabel = rawStation ? formatReadableSlug(rawStation) : 'Transit Relay';
   const spatial = resolveBearingAndDistance(rec, anchorPos, spec);
   return {

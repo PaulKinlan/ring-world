@@ -16,6 +16,8 @@ export const RESUME_MIN_DISPLACEMENT_M = 5;
 const MAX_RING_NAME_LEN = 80;
 const MAX_PRESET_LEN = 48;
 const MAX_PATH_LEN = 512;
+const MAX_DEBOUNCE_MS = 3_600_000;
+const DENIED_RESUME_PREFIXES = ['/admin', '/_/', '/api/', '/mcp', '/obs'] as const;
 
 export interface ResumeSpotSnapshot {
   readonly v: 1;
@@ -82,13 +84,30 @@ export function sanitizeResumePath(raw: unknown): string {
   if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
     return '/';
   }
-  for (let i = 0; i < trimmed.length; i++) {
-    const code = trimmed.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return '/';
-  }
-  const lower = trimmed.toLowerCase();
-  if (lower === '/admin' || lower.startsWith('/admin/') || lower.startsWith('/_/')) {
+  if (hasControlChar(trimmed)) return '/';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, 'https://arcward.app');
+  } catch {
     return '/';
+  }
+  if (parsed.origin !== 'https://arcward.app') return '/';
+  const lowerPath = parsed.pathname.toLowerCase();
+  if (
+    lowerPath.includes('%2e') ||
+    lowerPath.includes('%5c') ||
+    lowerPath.includes('%00') ||
+    lowerPath === '/_'
+  ) {
+    return '/';
+  }
+  for (const denied of DENIED_RESUME_PREFIXES) {
+    if (
+      lowerPath === denied ||
+      lowerPath.startsWith(denied.endsWith('/') ? denied : `${denied}/`)
+    ) {
+      return '/';
+    }
   }
   return trimmed;
 }
@@ -120,6 +139,39 @@ export function extractPresetFromLocation(
   return null;
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += value[i];
+  }
+  return out;
+}
+
+function normZero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+function roundFiniteScaled(value: unknown, scale: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  const scaled = value * scale;
+  if (!Number.isFinite(scaled)) return normZero(value);
+  return normZero(Math.round(scaled) / scale);
+}
+
 /** Validates and parses a serialized `ResumeSpotSnapshot`, returning `null` if corrupt or invalid. */
 export function parseResumeSpot(raw: string | null | undefined): ResumeSpotSnapshot | null {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 4096) return null;
@@ -131,34 +183,37 @@ export function parseResumeSpot(raw: string | null | undefined): ResumeSpotSnaps
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
-  if (obj.v !== 1) return null;
+  if (own(obj, 'v') !== 1) return null;
 
-  const savedAtMs = obj.savedAtMs;
+  const savedAtMs = own(obj, 'savedAtMs');
   if (typeof savedAtMs !== 'number' || !Number.isFinite(savedAtMs) || savedAtMs < 0) return null;
 
-  const ringName = typeof obj.ringName === 'string' ? obj.ringName.trim() : '';
-  if (!ringName || ringName.length > MAX_RING_NAME_LEN) return null;
+  const rawRingName = own(obj, 'ringName');
+  const ringName = typeof rawRingName === 'string' ? rawRingName.trim() : '';
+  if (!ringName || ringName.length > MAX_RING_NAME_LEN || hasControlChar(ringName)) return null;
 
-  const ringClass = typeof obj.ringClass === 'string' ? obj.ringClass.trim() : 'great';
-  if (!ringClass || ringClass.length > 48) return null;
+  const rawRingClass = own(obj, 'ringClass');
+  const ringClass = typeof rawRingClass === 'string' ? rawRingClass.trim() : 'great';
+  if (!ringClass || ringClass.length > 48 || hasControlChar(ringClass)) return null;
 
-  const rawPreset = obj.preset;
+  const rawPreset = own(obj, 'preset');
   let preset: string | null = null;
   if (typeof rawPreset === 'string' && rawPreset.trim().length > 0) {
     const clean = rawPreset.trim().slice(0, MAX_PRESET_LEN);
     if (/^[a-z0-9-]+$/i.test(clean)) preset = clean.toLowerCase();
   }
 
-  const ends: RingEnds = obj.ends === 'caps' ? 'caps' : 'rim';
-  const mode: 'walk' | 'fly' = obj.mode === 'fly' ? 'fly' : 'walk';
-  const path = sanitizeResumePath(obj.path);
+  const ends: RingEnds = own(obj, 'ends') === 'caps' ? 'caps' : 'rim';
+  const mode: 'walk' | 'fly' = own(obj, 'mode') === 'fly' ? 'fly' : 'walk';
+  const path = sanitizeResumePath(own(obj, 'path'));
 
-  const posObj = obj.pos as Record<string, unknown> | null | undefined;
-  if (!posObj || typeof posObj !== 'object') return null;
-  const ts0 = posObj.ts0;
-  const s = posObj.s;
-  const u = posObj.u;
-  const h = posObj.h;
+  const rawPos = own(obj, 'pos');
+  if (!rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos)) return null;
+  const posObj = rawPos as Record<string, unknown>;
+  const ts0 = own(posObj, 'ts0');
+  const s = own(posObj, 's');
+  const u = own(posObj, 'u');
+  const h = own(posObj, 'h');
   if (
     typeof ts0 !== 'number' ||
     typeof s !== 'number' ||
@@ -172,8 +227,9 @@ export function parseResumeSpot(raw: string | null | undefined): ResumeSpotSnaps
     return null;
   }
 
-  const lookArr = obj.look;
+  const lookArr = own(obj, 'look');
   if (!Array.isArray(lookArr) || lookArr.length < 2) return null;
+  if (!Object.hasOwn(lookArr, 0) || !Object.hasOwn(lookArr, 1)) return null;
   const yaw = lookArr[0];
   const pitch = lookArr[1];
   if (
@@ -193,33 +249,61 @@ export function parseResumeSpot(raw: string | null | undefined): ResumeSpotSnaps
     preset,
     ends,
     path,
-    pos: { ts0: Math.trunc(ts0), s, u, h },
-    look: [yaw, pitch],
+    pos: { ts0: normZero(Math.trunc(ts0)), s: normZero(s), u: normZero(u), h: normZero(h) },
+    look: [normZero(yaw), normZero(pitch)],
     mode,
   };
 }
 
 /** Serializes a validated `ResumeSpotSnapshot` to JSON. */
 export function serializeResumeSpot(snapshot: ResumeSpotSnapshot): string {
+  const safe =
+    snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)
+      ? snapshot
+      : ({} as Partial<ResumeSpotSnapshot>);
+  const safeSavedAt =
+    typeof safe.savedAtMs === 'number' && Number.isFinite(safe.savedAtMs) && safe.savedAtMs >= 0
+      ? Math.floor(safe.savedAtMs)
+      : Date.now();
+  const rawPos =
+    safe.pos && typeof safe.pos === 'object' && !Array.isArray(safe.pos) ? safe.pos : null;
+  const safeTs0 =
+    rawPos && typeof rawPos.ts0 === 'number' && Number.isFinite(rawPos.ts0)
+      ? normZero(Math.trunc(rawPos.ts0))
+      : 0;
+  const safeS = roundFiniteScaled(rawPos?.s, 100);
+  const safeU = roundFiniteScaled(rawPos?.u, 100);
+  const safeH = roundFiniteScaled(rawPos?.h, 100);
+  const rawLook = Array.isArray(safe.look) ? safe.look : null;
+  const safeYaw = roundFiniteScaled(rawLook?.[0], 10_000);
+  const safePitch = roundFiniteScaled(rawLook?.[1], 10_000);
+  const cleanRingName =
+    typeof safe.ringName === 'string'
+      ? stripControlChars(safe.ringName).trim().slice(0, MAX_RING_NAME_LEN)
+      : '';
+  const cleanRingClass =
+    typeof safe.ringClass === 'string' ? stripControlChars(safe.ringClass).trim().slice(0, 48) : '';
+  let cleanPreset: string | null = null;
+  if (typeof safe.preset === 'string' && safe.preset.trim().length > 0) {
+    const candidate = safe.preset.trim().slice(0, MAX_PRESET_LEN);
+    if (/^[a-z0-9-]+$/i.test(candidate)) cleanPreset = candidate.toLowerCase();
+  }
   return JSON.stringify({
     v: 1,
-    savedAtMs: Math.floor(snapshot.savedAtMs),
-    ringName: snapshot.ringName.slice(0, MAX_RING_NAME_LEN),
-    ringClass: snapshot.ringClass.slice(0, 48),
-    preset: snapshot.preset,
-    ends: snapshot.ends === 'caps' ? 'caps' : 'rim',
-    path: sanitizeResumePath(snapshot.path),
+    savedAtMs: safeSavedAt,
+    ringName: cleanRingName || 'arcward',
+    ringClass: cleanRingClass || 'great',
+    preset: cleanPreset,
+    ends: safe.ends === 'caps' ? 'caps' : 'rim',
+    path: sanitizeResumePath(safe.path),
     pos: {
-      ts0: Math.trunc(snapshot.pos.ts0),
-      s: Math.round(snapshot.pos.s * 100) / 100,
-      u: Math.round(snapshot.pos.u * 100) / 100,
-      h: Math.round(snapshot.pos.h * 100) / 100,
+      ts0: safeTs0,
+      s: safeS,
+      u: safeU,
+      h: safeH,
     },
-    look: [
-      Math.round(snapshot.look[0] * 10_000) / 10_000,
-      Math.round(snapshot.look[1] * 10_000) / 10_000,
-    ],
-    mode: snapshot.mode === 'fly' ? 'fly' : 'walk',
+    look: [safeYaw, safePitch],
+    mode: safe.mode === 'fly' ? 'fly' : 'walk',
   });
 }
 
@@ -313,19 +397,29 @@ export function isMeaningfullyDifferentSpot(
   current: Pick<ResumeSpotSnapshot, 'ringName' | 'preset' | 'pos'> | null,
   minDisplacementM = RESUME_MIN_DISPLACEMENT_M,
 ): boolean {
-  if (!current) return true;
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return false;
+  if (!saved.pos || typeof saved.pos !== 'object' || Array.isArray(saved.pos)) return false;
+  if (!current || typeof current !== 'object' || Array.isArray(current)) return true;
+  if (!current.pos || typeof current.pos !== 'object' || Array.isArray(current.pos)) return true;
   if (saved.ringName !== current.ringName) return true;
   if (saved.preset !== current.preset) return true;
   if (saved.pos.ts0 !== current.pos.ts0) return true;
+  const safeMin =
+    typeof minDisplacementM === 'number' &&
+    Number.isFinite(minDisplacementM) &&
+    minDisplacementM >= 0
+      ? minDisplacementM
+      : RESUME_MIN_DISPLACEMENT_M;
   const ds = saved.pos.s - current.pos.s;
   const du = saved.pos.u - current.pos.u;
   const dh = saved.pos.h - current.pos.h;
   const distSq = ds * ds + du * du + dh * dh;
-  return !Number.isFinite(distSq) || distSq >= minDisplacementM * minDisplacementM;
+  return !Number.isFinite(distSq) || distSq >= safeMin * safeMin;
 }
 
 /** Formats a short human-readable relative age label (e.g. `just now`, `2m ago`, `3h ago`). */
 export function formatResumeAge(savedAtMs: number, nowMs: number): string {
+  if (!Number.isFinite(savedAtMs) || !Number.isFinite(nowMs)) return 'just now';
   const deltaS = Math.max(0, Math.floor((nowMs - savedAtMs) / 1000));
   if (deltaS < 45) return 'just now';
   if (deltaS < 3600) return `${Math.floor(deltaS / 60)}m ago`;
@@ -340,18 +434,33 @@ export function formatResumeAge(savedAtMs: number, nowMs: number): string {
 export function createResumeSessionTracker(
   opts: ResumeSessionTrackerOptions,
 ): ResumeSessionTracker {
+  const safeOpts: Partial<ResumeSessionTrackerOptions> =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const readSnapshot =
+    typeof safeOpts.readSnapshot === 'function' ? safeOpts.readSnapshot : () => null;
   const debounceMs =
-    typeof opts.debounceMs === 'number' && Number.isFinite(opts.debounceMs) && opts.debounceMs >= 0
-      ? Math.floor(opts.debounceMs)
+    typeof safeOpts.debounceMs === 'number' &&
+    Number.isFinite(safeOpts.debounceMs) &&
+    safeOpts.debounceMs >= 0
+      ? Math.min(MAX_DEBOUNCE_MS, Math.floor(safeOpts.debounceMs))
       : RESUME_DEBOUNCE_MS;
   const sessionStore =
-    opts.sessionStorage !== undefined ? opts.sessionStorage : getDefaultStorage('session');
+    safeOpts.sessionStorage !== undefined ? safeOpts.sessionStorage : getDefaultStorage('session');
   const localStore =
-    opts.localStorage !== undefined ? opts.localStorage : getDefaultStorage('local');
-  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const setTimer = opts.setTimeoutFn ?? ((fn, ms) => setTimeout(fn, ms));
-  const clearTimer = opts.clearTimeoutFn ?? ((id) => clearTimeout(id));
+    safeOpts.localStorage !== undefined ? safeOpts.localStorage : getDefaultStorage('local');
+  const win =
+    safeOpts.win !== undefined ? safeOpts.win : typeof window !== 'undefined' ? window : null;
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const setTimer =
+    typeof safeOpts.setTimeoutFn === 'function'
+      ? safeOpts.setTimeoutFn
+      : (fn: () => void, ms: number) => setTimeout(fn, ms);
+  const clearTimer =
+    typeof safeOpts.clearTimeoutFn === 'function'
+      ? safeOpts.clearTimeoutFn
+      : (id: ReturnType<typeof setTimeout>) => clearTimeout(id);
+  const onSaved = typeof safeOpts.onSaved === 'function' ? safeOpts.onSaved : undefined;
 
   let stopped = false;
   let timerId: ReturnType<typeof setTimeout> | undefined;
@@ -359,19 +468,33 @@ export function createResumeSessionTracker(
 
   const clearPendingTimer = (): void => {
     if (timerId !== undefined) {
-      clearTimer(timerId);
+      const id = timerId;
       timerId = undefined;
+      try {
+        clearTimer(id);
+      } catch {
+        // Isolate custom timer cleanup errors so stop() always detaches listeners.
+      }
     }
   };
 
   const flushNow = (): ResumeSpotSnapshot | null => {
     if (stopped) return null;
     clearPendingTimer();
-    const snap = opts.readSnapshot();
+    let snap: ResumeSpotSnapshot | null = null;
+    try {
+      snap = readSnapshot();
+    } catch {
+      return null;
+    }
     if (!snap) return null;
     if (writeResumeSpot(snap, sessionStore, localStore)) {
       lastSaved = snap;
-      opts.onSaved?.(snap);
+      try {
+        onSaved?.(snap);
+      } catch {
+        // Isolate observer callback errors on flush.
+      }
       return snap;
     }
     return null;
@@ -380,10 +503,14 @@ export function createResumeSessionTracker(
   const scheduleSave = (): void => {
     if (stopped) return;
     if (timerId !== undefined) return;
-    timerId = setTimer(() => {
+    try {
+      timerId = setTimer(() => {
+        timerId = undefined;
+        flushNow();
+      }, debounceMs);
+    } catch {
       timerId = undefined;
-      flushNow();
-    }, debounceMs);
+    }
   };
 
   const onVisibilityChange = (): void => {
@@ -398,8 +525,16 @@ export function createResumeSessionTracker(
     flushNow();
   };
 
-  doc?.addEventListener?.('visibilitychange', onVisibilityChange);
-  win?.addEventListener?.('pagehide', onPageHide);
+  try {
+    doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Isolate restricted document listener environments.
+  }
+  try {
+    win?.addEventListener?.('pagehide', onPageHide);
+  } catch {
+    // Isolate restricted window listener environments.
+  }
 
   return {
     scheduleSave,
@@ -409,8 +544,16 @@ export function createResumeSessionTracker(
       if (stopped) return;
       stopped = true;
       clearPendingTimer();
-      doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
-      win?.removeEventListener?.('pagehide', onPageHide);
+      try {
+        doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+      } catch {
+        // Isolate teardown listener errors.
+      }
+      try {
+        win?.removeEventListener?.('pagehide', onPageHide);
+      } catch {
+        // Isolate teardown listener errors.
+      }
     },
   };
 }

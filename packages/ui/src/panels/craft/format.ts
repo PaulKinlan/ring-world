@@ -76,27 +76,47 @@ export function nextCraftTier(current: CraftTier): CraftTier {
   return CRAFT_TIERS[(idx + 1) % CRAFT_TIERS.length] ?? 'none';
 }
 
+function ownNum(obj: unknown, key: string): number {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return Number.NaN;
+  const rec = obj as Record<string, unknown>;
+  if (!Object.hasOwn(rec, key)) return Number.NaN;
+  const v = rec[key];
+  return typeof v === 'number' ? v : Number.NaN;
+}
+
+function ownBool(obj: unknown, key: string): boolean {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  const rec = obj as Record<string, unknown>;
+  return Object.hasOwn(rec, key) && rec[key] === true;
+}
+
 /** Formats local speed with spinward (`+s`) / anti-spin (`-s`) motion indicator. */
 export function formatCraftSpeed(input: Pick<CraftTelemetry, 'speedMps' | 'velS'>): string {
-  if (!input || typeof input !== 'object') return formatModeSpeed(0);
-  const speed = Number.isFinite(input.speedMps) ? Math.max(0, input.speedMps) : 0;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return formatModeSpeed(0);
+  const rawSpeed = ownNum(input, 'speedMps');
+  const rawVelS = ownNum(input, 'velS');
+  const speed = Number.isFinite(rawSpeed) ? Math.max(0, rawSpeed) : 0;
   const base = formatModeSpeed(speed);
-  if (speed < 0.5 || !Number.isFinite(input.velS) || Math.abs(input.velS) < 0.5) return base;
-  return input.velS > 0 ? `${base} · +s Spin` : `${base} · -s Anti`;
+  if (speed < 0.5 || !Number.isFinite(rawVelS) || Math.abs(rawVelS) < 0.5) return base;
+  return rawVelS > 0 ? `${base} · +s Spin` : `${base} · -s Anti`;
 }
 
 /** Formats height above ground level or water surface skim indicator. */
 export function formatCraftAltitude(input: Pick<CraftTelemetry, 'altAglM' | 'overWater'>): string {
-  if (!input || typeof input !== 'object') return `${formatModeAltitude(0)} AGL`;
-  const alt = formatModeAltitude(Number.isFinite(input.altAglM) ? Math.max(0, input.altAglM) : 0);
-  return input.overWater ? `${alt} · Water` : `${alt} AGL`;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return `${formatModeAltitude(0)} AGL`;
+  }
+  const rawAlt = ownNum(input, 'altAglM');
+  const alt = formatModeAltitude(Number.isFinite(rawAlt) ? Math.max(0, rawAlt) : 0);
+  return ownBool(input, 'overWater') ? `${alt} · Water` : `${alt} AGL`;
 }
 
 /** Formats apparent outward acceleration (`g`), highlighting orbital spin-cancellation float. */
 export function formatCraftGravity(input: Pick<CraftTelemetry, 'effectiveG' | 'mounted'>): string {
-  if (!input || typeof input !== 'object') return '1.00 g';
-  const g = Number.isFinite(input.effectiveG) ? Math.min(1000, Math.max(0, input.effectiveG)) : 1;
-  if (input.mounted && g < 0.05) return '0.00 g · Orbital float';
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '1.00 g';
+  const rawG = ownNum(input, 'effectiveG');
+  const g = Number.isFinite(rawG) ? Math.min(1000, Math.max(0, rawG)) : 1;
+  if (ownBool(input, 'mounted') && g < 0.05) return '0.00 g · Orbital float';
   return `${(Math.round(g * 100) / 100).toFixed(2)} g`;
 }
 

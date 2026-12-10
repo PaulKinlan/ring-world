@@ -4,10 +4,12 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createCloudLightningPass, {
   buildCloudLightningShaderWgsl,
+  CLOUD_LIGHTNING_SHADER_F16_WGSL,
   CLOUD_LIGHTNING_SHADER_WGSL,
   CloudLightningPass,
   flag,
@@ -26,9 +28,12 @@ import {
   type CloudLightningPackResult,
   type CloudLightningViewInput,
   cloudLightningCeilingM,
+  cloudLightningOneillBandPairCount,
   createCloudLightningScratch,
   isCloudLightningInOneillWindow,
+  isCloudLightningPosInOneillWindow,
   packCloudLightningInto,
+  wrapCloudLightningAbsS,
 } from './placement.ts';
 
 function makeRing(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -239,7 +244,7 @@ describe('CloudLightningPass', () => {
     expect(CLOUD_LIGHTNING_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 115);
     expect(CLOUD_LIGHTNING_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'cloud-lightning', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'cloud-lightning')).toBe(false);
     expect(
       enabledPasses(all, new Set([CLOUD_LIGHTNING_FLAG])).some((p) => p.id === 'cloud-lightning'),
@@ -255,8 +260,14 @@ describe('CloudLightningPass', () => {
     const f16 = buildCloudLightningShaderWgsl(true);
 
     expect(f32).toBe(CLOUD_LIGHTNING_SHADER_WGSL);
+    expect(f16).toBe(CLOUD_LIGHTNING_SHADER_F16_WGSL);
     expect(f32).not.toContain('enable f16;');
     expect(f16).toContain('enable f16;');
+
+    const rawBody = readFileSync(new URL('./cloud-lightning.wgsl', import.meta.url), 'utf8');
+    expect(rawBody).not.toMatch(/\bdiscard\b/);
+    expect(rawBody).toContain('fn clampCloudLightningHdr(');
+    expect(rawBody).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
 
     for (const src of [f32, f16]) {
       expect(src).toContain('cylinderCamRelPos(');
@@ -718,10 +729,75 @@ describe('CloudLightningPass', () => {
     });
     (viewlessCoalesced.ctx as unknown as { colorView?: GPUTextureView }).colorView = undefined;
     (viewlessCoalesced.ctx as unknown as { depthView?: GPUTextureView }).depthView = undefined;
+    (viewlessCoalesced.ctx as unknown as { encoder?: GPUCommandEncoder }).encoder = undefined;
     pass.encode(viewlessCoalesced.ctx);
     expect(pass.lastSkipReason).toBe('ok');
     expect(pass.lastCoalesced).toBe(true);
     expect(viewlessCoalesced.sharedDraws.length).toBe(1);
+    pass.destroy();
+  });
+
+  it('normalizes Option B pairs, wraps extreme ts0 = 1e305 without overflow, falls back f16 -> f32, and deduplicates steady-state GPU uploads to 0 bytes', async () => {
+    expect(cloudLightningOneillBandPairCount({ ends: 'rim', bands: 6 })).toBe(0);
+    expect(cloudLightningOneillBandPairCount({ ends: 'caps', bands: 1 })).toBe(0);
+    expect(cloudLightningOneillBandPairCount({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(cloudLightningOneillBandPairCount({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(cloudLightningOneillBandPairCount({ ends: 'caps', bands: 100 })).toBe(12);
+    expect(
+      cloudLightningOneillBandPairCount({ ends: 'caps', generator: '  Oneill-Banded-V1  ' }),
+    ).toBe(3);
+    expect(
+      cloudLightningOneillBandPairCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    const defaultedCyl = makeRing({
+      ends: 'caps',
+      bands: undefined,
+      generator: '  oneill-banded-v1 ',
+      radiusM: 3260,
+      circumferenceM: 20_480,
+      widthM: 8000,
+    });
+    const winCenterS = defaultedCyl.circumferenceM * (0.75 / 3);
+    const landCenterS = defaultedCyl.circumferenceM * (0.25 / 3);
+    expect(isCloudLightningInOneillWindow(defaultedCyl, winCenterS, 80)).toBe(true);
+    expect(isCloudLightningInOneillWindow(defaultedCyl, landCenterS, 80)).toBe(false);
+
+    const wrappedExtreme = wrapCloudLightningAbsS({ ts0: 1e305, s: 12.5 }, 20_480);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(20_480);
+    expect(
+      typeof isCloudLightningPosInOneillWindow(defaultedCyl, { ts0: 1e305, s: 12.5 }, 80),
+    ).toBe('boolean');
+
+    // shader-f16 -> f32 compile fallback when f16 pipeline compilation rejects.
+    const base = makeFakeDevice({ f16: true });
+    let pipelineAttempts = 0;
+    const fallbackDevice = {
+      ...base.device,
+      createRenderPipelineAsync: vi.fn(async (desc: unknown) => {
+        pipelineAttempts++;
+        if (pipelineAttempts === 1) throw new Error('f16 unsupported on driver');
+        return { id: 'f32-fallback', desc };
+      }),
+    } as unknown as GPUDevice;
+    const pass = new CloudLightningPass({ reducedMotion: true });
+    await pass.init(fallbackDevice, makeRing());
+    expect(pass.usedF16).toBe(false);
+    expect(pipelineAttempts).toBe(2);
+
+    // Steady-state reducedMotion frames upload 0 bytes even across large timeS jumps.
+    pass.setDebugOverride({ skyLight: 0.08, sunVisible: 0.0, stormActivity: 0.9 });
+    pass.encode(makeFakeContext({ timeS: 10 }).ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = base.writes.length;
+
+    pass.encode(makeFakeContext({ timeS: 999 }).ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(base.writes.length).toBe(writesAfterFirst);
     pass.destroy();
   });
 });

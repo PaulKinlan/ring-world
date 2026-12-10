@@ -12,6 +12,18 @@ fn rwpWrapPi(a: f32) -> f32 {
   return (fract(a / RWP_TAU + 0.5) - 0.5) * RWP_TAU;
 }
 
+// Metal-3-fast-math-safe ordered-comparison f32 hue-preserving HDR cap (maps NaN/neg -> 0, +Inf -> cap).
+fn clampRimWallPlumesHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.75, max(0.1, maxHdr), maxHdr >= 0.0 && maxHdr <= 64.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 65504.0), rgb.r >= 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 65504.0), rgb.g >= 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 65504.0), rgb.b >= 0.0);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
+
 struct RimWallPlumesUniforms {
   // (animTimeS, hdrCap, skyLight, sunVis)
   motion: vec4<f32>,
@@ -59,6 +71,9 @@ fn vsMain(
   let baseOpacity = inst.shape.w;
   if (distFade <= 0.004 || baseOpacity <= 0.0) {
     out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uvLight = vec4<f32>(0.0);
+    out.wavesAlpen = vec4<f32>(0.0);
+    out.colCap = rwpvec4(rwpf16(0.0));
     return out;
   }
 
@@ -92,12 +107,14 @@ fn vsMain(
   let camRel = cylinderCamRelPos(ws, wu, wh, camH, ringR);
   let dist = max(1.0, length(camRel));
   let viewDir = camRel / dist;
-  let sunDir = normalize(u.sunDir.xyz);
+  let sunDir = u.sunDir.xyz / max(1e-5, length(u.sunDir.xyz));
   let viewDotSun = dot(viewDir, sunDir);
 
   // Inward-facing condensation curtain normal (pointing away from Rim Wall toward habitat center).
-  let nLocal = normalize(vec3<f32>(0.0, -wallSign * 0.86, 0.51));
-  let nWorld = normalize(cylinderRotateNormal(nLocal, deltaS, ringR));
+  let nLocalRaw = vec3<f32>(0.0, -wallSign * 0.86, 0.51);
+  let nLocal = nLocalRaw / max(1e-5, length(nLocalRaw));
+  let nWorldRaw = cylinderRotateNormal(nLocal, deltaS, ringR);
+  let nWorld = nWorldRaw / max(1e-5, length(nWorldRaw));
   let wallLit = clamp(dot(nWorld, sunDir) * 0.5 + 0.5, 0.0, 1.0);
   let hazeBlend = smoothstep(8000.0, 95000.0, dist) * 0.42;
 
@@ -126,13 +143,16 @@ fn vsMain(
   let shoulderMul = shoulderBias * baseOpacity * distFade;
   let alpenElev = (1.0 - smoothstep(0.04, 0.38, sunElev)) * sunVis * 0.42 * oneMinusHaze;
 
+  let baseR = select(0.0, min(baseAfterHaze.r, 64.0), baseAfterHaze.r >= 0.0);
+  let baseG = select(0.0, min(baseAfterHaze.g, 64.0), baseAfterHaze.g >= 0.0);
+  let baseB = select(0.0, min(baseAfterHaze.b, 64.0), baseAfterHaze.b >= 0.0);
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.uvLight = vec4<f32>(lx, vy, viewDotSun, shoulderMul);
   out.wavesAlpen = vec4<f32>(w1Off, w2Off, w3Off, alpenElev);
   out.colCap = rwpvec4(
-    rwpf16(baseAfterHaze.r),
-    rwpf16(baseAfterHaze.g),
-    rwpf16(baseAfterHaze.b),
+    rwpf16(baseR),
+    rwpf16(baseG),
+    rwpf16(baseB),
     rwpf16(sunVis * 0.55 * oneMinusHaze),
   );
   return out;
@@ -172,17 +192,16 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   // Sunset/sunrise alpenglow warms high vapor crowns when the star sits low near the horizon.
   let alpenglow = smoothstep(rwpf16(0.18), rwpf16(0.85), rwpf16(vy)) * rwpf16(in.wavesAlpen.w);
 
-  let starF = rwpvec3(u.starCam.xyz);
+  let starR = select(1.0, min(u.starCam.x, 64.0), u.starCam.x >= 0.0);
+  let starG = select(1.0, min(u.starCam.y, 64.0), u.starCam.y >= 0.0);
+  let starB = select(1.0, min(u.starCam.z, 64.0), u.starCam.z >= 0.0);
+  let starF = rwpvec3(rwpf16(starR), rwpf16(starG), rwpf16(starB));
   let sheenCol = starF * rwpvec3(rwpf16(1.00), rwpf16(0.95), rwpf16(0.86)) * (silverSheen * in.colCap.w);
   let alpenCol = rwpvec3(rwpf16(0.98), rwpf16(0.52), rwpf16(0.30)) * alpenglow;
-  var rgb = in.colCap.xyz + sheenCol + alpenCol;
+  let rgbRaw = vec3<f32>(in.colCap.xyz + sheenCol + alpenCol);
 
-  // Hue-preserving HDR ceiling (<= 0.75) so bright sunlit mist stays airy & readable without whiteout.
-  let peak = max(rgb.r, max(rgb.g, rgb.b));
-  let safeCap = rwpf16(max(0.1, u.motion.y));
-  if (peak > safeCap) {
-    rgb = rgb * (safeCap / peak);
-  }
+  // Hue-preserving Metal-3-safe f32 HDR ceiling (<= 0.75) so bright sunlit mist stays airy without whiteout or NaN leaks.
+  let rgb = clampRimWallPlumesHdr(rgbRaw, u.motion.y);
 
-  return vec4<f32>(vec3<f32>(rgb * dH), density);
+  return vec4<f32>(rgb * density, density);
 }

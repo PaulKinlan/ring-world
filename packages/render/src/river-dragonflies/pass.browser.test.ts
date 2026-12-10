@@ -10,12 +10,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createRiverDragonfliesPass, {
   buildRiverDragonfliesShaderWgsl,
   flag,
@@ -142,7 +143,7 @@ describe('RiverDragonfliesPass (WebGPU, ?flags=river-dragonflies)', () => {
   it('coalesces 1 draw of iridescent riverbank dragonflies with hover-and-dart motion and exact 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'river-dragonflies', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'river-dragonflies')).toBe(false);
     expect(
       enabledPasses(all, new Set([RIVER_DRAGONFLIES_FLAG])).some(
@@ -213,6 +214,7 @@ describe('RiverDragonfliesPass (WebGPU, ?flags=river-dragonflies)', () => {
     const frozenA = (await captureFrame(r)).rgba;
     view.set({ timeS: 25.0 }, true);
     const frozenB = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(30);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
     expect(fatalErrors).toEqual([]);
@@ -269,11 +271,22 @@ describe('RiverDragonfliesPass (WebGPU, ?flags=river-dragonflies)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
 
-    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws
+    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws (explicit bands=6 and defaulted oneill-banded-v1)
     view.set({ s: windowCenterS }, true);
     await captureFrame(r);
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-riverbanks');
+
+    const defaultBanded: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultBanded);
+    await captureFrame(r);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-riverbanks');
+    r.setRing(cyl);
 
     // 3. High AGL (> 38 m above shoreline) -> strictly 0 draws
     view.set({ s: landCenterS, h: 65 }, true);

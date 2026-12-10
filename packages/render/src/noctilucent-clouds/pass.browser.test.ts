@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createNoctilucentCloudsPass, flag, NOCTILUCENT_CLOUDS_PASS_ORDER } from './pass.ts';
 
 function rgbTotals(rgba: Uint8Array): {
@@ -72,7 +73,7 @@ describe('NoctilucentCloudsPass (WebGPU, ?flags=noctilucent-clouds)', () => {
   });
 
   it('renders electric-blue mesospheric wave bands on Metal 3, varies per seed, freezes under reducedMotion, skips closed cylinders/daylight/deep-night, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'noctilucent-clouds', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'noctilucent-clouds')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'noctilucent-clouds')).toBe(
       true,
@@ -188,6 +189,7 @@ describe('NoctilucentCloudsPass (WebGPU, ?flags=noctilucent-clouds)', () => {
     view.set({ timeS: 100.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();

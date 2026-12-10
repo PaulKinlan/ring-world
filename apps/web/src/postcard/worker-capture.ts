@@ -47,52 +47,63 @@ export function createWorkerFrameCapture(
   const pending = new Map<number, PendingRequest>();
 
   const off = render.on('capturedFrame', (msg) => {
-    if (!msg || typeof msg !== 'object') return;
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || !Object.hasOwn(msg, 'id')) return;
     const entry = pending.get(msg.id);
     if (!entry) return;
     pending.delete(msg.id);
     clearTimeout(entry.timer);
-    if (msg.rgba === null || msg.error || !(msg.rgba instanceof ArrayBuffer)) {
-      entry.reject(new Error(msg.error ?? 'Render worker returned no frame pixels'));
-      return;
-    }
-    if (
-      !(
-        typeof msg.width === 'number' &&
-        Number.isSafeInteger(msg.width) &&
-        msg.width > 0 &&
-        typeof msg.height === 'number' &&
-        Number.isSafeInteger(msg.height) &&
-        msg.height > 0
-      )
-    ) {
-      entry.reject(new Error(`Invalid captured frame dimensions (${msg.width}×${msg.height})`));
-      return;
-    }
-    const expectedBytes = msg.width * msg.height * 4;
-    if (!Number.isSafeInteger(expectedBytes) || msg.rgba.byteLength !== expectedBytes) {
+    const rawRgba = Object.hasOwn(msg, 'rgba') ? msg.rgba : null;
+    const rawError = Object.hasOwn(msg, 'error') ? msg.error : undefined;
+    if (rawRgba === null || rawError || !(rawRgba instanceof ArrayBuffer)) {
       entry.reject(
         new Error(
-          `Captured frame byte length mismatch (got ${msg.rgba.byteLength}, expected ${expectedBytes})`,
+          typeof rawError === 'string' && rawError.length > 0
+            ? rawError
+            : 'Render worker returned no frame pixels',
+        ),
+      );
+      return;
+    }
+    const width = Object.hasOwn(msg, 'width') ? msg.width : undefined;
+    const height = Object.hasOwn(msg, 'height') ? msg.height : undefined;
+    if (
+      !(
+        typeof width === 'number' &&
+        Number.isSafeInteger(width) &&
+        width > 0 &&
+        typeof height === 'number' &&
+        Number.isSafeInteger(height) &&
+        height > 0
+      )
+    ) {
+      entry.reject(new Error(`Invalid captured frame dimensions (${width}×${height})`));
+      return;
+    }
+    const expectedBytes = width * height * 4;
+    if (!Number.isSafeInteger(expectedBytes) || rawRgba.byteLength !== expectedBytes) {
+      entry.reject(
+        new Error(
+          `Captured frame byte length mismatch (got ${rawRgba.byteLength}, expected ${expectedBytes})`,
         ),
       );
       return;
     }
     entry.resolve({
-      width: msg.width,
-      height: msg.height,
-      rgba: msg.rgba,
+      width,
+      height,
+      rgba: rawRgba,
       scale: entry.scale,
     });
   });
 
   const requestRaw = (req: FrameCaptureRequestOptions = {}): Promise<RawCapturedFrame> => {
     if (disposed) return Promise.reject(new Error('Worker frame capture disposed'));
-    const scale: 1 | 2 = req?.scale === 2 ? 2 : 1;
-    const rawMaxDim = req?.maxDim;
+    const safeReq = req && typeof req === 'object' && !Array.isArray(req) ? req : {};
+    const scale: 1 | 2 = safeReq.scale === 2 ? 2 : 1;
+    const rawMaxDim = safeReq.maxDim;
     const maxDim =
       typeof rawMaxDim === 'number' && Number.isFinite(rawMaxDim) && rawMaxDim >= 1
-        ? Math.floor(rawMaxDim)
+        ? Math.min(MAX_POSTCARD_DIM_PX, Math.floor(rawMaxDim))
         : MAX_POSTCARD_DIM_PX;
     const id = nextId++;
     return new Promise<RawCapturedFrame>((resolve, reject) => {
@@ -100,6 +111,7 @@ export function createWorkerFrameCapture(
         pending.delete(id);
         reject(new Error('Timed out waiting for render worker frame capture'));
       }, safeTimeoutMs);
+      (timer as { unref?: () => void }).unref?.();
       pending.set(id, { scale, timer, resolve, reject });
       try {
         render.send({ v: PROTOCOL_VERSION, type: 'captureFrame', id, scale, maxDim });

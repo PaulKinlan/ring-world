@@ -176,6 +176,20 @@ describe('EndcapVeilPass (WebGPU, ?flags=endcap-veil)', () => {
     expect(pass.lastBandPairs).toBe(3);
     expect(maxByteDiff(capB6.rgba, capB3.rgba)).toBe(0);
 
+    // 2b. Defaulted Option B (`generator: 'oneill-banded-v1'` with omitted `bands`) matches explicit bands=6
+    const optBDefaulted: RingSpec = {
+      ...optA,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    renderer.setRing(optBDefaulted);
+    const capBDef = await captureFrame(renderer);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastMode).toBe('option-b');
+    expect(pass.lastBandPairs).toBe(3);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
+    expect(maxByteDiff(capB6.rgba, capBDef.rgba)).toBe(0);
+
     // 3. Looking straight spinward along the cylinder barrel wall (`yaw = 0, pitch = 45°`) -> away-from-endcap 0-draw & exact 0 px
     renderer.setRing(optA);
     view.set(
@@ -235,6 +249,7 @@ describe('EndcapVeilPass (WebGPU, ?flags=endcap-veil)', () => {
     const rm1 = await captureFrame(renderer);
     pass.setDebugOverride({ daylight: 0.9, strength: 1.0, timeS: 430 });
     const rm2 = await captureFrame(renderer);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(maxByteDiff(rm1.rgba, rm2.rgba)).toBe(0);
     pass.setReducedMotion(false);
 
@@ -318,8 +333,9 @@ describe('EndcapVeilPass (WebGPU, ?flags=endcap-veil)', () => {
       () => {
         renderer.frame();
       },
-      { rounds: 10, warmups: 4, pauseMs: 5 },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 10, warmups: 4, pauseMs: 5 },
     );
+    await renderer.device?.queue.onSubmittedWorkDone();
 
     console.info(
       `[endcap-veil] 1080p high CPU encode: normalised=${budget.normalisedMs.toFixed(4)} ms, f16=${pass.usingF16}, software=${isSoftware}`,

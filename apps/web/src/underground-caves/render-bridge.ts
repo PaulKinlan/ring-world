@@ -9,6 +9,8 @@ import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
+export const MAX_UNDERGROUND_CAVES_RING_KEY_CHARS = 256;
+
 export interface UndergroundCavesRenderState {
   readonly surfaceHeightM: number | null;
   readonly enclosure: number;
@@ -46,25 +48,38 @@ export interface UndergroundCavesSender {
  * so active `CavesLightingPass` instances never double-receive cave context updates.
  */
 const takesUndergroundCaves = (pass: RenderPass): pass is RenderPass & UndergroundCavesPassTaker =>
+  !!pass &&
+  typeof pass === 'object' &&
   pass.name === 'underground-caves' &&
   typeof (pass as Partial<UndergroundCavesPassTaker>).setCaveContext === 'function' &&
   typeof (pass as { setShafts?: unknown }).setShafts !== 'function';
+
+function normalizeRingKey(raw: unknown): RingKey {
+  if (typeof raw !== 'string') return '';
+  if (raw.length === 0 || raw.length > MAX_UNDERGROUND_CAVES_RING_KEY_CHARS) return '';
+  return raw;
+}
 
 /** Sanitizes terrain surface height and clamped `[0, 1]` cave enclosure values. */
 export function sanitizeUndergroundCavesState(
   raw: Partial<UndergroundCavesRenderState> | null | undefined,
 ): UndergroundCavesRenderState {
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { surfaceHeightM: null, enclosure: 0 };
   }
+  const rawSurface = Object.hasOwn(raw, 'surfaceHeightM') ? raw.surfaceHeightM : undefined;
   const surfaceHeightM =
-    typeof raw.surfaceHeightM === 'number' && Number.isFinite(raw.surfaceHeightM)
-      ? raw.surfaceHeightM
+    typeof rawSurface === 'number' && Number.isFinite(rawSurface)
+      ? rawSurface === 0
+        ? 0
+        : rawSurface
       : null;
-  const enclosure =
-    typeof raw.enclosure === 'number' && Number.isFinite(raw.enclosure)
-      ? Math.max(0, Math.min(1, raw.enclosure))
+  const rawEnclosure = Object.hasOwn(raw, 'enclosure') ? raw.enclosure : undefined;
+  const rawClamped =
+    typeof rawEnclosure === 'number' && Number.isFinite(rawEnclosure)
+      ? Math.max(0, Math.min(1, rawEnclosure))
       : 0;
+  const enclosure = rawClamped === 0 ? 0 : rawClamped;
   return { surfaceHeightM, enclosure };
 }
 
@@ -72,7 +87,10 @@ export function sanitizeUndergroundCavesState(
 export function isUndergroundCavesPortMessage(
   value: unknown,
 ): value is UndergroundCavesPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (!Object.hasOwn(value, '__arcwardUndergroundCavesPort') || !Object.hasOwn(value, 'port')) {
+    return false;
+  }
   const rec = value as Record<string, unknown>;
   if (rec.__arcwardUndergroundCavesPort !== true) return false;
   const port = rec.port;
@@ -83,12 +101,20 @@ export function isUndergroundCavesPortMessage(
   );
 }
 
-function toRingKey(specOrKey: RingSpec | RingKey): RingKey {
-  return typeof specOrKey === 'string' ? specOrKey : ringKey(specOrKey);
+function toRingKey(specOrKey: RingSpec | RingKey | null | undefined): RingKey {
+  if (typeof specOrKey === 'string') return normalizeRingKey(specOrKey);
+  if (!specOrKey || typeof specOrKey !== 'object' || Array.isArray(specOrKey)) return '';
+  try {
+    return normalizeRingKey(ringKey(specOrKey));
+  } catch {
+    return '';
+  }
 }
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
-export function createUndergroundCavesSender(port: MessagePort): UndergroundCavesSender {
+export function createUndergroundCavesSender(
+  port: MessagePort | null | undefined,
+): UndergroundCavesSender {
   let closed = false;
   let lastSent: {
     readonly ringKey: RingKey;
@@ -97,7 +123,7 @@ export function createUndergroundCavesSender(port: MessagePort): UndergroundCave
   } | null = null;
 
   const post = (payload: UndergroundCavesPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -126,14 +152,14 @@ export function createUndergroundCavesSender(port: MessagePort): UndergroundCave
       if (rk === undefined || lastSent?.ringKey === rk) {
         lastSent = null;
       }
-      post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
+      post(rk ? { type: 'clear', ringKey: rk } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       lastSent = null;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -150,6 +176,8 @@ export function attachUndergroundCavesRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestState: {
@@ -169,7 +197,11 @@ export function attachUndergroundCavesRenderBridge(
           taker.setCaveContext(state.surfaceHeightM, state.enclosure);
         }
       } catch (err) {
-        obs.error(err, { kind: 'render.underground-caves.set' });
+        try {
+          obs.error(err, { kind: 'render.underground-caves.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
@@ -184,29 +216,41 @@ export function attachUndergroundCavesRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<UndergroundCavesPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    const data = ev?.data as Partial<UndergroundCavesPortPayload> | null | undefined;
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.hasOwn(data, 'type')) {
+      return;
+    }
     if (data.type === 'clear') {
-      if (data.ringKey === undefined || latestState?.ringKey === data.ringKey) {
-        latestState = null;
+      const rkRaw = Object.hasOwn(data, 'ringKey') ? data.ringKey : undefined;
+      if (rkRaw !== undefined) {
+        const cleanRk = normalizeRingKey(rkRaw);
+        if (!cleanRk) return;
+        if (latestState?.ringKey === cleanRk) {
+          latestState = null;
+        }
+        if (activeRingKey === null || cleanRk === activeRingKey) {
+          pushToTakers(null);
+        }
+        return;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
-        pushToTakers(null);
-      }
+      latestState = null;
+      pushToTakers(null);
       return;
     }
     if (
       data.type === 'setState' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      data.state &&
-      typeof data.state === 'object'
+      Object.hasOwn(data, 'ringKey') &&
+      Object.hasOwn(data, 'state')
     ) {
-      const clean = sanitizeUndergroundCavesState(data.state);
-      if (activeRingKey !== null && data.ringKey !== activeRingKey) {
+      const cleanRk = normalizeRingKey(data.ringKey);
+      if (!cleanRk || !data.state || typeof data.state !== 'object' || Array.isArray(data.state)) {
         return;
       }
-      latestState = { ringKey: data.ringKey, state: clean };
+      const clean = sanitizeUndergroundCavesState(data.state);
+      if (activeRingKey !== null && cleanRk !== activeRingKey) {
+        return;
+      }
+      latestState = { ringKey: cleanRk, state: clean };
       pushToTakers(clean);
     }
   };
@@ -214,42 +258,64 @@ export function attachUndergroundCavesRenderBridge(
   const bindPort = (port: MessagePort): void => {
     if (activePort === port) return;
     if (activePort) {
-      activePort.removeEventListener('message', onPortMessage);
       try {
-        activePort.close();
+        activePort.removeEventListener('message', onPortMessage);
+        activePort.close?.();
       } catch {
         // Ignore already-closed ports.
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore closed/stubbed ports.
+    }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isUndergroundCavesPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isUndergroundCavesPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeBase.onInit?.(init);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const rawKey = toRingKey(spec);
+      const nextKey = rawKey || null;
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
         latestState = null;
         pushToTakers(null);
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeBase.onRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesUndergroundCaves);
+      const rawKey = toRingKey(ring);
+      activeRingKey = rawKey || null;
+      takers = Array.isArray(passes) ? passes.filter(takesUndergroundCaves) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeBase.onPasses?.(passes, ring);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

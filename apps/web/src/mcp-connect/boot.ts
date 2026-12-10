@@ -42,11 +42,13 @@ export const MCP_CONNECT_DIALOG_CLASS = 'aw-mcpc-dialog';
 
 export const MCP_CONNECT_CSS = `
 button.aw-mcpc-trigger {
+  box-sizing: border-box;
   position: fixed;
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
+  max-width: calc(100dvw - 24px);
   z-index: 16;
   display: inline-flex;
   align-items: center;
@@ -103,11 +105,19 @@ dialog.aw-mcpc-dialog button:focus-visible {
 html.aw-clean button.aw-mcpc-trigger,
 body.aw-clean button.aw-mcpc-trigger,
 body:has(.aw-ui.aw-clean) button.aw-mcpc-trigger,
-.aw-clean button.aw-mcpc-trigger {
+.aw-ui.aw-clean button.aw-mcpc-trigger,
+.aw-clean button.aw-mcpc-trigger,
+html.aw-clean dialog.aw-mcpc-dialog,
+body.aw-clean dialog.aw-mcpc-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-mcpc-dialog,
+.aw-ui.aw-clean dialog.aw-mcpc-dialog,
+.aw-clean dialog.aw-mcpc-dialog {
   display: none;
 }
 dialog.aw-mcpc-dialog {
+  box-sizing: border-box;
   width: min(44rem, calc(100vw - 2rem));
+  width: min(44rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1.05rem 1.2rem;
@@ -348,6 +358,27 @@ dialog.aw-mcpc-dialog::backdrop {
   font-size: 12px;
   color: #86e0a2;
 }
+@media (max-width: 600px) {
+  dialog.aw-mcpc-dialog {
+    width: calc(100vw - 20px);
+    width: calc(100dvw - 20px);
+    max-width: calc(100vw - 20px);
+    max-width: calc(100dvw - 20px);
+    padding: 0.85rem;
+  }
+  .aw-mcpc-btn {
+    min-height: 36px;
+  }
+}
+:where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-mcpc-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-mcpc-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-mcpc-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-mcpc-dialog,
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-mcpc-dialog {
+  max-height: calc(100dvh - 240px);
+}
 @media (prefers-reduced-motion: reduce) {
   button.aw-mcpc-trigger,
   dialog.aw-mcpc-dialog,
@@ -475,16 +506,72 @@ async function defaultCopyText(
   return false;
 }
 
+const mcpConnectStyleRefs = new WeakMap<
+  Document,
+  { count: number; el: HTMLStyleElement | null; owned: boolean }
+>();
+
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate telemetry, DOM, and listener errors.
+  }
+}
+
+function acquireMcpConnectStyle(doc: Document): void {
+  const existing = mcpConnectStyleRefs.get(doc);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  let el: HTMLStyleElement | null = null;
+  let owned = false;
+  try {
+    const existingStyle =
+      typeof doc.getElementById === 'function'
+        ? (doc.getElementById(MCP_CONNECT_STYLE_ID) as HTMLStyleElement | null)
+        : null;
+    if (existingStyle) {
+      el = existingStyle;
+    } else if (doc.head && typeof doc.head.appendChild === 'function') {
+      const nextStyle = doc.createElement('style');
+      nextStyle.id = MCP_CONNECT_STYLE_ID;
+      nextStyle.textContent = MCP_CONNECT_CSS;
+      doc.head.appendChild(nextStyle);
+      el = nextStyle;
+      owned = true;
+    }
+  } catch {
+    // Ignore style injection errors on minimal stubs.
+  }
+  mcpConnectStyleRefs.set(doc, { count: 1, el, owned });
+}
+
+function releaseMcpConnectStyle(doc: Document): void {
+  const existing = mcpConnectStyleRefs.get(doc);
+  if (!existing) return;
+  existing.count -= 1;
+  if (existing.count <= 0) {
+    mcpConnectStyleRefs.delete(doc);
+    if (existing.owned && existing.el) {
+      safeCall(() => existing.el?.remove?.());
+    }
+  }
+}
+
 export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): McpConnectHandle {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const safeOpts: AttachMcpConnectOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
 
   let stopped = false;
   let openState = false;
   let returnFocusEl: HTMLElement | null = null;
 
-  let styleEl: HTMLStyleElement | null = null;
-  let ownsStyleEl = false;
+  let styleAcquired = false;
   let triggerBtn: HTMLButtonElement | null = null;
   let dialog: HTMLDialogElement | null = null;
   let codeEl: HTMLPreElement | null = null;
@@ -529,16 +616,28 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   }
 
   function getExplorerPrompt(): string {
-    const livePos = app.readLiveView?.()?.pos ?? app.readCurrentView?.()?.pos ?? null;
+    let livePos = null;
+    try {
+      livePos = app?.readLiveView?.()?.pos ?? null;
+    } catch {
+      livePos = null;
+    }
+    if (!livePos) {
+      try {
+        livePos = app?.readCurrentView?.()?.pos ?? null;
+      } catch {
+        livePos = null;
+      }
+    }
     const inSharedWorld =
       typeof win?.location?.pathname === 'string' && /^\/w\/[^/]+/i.test(win.location.pathname);
     return buildExplorerPrompt({
       origin: currentOrigin(),
       ringName: currentRingName(),
-      worldSummary: describeWorldPreset(app.spec),
+      worldSummary: describeWorldPreset(app?.spec),
       sharedRelativeUrl: getSharedWorldUrl(),
       pos: livePos,
-      spec: app.spec,
+      spec: app?.spec,
       worldGeneratorCount: liveWorldGeneratorCount(),
       inSharedWorld,
       hostedHealth,
@@ -633,23 +732,30 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       text = match.command;
       label = `${match.label} CLI command`;
     }
-    const ok = opts.copyText
-      ? await Promise.resolve(opts.copyText(text))
-      : await defaultCopyText(win, doc, text);
+    let ok = false;
+    try {
+      ok = Boolean(
+        safeOpts.copyText
+          ? await Promise.resolve(safeOpts.copyText(text))
+          : await defaultCopyText(win, doc, text),
+      );
+    } catch {
+      ok = false;
+    }
     if (stopped || !statusEl) return;
     statusEl.textContent = ok
       ? `Copied ${label} to clipboard.`
       : `Clipboard unavailable — select and copy ${label} above.`;
-    obs.event('mcp_connect.copy', { kind, ok });
+    safeCall(() => obs.event('mcp_connect.copy', { kind, ok }));
   }
 
   function handleSwitchSharedWorld(): void {
     if (stopped) return;
     const url = getSharedWorldUrl();
     if (!isSafeRelativeNavigationUrl(url)) return;
-    obs.event('mcp_connect.switch_shared_world', { ring: currentRingName() });
-    if (opts.navigate) {
-      opts.navigate(url);
+    safeCall(() => obs.event('mcp_connect.switch_shared_world', { ring: currentRingName() }));
+    if (safeOpts.navigate) {
+      safeCall(() => safeOpts.navigate?.(url));
       return;
     }
     try {
@@ -662,20 +768,8 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   function buildUi(): void {
     if (!doc || typeof doc.createElement !== 'function') return;
 
-    const existingStyle =
-      typeof doc.getElementById === 'function'
-        ? (doc.getElementById(MCP_CONNECT_STYLE_ID) as HTMLStyleElement | null)
-        : null;
-    if (existingStyle) {
-      styleEl = existingStyle;
-    } else if (doc.head && typeof doc.head.appendChild === 'function') {
-      const nextStyle = doc.createElement('style');
-      nextStyle.id = MCP_CONNECT_STYLE_ID;
-      nextStyle.textContent = MCP_CONNECT_CSS;
-      doc.head.appendChild(nextStyle);
-      styleEl = nextStyle;
-      ownsStyleEl = true;
-    }
+    acquireMcpConnectStyle(doc);
+    styleAcquired = true;
 
     if (!doc.body || typeof doc.body.appendChild !== 'function') return;
 
@@ -1055,7 +1149,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
 
   function ensureHostedHealthLoaded(): void {
     if (stopped || healthLoadStarted) return;
-    const explicitFetch = opts.fetchFn;
+    const explicitFetch = safeOpts.fetchFn;
     const protocol = win?.location?.protocol ?? '';
     const canAutoFetch =
       explicitFetch !== undefined
@@ -1209,10 +1303,15 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   };
 
   buildUi();
-  win?.addEventListener('keydown', onCaptureKeyDown, true);
-  const offRing = app.onRingChange?.(() => {
-    if (!stopped && openState) syncDialogContent();
-  });
+  safeCall(() => win?.addEventListener('keydown', onCaptureKeyDown, true));
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.(() => {
+      if (!stopped && openState) syncDialogContent();
+    });
+  } catch {
+    offRing = undefined;
+  }
 
   return {
     isOpen: () => openState,
@@ -1227,19 +1326,19 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     stop() {
       if (stopped) return;
       stopped = true;
-      healthAbort?.abort();
+      safeCall(() => healthAbort?.abort());
       healthAbort = null;
       close();
-      win?.removeEventListener('keydown', onCaptureKeyDown, true);
-      offRing?.();
-      triggerBtn?.remove();
-      dialog?.remove();
-      if (ownsStyleEl && styleEl) {
-        styleEl.remove();
+      safeCall(() => win?.removeEventListener('keydown', onCaptureKeyDown, true));
+      safeCall(offRing);
+      safeCall(() => triggerBtn?.remove());
+      safeCall(() => dialog?.remove());
+      if (styleAcquired && doc) {
+        styleAcquired = false;
+        releaseMcpConnectStyle(doc);
       }
       triggerBtn = null;
       dialog = null;
-      styleEl = null;
       codeEl = null;
       cliCodeEls.clear();
       webMcpBadgeEl = null;

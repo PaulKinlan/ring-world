@@ -23,6 +23,7 @@ export const PHOTO_MODE_HUD_CSS = `
 }
 html.aw-clean:not(.aw-photo-hide-hud) .aw-photo-overlay,
 body.aw-clean .aw-photo-overlay,
+.aw-clean:not(.aw-photo-hide-hud) .aw-photo-overlay,
 html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-photo-overlay {
   display: none;
 }
@@ -54,7 +55,7 @@ html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-photo-overlay {
   position: absolute;
   left: 0;
   right: 0;
-  height: max(0px, calc((100vh - (100vw / 2.39)) * 0.5));
+  height: max(0px, calc((100dvh - (100vw / 2.39)) * 0.5));
   background: rgba(5, 8, 12, 0.88);
 }
 .aw-photo-bar-top {
@@ -87,9 +88,27 @@ html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-photo-overlay {
 .aw-photo-drawer[hidden] {
   display: none;
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-photo-drawer {
+@media (max-width: 600px) {
+  .aw-photo-drawer {
+    width: calc(100vw - 24px);
+    bottom: 12px;
+    padding: 0.7rem 0.8rem;
+    max-height: calc(100dvh - 128px);
+  }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-photo-drawer,
+:where(body:has(.aw-toast.aw-show)) .aw-photo-drawer {
   bottom: 120px;
   max-height: calc(100dvh - 216px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-photo-drawer,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-photo-drawer {
+  bottom: 152px;
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-photo-drawer {
+  bottom: 196px;
+  max-height: calc(100dvh - 292px);
 }
 html.aw-photo-hide-hud .aw-ui .aw-area > :not(.aw-photo-drawer),
 html.aw-photo-hide-hud .aw-ui .aw-lock-hint,
@@ -140,6 +159,7 @@ html.aw-photo-hide-hud .aw-ui .aw-restore {
   margin: 0;
   font-size: 0.76rem;
   color: #d6e0ec;
+  overflow-wrap: anywhere;
 }
 .aw-photo-row {
   display: flex;
@@ -202,18 +222,13 @@ button.aw-photo-btn-primary:hover:not(:disabled),
   min-height: 1.2em;
   font-size: 0.8rem;
   color: #c9d4e0;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 600px) {
-  .aw-photo-drawer {
-    width: calc(100vw - 24px);
-    bottom: 12px;
-    padding: 0.7rem 0.8rem;
-    max-height: calc(100dvh - 128px);
-  }
   .aw-ui button.aw-photo-btn,
   button.aw-photo-btn,
   .aw-photo-btn {
-    min-height: 32px;
+    min-height: 36px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -2,8 +2,13 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createAnticrepuscularRaysScratch, packAnticrepuscularRaysInto } from './model.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import {
+  createAnticrepuscularRaysScratch,
+  packAnticrepuscularRaysInto,
+  wrapAnticrepuscularRaysAbsS,
+} from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   ANTICREPUSCULAR_RAYS_PASS_ORDER,
   ANTICREPUSCULAR_RAYS_SHADER_F16_WGSL,
@@ -57,7 +62,9 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
   } as ViewState;
 }
 
-function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}) {
+function makeMockDevice(
+  opts: { hasF16?: boolean; deferPipeline?: boolean; failF16?: boolean; failAsync?: boolean } = {},
+) {
   let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
   let createBufferCount = 0;
   let destroyBufferCount = 0;
@@ -69,6 +76,9 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     features: new Set(opts.hasF16 ? ['shader-f16'] : []),
     createShaderModule(desc: { label?: string; code: string }) {
       shaderLabels.push(desc.label ?? '');
+      if (opts.failF16 && desc.label?.includes('.f16')) {
+        throw new Error('simulated f16 shader compile failure');
+      }
       return { code: desc.code } as unknown as GPUShaderModule;
     },
     createBindGroupLayout() {
@@ -77,7 +87,13 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     createPipelineLayout() {
       return {} as unknown as GPUPipelineLayout;
     },
+    createRenderPipeline() {
+      return mockPipeline;
+    },
     createRenderPipelineAsync() {
+      if (opts.failAsync) {
+        return Promise.reject(new Error('simulated async pipeline failure'));
+      }
       if (opts.deferPipeline) {
         return new Promise<GPURenderPipeline>((res) => {
           resolvePipeline = res;
@@ -185,7 +201,9 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     expect(flag).toBe('anticrepuscular-rays');
     expect(ANTICREPUSCULAR_RAYS_PASS_ORDER).toBe(359);
 
-    const discovered = discoverPasses();
+    const discovered = [
+      { id: 'anticrepuscular-rays', module: localPassModule },
+    ] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'anticrepuscular-rays')).toBe(false);
 
@@ -233,7 +251,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
 
     expect(
       packAnticrepuscularRaysInto(
-        { ...openTwilightRing(), condition: 'wrecked' } as unknown as RingSpec,
+        { ...openTwilightRing(), condition: '  WReCkEd  ' } as unknown as RingSpec,
         view,
         0,
         1920,
@@ -244,6 +262,27 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         out,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
+
+    // Overflow-safe wrapAnticrepuscularRaysAbsS stays finite at extreme ts0 and normalizes -0 -> 0
+    const circ = openTwilightRing().circumferenceM;
+    const extremeS = wrapAnticrepuscularRaysAbsS({ ts0: 1e305, s: 55.25 }, circ);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(circ);
+    expect(Object.is(wrapAnticrepuscularRaysAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+    expect(
+      packAnticrepuscularRaysInto(
+        openTwilightRing(),
+        baseView({ ts0: 1e305, s: 55.25 }),
+        0,
+        1920,
+        1080,
+        false,
+        activeOvr,
+        scratch,
+        out,
+      ).active,
+    ).toBe(true);
 
     expect(
       packAnticrepuscularRaysInto(
@@ -374,6 +413,13 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
       ['f16', ANTICREPUSCULAR_RAYS_SHADER_F16_WGSL],
     ] as const) {
       expect(wgsl).toContain('sceneDepth > 1e-6');
+      expect(wgsl).toContain('override AR_HW_DEPTH: bool = false;');
+      expect(wgsl).toContain('fn clampAnticrepuscularRaysHdr(');
+      expect(wgsl).toContain('maxHdr / max(peak, 1e-6)');
+      expect(wgsl).toContain('select(ndc.x, 2.0, inactive)');
+      expect(wgsl).not.toMatch(/\bdiscard\b/i);
+      expect(wgsl).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
+      expect(wgsl).not.toMatch(/\bnormalize\s*\(/);
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');
@@ -408,9 +454,17 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     pass.encode(depthless.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
     expect(depthless.stats().sharedDraws).toBe(1);
     expect(depthless.stats().standaloneDraws).toBe(0);
     expect(depthless.stats().viewportArgs).toEqual([0, 0, 1280, 720]);
+
+    // Second identical frame skips redundant queue.writeBuffer via bit-exact dedup
+    const writesAfterFirst = f16Mock.stats().writeBufferCount;
+    pass.encode(depthless.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(f16Mock.stats().writeBufferCount).toBe(writesAfterFirst);
 
     const roDepth = makeMockCtx(ring, view, { sharedMode: 'readonly-depth' });
     pass.encode(roDepth.ctx);
@@ -444,6 +498,15 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     deferredMock.resolveDeferred();
     await initPromise;
     expect(deferredMock.stats().createBufferCount).toBe(0);
+
+    // shader-f16 failure falls back cleanly to f32, and async pipeline rejection falls back to sync
+    const fallbackMock = makeMockDevice({ hasF16: true, failF16: true, failAsync: true });
+    const pass3 = createAnticrepuscularRaysPass();
+    await pass3.init(fallbackMock.device, ring);
+    expect(pass3.usingF16).toBe(false);
+    expect(fallbackMock.shaderLabels).toContain('anticrepuscular-rays.f16');
+    expect(fallbackMock.shaderLabels).toContain('anticrepuscular-rays');
+    pass3.destroy();
   });
 
   it('meets Rule-9 CPU packing budget (budget: < 0.05 ms/frame, CI cap 10x = 0.5 ms)', async () => {

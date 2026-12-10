@@ -132,8 +132,24 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   var out: VsOut;
   out.pos = vec4<f32>(x, y, 0.0, 1.0);
   out.rawRay = fVec + rVec * x + uVec * y;
-  out.starTint = or_vec3(or_f(orp.star.x), or_f(orp.star.y), or_f(orp.star.z));
+  let starSafe = clamp(
+    select(vec3<f32>(0.0), orp.star.xyz, orp.star.xyz >= vec3<f32>(0.0)),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
+  out.starTint = or_vec3(or_f(starSafe.x), or_f(starSafe.y), or_f(starSafe.z));
   return out;
+}
+
+// IEEE-754 NaN/+Inf-safe hue-preserving f32 HDR cap (avoids Metal 3 f16 overflow/NaN).
+fn clampOrbitalRelaysHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeMax = select(0.55, clamp(maxHdr, 0.0, 64.0), maxHdr >= 0.0 && maxHdr <= 1e20);
+  let finite = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let peak = max(finite.r, max(finite.g, finite.b));
+  if (peak > safeMax && peak > 1e-6) {
+    return finite * (safeMax / peak);
+  }
+  return finite;
 }
 
 // Analytic O(1) O'Neill Option B barrel Window Strip mask matching `orbitalRelaysWindowMask` in model.ts.
@@ -203,22 +219,24 @@ fn eval_relay_track(
   let cyanBeacon = or_vec3(or_f(0.42), or_f(0.86), or_f(1.00));
   let laneMist = mix(cyanBeacon, starTint, or_f(0.50));
 
-  let dC2 = or_f(dCross * dCross);
-  let laneCore = or_f(1.0) / (or_f(1.0) + dC2 * or_f(3600.0));
-  var accum = laneMist * (laneCore * or_f(0.045 + 0.035 * sunlit));
+  let dC2f = dCross * dCross;
+  let laneCore = or_f(1.0 / (1.0 + dC2f * 3600.0));
+  let safeSunlit = clamp(select(0.0, sunlit, sunlit >= 0.0), 0.0, 1.0);
+  let safeDrone = clamp(select(0.0, isDrone, isDrone >= 0.0), 0.0, 1.0);
+  var accum = laneMist * (laneCore * or_f(0.045 + 0.035 * safeSunlit));
 
   // Periodic moving satellites / mirror-maintenance drones along the track.
   let scaledPhase = (alongCoord + animTimeS * speedRadS + seedPhase) * trainCount * OR_INV_TWO_PI;
   let cellId = floor(scaledPhase);
   let uPhase = scaledPhase - cellId;
   let dAlong = abs(uPhase - 0.5) * (OR_TWO_PI / trainCount);
-  let dA2 = or_f(dAlong * dAlong);
+  let dA2f = dAlong * dAlong;
 
-  // Crisp solar-mirror star glint + cross-diffraction micro-spike.
-  let r2 = dA2 + dC2;
-  let coreGlint = or_f(1.0) / (or_f(1.0) + r2 * or_f(22000.0));
-  let spikeH = or_f(1.0) / (or_f(1.0) + dC2 * or_f(45000.0) + dA2 * or_f(1800.0));
-  let spikeV = or_f(1.0) / (or_f(1.0) + dA2 * or_f(45000.0) + dC2 * or_f(1800.0));
+  // Crisp solar-mirror star glint + cross-diffraction micro-spike (denominators stay f32 to avoid f16 >65504 overflow).
+  let r2f = dA2f + dC2f;
+  let coreGlint = or_f(1.0 / (1.0 + r2f * 22000.0));
+  let spikeH = or_f(1.0 / (1.0 + dC2f * 45000.0 + dA2f * 1800.0));
+  let spikeV = or_f(1.0 / (1.0 + dA2f * 45000.0 + dC2f * 1800.0));
 
   // Subtle trailing orbital wake behind each craft (`uPhase < 0.5`).
   let remPhase = max(0.5 - uPhase, 0.0);
@@ -227,13 +245,13 @@ fn eval_relay_track(
     let wakeAlong = remPhase * (1.0 / 0.24);
     let wakeInv = or_f(1.0 - wakeAlong);
     let wakeMask = or_f(smoothstep(0.0, 0.08, remPhase)) * wakeInv * wakeInv;
-    wakeTerm = (or_f(1.0) / (or_f(1.0) + dC2 * or_f(18000.0))) * wakeMask * or_f(0.14 + 0.10 * isDrone);
+    wakeTerm = or_f(1.0 / (1.0 + dC2f * 18000.0)) * wakeMask * or_f(0.14 + 0.10 * safeDrone);
   }
 
   // Calm WCAG 2.3.1 pulse (<= 0.16 Hz, frozen at animTimeS = 0 under reducedMotion).
   let pulse = 0.72 + 0.28 * sin(animTimeS * 0.85 + cellId * 2.31 + seedPhase);
-  let solarFlare = or_f((0.35 + 0.65 * sunlit) * pulse);
-  let glintColor = mix(cyanBeacon, goldGlint, or_f(0.35 + 0.55 * sunlit - 0.20 * isDrone));
+  let solarFlare = or_f((0.35 + 0.65 * safeSunlit) * pulse);
+  let glintColor = mix(cyanBeacon, goldGlint, or_f(clamp(0.35 + 0.55 * safeSunlit - 0.20 * safeDrone, 0.0, 1.0)));
 
   accum = accum
     + glintColor * ((coreGlint * or_f(0.72) + (spikeH + spikeV) * or_f(0.18)) * solarFlare)
@@ -244,7 +262,11 @@ fn eval_relay_track(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  let ray = normalize(in.rawRay);
+  let rayLenSq = dot(in.rawRay, in.rawRay);
+  if (!(rayLenSq > 1e-12)) {
+    return vec4<f32>(0.0);
+  }
+  let ray = in.rawRay * inverseSqrt(rayLenSq);
 
   // 1. Fast elevation-band early-out strictly BEFORE textureLoad(depthTex).
   if (ray.z < orp.band.x || ray.z > orp.band.y) {
@@ -274,11 +296,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   // 4. Reversed-Z open-sky depth occlusion gate (skipped by HW depthCompare:'equal' on OR_EARLY_Z).
   if (!OR_EARLY_Z) {
-    let dim = textureDimensions(depthTex);
-    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), vec2<i32>(dim) - vec2<i32>(1, 1));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    if (sceneDepth > 1e-6) {
-      return vec4<f32>(0.0);
+    let dim = textureDimensions(depthTex, 0);
+    if (dim.x > 0u && dim.y > 0u) {
+      let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), vec2<i32>(dim) - vec2<i32>(1, 1));
+      let sceneDepth = textureLoad(depthTex, px, 0);
+      if (sceneDepth > 1e-6) {
+        return vec4<f32>(0.0);
+      }
     }
   }
 
@@ -341,10 +365,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     starTint,
   );
 
-  var outRgb = vec3<f32>(col) * (intensity * elevEnv * windowMask);
-  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
-  if (peak > maxHdr) {
-    outRgb = outRgb * (maxHdr / peak);
-  }
+  let outRgb = clampOrbitalRelaysHdr(vec3<f32>(col) * (intensity * elevEnv * windowMask), maxHdr);
   return vec4<f32>(outRgb, 1.0);
 }

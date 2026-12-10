@@ -21,7 +21,20 @@ import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import { setWorldWater } from '../water/state.ts';
 import { stepRiverBottle } from './advect.ts';
-import { computeArtifactPatina, RingArtifactLog, replayArtifactOps } from './log.ts';
+import {
+  computeArtifactPatina,
+  RingArtifactLog,
+  replayArtifactOps,
+  validateChimePlacement,
+} from './log.ts';
+import {
+  isArtifactPosOnOptionBWindow,
+  isArtifactRingVacuum,
+  normaliseArtifactPosSafe,
+  resolveArtifactOptionBBandPairs,
+  snapArtifactPosToLandStripInto,
+  wrapArtifactAbsS,
+} from './option-b.ts';
 import {
   artifactsEnabled,
   exportWorldArtifactSnapshot,
@@ -896,5 +909,258 @@ describe('physical-artifacts — spatial queries, snapshots, replay & CPU budget
     expect(stepRiverBottle(nanBottle, testRing(C), shallowWater, TICK_S)).toBe(true);
     expect(nanBottle.traveledM).toBe(0);
     expect(nanBottle.state).toBe('beached');
+  });
+
+  it("enforces O'Neill Option B (3L+3W) glass-bay exclusion & bottle beaching, airless vacuum chime silence, overflow-safe wrapping, throwing providers & NaN cooldown guards", () => {
+    const largeC = 20_000 * CIRC_QUANTUM_M;
+    const base = testRing(largeC);
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      bands: undefined,
+    };
+    const oneillOptionA = {
+      ...base,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      bands: 1,
+    };
+
+    // 1. Canonical Option B band-pair normalization & airless vacuum helper.
+    expect(resolveArtifactOptionBBandPairs(base)).toBe(0);
+    expect(resolveArtifactOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveArtifactOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveArtifactOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+    expect(resolveArtifactOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveArtifactOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+    expect(isArtifactRingVacuum(base)).toBe(false);
+    expect(isArtifactRingVacuum({ atmosphere: { ...base.atmosphere, density: 0 } })).toBe(true);
+    expect(isArtifactRingVacuum({ atmosphere: { ...base.atmosphere, density: Number.NaN } })).toBe(
+      true,
+    );
+
+    // 2. Glass bay (p = 0.75) vs land strip (p = 0.25) + zero-alloc land snap.
+    const periodM = oneillDefaulted.circumferenceM / 3;
+    const glassAbsS = periodM * 0.75;
+    const landAbsS = periodM * 0.25;
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / TILE_BASE_M),
+      s: glassAbsS - Math.floor(glassAbsS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 0,
+    };
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / TILE_BASE_M),
+      s: landAbsS - Math.floor(landAbsS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 0,
+    };
+    expect(isArtifactPosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isArtifactPosOnOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(isArtifactPosOnOptionBWindow(oneillOptionA, glassPos)).toBe(false);
+
+    const snapped: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(snapArtifactPosToLandStripInto(oneillDefaulted, glassPos, snapped)).toBe(true);
+    expect(isArtifactPosOnOptionBWindow(oneillDefaulted, snapped)).toBe(false);
+    expect(snapArtifactPosToLandStripInto(oneillDefaulted, landPos, snapped)).toBe(false);
+
+    // 3. Rejects BOTH bottle & chime placement on Option B glass bays with 0 waterAt/featuresNear calls.
+    const world = createWorld([PHYSICAL_ARTIFACTS_FLAG]);
+    setRing(world, oneillDefaulted, { ...glassPos, h: 1.65 }, [0, 0]);
+    let waterCalls = 0;
+    let featureCalls = 0;
+    setWorldWater(world, {
+      waterAt() {
+        waterCalls++;
+        return { kind: 'none', surfaceM: 0, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    });
+    setWorldArtifactsFeatureSource(world, {
+      featuresNear() {
+        featureCalls++;
+        return [];
+      },
+    });
+    expect(placeWorldBottle(world, { pos: glassPos, phrase: DEFAULT_CAIRN_PHRASE }).reason).toBe(
+      'out-of-bounds',
+    );
+    expect(
+      placeWorldChime(world, { pos: glassPos, scale: 'pentatonic', material: 'brass' }).reason,
+    ).toBe('out-of-bounds');
+    expect(waterCalls).toBe(0);
+    expect(featureCalls).toBe(0);
+
+    // Chime succeeds on Option B solid land strip.
+    teleport(world, { ...landPos, h: 1.65 }, [0, 0]);
+    const onLand = placeWorldChime(world, {
+      pos: landPos,
+      scale: 'pentatonic',
+      material: 'brass',
+    });
+    expect(onLand.ok).toBe(true);
+    expect(waterCalls).toBe(1);
+    expect(featureCalls).toBe(1);
+
+    // 4. stepRiverBottle beaches bottles entering Option B glass bays with 0 waterAt calls & isolates throwing waterAt.
+    let glassAdvectCalls = 0;
+    const glassBottle = {
+      id: 'b:glass',
+      kind: 'bottle' as const,
+      originPos: { ...glassPos },
+      pos: { ...glassPos },
+      phrase: DEFAULT_CAIRN_PHRASE,
+      state: 'drifting' as const,
+      traveledM: 0,
+      author: ARTIFACT_AUTHOR_LOCAL,
+      createdSimS: 0,
+      lastSimS: 0,
+      seq: 1,
+    };
+    expect(
+      stepRiverBottle(
+        glassBottle,
+        oneillDefaulted,
+        {
+          waterAt() {
+            glassAdvectCalls++;
+            return { kind: 'river', surfaceM: 1, depthM: 2, flowS: 2, flowU: 0 };
+          },
+        },
+        TICK_S,
+      ),
+    ).toBe(true);
+    expect(glassBottle.state).toBe('beached');
+    expect(glassAdvectCalls).toBe(0);
+
+    const throwingBottle = {
+      ...glassBottle,
+      id: 'b:throw',
+      pos: { ...landPos },
+      state: 'drifting' as const,
+    };
+    expect(
+      stepRiverBottle(
+        throwingBottle,
+        oneillDefaulted,
+        {
+          waterAt() {
+            throw new Error('water boom');
+          },
+        },
+        TICK_S,
+      ),
+    ).toBe(true);
+    expect(throwingBottle.state).toBe('beached');
+
+    // 5. Airless vacuum silences queryAudibleChimes; Option B glass-bay chimes filtered from queryVisible/queryAudibleChimes & rejected by importWorldArtifactSnapshot.
+    const validSnap = exportWorldArtifactSnapshot(world);
+    if (!validSnap) throw new Error('expected artifact snapshot');
+    const tamperedGlassSnap = {
+      ...validSnap,
+      chimes: validSnap.chimes.map((c) => ({ ...c, pos: glassPos })),
+    };
+    expect(importWorldArtifactSnapshot(world, tamperedGlassSnap)).toBe(false);
+    expect(listWorldArtifacts(world)).toHaveLength(1);
+
+    const directLog = new RingArtifactLog(validSnap.ringKey);
+    directLog.applyPlaceChime(landPos, 'dorian', 'glass', 100, oneillDefaulted.circumferenceM);
+    directLog.applyPlaceChime(glassPos, 'lydian', 'brass', 100, oneillDefaulted.circumferenceM);
+    expect(directLog.queryVisible(oneillDefaulted, glassPos, 100, 12)).toHaveLength(0);
+    expect(directLog.queryAudibleChimes(oneillDefaulted, glassPos, 0)).toHaveLength(0);
+    expect(directLog.queryAudibleChimes(oneillDefaulted, landPos, 0)).toHaveLength(1);
+    const vacuumRing = {
+      ...oneillDefaulted,
+      atmosphere: { ...oneillDefaulted.atmosphere, density: 0 },
+    };
+    expect(directLog.queryAudibleChimes(vacuumRing, landPos, 0)).toHaveLength(0);
+
+    // 6. Overflow-safe wrapping on huge safe-integer ts0 across wrapArtifactAbsS, normalise, queryVisible & queryAudibleChimes.
+    const tilesPerRing = oneillDefaulted.circumferenceM / TILE_BASE_M;
+    const hugeTs0Pos: RingPos = {
+      ts0: landPos.ts0 + tilesPerRing * 1_000_000,
+      s: landPos.s,
+      u: 0,
+      h: 0,
+    };
+    expect(wrapArtifactAbsS(hugeTs0Pos, oneillDefaulted.circumferenceM)).toBeCloseTo(landAbsS, 3);
+    expect(normaliseArtifactPosSafe(hugeTs0Pos, oneillDefaulted.circumferenceM).ts0).toBe(
+      landPos.ts0,
+    );
+    teleport(world, { ...hugeTs0Pos, h: 1.65 }, [0, 0]);
+    expect(queryVisibleWorldArtifacts(world, 12)).toHaveLength(1);
+    expect(queryAudibleWorldChimes(world)).toHaveLength(1);
+
+    // 7. Throwing waterAt fails closed; throwing featureSource degrades safely; NaN tick with ignoreCooldown does NOT poison cooldown.
+    setWorldWater(world, {
+      waterAt() {
+        throw new Error('water provider boom');
+      },
+    });
+    teleport(world, { ...landPos, h: 1.65 }, [0, 0]);
+    expect(
+      placeWorldBottle(world, {
+        pos: { ...landPos, s: landPos.s + 1 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+        ignoreCooldown: true,
+      }).reason,
+    ).toBe('not-in-water');
+    expect(
+      placeWorldChime(world, {
+        pos: { ...landPos, s: landPos.s + 1 },
+        scale: 'dorian',
+        material: 'glass',
+        ignoreCooldown: true,
+      }).reason,
+    ).toBe('in-water');
+    setWorldWater(world, null);
+    setWorldArtifactsFeatureSource(world, {
+      featuresNear() {
+        throw new Error('worldgen boom');
+      },
+    });
+    world.tick = Number.NaN;
+    expect(
+      placeWorldChime(world, {
+        pos: { ...landPos, s: landPos.s + 1 },
+        scale: 'dorian',
+        material: 'glass',
+        ignoreCooldown: true,
+      }).ok,
+    ).toBe(true);
+    world.tick = 100;
+    expect(
+      placeWorldChime(world, {
+        pos: { ...landPos, s: landPos.s + 2 },
+        scale: 'dorian',
+        material: 'glass',
+      }).reason,
+    ).toBe('cooldown');
+
+    expect(
+      validateChimePlacement(
+        new RingArtifactLog('r:test'),
+        { pos: landPos, scale: 'dorian', material: 'glass' },
+        {
+          spec: oneillDefaulted,
+          playerPos: { ...landPos, h: 1.65 },
+          tick: 1000,
+          lastPlaceTick: Number.NaN,
+        },
+      ),
+    ).toBe('cooldown');
+
+    // 8. Nullish inputs are safely guarded without throwing.
+    expect(computeArtifactPatina(null, 500)).toBe(0);
+    expect(
+      placeWorldBottle(world, null as unknown as Parameters<typeof placeWorldBottle>[1]).reason,
+    ).toBe('invalid-phrase');
+    expect(
+      placeWorldChime(world, null as unknown as Parameters<typeof placeWorldChime>[1]).reason,
+    ).toBe('invalid-scale');
+    expect(
+      replayArtifactOps('r:test', null as unknown as Parameters<typeof replayArtifactOps>[1], C)
+        .count,
+    ).toBe(0);
   });
 });

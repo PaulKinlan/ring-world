@@ -29,6 +29,10 @@ export interface ContactShadowPassOptions {
   readonly reducedMotion?: boolean;
 }
 
+const STAGE_COMPUTE = 0x4;
+const TEX_BINDING_COPY_DST = 0x04 | 0x02;
+const TEX_STORAGE_BINDING_COPY_SRC = 0x08 | 0x04 | 0x01;
+
 const SPEC_SLOTS = 8;
 
 export class ContactShadowPass {
@@ -70,23 +74,25 @@ export class ContactShadowPass {
   constructor(device: GPUDevice, options: ContactShadowPassOptions = {}) {
     this.#device = device;
     this.#reducedMotion = Boolean(options.reducedMotion);
+    const computeVisibility =
+      typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : STAGE_COMPUTE;
     this.#layout = device.createBindGroupLayout({
       label: 'contact shadows',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: computeVisibility, buffer: { type: 'uniform' } },
         {
           binding: 1,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: computeVisibility,
           texture: { sampleType: 'depth', viewDimension: '2d' },
         },
         {
           binding: 2,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: computeVisibility,
           texture: { sampleType: 'float', viewDimension: '2d' },
         },
         {
           binding: 3,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: computeVisibility,
           storageTexture: {
             access: 'write-only',
             format: CONTACT_SHADOW_FORMAT,
@@ -95,29 +101,61 @@ export class ContactShadowPass {
         },
       ],
     });
-    const useShaderF16 = Boolean(device.features?.has('shader-f16'));
-    const module = device.createShaderModule({
-      label: 'contact shadows',
-      code: useShaderF16 ? CONTACT_SHADER_F16_WGSL : CONTACT_SHADER_WGSL,
-    });
+    const requestedF16 = Boolean(device.features?.has('shader-f16'));
     const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
-    this.#module = module;
     this.#pipeLayout = pipeLayout;
     // Slot 2 (CS_HAS_NR=true, CS_SAME_DIMS=false, CS_REDUCED_MOTION=false) matches WGSL defaults
     // and runs frame 1 synchronously without blocking on optional specialized variants.
-    this.#pipeline = device.createComputePipeline({
-      label: 'contact shadows',
-      layout: pipeLayout,
-      compute: { module, entryPoint: 'csContact' },
-    });
+    let module: GPUShaderModule;
+    let pipeline: GPUComputePipeline;
+    let usingF16 = requestedF16;
+    if (requestedF16) {
+      try {
+        module = device.createShaderModule({
+          label: 'contact shadows',
+          code: CONTACT_SHADER_F16_WGSL,
+        });
+        pipeline = device.createComputePipeline({
+          label: 'contact shadows',
+          layout: pipeLayout,
+          compute: { module, entryPoint: 'csContact' },
+        });
+      } catch {
+        usingF16 = false;
+        module = device.createShaderModule({
+          label: 'contact shadows',
+          code: CONTACT_SHADER_WGSL,
+        });
+        pipeline = device.createComputePipeline({
+          label: 'contact shadows',
+          layout: pipeLayout,
+          compute: { module, entryPoint: 'csContact' },
+        });
+      }
+    } else {
+      module = device.createShaderModule({
+        label: 'contact shadows',
+        code: CONTACT_SHADER_WGSL,
+      });
+      pipeline = device.createComputePipeline({
+        label: 'contact shadows',
+        layout: pipeLayout,
+        compute: { module, entryPoint: 'csContact' },
+      });
+    }
+    this.#module = module;
+    this.#pipeline = pipeline;
     this.#specPipes[2] = this.#pipeline;
-    this.#usingF16 = useShaderF16;
+    this.#usingF16 = usingF16;
     // 1x1 fallback when no normalRoughness target is available (shader detects dim <= 1 and uses +Z).
     const fallbackNr = device.createTexture({
       label: 'contact fallback normalRoughness',
       size: { width: 1, height: 1 },
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage:
+        typeof GPUTextureUsage !== 'undefined'
+          ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+          : TEX_BINDING_COPY_DST,
     });
     try {
       device.queue.writeTexture(
@@ -144,6 +182,11 @@ export class ContactShadowPass {
 
   /** True when the active compute shader uses WebGPU `shader-f16` attenuation math. */
   get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Telemetry mirror of `usingF16` (`false` after `destroy()` or on `f16 -> f32` compile fallback). */
+  get lastUsedF16(): boolean {
     return this.#usingF16;
   }
 
@@ -195,7 +238,16 @@ export class ContactShadowPass {
     normalRoughnessView?: GPUTextureView | null,
     sameDims = false,
   ): void {
-    if (this.#destroyed) return;
+    if (
+      this.#destroyed ||
+      !encoder ||
+      !resources ||
+      resources.destroyed ||
+      !frameUniforms ||
+      !depthView
+    ) {
+      return;
+    }
     this.#flushRetired();
     const tier = QUALITY_TIERS[QUALITY_LEVEL_OF[quality]];
     if (!tier.contactShadows) {
@@ -215,9 +267,11 @@ export class ContactShadowPass {
         size: { width: w, height: h },
         format: CONTACT_SHADOW_FORMAT,
         usage:
-          GPUTextureUsage.STORAGE_BINDING |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC,
+          typeof GPUTextureUsage !== 'undefined'
+            ? GPUTextureUsage.STORAGE_BINDING |
+              GPUTextureUsage.TEXTURE_BINDING |
+              GPUTextureUsage.COPY_SRC
+            : TEX_STORAGE_BINDING_COPY_SRC,
       });
       let nextView: GPUTextureView;
       try {
@@ -264,7 +318,7 @@ export class ContactShadowPass {
     try {
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.dispatchWorkgroups(Math.ceil(w / 16), Math.ceil(h / 16));
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
     } finally {
       pass.end();
     }

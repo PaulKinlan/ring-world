@@ -126,10 +126,15 @@ export const MAX_INTERVAL_MS = 2_147_483_647;
 
 /** `10m` -> ten minutes before `now`; an ISO time -> that time. Epoch ms. */
 export function parseSince(text: string, now: number): number {
+  if (typeof text !== 'string') {
+    throw new ArgError(`--since: expected 30s, 10m, 2h, 1d or an ISO time, got "${String(text)}"`);
+  }
   const trimmed = text.trim();
   const m = /^(\d+(?:\.\d+)?)(s|m|h|d)$/.exec(trimmed);
   if (m) {
-    const out = now - Number(m[1]) * (UNITS[m[2] as string] ?? 0);
+    const unitKey = m[2] as string;
+    const unitMs = Object.hasOwn(UNITS, unitKey) ? (UNITS[unitKey] ?? 0) : 0;
+    const out = Number.isFinite(now) ? now - Number(m[1]) * unitMs : Number.NaN;
     if (Number.isFinite(out)) return out;
     throw new ArgError(`--since: duration out of range, got "${text}"`);
   }
@@ -195,9 +200,11 @@ export function parseArgs(
   env: Record<string, string | undefined> = {},
   now = Date.now(),
 ): LogsArgs {
-  const safeEnv = env && typeof env === 'object' ? env : {};
-  const rawAdminUrl =
-    typeof safeEnv.ARCWARD_ADMIN_URL === 'string' ? safeEnv.ARCWARD_ADMIN_URL.trim() : '';
+  const safeEnv = env && typeof env === 'object' && !Array.isArray(env) ? env : {};
+  const envAdminUrl = Object.hasOwn(safeEnv, 'ARCWARD_ADMIN_URL')
+    ? safeEnv.ARCWARD_ADMIN_URL
+    : undefined;
+  const rawAdminUrl = typeof envAdminUrl === 'string' ? envAdminUrl.trim() : '';
   const args: LogsArgs = {
     follow: false,
     json: false,
@@ -212,11 +219,12 @@ export function parseArgs(
     preview: false,
     url: (rawAdminUrl || DEFAULT_REMOTE_URL).replace(/\/+$/, ''),
   };
-  if (typeof safeEnv.ARCWARD_LOGS_DB === 'string' && safeEnv.ARCWARD_LOGS_DB.trim() !== '') {
-    if (hasControlChars(safeEnv.ARCWARD_LOGS_DB)) {
+  const envLogsDb = Object.hasOwn(safeEnv, 'ARCWARD_LOGS_DB') ? safeEnv.ARCWARD_LOGS_DB : undefined;
+  if (typeof envLogsDb === 'string' && envLogsDb.trim() !== '') {
+    if (hasControlChars(envLogsDb)) {
       throw new ArgError('ARCWARD_LOGS_DB: must not contain control characters');
     }
-    args.db = safeEnv.ARCWARD_LOGS_DB;
+    args.db = envLogsDb;
   }
   const rest = Array.isArray(argv) ? [...argv] : [];
   // pnpm passes a literal `--` through when people type `pnpm logs -- errors`.
@@ -366,7 +374,8 @@ export function parseArgs(
     throw new ArgError('--join-cmd is only supported by the activity command');
   }
   if (args.remote && args.db) {
-    if (argv.includes('--db')) throw new ArgError('--db and --remote do not go together');
+    if (Array.isArray(argv) && argv.includes('--db'))
+      throw new ArgError('--db and --remote do not go together');
     args.db = undefined;
   }
   if (args.preview && !args.remote) throw new ArgError('--preview needs --remote');

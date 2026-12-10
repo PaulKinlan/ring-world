@@ -31,9 +31,15 @@ export function formatScrimAlpha(sceneLuminance?: number): string {
   return scrimAlphaForLuminance(sceneLuminance).toFixed(2);
 }
 
+/** Maximum accepted raw dataset luminance string length. */
+export const MAX_DATASET_LUMINANCE_LEN = 64;
+
 /** Parses an optional root dataset scene-luminance string into a finite unit scalar or undefined. */
 export function parseDatasetLuminance(raw: string | undefined): number | undefined {
-  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  if (typeof raw !== 'string' || raw.length > MAX_DATASET_LUMINANCE_LEN || raw.trim() === '') {
+    return undefined;
+  }
   const n = Number(raw);
-  return Number.isFinite(n) ? n : undefined;
+  if (!Number.isFinite(n)) return undefined;
+  return n === 0 ? 0 : n;
 }

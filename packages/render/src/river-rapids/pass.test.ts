@@ -1,17 +1,28 @@
-import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
+import {
+  emptyViewState,
+  PASS_ORDER,
+  type RingSpec,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildRiverRapidsShaderWgsl,
   createRiverRapidsPass,
+  deviceHasShaderF16,
   flag,
+  RIVER_RAPIDS_HDR_CAP,
   RIVER_RAPIDS_PASS_ORDER,
+  RIVER_RAPIDS_SHADER_F16_WGSL,
   RIVER_RAPIDS_SHADER_WGSL,
 } from './pass.ts';
 import {
   isRiverRapidsInOneillWindow,
+  isRiverRapidsPosInOneillWindow,
   packRiverRapidsInto,
   RIVER_RAPIDS_FLAG,
   RIVER_RAPIDS_INSTANCE_FLOATS,
@@ -19,6 +30,7 @@ import {
   RIVER_RAPIDS_VERTS_PER_INSTANCE,
   RiverRapidsCellCache,
   type RiverRapidsHeightSampler,
+  riverRapidsOneillBandPairCount,
   riverRapidsSkipReason,
   wrapDeltaS,
 } from './placement.ts';
@@ -45,11 +57,19 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
   };
 }
 
-function makeMockDevice(useF16 = true) {
+function stripWgslComments(wgsl: string): string {
+  return wgsl.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+function makeMockDevice(useF16 = true, opts?: { rejectAsyncPipeline?: boolean }) {
   const destroyed: string[] = [];
   const buffers: Array<{ label: string; destroy: ReturnType<typeof vi.fn> }> = [];
   const writeBuffer = vi.fn();
-  const createRenderPipelineAsync = vi.fn(async (desc: GPURenderPipelineDescriptor) => ({
+  const createRenderPipelineAsync = vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+    if (opts?.rejectAsyncPipeline) throw new Error('async pipeline rejected');
+    return { label: desc.label ?? 'pipe' };
+  });
+  const createRenderPipeline = vi.fn((desc: GPURenderPipelineDescriptor) => ({
     label: desc.label ?? 'pipe',
   }));
   const device = {
@@ -63,9 +83,7 @@ function makeMockDevice(useF16 = true) {
       code: desc.code,
     })),
     createRenderPipelineAsync,
-    createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({
-      label: desc.label ?? 'pipe',
-    })),
+    createRenderPipeline,
     createBuffer: vi.fn((desc: GPUBufferDescriptor) => {
       const b = {
         label: desc.label ?? 'buf',
@@ -79,7 +97,14 @@ function makeMockDevice(useF16 = true) {
     createBindGroup: vi.fn((desc: GPUBindGroupDescriptor) => ({ label: desc.label })),
     queue: { writeBuffer },
   } as unknown as GPUDevice;
-  return { device, destroyed, buffers, writeBuffer, createRenderPipelineAsync };
+  return {
+    device,
+    destroyed,
+    buffers,
+    writeBuffer,
+    createRenderPipelineAsync,
+    createRenderPipeline,
+  };
 }
 
 function makeMockPassEncoder() {
@@ -99,7 +124,7 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     expect(RIVER_RAPIDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 59);
     expect(RIVER_RAPIDS_PASS_ORDER).toBe(369);
 
-    const all = discoverPasses();
+    const all = [{ id: 'river-rapids', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'river-rapids')).toBe(false);
     expect(
       enabledPasses(all, new Set([RIVER_RAPIDS_FLAG])).some((p) => p.id === 'river-rapids'),
@@ -160,22 +185,38 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     expect(warm.cacheHit).toBe(true);
     expect(warm.probesThisFrame).toBe(0);
 
-    // 4. O'Neill Option B glass window-strip exclusion for BOTH even (6) and odd (3) bands.
-    for (const bands of [6, 3]) {
-      const oneillRing: RingSpec = {
-        ...ring,
-        radiusM: 3200,
-        circumferenceM: 2 * Math.PI * 3200,
-        widthM: 24000,
-        ends: 'caps',
-        bands,
-      };
+    // 4. O'Neill Option B glass window-strip exclusion for even (6), odd (3), and defaulted `oneill-banded-v1`.
+    const defB: RingSpec = {
+      ...ring,
+      radiusM: 3200,
+      circumferenceM: 2 * Math.PI * 3200,
+      widthM: 24000,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+    };
+    const optA: RingSpec = { ...defB, generator: 'ring-v1', bands: undefined };
+    expect(riverRapidsOneillBandPairCount(ring)).toBe(0);
+    expect(riverRapidsOneillBandPairCount(optA)).toBe(0);
+    expect(riverRapidsOneillBandPairCount({ ...defB, bands: 1 })).toBe(0);
+    expect(riverRapidsOneillBandPairCount({ ...defB, bands: 3 })).toBe(3);
+    expect(riverRapidsOneillBandPairCount({ ...defB, bands: 6 })).toBe(3);
+    expect(riverRapidsOneillBandPairCount(defB)).toBe(3);
+
+    for (const oneillRing of [{ ...defB, bands: 6 }, { ...defB, bands: 3 }, defB] as RingSpec[]) {
       const circ = oneillRing.circumferenceM;
       // 3L+3W -> 6 alternating strips (1/6 circ each): land at sNorm ~ 1/12, window at sNorm ~ 3/12.
       const landS = circ * (1 / 12);
       const windowS = circ * (3 / 12);
       expect(isRiverRapidsInOneillWindow(oneillRing, landS)).toBe(false);
       expect(isRiverRapidsInOneillWindow(oneillRing, windowS)).toBe(true);
+      expect(
+        isRiverRapidsPosInOneillWindow(oneillRing, {
+          ts0: 2,
+          s: windowS - 2 * TILE_BASE_M,
+          u: 0,
+          h: 0,
+        }),
+      ).toBe(true);
 
       const oneillCache = new RiverRapidsCellCache();
       const winRes = packRiverRapidsInto(
@@ -206,21 +247,59 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
       expect(landRes.skipReason).toBe('ok');
       expect(landRes.visibleCount).toBeGreaterThan(0);
     }
+
+    // Switching Option A -> defaulted Option B at identical (s, u) invalidates cache cleanly.
+    const transCache = new RiverRapidsCellCache();
+    const winS = defB.circumferenceM * (3 / 12);
+    expect(
+      packRiverRapidsInto(optA, winS, 0, 40, true, riverChannelSampler, transCache, out, {
+        gridRadius: 4,
+        spawnChance: 1,
+      }).visibleCount,
+    ).toBeGreaterThan(0);
+    const transRes = packRiverRapidsInto(
+      defB,
+      winS,
+      0,
+      40,
+      true,
+      riverChannelSampler,
+      transCache,
+      out,
+      { gridRadius: 4, spawnChance: 1 },
+    );
+    expect(transRes.cacheHit).toBe(false);
+    expect(transRes.visibleCount).toBe(0);
   });
 
-  it('composes shader-f16 and f32 WGSL cleanly with cylinderCamRelPos, zero pow(), and zero derivatives', () => {
+  it('composes shader-f16 and f32 WGSL cleanly with Early-Z zero-discard, NaN-safe HDR clamp, cylinderCamRelPos, zero pow(), and zero derivatives', () => {
     const f32Wgsl = buildRiverRapidsShaderWgsl(false);
     const f16Wgsl = buildRiverRapidsShaderWgsl(true);
 
+    expect(RIVER_RAPIDS_HDR_CAP).toBeCloseTo(0.34, 6);
     expect(RIVER_RAPIDS_SHADER_WGSL).toBe(f32Wgsl);
+    expect(RIVER_RAPIDS_SHADER_F16_WGSL).toBe(f16Wgsl);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('alias rrf16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('alias rrf16 = f16;');
     expect(f16Wgsl).toContain('alias rrvec4 = vec4<f16>;');
-    expect(f32Wgsl).toContain('cylinderCamRelPos(');
-    expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
-    expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      const code = stripWgslComments(src);
+      expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('RR_HDR_CAP');
+      expect(code).toContain('clampRiverRapidHdr(');
+      expect(code).not.toMatch(/\bdiscard\s*;/);
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(code).not.toContain('meta:');
+      for (const m of code.matchAll(
+        /\bsmoothstep\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
   });
 
   it('coalesces into depth-attached sharedColorPass with HiFi-TAA internal viewport, falls back cleanly when depthless, skips with 0 writeBuffer calls, and handles mid-init destroy()', async () => {
@@ -259,6 +338,9 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     } as unknown as HifiFrameContext;
 
     pass.encode(ctx1);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.stats.lastUsedF16).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.visibleCount).toBeGreaterThan(0);
     expect(pass.stats.lastCoalesced).toBe(true);
@@ -328,19 +410,44 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     const syncB = reuseCache.sync(ring, riverChannelSampler, 0, 0, 36, 12, 36, 1);
     expect(syncA).toBe(syncB);
 
-    // 3. High-altitude fast-skip issues 0 draws and 0 writeBuffer calls.
+    // 3. Steady-state reducedMotion skips redundant GPU uploads (exact 0 bytes, 0 writeBuffer calls).
+    pass.setReducedMotion(true);
+    pass.setDebugOverride({ sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 });
+    pass.encode({ ...ctx1, timeS: 10 });
+    writeBuffer.mockClear();
+    pass.encode({ ...ctx1, timeS: 50 });
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // 4. High-altitude fast-skip issues 0 draws and 0 writeBuffer calls.
     writeBuffer.mockClear();
     pass.encode({ ...ctx1, view: baseView({ h: 1800 }) } as unknown as HifiFrameContext);
     expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastUsedF16).toBe(false);
     expect(pass.stats.lastSkipReason).toBe('high-altitude');
     expect(writeBuffer).not.toHaveBeenCalled();
 
     pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.stats.lastUsedF16).toBe(false);
     expect(destroyed).toContain('river-rapids.uniforms');
     expect(destroyed).toContain('river-rapids.instances');
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
 
-    // 4. Mid-init destroy() aborts cleanly without leaking buffers.
+    // 5. Async pipeline rejection falls back cleanly to createRenderPipeline.
+    const fbMock = makeMockDevice(false, { rejectAsyncPipeline: true });
+    expect(deviceHasShaderF16(fbMock.device)).toBe(false);
+    expect(deviceHasShaderF16(null)).toBe(false);
+    const fbPass = createRiverRapidsPass({
+      heightSampler: riverChannelSampler,
+      packOptions: { spawnChance: 1 },
+    });
+    await fbPass.init(fbMock.device, ring);
+    expect(fbMock.createRenderPipeline).toHaveBeenCalledTimes(1);
+    expect(fbPass.usingF16).toBe(false);
+    fbPass.destroy();
+
+    // 6. Mid-init destroy() aborts cleanly without leaking buffers.
     let resolvePipe!: (v: { label: string }) => void;
     const slowDevice = makeMockDevice(false);
     slowDevice.createRenderPipelineAsync.mockImplementation(

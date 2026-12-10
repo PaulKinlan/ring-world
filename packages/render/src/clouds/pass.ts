@@ -82,6 +82,21 @@ const TIME_JUMP_RESET_S = 10;
 /** Hue-preserving linear HDR radiance ceiling for sunlit cloud forward-scatter & silver lining. */
 export const CLOUD_HDR_CAP = 6.0;
 
+// Numeric WebGPU bitflag fallbacks so headless Node environments without DOM GPU globals work cleanly.
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x01;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x02;
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x04;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
+const GPU_BUF_VERTEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x20;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x80;
+const GPU_BUF_INDIRECT = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDIRECT : 0x100;
+const GPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+const GPU_TEX_STORAGE =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
+
 const CLOUD_PASS_UNIFORMS_WGSL = /* wgsl */ `
 struct CloudPassUniforms {
   fallbackPrevViewProj: mat4x4<f32>,
@@ -135,13 +150,16 @@ override CLOUD_USE_SUN: bool = true;
 override CLOUD_USE_DETAIL: bool = true;
 override CLOUD_USE_FAR_DISSOLVE: bool = true;
 
-fn clampCloudHdr(rgb: cvec3) -> cvec3 {
-  let clean = max(rgb, cvec3(cf16(0.0)));
+fn clampCloudHdr(rgb: vec3<f32>) -> vec3<f32> {
+  // Ordered comparison strips NaN and negative radiance even under Apple Metal 3 fast-math,
+  // and keeping the division in f32 avoids f16 +Inf * 0 = NaN black squares.
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let clean = min(nonNeg, vec3<f32>(1e20));
   let peak = max(clean.r, max(clean.g, clean.b));
   let scale = select(
-    cf16(1.0),
-    cf16(CLOUD_HDR_CAP) / max(peak, cf16(1e-4)),
-    peak > cf16(CLOUD_HDR_CAP),
+    1.0,
+    CLOUD_HDR_CAP / max(peak, 1e-4),
+    peak > CLOUD_HDR_CAP,
   );
   return clean * scale;
 }
@@ -393,14 +411,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let sunLen = length(frame.sunDir.xyz);
   let sunDir = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz / sunLen, sunLen > 1e-6);
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVis = select(0.0, min(frame.sunDir.w, 1.0), frame.sunDir.w >= 0.0);
+  let sunColor = min(
+    select(vec3<f32>(0.0), frame.sunColor.rgb, frame.sunColor.rgb >= vec3<f32>(0.0)),
+    vec3<f32>(1e6),
+  );
   let sunElev = sunDir.z;
   let sunDay = smoothstep(-0.04, 0.08, sunElev) * sunVis;
   let useHifi = cu.hifi.x > 0.5;
   let activeSunDay = select(0.0, select(sunDay, smoothstep(-0.05, 0.08, sunElev) * sunVis, useHifi), CLOUD_USE_SUN);
   let skyLight = clamp(smoothstep(-0.12, 0.28, sunElev) * (0.25 + 0.75 * sunVis), 0.0, 1.0);
   let warmth = clamp(1.0 - smoothstep(0.0, 0.34, max(sunElev, 0.0)), 0.0, 1.0) * sunVis;
-  let tauV = cu.shell1.y * max(frame.artDials.x, 0.0);
+  let tauV = cu.shell1.y * select(0.0, min(frame.artDials.x, 100.0), frame.artDials.x >= 0.0);
   let mu = dot(dir, sunDir);
   let powderTermBase = smoothstep(0.15, 0.85, mu);
   let tintRGB = cu.atmosTint.xyz;
@@ -414,18 +436,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var ph1: f32 = 0.0;
   var ph2: f32 = 0.0;
   if (useHifi) {
-    skyTop = mix(hifiSkyLight.up.xyz, hifiSkyLight.side.xyz, 0.62) * 1.15;
-    groundBounce = hifiSkyLight.down.xyz * 0.95;
+    let rawSkyTop = mix(hifiSkyLight.up.xyz, hifiSkyLight.side.xyz, 0.62) * 1.15;
+    let rawGroundBounce = hifiSkyLight.down.xyz * 0.95;
+    skyTop = min(select(vec3<f32>(0.0), rawSkyTop, rawSkyTop >= vec3<f32>(0.0)), vec3<f32>(1e6));
+    groundBounce = min(
+      select(vec3<f32>(0.0), rawGroundBounce, rawGroundBounce >= vec3<f32>(0.0)),
+      vec3<f32>(1e6),
+    );
   } else {
     let zenithTint = tintRGB * vec3<f32>(0.78, 0.86, 0.94);
     let horizTint = mix(vec3<f32>(0.72, 0.82, 0.96), tintRGB, 0.25);
     let warmAmb = mix(vec3<f32>(1.0), vec3<f32>(1.18, 0.72, 0.48), warmth * 0.65);
-    skyTop = mix(zenithTint, horizTint, 0.48) * frame.sunColor.rgb * warmAmb * (skyLight * 1.02);
-    groundBounce = mix(vec3<f32>(0.15, 0.19, 0.27), horizTint * 0.30, 0.45) * frame.sunColor.rgb * warmAmb * (skyLight * 0.72);
+    skyTop = mix(zenithTint, horizTint, 0.48) * sunColor * warmAmb * (skyLight * 1.02);
+    groundBounce = mix(vec3<f32>(0.15, 0.19, 0.27), horizTint * 0.30, 0.45) * sunColor * warmAmb * (skyLight * 0.72);
   }
   if (activeSunDay > 1e-4) {
     if (useHifi) {
-      let starNorm = hifiU.star.xyz * HIFI_INV_SOLAR;
+      let rawStar = hifiU.star.xyz * HIFI_INV_SOLAR;
+      let starNorm = min(select(vec3<f32>(0.0), rawStar, rawStar >= vec3<f32>(0.0)), vec3<f32>(1e6));
       let tBase = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, baseM, sunElev);
       let tTop = hifiSampleTrans(hifiTransTex, hifiLutSampler, hifiU, topM, sunElev);
       sunRadBase = starNorm * tBase * (activeSunDay * 16.0);
@@ -435,8 +463,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let sunExt = vec3<f32>(0.16, 0.40, 0.82) * tauV;
       let airBase = clamp(1.0 - baseM * cu.shell1.z, 0.05, 1.0);
       let airTop = clamp(1.0 - topM * cu.shell1.z, 0.05, 1.0);
-      sunRadBase = frame.sunColor.rgb * exp2(-min(airBase * invSunElev, 14.0) * sunExt * 1.44269504) * (activeSunDay * 16.0);
-      sunRadTop = frame.sunColor.rgb * exp2(-min(airTop * invSunElev, 14.0) * sunExt * 1.44269504) * (activeSunDay * 16.0);
+      sunRadBase = sunColor * exp2(-min(airBase * invSunElev, 14.0) * sunExt * 1.44269504) * (activeSunDay * 16.0);
+      sunRadTop = sunColor * exp2(-min(airTop * invSunElev, 14.0) * sunExt * 1.44269504) * (activeSunDay * 16.0);
     }
     ph0 = mix(
       cloudHenyeyGreenstein(mu, CLOUD_PHASE_FORWARD_G),
@@ -706,11 +734,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let inSlab = hifiU.flags.z > -0.1 && hifiU.flags.z < hifiU.geom.x && abs(hifiU.geom.z) <= 1.0;
       if (inSlab) {
         let atm = hifiCloudNearAerial(uv, dir, reprojDistM);
-        outL = atm.transmittance * L + (1.0 - T) * atm.inScatter;
+        let atmTr = select(1.0, clamp(atm.transmittance, 0.0, 1.0), atm.transmittance >= 0.0);
+        let atmScat = min(
+          select(vec3<f32>(0.0), atm.inScatter, atm.inScatter >= vec3<f32>(0.0)),
+          vec3<f32>(1e6),
+        );
+        outL = atmTr * L + (1.0 - T) * atmScat;
       }
     } else if (tauV > 0.0 && cu.shell1.z > 0.0) {
       let tauCloud = tauV * (reprojDistM * cu.shell1.z);
-      let atm = skyNearAtmosphere(tauCloud, tintRGB, frame.sunColor.rgb, skyLight, warmth, mu);
+      let atm = skyNearAtmosphere(tauCloud, tintRGB, sunColor, skyLight, warmth, mu);
       outL = atm.transmittance * L + (1.0 - T) * atm.inScatter;
     }
     if (CLOUD_USE_FAR_DISSOLVE && cu.range.w > 0.0) {
@@ -721,9 +754,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  let safeL = min(max(outL, vec3<f32>(0.0)), vec3<f32>(65000.0));
-  let cappedL = vec3<f32>(clampCloudHdr(cvec3(safeL)));
-  textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(cappedL, clamp(T, 0.0, 1.0)));
+  let cappedL = vec3<f32>(cvec3(clampCloudHdr(outL)));
+  let safeT = select(1.0, clamp(T, 0.0, 1.0), T >= 0.0);
+  textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(cappedL, safeT));
   // x: marchEndKm (for disocclusion), y: reprojDistKm, z: hasSegment, w: opaque tLimitKm
   textureStore(outDepth, vec2<i32>(gid.xy), vec4<f32>(t1 * 0.001, reprojDistM * 0.001, 1.0, limKm));
 }
@@ -758,6 +791,13 @@ struct ReprojOut {
   pureSky: bool,
 };
 
+fn sanitizeCloudRgba(c: vec4<f32>) -> vec4<f32> {
+  // Ordered comparisons strip NaN/negative/Inf radiance and default poisoned transmittance to clear sky (1.0).
+  let rgb = min(select(vec3<f32>(0.0), c.rgb, c.rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let a = select(1.0, clamp(c.a, 0.0, 1.0), c.a >= 0.0);
+  return vec4<f32>(rgb, a);
+}
+
 fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOut {
   if (coord.y >= activeQRows) {
     let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -765,7 +805,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
     textureStore(outDepth, coord, vec4<f32>(0.0, 0.0, 0.0, 0.0));
     return ReprojOut(c, false);
   }
-  let rawC = textureLoad(rawColorTex, coord, 0);
+  let rawC = sanitizeCloudRgba(textureLoad(rawColorTex, coord, 0));
   let rawD = textureLoad(rawDepthTex, coord, 0);
   if (rawD.z < 0.5) {
     let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -850,7 +890,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
   var hasHist = false;
 
   if (v00 && v10 && v01 && v11) {
-    histC = textureSampleLevel(histColorTex, clampSampler, prevUv, 0.0);
+    histC = sanitizeCloudRgba(textureSampleLevel(histColorTex, clampSampler, prevUv, 0.0));
     prevAccum = min(min(d00.w, d10.w), min(d01.w, d11.w));
     hasHist = true;
   } else {
@@ -861,12 +901,12 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
     let wSum = w00 + w10 + w01 + w11;
     if (wSum > 1e-4) {
       let invW = 1.0 / wSum;
-      histC = (
-        textureLoad(histColorTex, c00, 0) * w00 +
-        textureLoad(histColorTex, c10, 0) * w10 +
-        textureLoad(histColorTex, c01, 0) * w01 +
-        textureLoad(histColorTex, c11, 0) * w11
-      ) * invW;
+      histC = sanitizeCloudRgba((
+        sanitizeCloudRgba(textureLoad(histColorTex, c00, 0)) * w00 +
+        sanitizeCloudRgba(textureLoad(histColorTex, c10, 0)) * w10 +
+        sanitizeCloudRgba(textureLoad(histColorTex, c01, 0)) * w01 +
+        sanitizeCloudRgba(textureLoad(histColorTex, c11, 0)) * w11
+      ) * invW);
       prevAccum = (d00.w * w00 + d10.w * w10 + d01.w * w01 + d11.w * w11) * invW;
       hasHist = true;
     }
@@ -898,7 +938,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
     let nc = clamp(coord + vec2<i32>(dx, dy), vec2<i32>(0), maxIdx);
     let nd = textureLoad(rawDepthTex, nc, 0);
     if (nd.z > 0.5 && abs(rawEndKm - nd.x) <= histTolKm) {
-      let s = textureLoad(rawColorTex, nc, 0);
+      let s = sanitizeCloudRgba(textureLoad(rawColorTex, nc, 0));
       m1 = m1 + s;
       m2 = m2 + s * s;
       count = count + 1.0;
@@ -913,7 +953,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
 
   let alpha = 1.0 / accum;
   let blended = mix(histC, rawC, alpha);
-  let outC = vec4<f32>(max(blended.rgb, vec3<f32>(0.0)), clamp(blended.a, 0.0, 1.0));
+  let outC = sanitizeCloudRgba(blended);
   textureStore(outColor, coord, outC);
   textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
   return ReprojOut(outC, pureSky);
@@ -1017,15 +1057,22 @@ const CLOUD_HDR_CAP: f32 = ${CLOUD_HDR_CAP};
 
 override CLOUD_SHADOW_OVERLAY: bool = false;
 
-fn clampCloudHdr(rgb: cvec3) -> cvec3 {
-  let clean = max(rgb, cvec3(cf16(0.0)));
+fn clampCloudHdr(rgb: vec3<f32>) -> vec3<f32> {
+  // Ordered comparison strips NaN and negative radiance even under Apple Metal 3 fast-math,
+  // and keeping the division in f32 avoids f16 +Inf * 0 = NaN black squares.
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let clean = min(nonNeg, vec3<f32>(1e20));
   let peak = max(clean.r, max(clean.g, clean.b));
   let scale = select(
-    cf16(1.0),
-    cf16(CLOUD_HDR_CAP) / max(peak, cf16(1e-4)),
-    peak > cf16(CLOUD_HDR_CAP),
+    1.0,
+    CLOUD_HDR_CAP / max(peak, 1e-4),
+    peak > CLOUD_HDR_CAP,
   );
   return clean * scale;
+}
+
+fn sanitizeCloudAlpha(a: f32) -> f32 {
+  return select(1.0, clamp(a, 0.0, 1.0), a >= 0.0);
 }
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -1116,8 +1163,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let depth = textureLoad(depthTex, depthPx, 0);
   if (depth <= 0.0) {
     if (in.isMixed == 0u) {
-      let linCapped = vec3<f32>(clampCloudHdr(cvec3(min(max(lin.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))));
-      return vec4<f32>(linCapped, clamp(lin.a, 0.0, 1.0));
+      let linCapped = vec3<f32>(cvec3(clampCloudHdr(lin.rgb)));
+      return vec4<f32>(linCapped, sanitizeCloudAlpha(lin.a));
     }
     // Single hardware bilinear depth check reuses lin already in register on boundary/mixed tiles.
     let bd = textureSampleLevel(cloudDepthTex, clampSampler, uv, 0.0);
@@ -1125,8 +1172,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     if (bd.z >= 0.999 && bd.y >= maxDistM * 0.001 - 0.1) {
-      let linCapped = vec3<f32>(clampCloudHdr(cvec3(min(max(lin.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))));
-      return vec4<f32>(linCapped, clamp(lin.a, 0.0, 1.0));
+      let linCapped = vec3<f32>(cvec3(clampCloudHdr(lin.rgb)));
+      return vec4<f32>(linCapped, sanitizeCloudAlpha(lin.a));
     }
   }
 
@@ -1147,8 +1194,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // Distant Ring Arch / far horizon (>= maxDistM) on interior sky tiles sits behind all clouds;
     // reuse hardware bilinear cloudColorTex directly, matching depth <= 0.0 sky pixels.
     if (in.isMixed == 0u && rawLimit >= maxDistM - 0.05) {
-      let linCapped = vec3<f32>(clampCloudHdr(cvec3(min(max(lin.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))));
-      return vec4<f32>(linCapped, clamp(lin.a, 0.0, 1.0));
+      let linCapped = vec3<f32>(cvec3(clampCloudHdr(lin.rgb)));
+      return vec4<f32>(linCapped, sanitizeCloudAlpha(lin.a));
     }
     tLimit = min(rawLimit, maxDistM);
     let invNear = 1.0 / max(nearLen, 1e-12);
@@ -1191,7 +1238,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let c = clamp(qBase + vec2<i32>(ox, oy), vec2<i32>(0), maxIdx);
     let qd = textureLoad(cloudDepthTex, c, 0);
     if (qd.z > 0.5) {
-      let qc = textureLoad(cloudColorTex, c, 0);
+      let rawQc = textureLoad(cloudColorTex, c, 0);
+      let qc = vec4<f32>(clampCloudHdr(rawQc.rgb), sanitizeCloudAlpha(rawQc.a));
       let err = abs(tLimitKm - qd.y);
       if (err < bestErr) {
         bestErr = err;
@@ -1212,10 +1260,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   } else if (bestErr >= 1e29) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
-  let finalRgb = vec3<f32>(
-    clampCloudHdr(cvec3(min(max(result.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))),
-  );
-  return vec4<f32>(finalRgb, clamp(result.a, 0.0, 1.0));
+  let finalRgb = vec3<f32>(cvec3(clampCloudHdr(result.rgb)));
+  return vec4<f32>(finalRgb, sanitizeCloudAlpha(result.a));
 }
 `;
 }
@@ -1342,6 +1388,9 @@ export class CloudsPass implements FrameHookPass {
   #marchSpecFailedMask = 0;
   readonly #pendingSpecPromises = new Set<Promise<void>>();
   #usingF16 = false;
+  #lastUploadedBytes = 0;
+  readonly #lastUploadedUniforms = new Float32Array(PASS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   #reducedMotion: boolean;
   #frozenWindTimeS: number | null = null;
   #frozenSunTimeS: number | null = null;
@@ -1456,6 +1505,16 @@ export class CloudsPass implements FrameHookPass {
     return this.#usingF16;
   }
 
+  /** Alias of `usingF16` matching the shared render-pass f16 diagnostic contract. */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Bytes uploaded to the pass uniform buffer on the most recent `encode()` (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
+
   /** True when wind drift and temporal step jitter are frozen for reduced-motion accessibility. */
   get reducedMotion(): boolean {
     return this.#reducedMotion;
@@ -1534,22 +1593,22 @@ export class CloudsPass implements FrameHookPass {
     const marchLayout = device.createBindGroupLayout({
       label: 'clouds march layout',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-        { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 7, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'depth' } },
+        { binding: 3, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '3d' } },
+        { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '3d' } },
+        { binding: 5, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 6, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 7, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
         {
           binding: 8,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_COMPUTE,
           storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
         },
         {
           binding: 9,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_COMPUTE,
           storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
         },
       ],
@@ -1557,26 +1616,26 @@ export class CloudsPass implements FrameHookPass {
     const reprojLayout = device.createBindGroupLayout({
       label: 'clouds reproject layout',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-        { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 3, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 5, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 6, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
         {
           binding: 7,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_COMPUTE,
           storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
         },
         {
           binding: 8,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_COMPUTE,
           storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
         },
-        { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        { binding: 11, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 9, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+        { binding: 10, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+        { binding: 11, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
       ],
     });
     const compLayout = device.createBindGroupLayout({
@@ -1584,45 +1643,36 @@ export class CloudsPass implements FrameHookPass {
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
         {
           binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d' } },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d' } },
-        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-        { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 3, visibility: GPU_STAGE_FRAGMENT, texture: { viewDimension: '2d' } },
+        { binding: 4, visibility: GPU_STAGE_FRAGMENT, texture: { viewDimension: '2d' } },
+        { binding: 5, visibility: GPU_STAGE_FRAGMENT, texture: { viewDimension: '2d' } },
+        { binding: 6, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 7, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
 
-    const useF16 = device.features?.has('shader-f16') === true;
-    const marchMod = device.createShaderModule({
-      label: useF16 ? 'clouds march (f16)' : 'clouds march',
-      code: useF16 ? CLOUD_MARCH_F16_WGSL : CLOUD_MARCH_WGSL,
-    });
     const reprojMod = device.createShaderModule({
       label: 'clouds reproject',
       code: CLOUD_REPROJECT_WGSL,
     });
-    const compMod = device.createShaderModule({
-      label: useF16 ? 'clouds composite (f16)' : 'clouds composite',
-      code: useF16 ? CLOUD_COMPOSITE_F16_WGSL : CLOUD_COMPOSITE_WGSL,
-    });
     const atmoLayout = device.createBindGroupLayout({
       label: 'clouds hifi atmosphere layout',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 3, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+        { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '3d' } },
+        { binding: 5, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
       ],
     });
 
@@ -1630,87 +1680,123 @@ export class CloudsPass implements FrameHookPass {
       bindGroupLayouts: [marchLayout, atmoLayout],
     });
     const compPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [compLayout] });
-
-    const compPipeDesc: GPURenderPipelineDescriptor = {
-      label: 'clouds composite',
-      layout: compPipeLayout,
-      vertex: {
-        module: compMod,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: 4,
-            stepMode: 'instance',
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }],
-          },
-        ],
-      },
-      fragment: {
-        module: compMod,
-        entryPoint: 'fs',
-        constants: { CLOUD_SHADOW_OVERLAY: 0 },
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-strip' },
-    };
+    const reprojPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [reprojLayout] });
 
     const laptopTier = QUALITY_TIERS.laptop;
     const heroTier = QUALITY_TIERS.hero;
-    const [laptopPipe, heroPipe, reprojPipe, compPipe, compPipeReadOnly] = await Promise.all([
-      device.createComputePipelineAsync({
-        label: 'clouds march laptop',
-        layout: marchPipeLayout,
-        compute: {
-          module: marchMod,
-          entryPoint: 'main',
-          constants: {
-            CLOUD_STEPS: laptopTier.cloudSteps,
-            CLOUD_LIGHT_STEPS: laptopTier.cloudLightSteps,
-            CLOUD_DETAIL_LIGHT_STEPS: 1,
-            CLOUD_MAX_EMPTY_STRIDE: 2,
-            CLOUD_USE_SUN: 1,
-            CLOUD_USE_DETAIL: 1,
-            CLOUD_USE_FAR_DISSOLVE: 1,
-          },
+    const compileVariantPipelines = async (
+      f16: boolean,
+    ): Promise<{
+      marchMod: GPUShaderModule;
+      compMod: GPUShaderModule;
+      laptopPipe: GPUComputePipeline;
+      heroPipe: GPUComputePipeline;
+      compPipe: GPURenderPipeline;
+      compPipeReadOnly: GPURenderPipeline;
+    }> => {
+      const marchMod = device.createShaderModule({
+        label: f16 ? 'clouds march (f16)' : 'clouds march',
+        code: f16 ? CLOUD_MARCH_F16_WGSL : CLOUD_MARCH_WGSL,
+      });
+      const compMod = device.createShaderModule({
+        label: f16 ? 'clouds composite (f16)' : 'clouds composite',
+        code: f16 ? CLOUD_COMPOSITE_F16_WGSL : CLOUD_COMPOSITE_WGSL,
+      });
+      const compPipeDesc: GPURenderPipelineDescriptor = {
+        label: 'clouds composite',
+        layout: compPipeLayout,
+        vertex: {
+          module: compMod,
+          entryPoint: 'vs',
+          buffers: [
+            {
+              arrayStride: 4,
+              stepMode: 'instance',
+              attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32' }],
+            },
+          ],
         },
-      }),
-      device.createComputePipelineAsync({
-        label: 'clouds march hero',
-        layout: marchPipeLayout,
-        compute: {
-          module: marchMod,
-          entryPoint: 'main',
-          constants: {
-            CLOUD_STEPS: heroTier.cloudSteps,
-            CLOUD_LIGHT_STEPS: heroTier.cloudLightSteps,
-            CLOUD_DETAIL_LIGHT_STEPS: 2,
-            CLOUD_MAX_EMPTY_STRIDE: 4,
-            CLOUD_USE_SUN: 1,
-            CLOUD_USE_DETAIL: 1,
-            CLOUD_USE_FAR_DISSOLVE: 1,
-          },
+        fragment: {
+          module: compMod,
+          entryPoint: 'fs',
+          constants: { CLOUD_SHADOW_OVERLAY: 0 },
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'src-alpha', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
         },
-      }),
-      device.createComputePipelineAsync({
-        label: 'clouds reproject',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [reprojLayout] }),
-        compute: { module: reprojMod, entryPoint: 'main' },
-      }),
-      device.createRenderPipelineAsync(compPipeDesc),
-      device.createRenderPipelineAsync({
-        ...compPipeDesc,
-        label: 'clouds composite (ro-depth)',
-        depthStencil: READ_ONLY_DEPTH_STENCIL,
-      }),
-    ]);
+        primitive: { topology: 'triangle-strip' },
+      };
+      const [laptopPipe, heroPipe, compPipe, compPipeReadOnly] = await Promise.all([
+        device.createComputePipelineAsync({
+          label: 'clouds march laptop',
+          layout: marchPipeLayout,
+          compute: {
+            module: marchMod,
+            entryPoint: 'main',
+            constants: {
+              CLOUD_STEPS: laptopTier.cloudSteps,
+              CLOUD_LIGHT_STEPS: laptopTier.cloudLightSteps,
+              CLOUD_DETAIL_LIGHT_STEPS: 1,
+              CLOUD_MAX_EMPTY_STRIDE: 2,
+              CLOUD_USE_SUN: 1,
+              CLOUD_USE_DETAIL: 1,
+              CLOUD_USE_FAR_DISSOLVE: 1,
+            },
+          },
+        }),
+        device.createComputePipelineAsync({
+          label: 'clouds march hero',
+          layout: marchPipeLayout,
+          compute: {
+            module: marchMod,
+            entryPoint: 'main',
+            constants: {
+              CLOUD_STEPS: heroTier.cloudSteps,
+              CLOUD_LIGHT_STEPS: heroTier.cloudLightSteps,
+              CLOUD_DETAIL_LIGHT_STEPS: 2,
+              CLOUD_MAX_EMPTY_STRIDE: 4,
+              CLOUD_USE_SUN: 1,
+              CLOUD_USE_DETAIL: 1,
+              CLOUD_USE_FAR_DISSOLVE: 1,
+            },
+          },
+        }),
+        device.createRenderPipelineAsync(compPipeDesc),
+        device.createRenderPipelineAsync({
+          ...compPipeDesc,
+          label: 'clouds composite (ro-depth)',
+          depthStencil: READ_ONLY_DEPTH_STENCIL,
+        }),
+      ]);
+      return { marchMod, compMod, laptopPipe, heroPipe, compPipe, compPipeReadOnly };
+    };
+
+    const wantsF16 = device.features?.has('shader-f16') === true;
+    const reprojPipePromise = device.createComputePipelineAsync({
+      label: 'clouds reproject',
+      layout: reprojPipeLayout,
+      compute: { module: reprojMod, entryPoint: 'main' },
+    });
+    let useF16 = wantsF16;
+    let compiled: Awaited<ReturnType<typeof compileVariantPipelines>>;
+    try {
+      compiled = await compileVariantPipelines(useF16);
+    } catch (err) {
+      if (!useF16) {
+        void reprojPipePromise.catch(() => {});
+        throw err;
+      }
+      useF16 = false;
+      compiled = await compileVariantPipelines(false);
+    }
+    const reprojPipe = await reprojPipePromise;
+    const { marchMod, compMod, laptopPipe, heroPipe, compPipe, compPipeReadOnly } = compiled;
     if (gen !== this.#initGen) return;
 
     const noise = new CloudNoise(device, this.#opts.noise);
@@ -1733,42 +1819,42 @@ export class CloudsPass implements FrameHookPass {
       uniformBuffer = device.createBuffer({
         label: 'clouds pass uniforms',
         size: PASS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       indirectArgsBuf = device.createBuffer({
         label: 'clouds composite indirect args',
         size: 16,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_INDIRECT | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(indirectArgsBuf, 0, new Uint32Array([4, 0, 0, 0]));
       fullQuadInstanceBuf = device.createBuffer({
         label: 'clouds full quad instance',
         size: 4,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_VERTEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(fullQuadInstanceBuf, 0, new Uint32Array([0xffff_ffff]));
       fallbackAtmoParams = device.createBuffer({
         label: 'clouds hifi atmos fallback params',
         size: HIFI_ATMOS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM,
+        usage: GPU_BUF_UNIFORM,
       });
       fallbackSkyLight = device.createBuffer({
         label: 'clouds hifi skylight fallback',
         size: HIFI_SKYLIGHT_BYTES,
-        usage: GPUBufferUsage.UNIFORM,
+        usage: GPU_BUF_UNIFORM,
       });
       fallbackTex2d = device.createTexture({
         label: 'clouds hifi fallback 2d',
         size: { width: 1, height: 1 },
         format: 'rgba16float',
-        usage: GPUTextureUsage.TEXTURE_BINDING,
+        usage: GPU_TEX_BINDING,
       });
       fallbackTex3d = device.createTexture({
         label: 'clouds hifi fallback 3d',
         dimension: '3d',
         size: { width: 1, height: 1, depthOrArrayLayers: 1 },
         format: 'rgba16float',
-        usage: GPUTextureUsage.TEXTURE_BINDING,
+        usage: GPU_TEX_BINDING,
       });
       const fallback2dView = fallbackTex2d.createView();
       atmoFallbackBg = device.createBindGroup({
@@ -1814,6 +1900,8 @@ export class CloudsPass implements FrameHookPass {
     this.#marchMod = marchMod;
     this.#compMod = compMod;
     this.#usingF16 = useF16;
+    this.#lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
     this.#fallbackAtmoParams = fallbackAtmoParams;
     this.#fallbackSkyLight = fallbackSkyLight;
     this.#fallbackTex2d = fallbackTex2d;
@@ -1940,8 +2028,7 @@ export class CloudsPass implements FrameHookPass {
     ) {
       return;
     }
-    const usage =
-      GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC;
+    const usage = GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC;
     const makeTex = (label: string) =>
       device.createTexture({
         label,
@@ -1979,12 +2066,12 @@ export class CloudsPass implements FrameHookPass {
       tileFlagsBuf = device.createBuffer({
         label: 'clouds tile flags',
         size: tileBufBytes,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       tileCoordsBuf = device.createBuffer({
         label: 'clouds tile coords',
         size: tileBufBytes,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
+        usage: GPU_BUF_STORAGE | GPU_BUF_VERTEX,
       });
     } catch (err) {
       tileCoordsBuf?.destroy();
@@ -2684,6 +2771,7 @@ export class CloudsPass implements FrameHookPass {
       ? this.#preparedActive
       : this.#prepareShadowStep(ctx, device, noise, shadow, ring);
     if (!active) {
+      this.#lastUploadedBytes = 0;
       this.stats.active = false;
       this.stats.usingHifiAtmosphere = false;
       if (this.#rawColor) {
@@ -2779,9 +2867,12 @@ export class CloudsPass implements FrameHookPass {
     u[41] = 1 / this.#fullH;
     u[42] = 1 / this.#qW;
     u[43] = 1 / this.#qH;
-    u[44] = ring.atmosphere.tintRGB[0];
-    u[45] = ring.atmosphere.tintRGB[1];
-    u[46] = ring.atmosphere.tintRGB[2];
+    const t0 = ring.atmosphere.tintRGB[0];
+    const t1 = ring.atmosphere.tintRGB[1];
+    const t2 = ring.atmosphere.tintRGB[2];
+    u[44] = Number.isFinite(t0) ? Math.min(Math.max(t0, 0), 4) : 1;
+    u[45] = Number.isFinite(t1) ? Math.min(Math.max(t1, 0), 4) : 1;
+    u[46] = Number.isFinite(t2) ? Math.min(Math.max(t2, 0), 4) : 1;
     u[47] = 1 / (2 * Math.max(1, R - camHM));
     u[48] = this.#reducedMotion ? 1 : this.reprojectEnabled ? tier.cloudHistoryFrames : 1;
     u[49] = reset ? 1 : 0;
@@ -2826,7 +2917,24 @@ export class CloudsPass implements FrameHookPass {
       this.#frameSlot = (this.#frameSlot + 1) & 63;
     }
 
-    device.queue.writeBuffer(uBuf, 0, u.buffer, u.byteOffset, PASS_UNIFORM_BYTES);
+    const prevU = this.#lastUploadedUniforms;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < PASS_UNIFORM_FLOATS; i++) {
+        if (u[i] !== prevU[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      prevU.set(u);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(uBuf, 0, u.buffer, u.byteOffset, PASS_UNIFORM_BYTES);
+      this.#lastUploadedBytes = PASS_UNIFORM_BYTES;
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
 
     const wgX = Math.ceil(this.#qW / 8);
     const wgY = Math.ceil(this.#qH / 8);
@@ -3049,6 +3157,8 @@ export class CloudsPass implements FrameHookPass {
     this.#marchSpecFailedMask = 0;
     this.#pendingSpecPromises.clear();
     this.#usingF16 = false;
+    this.#lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
     this.#frozenWindTimeS = null;
     this.#frozenSunTimeS = null;
     this.#marchPipeLayout = null;

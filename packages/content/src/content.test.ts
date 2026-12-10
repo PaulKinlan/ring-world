@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   formatIssues,
   loadContent,
+  material,
   materials,
+  plantSpeciesFor,
   provinceStyles,
   ringClass,
   ringClasses,
@@ -11,9 +13,12 @@ import {
   starClasses,
   validate,
   validateContent,
+  waterLooks,
 } from './index.ts';
+import { validatePlantSpecies } from './life/load.ts';
 import { AU_M, areaM2, EARTH_AREA_M2, rotationS, spinMps } from './physics.ts';
 import { assertSupported, checkSchema, type Schema } from './schema-check.ts';
+import { loadWaterLooks, resolveWaterLook, validateWaterLooks } from './water/load.ts';
 
 // Lazy glob: lists the files without loading them.
 const STILLS = Object.keys(import.meta.glob('../../../assets/concepts/**/*.jpg'));
@@ -394,5 +399,108 @@ describe('schema-check and loader hardening (#1977)', () => {
     expect(checkSchema({ a: 1 }, null as unknown as Schema)).toEqual([]);
     expect(loadContent(null as never).ringClasses).toEqual([]);
     expect(validateContent(null as never).length).toBeGreaterThan(0);
+  });
+
+  it('guards invalid regex patterns, non-serialisable enums, cyclic values, Windows paths, and malformed entries', () => {
+    // Invalid pattern reports an issue instead of throwing SyntaxError.
+    const badPat = checkSchema('abc', { type: 'string', pattern: '[' });
+    expect(badPat).toHaveLength(1);
+    expect(badPat[0]).toContain('invalid schema pattern');
+
+    // Non-JSON-serialisable enum (BigInt) formats safely instead of throwing TypeError.
+    const bigEnum = checkSchema('x', { enum: [1n as unknown] });
+    expect(bigEnum).toHaveLength(1);
+    expect(bigEnum[0]).toContain('is not one of');
+
+    // Cyclic object & array values report a cycle issue instead of stack overflow; DAG-shared refs pass.
+    const cyclicObj: Record<string, unknown> = {};
+    cyclicObj.self = cyclicObj;
+    const recObjSchema: Schema = { type: 'object', additionalProperties: { $ref: '#/$defs/node' } };
+    recObjSchema.$defs = { node: recObjSchema };
+    expect(checkSchema(cyclicObj, recObjSchema).some((e) => e.includes('cyclic value'))).toBe(true);
+
+    const cyclicArr: unknown[] = [];
+    cyclicArr.push(cyclicArr);
+    const recArrSchema: Schema = { type: 'array', items: { $ref: '#/$defs/arr' } };
+    recArrSchema.$defs = { arr: recArrSchema };
+    expect(checkSchema(cyclicArr, recArrSchema).some((e) => e.includes('cyclic value'))).toBe(true);
+
+    const sharedLeaf = { leaf: 1 };
+    const dagSchema: Schema = {
+      type: 'object',
+      properties: {
+        a: { type: 'object', properties: { leaf: { type: 'number' } } },
+        b: { type: 'object', properties: { leaf: { type: 'number' } } },
+      },
+    };
+    expect(checkSchema({ a: sharedLeaf, b: sharedLeaf }, dagSchema)).toEqual([]);
+
+    // Windows backslash paths match file names cleanly and malformed entries/issues do not crash.
+    const winLoaded = loadContent({
+      ringClasses: Object.fromEntries(
+        Object.entries(real.ringClasses).map(([k, v]) => [k.replace(/\//g, '\\'), v]),
+      ),
+      starClasses: real.starClasses,
+      materials: real.materials,
+      provinceStyles: real.provinceStyles,
+    });
+    expect(validateContent(winLoaded)).toEqual([]);
+
+    const malformed = {
+      ...winLoaded,
+      materials: undefined as unknown as typeof winLoaded.materials,
+      files: { ...winLoaded.files, materials: [null as never] },
+    };
+    expect(formatIssues(validateContent(malformed))).toContain('malformed loaded entry');
+    expect(formatIssues(null as never)).toBe('');
+  });
+
+  it('guards non-string $ref, null-proto unprintable values, array loaders, prototype waterLook, physics NaN, and Symbol keys', () => {
+    // Non-string $ref & unprintable null-prototype enum/value never throw TypeError.
+    const badRefErrors = checkSchema(42, { $ref: 123 as unknown as string });
+    expect(badRefErrors).toHaveLength(1);
+    expect(badRefErrors[0]).toContain('is not supported');
+
+    const nullProto = Object.create(null) as Record<string, unknown>;
+    nullProto.self = nullProto;
+    const unprintableErrs = checkSchema(nullProto, { enum: ['ok'] });
+    expect(unprintableErrs).toHaveLength(1);
+    expect(unprintableErrs[0]).toContain('[unprintable]');
+
+    // Array modules, array LoadedContent, array entries, and malformed formatIssues items do not crash.
+    expect(loadContent([] as never).ringClasses).toEqual([]);
+    expect(validateContent([] as never).length).toBeGreaterThan(0);
+    expect(validatePlantSpecies([] as never, [] as never).length).toBeGreaterThan(0);
+    expect(validateWaterLooks([] as never, [] as never).length).toBeGreaterThan(0);
+    expect(formatIssues([[] as never, { file: 1 as never, message: 'x' }])).toBe('');
+
+    // resolveWaterLook rejects array refs & prototype-inherited waterLook while returning default.
+    const defaultLook = waterLooks().find((w) => w.key === 'default');
+    expect(defaultLook).toBeDefined();
+    const loadedWater = loadWaterLooks({ './default.json': defaultLook });
+    const protoStyle = Object.create({ waterLook: 'missing-proto' }) as { id: string };
+    protoStyle.id = 'test-style';
+    expect(resolveWaterLook(loadedWater, { provinceStyles: [protoStyle] }, 'test-style').key).toBe(
+      'default',
+    );
+    expect(resolveWaterLook(loadedWater, [] as never, 'test-style').key).toBe('default');
+    expect(resolveWaterLook(loadedWater, { provinceStyles: [protoStyle] }, 123 as never).key).toBe(
+      'default',
+    );
+    expect(validateWaterLooks(loadedWater, { provinceStyles: [protoStyle] })).toEqual([]);
+
+    // Physics helpers stay finite (>= 0) on non-positive or non-finite inputs.
+    expect(spinMps(-100, 1)).toBe(0);
+    expect(spinMps(Number.NaN, 1)).toBe(0);
+    expect(rotationS(0, 1)).toBe(0);
+    expect(rotationS(1000, 0)).toBe(0);
+    expect(areaM2(-10, 50)).toBe(0);
+    expect(areaM2(1e308, 1e308)).toBe(0);
+
+    // Non-string / Symbol keys on lookup helpers never throw Symbol-to-string TypeError.
+    expect(() => ringClass(Symbol('x') as never)).toThrow(/no ring class "symbol"/);
+    expect(() => starClass(Symbol('x') as never)).toThrow(/no star class "symbol"/);
+    expect(() => material(Symbol('x') as never)).toThrow(/no material "symbol"/);
+    expect(plantSpeciesFor(Symbol('x') as never)).toEqual([]);
   });
 });

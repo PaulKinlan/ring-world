@@ -182,7 +182,8 @@ describe('audio-soundscape browser flag (#178)', () => {
       () => {
         expect(captionsPanel.textContent).toContain('Discovery');
       },
-      { interval: 5 },
+      // The sting loads lazily; in the full web run on a software GPU that takes over 1 s.
+      { interval: 5, timeout: 15_000 },
     );
   });
 

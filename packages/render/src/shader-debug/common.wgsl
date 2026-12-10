@@ -8,7 +8,9 @@ fn loadDepthChecked(coord: vec2<i32>, dims: vec2<i32>) -> f32 {
   if (coord.x < 0 || coord.x >= dims.x || coord.y < 0 || coord.y >= dims.y) {
     return 0.0;
   }
-  return textureLoad(depthTex, coord, 0);
+  let d = textureLoad(depthTex, coord, 0);
+  // Metal-3 fast-math ordered range check maps NaN, negative, or >1 depth cleanly to 0.0 (sky).
+  return select(0.0, d, (d > 0.0) && (d <= 1.0));
 }
 
 fn unprojectPixel(coord: vec2<i32>, dims: vec2<i32>, depth: f32) -> vec3<f32> {
@@ -20,11 +22,12 @@ fn unprojectPixel(coord: vec2<i32>, dims: vec2<i32>, depth: f32) -> vec3<f32> {
   let u = frame.invViewProj * vec4<f32>(ndcX, ndcY, depth, 1.0);
   let validW = abs(u.w) > 1e-12;
   let safeW = select(1.0, u.w, validW);
-  return select(vec3<f32>(0.0), u.xyz / safeW, validW);
+  let pos = select(vec3<f32>(0.0), u.xyz / safeW, validW);
+  return select(vec3<f32>(0.0), pos, (pos >= vec3<f32>(-1e12)) & (pos <= vec3<f32>(1e12)));
 }
 
 fn reconstructSurfaceNormal(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec4<f32> {
-  if (depthC <= 0.0) {
+  if (!(depthC > 0.0) || !(depthC <= 1.0)) {
     return vec4<f32>(0.0, 0.0, 0.0, 0.0);
   }
   let pC = unprojectPixel(px, dims, depthC);
@@ -35,12 +38,12 @@ fn reconstructSurfaceNormal(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec4
   let dD = loadDepthChecked(px + vec2<i32>(0, 1), dims);
   let dU = loadDepthChecked(px + vec2<i32>(0, -1), dims);
 
-  let useR = dR > 0.0 && (dL <= 0.0 || abs(dR - depthC) <= abs(dL - depthC));
-  let useU = dU > 0.0 && (dD <= 0.0 || abs(dU - depthC) <= abs(dD - depthC));
+  let useR = dR > 0.0 && (!(dL > 0.0) || abs(dR - depthC) <= abs(dL - depthC));
+  let useU = dU > 0.0 && (!(dD > 0.0) || abs(dU - depthC) <= abs(dD - depthC));
 
   let dX = select(dL, dR, useR);
   let dY = select(dD, dU, useU);
-  if (dX <= 0.0 || dY <= 0.0) {
+  if (!(dX > 0.0) || !(dY > 0.0)) {
     return vec4<f32>(0.0, 0.0, 1.0, 0.0);
   }
 
@@ -53,7 +56,7 @@ fn reconstructSurfaceNormal(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec4
   // (independent of camera distance and viewport resolution, even 0.1 m away at 4K).
   let lenX2 = dot(vX, vX);
   let lenY2 = dot(vY, vY);
-  if (lenX2 <= 0.0 || lenY2 <= 0.0) {
+  if (!(lenX2 > 0.0) || !(lenX2 <= 1e30) || !(lenY2 > 0.0) || !(lenY2 <= 1e30)) {
     return vec4<f32>(0.0, 0.0, 1.0, 0.0);
   }
   let tX = vX * inverseSqrt(lenX2);
@@ -63,13 +66,17 @@ fn reconstructSurfaceNormal(px: vec2<i32>, dims: vec2<i32>, depthC: f32) -> vec4
   // screen-right x screen-up points TOWARD the camera (-forward), giving outward surface normal.
   let nRaw = cross(tX, tY);
   let nLen2 = dot(nRaw, nRaw);
-  if (nLen2 < 1e-6) {
+  if (!(nLen2 >= 1e-6) || !(nLen2 <= 1e30)) {
     return vec4<f32>(0.0, 0.0, 1.0, 0.0);
   }
   var n = nRaw * inverseSqrt(nLen2);
   // Orient consistently toward the camera (dot(n, -pC) >= 0) so back-lit silhouettes never invert.
   if (dot(n, -pC) < 0.0) {
     n = -n;
+  }
+  let nFinite = all((n >= vec3<f32>(-1.5)) & (n <= vec3<f32>(1.5)));
+  if (!nFinite) {
+    return vec4<f32>(0.0, 0.0, 1.0, 0.0);
   }
   return vec4<f32>(n, 1.0);
 }

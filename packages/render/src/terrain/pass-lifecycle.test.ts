@@ -21,6 +21,7 @@ import {
   TERRAIN_SHADER_F16_WGSL,
   TERRAIN_SHADER_WGSL,
   TerrainPass,
+  terrainBandPairCount,
 } from './pass.ts';
 import { selectTiles } from './select.ts';
 import { generateSyntheticTile } from './synthetic.ts';
@@ -1256,6 +1257,392 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
     expect(pass.shaderF16Enabled).toBe(false);
+    expect(pass.lastParamsUploadedBytes).toBe(0);
+  });
+
+  it('guards per-channel Metal 3 NaN/+Inf output, normalizes defaulted Option B bands, runs with zero global WebGPU enums, falls back from f16 to f32, and deduplicates #paramsBuffer uploads', async () => {
+    // 1. Per-channel Metal-3-safe ordered-comparison NaN/+Inf guard in terrain.wgsl.
+    expect(TERRAIN_SHADER_WGSL).toContain(
+      'let okRgb = (rawRgb >= vec3<f32>(0.0)) & (rawRgb <= vec3<f32>(1e20));',
+    );
+    expect(TERRAIN_SHADER_F16_WGSL).toContain(
+      'let okRgb = (rawRgb >= vec3<f32>(0.0)) & (rawRgb <= vec3<f32>(1e20));',
+    );
+
+    // 2. Option B band normalization handles omitted/non-finite bands on oneill-banded-v1.
+    const baseRing = debugRing();
+    expect(terrainBandPairCount({ ...baseRing, ends: 'rim', bands: 6 })).toBe(0);
+    expect(
+      terrainBandPairCount({ ...baseRing, ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      terrainBandPairCount({ ...baseRing, ends: 'caps', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      terrainBandPairCount({
+        ...baseRing,
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONeill-Banded-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      terrainBandPairCount({
+        ...baseRing,
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(3);
+    expect(
+      terrainBandPairCount({
+        ...baseRing,
+        ends: 'caps',
+        bands: undefined,
+        generator: 'continents-v1',
+      }),
+    ).toBe(0);
+
+    // 3. Zero global WebGPU enum stubs + shader-f16 -> f32 compile fallback + 0-byte #paramsBuffer dedup.
+    const g = globalThis as Record<string, unknown>;
+    const savedBuf = g.GPUBufferUsage;
+    const savedTex = g.GPUTextureUsage;
+    const savedStage = g.GPUShaderStage;
+    delete g.GPUBufferUsage;
+    delete g.GPUTextureUsage;
+    delete g.GPUShaderStage;
+    try {
+      const { device } = makeMockDevice();
+      const d = device as unknown as Record<string, unknown>;
+      d.features = new Set(['shader-f16']);
+      let paramsWrites = 0;
+      const origCreateBuffer = device.createBuffer.bind(device);
+      d.createBuffer = (desc: GPUBufferDescriptor) => {
+        const b = origCreateBuffer(desc) as unknown as Record<string, unknown>;
+        b.label = desc.label;
+        return b;
+      };
+      const q = device.queue as unknown as Record<string, unknown>;
+      const origWriteBuffer = device.queue.writeBuffer.bind(device.queue);
+      q.writeBuffer = (buf: GPUBuffer, ...rest: unknown[]) => {
+        if ((buf as unknown as { label?: string }).label === 'terrain params') {
+          paramsWrites++;
+        }
+        return (origWriteBuffer as (...a: unknown[]) => void)(buf, ...rest);
+      };
+      d.createShaderModule = (desc: GPUShaderModuleDescriptor) => ({
+        label: desc.label,
+        code: desc.code,
+      });
+      d.createRenderPipelineAsync = async (desc: GPURenderPipelineDescriptor) => {
+        const mod = desc.vertex.module as unknown as { code?: string };
+        if (mod.code?.includes('enable f16;')) {
+          throw new Error('simulated driver rejection of shader-f16');
+        }
+        return {};
+      };
+
+      const pass = new TerrainPass({ ringKey: 'terrain-zero-stub' });
+      await pass.init(device, baseRing);
+      expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
+      expect(paramsWrites).toBe(1);
+      expect(pass.lastParamsUploadedBytes).toBe(64);
+
+      pass.setRing(baseRing, 'terrain-zero-stub');
+      pass.preloadTile({
+        key: { level: 0, ts: 0, tu: 0 },
+        ringKey: 'terrain-zero-stub',
+        heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(10),
+        material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+        minH: 10,
+        maxH: 10,
+      });
+
+      const encoder = {
+        beginRenderPass: () => ({
+          setViewport() {},
+          setScissorRect() {},
+          setBindGroup() {},
+          setPipeline() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          drawIndexed() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder;
+      const view = emptyViewState();
+      view.h = 15;
+      const ctx = {
+        device,
+        encoder,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring: baseRing,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        quality: 'low' as const,
+        width: 320,
+        height: 180,
+      } as unknown as FrameContext;
+
+      // View.u === 0 matches init #uploadParams -> bit-identical -> 0 bytes uploaded!
+      pass.encode(ctx);
+      expect(pass.lastParamsUploadedBytes).toBe(0);
+      expect(paramsWrites).toBe(1);
+
+      // Moving view.u uploads 64 bytes; repeating identical frame uploads 0 bytes.
+      view.u = 42;
+      pass.encode(ctx);
+      expect(pass.lastParamsUploadedBytes).toBe(64);
+      expect(paramsWrites).toBe(2);
+      pass.encode(ctx);
+      expect(pass.lastParamsUploadedBytes).toBe(0);
+      expect(paramsWrites).toBe(2);
+
+      pass.destroy();
+      expect(pass.lastParamsUploadedBytes).toBe(0);
+      expect(pass.lastUsedF16).toBe(false);
+    } finally {
+      g.GPUBufferUsage = savedBuf;
+      g.GPUTextureUsage = savedTex;
+      g.GPUShaderStage = savedStage;
+    }
+  });
+
+  it('emits single-branch snow sampling and vertex-stage TER_HAS_WATER gating in f32 and f16 WGSL', () => {
+    for (const f16 of [false, true]) {
+      const wgsl = buildTerrainShaderWgsl(f16);
+      expect(wgsl).toContain('override TER_HAS_WATER: bool = true;');
+      expect(wgsl).toContain('if (!TER_HAS_WATER || r >= waterLevel)');
+      expect(wgsl).toContain('if (TER_HAS_WATER && TER_HAS_SUPPRESS)');
+      expect(wgsl).toContain(
+        'select(0.0, frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w, TER_HAS_WINDOW_CUTOUT)',
+      );
+      const snowIdx = wgsl.indexOf('var sSnow: SurfaceTap;');
+      expect(snowIdx).toBeGreaterThan(-1);
+      const snowEnd = wgsl.indexOf('let snowCav =', snowIdx);
+      expect(snowEnd).toBeGreaterThan(snowIdx);
+      const snowBlock = wgsl.slice(snowIdx, snowEnd);
+      expect(snowBlock).toContain('sSnow = surfaceSampleLayer(');
+      expect(snowBlock).toContain('} else {\n      sSnow = surfaceSamplePlanarTap(');
+    }
+  });
+
+  it('specializes vertex water/suppress/window constants, keeps slopeTex fragment-only, and guards null inputs', async () => {
+    const g = globalThis as Record<string, unknown>;
+    g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    let writeBufferCount = 0;
+    const terrainBglEntries: Array<{ binding: number; visibility: number }> = [];
+    const specCalls: Array<{
+      label?: string;
+      vertexEntry?: string;
+      vertexConstants?: Record<string, number>;
+      fragmentEntry?: string;
+    }> = [];
+
+    const device = {
+      features: new Set(['shader-f16']),
+      limits: { maxTextureArrayLayers: 256 },
+      createShaderModule: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroupLayout: (desc: {
+        label?: string;
+        entries?: Array<{ binding: number; visibility: number }>;
+      }) => {
+        if (desc.label === 'terrain' && desc.entries) {
+          terrainBglEntries.push(...desc.entries);
+        }
+        return {};
+      },
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: {
+        writeBuffer() {
+          writeBufferCount++;
+        },
+        writeTexture() {},
+      },
+      createRenderPipelineAsync: (desc: {
+        label?: string;
+        vertex?: { entryPoint?: string; constants?: Record<string, number> };
+        fragment?: { entryPoint?: string; constants?: Record<string, number> };
+      }) => {
+        if (desc.vertex?.constants || desc.fragment?.constants) {
+          specCalls.push({
+            label: desc.label,
+            vertexEntry: desc.vertex?.entryPoint,
+            vertexConstants: desc.vertex?.constants,
+            fragmentEntry: desc.fragment?.entryPoint,
+          });
+        }
+        return Promise.resolve({ label: desc.label ?? 'unknown' } as unknown as GPURenderPipeline);
+      },
+    } as unknown as GPUDevice;
+
+    const openRing = debugRing();
+    const pass = new TerrainPass({
+      ringKey: 'dry-open',
+      initialQuality: 'high',
+      detail: false,
+      surfaces: true,
+      suppressFlatWaterBeforeM: 180,
+      frustumCull: true,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, openRing);
+
+    const b4 = terrainBglEntries.find((e) => e.binding === 4);
+    const b6 = terrainBglEntries.find((e) => e.binding === 6);
+    expect(b4?.visibility).toBe(2);
+    expect(b6?.visibility).toBe(2);
+
+    const passEnc = {
+      setPipeline() {},
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+    const makeTile = (level: number, ts: number, tu: number, h: number) => ({
+      key: { level, ts, tu },
+      ringKey: 'dry-open',
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(h),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: h,
+      maxH: h,
+    });
+
+    const cam = { ts0: 0, s: 16, u: 16, h: 45 };
+    const selected = selectTiles({
+      ring: openRing,
+      cam,
+      yaw: 0,
+      pitch: -0.1,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: 'high',
+      refH: 25,
+      frustumCull: true,
+      maxTiles: 256,
+    });
+    for (const s of selected) {
+      pass.preloadTile(makeTile(s.key.level, s.key.ts, s.key.tu, 25));
+    }
+
+    const baseCtx = {
+      encoder: { beginRenderPass: () => passEnc, copyTextureToTexture() {} },
+      colorView: {},
+      depthView: {},
+      frameUniforms: {},
+      view: { ...emptyViewState(), ...cam, yaw: 0, pitch: -0.1, fovRad: 1.2 },
+      origin: { absS: 16, u: 16, h: 45 },
+      ring: openRing,
+      timeS: 1,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      frameSeq: 1,
+      prepassRan: true,
+    } as unknown as FrameContext;
+
+    // Missing render pass or missing render views short-circuit before queue.writeBuffer.
+    const writesBeforeGuard = writeBufferCount;
+    pass.prepass(baseCtx, null as unknown as GPURenderPassEncoder);
+    pass.encode({ ...baseCtx, colorView: undefined } as unknown as FrameContext);
+    expect(writeBufferCount).toBe(writesBeforeGuard);
+
+    // Dry open ring tiles specialize all prepass & color vertex stages with WATER=0, SUPPRESS=0, WINDOW=0.
+    pass.prepass(baseCtx, passEnc);
+    pass.encode(baseCtx);
+    const vsPre = specCalls.find((c) => c.vertexEntry === 'vsPrepass');
+    const vsPreFar = specCalls.find((c) => c.vertexEntry === 'vsPrepassFar');
+    const vsColor = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fs');
+    const vsFar = specCalls.find(
+      (c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fsSurfacesFar',
+    );
+    expect(vsPre?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    expect(vsPreFar?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    expect(vsColor?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    expect(vsFar?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+
+    // M1 dry open ring also specializes vs with WATER=0, SUPPRESS=0, WINDOW=0.
+    pass.setSurfacesEnabled(false);
+    pass.encode({ ...baseCtx, frameSeq: 2 } as unknown as FrameContext);
+    const vsM1 = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fsM1');
+    expect(vsM1?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+
+    // Switching to an Option B ring and coastal/submerged tiles turns on WATER=1, SUPPRESS=1, WINDOW=1.
+    specCalls.length = 0;
+    const optionBRing = { ...openRing, ends: 'caps' as const, bands: 6 };
+    pass.setSurfacesEnabled(true);
+    pass.setRing(optionBRing, 'wet-caps');
+    const selB = selectTiles({
+      ring: optionBRing,
+      cam,
+      yaw: 0,
+      pitch: -0.1,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: 'high',
+      refH: -5,
+      frustumCull: true,
+      maxTiles: 256,
+    });
+    for (const s of selB) {
+      pass.preloadTile({
+        ...makeTile(s.key.level, s.key.ts, s.key.tu, -5),
+        ringKey: 'wet-caps',
+      });
+    }
+    const capsCtx = {
+      ...baseCtx,
+      ring: optionBRing,
+      frameSeq: 3,
+    } as unknown as FrameContext;
+    pass.prepass(capsCtx, passEnc);
+    pass.encode(capsCtx);
+    const vsCaps = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fs');
+    const vsPreCaps = specCalls.find((c) => c.vertexEntry === 'vsPrepass');
+    expect(vsCaps?.vertexConstants).toEqual({
+      TER_HAS_WATER: 1,
+      TER_HAS_SUPPRESS: 1,
+      TER_HAS_WINDOW_CUTOUT: 1,
+    });
+    expect(vsPreCaps?.vertexConstants).toEqual({
+      TER_HAS_WATER: 1,
+      TER_HAS_SUPPRESS: 1,
+      TER_HAS_WINDOW_CUTOUT: 1,
+    });
+
+    pass.destroy();
   });
 });

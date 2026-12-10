@@ -12,6 +12,8 @@ import {
   type CaveDripHandle,
   type CaveDripSampleInput,
   AUDIO_DIRECTOR_FLAG as CORE_AUDIO_DIRECTOR_FLAG,
+  type CoralLagoonHandle,
+  type CoralLagoonSampleInput,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
   computeAlpineGlacierTargets,
@@ -19,9 +21,12 @@ import {
   computeBiomeAmbienceTargets,
   computeBuildersGateTargets,
   computeCaveDripTargets,
+  computeCoralLagoonTargets,
   computeCylinderResonanceTargets,
   computeDesertCanyonTargets,
   computeExcavationBedTargets,
+  computeObsidianSteppeTargets,
+  computeRedwoodCanopyTargets,
   computeShelterHearthTargets,
   computeSoaringWindTargets,
   computeTidalEstuaryTargets,
@@ -40,9 +45,12 @@ import {
   emptyBiomeAmbienceSample,
   emptyBuildersGateSample,
   emptyCaveDripSample,
+  emptyCoralLagoonSample,
   emptyCylinderResonanceSample,
   emptyDesertCanyonSample,
   emptyExcavationBedSample,
+  emptyObsidianSteppeSample,
+  emptyRedwoodCanopySample,
   emptyShelterHearthSample,
   emptySoaringWindSample,
   emptyTidalEstuarySample,
@@ -58,12 +66,19 @@ import {
   mergeAuroraChoirSample,
   mergeBuildersGateSample,
   mergeCaveDripSample,
+  mergeCoralLagoonSample,
   mergeDesertCanyonSample,
   mergeExcavationBedSample,
+  mergeObsidianSteppeSample,
+  mergeRedwoodCanopySample,
   mergeShelterHearthSample,
   mergeSoaringWindSample,
   mergeTidalEstuarySample,
   mergeTransitMaglevSample,
+  type ObsidianSteppeHandle,
+  type ObsidianSteppeSampleInput,
+  type RedwoodCanopyHandle,
+  type RedwoodCanopySampleInput,
   type ShelterHearthHandle,
   type ShelterHearthSampleInput,
   type SoaringWindHandle,
@@ -95,6 +110,8 @@ import {
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
   AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
   AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN,
+  AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+  AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_DESERT_BASE_GAIN,
   AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
@@ -103,6 +120,10 @@ import {
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
+  AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS,
+  AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
+  AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
+  AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS,
   AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
   AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
   AUDIO_DIRECTOR_STATUS_EVENT,
@@ -123,9 +144,12 @@ import {
   buildBiomeAmbienceSample,
   buildBuildersGateSample,
   buildCaveDripSample,
+  buildCoralLagoonSample,
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
   buildExcavationBedSample,
+  buildObsidianSteppeSample,
+  buildRedwoodCanopySample,
   buildShelterHearthSample,
   buildSoaringWindSample,
   buildTidalEstuarySample,
@@ -145,14 +169,20 @@ import {
   resolveAudioDirectorAuroraChoirStatus,
   resolveAudioDirectorBuildersGateStatus,
   resolveAudioDirectorCaveDripStatus,
+  resolveAudioDirectorCoralLagoonStatus,
   resolveAudioDirectorExcavationStatus,
   resolveAudioDirectorMaglevStatus,
+  resolveAudioDirectorObsidianSteppeStatus,
+  resolveAudioDirectorRedwoodCanopyStatus,
   resolveAudioDirectorShelterStatus,
   resolveAudioDirectorSoaringWindStatus,
   resolveAudioDirectorTidalEstuaryStatus,
   resolveAuroraChoirMode,
+  resolveCoralLagoonMode,
   resolveGeneratorWaterProfile,
   resolveNearbyBeaconChimeSources,
+  resolveObsidianSteppeMode,
+  resolveRedwoodCanopyMode,
   resolveTidalEstuaryMode,
   resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
@@ -5588,6 +5618,1015 @@ describe('apps/web/src/audio-director', () => {
     await Promise.resolve();
     expect(fallbackCtrl.tidalEstuary).toBeNull();
     expect(fallbackCtrl.getStatus().tidalEstuary.active).toBe(false);
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live M3 redwood-canopy (19th worklet) into ambience bus on unlock, enforces Option B glass-bay & vacuum/wrecked silence, fires dawn canopy call & arrival drip, obeys reducedMotion & falls back cleanly', async () => {
+    const redwoodSpec = makeSpec({
+      generator: 'redwood-calderas-v1',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+    const cloudForestSpec = makeSpec({
+      generator: 'cloud-forest-v1',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.25 },
+    });
+    const oneillDefaultedSpec = makeSpec({
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 12_000,
+      oceanFraction: 0.35,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.15 },
+    });
+    const airlessSpec = makeSpec({
+      generator: 'redwood-calderas-v1',
+      atmosphere: { density: 0, tintRGB: [0.6, 0.8, 1], haze: 0 },
+    });
+    const wreckedSpec = makeSpec({
+      generator: 'redwood-calderas-v1',
+      condition: 'wrecked',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+
+    // 1. Mode mapping across curated forest generators and non-forest generators.
+    expect(resolveRedwoodCanopyMode(redwoodSpec)).toBe('redwood-grove');
+    expect(resolveRedwoodCanopyMode(cloudForestSpec)).toBe('cloud-canopy');
+    expect(resolveRedwoodCanopyMode({ generator: 'terraced-garden-v1' })).toBe('mist-ravine');
+    expect(resolveRedwoodCanopyMode({ generator: 'karst-towers-v1' })).toBe('mist-ravine');
+    expect(resolveRedwoodCanopyMode({ generator: 'ring-v1' })).toBe('timber-ridge');
+    expect(resolveRedwoodCanopyMode({ generator: 'oneill-banded-v1' })).toBe('timber-ridge');
+    expect(resolveRedwoodCanopyMode({ generator: 'volcanic-caldera-v1' })).toBeNull();
+
+    // 2. Defaulted O'Neill Option B (`oneill-banded-v1` omitted `bands` -> 3L+3W) glass bay enforces exact 0.0000 silence.
+    const glassSample = buildRedwoodCanopySample({
+      spec: oneillDefaultedSpec,
+      pos: { ts0: 0, s: 2_500, u: 0, h: 4 },
+      groundH: 4,
+      aglM: 2,
+      heightM: 6,
+      daylight: 0.3,
+      windSpeedMps: 8,
+      gain: AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const glassStatus = resolveAudioDirectorRedwoodCanopyStatus(true, glassSample);
+    expect(glassStatus.inOptionBWindow).toBe(true);
+    expect(glassStatus.optionBSilent).toBe(true);
+    expect(glassStatus.canopyDensity).toBe(0);
+    expect(glassStatus.needleLevel).toBe(0);
+    expect(glassStatus.trunkLevel).toBe(0);
+
+    // Vacuum & wrecked rings enforce exact 0.0000 silence; submerged / high-AGL / deep-cave roll off cleanly.
+    const vacSample = buildRedwoodCanopySample({
+      spec: airlessSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: 12 },
+      groundH: 10,
+      aglM: 2,
+      heightM: 12,
+      daylight: 0.2,
+      windSpeedMps: 10,
+      gain: AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(resolveAudioDirectorRedwoodCanopyStatus(true, vacSample).vacuumSilent).toBe(true);
+
+    const wreckedSample = buildRedwoodCanopySample({
+      spec: wreckedSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: 12 },
+      groundH: 10,
+      aglM: 2,
+      heightM: 12,
+      daylight: 0.2,
+      windSpeedMps: 10,
+      gain: AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(resolveAudioDirectorRedwoodCanopyStatus(true, wreckedSample).vacuumSilent).toBe(true);
+
+    const submergedSample = buildRedwoodCanopySample({
+      spec: redwoodSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: -4 },
+      groundH: -5,
+      aglM: 1,
+      heightM: -4,
+      daylight: 0.4,
+      windSpeedMps: 6,
+      gain: AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(submergedSample.canopyDensity).toBe(0);
+
+    // 3. Live controller wiring: lazy unlock -> ambience bus, weather/wind sync, dawn canopy call, cave occlusion, ring swap & fallback.
+    const harness = createFakeApp(redwoodSpec);
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {},
+    } as unknown as AudioContext;
+    const director = createAudioDirector({ createContext: () => fakeCtx });
+
+    let fakeNowMs = 1_000;
+    const redwoodUpdates: Array<Readonly<RedwoodCanopySampleInput>> = [];
+    const dripCalls: Array<{ strength: number; pan: number; pitchScale: number }> = [];
+    const callCalls: Array<{ strength: number; pan: number; pitchScale: number }> = [];
+    let redwoodDest: AudioNode | null = null;
+    let redwoodResets = 0;
+    let redwoodStops = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => fakeNowMs,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: null,
+      startCaveDrip: null,
+      startAuroraChoir: null,
+      startTidalEstuary: null,
+      startRedwoodCanopy: (_ctx, dest, options): RedwoodCanopyHandle => {
+        redwoodDest = dest;
+        const cur = mergeRedwoodCanopySample(emptyRedwoodCanopySample(), options.initialSample);
+        let curTargets = computeRedwoodCanopyTargets(cur);
+        redwoodUpdates.push({ ...cur });
+        return {
+          ready: Promise.resolve(),
+          get sample() {
+            return cur;
+          },
+          get targets() {
+            return curTargets;
+          },
+          setSample(patch) {
+            if (patch) {
+              mergeRedwoodCanopySample(cur, patch);
+              curTargets = computeRedwoodCanopyTargets(cur);
+              redwoodUpdates.push({ ...cur });
+            }
+            return curTargets;
+          },
+          triggerNeedleDrip(strength = 0.72, pan = 0, pitchScale = 1) {
+            dripCalls.push({ strength, pan, pitchScale });
+          },
+          triggerCanopyCall(strength = 0.74, pan = 0, pitchScale = 1) {
+            callCalls.push({ strength, pan, pitchScale });
+          },
+          reset() {
+            redwoodResets += 1;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeVoices: 0,
+            dripCount: dripCalls.length,
+            callCount: callCalls.length,
+            needleEnv: 0,
+            trunkEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            redwoodStops += 1;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.redwoodCanopy).toBeNull();
+    expect(ctrl.getStatus().redwoodCanopy.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.redwoodCanopy).not.toBeNull();
+    expect(redwoodDest).toBe(director.categoryInput('ambience'));
+    expect(ctrl.getStatus().redwoodCanopy.active).toBe(true);
+    expect(ctrl.getStatus().redwoodCanopy.mode).toBe('redwood-grove');
+    expect(ctrl.getStatus().redwoodCanopy.needleLevel).toBeGreaterThan(0);
+
+    // Live weather wind updates modulate redwood canopy wind & timber sway.
+    winTarget.emit('arcward:weather', {
+      windSpeedMps: 14,
+      stormIntensity: 0.6,
+      precipKind: 'rain',
+    });
+    expect(ctrl.getStatus().redwoodCanopy.windSpeedMps).toBe(14);
+    expect(ctrl.getStatus().redwoodCanopy.trunkLevel).toBeGreaterThan(0);
+
+    // Earned dawn bloom inside active redwood canopy triggers a canopy call!
+    expect(ctrl.triggerBloom('dawn')).toBe(true);
+    expect(callCalls.length).toBe(1);
+
+    // Entering an underground cave damps canopy density; emerging back into the redwood grove fires arrival needle drip!
+    docTarget.emit('arcward:underground-cave-acoustics', {
+      enclosure: 0.95,
+      depthBelowM: 40,
+      dripActivity: 0.8,
+      caveTheme: 'root-hall',
+    });
+    expect(ctrl.getStatus().redwoodCanopy.canopyDensity).toBeLessThan(0.2);
+
+    fakeNowMs += AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS + 1_000;
+    docTarget.emit('arcward:underground-cave-acoustics', {
+      enclosure: 0,
+      depthBelowM: 0,
+      dripActivity: 0,
+    });
+    expect(ctrl.getStatus().redwoodCanopy.canopyDensity).toBeGreaterThan(0.8);
+    expect(dripCalls.length).toBe(1);
+
+    // Reduced-motion a11y event propagates immediately to redwoodCanopy.
+    docTarget.emit(AUDIO_A11Y_CHANGE_EVENT, { reducedMotion: true });
+    expect(redwoodUpdates[redwoodUpdates.length - 1]?.reducedMotion).toBe(true);
+
+    // Ring swap resets cleanly and switches to airless vacuum silence.
+    harness.swapRing(airlessSpec);
+    expect(redwoodResets).toBe(1);
+    expect(ctrl.getStatus().redwoodCanopy.vacuumSilent).toBe(true);
+    expect(ctrl.getStatus().redwoodCanopy.needleLevel).toBe(0);
+
+    ctrl.stop();
+    expect(redwoodStops).toBe(1);
+    expect(ctrl.redwoodCanopy).toBeNull();
+    expect(ctrl.getStatus().redwoodCanopy.active).toBe(false);
+
+    // Rejected AudioWorklet ready falls back gracefully (microtask flush, zero setTimeout).
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: null,
+      startCaveDrip: null,
+      startAuroraChoir: null,
+      startTidalEstuary: null,
+      startRedwoodCanopy: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptyRedwoodCanopySample(),
+        targets: computeRedwoodCanopyTargets(emptyRedwoodCanopySample()),
+        setSample: () => computeRedwoodCanopyTargets(emptyRedwoodCanopySample()),
+        triggerNeedleDrip() {},
+        triggerCanopyCall() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeVoices: 0,
+          dripCount: 0,
+          callCount: 0,
+          needleEnv: 0,
+          trunkEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fallbackCtrl.redwoodCanopy).toBeNull();
+    expect(fallbackCtrl.getStatus().redwoodCanopy.active).toBe(false);
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live M3 obsidian-steppe (20th worklet) into ambience bus on unlock, enforces Option B glass-bay & vacuum/wrecked silence, fires arch-rise column resonance & arrival shard clink, obeys reducedMotion & falls back cleanly', async () => {
+    const basaltSpec = makeSpec({
+      generator: 'basalt-columns-v1',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+    const obsidianSpec = makeSpec({
+      generator: 'obsidian-steppes-v1',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.15 },
+    });
+    const oneillDefaultedSpec = makeSpec({
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 12_000,
+      oceanFraction: 0.35,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.15 },
+    });
+    const oneillBasaltSpec = makeSpec({
+      generator: 'basalt-columns-v1',
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 12_000,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.15 },
+    });
+    const airlessSpec = makeSpec({
+      generator: 'basalt-columns-v1',
+      atmosphere: { density: 0, tintRGB: [0.6, 0.8, 1], haze: 0 },
+    });
+    const wreckedSpec = makeSpec({
+      generator: 'basalt-columns-v1',
+      condition: 'wrecked',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+
+    // 1. Mode mapping across curated basalt/obsidian generators (case/whitespace tolerant) and non-steppe generators.
+    expect(resolveObsidianSteppeMode(basaltSpec)).toBe('basalt-harp');
+    expect(resolveObsidianSteppeMode(obsidianSpec)).toBe('obsidian-plain');
+    expect(resolveObsidianSteppeMode({ generator: '  SEA-STACKS-V1 ' })).toBe('sea-stack');
+    expect(resolveObsidianSteppeMode({ generator: 'mesa-buttes-v1' })).toBe('mesa-rim');
+    expect(resolveObsidianSteppeMode({ generator: 'badlands-hoodoos-v1' })).toBe('mesa-rim');
+    expect(resolveObsidianSteppeMode({ generator: 'redwood-calderas-v1' })).toBeNull();
+    expect(resolveObsidianSteppeMode(null)).toBeNull();
+
+    // 2. O'Neill Option B glass skylight bays (both defaulted `oneill-banded-v1` and banded `basalt-columns-v1`) enforce exact 0.0000 silence.
+    const defaultedGlassSample = buildObsidianSteppeSample({
+      spec: oneillDefaultedSpec,
+      pos: { ts0: 0, s: 2_500, u: 0, h: 4 },
+      groundH: 4,
+      aglM: 2,
+      heightM: 6,
+      daylight: 0.3,
+      windSpeedMps: 12,
+      gain: AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const defaultedGlassStatus = resolveAudioDirectorObsidianSteppeStatus(
+      true,
+      defaultedGlassSample,
+    );
+    expect(defaultedGlassStatus.inOptionBWindow).toBe(true);
+    expect(defaultedGlassStatus.optionBSilent).toBe(true);
+    expect(defaultedGlassStatus.steppePresence).toBe(0);
+    expect(defaultedGlassStatus.harpLevel).toBe(0);
+    expect(defaultedGlassStatus.humLevel).toBe(0);
+
+    const bandedBasaltGlassSample = buildObsidianSteppeSample({
+      spec: oneillBasaltSpec,
+      pos: { ts0: 0, s: 2_500, u: 0, h: 12 },
+      groundH: 10,
+      aglM: 2,
+      heightM: 12,
+      daylight: 0.3,
+      windSpeedMps: 14,
+      gain: AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const bandedBasaltGlassStatus = resolveAudioDirectorObsidianSteppeStatus(
+      true,
+      bandedBasaltGlassSample,
+    );
+    expect(bandedBasaltGlassStatus.inOptionBWindow).toBe(true);
+    expect(bandedBasaltGlassStatus.optionBSilent).toBe(true);
+    expect(bandedBasaltGlassStatus.harpLevel).toBe(0);
+
+    // Vacuum & wrecked rings enforce exact 0.0000 silence; submerged / high-AGL / deep-cave roll off cleanly.
+    const vacSample = buildObsidianSteppeSample({
+      spec: airlessSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: 12 },
+      groundH: 10,
+      aglM: 2,
+      heightM: 12,
+      daylight: 0.2,
+      windSpeedMps: 12,
+      gain: AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(resolveAudioDirectorObsidianSteppeStatus(true, vacSample).vacuumSilent).toBe(true);
+
+    const wreckedSample = buildObsidianSteppeSample({
+      spec: wreckedSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: 12 },
+      groundH: 10,
+      aglM: 2,
+      heightM: 12,
+      daylight: 0.2,
+      windSpeedMps: 12,
+      gain: AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(resolveAudioDirectorObsidianSteppeStatus(true, wreckedSample).vacuumSilent).toBe(true);
+
+    const submergedSample = buildObsidianSteppeSample({
+      spec: basaltSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: -4 },
+      groundH: -5,
+      aglM: 1,
+      heightM: -4,
+      daylight: 0.4,
+      windSpeedMps: 8,
+      gain: AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(submergedSample.steppePresence).toBe(0);
+
+    // 3. Live controller wiring: lazy unlock -> ambience bus, weather/wind sync, arch-rise column resonance, cave occlusion -> emergence arrival shard clink, reducedMotion, ring swap & fallback.
+    const harness = createFakeApp(basaltSpec);
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {},
+    } as unknown as AudioContext;
+    const director = createAudioDirector({ createContext: () => fakeCtx });
+
+    let fakeNowMs = 1_000;
+    const steppeUpdates: Array<Readonly<ObsidianSteppeSampleInput>> = [];
+    const shardCalls: Array<{ strength: number; pan: number; pitchScale: number }> = [];
+    const columnCalls: Array<{ strength: number; pan: number; pitchScale: number }> = [];
+    let steppeDest: AudioNode | null = null;
+    let steppeResets = 0;
+    let steppeStops = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => fakeNowMs,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: null,
+      startCaveDrip: null,
+      startAuroraChoir: null,
+      startTidalEstuary: null,
+      startRedwoodCanopy: null,
+      startObsidianSteppe: (_ctx, dest, options): ObsidianSteppeHandle => {
+        steppeDest = dest;
+        const cur = mergeObsidianSteppeSample(emptyObsidianSteppeSample(), options.initialSample);
+        let curTargets = computeObsidianSteppeTargets(cur);
+        steppeUpdates.push({ ...cur });
+        return {
+          ready: Promise.resolve(),
+          get sample() {
+            return cur;
+          },
+          get targets() {
+            return curTargets;
+          },
+          setSample(patch) {
+            if (patch) {
+              mergeObsidianSteppeSample(cur, patch);
+              curTargets = computeObsidianSteppeTargets(cur);
+              steppeUpdates.push({ ...cur });
+            }
+            return curTargets;
+          },
+          triggerShardClink(strength = 0.72, pan = 0, pitchScale = 1) {
+            shardCalls.push({ strength, pan, pitchScale });
+          },
+          triggerColumnResonance(strength = 0.74, pan = 0, pitchScale = 1) {
+            columnCalls.push({ strength, pan, pitchScale });
+          },
+          reset() {
+            steppeResets += 1;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeVoices: 0,
+            shardCount: shardCalls.length,
+            columnCount: columnCalls.length,
+            harpEnv: 0,
+            humEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            steppeStops += 1;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.obsidianSteppe).toBeNull();
+    expect(ctrl.getStatus().obsidianSteppe.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.obsidianSteppe).not.toBeNull();
+    expect(steppeDest).toBe(director.categoryInput('ambience'));
+    expect(ctrl.getStatus().obsidianSteppe.active).toBe(true);
+    expect(ctrl.getStatus().obsidianSteppe.mode).toBe('basalt-harp');
+    expect(ctrl.getStatus().obsidianSteppe.steppePresence).toBeGreaterThan(0.8);
+
+    // Live weather wind updates modulate basalt wind-harps & sub-hum.
+    winTarget.emit('arcward:weather', {
+      windSpeedMps: 16,
+      stormIntensity: 0.4,
+      precipKind: 'rain',
+    });
+    expect(ctrl.getStatus().obsidianSteppe.windSpeedMps).toBe(16);
+    expect(ctrl.getStatus().obsidianSteppe.harpLevel).toBeGreaterThan(0);
+    expect(ctrl.getStatus().obsidianSteppe.humLevel).toBeGreaterThan(0);
+
+    // Earned arch-rise bloom inside active basalt steppe triggers column resonance!
+    expect(ctrl.triggerBloom('arch-rise')).toBe(true);
+    expect(columnCalls.length).toBe(1);
+
+    // Entering an underground cave damps steppe presence; emerging back onto basalt columns fires arrival shard clink!
+    docTarget.emit('arcward:underground-cave-acoustics', {
+      enclosure: 0.95,
+      depthBelowM: 40,
+      dripActivity: 0.8,
+      caveTheme: 'lava-tube',
+    });
+    expect(ctrl.getStatus().obsidianSteppe.steppePresence).toBeLessThan(0.2);
+
+    fakeNowMs += AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS + 1_000;
+    docTarget.emit('arcward:underground-cave-acoustics', {
+      enclosure: 0,
+      depthBelowM: 0,
+      dripActivity: 0,
+    });
+    expect(ctrl.getStatus().obsidianSteppe.steppePresence).toBeGreaterThan(0.8);
+    expect(shardCalls.length).toBe(1);
+
+    // Reduced-motion a11y event propagates immediately to obsidianSteppe.
+    docTarget.emit(AUDIO_A11Y_CHANGE_EVENT, { reducedMotion: true });
+    expect(steppeUpdates[steppeUpdates.length - 1]?.reducedMotion).toBe(true);
+
+    // Ring swap resets cleanly and switches to airless vacuum silence.
+    harness.swapRing(airlessSpec);
+    expect(steppeResets).toBe(1);
+    expect(ctrl.getStatus().obsidianSteppe.vacuumSilent).toBe(true);
+    expect(ctrl.getStatus().obsidianSteppe.harpLevel).toBe(0);
+
+    ctrl.stop();
+    expect(steppeStops).toBe(1);
+    expect(ctrl.obsidianSteppe).toBeNull();
+    expect(ctrl.getStatus().obsidianSteppe.active).toBe(false);
+
+    // Rejected AudioWorklet ready falls back gracefully (microtask flush, zero setTimeout).
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: null,
+      startCaveDrip: null,
+      startAuroraChoir: null,
+      startTidalEstuary: null,
+      startRedwoodCanopy: null,
+      startObsidianSteppe: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptyObsidianSteppeSample(),
+        targets: computeObsidianSteppeTargets(emptyObsidianSteppeSample()),
+        setSample: () => computeObsidianSteppeTargets(emptyObsidianSteppeSample()),
+        triggerShardClink() {},
+        triggerColumnResonance() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeVoices: 0,
+          shardCount: 0,
+          columnCount: 0,
+          harpEnv: 0,
+          humEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fallbackCtrl.obsidianSteppe).toBeNull();
+    expect(fallbackCtrl.getStatus().obsidianSteppe.active).toBe(false);
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live M3 coral-lagoon (21st worklet) into ambience bus on unlock, enforces Option B glass-bay & vacuum/wrecked silence, fires dawn/arch-rise reef bubble & arrival shrimp snap, obeys reducedMotion & falls back cleanly', async () => {
+    const atollSpec = makeSpec({
+      generator: 'coral-atoll-v1',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+    const biolumSpec = makeSpec({
+      generator: 'bioluminescent-fjords-v1',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.15 },
+    });
+    const oneillDefaultedSpec = makeSpec({
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 12_000,
+      oceanFraction: 0.35,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.15 },
+    });
+    const oneillAtollSpec = makeSpec({
+      generator: 'coral-atoll-v1',
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 12_000,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.15 },
+    });
+    const airlessSpec = makeSpec({
+      generator: 'coral-atoll-v1',
+      atmosphere: { density: 0, tintRGB: [0.6, 0.8, 1], haze: 0 },
+    });
+    const wreckedSpec = makeSpec({
+      generator: 'coral-atoll-v1',
+      condition: 'wrecked',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+
+    // 1. Mode mapping across curated reef/lagoon generators (case/whitespace tolerant) and non-reef generators.
+    expect(resolveCoralLagoonMode(atollSpec)).toBe('atoll-reef');
+    expect(resolveCoralLagoonMode(biolumSpec)).toBe('biolum-shoal');
+    expect(resolveCoralLagoonMode({ generator: '  ARCHIPELAGO-V1 ' })).toBe('tide-pool');
+    expect(resolveCoralLagoonMode({ generator: 'sea-stacks-v1' })).toBe('kelp-cove');
+    expect(resolveCoralLagoonMode({ generator: 'desert-dunes-v1' })).toBeNull();
+    expect(resolveCoralLagoonMode(null)).toBeNull();
+
+    // 2. O'Neill Option B glass skylight bays (both defaulted `oneill-banded-v1` and banded `coral-atoll-v1`) enforce exact 0.0000 silence.
+    const defaultedGlassSample = buildCoralLagoonSample({
+      spec: oneillDefaultedSpec,
+      pos: { ts0: 0, s: 2_500, u: 0, h: 4 },
+      groundH: 4,
+      aglM: 2,
+      heightM: 6,
+      daylight: 0.3,
+      windSpeedMps: 10,
+      gain: AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const defaultedGlassStatus = resolveAudioDirectorCoralLagoonStatus(true, defaultedGlassSample);
+    expect(defaultedGlassStatus.inOptionBWindow).toBe(true);
+    expect(defaultedGlassStatus.optionBSilent).toBe(true);
+    expect(defaultedGlassStatus.lagoonPresence).toBe(0);
+    expect(defaultedGlassStatus.surfLevel).toBe(0);
+    expect(defaultedGlassStatus.swellLevel).toBe(0);
+
+    const bandedAtollGlassSample = buildCoralLagoonSample({
+      spec: oneillAtollSpec,
+      pos: { ts0: 0, s: 2_500, u: 0, h: 4 },
+      groundH: 2,
+      aglM: 2,
+      heightM: 4,
+      daylight: 0.3,
+      windSpeedMps: 12,
+      gain: AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const bandedAtollGlassStatus = resolveAudioDirectorCoralLagoonStatus(
+      true,
+      bandedAtollGlassSample,
+    );
+    expect(bandedAtollGlassStatus.inOptionBWindow).toBe(true);
+    expect(bandedAtollGlassStatus.optionBSilent).toBe(true);
+    expect(bandedAtollGlassStatus.surfLevel).toBe(0);
+
+    // Vacuum & wrecked rings enforce exact 0.0000 silence; deep underwater / high AGL roll off cleanly.
+    const vacSample = buildCoralLagoonSample({
+      spec: airlessSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: 4 },
+      groundH: 2,
+      aglM: 2,
+      heightM: 4,
+      daylight: 0.25,
+      windSpeedMps: 10,
+      gain: AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(resolveAudioDirectorCoralLagoonStatus(true, vacSample).vacuumSilent).toBe(true);
+
+    const wreckedSample = buildCoralLagoonSample({
+      spec: wreckedSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: 4 },
+      groundH: 2,
+      aglM: 2,
+      heightM: 4,
+      daylight: 0.25,
+      windSpeedMps: 10,
+      gain: AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(resolveAudioDirectorCoralLagoonStatus(true, wreckedSample).vacuumSilent).toBe(true);
+
+    const deepSubmergedSample = buildCoralLagoonSample({
+      spec: atollSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: -6 },
+      groundH: -8,
+      aglM: 2,
+      heightM: -6,
+      daylight: 0.4,
+      windSpeedMps: 8,
+      gain: AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(deepSubmergedSample.lagoonPresence).toBe(0);
+
+    const highAglSample = buildCoralLagoonSample({
+      spec: atollSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: 400 },
+      groundH: 2,
+      aglM: 398,
+      heightM: 400,
+      daylight: 0.4,
+      windSpeedMps: 8,
+      gain: AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(highAglSample.lagoonPresence).toBe(0);
+
+    // 3. Live controller wiring: lazy unlock -> ambience bus, weather/wind sync, dawn reef bubble, cave occlusion -> emergence arrival shrimp snap, reducedMotion, ring swap & fallback.
+    const harness = createFakeApp(atollSpec);
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {},
+    } as unknown as AudioContext;
+    const director = createAudioDirector({ createContext: () => fakeCtx });
+
+    let fakeNowMs = 1_000;
+    const lagoonUpdates: Array<Readonly<CoralLagoonSampleInput>> = [];
+    const shrimpCalls: Array<{ strength?: number; pan?: number; pitchScale?: number }> = [];
+    const bubbleCalls: Array<{ strength?: number; pan?: number; pitchScale?: number }> = [];
+    let lagoonResets = 0;
+    let lagoonStops = 0;
+    let lagoonDest: AudioNode | null = null;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      nowMs: () => fakeNowMs,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: null,
+      startCaveDrip: null,
+      startAuroraChoir: null,
+      startTidalEstuary: null,
+      startRedwoodCanopy: null,
+      startObsidianSteppe: null,
+      startCoralLagoon: (_ctx, destination, options): CoralLagoonHandle => {
+        lagoonDest = destination;
+        const state = mergeCoralLagoonSample(emptyCoralLagoonSample(), options.initialSample);
+        let targets = computeCoralLagoonTargets(state);
+        lagoonUpdates.push({ ...state });
+        return {
+          ready: Promise.resolve(),
+          get sample() {
+            return { ...state };
+          },
+          get targets() {
+            return targets;
+          },
+          setSample(patch) {
+            mergeCoralLagoonSample(state, patch);
+            targets = computeCoralLagoonTargets(state);
+            lagoonUpdates.push({ ...state });
+            return targets;
+          },
+          triggerShrimpSnap(strength, pan, pitchScale) {
+            shrimpCalls.push({ strength, pan, pitchScale });
+          },
+          triggerReefBubble(strength, pan, pitchScale) {
+            bubbleCalls.push({ strength, pan, pitchScale });
+          },
+          reset() {
+            lagoonResets += 1;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeVoices: 0,
+            shrimpCount: shrimpCalls.length,
+            bubbleCount: bubbleCalls.length,
+            surfEnv: 0,
+            swellEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            lagoonStops += 1;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.coralLagoon).toBeNull();
+    expect(ctrl.getStatus().coralLagoon.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.coralLagoon).not.toBeNull();
+    expect(lagoonDest).toBe(director.categoryInput('ambience'));
+    expect(ctrl.getStatus().coralLagoon.active).toBe(true);
+    expect(ctrl.getStatus().coralLagoon.mode).toBe('atoll-reef');
+    expect(ctrl.getStatus().coralLagoon.lagoonPresence).toBeGreaterThan(0.8);
+
+    // Live weather wind updates modulate shallow reef surf & swell.
+    winTarget.emit('arcward:weather', {
+      windSpeedMps: 14,
+      stormIntensity: 0.3,
+      precipKind: 'rain',
+    });
+    expect(ctrl.getStatus().coralLagoon.windSpeedMps).toBe(14);
+    expect(ctrl.getStatus().coralLagoon.surfLevel).toBeGreaterThan(0);
+    expect(ctrl.getStatus().coralLagoon.swellLevel).toBeGreaterThan(0);
+
+    // Earned dawn bloom inside active coral lagoon triggers a rising reef bubble pop!
+    expect(ctrl.triggerBloom('dawn')).toBe(true);
+    expect(bubbleCalls.length).toBe(1);
+
+    // Entering an underground cave damps lagoon presence; emerging back onto the reef fires arrival shrimp snap!
+    docTarget.emit('arcward:underground-cave-acoustics', {
+      enclosure: 0.95,
+      depthBelowM: 40,
+      dripActivity: 0.8,
+      caveTheme: 'karst-grotto',
+    });
+    expect(ctrl.getStatus().coralLagoon.lagoonPresence).toBeLessThan(0.2);
+
+    fakeNowMs += AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS + 1_000;
+    docTarget.emit('arcward:underground-cave-acoustics', {
+      enclosure: 0,
+      depthBelowM: 0,
+      dripActivity: 0,
+    });
+    expect(ctrl.getStatus().coralLagoon.lagoonPresence).toBeGreaterThan(0.8);
+    expect(shrimpCalls.length).toBe(1);
+
+    // Reduced-motion a11y event propagates immediately to coralLagoon.
+    docTarget.emit(AUDIO_A11Y_CHANGE_EVENT, { reducedMotion: true });
+    expect(lagoonUpdates[lagoonUpdates.length - 1]?.reducedMotion).toBe(true);
+
+    // Ring swap resets cleanly and switches to airless vacuum silence.
+    harness.swapRing(airlessSpec);
+    expect(lagoonResets).toBe(1);
+    expect(ctrl.getStatus().coralLagoon.vacuumSilent).toBe(true);
+    expect(ctrl.getStatus().coralLagoon.surfLevel).toBe(0);
+
+    ctrl.stop();
+    expect(lagoonStops).toBe(1);
+    expect(ctrl.coralLagoon).toBeNull();
+    expect(ctrl.getStatus().coralLagoon.active).toBe(false);
+
+    // Rejected AudioWorklet ready falls back gracefully (microtask flush, zero setTimeout).
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: null,
+      startCaveDrip: null,
+      startAuroraChoir: null,
+      startTidalEstuary: null,
+      startRedwoodCanopy: null,
+      startObsidianSteppe: null,
+      startCoralLagoon: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptyCoralLagoonSample(),
+        targets: computeCoralLagoonTargets(emptyCoralLagoonSample()),
+        setSample: () => computeCoralLagoonTargets(emptyCoralLagoonSample()),
+        triggerShrimpSnap() {},
+        triggerReefBubble() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeVoices: 0,
+          shrimpCount: 0,
+          bubbleCount: 0,
+          surfEnv: 0,
+          swellEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fallbackCtrl.coralLagoon).toBeNull();
+    expect(fallbackCtrl.getStatus().coralLagoon.active).toBe(false);
     fallbackCtrl.stop();
     director.dispose();
   });

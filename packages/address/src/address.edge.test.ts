@@ -319,4 +319,104 @@ describe('review edge cases', () => {
       }),
     ).toBe('/r/x?ends=caps');
   });
+
+  it('parses protocol-relative /r/ and /w/ origins, bounds formatAddress sector/look/arrays, and fast-rejects huge sectors', () => {
+    const protoRel = ok(
+      '//arcward.app/r/island-three/tavu-mirel/12.5,-4?ends=caps&bands=6&gen=oneill-banded-v1#spot',
+    );
+    expect(formatAddress(protoRel)).toBe(
+      '/r/island-three/tavu-mirel/12.5,-4?gen=oneill-banded-v1&ends=caps&bands=6',
+    );
+    expect(formatAddress(ok('//arcward.app/w/island-three?ends=caps&bands=12'))).toBe(
+      '/w/island-three?ends=caps&bands=12',
+    );
+    // Double-slash inside path still fails as empty segment.
+    expect(parseAddress('/r//tavu-mirel')).toEqual({ error: 'empty path segment' });
+
+    expect(
+      formatAddress({
+        ring: 'x',
+        sector: 'a'.repeat(80),
+        x: 1,
+        y: 2,
+        look: [10, 20, 30] as unknown as [number, number],
+        overrides: [] as unknown as WorldAddress['overrides'],
+        flags: [],
+      }),
+    ).toBe('/r/x');
+
+    const arr = Object.assign([], { ring: 'x', shared: true }) as unknown as WorldAddress;
+    expect(isSharedAddress(arr)).toBe(false);
+    expect(() => formatAddress(arr)).toThrow(RangeError);
+    expect(() => toSharedAddress(arr)).toThrow(RangeError);
+    expect(() => toUntouchedAddress(arr)).toThrow(RangeError);
+    expect(() => toggleSharedAddress(arr)).toThrow(RangeError);
+
+    expect(decodeSector(`${'ba'.repeat(1000)}-${'ba'.repeat(1000)}`)).toBeNull();
+    expect(wordToNumber('ba'.repeat(1000), 4)).toBeNull();
+  });
+
+  it('rejects non-http(s) URL schemes, C1/percent-encoded control chars, prototype-inherited fields, and throwing RNG', () => {
+    // Non-http(s) schemes must NOT be stripped as valid origins
+    for (const badScheme of [
+      'javascript://arcward.app/r/amber-hollow',
+      'file:///r/amber-hollow',
+      'file://localhost/r/amber-hollow',
+      'data://text/r/amber-hollow',
+      'ftp://arcward.app/r/amber-hollow',
+      'http:///r/amber-hollow',
+    ]) {
+      expect(parseAddress(badScheme)).toHaveProperty('error');
+    }
+    expect(ok('http://arcward.app/r/amber-hollow').ring).toBe('amber-hollow');
+    expect(ok('https://arcward.app/w/amber-hollow').shared).toBe(true);
+
+    // C1 control chars and percent-encoded C0/DEL/C1 control chars in path segments
+    expect(parseAddress('/r/amber\u0085hollow')).toHaveProperty('error');
+    expect(parseAddress('/r/amber\u009bhollow')).toHaveProperty('error');
+    expect(parseAddress('/r/amber%00hollow')).toHaveProperty('error');
+    expect(parseAddress('/r/amber%0ahollow')).toHaveProperty('error');
+    expect(parseAddress('/r/amber%7fhollow')).toHaveProperty('error');
+    expect(parseAddress('/r/amber%c2%85hollow')).toHaveProperty('error');
+    expect(parseAddress('/r/amber/tavu-mirel%00')).toHaveProperty('error');
+    expect(parseAddress('/r/amber/tavu-mirel/1,2%0a')).toHaveProperty('error');
+
+    // Prototype-inherited address & override properties must never leak into canonical links
+    const inheritedOverrides = Object.create({
+      ringClass: 'great',
+      radiusM: 500_000,
+      ends: 'caps',
+      bands: 6,
+    }) as WorldAddress['overrides'];
+    const inheritedAddr = Object.assign(
+      Object.create({
+        shared: true,
+        sector: 'tavu-mirel',
+        x: 1,
+        y: 2,
+        t: 0.5,
+        look: [90, 10],
+        alt: 50,
+        gen: '2',
+        flags: ['hud'],
+      }),
+      {
+        ring: 'amber-hollow',
+        overrides: inheritedOverrides,
+      },
+    ) as WorldAddress;
+    expect(formatAddress(inheritedAddr)).toBe('/r/amber-hollow');
+    expect(isSharedAddress(inheritedAddr)).toBe(false);
+    expect(toggleSharedAddress(inheritedAddr).shared).toBe(true);
+    expect(() => formatAddress(Object.create({ ring: 'amber-hollow' }) as WorldAddress)).toThrow(
+      RangeError,
+    );
+
+    // Throwing RNG falls back cleanly in randomRingName
+    expect(
+      randomRingName(() => {
+        throw new Error('rng failed');
+      }),
+    ).toBe('baba-baba');
+  });
 });

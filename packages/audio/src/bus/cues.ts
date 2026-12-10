@@ -22,7 +22,7 @@ function stripControlChars(raw: string): string {
   let out = '';
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) {
+    if (code >= 0x20 && (code < 0x7f || code >= 0xa0)) {
       out += raw[i];
     } else if (code === 0x09 || code === 0x0a || code === 0x0d) {
       out += ' ';
@@ -42,18 +42,25 @@ function sanitizeCaption(raw: unknown): string {
 function normalizeBearingDeg(raw: number | null | undefined): number | null {
   if (raw === null || raw === undefined || !Number.isFinite(raw)) return null;
   const mod = ((raw % 360) + 360) % 360;
-  return Math.round(mod * 10) / 10;
+  const rounded = Math.round(mod * 10) / 10;
+  return rounded >= 360 || rounded === 0 ? 0 : rounded;
 }
 
 function sanitizeDistM(raw: number | null | undefined): number | null {
   if (raw === null || raw === undefined || !Number.isFinite(raw) || raw < 0) return null;
-  return Math.round(raw * 10) / 10;
+  const rounded = Math.round(raw * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
 }
 
 function cloneValidPos(raw: RingPos | null | undefined): RingPos | null {
   if (
     !raw ||
     typeof raw !== 'object' ||
+    Array.isArray(raw) ||
+    !Object.hasOwn(raw, 'ts0') ||
+    !Object.hasOwn(raw, 's') ||
+    !Object.hasOwn(raw, 'u') ||
+    !Object.hasOwn(raw, 'h') ||
     !Number.isFinite(raw.ts0) ||
     !Number.isFinite(raw.s) ||
     !Number.isFinite(raw.u) ||
@@ -76,14 +83,18 @@ export class AcousticCueBus {
   #buffer: AcousticCue[] = [];
   #nextSeq = 1;
 
-  constructor(opts: AcousticCueBusOptions = {}) {
-    this.#nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : () => Date.now();
-    const rawHist = opts.maxHistory;
+  constructor(opts?: AcousticCueBusOptions | null) {
+    const safeOpts: AcousticCueBusOptions =
+      opts !== null && opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+        ? opts
+        : {};
+    this.#nowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
+    const rawHist = safeOpts.maxHistory;
     this.#maxHistory =
       rawHist !== undefined && Number.isFinite(rawHist)
         ? Math.max(MIN_CUE_HISTORY, Math.min(MAX_CUE_HISTORY, Math.floor(rawHist)))
         : DEFAULT_CUE_HISTORY;
-    const rawTtl = opts.defaultTtlMs;
+    const rawTtl = safeOpts.defaultTtlMs;
     this.#defaultTtlMs =
       rawTtl !== undefined && Number.isFinite(rawTtl)
         ? Math.max(MIN_CUE_TTL_MS, Math.min(MAX_CUE_TTL_MS, Math.floor(rawTtl)))
@@ -92,13 +103,20 @@ export class AcousticCueBus {
 
   /** Emits a validated `AcousticCue`, appends to the bounded ring buffer, and notifies subscribers. */
   emit(input: AcousticCueInput): AcousticCue | null {
-    if (!input || typeof input !== 'object' || !isAcousticCueKind(input.kind)) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return null;
     }
-    const caption = sanitizeCaption(input.caption);
+    const raw = input as unknown as Record<string, unknown>;
+    const kind = Object.hasOwn(raw, 'kind') ? raw.kind : undefined;
+    if (!isAcousticCueKind(kind)) {
+      return null;
+    }
+    const caption = sanitizeCaption(Object.hasOwn(raw, 'caption') ? raw.caption : undefined);
     if (!caption) return null;
 
-    const intensityRaw = Number.isFinite(input.intensity) ? input.intensity : 0;
+    const rawIntensity = Object.hasOwn(raw, 'intensity') ? raw.intensity : undefined;
+    const intensityRaw =
+      typeof rawIntensity === 'number' && Number.isFinite(rawIntensity) ? rawIntensity : 0;
     const intensity = Math.round(Math.max(0, Math.min(1, intensityRaw)) * 1_000) / 1_000;
     if (intensity <= 0) return null;
 
@@ -110,24 +128,34 @@ export class AcousticCueBus {
       now = 0;
     }
 
+    const rawTtl = Object.hasOwn(raw, 'ttlMs') ? raw.ttlMs : undefined;
     const ttlMs =
-      input.ttlMs !== undefined && Number.isFinite(input.ttlMs)
-        ? Math.max(MIN_CUE_TTL_MS, Math.min(MAX_CUE_TTL_MS, Math.floor(input.ttlMs)))
+      typeof rawTtl === 'number' && Number.isFinite(rawTtl)
+        ? Math.max(MIN_CUE_TTL_MS, Math.min(MAX_CUE_TTL_MS, Math.floor(rawTtl)))
         : this.#defaultTtlMs;
 
     const seq = this.#nextSeq++;
-    const rawId = typeof input.id === 'string' ? stripControlChars(input.id).slice(0, 64) : '';
-    const id = rawId || `${input.kind}:${seq}`;
+    const ownId = Object.hasOwn(raw, 'id') ? raw.id : undefined;
+    const rawId = typeof ownId === 'string' ? stripControlChars(ownId).slice(0, 64) : '';
+    const id = rawId || `${kind}:${seq}`;
+
+    const ownBearing = Object.hasOwn(raw, 'bearingDeg')
+      ? (raw.bearingDeg as number | null | undefined)
+      : undefined;
+    const ownDist = Object.hasOwn(raw, 'distM')
+      ? (raw.distM as number | null | undefined)
+      : undefined;
+    const ownPos = Object.hasOwn(raw, 'pos') ? (raw.pos as RingPos | null | undefined) : undefined;
 
     const cue: AcousticCue = {
       id,
       seq,
-      kind: input.kind,
+      kind,
       caption,
       intensity,
-      bearingDeg: normalizeBearingDeg(input.bearingDeg),
-      distM: sanitizeDistM(input.distM),
-      pos: cloneValidPos(input.pos),
+      bearingDeg: normalizeBearingDeg(ownBearing),
+      distM: sanitizeDistM(ownDist),
+      pos: cloneValidPos(ownPos),
       timestampMs: now,
       expiresAtMs: now + ttlMs,
     };
@@ -144,7 +172,10 @@ export class AcousticCueBus {
       this.#buffer.splice(0, this.#buffer.length - this.#maxHistory);
     }
 
-    for (const listener of this.#listeners) {
+    const listeners = Array.from(this.#listeners);
+    for (let i = 0; i < listeners.length; i++) {
+      const listener = listeners[i];
+      if (!listener) continue;
       try {
         listener(cue);
       } catch {
@@ -167,7 +198,7 @@ export class AcousticCueBus {
    * Returns non-expired cues at `nowMs` sorted by descending intensity, then newest `seq`.
    * Suitable for both live directional WCAG captions and `observeSurroundings` agent radar.
    */
-  activeCues(nowMs?: number, query: ActiveCueQuery = {}): AcousticCue[] {
+  activeCues(nowMs?: number, query?: ActiveCueQuery | null): AcousticCue[] {
     let now = nowMs;
     if (now === undefined || !Number.isFinite(now)) {
       try {
@@ -178,15 +209,23 @@ export class AcousticCueBus {
       }
     }
 
+    const safeQuery: ActiveCueQuery =
+      query !== null && query !== undefined && typeof query === 'object' && !Array.isArray(query)
+        ? query
+        : {};
     const minIntensity =
-      query.minIntensity !== undefined && Number.isFinite(query.minIntensity)
-        ? Math.max(0, query.minIntensity)
+      safeQuery.minIntensity !== undefined && Number.isFinite(safeQuery.minIntensity)
+        ? Math.max(0, safeQuery.minIntensity)
         : 0;
     const kindFilter =
-      Array.isArray(query.kinds) && query.kinds.length > 0 ? new Set<string>(query.kinds) : null;
+      Array.isArray(safeQuery.kinds) && safeQuery.kinds.length > 0
+        ? new Set<string>(safeQuery.kinds)
+        : null;
     const maxCount =
-      query.maxCount !== undefined && Number.isFinite(query.maxCount) && query.maxCount > 0
-        ? Math.floor(query.maxCount)
+      safeQuery.maxCount !== undefined &&
+      Number.isFinite(safeQuery.maxCount) &&
+      safeQuery.maxCount > 0
+        ? Math.floor(safeQuery.maxCount)
         : this.#maxHistory;
 
     const out: AcousticCue[] = [];

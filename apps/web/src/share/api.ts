@@ -15,8 +15,10 @@ export function createShareActionsUiApi(app: App): ShareActionsUiBinding {
   let disposed = false;
   const cleanups: Array<() => void> = [];
   let liveActivated = false;
+  let activating: Promise<void> | null = null;
 
   const registerCleanup = (fn: () => void) => {
+    if (typeof fn !== 'function') return;
     if (disposed) {
       try {
         fn();
@@ -35,15 +37,39 @@ export function createShareActionsUiApi(app: App): ShareActionsUiBinding {
         return mod.captureAndShareScreenshot(app, address);
       },
       async shareLiveLocation(address: WorldAddress): Promise<ShareLiveLocationResult> {
-        const mod = await import('./actions.ts');
-        const result = await mod.activateAndShareLiveLocation(app, address, {
-          alreadyActivated: liveActivated,
-          onActivated(cleanup) {
-            liveActivated = true;
-            registerCleanup(cleanup);
-          },
-        });
-        return result;
+        // Serialize concurrent clicks so rapid double/triple clicks never spawn
+        // duplicate `/w/` shared-world & live-presence WebSocket sessions.
+        while (activating) {
+          await activating;
+        }
+        let releaseActivation: (() => void) | null = null;
+        let myActivation: Promise<void> | null = null;
+        if (!liveActivated && !disposed) {
+          myActivation = new Promise<void>((resolve) => {
+            releaseActivation = resolve;
+          });
+          activating = myActivation;
+        }
+        const finishActivation = () => {
+          if (myActivation && activating === myActivation) {
+            activating = null;
+          }
+          releaseActivation?.();
+          releaseActivation = null;
+        };
+        try {
+          const mod = await import('./actions.ts');
+          return await mod.activateAndShareLiveLocation(app, address, {
+            alreadyActivated: liveActivated || disposed,
+            onActivated(cleanup) {
+              if (!disposed) liveActivated = true;
+              registerCleanup(cleanup);
+              finishActivation();
+            },
+          });
+        } finally {
+          finishActivation();
+        }
       },
     },
     dispose() {

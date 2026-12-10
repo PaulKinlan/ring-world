@@ -24,6 +24,9 @@ import {
   type CaveDripHandle,
   type CaveDripSample,
   type CaveDripTargets,
+  type CoralLagoonHandle,
+  type CoralLagoonSample,
+  type CoralLagoonTargets,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
   type CylinderResonanceTargets,
@@ -42,7 +45,13 @@ import {
   habitatProfileFromRing,
   type MusicBloomKind,
   type MusicCaptionEvent,
+  type ObsidianSteppeHandle,
+  type ObsidianSteppeSample,
+  type ObsidianSteppeTargets,
   type PrecipitationKind,
+  type RedwoodCanopyHandle,
+  type RedwoodCanopySample,
+  type RedwoodCanopyTargets,
   type ShelterHearthHandle,
   type ShelterHearthSample,
   type ShelterHearthTargets,
@@ -56,10 +65,13 @@ import {
   type StartBiomeAmbienceOptions,
   type StartBuildersGateOptions,
   type StartCaveDripOptions,
+  type StartCoralLagoonOptions,
   type StartCylinderResonanceOptions,
   type StartDesertCanyonOptions,
   type StartExcavationBedOptions,
   type StartHabitatAcousticsOptions,
+  type StartObsidianSteppeOptions,
+  type StartRedwoodCanopyOptions,
   type StartShelterHearthOptions,
   type StartSoaringWindOptions,
   type StartStormFrontAudioOptions,
@@ -75,10 +87,13 @@ import {
   startBiomeAmbience,
   startBuildersGate,
   startCaveDrip,
+  startCoralLagoon,
   startCylinderResonance,
   startDesertCanyon,
   startExcavationBed,
   startHabitatAcoustics,
+  startObsidianSteppe,
+  startRedwoodCanopy,
   startShelterHearth,
   startSoaringWind,
   startStormFrontAudio,
@@ -130,6 +145,8 @@ import {
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
   AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
   AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN,
+  AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+  AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_DESERT_BASE_GAIN,
   AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
@@ -138,7 +155,11 @@ import {
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
+  AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS,
+  AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
+  AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
+  AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS,
   AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
   AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
   AUDIO_DIRECTOR_STATUS_EVENT,
@@ -159,9 +180,12 @@ import {
   buildBiomeAmbienceSample,
   buildBuildersGateSample,
   buildCaveDripSample,
+  buildCoralLagoonSample,
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
   buildExcavationBedSample,
+  buildObsidianSteppeSample,
+  buildRedwoodCanopySample,
   buildShelterHearthSample,
   buildSoaringWindSample,
   buildTidalEstuarySample,
@@ -182,11 +206,14 @@ import {
   resolveAudioDirectorBiomeStatus,
   resolveAudioDirectorBuildersGateStatus,
   resolveAudioDirectorCaveDripStatus,
+  resolveAudioDirectorCoralLagoonStatus,
   resolveAudioDirectorCylinderStatus,
   resolveAudioDirectorDesertStatus,
   resolveAudioDirectorExcavationStatus,
   resolveAudioDirectorGlacierStatus,
   resolveAudioDirectorMaglevStatus,
+  resolveAudioDirectorObsidianSteppeStatus,
+  resolveAudioDirectorRedwoodCanopyStatus,
   resolveAudioDirectorShelterStatus,
   resolveAudioDirectorSoaringWindStatus,
   resolveAudioDirectorTidalEstuaryStatus,
@@ -429,6 +456,30 @@ export interface AttachAudioDirectorOptions {
         options: StartTidalEstuaryOptions,
       ) => TidalEstuaryHandle)
     | null;
+  /** Optional injected `startRedwoodCanopy` factory (defaults to `@arcward/audio` `startRedwoodCanopy`). */
+  readonly startRedwoodCanopy?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartRedwoodCanopyOptions,
+      ) => RedwoodCanopyHandle)
+    | null;
+  /** Optional injected `startObsidianSteppe` factory (defaults to `@arcward/audio` `startObsidianSteppe`). */
+  readonly startObsidianSteppe?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartObsidianSteppeOptions,
+      ) => ObsidianSteppeHandle)
+    | null;
+  /** Optional injected `startCoralLagoon` factory (defaults to `@arcward/audio` `startCoralLagoon`). */
+  readonly startCoralLagoon?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartCoralLagoonOptions,
+      ) => CoralLagoonHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -652,6 +703,21 @@ export function attachAudioDirector(
   let lastTidalEstuaryTargets: TidalEstuaryTargets | null = null;
   let prevWetlandPresence = 0;
   let lastTidalBubbleMs = Number.NEGATIVE_INFINITY;
+  let redwoodCanopyHandle: RedwoodCanopyHandle | null = null;
+  let redwoodCanopyActive = false;
+  let lastRedwoodCanopyTargets: RedwoodCanopyTargets | null = null;
+  let prevCanopyDensity = 0;
+  let lastRedwoodDripMs = Number.NEGATIVE_INFINITY;
+  let obsidianSteppeHandle: ObsidianSteppeHandle | null = null;
+  let obsidianSteppeActive = false;
+  let lastObsidianSteppeTargets: ObsidianSteppeTargets | null = null;
+  let prevSteppePresence = 0;
+  let lastObsidianShardMs = Number.NEGATIVE_INFINITY;
+  let coralLagoonHandle: CoralLagoonHandle | null = null;
+  let coralLagoonActive = false;
+  let lastCoralLagoonTargets: CoralLagoonTargets | null = null;
+  let prevLagoonPresence = 0;
+  let lastCoralShrimpMs = Number.NEGATIVE_INFINITY;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -2312,6 +2378,327 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentRedwoodCanopySample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): RedwoodCanopySample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildRedwoodCanopySample({
+      spec: app.spec,
+      pos: lastPos,
+      groundH: lastGroundH,
+      aglM: lastAglM,
+      heightM: lastHeightM,
+      daylight,
+      windSpeedMps: stormWindMps,
+      stormIntensity,
+      caveEnclosure,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncRedwoodCanopyParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !redwoodCanopyHandle) return;
+    const sample = computeCurrentRedwoodCanopySample(prefs);
+    const prev = prevCanopyDensity;
+    prevCanopyDensity = sample.canopyDensity;
+    try {
+      lastRedwoodCanopyTargets = redwoodCanopyHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+    if (
+      prev < 0.35 &&
+      sample.canopyDensity >= 0.55 &&
+      !director.getMixState().muted &&
+      !sample.wrecked &&
+      !sample.inOptionBWindow &&
+      sample.airDensity > 0
+    ) {
+      const now = nowMs();
+      if (Number.isFinite(lastRedwoodDripMs) && now < lastRedwoodDripMs) {
+        lastRedwoodDripMs = now - AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS;
+      }
+      if (now - lastRedwoodDripMs >= AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS) {
+        lastRedwoodDripMs = now;
+        try {
+          redwoodCanopyHandle.triggerNeedleDrip(reducedMotion ? 0.45 : 0.72, 0, 1);
+        } catch {
+          // Isolate drip port errors.
+        }
+      }
+    }
+  };
+
+  const ensureRedwoodCanopyStarted = (): void => {
+    if (disposed || redwoodCanopyHandle || opts.startRedwoodCanopy === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startRedwoodCanopy === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startRedwoodCanopy ?? startRedwoodCanopy;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentRedwoodCanopySample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      redwoodCanopyHandle = created;
+      redwoodCanopyActive = true;
+      lastRedwoodCanopyTargets = created.targets;
+      prevCanopyDensity = initialSample.canopyDensity;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (redwoodCanopyHandle === created) {
+            redwoodCanopyActive = true;
+            syncRedwoodCanopyParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (redwoodCanopyHandle === created) {
+            redwoodCanopyHandle = null;
+            redwoodCanopyActive = false;
+            lastRedwoodCanopyTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      redwoodCanopyHandle = null;
+      redwoodCanopyActive = false;
+      lastRedwoodCanopyTargets = null;
+    }
+  };
+
+  const computeCurrentObsidianSteppeSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): ObsidianSteppeSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildObsidianSteppeSample({
+      spec: app.spec,
+      pos: lastPos,
+      groundH: lastGroundH,
+      aglM: lastAglM,
+      heightM: lastHeightM,
+      daylight,
+      windSpeedMps: stormWindMps,
+      stormIntensity,
+      caveEnclosure,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncObsidianSteppeParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !obsidianSteppeHandle) return;
+    const sample = computeCurrentObsidianSteppeSample(prefs);
+    const prev = prevSteppePresence;
+    prevSteppePresence = sample.steppePresence;
+    try {
+      lastObsidianSteppeTargets = obsidianSteppeHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+    if (
+      prev < 0.35 &&
+      sample.steppePresence >= 0.55 &&
+      !director.getMixState().muted &&
+      !sample.wrecked &&
+      !sample.inOptionBWindow &&
+      sample.airDensity > 0
+    ) {
+      const now = nowMs();
+      if (Number.isFinite(lastObsidianShardMs) && now < lastObsidianShardMs) {
+        lastObsidianShardMs = now - AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS;
+      }
+      if (now - lastObsidianShardMs >= AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS) {
+        lastObsidianShardMs = now;
+        try {
+          obsidianSteppeHandle.triggerShardClink(reducedMotion ? 0.45 : 0.72, 0, 1);
+        } catch {
+          // Isolate shard-clink port errors.
+        }
+      }
+    }
+  };
+
+  const ensureObsidianSteppeStarted = (): void => {
+    if (disposed || obsidianSteppeHandle || opts.startObsidianSteppe === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startObsidianSteppe === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startObsidianSteppe ?? startObsidianSteppe;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentObsidianSteppeSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      obsidianSteppeHandle = created;
+      obsidianSteppeActive = true;
+      lastObsidianSteppeTargets = created.targets;
+      prevSteppePresence = initialSample.steppePresence;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (obsidianSteppeHandle === created) {
+            obsidianSteppeActive = true;
+            syncObsidianSteppeParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (obsidianSteppeHandle === created) {
+            obsidianSteppeHandle = null;
+            obsidianSteppeActive = false;
+            lastObsidianSteppeTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      obsidianSteppeHandle = null;
+      obsidianSteppeActive = false;
+      lastObsidianSteppeTargets = null;
+    }
+  };
+
+  const computeCurrentCoralLagoonSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): CoralLagoonSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildCoralLagoonSample({
+      spec: app.spec,
+      pos: lastPos,
+      groundH: lastGroundH,
+      aglM: lastAglM,
+      heightM: lastHeightM,
+      daylight,
+      windSpeedMps: stormWindMps,
+      stormIntensity,
+      caveEnclosure,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncCoralLagoonParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !coralLagoonHandle) return;
+    const sample = computeCurrentCoralLagoonSample(prefs);
+    const prev = prevLagoonPresence;
+    prevLagoonPresence = sample.lagoonPresence;
+    try {
+      lastCoralLagoonTargets = coralLagoonHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+    if (
+      prev < 0.35 &&
+      sample.lagoonPresence >= 0.55 &&
+      !director.getMixState().muted &&
+      !sample.wrecked &&
+      !sample.inOptionBWindow &&
+      sample.airDensity > 0
+    ) {
+      const now = nowMs();
+      if (Number.isFinite(lastCoralShrimpMs) && now < lastCoralShrimpMs) {
+        lastCoralShrimpMs = now - AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS;
+      }
+      if (now - lastCoralShrimpMs >= AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS) {
+        lastCoralShrimpMs = now;
+        try {
+          coralLagoonHandle.triggerShrimpSnap(reducedMotion ? 0.45 : 0.72, 0, 1);
+        } catch {
+          // Isolate shrimp-snap port errors.
+        }
+      }
+    }
+  };
+
+  const ensureCoralLagoonStarted = (): void => {
+    if (disposed || coralLagoonHandle || opts.startCoralLagoon === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startCoralLagoon === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startCoralLagoon ?? startCoralLagoon;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentCoralLagoonSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      coralLagoonHandle = created;
+      coralLagoonActive = true;
+      lastCoralLagoonTargets = created.targets;
+      prevLagoonPresence = initialSample.lagoonPresence;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (coralLagoonHandle === created) {
+            coralLagoonActive = true;
+            syncCoralLagoonParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (coralLagoonHandle === created) {
+            coralLagoonHandle = null;
+            coralLagoonActive = false;
+            lastCoralLagoonTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      coralLagoonHandle = null;
+      coralLagoonActive = false;
+      lastCoralLagoonTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -2345,6 +2732,9 @@ export function attachAudioDirector(
     syncCaveDripParams(prefs);
     syncAuroraChoirParams(prefs);
     syncTidalEstuaryParams(prefs);
+    syncRedwoodCanopyParams(prefs);
+    syncObsidianSteppeParams(prefs);
+    syncCoralLagoonParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -2459,6 +2849,21 @@ export function attachAudioDirector(
         computeCurrentTidalEstuarySample(),
         lastTidalEstuaryTargets,
       ),
+      redwoodCanopy: resolveAudioDirectorRedwoodCanopyStatus(
+        redwoodCanopyActive && !disposed,
+        computeCurrentRedwoodCanopySample(),
+        lastRedwoodCanopyTargets,
+      ),
+      obsidianSteppe: resolveAudioDirectorObsidianSteppeStatus(
+        obsidianSteppeActive && !disposed,
+        computeCurrentObsidianSteppeSample(),
+        lastObsidianSteppeTargets,
+      ),
+      coralLagoon: resolveAudioDirectorCoralLagoonStatus(
+        coralLagoonActive && !disposed,
+        computeCurrentCoralLagoonSample(),
+        lastCoralLagoonTargets,
+      ),
     };
   };
 
@@ -2508,6 +2913,59 @@ export function attachAudioDirector(
           }
         }
       }
+      if (kind === 'dawn' && redwoodCanopyHandle && !director.getMixState().muted) {
+        const curCanopy = computeCurrentRedwoodCanopySample();
+        if (
+          !curCanopy.wrecked &&
+          !curCanopy.inOptionBWindow &&
+          curCanopy.airDensity > 0 &&
+          curCanopy.canopyDensity >= 0.25
+        ) {
+          try {
+            redwoodCanopyHandle.triggerCanopyCall(reducedMotion ? 0.45 : 0.75, 0, 1);
+          } catch {
+            // Isolate canopy-call port errors.
+          }
+        }
+      }
+      if (
+        (kind === 'arch-rise' || kind === 'overlook') &&
+        obsidianSteppeHandle &&
+        !director.getMixState().muted
+      ) {
+        const curSteppe = computeCurrentObsidianSteppeSample();
+        if (
+          !curSteppe.wrecked &&
+          !curSteppe.inOptionBWindow &&
+          curSteppe.airDensity > 0 &&
+          curSteppe.steppePresence >= 0.25
+        ) {
+          try {
+            obsidianSteppeHandle.triggerColumnResonance(reducedMotion ? 0.45 : 0.74, 0, 1);
+          } catch {
+            // Isolate column-resonance port errors.
+          }
+        }
+      }
+      if (
+        (kind === 'arch-rise' || kind === 'overlook' || kind === 'dawn') &&
+        coralLagoonHandle &&
+        !director.getMixState().muted
+      ) {
+        const curLagoon = computeCurrentCoralLagoonSample();
+        if (
+          !curLagoon.wrecked &&
+          !curLagoon.inOptionBWindow &&
+          curLagoon.airDensity > 0 &&
+          curLagoon.lagoonPresence >= 0.25
+        ) {
+          try {
+            coralLagoonHandle.triggerReefBubble(reducedMotion ? 0.45 : 0.74, 0, 1);
+          } catch {
+            // Isolate reef-bubble port errors.
+          }
+        }
+      }
       emitStatus();
     }
     return fired;
@@ -2537,6 +2995,9 @@ export function attachAudioDirector(
     ensureCaveDripStarted();
     ensureAuroraChoirStarted();
     ensureTidalEstuaryStarted();
+    ensureRedwoodCanopyStarted();
+    ensureObsidianSteppeStarted();
+    ensureCoralLagoonStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -2675,6 +3136,9 @@ export function attachAudioDirector(
       syncMaglevParams();
       syncSoaringWindParams();
       syncTidalEstuaryParams();
+      syncRedwoodCanopyParams();
+      syncObsidianSteppeParams();
+      syncCoralLagoonParams();
     }
   };
 
@@ -2733,6 +3197,9 @@ export function attachAudioDirector(
       syncCaveDripParams();
       syncAuroraChoirParams();
       syncTidalEstuaryParams();
+      syncRedwoodCanopyParams();
+      syncObsidianSteppeParams();
+      syncCoralLagoonParams();
       emitStatus();
     }
   };
@@ -2767,6 +3234,9 @@ export function attachAudioDirector(
       syncCaveDripParams();
       syncAuroraChoirParams();
       syncTidalEstuaryParams();
+      syncRedwoodCanopyParams();
+      syncObsidianSteppeParams();
+      syncCoralLagoonParams();
       emitStatus();
     }
   };
@@ -2810,6 +3280,9 @@ export function attachAudioDirector(
     syncCaveDripParams();
     syncAuroraChoirParams();
     syncTidalEstuaryParams();
+    syncRedwoodCanopyParams();
+    syncObsidianSteppeParams();
+    syncCoralLagoonParams();
     if (!prevFlooded && caveFlooded && caveDripHandle && !director.getMixState().muted) {
       try {
         caveDripHandle.triggerCaveDrip(reducedMotion ? 0.5 : 0.85, 0, 0.9);
@@ -2839,6 +3312,9 @@ export function attachAudioDirector(
         syncCaveDripParams();
         syncAuroraChoirParams();
         syncTidalEstuaryParams();
+        syncRedwoodCanopyParams();
+        syncObsidianSteppeParams();
+        syncCoralLagoonParams();
         emitStatus();
       }
       return;
@@ -2869,6 +3345,9 @@ export function attachAudioDirector(
     syncCaveDripParams();
     syncAuroraChoirParams();
     syncTidalEstuaryParams();
+    syncRedwoodCanopyParams();
+    syncObsidianSteppeParams();
+    syncCoralLagoonParams();
     if (!prevFlooded && caveFlooded && caveDripHandle && !director.getMixState().muted) {
       try {
         caveDripHandle.triggerCaveDrip(reducedMotion ? 0.5 : 0.85, 0, 0.9);
@@ -3749,6 +4228,39 @@ export function attachAudioDirector(
       }
       syncTidalEstuaryParams();
     }
+    prevCanopyDensity = 0;
+    lastRedwoodDripMs = Number.NEGATIVE_INFINITY;
+    if (redwoodCanopyHandle) {
+      lastRedwoodCanopyTargets = null;
+      try {
+        redwoodCanopyHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncRedwoodCanopyParams();
+    }
+    prevSteppePresence = 0;
+    lastObsidianShardMs = Number.NEGATIVE_INFINITY;
+    if (obsidianSteppeHandle) {
+      lastObsidianSteppeTargets = null;
+      try {
+        obsidianSteppeHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncObsidianSteppeParams();
+    }
+    prevLagoonPresence = 0;
+    lastCoralShrimpMs = Number.NEGATIVE_INFINITY;
+    if (coralLagoonHandle) {
+      lastCoralLagoonTargets = null;
+      try {
+        coralLagoonHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncCoralLagoonParams();
+    }
     emitStatus();
   });
 
@@ -3829,6 +4341,9 @@ export function attachAudioDirector(
     syncCaveDripParams();
     syncAuroraChoirParams();
     syncTidalEstuaryParams();
+    syncRedwoodCanopyParams();
+    syncObsidianSteppeParams();
+    syncCoralLagoonParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -3936,6 +4451,15 @@ export function attachAudioDirector(
     },
     get tidalEstuary(): TidalEstuaryHandle | null {
       return disposed ? null : tidalEstuaryHandle;
+    },
+    get redwoodCanopy(): RedwoodCanopyHandle | null {
+      return disposed ? null : redwoodCanopyHandle;
+    },
+    get obsidianSteppe(): ObsidianSteppeHandle | null {
+      return disposed ? null : obsidianSteppeHandle;
+    },
+    get coralLagoon(): CoralLagoonHandle | null {
+      return disposed ? null : coralLagoonHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -4095,6 +4619,27 @@ export function attachAudioDirector(
         tidalEstuaryHandle = null;
         tidalEstuaryActive = false;
         lastTidalEstuaryTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (redwoodCanopyHandle) {
+        const toStop = redwoodCanopyHandle;
+        redwoodCanopyHandle = null;
+        redwoodCanopyActive = false;
+        lastRedwoodCanopyTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (obsidianSteppeHandle) {
+        const toStop = obsidianSteppeHandle;
+        obsidianSteppeHandle = null;
+        obsidianSteppeActive = false;
+        lastObsidianSteppeTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (coralLagoonHandle) {
+        const toStop = coralLagoonHandle;
+        coralLagoonHandle = null;
+        coralLagoonActive = false;
+        lastCoralLagoonTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;

@@ -78,6 +78,7 @@ button.aw-help-close:focus-visible,
   font-size: 0.92em;
 }
 dialog.aw-help-dialog {
+  box-sizing: border-box;
   pointer-events: auto;
   width: min(44em, calc(100dvw - 24px));
   max-height: calc(100dvh - 36px);
@@ -93,33 +94,18 @@ dialog.aw-help-dialog {
 dialog.aw-help-dialog::backdrop {
   background: rgb(4 7 14 / 0.66);
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-help-dialog,
-:where(body:has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 196px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-help-dialog,
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 248px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 300px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 220px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-help-dialog,
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 276px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 328px);
-}
+/* dialog.aw-help-dialog opens via showModal() in the top layer with max-height: calc(100dvh - 36px),
+   so it must not shrink by 196-328px for underlying canvas-layer toasts, captions, or banner pills
+   (which would crush the Help modal to ~62px tall on 844x390 landscape phones). */
 .aw-help-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75em;
   margin-bottom: 0.75em;
+}
+.aw-help-head > div {
+  min-width: 0;
 }
 .aw-help-title {
   margin: 0;
@@ -134,6 +120,8 @@ dialog.aw-help-dialog::backdrop {
 }
 .aw-ui button.aw-help-close,
 button.aw-help-close {
+  flex-shrink: 0;
+  white-space: nowrap;
   min-width: 32px;
   min-height: 32px;
   padding: 0.28em 0.72em;
@@ -151,7 +139,7 @@ button.aw-help-close:hover:not(:disabled) {
 }
 .aw-help-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(17.5em, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(17.5em, 100%), 1fr));
   gap: 0.7em;
 }
 .aw-help-section {
@@ -590,12 +578,14 @@ const helpPanel: Panel = {
     const onOpenEvent = (ev: Event): void => {
       if (destroyed) return;
       const d = (ev as CustomEvent<{ open?: boolean } | undefined>).detail;
-      if (d && typeof d.open === 'boolean') {
-        if (d.open) openModal();
-        else closeModal(false);
-      } else {
-        openModal();
+      if (d && typeof d === 'object' && !Array.isArray(d) && Object.hasOwn(d, 'open')) {
+        if (typeof d.open === 'boolean') {
+          if (d.open) openModal();
+          else closeModal(false);
+          return;
+        }
       }
+      openModal();
     };
 
     triggerBtn.addEventListener('click', onTriggerClick);

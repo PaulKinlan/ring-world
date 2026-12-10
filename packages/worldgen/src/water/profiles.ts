@@ -8,6 +8,9 @@ import { clamp } from '@arcward/detmath';
 /** Default normalized circumferential safety margin around Option B mullion seams (`2.5%`). */
 export const WATER_ONEILL_SEAM_MARGIN_PHASE = 0.025;
 
+/** Maximum Option B land/window band pairs allowed before capping (`24` strips). */
+export const MAX_WATER_OPTION_B_PAIRS = 12;
+
 /** Hydrological regime characterizing a world generator's surface water systems. */
 export type HydrologyRegime =
   | 'continental-watershed'
@@ -278,15 +281,39 @@ const HYDROLOGY_PROFILE_LIST: readonly GeneratorHydrologyProfile[] = Object.free
 export function resolveWaterOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
     const n = Math.floor(raw);
     const pairs = n % 2 === 0 ? n / 2 : n;
-    return Math.min(12, Math.max(1, pairs));
+    return Math.min(MAX_WATER_OPTION_B_PAIRS, Math.max(1, pairs));
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1') return 3;
   return 0;
+}
+
+/**
+ * Wraps multi-tile `(ts0, s)` into `[0, circumferenceM)` safely even when `ts0 * TILE_BASE_M`
+ * overflows float64 (`ts0 = 1e305`).
+ */
+export function wrapWaterAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (!Number.isFinite(ts0) || !Number.isFinite(s)) return 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circumferenceM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesAround) && tilesAround > 0 ? floorMod(ts0, tilesAround) : 0;
+  const wrappedS = floorMod(s, circumferenceM);
+  const combined = wrappedTs0 * TILE_BASE_M + wrappedS;
+  if (!Number.isFinite(combined)) return 0;
+  const wrapped = floorMod(combined, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 /**
@@ -298,7 +325,7 @@ export function isWaterPhaseInOptionBWindow(
   bandPairs: number,
   seamMarginPhase = WATER_ONEILL_SEAM_MARGIN_PHASE,
 ): boolean {
-  if (bandPairs <= 0) return false;
+  if (!Number.isFinite(bandPairs) || bandPairs <= 0) return false;
   if (!Number.isFinite(sNorm)) return true;
   const margin = Number.isFinite(seamMarginPhase) ? clamp(seamMarginPhase, 0, 0.2) : 0;
   const phase = floorMod(floorMod(sNorm, 1) * bandPairs, 1);
@@ -306,8 +333,8 @@ export function isWaterPhaseInOptionBWindow(
 }
 
 /**
- * Multi-tile `RingPos` (`ts0 * TILE_BASE_M + s`) Option B glass-bay exclusion check,
- * wrapping around `spec.circumferenceM` via `floorMod`.
+ * Multi-tile `RingPos` (`ts0`, `s`) Option B glass-bay exclusion check,
+ * using overflow-safe modular wrapping around `spec.circumferenceM`.
  */
 export function isWaterPosInOneillOptionBWindow(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
@@ -321,14 +348,15 @@ export function isWaterPosInOneillOptionBWindow(
     !Number.isFinite(C) ||
     C <= 0 ||
     !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s)
   ) {
     return true;
   }
-  const absS = pos.ts0 * TILE_BASE_M + pos.s;
-  if (!Number.isFinite(absS)) return true;
-  return isWaterPhaseInOptionBWindow(floorMod(absS, C) / C, pairs, seamMarginPhase);
+  const absS = wrapWaterAbsS(pos.ts0, pos.s, C);
+  return isWaterPhaseInOptionBWindow(absS / C, pairs, seamMarginPhase);
 }
 
 /**
@@ -336,8 +364,8 @@ export function isWaterPosInOneillOptionBWindow(
  * Returns strictly neutral `1.0` defaults for `'ring-v1'`, `undefined`, or future `27+` IDs.
  */
 export function resolveGeneratorHydrologyProfile(generatorId?: string): GeneratorHydrologyProfile {
-  if (!generatorId || generatorId === 'ring-v1') return NEUTRAL_HYDROLOGY_PROFILE;
-  const trimmed = generatorId.trim();
+  if (typeof generatorId !== 'string') return NEUTRAL_HYDROLOGY_PROFILE;
+  const trimmed = generatorId.trim().toLowerCase();
   if (!trimmed || trimmed === 'ring-v1') return NEUTRAL_HYDROLOGY_PROFILE;
   const known = Object.hasOwn(GENERATOR_HYDROLOGY_PROFILES, trimmed)
     ? GENERATOR_HYDROLOGY_PROFILES[trimmed]
@@ -357,7 +385,7 @@ export function resolveGeneratorHydrologyProfile(generatorId?: string): Generato
 export function resolveHydrologyProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorHydrologyProfile {
-  if (!spec) return NEUTRAL_HYDROLOGY_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_HYDROLOGY_PROFILE;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit.length > 0) return resolveGeneratorHydrologyProfile(explicit);
   if (spec.ends !== 'caps') return NEUTRAL_HYDROLOGY_PROFILE;
@@ -369,8 +397,10 @@ export function resolveHydrologyProfileForSpec(
 
 /** Returns `true` when `generatorId` has an explicit curated hydrology profile entry. */
 export function hasCuratedHydrologyProfile(generatorId?: string): boolean {
-  if (!generatorId) return false;
-  return Object.hasOwn(GENERATOR_HYDROLOGY_PROFILES, generatorId.trim());
+  if (typeof generatorId !== 'string') return false;
+  const clean = generatorId.trim().toLowerCase();
+  if (!clean) return false;
+  return Object.hasOwn(GENERATOR_HYDROLOGY_PROFILES, clean);
 }
 
 /** Lists all curated generator hydrology profiles in deterministic sorted ID order. */

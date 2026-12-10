@@ -7,6 +7,14 @@ export {
   resolveDugMaterialItemId,
 } from './catalog.ts';
 export {
+  INVENTORY_OPTION_B_WINDOW_MARGIN,
+  INVENTORY_VACUUM_DENSITY_THRESHOLD,
+  isInventoryPosOnOptionBWindow,
+  isInventoryRingBarren,
+  resolveInventoryOptionBBandPairs,
+  wrapInventoryAbsS,
+} from './option-b.ts';
+export {
   consumePackItem,
   countPackItem,
   craftPackRecipe,
@@ -16,6 +24,7 @@ export {
   grantPackItem,
   type InventoryPack,
   importInventorySnapshot,
+  MAX_INVENTORY_IMPORT_SLOTS,
   recomputePackWeight,
   removePackItem,
   syncRecipeStatusList,

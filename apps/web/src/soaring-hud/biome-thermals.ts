@@ -228,6 +228,13 @@ function humanizeGeneratorSlug(slug: string): string {
   return parts.map(titleCaseWord).join(' ');
 }
 
+/** Returns `true` iff `slug` matches one of the 26 curated soaring biome generator keys (own-property & case-insensitive). */
+export function hasCuratedSoaringBiomeGenerator(slug: unknown): boolean {
+  if (typeof slug !== 'string') return false;
+  const key = slug.trim().toLowerCase();
+  return key.length > 0 && Object.hasOwn(SOARING_BIOME_THERMALS, key);
+}
+
 /**
  * Resolves curated soaring & thermal context for all 26 live `@arcward/worldgen` generators
  * plus deterministic fallback for future `27+` generator slugs.
@@ -235,17 +242,22 @@ function humanizeGeneratorSlug(slug: string): string {
 export function resolveSoaringBiomeThermalContext(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): SoaringBiomeThermalContext {
-  const explicit = typeof spec?.generator === 'string' ? spec.generator.trim() : '';
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const explicit = typeof safeSpec?.generator === 'string' ? safeSpec.generator.trim() : '';
   const raw =
     explicit.length > 0
-      ? explicit
-      : spec?.ends === 'caps'
-        ? typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 2
+      ? explicit.toLowerCase()
+      : safeSpec?.ends === 'caps'
+        ? typeof safeSpec.bands === 'number' &&
+          Number.isFinite(safeSpec.bands) &&
+          safeSpec.bands >= 2
           ? 'oneill-banded-v1'
           : 'oneill-habitat-v1'
         : 'ring-v1';
-  const exact = SOARING_BIOME_THERMALS[raw];
-  if (exact) return exact;
+  if (Object.hasOwn(SOARING_BIOME_THERMALS, raw)) {
+    const exact = SOARING_BIOME_THERMALS[raw];
+    if (exact) return exact;
+  }
   const biomeName = humanizeGeneratorSlug(raw);
   return {
     generator: raw,

@@ -108,11 +108,14 @@ fn yCoCgToRgb(c: vec3<f32>) -> vec3<f32> {
   return vec3<f32>(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
 
-// Keeps out negative values, NaNs (`NaN >= 0.0` is false), and infinities: one bad
-// texel in the history would otherwise spread a little further every frame.
+// Keeps out negative values, NaNs, and infinities using ordered comparisons safe under
+// Apple Metal 3 -ffast-math: one bad texel in the history would otherwise spread every frame.
 fn sane(c: vec3<f32>) -> vec3<f32> {
-  let nonNeg = select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0));
-  return min(nonNeg, vec3<f32>(MAX_RADIANCE));
+  return select(
+    select(vec3<f32>(0.0), vec3<f32>(MAX_RADIANCE), c > vec3<f32>(MAX_RADIANCE)),
+    c,
+    (c >= vec3<f32>(0.0)) & (c <= vec3<f32>(MAX_RADIANCE)),
+  );
 }
 
 // The tone map the blend happens in: linear up to about the exposed white, bending over

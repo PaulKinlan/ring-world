@@ -458,7 +458,29 @@ describe('mcp-connect Chromium', () => {
     if (trigger) {
       expect(getComputedStyle(trigger).display).toBe('none');
     }
+    // Clean View also hides an open dialog immediately without waiting for JS teardown.
+    if (dialog) {
+      dialog.showModal();
+      expect(getComputedStyle(dialog).display).toBe('none');
+      dialog.close();
+    }
     document.body.classList.remove('aw-clean');
+
+    // HUD max-height yields activate cleanly when tool-dock + toast are visible.
+    const dock = document.createElement('div');
+    dock.className = 'aw-p-tool-dock';
+    const toast = document.createElement('div');
+    toast.className = 'aw-toast aw-show';
+    document.body.append(dock, toast);
+    extras.push(dock, toast);
+    if (dialog) {
+      dialog.showModal();
+      const maxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+      expect(Number.isFinite(maxH) && maxH <= window.innerHeight - 220).toBe(true);
+      dialog.close();
+    }
+    dock.remove();
+    toast.remove();
 
     // stop() removes every injected DOM node and style.
     activeHandle.stop();
