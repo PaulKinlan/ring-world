@@ -1,7 +1,7 @@
 import type { RenderPass, RingSpec, WorkerScope } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import meteorShowerFlag, { METEOR_SHOWER_FLAG } from '../flags/meteor-shower.ts';
 import { attachMeteorShower, shouldIgnoreMeteorShowerKeyEvent } from './boot.ts';
@@ -175,55 +175,68 @@ describe('Meteor Shower (?flags=meteor-shower)', () => {
     hooks.onPasses?.([fakePass as RenderPass], specA);
 
     const channel = new MessageChannel();
+    const sendAndWait = async (emit: () => void): Promise<void> => {
+      let delivered = false;
+      const onMessage = (): void => {
+        delivered = true;
+      };
+      channel.port2.addEventListener('message', onMessage, { once: true });
+      try {
+        emit();
+        await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+      } finally {
+        channel.port2.removeEventListener('message', onMessage);
+      }
+    };
     for (const fn of listeners) {
       fn({ data: { __arcwardMeteorShowerPort: true, port: channel.port2 } } as MessageEvent);
     }
 
-    channel.port1.postMessage({
-      type: 'setMeteorShower',
-      ringKey: keyB,
-      nodes: [
-        {
-          pos: { ts0: 0, s: 1_000, u: 0, h: 6_000 },
-          dirS: 1,
-          dirU: 0,
-          dirH: -0.3,
-          lengthM: 8_000,
-          widthM: 32,
-          dropM: 300,
-          intensity: 1,
-          palette: 'bolide',
-        },
-      ],
-      daylight: 0.1,
-      active: true,
+    await sendAndWait(() => {
+      channel.port1.postMessage({
+        type: 'setMeteorShower',
+        ringKey: keyB,
+        nodes: [
+          {
+            pos: { ts0: 0, s: 1_000, u: 0, h: 6_000 },
+            dirS: 1,
+            dirU: 0,
+            dirH: -0.3,
+            lengthM: 8_000,
+            widthM: 32,
+            dropM: 300,
+            intensity: 1,
+            palette: 'bolide',
+          },
+        ],
+        daylight: 0.1,
+        active: true,
+      });
     });
-
-    await new Promise((r) => setTimeout(r, 20));
     expect(receivedNodes.length).toBe(0);
 
-    channel.port1.postMessage({
-      type: 'setMeteorShower',
-      ringKey: keyA,
-      nodes: [
-        {
-          pos: { ts0: 0, s: 4_000, u: 150, h: 5_200 },
-          dirS: 0.85,
-          dirU: 0.3,
-          dirH: -0.4,
-          lengthM: 9_000,
-          widthM: 44,
-          dropM: 360,
-          intensity: 1.2,
-          palette: 'emerald',
-        },
-      ],
-      daylight: 0.08,
-      active: true,
-      reducedMotion: true,
+    await sendAndWait(() => {
+      channel.port1.postMessage({
+        type: 'setMeteorShower',
+        ringKey: keyA,
+        nodes: [
+          {
+            pos: { ts0: 0, s: 4_000, u: 150, h: 5_200 },
+            dirS: 0.85,
+            dirU: 0.3,
+            dirH: -0.4,
+            lengthM: 9_000,
+            widthM: 44,
+            dropM: 360,
+            intensity: 1.2,
+            palette: 'emerald',
+          },
+        ],
+        daylight: 0.08,
+        active: true,
+        reducedMotion: true,
+      });
     });
-
-    await new Promise((r) => setTimeout(r, 20));
     expect(receivedNodes.length).toBe(1);
     expect(receivedDaylight).toBeCloseTo(0.08, 4);
     expect(receivedActive).toBe(true);
