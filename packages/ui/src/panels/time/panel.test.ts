@@ -2,7 +2,7 @@
 // `packages/ui/src/panels/time/panel.ts` (#1955).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
-import panel, { TIME_CSS, TIME_STYLE_ID } from './panel.ts';
+import panel, { MAX_TIME_SPECTACLES, TIME_CSS, TIME_STYLE_ID } from './panel.ts';
 
 class FakeNode {
   readonly ownerDocument: FakeDocument;
@@ -61,6 +61,21 @@ class FakeNode {
       this.listeners.set(type, set);
     }
     set.add(fn);
+  }
+  dispatch(type: string, ev: unknown = {}): void {
+    for (const fn of this.listeners.get(type) ?? []) fn(ev);
+  }
+  capturedPointers = new Set<number>();
+  releasedPointers: number[] = [];
+  setPointerCapture(id: number): void {
+    this.capturedPointers.add(id);
+  }
+  hasPointerCapture(id: number): boolean {
+    return this.capturedPointers.has(id);
+  }
+  releasePointerCapture(id: number): void {
+    this.capturedPointers.delete(id);
+    this.releasedPointers.push(id);
   }
   findAll(pred: (n: FakeNode) => boolean): FakeNode[] {
     const out: FakeNode[] = [];
@@ -174,5 +189,100 @@ describe('time/panel (#1955)', () => {
     expect(doc.getElementById(TIME_STYLE_ID)).not.toBeNull();
     instB.destroy?.();
     expect(doc.getElementById(TIME_STYLE_ID)).toBeNull();
+  });
+
+  it('filters sparse/malformed spectacles, caps button count, clamps out-of-range speed input, and releases pointer capture on destroy', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const timeScales: number[] = [];
+    const dayFractions: number[] = [];
+    const state: UiState = {
+      ...BASE_STATE,
+      ring: {
+        ...BASE_STATE.ring,
+        spectacles: [
+          null as unknown as NonNullable<UiState['ring']['spectacles']>[number],
+          { kind: 'dawn', label: 123 as unknown as string, dayFraction: 0.3 },
+          { kind: 'dawn', label: 'Dawn', dayFraction: -1e-18 },
+          { kind: 'dusk', label: 'Dusk', dayFraction: 0.72, leadS: 15 },
+        ],
+      },
+    };
+    const api: UiApi = {
+      presets: [],
+      initial: state,
+      dev: false,
+      setTimeScale(x) {
+        timeScales.push(x);
+      },
+      setTimeOfDay(f) {
+        dayFractions.push(f);
+      },
+      setMode() {},
+    };
+
+    const el = doc.createElement('section');
+    doc.body.append(el);
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+
+    inst.render?.(new Set());
+
+    // Sparse/malformed leading entries must not misalign slot indices or throw on non-string labels.
+    const specBtns = el.findAll((n) => n.tagName === 'BUTTON' && Boolean(n.dataset.spectacle));
+    expect(specBtns.map((b) => b.textContent)).toEqual(['Dawn', 'Dusk']);
+    specBtns[0]?.dispatch('click');
+    specBtns[1]?.dispatch('click');
+    expect(dayFractions).toEqual([0, 0.72]);
+    expect(Object.is(dayFractions[0], -0)).toBe(false);
+
+    // Oversized spectacles arrays are capped cleanly at MAX_TIME_SPECTACLES.
+    state.ring = {
+      ...state.ring,
+      spectacles: Array.from({ length: MAX_TIME_SPECTACLES + 10 }, (_, idx) => ({
+        kind: (['dawn', 'dusk', 'eclipse'] as const)[idx % 3] ?? 'dawn',
+        label: `S${idx}`,
+        dayFraction: idx / 30,
+      })),
+    };
+    inst.render?.(new Set(['ring']));
+    const visibleSpecBtns = el.findAll(
+      (n) => n.tagName === 'BUTTON' && Boolean(n.dataset.spectacle) && !n.hidden,
+    );
+    expect(visibleSpecBtns).toHaveLength(MAX_TIME_SPECTACLES);
+
+    // All-invalid or non-array spectacles hide the spectacle group cleanly.
+    state.ring = {
+      ...state.ring,
+      spectacles: [null as unknown as NonNullable<UiState['ring']['spectacles']>[number]],
+    };
+    inst.render?.(new Set(['ring']));
+    const group = el.findAll((n) => n.attrs.get('class') === 'aw-time-spectacles')[0];
+    expect(group?.hidden).toBe(true);
+
+    // Out-of-range speed slider values clamp to [0, 5] (1x..100,000x) instead of overflowing Infinity -> 0 (pause).
+    const ranges = el.findAll((n) => n.tagName === 'INPUT');
+    const speedInput = ranges[0];
+    if (speedInput) {
+      speedInput.value = '999';
+      speedInput.dispatch('input');
+      speedInput.value = '-5';
+      speedInput.dispatch('input');
+    }
+    expect(timeScales).toEqual([100_000, 1]);
+
+    // Destroying mid-drag releases active pointer capture cleanly.
+    speedInput?.dispatch('pointerdown', { pointerId: 7 });
+    expect(speedInput?.hasPointerCapture(7)).toBe(true);
+    inst.destroy?.();
+    expect(speedInput?.releasedPointers).toEqual([7]);
+    expect(speedInput?.hasPointerCapture(7)).toBe(false);
   });
 });
