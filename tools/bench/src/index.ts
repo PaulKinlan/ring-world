@@ -54,6 +54,7 @@ export {
   WCAG_RED_SAT_RATIO,
   WCAG_RED_THRESHOLD,
 } from './flash.ts';
+export { BENCH_PRESET_PACKS, MACBOOK_RETINA_SCENES, MACBOOK_RETINA_VIEWPORT } from './presets.ts';
 export {
   assertHealthySceneReport,
   browserLaunchOptions,
@@ -85,8 +86,10 @@ export type {
   BenchJsonSummary,
   BenchKeyframe,
   BenchQuality,
+  BenchRenderSizeSummary,
   BenchRunReport,
   BenchScene,
+  BenchViewport,
   CompactMetricSummary,
   CompareResult,
   GpuCheckCapture,

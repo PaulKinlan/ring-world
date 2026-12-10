@@ -33,6 +33,8 @@ export interface BenchCliArgs {
   visual: boolean;
   /** Arguments forwarded verbatim to `tools/bench/visual/cli.ts` when `visual` is true. */
   visualArgs: string[];
+  /** Requested preset pack (e.g. `macbook` for 1440x900 @ DPR 2 Retina scenes, #4575). */
+  preset?: string;
   /** List available scenes and GPU check specs and exit. */
   list: boolean;
   /** Print raw JSON report to stdout instead of the formatted table. */
@@ -63,6 +65,7 @@ Options:
   --gpu-check <task-id>          Run real-GPU check for docs/tasks/<task-id>.md (headless Metal on macOS, refuses software GPU)
   --flash-check                  Verify WCAG 2.2 SC 2.3.1 <= 3 Hz flash threshold across selected scenes (#184)
   --visual                       Run reference-view visual comparison (forwards remaining flags to visual/cli.ts; --visual --help)
+  --preset <name>                Run a named scene preset pack (e.g. macbook)
   --list                         List discovered benchmark scenes and gpu-check specs
   --json                         Print JSON report to stdout
   -h, --help                     Show this help
@@ -203,6 +206,9 @@ export function parseBenchArgs(
         break;
       case '--flash-check':
         args.flashCheck = true;
+        break;
+      case '--preset':
+        args.preset = takeValue('--preset');
         break;
       default:
         if (tok.startsWith('-')) {

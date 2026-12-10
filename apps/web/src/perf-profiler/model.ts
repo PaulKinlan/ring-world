@@ -1,6 +1,7 @@
 // Pure rolling 300-frame ring buffer, percentile/hitch statistics, and @arcward/obs GPU pass
 // aggregator for `?flags=perf-profiler` (`apps/web/src/perf-profiler/`).
 import type { ObsRecord } from '@arcward/core';
+import { type LiveAppDeviceState, type PerfDeviceInfo, parsePerfAdapterSummary } from './device.ts';
 
 export const PERF_PROFILER_FLAG = 'perf-profiler';
 /** Collision-free hotkey toggling the Perf Profiler drawer (`Alt+Shift+O`, Perf Overlay). */
@@ -44,6 +45,7 @@ export interface PerfProfilerSnapshot {
   readonly gpuSumP95Ms: number;
   readonly passes: readonly GpuPassSummary[];
   readonly sparklineMs: readonly number[];
+  readonly device?: PerfDeviceInfo;
 }
 
 function round2(n: number): number {
@@ -76,6 +78,7 @@ export class FrameProfilerRing {
   #longTaskCount = 0;
   #renderCpuP50Ms: number | null = null;
   #renderCpuP95Ms: number | null = null;
+  #deviceState: LiveAppDeviceState = {};
 
   /** Records one rAF frame delta in ms (ignores non-finite, <= 0, or > 1000 ms background jumps). */
   pushFrame(dtMs: number): boolean {
@@ -92,13 +95,39 @@ export class FrameProfilerRing {
     this.#longTaskCount++;
   }
 
-  /** Ingests an `@arcward/obs` histogram record (`gpu.*` and `render.frame`). */
+  /** Ingests `@arcward/obs` histogram (`gpu.*`, `render.frame`) and device (`render.size`, `gpu`) records. */
   recordObsRecord(rec: ObsRecord): void {
     if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
     const obj = rec as unknown as Record<string, unknown>;
-    if (ownProp<unknown>(obj, 'k') !== 'hist') return;
+    const kind = ownProp<unknown>(obj, 'k');
     const name = ownProp<unknown>(obj, 'n');
     if (typeof name !== 'string') return;
+    if (kind === 'event') {
+      const data = ownProp<unknown>(obj, 'd');
+      if (name === 'render.size' && data && typeof data === 'object' && !Array.isArray(data)) {
+        const d = data as Record<string, unknown>;
+        const iw = ownProp<unknown>(d, 'iw');
+        const ih = ownProp<unknown>(d, 'ih');
+        if (
+          typeof iw === 'number' &&
+          Number.isFinite(iw) &&
+          iw > 0 &&
+          typeof ih === 'number' &&
+          Number.isFinite(ih) &&
+          ih > 0
+        ) {
+          this.#deviceState.renderSize = {
+            width: Math.round(iw),
+            height: Math.round(ih),
+            capPixels: ownProp<unknown>(d, 'cap') !== false,
+          };
+        }
+      } else if (name === 'gpu' && data && typeof data === 'object' && !Array.isArray(data)) {
+        this.#deviceState.adapter = parsePerfAdapterSummary(data);
+      }
+      return;
+    }
+    if (kind !== 'hist') return;
     const rawP50 = ownProp<unknown>(obj, 'p50');
     const rawP95 = ownProp<unknown>(obj, 'p95');
     const p50 =
@@ -128,6 +157,14 @@ export class FrameProfilerRing {
     }
   }
 
+  /** Returns any `render.size` / `gpu` obs overrides collected by this ring. */
+  deviceOverrides(): LiveAppDeviceState {
+    return {
+      ...(this.#deviceState.adapter ? { adapter: this.#deviceState.adapter } : {}),
+      ...(this.#deviceState.renderSize ? { renderSize: this.#deviceState.renderSize } : {}),
+    };
+  }
+
   /** Clears all frame samples, GPU pass snapshots, and longtask counters. */
   reset(): void {
     this.#frames.fill(0);
@@ -140,7 +177,13 @@ export class FrameProfilerRing {
   }
 
   /** Produces a deterministic snapshot sorted by descending GPU pass p50. */
-  snapshot(meta: { readonly ring?: string; readonly tsIso?: string } = {}): PerfProfilerSnapshot {
+  snapshot(
+    meta: {
+      readonly ring?: string;
+      readonly tsIso?: string;
+      readonly device?: PerfDeviceInfo;
+    } = {},
+  ): PerfProfilerSnapshot {
     const safeMeta =
       meta && typeof meta === 'object' && !Array.isArray(meta)
         ? (meta as Record<string, unknown>)
@@ -188,6 +231,7 @@ export class FrameProfilerRing {
       gpuSumP95 += p.p95Ms;
     }
 
+    const rawDevice = ownProp<PerfDeviceInfo | undefined>(safeMeta, 'device');
     return {
       tsIso:
         typeof rawTsIso === 'string' && rawTsIso.length > 0 ? rawTsIso : new Date().toISOString(),
@@ -209,6 +253,7 @@ export class FrameProfilerRing {
       gpuSumP95Ms: round2(gpuSumP95),
       passes,
       sparklineMs,
+      ...(rawDevice ? { device: rawDevice } : {}),
     };
   }
 }
