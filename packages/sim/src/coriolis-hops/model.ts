@@ -18,6 +18,7 @@ import {
   type CoriolisHopTrajectorySample,
   type MutableCoriolisGravityState,
 } from './types.ts';
+import { type MutableCoriolisHopWasmResult, solveCoriolisHopWasmInto } from './wasm/runtime.ts';
 
 const sqrtBuf = new ArrayBuffer(8);
 const sqrtF64 = new Float64Array(sqrtBuf);
@@ -355,6 +356,25 @@ interface Rk4StepScratch {
 
 const rk4Scratch: Rk4StepScratch = { ds: 0, dh: 0, dvs: 0, dvh: 0 };
 
+const wasmHopScratch: MutableCoriolisHopWasmResult = {
+  landed: false,
+  weightlessEscape: false,
+  airtimeS: 0,
+  apexHeightM: 0,
+  rangeSM: 0,
+  rangeUM: 0,
+  finalH: 0,
+  finalVs: 0,
+  finalVh: 0,
+  launchGRatio: 0,
+  apexGRatio: 0,
+  minGRatio: 0,
+  maxGRatio: 0,
+  angularMomentumDriftRel: 0,
+  horizontalRangeM: 0,
+  landingSpeedMps: 0,
+};
+
 /**
  * Advances `(h, v_s, v_h)` by one exact 4th-order Runge-Kutta step in the rotating frame.
  * Notice `ds/dt = v_s * (R / r_eff)` maps local tangential speed at radius `r_eff` onto the
@@ -548,8 +568,6 @@ export function solveCoriolisHop(
 
   const r = spec.radiusM;
   const g0 = spec.gravityG * CORIOLIS_HOP_STANDARD_G_MPS2;
-  const vSpin = exactSqrt(g0 * r);
-  const omega = vSpin / r;
   const maxTimeS =
     input.maxTimeS !== undefined && Number.isFinite(input.maxTimeS) && input.maxTimeS > 0
       ? Math.min(3600, input.maxTimeS)
@@ -563,6 +581,76 @@ export function solveCoriolisHop(
     input.recordSamples !== undefined && Number.isFinite(input.recordSamples)
       ? Math.max(0, Math.min(256, Math.floor(input.recordSamples)))
       : 0;
+
+  const samples: CoriolisHopTrajectorySample[] = [];
+  if (
+    solveCoriolisHopWasmInto(
+      r,
+      g0,
+      input.startPos.h,
+      input.velSMps,
+      velUMps,
+      input.velHMps,
+      groundH,
+      maxTimeS,
+      dt,
+      CORIOLIS_HOP_MAX_STEPS,
+      recordSamples,
+      wasmHopScratch,
+      recordSamples > 0 ? samples : undefined,
+    )
+  ) {
+    const landingPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    offsetCoriolisHopPosInPlace(
+      input.startPos,
+      wasmHopScratch.rangeSM,
+      wasmHopScratch.rangeUM,
+      wasmHopScratch.finalH,
+      spec.circumferenceM,
+      landingPos,
+    );
+    const launchHorizSpeed = exactHypot2(input.velSMps, velUMps);
+    const flatGroundAirtime = input.velHMps > 0 ? (2 * input.velHMps) / g0 : 0;
+    const flatGroundRangeM = flatGroundAirtime * launchHorizSpeed;
+    const rangeGainMultiplier =
+      flatGroundRangeM > 1e-6
+        ? wasmHopScratch.horizontalRangeM / flatGroundRangeM
+        : wasmHopScratch.landed
+          ? 1
+          : 0;
+    const coriolisDriftSM = wasmHopScratch.rangeSM - input.velSMps * wasmHopScratch.airtimeS;
+    const spinwardGripFactor = clamp(wasmHopScratch.launchGRatio, 0, CORIOLIS_HOP_MAX_GRIP_FACTOR);
+
+    return {
+      valid: true,
+      landed: wasmHopScratch.landed,
+      weightlessEscape: wasmHopScratch.weightlessEscape,
+      airtimeS: wasmHopScratch.airtimeS,
+      apexHeightM: wasmHopScratch.apexHeightM,
+      apexGainM: normZero(Math.max(0, wasmHopScratch.apexHeightM - input.startPos.h)),
+      rangeSM: wasmHopScratch.rangeSM,
+      rangeUM: wasmHopScratch.rangeUM,
+      horizontalRangeM: wasmHopScratch.horizontalRangeM,
+      flatGroundRangeM: normZero(flatGroundRangeM),
+      rangeGainMultiplier: normZero(rangeGainMultiplier),
+      coriolisDriftSM: normZero(coriolisDriftSM),
+      landingPos,
+      landingVelSMps: wasmHopScratch.finalVs,
+      landingVelUMps: normZero(velUMps),
+      landingVelHMps: wasmHopScratch.finalVh,
+      landingSpeedMps: wasmHopScratch.landingSpeedMps,
+      launchGRatio: wasmHopScratch.launchGRatio,
+      apexGRatio: wasmHopScratch.apexGRatio,
+      minGRatio: wasmHopScratch.minGRatio,
+      maxGRatio: wasmHopScratch.maxGRatio,
+      spinwardGripFactor: normZero(spinwardGripFactor),
+      angularMomentumDriftRel: wasmHopScratch.angularMomentumDriftRel,
+      samples,
+    };
+  }
+
+  const vSpin = exactSqrt(g0 * r);
+  const omega = vSpin / r;
 
   let h = input.startPos.h;
   let vs = input.velSMps;
@@ -584,7 +672,6 @@ export function solveCoriolisHop(
   let landed = false;
   let weightlessEscape = false;
 
-  const samples: CoriolisHopTrajectorySample[] = [];
   if (recordSamples > 0) {
     samples.push({
       timeS: 0,
