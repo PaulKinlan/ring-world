@@ -19,7 +19,15 @@ import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
 import { attachWebMcp, shouldIgnoreWebMcpHotkey, WEBMCP_CSS } from './boot.ts';
+import {
+  CURATED_WEBMCP_GENERATOR_PROFILES,
+  fetchHostedHealth,
+  hasCuratedWebMcpGeneratorProfile,
+  parseHostedHealthResponse,
+  resolveWebMcpGeneratorProfile,
+} from './capabilities.ts';
 import { classifyWebMcpHabitatStrip, resolveWebMcpOptionBBands } from './habitat.ts';
+import { normalizeOptionBStrips } from './navigation-v4.ts';
 import {
   WEBMCP_BUILDING_ENCLOSURE_EVENT,
   WEBMCP_CRAFT_ENVELOPE_EVENT,
@@ -47,6 +55,7 @@ import {
   type WebMcpPreviewWorldGeneratorResponse,
   type WebMcpProbeResponse,
   type WebMcpScoutResponse,
+  type WebMcpSessionCapabilitiesResponse,
   type WebMcpStatusDetail,
   type WebMcpTerrainProfileResponse,
   type WebMcpToolDefinition,
@@ -325,8 +334,8 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(20);
-    expect(registered.size).toBe(20);
+    expect(ctrl.tools.length).toBe(21);
+    expect(registered.size).toBe(21);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -462,10 +471,10 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 20 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 21 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(20);
+    expect(unregistered.length).toBe(21);
     expect(dom.isRemoved).toBe(true);
     expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
@@ -975,7 +984,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(20);
+    expect(ctrl.status().toolCount).toBe(21);
 
     // 1. Dry-run plan (startNow: false): computes 6 Option B land-strip stops without moving camera
     const dryRes = await ctrl.invoke('arcward_plan_scenic_circuit', {
@@ -1060,7 +1069,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(20);
+    expect(ctrl.status().toolCount).toBe(21);
 
     // 1. 17th tool: arcward_find_landmark_vista (read-only sweep on Option B cylinder)
     const vistaRes = await ctrl.invoke('arcward_find_landmark_vista', {
@@ -1227,7 +1236,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(20);
+    expect(ctrl.status().toolCount).toBe(21);
 
     // 1. 19th tool: arcward_plan_orbital_launch on O'Neill Option B cylinder
     const launchRes = await ctrl.invoke('arcward_plan_orbital_launch', {
@@ -1388,7 +1397,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       win: stubWin as unknown as Window,
       now: () => clockMs,
     });
-    expect(ctrl.tools.length).toBe(20);
+    expect(ctrl.tools.length).toBe(21);
 
     const emitDoc = (type: string, detail: unknown) => {
       const ev = { type, detail } as unknown as Event;
@@ -1515,5 +1524,185 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       expect(docListeners.get(evName)?.size ?? 0).toBe(0);
       expect(winListeners.get(evName)?.size ?? 0).toBe(0);
     }
+  });
+
+  it('v10 covers 26/26 curated WASM generators + 27+ fallback, fixes defaulted Option B strip normalization, parses /health safely, and exposes arcward_get_session_capabilities', async () => {
+    // 1. 100% (26/26) curated coverage of all live registered generators + prototype-safe + 27+ fallback.
+    const registered = listWorldGenerators();
+    expect(registered.length).toBeGreaterThanOrEqual(26);
+    expect(Object.keys(CURATED_WEBMCP_GENERATOR_PROFILES).length).toBe(26);
+    for (const g of registered) {
+      expect(hasCuratedWebMcpGeneratorProfile(g.id)).toBe(true);
+      const prof = resolveWebMcpGeneratorProfile(g.id);
+      expect(prof.curated).toBe(true);
+      expect(prof.wasmAccelerated).toBe(true);
+      expect(prof.recommendedRenderFlags.length).toBeGreaterThanOrEqual(2);
+    }
+    expect(hasCuratedWebMcpGeneratorProfile('bioluminescent-fjords-v1')).toBe(true);
+    expect(hasCuratedWebMcpGeneratorProfile('redwood-calderas-v1')).toBe(true);
+    expect(hasCuratedWebMcpGeneratorProfile('toString')).toBe(false);
+    expect(hasCuratedWebMcpGeneratorProfile('__proto__')).toBe(false);
+
+    const custom27 = resolveWebMcpGeneratorProfile('custom-ring-27-v1');
+    expect(custom27.curated).toBe(false);
+    expect(custom27.wasmAccelerated).toBe(false);
+    expect(custom27.archetype).toBe('custom-worldgen');
+    expect(custom27.recommendedRenderFlags).toEqual(['living-explore']);
+
+    // 2. normalizeOptionBStrips honors defaulted oneill-banded-v1 (omitted bands) -> 3L+3W.
+    expect(normalizeOptionBStrips({ ends: 'caps', generator: 'oneill-banded-v1' })).toEqual({
+      stripCount: 6,
+      landStripCount: 3,
+      windowStripCount: 3,
+    });
+    expect(
+      normalizeOptionBStrips({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toEqual({ stripCount: 1, landStripCount: 1, windowStripCount: 0 });
+
+    // 3. Hosted GET /health strict parser & non-throwing fetch helper.
+    const validHealth = parseHostedHealthResponse({
+      ok: true,
+      status: 'ok',
+      env: 'prod',
+      isolation: 'prod',
+      commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+      shortCommit: 'ecdebb60',
+      commitUrl:
+        'https://github.com/PaulKinlan/ring-world/commit/ecdebb60b86525779050b9d293c031ca3094b61f',
+      branch: 'main',
+      builtAt: '2026-12-10T04:42:00Z',
+    });
+    expect(validHealth?.shortCommit).toBe('ecdebb60');
+    expect(validHealth?.commitUrl).toContain('github.com/PaulKinlan/ring-world/commit/');
+    expect(
+      parseHostedHealthResponse({
+        ok: true,
+        status: 'ok',
+        commitUrl: 'javascript:alert(1)',
+      })?.commitUrl,
+    ).toBeNull();
+    expect(parseHostedHealthResponse({ ok: 'nope' })).toBeNull();
+
+    const offlineHealth = await fetchHostedHealth({
+      origin: 'https://arcward.app',
+      fetchFn: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+    expect(offlineHealth).toEqual({ available: false, health: null, reason: 'network-error' });
+
+    // 4. 21st read-only WebMCP tool `arcward_get_session_capabilities` with bare-/ DOM + /health.
+    const defaultedOneillSpec: RingSpec = {
+      ...ringSpecFromName('island-three', cylinderPresets.islandThree).spec,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+    };
+    const { app } = makeFakeApp('island-three', {
+      specOverride: defaultedOneillSpec,
+      initialPos: { ts0: 0, s: 1_000, u: 0, h: 42 },
+    });
+
+    const queryMap: Record<string, { getAttribute: (k: string) => string | null }> = {
+      '[data-aw-launcher="flight-autopilot"]': {
+        getAttribute: (k) => (k === 'aria-pressed' ? 'true' : null),
+      },
+      '[data-aw-launcher="craft"]': {
+        getAttribute: () => null,
+      },
+      '.aw-p-share, [data-aw-share-bar]': { getAttribute: () => null },
+      '[data-role="share-screenshot"], [data-aw-share-action="screenshot"]': {
+        getAttribute: () => null,
+      },
+      '[data-role="share-live"], [data-aw-share-action="live"]': {
+        getAttribute: (k) => (k === 'aria-pressed' ? 'true' : null),
+      },
+    };
+    const stubDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      activeElement: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      querySelector: (sel: string) => queryMap[sel] ?? null,
+    } as unknown as Document;
+    const stubWin = {
+      location: {
+        origin: 'https://arcward.app',
+        pathname: '/w/island-three/kalo/-2.5,1',
+        search: '?gen=oneill-banded-v1&flags=webmcp,live-presence',
+      },
+      navigator: { share: () => Promise.resolve() },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as Window;
+
+    let fetchCalls = 0;
+    const mockFetch = (async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          status: 'ok',
+          env: 'prod',
+          isolation: 'prod',
+          commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+          shortCommit: 'ecdebb60',
+          commitUrl:
+            'https://github.com/PaulKinlan/ring-world/commit/ecdebb60b86525779050b9d293c031ca3094b61f',
+          branch: 'main',
+          builtAt: '2026-12-10T04:42:00Z',
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, {
+      doc: stubDoc,
+      win: stubWin,
+      fetchFn: mockFetch,
+      now: () => clockMs,
+    });
+    expect(ctrl.tools.length).toBe(21);
+
+    // Default call stays 100% network-free (`includeHealth: false`).
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const resNoHealth = await ctrl.invoke('arcward_get_session_capabilities');
+    expect(resNoHealth.isError).toBeUndefined();
+    expect(fetchCalls).toBe(0);
+    const capNoHealth = resNoHealth.structuredContent as WebMcpSessionCapabilitiesResponse;
+    expect(capNoHealth.hostedHealth.reason).toBe('not-requested');
+    expect(capNoHealth.worldgen.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
+    expect(capNoHealth.worldgen.allRegisteredCurated).toBe(true);
+    expect(capNoHealth.worldgen.activeGenerator.id).toBe('oneill-banded-v1');
+    expect(capNoHealth.optionB.isOptionB).toBe(true);
+    expect(capNoHealth.optionB.bands).toBe(6);
+    expect(capNoHealth.optionB.landStripCount).toBe(3);
+    expect(capNoHealth.optionB.windowStripCount).toBe(3);
+    expect(capNoHealth.optionB.stripStatus).toBe('land');
+    expect(capNoHealth.traversal.autopilotActive).toBe(true);
+    expect(capNoHealth.share.sharedWorldMode).toBe(true);
+    expect(capNoHealth.share.barMounted).toBe(true);
+    expect(capNoHealth.share.screenshotControlMounted).toBe(true);
+    expect(capNoHealth.share.liveActive).toBe(true);
+    expect(capNoHealth.share.canNativeShare).toBe(true);
+    expect(capNoHealth.activeFlags).toEqual(['live-presence', 'webmcp']);
+
+    // Explicit `includeHealth: true` fetches same-origin `/health` cleanly.
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const resWithHealth = await ctrl.invoke('arcward_get_session_capabilities', {
+      includeHealth: true,
+    });
+    expect(resWithHealth.isError).toBeUndefined();
+    expect(fetchCalls).toBe(1);
+    const capWithHealth = resWithHealth.structuredContent as WebMcpSessionCapabilitiesResponse;
+    expect(capWithHealth.hostedHealth.available).toBe(true);
+    expect(capWithHealth.hostedHealth.health?.shortCommit).toBe('ecdebb60');
+
+    ctrl.stop();
   });
 });

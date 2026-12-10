@@ -18,6 +18,7 @@ import type {
   WebMcpPlanRouteResponse,
   WebMcpPreviewWorldGeneratorResponse,
   WebMcpScenicCircuitResponse,
+  WebMcpSessionCapabilitiesResponse,
   WebMcpTerrainProfileResponse,
   WebMcpToolDefinition,
   WebMcpTransitAndCavesResponse,
@@ -60,7 +61,7 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 }
 
 describe('webmcp v2 (Chromium)', () => {
-  it('mounts WCAG AA pill, registers 20 tools, and runs v2–v8 habitat + catalog + route + vista + orbital + transit/caves tools cleanly at 1440x900', async () => {
+  it('mounts WCAG AA pill, registers 21 tools, and runs v2–v10 habitat + catalog + route + vista + orbital + transit/caves + capabilities tools cleanly at 1440x900', async () => {
     await page.viewport(1440, 900);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const registered: WebMcpToolDefinition[] = [];
@@ -91,11 +92,27 @@ describe('webmcp v2 (Chromium)', () => {
     } as unknown as App;
 
     let clockMs = 1_000;
-    const ctrl = attachWebMcp(app, { modelContext, now: () => clockMs });
+    const mockFetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        status: 'ok',
+        env: 'prod',
+        isolation: 'prod',
+        commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+        shortCommit: 'ecdebb60',
+        commitUrl:
+          'https://github.com/PaulKinlan/ring-world/commit/ecdebb60b86525779050b9d293c031ca3094b61f',
+        branch: 'main',
+        builtAt: '2026-12-10T04:42:00Z',
+      }),
+    })) as unknown as typeof fetch;
+    const ctrl = attachWebMcp(app, { modelContext, fetchFn: mockFetch, now: () => clockMs });
 
     try {
-      expect(ctrl.tools.length).toBe(20);
-      expect(registered.length).toBe(20);
+      expect(ctrl.tools.length).toBe(21);
+      expect(registered.length).toBe(21);
 
       const pill = document.querySelector('.aw-webmcp-pill') as HTMLElement | null;
       expect(pill).not.toBeNull();
@@ -239,13 +256,46 @@ describe('webmcp v2 (Chromium)', () => {
       expect(tcRes.isError).toBeUndefined();
       const tc = tcRes.structuredContent as WebMcpTransitAndCavesResponse;
       expect(tc.optionBSafe).toBe(true);
-      expect(tc.registeredGeneratorsCount).toBeGreaterThanOrEqual(22);
+      expect(tc.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
       expect(tc.transitSummary.rowCount).toBeGreaterThan(0);
+
+      // v10 `arcward_get_session_capabilities` inspects bare-/ launchers, Share bar, 26/26 generators, Option B, and /health.
+      const apLauncher = document.createElement('button');
+      apLauncher.setAttribute('data-aw-launcher', 'flight-autopilot');
+      apLauncher.setAttribute('aria-pressed', 'true');
+      document.body.appendChild(apLauncher);
+      const shareBar = document.createElement('div');
+      shareBar.setAttribute('data-aw-share-bar', '');
+      const photoBtn = document.createElement('button');
+      photoBtn.setAttribute('data-role', 'share-screenshot');
+      shareBar.appendChild(photoBtn);
+      document.body.appendChild(shareBar);
+
+      try {
+        clockMs += 600;
+        const capRes = await ctrl.invoke('arcward_get_session_capabilities', {
+          includeHealth: true,
+        });
+        expect(capRes.isError).toBeUndefined();
+        const cap = capRes.structuredContent as WebMcpSessionCapabilitiesResponse;
+        expect(cap.worldgen.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
+        expect(cap.worldgen.allRegisteredCurated).toBe(true);
+        expect(cap.optionB.isOptionB).toBe(true);
+        expect(cap.optionB.landStripCount).toBe(3);
+        expect(cap.traversal.autopilotActive).toBe(true);
+        expect(cap.share.barMounted).toBe(true);
+        expect(cap.share.screenshotControlMounted).toBe(true);
+        expect(cap.hostedHealth.available).toBe(true);
+        expect(cap.hostedHealth.health?.shortCommit).toBe('ecdebb60');
+      } finally {
+        apLauncher.remove();
+        shareBar.remove();
+      }
     } finally {
       ctrl.stop();
     }
 
-    expect(unregistered.length).toBe(20);
+    expect(unregistered.length).toBe(21);
     expect(document.querySelector('.aw-webmcp-pill')).toBeNull();
   });
 });

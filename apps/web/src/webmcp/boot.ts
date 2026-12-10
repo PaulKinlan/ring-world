@@ -173,6 +173,7 @@ export interface AttachWebMcpOptions {
     height: number,
   ) => Promise<{ mimeType: string; dataUrl?: string }>;
   readonly now?: () => number;
+  readonly fetchFn?: typeof fetch | null;
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -369,6 +370,9 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
     isStopped: () => stopped,
     getLatestWeather: () => latestWeather,
     getLiveActivity: () => liveActivityTracker.snapshot(),
+    ...(doc !== undefined ? { doc } : {}),
+    ...(win !== undefined ? { win } : {}),
+    ...(safeOpts.fetchFn !== undefined ? { fetchFn: safeOpts.fetchFn } : {}),
     ...(safeOpts.capture !== undefined ? { capture: safeOpts.capture } : {}),
     ...(safeOpts.encodeCapture !== undefined ? { encodeCapture: safeOpts.encodeCapture } : {}),
     onActivity(toolName) {

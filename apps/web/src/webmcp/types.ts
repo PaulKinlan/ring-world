@@ -655,6 +655,81 @@ export interface WebMcpTransitAndCavesResponse {
   readonly shareUrl: string;
 }
 
+export interface WebMcpGeneratorCapabilityProfile {
+  readonly id: string;
+  readonly archetype: string;
+  readonly wasmAccelerated: boolean;
+  readonly curated: boolean;
+  readonly recommendedRenderFlags: readonly string[];
+  readonly highlight: string;
+}
+
+export interface WebMcpHostedHealthMetadata {
+  readonly ok: boolean;
+  readonly status: 'ok' | 'degraded';
+  readonly env: string | null;
+  readonly isolation: string | null;
+  readonly commit: string | null;
+  readonly shortCommit: string | null;
+  readonly commitUrl: string | null;
+  readonly branch: string | null;
+  readonly builtAt: string | null;
+}
+
+export interface WebMcpHostedHealthResult {
+  readonly available: boolean;
+  readonly health: WebMcpHostedHealthMetadata | null;
+  readonly reason: string | null;
+}
+
+export interface WebMcpLauncherState {
+  readonly flag: string;
+  readonly mounted: boolean;
+  readonly active: boolean;
+}
+
+export interface WebMcpSessionCapabilitiesResponse {
+  readonly ringKey: string;
+  readonly pathname: string;
+  readonly activeFlags: readonly string[];
+  readonly cleanView: boolean;
+  readonly worldgen: {
+    readonly registeredGeneratorsCount: number;
+    readonly curatedProfileCount: number;
+    readonly allRegisteredCurated: boolean;
+    readonly wasmAcceleratedCount: number;
+    readonly activeGenerator: WebMcpGeneratorCapabilityProfile;
+  };
+  readonly optionB: {
+    readonly habitatClass: WebMcpHabitatClass;
+    readonly ends: RingEnds;
+    readonly bands: number;
+    readonly isOptionB: boolean;
+    readonly stripStatus: WebMcpHabitatStripStatus;
+    readonly stripIndex: number;
+    readonly landStripCount: number;
+    readonly windowStripCount: number;
+    readonly avoidWindowStripsRecommended: boolean;
+  };
+  readonly traversal: {
+    readonly altitudeM: number;
+    readonly flightRegime: string | null;
+    readonly transitPhase: string | null;
+    readonly autopilotActive: boolean;
+    readonly craftActive: boolean;
+  };
+  readonly launchers: readonly WebMcpLauncherState[];
+  readonly share: {
+    readonly sharedWorldMode: boolean;
+    readonly barMounted: boolean;
+    readonly screenshotControlMounted: boolean;
+    readonly liveLocationControlMounted: boolean;
+    readonly liveActive: boolean;
+    readonly canNativeShare: boolean;
+  };
+  readonly hostedHealth: WebMcpHostedHealthResult;
+}
+
 export interface WebMcpToolOutcomeMap {
   arcward_observe_surroundings: WebMcpObserveSurroundingsResponse;
   arcward_sample_local_grid: AgentLocalGrid;
@@ -676,6 +751,7 @@ export interface WebMcpToolOutcomeMap {
   arcward_get_terrain_profile: WebMcpTerrainProfileResponse;
   arcward_plan_orbital_launch: WebMcpOrbitalLaunchResponse;
   arcward_get_transit_and_caves: WebMcpTransitAndCavesResponse;
+  arcward_get_session_capabilities: WebMcpSessionCapabilitiesResponse;
 }
 
 export type WebMcpToolName = keyof WebMcpToolOutcomeMap;
