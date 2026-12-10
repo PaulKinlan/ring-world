@@ -87,6 +87,8 @@ export class OneillMirrorGlintPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(ONEILL_MIRROR_GLINT_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(ONEILL_MIRROR_GLINT_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createOneillMirrorGlintScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -105,6 +107,10 @@ export class OneillMirrorGlintPass implements RenderPass {
   lastSkipReason: OneillMirrorGlintSkipReason = 'uninitialized';
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** True when the active pipeline uses `shader-f16`. */
+  lastUsedF16 = false;
+  /** Uniform bytes uploaded to the GPU on the last `encode()` (`0` on steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: OneillMirrorGlintOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -234,6 +240,8 @@ export class OneillMirrorGlintPass implements RenderPass {
       this.#readOnlyDepthPipeline = roDepthPipeline;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
+      this.lastUsedF16 = hasF16;
+      this.#hasUploadedUniforms = false;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -250,28 +258,39 @@ export class OneillMirrorGlintPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.frameUniforms ||
-      !ctx.encoder
+      !ctx.frameUniforms
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -300,25 +319,36 @@ export class OneillMirrorGlintPass implements RenderPass {
 
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      ONEILL_MIRROR_GLINT_UNIFORM_BYTES,
-    );
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < ONEILL_MIRROR_GLINT_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ONEILL_MIRROR_GLINT_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ONEILL_MIRROR_GLINT_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'oneill-mirror-glint',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -329,8 +359,6 @@ export class OneillMirrorGlintPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
@@ -338,10 +366,6 @@ export class OneillMirrorGlintPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
       return;
     }
 
@@ -381,6 +405,9 @@ export class OneillMirrorGlintPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
   }
 }
 
