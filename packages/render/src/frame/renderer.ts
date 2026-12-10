@@ -166,7 +166,8 @@ export class Renderer {
   /** Last known good camera, after interpolation and look prediction. */
   readonly view: ViewState = emptyViewState();
   readonly #opts: RendererOptions;
-  readonly #entries: readonly PassEntry[];
+  readonly #allEntries: readonly PassEntry[];
+  readonly #mountedEntries = new Map<RenderPass, PassEntry>();
   readonly #targets = new SceneTargets();
   readonly #coalescer = new ColorPassCoalescer();
   #latestGpuTotalMs = -1;
@@ -223,6 +224,8 @@ export class Renderer {
   #firstFrameMs = -1;
   #destroyed = false;
   #setupGen = 0;
+  #reconcileGen = 0;
+  #initPassesInFlight = false;
   #encoding = false;
   #shaderDebugMode: ShaderDebugMode | null = null;
   #shaderDebugSplitX: number | undefined;
@@ -237,7 +240,7 @@ export class Renderer {
     const rawH = opts.size?.height ?? 360;
     this.#width = opts.canvas ? 0 : Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 640;
     this.#height = opts.canvas ? 0 : Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 360;
-    this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
+    this.#allEntries = opts.passes ?? discoverPasses();
     this.#hifiActive = opts.flags.has('render-hifi');
     if (opts.artDials) this.setArtDials(opts.artDials);
     this.#hist = {
@@ -329,9 +332,15 @@ export class Renderer {
     }
     this.#ring = ring;
     if (!this.#gpu) return;
-    if (first) void this.#initPasses(this.#setupGen);
-    // A copy: a pass that throws is removed from #passes while we go round.
-    else for (const p of this.#passes.slice()) this.#guard(p, () => p.setRing(ring), 'setRing');
+    if (first) {
+      void this.#initPasses(this.#setupGen);
+      return;
+    }
+    if (this.#initPassesInFlight) {
+      // Initial pass initialization is in flight and will reconcile against the latest #ring.
+      return;
+    }
+    this.#reconcilePassesForRing(ring, false);
   }
 
   setQuality(q: Quality): void {
@@ -969,49 +978,159 @@ export class Renderer {
     return gpu;
   }
 
+  async #initSinglePass(
+    entry: PassEntry,
+    device: GPUDevice,
+    ring: RingSpec,
+  ): Promise<RenderPass | null> {
+    let p: RenderPass | undefined;
+    try {
+      p = entry.module.default();
+      const pass = p;
+      await gpuErrorScope(device, `pass.init.${pass.name}`, () => pass.init(device, ring));
+      return pass;
+    } catch (err) {
+      obs.error(err, { kind: 'render.pass', phase: 'init', pass: p?.name ?? entry.id });
+      try {
+        p?.destroy();
+      } catch {
+        // already reported the init failure
+      }
+      return null;
+    }
+  }
+
+  #notifyOnPasses(ring: RingSpec): void {
+    try {
+      this.#opts.onPasses?.(this.#passes.slice(), ring);
+    } catch (e) {
+      obs.error(e, { kind: 'render.onPasses' });
+    }
+  }
+
+  #reconcilePassesForRing(ring: RingSpec, forceSync: boolean): void {
+    const nextEntries = enabledPasses(this.#allEntries, this.#opts.flags, ring);
+    const nextSet = new Set(nextEntries);
+    let changed = false;
+    // Copy before iterating: #guard or removal mutates #passes.
+    for (const p of this.#passes.slice()) {
+      const entry = this.#mountedEntries.get(p);
+      if (entry && !nextSet.has(entry)) {
+        const idx = this.#passes.indexOf(p);
+        if (idx >= 0) this.#passes.splice(idx, 1);
+        this.#mountedEntries.delete(p);
+        this.#guard(p, () => p.destroy(), 'destroy');
+        changed = true;
+        continue;
+      }
+      this.#guard(p, () => p.setRing(ring), 'setRing');
+    }
+    const alreadyMounted = new Set(this.#mountedEntries.values());
+    const missing = nextEntries.filter((e) => !alreadyMounted.has(e));
+    const reconcileGen = ++this.#reconcileGen;
+    if (changed || forceSync) {
+      this.#syncSegments();
+      this.#notifyOnPasses(ring);
+    }
+    if (missing.length > 0) {
+      void this.#mountAdditionalPasses(missing, ring, this.#setupGen, reconcileGen);
+    }
+  }
+
+  async #mountAdditionalPasses(
+    entries: readonly PassEntry[],
+    ring: RingSpec,
+    setupGen: number,
+    reconcileGen: number,
+  ): Promise<void> {
+    const gpu = this.#gpu;
+    if (
+      !gpu ||
+      setupGen !== this.#setupGen ||
+      reconcileGen !== this.#reconcileGen ||
+      this.#destroyed
+    ) {
+      return;
+    }
+    const made: Array<{ entry: PassEntry; pass: RenderPass }> = [];
+    for (const e of entries) {
+      if (setupGen !== this.#setupGen || reconcileGen !== this.#reconcileGen || this.#destroyed) {
+        for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
+        return;
+      }
+      const pass = await this.#initSinglePass(e, gpu.device, ring);
+      if (pass) made.push({ entry: e, pass });
+    }
+    if (setupGen !== this.#setupGen || reconcileGen !== this.#reconcileGen || this.#destroyed) {
+      for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
+      return;
+    }
+    const activeRing = this.#ring;
+    if (!activeRing || made.length === 0) return;
+    const activeSet = new Set(enabledPasses(this.#allEntries, this.#opts.flags, activeRing));
+    const alreadyMounted = new Set(this.#mountedEntries.values());
+    let added = false;
+    for (const { entry, pass } of made) {
+      if (!activeSet.has(entry) || alreadyMounted.has(entry)) {
+        this.#guard(pass, () => pass.destroy(), 'destroy');
+        continue;
+      }
+      this.#passes.push(pass);
+      this.#mountedEntries.set(pass, entry);
+      alreadyMounted.add(entry);
+      added = true;
+      if (activeRing !== ring) {
+        this.#guard(pass, () => pass.setRing(activeRing), 'setRing');
+      }
+    }
+    if (!added) return;
+    sortPassesInOrder(this.#passes);
+    this.#applyShaderDebugState();
+    if (this.#hasCraftState) this.#applyCraftState();
+    this.#syncSegments();
+    this.#notifyOnPasses(activeRing);
+  }
+
   async #initPasses(gen: number): Promise<void> {
     const gpu = this.#gpu;
     const ring = this.#ring;
     if (!gpu || !ring) return;
-    const made: RenderPass[] = [];
-    for (const e of this.#entries) {
-      let p: RenderPass | undefined;
-      try {
-        p = e.module.default();
-        const pass = p;
-        await gpuErrorScope(gpu.device, `pass.init.${pass.name}`, () =>
-          pass.init(gpu.device, ring),
-        );
-        made.push(pass);
-      } catch (err) {
-        obs.error(err, { kind: 'render.pass', phase: 'init', pass: p?.name ?? e.id });
-        try {
-          p?.destroy();
-        } catch {
-          // already reported the init failure
-        }
+    this.#initPassesInFlight = true;
+    const entries = enabledPasses(this.#allEntries, this.#opts.flags, ring);
+    const made: Array<{ entry: PassEntry; pass: RenderPass }> = [];
+    try {
+      for (const e of entries) {
+        if (gen !== this.#setupGen || this.#destroyed) break;
+        const pass = await this.#initSinglePass(e, gpu.device, ring);
+        if (pass) made.push({ entry: e, pass });
+      }
+    } finally {
+      if (gen === this.#setupGen) {
+        this.#initPassesInFlight = false;
       }
     }
-    // A device loss or a second setRing while we waited: this set is stale.
+    // A device loss or a second setup while we waited: this set is stale.
     if (gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0) {
-      for (const p of made) this.#guard(p, () => p.destroy(), 'destroy');
+      for (const item of made) this.#guard(item.pass, () => item.pass.destroy(), 'destroy');
       return;
     }
-    sortPassesInOrder(made);
+    this.#passes.length = 0;
+    this.#mountedEntries.clear();
+    for (const { entry, pass } of made) {
+      this.#passes.push(pass);
+      this.#mountedEntries.set(pass, entry);
+    }
+    sortPassesInOrder(this.#passes);
     // Install first, so a pass that throws in setRing below is removed from the live list.
-    this.#passes = made;
     this.#applyShaderDebugState();
     if (this.#hasCraftState) this.#applyCraftState();
-    if (this.#ring !== ring) {
-      const now = this.#ring as RingSpec;
-      for (const p of made.slice()) this.#guard(p, () => p.setRing(now), 'setRing');
+    const activeRing = this.#ring;
+    if (activeRing && activeRing !== ring) {
+      this.#reconcilePassesForRing(activeRing, true);
+      return;
     }
     this.#syncSegments();
-    try {
-      this.#opts.onPasses?.(this.#passes.slice(), this.#ring as RingSpec);
-    } catch (e) {
-      obs.error(e, { kind: 'render.onPasses' });
-    }
+    this.#notifyOnPasses(ring);
   }
 
   #syncSegments(): void {
@@ -1065,6 +1184,7 @@ export class Renderer {
     obs.error(err, { kind: 'render.pass', phase, pass: p.name });
     const i = this.#passes.indexOf(p);
     if (i >= 0) this.#passes.splice(i, 1);
+    this.#mountedEntries.delete(p);
     this.#guard(p, () => p.destroy(), 'destroy');
     this.#syncSegments();
   }
@@ -1090,8 +1210,11 @@ export class Renderer {
     this.#ctx.outputView = undefined;
     this.#ctx.outputTexture = undefined;
     this.#ctx.postToneMapHooks = undefined;
+    this.#reconcileGen++;
+    this.#initPassesInFlight = false;
     for (const p of this.#passes) this.#guard(p, () => p.destroy(), 'destroy');
     this.#passes = [];
+    this.#mountedEntries.clear();
     this.#ctx.passes = this.#passes;
     this.stats.passes = [];
     this.#passFrameHooks = null;

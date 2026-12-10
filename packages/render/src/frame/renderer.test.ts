@@ -1,8 +1,9 @@
+import type { RenderPass } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NoWebGpuError } from '../device/device.ts';
 import { resolveInternalSize } from './hifi-hooks.ts';
-import type { PassEntry } from './passes.ts';
+import { CLOSED_CYLINDER_AUTO_FLAGS, type PassEntry } from './passes.ts';
 import { Renderer } from './renderer.ts';
 
 interface FakeGpuState {
@@ -664,6 +665,195 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       }
     } finally {
       r.destroy();
+    }
+  });
+
+  it('auto-activates closed-cylinder passes at boot and reconciles cleanly across open <-> caps setRing transitions (#2219)', async () => {
+    const events: string[] = [];
+    const makeMockEntry = (
+      id: string,
+      order: number,
+      flag?: string,
+      asyncInit?: () => Promise<void>,
+    ): PassEntry => ({
+      id,
+      module: {
+        ...(flag ? { flag } : {}),
+        default: () => {
+          const pass: RenderPass = {
+            name: id,
+            order,
+            async init() {
+              events.push(`init:${id}`);
+              if (asyncInit) await asyncInit();
+            },
+            setRing(ring) {
+              events.push(`setRing:${id}:${ring.ends ?? 'rim'}`);
+            },
+            encode() {},
+            destroy() {
+              events.push(`destroy:${id}`);
+            },
+          };
+          return pass;
+        },
+      },
+    });
+
+    const passes: PassEntry[] = [
+      makeMockEntry('core-sky', 260),
+      makeMockEntry('endcap-veil', 375, CLOSED_CYLINDER_AUTO_FLAGS[0]),
+      makeMockEntry('oneill-mirror-glint', 371, CLOSED_CYLINDER_AUTO_FLAGS[1]),
+      makeMockEntry('axial-beams', 345, CLOSED_CYLINDER_AUTO_FLAGS[2]),
+      makeMockEntry('cylinder-cityglow', 355, CLOSED_CYLINDER_AUTO_FLAGS[3]),
+      makeMockEntry('habitat-lights', 292, CLOSED_CYLINDER_AUTO_FLAGS[4]),
+    ];
+
+    const onPassesCalls: string[][] = [];
+    const fake = makeFrameCapableFakeGpu();
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(['no-axial-beams']),
+      quality: 'low',
+      passes,
+      gpu: fake.gpu,
+      onPasses(mounted) {
+        onPassesCalls.push(mounted.map((p) => p.name));
+      },
+    });
+    const openRing = debugRing();
+    const closedRing = { ...openRing, ends: 'caps' as const, bands: 6 };
+    const flushAsync = async () => {
+      for (let i = 0; i < 20; i++) {
+        await Promise.resolve();
+      }
+    };
+
+    try {
+      await r.start();
+      // 1. Open ring -> zero closed-cylinder passes instantiated.
+      r.setRing(openRing);
+      await flushAsync();
+      expect(r.stats.passes).toEqual(['core-sky']);
+      expect(events).toEqual(['init:core-sky']);
+
+      // 2. Runtime switch to closed cylinder -> auto-mounts cylinder stack (honoring no-axial-beams opt-out)
+      //    and preserves open-ring core-sky via setRing without re-initializing it.
+      r.setRing(closedRing);
+      await flushAsync();
+      expect(r.stats.passes).toEqual([
+        'core-sky',
+        'habitat-lights',
+        'cylinder-cityglow',
+        'oneill-mirror-glint',
+        'endcap-veil',
+      ]);
+      expect(events.filter((e) => e === 'init:core-sky')).toHaveLength(1);
+      expect(events).toContain('setRing:core-sky:caps');
+
+      // 3. Switching back to open ring destroys auto-mounted cylinder passes cleanly while keeping core-sky.
+      r.setRing(openRing);
+      await flushAsync();
+      expect(r.stats.passes).toEqual(['core-sky']);
+      expect(events).toContain('destroy:endcap-veil');
+      expect(events).toContain('destroy:oneill-mirror-glint');
+      expect(events).toContain('destroy:cylinder-cityglow');
+      expect(events).toContain('destroy:habitat-lights');
+      expect(onPassesCalls.at(-1)).toEqual(['core-sky']);
+    } finally {
+      r.destroy();
+    }
+
+    // 4. Rapid setRing(caps) -> setRing(open) mid-async-init destroys stale cylinder pass without mounting.
+    let resolveSlow!: () => void;
+    const slowPromise = new Promise<void>((res) => {
+      resolveSlow = res;
+    });
+    const staleEvents: string[] = [];
+    const raceFake = makeFrameCapableFakeGpu();
+    const racePasses: PassEntry[] = [
+      {
+        id: 'core-sky',
+        module: {
+          default: () => ({
+            name: 'core-sky',
+            order: 260,
+            async init() {},
+            setRing() {},
+            encode() {},
+            destroy() {},
+          }),
+        },
+      },
+      {
+        id: 'endcap-veil',
+        module: {
+          flag: 'endcap-veil',
+          default: () => ({
+            name: 'endcap-veil',
+            order: 375,
+            async init() {
+              staleEvents.push('init-start');
+              await slowPromise;
+              staleEvents.push('init-end');
+            },
+            setRing() {},
+            encode() {},
+            destroy() {
+              staleEvents.push('destroy');
+            },
+          }),
+        },
+      },
+    ];
+    const r2 = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: racePasses,
+      gpu: raceFake.gpu,
+    });
+    try {
+      await r2.start();
+      r2.setRing(openRing);
+      await flushAsync();
+      expect(r2.stats.passes).toEqual(['core-sky']);
+
+      r2.setRing(closedRing);
+      await flushAsync();
+      expect(staleEvents).toEqual(['init-start']);
+      // Switch back to open ring before async init resolves.
+      r2.setRing(openRing);
+      resolveSlow();
+      await flushAsync();
+      expect(r2.stats.passes).toEqual(['core-sky']);
+      expect(staleEvents).toEqual(['init-start', 'init-end', 'destroy']);
+    } finally {
+      r2.destroy();
+    }
+
+    // 5. Booting directly onto a closed cylinder with zero flags auto-activates the full stack.
+    const r3 = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes,
+      gpu: fake.gpu,
+    });
+    try {
+      await r3.start();
+      r3.setRing(closedRing);
+      await flushAsync();
+      expect(r3.stats.passes).toEqual([
+        'core-sky',
+        'habitat-lights',
+        'axial-beams',
+        'cylinder-cityglow',
+        'oneill-mirror-glint',
+        'endcap-veil',
+      ]);
+    } finally {
+      r3.destroy();
     }
   });
 });
