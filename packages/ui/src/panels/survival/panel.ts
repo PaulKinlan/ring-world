@@ -18,10 +18,11 @@ import {
 
 const STYLE_ID = 'aw-survival-style';
 
-const CSS = `
+export const SURVIVAL_HUD_CSS = `
 .aw-panel.aw-p-survival {
   min-width: 17em;
-  max-width: 22.5em;
+  max-width: min(22.5em, calc(100vw - 24px));
+  max-width: min(22.5em, calc(100dvw - 24px));
   padding: 0.62em 0.8em;
   border-radius: var(--aw-radius, 0.8em);
   background: var(--aw-bg, rgb(10 15 26 / var(--aw-bg-alpha, 0.86)));
@@ -31,7 +32,10 @@ const CSS = `
 }
 .aw-panel.aw-p-survival[hidden],
 html.aw-clean .aw-panel.aw-p-survival,
-.aw-ui.aw-clean .aw-panel.aw-p-survival {
+body.aw-clean .aw-panel.aw-p-survival,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survival,
+.aw-ui.aw-clean .aw-panel.aw-p-survival,
+.aw-clean .aw-panel.aw-p-survival {
   display: none;
 }
 .aw-survival-head {
@@ -283,6 +287,8 @@ button.aw-survival-respawn:focus-visible {
 }
 `;
 
+const CSS = SURVIVAL_HUD_CSS;
+
 interface MeterRowDom {
   readonly row: HTMLElement;
   readonly fill: HTMLElement;
@@ -290,14 +296,44 @@ interface MeterRowDom {
   readonly tier: HTMLElement;
 }
 
-function injectStyle(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function') return;
+const styleRefs = new WeakMap<Document, { style: HTMLStyleElement; refs: number }>();
+
+function acquireHeadStyle(doc: Document): boolean {
+  if (!doc || typeof doc.createElement !== 'function') return false;
   const host = doc.head ?? doc.documentElement;
-  if (!host || doc.getElementById(STYLE_ID)) return;
+  if (!host) return false;
+  const existing = styleRefs.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    if (!existing.style.isConnected) {
+      host.appendChild(existing.style);
+    }
+    return true;
+  }
+  const byId =
+    typeof doc.getElementById === 'function'
+      ? (doc.getElementById(STYLE_ID) as HTMLStyleElement | null)
+      : null;
+  if (byId) {
+    styleRefs.set(doc, { style: byId, refs: 1 });
+    return true;
+  }
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   host.appendChild(style);
+  styleRefs.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseHeadStyle(doc: Document): void {
+  const existing = styleRefs.get(doc);
+  if (!existing) return;
+  existing.refs -= 1;
+  if (existing.refs <= 0) {
+    existing.style.remove();
+    styleRefs.delete(doc);
+  }
 }
 
 const HAZARD_LABELS: ReadonlyArray<readonly [keyof SurvivalHazardFlags, string]> = [
@@ -319,11 +355,12 @@ export interface SurvivalPanelHandle extends PanelInstance {
  * Zero DOM nodes and zero `<style>` injection until `SURVIVAL_HUD_EVENT` sets `active: true`.
  */
 export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
-  const doc = host.ownerDocument;
+  const doc = host.ownerDocument ?? document;
   host.hidden = true;
   host.replaceChildren();
 
   let built = false;
+  let headStyleOwned = false;
   let destroyed = false;
   let lastAnnouncedAlert = '';
   let lastHazardKey = '';
@@ -347,7 +384,13 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
   function emitAction(action: SurvivalActionKind): void {
     if (destroyed) return;
     const detail: SurvivalActionDetail = { action };
-    doc.dispatchEvent(new CustomEvent(SURVIVAL_ACTION_EVENT, { detail }));
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(SURVIVAL_ACTION_EVENT, { detail }));
+      }
+    } catch {
+      // Isolate throwing host listeners so survival action buttons remain responsive.
+    }
   }
 
   function createMeterRow(label: string): MeterRowDom {
@@ -381,7 +424,7 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
   function buildDom(): void {
     if (built) return;
     built = true;
-    injectStyle(doc);
+    headStyleOwned = acquireHeadStyle(doc);
 
     alertEl = h('span', { class: 'aw-survival-alert', 'data-alert': 'nominal' }, 'Nominal');
     shelterEl = h('span', { class: 'aw-survival-shelter' }, 'Open Air');
@@ -540,8 +583,18 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
     applySnapshot(clean);
   }
 
-  doc.addEventListener(SURVIVAL_HUD_EVENT, onSurvivalEvent);
-  doc.dispatchEvent(new CustomEvent(SURVIVAL_READY_EVENT));
+  try {
+    doc.addEventListener(SURVIVAL_HUD_EVENT, onSurvivalEvent);
+  } catch {
+    // Isolate minimal host documents without event listener support.
+  }
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(SURVIVAL_READY_EVENT));
+    }
+  } catch {
+    // Isolate throwing replay listeners on mount.
+  }
 
   return {
     applySnapshot,
@@ -552,7 +605,17 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
       if (destroyed) return;
       destroyed = true;
       built = false;
-      doc.removeEventListener(SURVIVAL_HUD_EVENT, onSurvivalEvent);
+      lastAnnouncedAlert = '';
+      lastHazardKey = '';
+      try {
+        doc.removeEventListener(SURVIVAL_HUD_EVENT, onSurvivalEvent);
+      } catch {
+        // Ignore teardown errors on minimal host documents.
+      }
+      if (headStyleOwned) {
+        headStyleOwned = false;
+        releaseHeadStyle(doc);
+      }
       host.replaceChildren();
       host.hidden = true;
       alertEl = null;

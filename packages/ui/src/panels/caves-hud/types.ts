@@ -78,27 +78,34 @@ function finiteOr(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? (v === 0 ? 0 : v) : fallback;
 }
 
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const r = obj as Record<string, unknown>;
+  return Object.hasOwn(r, key) ? r[key] : undefined;
+}
+
 /** Validates and clamps an untrusted `CAVES_HUD_EVENT` payload safely. */
 export function normalizeCavesHudDetail(raw: unknown): NormalizedCavesHudDetail | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const active = Boolean(r.active);
-  const visible = r.visible === undefined ? true : Boolean(r.visible);
-  const depthBelowM = clamp(finiteOr(r.depthBelowM, 0), 0, 10_000);
-  const enclosure = clamp(finiteOr(r.enclosure, 0), 0, 1);
-  const waterDepthM = clamp(finiteOr(r.waterDepthM, 0), 0, 500);
-  const flooded = Boolean(r.flooded) || waterDepthM >= FLOODED_CHAMBER_THRESHOLD_M;
+  const active = Boolean(own(raw, 'active'));
+  const rawVisible = own(raw, 'visible');
+  const visible = rawVisible === undefined ? true : Boolean(rawVisible);
+  const depthBelowM = clamp(finiteOr(own(raw, 'depthBelowM'), 0), 0, 10_000);
+  const enclosure = clamp(finiteOr(own(raw, 'enclosure'), 0), 0, 1);
+  const waterDepthM = clamp(finiteOr(own(raw, 'waterDepthM'), 0), 0, 500);
+  const flooded = Boolean(own(raw, 'flooded')) || waterDepthM >= FLOODED_CHAMBER_THRESHOLD_M;
+  const rawShaft = own(raw, 'shaftKind');
   const shaftKind: CaveShaftKind =
-    typeof r.shaftKind === 'string' && VALID_SHAFTS.has(r.shaftKind)
-      ? (r.shaftKind as CaveShaftKind)
+    typeof rawShaft === 'string' && VALID_SHAFTS.has(rawShaft)
+      ? (rawShaft as CaveShaftKind)
       : 'none';
-  const nearestShaftDistM = clamp(finiteOr(r.nearestShaftDistM, 50_000), 0, 50_000);
-  const rawDeg = finiteOr(r.shaftBearingDeg, 0) % 360;
+  const nearestShaftDistM = clamp(finiteOr(own(raw, 'nearestShaftDistM'), 50_000), 0, 50_000);
+  const rawDeg = finiteOr(own(raw, 'shaftBearingDeg'), 0) % 360;
   const normalizedDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
   const shaftBearingDeg = normalizedDeg === 0 ? 0 : normalizedDeg;
-  const skylightLux = clamp(finiteOr(r.skylightLux, 0.5), 0, 1);
-  const headlampOn = Boolean(r.headlampOn);
-  const headlampCharge = clamp(finiteOr(r.headlampCharge, 1), 0, 1);
+  const skylightLux = clamp(finiteOr(own(raw, 'skylightLux'), 0.5), 0, 1);
+  const headlampOn = Boolean(own(raw, 'headlampOn'));
+  const headlampCharge = clamp(finiteOr(own(raw, 'headlampCharge'), 1), 0, 1);
 
   return {
     active,
@@ -118,13 +125,13 @@ export function normalizeCavesHudDetail(raw: unknown): NormalizedCavesHudDetail 
 
 /** Derives categorical subterranean hazard level for styling & throttled speech cues. */
 export function deriveCaveHazard(d: NormalizedCavesHudDetail): CaveHazardLevel {
-  if (!d || typeof d !== 'object') return 'safe';
-  if (d.flooded) return 'flooded';
-  const enclosure = clamp(finiteOr(d.enclosure, 0), 0, 1);
-  const skylightLux = clamp(finiteOr(d.skylightLux, 0.5), 0, 1);
-  const charge = clamp(finiteOr(d.headlampCharge, 1), 0, 1);
-  const depth = clamp(finiteOr(d.depthBelowM, 0), 0, 10_000);
-  if (enclosure >= 0.65 && skylightLux < 0.08 && (!d.headlampOn || charge < 0.15)) {
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'safe';
+  if (own(d, 'flooded')) return 'flooded';
+  const enclosure = clamp(finiteOr(own(d, 'enclosure'), 0), 0, 1);
+  const skylightLux = clamp(finiteOr(own(d, 'skylightLux'), 0.5), 0, 1);
+  const charge = clamp(finiteOr(own(d, 'headlampCharge'), 1), 0, 1);
+  const depth = clamp(finiteOr(own(d, 'depthBelowM'), 0), 0, 10_000);
+  if (enclosure >= 0.65 && skylightLux < 0.08 && (!own(d, 'headlampOn') || charge < 0.15)) {
     return 'low-lamp';
   }
   if (depth >= 45 || enclosure >= 0.75) return 'deep';
@@ -133,36 +140,40 @@ export function deriveCaveHazard(d: NormalizedCavesHudDetail): CaveHazardLevel {
 
 /** Formats underground depth readout (`-28 m ↓` or `Surface`). */
 export function formatCaveDepthReadout(d: NormalizedCavesHudDetail): string {
-  const depth = clamp(finiteOr(d?.depthBelowM, 0), 0, 10_000);
-  const enclosure = clamp(finiteOr(d?.enclosure, 0), 0, 1);
+  const depth = clamp(finiteOr(own(d, 'depthBelowM'), 0), 0, 10_000);
+  const enclosure = clamp(finiteOr(own(d, 'enclosure'), 0), 0, 1);
   if (depth < 0.5 && enclosure < 0.05) return 'Surface · 0 m';
   return `-${Math.round(depth) || 0} m ↓`;
 }
 
 /** Formats nearest skylight/starwell shaft distance & cardinal bearing. */
 export function formatShaftDistance(d: NormalizedCavesHudDetail): string {
-  const enclosure = clamp(finiteOr(d?.enclosure, 0), 0, 1);
-  const distM = clamp(finiteOr(d?.nearestShaftDistM, 50_000), 0, 50_000);
-  const shaftKind =
-    d && typeof d.shaftKind === 'string' && VALID_SHAFTS.has(d.shaftKind) ? d.shaftKind : 'none';
+  const enclosure = clamp(finiteOr(own(d, 'enclosure'), 0), 0, 1);
+  const distM = clamp(finiteOr(own(d, 'nearestShaftDistM'), 50_000), 0, 50_000);
+  const rawShaft = own(d, 'shaftKind');
+  const shaftKind: CaveShaftKind =
+    typeof rawShaft === 'string' && VALID_SHAFTS.has(rawShaft)
+      ? (rawShaft as CaveShaftKind)
+      : 'none';
   if (shaftKind === 'none' || distM >= 49_000) {
     return `${SHAFT_LABELS.none} · ${Math.round(enclosure * 100)}% enclosed`;
   }
-  const rawDeg = finiteOr(d?.shaftBearingDeg, 0) % 360;
+  const rawDeg = finiteOr(own(d, 'shaftBearingDeg'), 0) % 360;
   const deg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
   const idx = Math.round(deg / 45) % 8;
   const dir = CARDINALS[idx] ?? 'N';
-  const distStr = distM < 1000 ? `${Math.round(distM)} m` : `${(distM / 1000).toFixed(1)} km`;
+  const distStr =
+    Math.round(distM) < 1000 ? `${Math.round(distM)} m` : `${(distM / 1000).toFixed(1)} km`;
   return `${SHAFT_LABELS[shaftKind]} ${distStr} ${dir}`;
 }
 
 /** Formats chamber moisture/skylight/lamp status subline. */
 export function formatChamberSummary(d: NormalizedCavesHudDetail): string {
-  const charge = clamp(finiteOr(d?.headlampCharge, 1), 0, 1);
-  const waterDepthM = clamp(finiteOr(d?.waterDepthM, 0), 0, 500);
-  const skylightLux = clamp(finiteOr(d?.skylightLux, 0.5), 0, 1);
-  const lamp = d?.headlampOn ? `Lamp ${Math.round(charge * 100)}%` : 'Lamp Off';
-  if (d?.flooded || waterDepthM >= FLOODED_CHAMBER_THRESHOLD_M) {
+  const charge = clamp(finiteOr(own(d, 'headlampCharge'), 1), 0, 1);
+  const waterDepthM = clamp(finiteOr(own(d, 'waterDepthM'), 0), 0, 500);
+  const skylightLux = clamp(finiteOr(own(d, 'skylightLux'), 0.5), 0, 1);
+  const lamp = own(d, 'headlampOn') ? `Lamp ${Math.round(charge * 100)}%` : 'Lamp Off';
+  if (own(d, 'flooded') || waterDepthM >= FLOODED_CHAMBER_THRESHOLD_M) {
     const wd = waterDepthM > 0 ? ` ${waterDepthM.toFixed(1)} m` : '';
     return `Flooded${wd} · ${lamp}`;
   }
