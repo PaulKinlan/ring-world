@@ -800,4 +800,53 @@ describe('AtmospherePass (WebGPU)', () => {
     const archHazed = (await captureFrame(renderer)).rgba;
     expect(diffFraction(archRaw, archHazed, 2)).toBeGreaterThan(0.1);
   });
+
+  it('reports usingF16 parity, keeps extreme HDR star radiance finite via ATMOS_HDR_CAP, and emits zero GPU validation errors', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const expectedF16 = adapter.features.has('shader-f16');
+    const ring = skyPresetById('orbital').spec;
+    const ground = new FlatGroundTestPass();
+    ground.maxDistM = 350_000;
+    ground.albedo = [0, 0, 0];
+    const atmos = createAtmospherePass();
+    const { renderer, view } = await makeRenderer([createSkyPass(), ground, atmos], ring);
+
+    expect(atmos.usingF16).toBe(expectedF16);
+
+    const dev = renderer.device;
+    expect(dev).not.toBeNull();
+    dev?.pushErrorScope('validation');
+
+    // Extreme HDR star radiance (1e6 : 1e5 : 1e3) must stay strictly finite & hue-preserving
+    // (warm red >> blue after clamping to ATMOS_HDR_CAP = 32), never overflowing rgba16float into NaN/whiteout.
+    const extremeStarRing: RingSpec = {
+      ...ring,
+      star: { ...ring.star, colorRGB: [1e6, 1e5, 1e3] },
+    };
+    renderer.setRing(extremeStarRing);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 320,
+        yaw: 0,
+        pitch: -0.04,
+        fovRad: (45 * Math.PI) / 180,
+        timeS: timeForDayFraction(extremeStarRing, 0, 0.5),
+      },
+      true,
+    );
+    const img = (await captureFrame(renderer)).rgba;
+    const groundMean = rowMeanRgb(img, Math.floor(H * 0.72));
+    expect(groundMean[0]).toBeGreaterThan(200);
+    expect(groundMean[0]).toBeGreaterThan(groundMean[2] + 50);
+
+    const gpuErr = await dev?.popErrorScope();
+    expect(gpuErr).toBeNull();
+
+    atmos.destroy();
+    expect(atmos.usingF16).toBe(false);
+  });
 });
