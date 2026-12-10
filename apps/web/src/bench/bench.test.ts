@@ -392,4 +392,72 @@ describe('bench scenes', () => {
     expect(infScaled.every((k) => Number.isFinite(k.atS))).toBe(true);
     expect(infScaled[infScaled.length - 1]?.atS).toBe(base?.durationS);
   });
+
+  it('tracks summed gpu.* totals and initial vs settled render.size across dynres steps (#4575)', () => {
+    const c = new BenchCollector();
+    c.recordAdapter({ vendor: 'apple', architecture: 'metal-3', description: 'Apple GPU' }, [
+      'timestamp-query',
+    ]);
+    c.recordFirstFrame(15);
+    c.write(
+      [
+        {
+          k: 'event',
+          n: 'render.size',
+          th: 'render',
+          t: 10,
+          d: { ow: 2880, oh: 1800, iw: 2429, ih: 1518, quality: 'hero', cap: true },
+        },
+        {
+          k: 'event',
+          n: 'render.size',
+          th: 'render',
+          t: 200,
+          d: { ow: 2880, oh: 1800, iw: 2160, ih: 1350, quality: 'hero', cap: true },
+        },
+        {
+          k: 'hist',
+          n: 'gpu.sky',
+          th: 'render',
+          t: 200,
+          count: 10,
+          p50: 0.4,
+          p95: 0.7,
+          p99: 0.8,
+          max: 0.9,
+        },
+        {
+          k: 'hist',
+          n: 'gpu.terrain',
+          th: 'render',
+          t: 200,
+          count: 10,
+          p50: 1.6,
+          p95: 2.3,
+          p99: 2.5,
+          max: 2.8,
+        },
+      ],
+      ctx,
+    );
+    const s = c.summary({
+      scene: 'macbook-great-bare-high',
+      address: '/r/amber-hollow?class=great&t=0.5',
+      quality: 'high',
+      durationS: 6,
+      elapsedMs: 6_000,
+    });
+    expect(s.gpuSumP50Ms).toBe(2);
+    expect(s.gpuSumP95Ms).toBe(3);
+    expect(s.renderSize).toEqual({
+      outputWidth: 2880,
+      outputHeight: 1800,
+      initialInternalWidth: 2429,
+      initialInternalHeight: 1518,
+      settledInternalWidth: 2160,
+      settledInternalHeight: 1350,
+      capPixels: true,
+      changes: 2,
+    });
+  });
 });

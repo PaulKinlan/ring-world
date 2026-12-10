@@ -14,7 +14,14 @@ export interface BenchKeyframe {
 
 export type BenchQuality = 'low' | 'high';
 
-/** A scripted benchmark scene stored in `tools/bench/scenes/<id>.ts`. */
+/** Viewport and optional deviceScaleFactor for a benchmark scene or run (#4575). */
+export interface BenchViewport {
+  width: number;
+  height: number;
+  deviceScaleFactor?: number;
+}
+
+/** A scripted benchmark scene stored in `tools/bench/scenes/<id>.ts` or preset packs. */
 export interface BenchScene {
   /** Scene identifier, matching the filename without `.ts`. */
   readonly id: string;
@@ -30,6 +37,8 @@ export interface BenchScene {
   readonly keyframes: readonly BenchKeyframe[];
   /** Optional feature flags to turn on via `?flags=`. */
   readonly flags?: readonly string[];
+  /** Optional Playwright viewport + deviceScaleFactor override (#4575). */
+  readonly viewport?: BenchViewport;
 }
 
 /** Aggregated histogram statistics in milliseconds. */
@@ -47,6 +56,18 @@ export interface AdapterInfo {
   architecture: string;
   description: string;
   device?: string;
+}
+
+/** Output and internal drawing dimensions reported by `render.size` (#4575). */
+export interface BenchRenderSizeSummary {
+  outputWidth: number;
+  outputHeight: number;
+  initialInternalWidth: number;
+  initialInternalHeight: number;
+  settledInternalWidth: number;
+  settledInternalHeight: number;
+  capPixels: boolean;
+  changes: number;
 }
 
 /** Collected telemetry and timing summary for one benchmark scene run. */
@@ -70,6 +91,9 @@ export interface SceneReport {
   counts: Record<string, number>;
   /** Errors observed during the run. */
   errors: string[];
+  gpuSumP50Ms?: number;
+  gpuSumP95Ms?: number;
+  renderSize?: BenchRenderSizeSummary;
 }
 
 /** Compact per-metric statistics stored inside `BenchJsonSummary` (#286). */

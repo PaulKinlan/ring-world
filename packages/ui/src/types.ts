@@ -217,6 +217,8 @@ export interface UiApi {
   setCraftTier?(tier: CraftTier): void;
   /** Updates craft motion-comfort roll attenuation behind `?flags=craft` (#331). */
   setCraftReducedMotion?(reducedMotion: boolean): void;
+  /** Exports a JSON/object performance + device diagnostic snapshot for Options (#4575). */
+  getPerformanceReport?(): string | Record<string, unknown>;
 }
 
 /** Active offscreen render quality tier and backing pixel dimensions for `perf-hud` (#300). */

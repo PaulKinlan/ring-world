@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseBenchArgs } from './args.ts';
+import { MACBOOK_RETINA_SCENES, MACBOOK_RETINA_VIEWPORT } from './presets.ts';
 
 describe('parseBenchArgs', () => {
   it('defaults to all scenes in headless mode', () => {
@@ -148,5 +149,27 @@ describe('parseBenchArgs', () => {
     expect(() => parseBenchArgs(['--out', null as never])).toThrow(/requires a value/);
     expect(() => parseBenchArgs(['--compare', '   '])).toThrow(/requires a value/);
     expect(() => parseBenchArgs(['--save', ''])).toThrow(/requires a value/);
+  });
+
+  it('parses --preset macbook and defines 1440x900@2x MacBook Retina presets with dynres ON (#4575)', () => {
+    const parsed = parseBenchArgs(['--preset', 'macbook', '--duration', '6']);
+    expect(parsed.preset).toBe('macbook');
+    expect(parsed.durationS).toBe(6);
+
+    expect(MACBOOK_RETINA_VIEWPORT).toEqual({ width: 1440, height: 900, deviceScaleFactor: 2 });
+    expect(MACBOOK_RETINA_SCENES).toHaveLength(6);
+    expect(MACBOOK_RETINA_SCENES.map((s) => s.id)).toEqual([
+      'macbook-great-bare-low',
+      'macbook-great-bare-high',
+      'macbook-coastal-low',
+      'macbook-coastal-high',
+      'macbook-into-the-ground-low',
+      'macbook-into-the-ground-high',
+    ]);
+    for (const scene of MACBOOK_RETINA_SCENES) {
+      expect(scene.viewport).toEqual(MACBOOK_RETINA_VIEWPORT);
+      expect(scene.address).not.toContain('scale=fixed');
+      expect(scene.flags ?? []).not.toContain('no-internal-pixel-cap');
+    }
   });
 });

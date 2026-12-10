@@ -28,6 +28,18 @@ export interface BenchAdapterInfo {
   device?: string;
 }
 
+/** Output and internal drawing dimensions reported by `render.size` (#4575). */
+export interface BenchRenderSizeSummary {
+  outputWidth: number;
+  outputHeight: number;
+  initialInternalWidth: number;
+  initialInternalHeight: number;
+  settledInternalWidth: number;
+  settledInternalHeight: number;
+  capPixels: boolean;
+  changes: number;
+}
+
 /** Result produced by one browser benchmark run. */
 export interface BenchResult {
   scene: string;
@@ -44,6 +56,9 @@ export interface BenchResult {
   hists: Record<string, BenchHistSummary>;
   counts: Record<string, number>;
   errors: string[];
+  gpuSumP50Ms?: number;
+  gpuSumP95Ms?: number;
+  renderSize?: BenchRenderSizeSummary;
 }
 
 /** Running benchmark handle returned by `runBench` / `attachBench`. */

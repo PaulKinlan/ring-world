@@ -285,4 +285,37 @@ describe('compareReports and formatting', () => {
     expect(gpuMd).toContain('| `toString` | 10 | 1.00 | 2.00 | 3.00 | 4.00 | — |');
     expect(formatGpuCheckMarkdown(null as never)).toContain('real GPU check');
   });
+
+  it('prints render.interval, summed gpu.*, and settled internal size in formatTable (#4575)', () => {
+    const table = formatTable(
+      makeReport(
+        makeScene({
+          scene: 'macbook-great-bare-high',
+          threads: {
+            'render.frame': { count: 100, p50: 1.5, p95: 2.2, p99: 2.8, max: 3.1 },
+            'render.interval': { count: 100, p50: 16.67, p95: 17.5, p99: 18.2, max: 19.1 },
+          },
+          passes: {
+            'gpu.sky': { count: 25, p50: 0.4, p95: 0.6, p99: 0.7, max: 0.8 },
+            'gpu.terrain': { count: 25, p50: 2.1, p95: 2.9, p99: 3.1, max: 3.5 },
+          },
+          gpuSumP50Ms: 2.5,
+          gpuSumP95Ms: 3.5,
+          renderSize: {
+            outputWidth: 2880,
+            outputHeight: 1800,
+            initialInternalWidth: 2429,
+            initialInternalHeight: 1518,
+            settledInternalWidth: 2160,
+            settledInternalHeight: 1350,
+            capPixels: true,
+            changes: 2,
+          },
+        }),
+      ),
+    );
+    expect(table).toContain('render.interval p50/p95: 16.67/17.50 ms');
+    expect(table).toContain('gpu.* sum p50/p95: 2.50/3.50 ms');
+    expect(table).toContain('internal: 2429x1518 -> 2160x1350 (out 2880x1800, cap=on)');
+  });
 });

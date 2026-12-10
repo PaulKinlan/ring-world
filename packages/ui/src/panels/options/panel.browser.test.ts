@@ -249,4 +249,40 @@ describe('options panel browser integration', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('copies the JSON performance report from Options when getPerformanceReport is wired', async () => {
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.appendChild(root);
+    const copied: string[] = [];
+    const mem = new Map<string, string>();
+    const ui = mountUi(
+      root,
+      fakeApi({
+        storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v) },
+        copyText: async (text) => {
+          copied.push(text);
+        },
+        getPerformanceReport: () =>
+          JSON.stringify({
+            device: { tier: 'laptop', backingSize: { width: 2880, height: 1800, dpr: 2 } },
+          }),
+      }),
+    );
+    try {
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const btn = root.querySelector<HTMLButtonElement>('button[data-opt-perf-report="true"]');
+      expect(btn).not.toBeNull();
+      btn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(copied).toHaveLength(1);
+      expect(JSON.parse(copied[0] ?? '{}')).toMatchObject({
+        device: { tier: 'laptop', backingSize: { width: 2880, height: 1800, dpr: 2 } },
+      });
+    } finally {
+      ui.destroy();
+      root.remove();
+    }
+  });
 });

@@ -6,6 +6,14 @@ import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachPerfProfiler, PERF_PROFILER_CSS, shouldIgnorePerfProfilerHotkey } from './boot.ts';
 import {
+  buildPerfDeviceInfo,
+  formatPerfDeviceEventFields,
+  parsePerfAdapterSummary,
+  readNavigatorDeviceSpecs,
+  recordAppRenderReady,
+  recordAppRenderSize,
+} from './device.ts';
+import {
   buildSparklinePoints,
   FrameProfilerRing,
   formatPerfSnapshotJson,
@@ -578,5 +586,83 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(head.children).toHaveLength(1);
     c2.stop();
     expect(head.children).toHaveLength(0);
+  });
+
+  it('collects device capabilities, backing/internal size, and adapter limits into snapshot and perf.device telemetry', () => {
+    const fakeApp = {
+      quality: 'low' as const,
+      backingSize: { width: 2880, height: 1800, dpr: 2, quality: 'low' as const },
+    };
+    recordAppRenderReady(fakeApp, {
+      vendor: 'apple',
+      architecture: 'metal-3',
+      description: 'Apple M4 Max',
+      maxTextureDimension2D: 16384,
+      maxBufferSize: 4 * 1024 * 1024 * 1024,
+      maxStorageBufferBindingSize: 2 * 1024 * 1024 * 1024,
+      maxUniformBufferBindingSize: 65536,
+      maxComputeWorkgroupStorageSize: 32768,
+      maxComputeInvocationsPerWorkgroup: 1024,
+    });
+    recordAppRenderSize(fakeApp, { iw: 1920, ih: 1200, cap: true });
+
+    const navSpecs = readNavigatorDeviceSpecs({ hardwareConcurrency: 16, deviceMemory: 8 });
+    expect(navSpecs).toEqual({ hardwareConcurrency: 16, deviceMemory: 8 });
+
+    const info = buildPerfDeviceInfo(fakeApp, undefined, {
+      hardwareConcurrency: 16,
+      deviceMemory: 8,
+    });
+    expect(info.quality).toBe('low');
+    expect(info.tier).toBe('laptop');
+    expect(info.backingSize).toEqual({ width: 2880, height: 1800, dpr: 2 });
+    expect(info.internalSize).toEqual({ width: 1920, height: 1200, capPixels: true });
+    expect(info.adapter.description).toBe('Apple M4 Max');
+    expect(info.adapter.limits.maxTextureDimension2D).toBe(16384);
+
+    const fields = formatPerfDeviceEventFields(info);
+    expect(fields).toMatchObject({
+      quality: 'low',
+      tier: 'laptop',
+      bw: 2880,
+      bh: 1800,
+      dpr: 2,
+      iw: 1920,
+      ih: 1200,
+      cap: true,
+      cores: 16,
+      memGb: 8,
+      gpu: 'Apple M4 Max',
+      maxTex2d: 16384,
+      maxBufMb: 4096,
+      maxUniformKb: 64,
+    });
+
+    const ring = new FrameProfilerRing();
+    ring.recordObsRecord({
+      t: 10,
+      k: 'event',
+      th: 'render',
+      n: 'gpu',
+      d: { description: 'Fallback GPU', maxBindGroups: 4 },
+    });
+    ring.recordObsRecord({
+      t: 20,
+      k: 'event',
+      th: 'render',
+      n: 'render.size',
+      d: { iw: 1440, ih: 900, cap: false },
+    });
+    const merged = buildPerfDeviceInfo(fakeApp, ring.deviceOverrides(), {
+      hardwareConcurrency: 10,
+    });
+    expect(merged.internalSize).toEqual({ width: 1440, height: 900, capPixels: false });
+    expect(merged.adapter.description).toBe('Fallback GPU');
+    expect(merged.adapter.limits.maxBindGroups).toBe(4);
+    expect(parsePerfAdapterSummary(null).limits.maxTextureDimension2D).toBeNull();
+
+    const snap = ring.snapshot({ ring: 'great', device: merged });
+    expect(snap.device?.internalSize).toEqual({ width: 1440, height: 900, capPixels: false });
+    expect(JSON.parse(formatPerfSnapshotJson(snap)).device.tier).toBe('laptop');
   });
 });

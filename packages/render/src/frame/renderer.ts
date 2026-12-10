@@ -205,6 +205,12 @@ export class Renderer {
   #hifiActive = false;
   readonly #capInternalPixels: boolean;
   #hasResolvePass = false;
+  #obsOutW = -1;
+  #obsOutH = -1;
+  #obsIntW = -1;
+  #obsIntH = -1;
+  #obsQuality = '';
+  #obsCap = true;
   #postPassIndex = -1;
   #pendingHistoryReset = false;
   #frameSeq = 0;
@@ -587,6 +593,29 @@ export class Renderer {
     );
     const width = this.#internalSize[0] as number;
     const height = this.#internalSize[1] as number;
+    if (
+      outputWidth !== this.#obsOutW ||
+      outputHeight !== this.#obsOutH ||
+      width !== this.#obsIntW ||
+      height !== this.#obsIntH ||
+      qualityLevel !== this.#obsQuality ||
+      this.#capInternalPixels !== this.#obsCap
+    ) {
+      this.#obsOutW = outputWidth;
+      this.#obsOutH = outputHeight;
+      this.#obsIntW = width;
+      this.#obsIntH = height;
+      this.#obsQuality = qualityLevel;
+      this.#obsCap = this.#capInternalPixels;
+      obs.event('render.size', {
+        ow: outputWidth,
+        oh: outputHeight,
+        iw: width,
+        ih: height,
+        quality: qualityLevel,
+        cap: this.#capInternalPixels,
+      });
+    }
 
     let jitterX = 0;
     let jitterY = 0;
@@ -1258,6 +1287,11 @@ export class Renderer {
     this.#hasResolvePass = false;
     this.#postPassIndex = -1;
     this.#latestGpuTotalMs = -1;
+    this.#obsOutW = -1;
+    this.#obsOutH = -1;
+    this.#obsIntW = -1;
+    this.#obsIntH = -1;
+    this.#obsQuality = '';
     const timer = this.#timer;
     this.#timer = null;
     try {

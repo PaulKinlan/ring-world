@@ -235,6 +235,39 @@ export function formatTable(report: BenchRunReport, compare?: CompareResult): st
     }
 
     const errors = Array.isArray(s.errors) ? s.errors : [];
+    const detailParts: string[] = [];
+    const interval = ownHist(s.threads, 'render.interval');
+    if (interval) {
+      detailParts.push(`render.interval p50/p95: ${fmtMs(interval.p50)}/${fmtMs(interval.p95)} ms`);
+    }
+    if (!s.isSoftwareAdapter) {
+      let gpuP50 = typeof s.gpuSumP50Ms === 'number' ? s.gpuSumP50Ms : 0;
+      let gpuP95 = typeof s.gpuSumP95Ms === 'number' ? s.gpuSumP95Ms : 0;
+      let hasGpuSum = typeof s.gpuSumP50Ms === 'number';
+      if (!hasGpuSum) {
+        for (const [metric, hist] of histEntries(s.passes)) {
+          if (!metric.startsWith('gpu.')) continue;
+          hasGpuSum = true;
+          gpuP50 += hist.p50;
+          gpuP95 += hist.p95;
+        }
+      }
+      if (hasGpuSum) {
+        detailParts.push(`gpu.* sum p50/p95: ${fmtMs(gpuP50)}/${fmtMs(gpuP95)} ms`);
+      }
+    }
+    if (s.renderSize) {
+      const rs = s.renderSize;
+      const settled = `${rs.settledInternalWidth}x${rs.settledInternalHeight}`;
+      const initial = `${rs.initialInternalWidth}x${rs.initialInternalHeight}`;
+      const resText = initial !== settled ? `${initial} -> ${settled}` : settled;
+      detailParts.push(
+        `internal: ${resText} (out ${rs.outputWidth}x${rs.outputHeight}, cap=${rs.capPixels ? 'on' : 'off'})`,
+      );
+    }
+    if (detailParts.length > 0) {
+      lines.push(`  ${detailParts.join(' · ')}`);
+    }
     if (errors.length > 0) {
       lines.push(`  errors (${errors.length}): ${errors.slice(0, 3).join(' | ')}`);
     }
