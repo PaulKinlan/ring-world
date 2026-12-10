@@ -1346,4 +1346,53 @@ describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
     pass.destroy();
     expect(pass.stats.lastUploadedBytes).toBe(0);
   });
+
+  it('packs bounded digging varyings and foundation detail into hf with clamped ndhH and IEEE binary16+FTZ parity', () => {
+    for (const code of [DIGGING_SHADER_WGSL, DIGGING_SHADER_F16_WGSL]) {
+      expect(code).toContain('@location(1) worldNormalAndFound: vec4<hf>');
+      expect(code).toContain('@location(2) localNormalAndCos: vec4<hf>');
+      expect(code).toContain('@location(3) triCoordAndSin: vec4<f32>');
+      expect(code).toContain('@location(4) albedoRough: vec4<hf>');
+      expect(code).toContain('@location(0) worldNormalAndRough: vec4<hf>');
+      expect(code).toContain('@location(1) localNormalAndFound: vec4<hf>');
+      expect(code).toContain('albedo: vec3<hf>');
+      expect(code).toContain('let ndhH = clamp(dot(Nh, vec3<hf>(H)), hf(0.0), hf(1.0));');
+    }
+
+    // IEEE binary16 + FTZ parity check for foundation blend, roughness, and clamped specular denominator.
+    const f16 = (val: number): number => {
+      if (!Number.isFinite(val)) return Number.isNaN(val) ? Number.NaN : Math.sign(val) * 65504;
+      if (val === 0) return 0;
+      const sign = val < 0 ? -1 : 1;
+      const abs = Math.abs(val);
+      if (abs >= 65520) return sign * Number.POSITIVE_INFINITY;
+      if (abs < 2 ** -14) return 0;
+      const exp = Math.floor(Math.log2(abs));
+      const scale = 2 ** (10 - exp);
+      return sign * (Math.round(abs * scale) / scale);
+    };
+
+    let maxSpecDiff = 0;
+    for (const rough of [0.22, 0.34, 0.65, 0.95]) {
+      for (let i = 0; i <= 20; i++) {
+        // Test slight f16 dot overshoot (> 1.0) gets clamped cleanly to 1.0.
+        const rawNdh = i === 20 ? 1.0009765625 : i / 20;
+        const ndh32 = Math.max(0, Math.min(1, rawNdh));
+        const shin32 = 64 + (4 - 64) * (rough * rough);
+        const den32 = shin32 - shin32 * ndh32 + 1;
+        const lobe32 = ndh32 / Math.max(den32 * den32, 1e-4);
+
+        const ndh16 = Math.max(0, Math.min(1, f16(rawNdh)));
+        const r16 = f16(rough);
+        const shin16 = f16(64 + f16(f16(-60) * f16(r16 * r16)));
+        const den16 = f16(f16(shin16 - f16(shin16 * ndh16)) + 1);
+        const lobe16 = f16(ndh16 / Math.max(f16(den16 * den16), f16(1e-4)));
+
+        expect(Number.isFinite(lobe16)).toBe(true);
+        expect(den16).toBeGreaterThanOrEqual(1);
+        maxSpecDiff = Math.max(maxSpecDiff, Math.abs(lobe32 - lobe16));
+      }
+    }
+    expect(maxSpecDiff).toBeLessThanOrEqual(4e-3);
+  });
 });

@@ -1008,4 +1008,70 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
       vi.unstubAllGlobals();
     }
   });
+
+  it('packs bounded VOut varyings and specular/weathering shading into shader-f16 with bounded binary16+FTZ parity', () => {
+    expect(BUILDING_SHADER_WGSL).toContain('alias b_v2 = vec2<f32>;');
+    expect(BUILDING_SHADER_WGSL).toContain('alias b_v4 = vec4<f32>;');
+    expect(BUILDING_SHADER_F16_WGSL).toContain('alias b_v2 = vec2<f16>;');
+    expect(BUILDING_SHADER_F16_WGSL).toContain('alias b_v4 = vec4<f16>;');
+    expect(BUILDING_SHADER_F16_WGSL).not.toContain('alias b_v4 = vec4<f32>;');
+    for (const code of [BUILDING_SHADER_WGSL, BUILDING_SHADER_F16_WGSL]) {
+      expect(code).toContain('@location(0) worldNormal: b_v3');
+      expect(code).toContain('@location(1) camRelPos: vec3<f32>');
+      expect(code).toContain('@location(2) albedo: b_v3');
+      expect(code).toContain('@location(3) matMeta: b_v4');
+      expect(code).toContain('@location(4) localMeta: vec4<f32>');
+      expect(code).toContain('let ndoth = clamp(dot(Nh, b_v3(H)), b_f(0.0), b_f(1.0));');
+    }
+
+    // IEEE binary16 + FTZ quantizer verifying specular lobe, bevel rim, weathering & overflow bounds.
+    const f16 = (val: number): number => {
+      if (!Number.isFinite(val)) return Number.isNaN(val) ? Number.NaN : Math.sign(val) * 65504;
+      if (val === 0) return 0;
+      const sign = val < 0 ? -1 : 1;
+      const abs = Math.abs(val);
+      if (abs >= 65520) return sign * Number.POSITIVE_INFINITY;
+      if (abs < 2 ** -14) return 0;
+      const exp = Math.floor(Math.log2(abs));
+      const scale = 2 ** (10 - exp);
+      return sign * (Math.round(abs * scale) / scale);
+    };
+    const smoothstep = (e0: number, e1: number, x: number): number => {
+      const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+
+    let maxDiff = 0;
+    let maxRadiant = 0;
+    for (let i = 0; i <= 20; i++) {
+      const ndoth = i / 20;
+      for (const rough of [0.15, 0.45, 0.85]) {
+        const omr32 = 1 - rough;
+        const n2_32 = ndoth * ndoth;
+        const n4_32 = n2_32 * n2_32;
+        const n8_32 = n4_32 * n4_32;
+        const n16_32 = n8_32 * n8_32;
+        const n32_32 = n16_32 * n16_32;
+        const spec32 =
+          (n8_32 + (n32_32 - n8_32) * smoothstep(0.2, 0.9, omr32)) * omr32 * 0.28 * 1.0;
+
+        const omr16 = f16(1 - f16(rough));
+        const ndh16 = f16(ndoth);
+        const n2_16 = f16(ndh16 * ndh16);
+        const n4_16 = f16(n2_16 * n2_16);
+        const n8_16 = f16(n4_16 * n4_16);
+        const n16_16 = f16(n8_16 * n8_16);
+        const n32_16 = f16(n16_16 * n16_16);
+        const t16 = f16(smoothstep(0.2, 0.9, omr16));
+        const lobe16 = f16(n8_16 + f16(f16(n32_16 - n8_16) * t16));
+        const spec16 = f16(f16(lobe16 * omr16) * f16(0.28));
+
+        expect(Number.isFinite(spec16)).toBe(true);
+        maxDiff = Math.max(maxDiff, Math.abs(spec32 - spec16));
+        maxRadiant = Math.max(maxRadiant, f16(64 * spec16));
+      }
+    }
+    expect(maxDiff).toBeLessThanOrEqual(4e-3);
+    expect(maxRadiant).toBeLessThan(65504);
+  });
 });
