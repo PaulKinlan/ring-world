@@ -1,4 +1,4 @@
-import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,6 +6,8 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createThermalPlumesPass, {
   flag,
   THERMAL_PLUMES_PASS_ORDER,
@@ -112,6 +114,11 @@ describe('ThermalPlumesPass (WebGPU, ?flags=thermal-plumes)', () => {
     renderers.push(r);
     r.setRing(vacuumRing);
     await r.start();
+    const device = r.device;
+    if (!device) throw new Error('Expected initialized GPUDevice');
+    const expectF16 = device.features.has('shader-f16');
+    expect(pass.usingF16).toBe(expectF16);
+    device.pushErrorScope('validation');
 
     // 1. Vacuum ring emits zero instances and zero RGB.
     const vacFrame = await captureFrame(r);
@@ -132,6 +139,7 @@ describe('ThermalPlumesPass (WebGPU, ?flags=thermal-plumes)', () => {
     const activeFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2 * THERMAL_RIBBONS_PER_PLUME);
     expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastUsedF16).toBe(expectF16);
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(80);
 
     // 4. Reduced motion freezes helical drift & pulse to exact 0-byte diff across advancing timeS.
@@ -262,9 +270,35 @@ describe('ThermalPlumesPass (WebGPU, ?flags=thermal-plumes)', () => {
     const hwOccCap = await captureFrame(rHwOcc);
     expect(hwOccPass.lastCoalesced).toBe(true);
     expect(sumRgb(hwOccCap.rgba)).toBe(0);
+
+    // 8. O'Neill Option B 3L+3W filters explicit plumes over glass bays while keeping land-strip plumes active.
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optBRing = {
+      ...ring,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const glassAbsS = 0.25 * optBRing.circumferenceM;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    const glassPos = { ts0: glassTs0, s: glassAbsS - glassTs0 * TILE_BASE_M, u: 0, h: 0 };
+    r.setRing(optBRing);
+    pass.setReducedMotion(false);
+    pass.setPlumes([{ pos: glassPos, radiusM: 32, heightM: 180, peakLiftMps: 5.5, kind: 'spire' }]);
+    view.set({ ts0: glassTs0, s: glassPos.s, u: 0, h: 45, timeS: 8.5 }, true);
+    await captureFrame(r);
+    expect(pass.lastSkipReason).toBe('empty');
+    expect(pass.lastInstanceCount).toBe(0);
+
+    expect(await device.popErrorScope()).toBeNull();
   });
 
   it('renders seeded ambient sunlit ribbons at noon, 0-draw skips at night, and meets 1080p Metal 3 budget', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = adapter ? isSoftwareWebGpuAdapter(adapter) : true;
     const ring = { ...debugRing(), seed: 4201337n };
     const noonS = timeForDayFraction(ring, 0, 0.5);
     const midnightS = timeForDayFraction(ring, 0, 0.0);
@@ -328,15 +362,26 @@ describe('ThermalPlumesPass (WebGPU, ?flags=thermal-plumes)', () => {
     renderers.push(r1080);
     r1080.setRing(ring);
     await r1080.start();
+    const device1080 = r1080.device;
+    if (!device1080) throw new Error('Expected initialized 1080p GPUDevice');
+    const expectF16 = device1080.features.has('shader-f16');
+    expect(perfPass.usingF16).toBe(expectF16);
+    device1080.pushErrorScope('validation');
+
     const budget = await measureBudget(() => r1080.frame(), {
       rounds: 8,
       warmups: 2,
       pauseMs: 5,
     });
+    await device1080.queue.onSubmittedWorkDone();
+    expect(await device1080.popErrorScope()).toBeNull();
     console.info(
-      `[thermal-plumes 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, instances=${perfPass.lastInstanceCount}`,
+      `[thermal-plumes 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, instances=${perfPass.lastInstanceCount}, f16=${perfPass.usingF16}, sw=${isSoftware}`,
     );
     expect(perfPass.lastSkipReason).toBe('ok');
-    expect(budget.normalisedMs).toBeLessThan(50);
+    expect(perfPass.lastUsedF16).toBe(expectF16);
+    if (!isSoftware) {
+      expect(budget.normalisedMs).toBeLessThan(50);
+    }
   });
 });

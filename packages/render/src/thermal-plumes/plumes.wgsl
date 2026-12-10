@@ -3,6 +3,7 @@
 // Uses explicit reversed-Z depthTex testing so draws coalesce cleanly into shared color passes.
 
 const TP_TWO_PI: f32 = 6.283185307179586;
+const TP_HDR_CAP: f32 = 1.65;
 
 // Set to true on read-only-depth sharedColorPass pipelines where HW depthCompare('greater-equal')
 // already performs the reversed-Z occlusion test in Early-Z without per-pixel depthTex loads.
@@ -211,6 +212,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   return out;
 }
 
+fn tpClampHdr(rawCol: tpvec3, cap: tpf16) -> tpvec3 {
+  let peak = max(rawCol.r, max(rawCol.g, rawCol.b));
+  return select(rawCol, rawCol * (cap / max(peak, tpf16(1e-4))), peak > cap);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let u2 = in.uv.x * in.uv.x;
@@ -237,5 +243,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let axialEnv = (1.0 - v2) * (1.0 - v2 * 0.65);
   let wispMod = 0.78 + 0.22 * sin(in.uv.y * 4.5 + in.phase * TP_TWO_PI);
   let energy = (crossBase + crossCore) * axialEnv * wispMod * select(1.0, 1.22, in.mode > 0.5);
-  return vec4<f32>(in.color * energy, 0.0);
+  let rawRgb = tpvec3(in.color) * tpf16(clamp(energy, 0.0, 4.0));
+  let rgb = tpClampHdr(rawRgb, tpf16(TP_HDR_CAP));
+  return vec4<f32>(vec3<f32>(rgb), 0.0);
 }

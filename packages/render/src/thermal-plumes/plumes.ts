@@ -1,6 +1,7 @@
 // Deterministic thermal updraft plume data packing, wrap-safe seeded ambient column placement,
 // & coordinate math (`?flags=thermal-plumes`, Refs #331, #736). Zero GPU API dependencies.
 import { absS, deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 export const THERMAL_PLUMES_FLAG = 'thermal-plumes';
 export const THERMAL_PLUMES_PASS_ORDER = PASS_ORDER.clouds + 28; // 338, < PASS_ORDER.resolve (800)
@@ -8,6 +9,10 @@ export const MAX_THERMAL_PLUMES = 12;
 export const THERMAL_RIBBONS_PER_PLUME = 16;
 export const THERMAL_PLUMES_WCAG_MAX_PULSE_HZ = 0.35;
 export const THERMAL_PLUMES_MIN_SUN_VIS = 0.15;
+/** Hue-preserving peak additive HDR cap applied in `tpClampHdr`. */
+export const THERMAL_PLUMES_HDR_CAP = 1.65;
+/** Safety margin (m) kept clear of O'Neill Option B structural window mullion seams. */
+export const THERMAL_PLUMES_ONEILL_WINDOW_MARGIN_M = 24;
 export const THERMAL_PLUMES_SEEDED_MAX_COUNT = 8;
 export const THERMAL_PLUMES_SEEDED_CELL_M = 450;
 export const THERMAL_PLUMES_SEEDED_MIN_DIST_M = 50;
@@ -38,12 +43,17 @@ export interface MutableThermalPlumeSlot {
   phaseOffset: number;
 }
 
+export type ThermalPlumeHabitatRing = Partial<
+  Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>
+>;
+
 export interface PackThermalPlumesOptions {
   readonly sunVisScale?: number;
   readonly nearFadeStartM?: number;
   readonly farFadeEndM?: number;
   readonly seededAmbient?: boolean;
   readonly maxCount?: number;
+  readonly ring?: ThermalPlumeHabitatRing | null;
 }
 
 const KIND_ID_MAP: Readonly<Record<ThermalPlumeKind, number>> = {
@@ -112,6 +122,60 @@ function writeNormalizedBasisVec(
   out[offset + 1] = cleanFinite(valid ? y * inv : fy, fy);
   out[offset + 2] = cleanFinite(valid ? z * inv : fz, fz);
   out[offset + 3] = cleanFinite(wValue, 0);
+}
+
+/**
+ * Returns the number of alternating `(land + window)` strip pairs for an O'Neill Option B cylinder
+ * (`0` on open rings and Option A continuous-land cylinders). Normalizes even `bands: 6`, odd
+ * `bands: 3`, and omitted `bands` on `oneill-banded-v1` -> `3` pairs (`3L+3W`).
+ */
+export function thermalPlumesOneillBandPairCount(
+  ring: ThermalPlumeHabitatRing | null | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if ('generator' in ring && ring.generator === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Zero-allocation check: returns `true` when `absSM` (or its `+-marginM` footprint) lies on an
+ * O'Neill Option B structural glass window strip where sunlit land thermals cannot anchor.
+ */
+export function isThermalPlumeSOnOneillWindow(
+  ring: ThermalPlumeHabitatRing | null | undefined,
+  absSM: number,
+  marginM = THERMAL_PLUMES_ONEILL_WINDOW_MARGIN_M,
+): boolean {
+  if (!ring || !Number.isFinite(absSM)) return false;
+  const pairs = thermalPlumesOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
+  const stripRing =
+    windowBandPairCount(ring) > 0 ? ring : ({ ends: 'caps', bands: pairs * 2 } as const);
+  const invC = 1 / circ;
+  const sCenter = floorMod(absSM * invC, 1);
+  if (isOneillWindowStrip(stripRing, sCenter)) return true;
+  if (Number.isFinite(marginM) && marginM > 0) {
+    const dNorm = marginM * invC;
+    if (isOneillWindowStrip(stripRing, floorMod(sCenter - dNorm, 1))) return true;
+    if (isOneillWindowStrip(stripRing, floorMod(sCenter + dNorm, 1))) return true;
+  }
+  return false;
+}
+
+/** Multi-tile `absS(pos)` Option B structural glass-strip check for thermal plume coordinates. */
+export function isThermalPlumeOnOneillWindow(
+  ring: ThermalPlumeHabitatRing | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+  marginM = THERMAL_PLUMES_ONEILL_WINDOW_MARGIN_M,
+): boolean {
+  if (!ring || !pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  return isThermalPlumeSOnOneillWindow(ring, absS(pos), marginM);
 }
 
 export function plumeKindToId(kind: unknown): number {
@@ -184,6 +248,7 @@ export function generateSeededThermalPlumesInto(
   const seed32 = mixSeed32(typeof ring.seed === 'bigint' ? ring.seed : 0n);
   const minDist2 = THERMAL_PLUMES_SEEDED_MIN_DIST_M * THERMAL_PLUMES_SEEDED_MIN_DIST_M;
   const maxDist2 = THERMAL_PLUMES_SEEDED_MAX_DIST_M * THERMAL_PLUMES_SEEDED_MAX_DIST_M;
+  const hasOptionB = thermalPlumesOneillBandPairCount(ring) > 0;
 
   let count = 0;
 
@@ -199,6 +264,7 @@ export function generateSeededThermalPlumesInto(
       const colS = floorMod((wrappedCellS + jS) * cellSizeS, C);
       const colU = (cellU + jU) * cellSizeU;
       if (halfWidth > 0 && Math.abs(colU) > halfWidth) continue;
+      if (hasOptionB && isThermalPlumeSOnOneillWindow(ring, colS)) continue;
 
       let ds = colS - wrappedCamS;
       const halfC = C * 0.5;
@@ -322,6 +388,8 @@ export function packThermalPlumesInto(
   const limit = Math.min(plumes.length, maxAllowed);
   const maxDistCull = Math.max(farFadeEndM + 300, 2100);
   const maxDistCull2 = maxDistCull * maxDistCull;
+  const filterRing = opts?.ring ?? null;
+  const hasOptionB = filterRing !== null && thermalPlumesOneillBandPairCount(filterRing) > 0;
 
   let count = 0;
   for (let i = 0; i < limit && count < MAX_THERMAL_PLUMES; i++) {
@@ -334,6 +402,9 @@ export function packThermalPlumesInto(
       !Number.isFinite(p.u) ||
       !Number.isFinite(p.h)
     ) {
+      continue;
+    }
+    if (hasOptionB && isThermalPlumeOnOneillWindow(filterRing, p)) {
       continue;
     }
     const radiusM = clamp(item.radiusM, 4, 600);
