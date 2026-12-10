@@ -31,9 +31,29 @@ struct SandDevilInstance {
 // across high simulation timestamps (e.g. midday timeS = 43_200 -> wrapped 2_240 s).
 const SD_TWO_PI: f32 = 6.283185307179586;
 const SD_INV_TWO_PI: f32 = 0.15915494309189535;
+const SD_HDR_CAP: f32 = 1.6;
 
 fn sdWrap2Pi(a: f32) -> f32 {
   return a - round(a * SD_INV_TWO_PI) * SD_TWO_PI;
+}
+
+fn safeSandUnit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  if (!(len2 > 1e-8 && len2 <= 1e20)) {
+    return fallback;
+  }
+  return v * inverseSqrt(max(len2, 1e-8));
+}
+
+fn clampSandHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let cap = select(SD_HDR_CAP, maxHdr, maxHdr > 0.0 && maxHdr <= 16.0);
+  if (!(peak >= 0.0 && peak <= 1e6)) {
+    return vec3<f32>(0.0);
+  }
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return clean * scale;
 }
 
 struct VsOut {
@@ -54,16 +74,23 @@ fn vsSandDevil(
   @builtin(instance_index) iid: u32,
 ) -> VsOut {
   var out: VsOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.uv = vec2<f32>(0.0);
+  out.traits = sdvec4(sdf16(0.0));
+  out.optics = sdvec4(sdf16(0.0));
+  out.phases = sdvec4(sdf16(0.0));
+
   let inst = sdInstances[iid];
-  let kind = inst.style.x;
-  let hueSeed = inst.style.y;
-  let spinSign = inst.style.z;
-  let tiltFrac = inst.style.w;
+  let kind = clamp(inst.style.x, 0.0, 1.0);
+  let hueSeed = clamp(inst.style.y, 0.0, 1.0);
+  let spinSign = select(-1.0, 1.0, inst.style.z >= 0.0);
+  let tiltFrac = clamp(inst.style.w, -1.0, 1.0);
 
   // Frozen cleanly at `SAND_DEVILS_FROZEN_TIME_S` when `reducedMotion` is active.
-  let t = select(31.5, sdParams.timing.x, sdParams.timing.y > 0.5);
+  let safeT = select(31.5, sdParams.timing.x, abs(sdParams.timing.x) <= 1e6);
+  let t = select(31.5, safeT, sdParams.timing.y > 0.5);
   let phase = inst.shapeMotion.w;
-  let driftSpeed = inst.shapeMotion.z;
+  let driftSpeed = clamp(inst.shapeMotion.z, 0.0, 40.0);
 
   // Lazy meandering drift across warm desert basin (bounded ±18 m around anchor so never crosses windows).
   let driftCycle = t * 0.14 * driftSpeed + phase;
@@ -73,19 +100,25 @@ fn vsSandDevil(
   let heightM = inst.posHeight.w;
   let baseW = inst.shapeMotion.x;
   let topW = inst.shapeMotion.y;
+  if (
+    !(heightM > 0.0 && heightM <= 1e4) ||
+    !(baseW > 0.0 && baseW <= 1e4) ||
+    !(topW > 0.0 && topW <= 1e4)
+  ) {
+    return out;
+  }
 
   let basePos = cylinderCamRelPos(ds, du, groundH, frame.cameraRing.z, frame.ring.x);
   let topPos = cylinderCamRelPos(ds, du, groundH + heightM, frame.cameraRing.z, frame.ring.x);
-  let upAxis = normalize(topPos - basePos);
+  let upAxis = safeSandUnit(topPos - basePos, vec3<f32>(0.0, 0.0, 1.0));
 
   let midPos = 0.5 * (basePos + topPos);
   let dist = max(1e-3, length(midPos));
   let nearFade = smoothstep(8.0, 26.0, dist);
   let farFade = 1.0 - smoothstep(760.0, 1080.0, dist);
-  let heatGain = smoothstep(0.28, 0.65, sdParams.timing.z);
+  let heatGain = smoothstep(0.28, 0.65, clamp(sdParams.timing.z, 0.0, 1.0));
   let vis = nearFade * farFade * heatGain;
-  if (vis <= 0.005) {
-    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  if (!(vis > 0.005 && vis <= 1.0)) {
     return out;
   }
 
@@ -97,7 +130,7 @@ fn vsSandDevil(
   let rightAxis = select(vec3<f32>(0.0, 1.0, 0.0), rawRight / max(1e-5, rightLen), rightLen > 1e-4);
 
   // Algebraic Henyey-Greenstein forward Mie scatter toward sun (zero exponential power calls!).
-  let sunDir = normalize(sdParams.sunDir.xyz);
+  let sunDir = safeSandUnit(sdParams.sunDir.xyz, vec3<f32>(0.6, 0.2, 0.77));
   let cosTheta = clamp(dot(viewDir, sunDir), -1.0, 1.0);
   let g = 0.56;
   let denom = 1.0 + g * g - 2.0 * g * cosTheta;
@@ -146,8 +179,9 @@ fn fsSandDevil(in: VsOut) -> @location(0) vec4<f32> {
   let phSway = in.phases.x;
   let ph1 = in.phases.y;
   let ph2 = in.phases.z;
-  let sunTint = sdvec3(sdParams.sunTint.xyz);
-  let daylight = sdf16(sdParams.timing.z);
+  let safeTint = clamp(sdParams.sunTint.xyz, vec3<f32>(0.0), vec3<f32>(4.0));
+  let sunTint = sdvec3(safeTint);
+  let daylight = sdf16(clamp(sdParams.timing.z, 0.0, 1.0));
 
   // Warm terracotta-ochre & sunbaked sandstone dust palette (R > G > B).
   let terracotta = sdvec3(sdf16(0.76), sdf16(0.44), sdf16(0.24));
@@ -197,7 +231,8 @@ fn fsSandDevil(in: VsOut) -> @location(0) vec4<f32> {
       clamp(limbGlow * sdf16(0.65) * mieBoost + sdf16(0.18) * mieBoost, sdf16(0.0), sdf16(0.78)),
     );
     let alpha = clamp(density * vis * sdf16(0.44), sdf16(0.0), sdf16(0.42));
-    return vec4<f32>(vec3<f32>(litCol * alpha), f32(alpha));
+    let rgb = clampSandHdr(vec3<f32>(litCol), SD_HDR_CAP);
+    return vec4<f32>(rgb * f32(alpha), f32(alpha));
   }
 
   // Low windblown backlit sand-crest veil drifting horizontally across warm ridges & dunes.
@@ -219,5 +254,6 @@ fn fsSandDevil(in: VsOut) -> @location(0) vec4<f32> {
     clamp(sdf16(0.32) * mieBoost + sdf16(0.28) * vH, sdf16(0.0), sdf16(0.82)),
   );
   let alpha = clamp(veil * vis * sdf16(0.36), sdf16(0.0), sdf16(0.36));
-  return vec4<f32>(vec3<f32>(veilCol * alpha), f32(alpha));
+  let rgb = clampSandHdr(vec3<f32>(veilCol), SD_HDR_CAP);
+  return vec4<f32>(rgb * f32(alpha), f32(alpha));
 }

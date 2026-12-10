@@ -222,6 +222,7 @@ describe('SandDevilsPass (WebGPU, ?flags=sand-devils)', () => {
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(40);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(fatalErrors).toEqual([]);
   });
 

@@ -5,14 +5,7 @@
 // strict 0-draw `'warm-arid'` skip on warm/arid generators), warm-frame 0-probe cache, strict
 // O'Neill Option B glass window-strip exclusion (even `6` & odd `3` bands, 1.5% + halfWidthM
 // pre-probe margin), WCAG-calm 0.34 HDR cap, and exact 0-byte `reducedMotion` freeze.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -108,7 +101,7 @@ export interface SnowSquallsScratch {
   readonly squalls: CachedSquall[];
   readonly result: SnowSquallsPackResult;
   squallCount: number;
-  cachedRingSeed: bigint;
+  cachedRingSeed: bigint | number;
   cachedRingCirc: number;
   cachedRingWidth: number;
   cachedRingBands: number;
@@ -217,12 +210,28 @@ function hash2u(ix: number, iy: number, seedLow: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+/** Overflow-safe wrapped circumferential position in `[0, circumferenceM)` (`-0 -> 0`). */
+export function wrapSnowSquallsAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(ts0Mod * tileMod + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 function wrapDeltaS(fromS: number, toS: number, circM: number): number {
+  if (!Number.isFinite(fromS) || !Number.isFinite(toS)) return 0;
   let d = toS - fromS;
-  if (circM > 0) {
+  if (Number.isFinite(circM) && circM > 0) {
     d = floorMod(d + circM * 0.5, circM) - circM * 0.5;
   }
-  return d;
+  return d === 0 ? 0 : d;
 }
 
 function isWreckedRing(ring: Readonly<RingSpec>): boolean {
@@ -230,7 +239,8 @@ function isWreckedRing(ring: Readonly<RingSpec>): boolean {
     readonly condition?: unknown;
     readonly wrecked?: unknown;
   };
-  return rec.condition === 'wrecked' || rec.wrecked === true;
+  if (rec.wrecked === true) return true;
+  return typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked';
 }
 
 export function resolveSnowSquallsGeneratorId(ring: Readonly<RingSpec>): string {
@@ -238,11 +248,13 @@ export function resolveSnowSquallsGeneratorId(ring: Readonly<RingSpec>): string 
     readonly generator?: unknown;
     readonly terrain?: { readonly generator?: unknown };
   };
-  if (typeof rec.generator === 'string' && rec.generator.length > 0) {
-    return rec.generator;
+  if (typeof rec.generator === 'string') {
+    const trimmed = rec.generator.trim().toLowerCase();
+    if (trimmed.length > 0) return trimmed;
   }
-  if (typeof rec.terrain?.generator === 'string' && rec.terrain.generator.length > 0) {
-    return rec.terrain.generator;
+  if (typeof rec.terrain?.generator === 'string') {
+    const trimmed = rec.terrain.generator.trim().toLowerCase();
+    if (trimmed.length > 0) return trimmed;
   }
   return 'ring-v1';
 }
@@ -270,11 +282,13 @@ export function isSnowSquallsInOneillWindow(
   worldSM: number,
   halfWidthM = 0,
 ): boolean {
+  if (!ring || !Number.isFinite(worldSM)) return false;
   const pairs = windowBandPairCount(ring);
-  if (pairs <= 0 || !(ring.circumferenceM > 0)) return false;
   const circ = ring.circumferenceM;
+  if (pairs <= 0 || !Number.isFinite(circ) || !(circ > 0)) return false;
   const marginM = (SNOW_SQUALLS_ONEILL_MARGIN_FRAC / pairs) * circ;
-  const padM = Math.max(0, halfWidthM) + marginM;
+  const safeHalfW = Number.isFinite(halfWidthM) ? Math.max(0, halfWidthM) : 0;
+  const padM = safeHalfW + marginM;
 
   const sCenter = floorMod(worldSM / circ, 1);
   if (isOneillWindowStrip(ring, sCenter)) return true;
@@ -367,14 +381,15 @@ export function packSnowSquallsInto(
   }
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = floorMod(absS(view), ring.circumferenceM);
+  const camS = wrapSnowSquallsAbsS(view, ring.circumferenceM);
 
   // Evaluate solar elevation for sunlit silver-blue snow scatter vs cool twilight/moonlit frost.
   let sunElevRad = 0.35;
   if (override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad)) {
     sunElevRad = clamp(override.sunElevRad, -Math.PI * 0.5, Math.PI * 0.5);
   } else {
-    lightAtInto(ring, camS, view.u, safeTime, scratch.light);
+    const lightTime = reducedMotion ? 0 : safeTime;
+    lightAtInto(ring, camS, view.u, lightTime, scratch.light);
     sunElevRad = Math.asin(clamp(scratch.light.sunDirLocal[2], -1, 1));
   }
   res.sunElevRad = sunElevRad;
@@ -496,7 +511,8 @@ export function packSnowSquallsInto(
   // Left-handed Arcward camera horizontal right vector: (-sin(yaw), cos(yaw), 0).
   const camRightX = -Math.sin(view.yaw);
   const camRightY = Math.cos(view.yaw);
-  const animTimeS = reducedMotion ? 0 : floorMod(safeTime, 3600);
+  const wrappedAnimTime = reducedMotion ? 0 : floorMod(safeTime, 3600);
+  const animTimeS = wrappedAnimTime === 0 ? 0 : wrappedAnimTime;
   const motionScale = reducedMotion ? 0 : 1;
 
   // Sunlit silver-blue daytime snow scatter -> cool slate-blue twilight/nocturnal frost.

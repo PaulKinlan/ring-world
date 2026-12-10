@@ -34,6 +34,17 @@ struct SnowSquallInstance {
 
 const SQ_TWO_PI: f32 = 6.28318530718;
 
+fn clampSnowSquallsHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let cap = select(0.34, maxHdr, maxHdr > 0.0 && maxHdr <= 16.0);
+  if (!(peak >= 0.0 && peak <= 1e6)) {
+    return vec3<f32>(0.0);
+  }
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return clean * scale;
+}
+
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: sqvec2,
@@ -43,15 +54,34 @@ struct VOut {
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.uv = sqvec2(sqf16(0.0));
+  out.sheetData = sqvec4(sqf16(0.0));
+  out.fallPhases = sqvec4(sqf16(0.0));
+
   let inst = squalls[iid];
   let dsM = inst.posAndWidth.x;
   let duM = inst.posAndWidth.y;
   let baseH = inst.posAndWidth.z;
   let halfW = inst.posAndWidth.w;
   let heightM = inst.squallInfo.x;
-  let slant = inst.squallInfo.y;
+  let slant = clamp(inst.squallInfo.y, 0.0, 1.0);
   let phase = inst.squallInfo.z;
-  let fallSpeed = inst.squallInfo.w;
+  let fallSpeed = clamp(inst.squallInfo.w, 0.0, 10.0);
+
+  let distHoriz = length(vec2<f32>(dsM, duM));
+  let maxRangeM = max(128.0, sq.squallParams.z);
+  let rangeFade = 1.0 - smoothstep(maxRangeM * 0.56, maxRangeM, distHoriz);
+  let nearFade = smoothstep(8.0, 26.0, distHoriz);
+  let visFade = rangeFade * nearFade;
+  if (
+    !(visFade > 0.002 && visFade <= 1.0) ||
+    !(halfW > 0.0 && halfW <= 1e4) ||
+    !(heightM > 0.0 && heightM <= 1e4)
+  ) {
+    return out;
+  }
 
   // Quad corners: 0=(-1,0), 1=(1,0), 2=(1,1), 3=(-1,0), 4=(1,1), 5=(-1,1)
   var sx: f32 = -1.0;
@@ -62,11 +92,6 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   if (vid == 2u || vid == 4u || vid == 5u) {
     sy = 1.0;
   }
-
-  let distHoriz = sqrt(dsM * dsM + duM * duM);
-  let rangeFade = 1.0 - smoothstep(sq.squallParams.z * 0.56, sq.squallParams.z, distHoriz);
-  let nearFade = smoothstep(8.0, 26.0, distHoriz);
-  let visFade = rangeFade * nearFade;
 
   let basePos = cylinderCamRelPos(
     dsM,
@@ -79,7 +104,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   // Wind-sheared horizontal shift increases with altitude sy along camera-facing billboard right.
   let right = vec3<f32>(sq.camAndTime.x, sq.camAndTime.y, 0.0);
   let up = vec3<f32>(0.0, 0.0, 1.0);
-  let drift = sq.camAndTime.z * sq.camAndTime.w;
+  let safeTime = select(0.0, sq.camAndTime.z, abs(sq.camAndTime.z) <= 1e6);
+  let drift = safeTime * clamp(sq.camAndTime.w, 0.0, 1.0);
   let shearOffsetM = (sy - 0.5) * heightM * slant;
 
   let worldPos =
@@ -89,13 +115,12 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   // Wrap unbounded drift * fallSpeed * harmonic in f32 before truncating to sqf16 (0 under reducedMotion).
   let driftRate = drift * fallSpeed;
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.uv = sqvec2(sqf16(sx), sqf16(sy));
   out.sheetData = sqvec4(
-    sqf16(visFade),
+    sqf16(clamp(visFade, 0.0, 1.0)),
     sqf16(slant),
-    sqf16(phase),
+    sqf16(fract(phase / SQ_TWO_PI) * SQ_TWO_PI),
     sqf16(0.0),
   );
   out.fallPhases = sqvec4(
@@ -144,19 +169,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let g2 = cos(uShear * 31.0 - sy * 37.0 - p37 - phase * 1.7);
   let glint = smoothstep(0.72, 0.98, g1 * g2) * env;
 
-  let alpha = clamp(veil * sq.squallParams.x * visFade * 0.36, 0.0, 0.42);
-  let dayFactor = sq.squallParams.w;
+  let densityGain = clamp(sq.squallParams.x, 0.0, 1.0);
+  let alpha = clamp(veil * densityGain * visFade * 0.36, 0.0, 0.42);
+  let dayFactor = clamp(sq.squallParams.w, 0.0, 1.0);
 
+  let safeSnowTint = clamp(sq.snowTint.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
   let snowBase = sqvec3(
-    sqf16(sq.snowTint.r),
-    sqf16(sq.snowTint.g),
-    sqf16(sq.snowTint.b),
+    sqf16(safeSnowTint.r),
+    sqf16(safeSnowTint.g),
+    sqf16(safeSnowTint.b),
   );
   let glintCol = sqvec3(sqf16(0.95), sqf16(0.98), sqf16(1.0));
-  let premulRgb =
+  let premulRgb = vec3<f32>(
     snowBase * sqf16(alpha * (0.72 + 0.28 * dayFactor)) +
-    glintCol * sqf16(glint * sq.squallParams.x * visFade * (0.08 + 0.12 * dayFactor));
+    glintCol * sqf16(clamp(glint * densityGain * visFade * (0.08 + 0.12 * dayFactor), 0.0, 2.0)),
+  );
 
-  let cappedRgb = min(premulRgb, sqvec3(sqf16(sq.squallParams.y)));
-  return vec4<f32>(vec3<f32>(cappedRgb), alpha);
+  let cappedRgb = clampSnowSquallsHdr(premulRgb, sq.squallParams.y);
+  return vec4<f32>(cappedRgb, alpha);
 }

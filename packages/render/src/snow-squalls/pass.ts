@@ -21,9 +21,12 @@ import {
   packSnowSquallsInto,
   SNOW_SQUALLS_FLAG,
   SNOW_SQUALLS_INSTANCE_BYTES,
+  SNOW_SQUALLS_INSTANCE_FLOATS,
   SNOW_SQUALLS_PASS_ORDER,
   SNOW_SQUALLS_STORAGE_BYTES,
+  SNOW_SQUALLS_STORAGE_FLOATS,
   SNOW_SQUALLS_UNIFORM_BYTES,
+  SNOW_SQUALLS_UNIFORM_FLOATS,
   type SnowSquallsBiomeMode,
   type SnowSquallsDebugOverride,
   type SnowSquallsHeightSampler,
@@ -110,6 +113,12 @@ export class SnowSquallsPass implements RenderPass {
 
   // Pre-allocated CPU scratch & pass descriptors (zero per-frame allocations).
   readonly #scratch = createSnowSquallsScratch();
+  readonly #uniformWords = new Uint32Array(this.#scratch.uniforms.buffer);
+  readonly #lastUploadedUniformWords = new Uint32Array(SNOW_SQUALLS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
+  readonly #storageWords = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #lastUploadedStorageWords = new Uint32Array(SNOW_SQUALLS_STORAGE_FLOATS);
+  #lastUploadedSquallCount = -1;
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -135,6 +144,8 @@ export class SnowSquallsPass implements RenderPass {
   lastCacheHit = false;
   /** Number of terrain height probes executed on the last frame (`0` on warm cache hit). */
   lastProbes = 0;
+  /** Number of GPU buffer bytes uploaded on the last frame (`0` on steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: SnowSquallsPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -185,17 +196,14 @@ export class SnowSquallsPass implements RenderPass {
     this.#destroyed = false;
     if (!ring || typeof ring !== 'object') return;
     this.#ring = ring;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedSquallCount = -1;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? SNOW_SQUALLS_SHADER_F16_WGSL : SNOW_SQUALLS_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'snow-squalls.f16' : 'snow-squalls',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'snow-squalls',
         entries: [
@@ -216,43 +224,68 @@ export class SnowSquallsPass implements RenderPass {
           },
         ],
       });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'snow-squalls',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
-                  operation: 'add',
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const code = f16 ? SNOW_SQUALLS_SHADER_F16_WGSL : SNOW_SQUALLS_SHADER_WGSL;
+        const module = device.createShaderModule({
+          label: f16 ? 'snow-squalls.f16' : 'snow-squalls',
+          code,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'snow-squalls',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                    operation: 'add',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#initToken !== token || this.#destroyed) throw err;
+        usedF16 = false;
+        pipeline = await compilePipeline(false);
+      }
       if (this.#initToken !== token || this.#destroyed) {
         return;
       }
@@ -278,7 +311,8 @@ export class SnowSquallsPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#storageBuffer = storageBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usedF16;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
@@ -295,11 +329,13 @@ export class SnowSquallsPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastProbes = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
+    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
@@ -310,7 +346,7 @@ export class SnowSquallsPass implements RenderPass {
       !pipeline ||
       !uniformBuffer ||
       !storageBuffer ||
-      !this.#layout ||
+      !layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
@@ -356,28 +392,59 @@ export class SnowSquallsPass implements RenderPass {
     this.lastSkipReason = 'active';
     this.lastSquallCount = packed.squallCount;
 
-    device.queue.writeBuffer(
-      uniformBuffer,
-      0,
-      this.#scratch.uniforms.buffer,
-      this.#scratch.uniforms.byteOffset,
-      SNOW_SQUALLS_UNIFORM_BYTES,
-    );
-    device.queue.writeBuffer(
-      storageBuffer,
-      0,
-      this.#scratch.instances.buffer,
-      this.#scratch.instances.byteOffset,
-      packed.squallCount * SNOW_SQUALLS_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < SNOW_SQUALLS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#lastUploadedUniformWords[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(
+        uniformBuffer,
+        0,
+        this.#scratch.uniforms.buffer,
+        this.#scratch.uniforms.byteOffset,
+        SNOW_SQUALLS_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += SNOW_SQUALLS_UNIFORM_BYTES;
+    }
+
+    const activeWords = packed.squallCount * SNOW_SQUALLS_INSTANCE_FLOATS;
+    let storageChanged = this.#lastUploadedSquallCount !== packed.squallCount;
+    if (!storageChanged) {
+      for (let i = 0; i < activeWords; i++) {
+        if (this.#storageWords[i] !== this.#lastUploadedStorageWords[i]) {
+          storageChanged = true;
+          break;
+        }
+      }
+    }
+    if (storageChanged) {
+      const byteLen = packed.squallCount * SNOW_SQUALLS_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        byteLen,
+      );
+      for (let i = 0; i < activeWords; i++) {
+        this.#lastUploadedStorageWords[i] = this.#storageWords[i] ?? 0;
+      }
+      this.#lastUploadedSquallCount = packed.squallCount;
+      uploadedBytes += byteLen;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'snow-squalls',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: uniformBuffer } },
@@ -394,6 +461,7 @@ export class SnowSquallsPass implements RenderPass {
       shared.encoder.draw(6, packed.squallCount);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
+      this.lastUploadedBytes = uploadedBytes;
       return;
     }
 
@@ -407,6 +475,7 @@ export class SnowSquallsPass implements RenderPass {
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.squallCount);
       this.lastDrawCalls = 1;
+      this.lastUploadedBytes = uploadedBytes;
     } finally {
       try {
         rp?.end();
@@ -432,6 +501,9 @@ export class SnowSquallsPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedSquallCount = -1;
+    this.lastUploadedBytes = 0;
   }
 }
 

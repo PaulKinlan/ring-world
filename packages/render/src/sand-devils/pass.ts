@@ -7,14 +7,12 @@
 // non-basin / O'Neill Option B window strips, zero per-frame heap allocations, and exact `0`-px
 // `prefers-reduced-motion` freeze.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
-  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -35,6 +33,7 @@ import {
   type SandDevilsPassStats,
   type SandHeightSampler,
   sandDevilsSkipReason,
+  wrapSandDevilsAbsS,
 } from './placement.ts';
 import sandDevilsBodyWgsl from './sand-devils.wgsl?raw';
 
@@ -71,6 +70,8 @@ export function buildSandDevilsShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const SAND_DEVILS_SHADER_WGSL = buildSandDevilsShaderWgsl(false);
+/** Full composed `shader-f16` WGSL shader source exported for unit/browser inspection. */
+export const SAND_DEVILS_SHADER_F16_WGSL = buildSandDevilsShaderWgsl(true);
 
 const SD_PARAMS_FLOATS = 12;
 const SD_PARAMS_BYTES = SD_PARAMS_FLOATS * 4;
@@ -98,6 +99,8 @@ export class SandDevilsPass implements RenderPass {
     lastDaylight: 0,
     lastSkippedReason: 'no-basins',
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
+    usedF16: false,
   };
 
   #initToken = 0;
@@ -110,6 +113,7 @@ export class SandDevilsPass implements RenderPass {
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
+  #usedF16 = false;
 
   #enabled = true;
   #reducedMotion = false;
@@ -119,6 +123,14 @@ export class SandDevilsPass implements RenderPass {
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createSandDevilsScratch(SAND_DEVILS_MAX_INSTANCES);
   readonly #paramsData = new Float32Array(SD_PARAMS_FLOATS);
+  readonly #paramsWords = new Uint32Array(this.#paramsData.buffer);
+  readonly #lastUploadedParamsWords = new Uint32Array(SD_PARAMS_FLOATS);
+  #hasUploadedParams = false;
+  readonly #instanceWords = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #lastUploadedInstanceWords = new Uint32Array(
+    SAND_DEVILS_MAX_INSTANCES * SAND_DEVILS_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -160,6 +172,7 @@ export class SandDevilsPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object') return;
     this.#ring = ring;
   }
 
@@ -168,17 +181,15 @@ export class SandDevilsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     this.#ring = ring;
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceCount = -1;
 
     let instanceBuffer: GPUBuffer | null = null;
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'sand-devils',
-        code: hasF16 ? buildSandDevilsShaderWgsl(true) : SAND_DEVILS_SHADER_WGSL,
-      });
 
       const layout = device.createBindGroupLayout({
         label: 'sand-devils',
@@ -206,51 +217,71 @@ export class SandDevilsPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'sand-devils',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsSandDevil',
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsSandDevil',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
+      const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'sand-devils.f16' : 'sand-devils',
+          code: f16 ? SAND_DEVILS_SHADER_F16_WGSL : SAND_DEVILS_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'sand-devils',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsSandDevil',
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsSandDevil',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
                 },
               },
-            },
-          ],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none',
-        },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'none',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(pipelineDesc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(pipelineDesc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(pipelineDesc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device
-              .createRenderPipelineAsync(pipelineDesc)
-              .catch(() => device.createRenderPipeline(pipelineDesc))
-          : device.createRenderPipeline(pipelineDesc);
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#destroyed || token !== this.#initToken) throw err;
+        usedF16 = false;
+        pipeline = await compilePipeline(false);
+      }
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -281,7 +312,9 @@ export class SandDevilsPass implements RenderPass {
       this.#paramsBuffer = paramsBuffer;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      this.#paramsData.fill(Number.NaN);
+      this.#usedF16 = usedF16;
+      this.stats.usedF16 = usedF16;
+      this.stats.lastUploadedBytes = 0;
     } catch (err) {
       try {
         instanceBuffer?.destroy();
@@ -289,6 +322,9 @@ export class SandDevilsPass implements RenderPass {
       try {
         paramsBuffer?.destroy();
       } catch {}
+      if (token === this.#initToken) {
+        this.destroy();
+      }
       throw err;
     }
   }
@@ -298,6 +334,7 @@ export class SandDevilsPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUploadedBytes = 0;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'inactive';
@@ -328,26 +365,28 @@ export class SandDevilsPass implements RenderPass {
       return;
     }
 
-    if (
-      !Number.isFinite(ctx.width) ||
-      !Number.isFinite(ctx.height) ||
-      ctx.width < 1 ||
-      ctx.height < 1
-    ) {
+    const targetW = hifiCtx.targets?.internalWidth;
+    const targetH = hifiCtx.targets?.internalHeight;
+    const rawW =
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const rawH =
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 1 || rawH < 1) {
       this.stats.lastSkippedReason = 'no-basins';
       return;
     }
 
-    const ring = this.#ring;
+    const ring = ctx.ring ?? this.#ring;
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camU = halfW > 0 ? Math.min(halfW, Math.max(-halfW, rawU)) : rawU;
-    const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS)
-      ? rawAbsS
-      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
-        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
+    const camAbsS = wrapSandDevilsAbsS(ctx.view, ring.circumferenceM);
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const lightTimeS = this.#reducedMotion
+      ? SAND_DEVILS_FROZEN_TIME_S
+      : Number.isFinite(ctx.view.timeS)
+        ? ctx.view.timeS
+        : safeTimeS;
 
     let sunVis: number;
     let sunX: number;
@@ -362,7 +401,7 @@ export class SandDevilsPass implements RenderPass {
       sunY = this.#debugOverride.sunDirLocal[1];
       sunZ = this.#debugOverride.sunDirLocal[2];
     } else {
-      lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
+      lightAtInto(ring, camAbsS, camU, lightTimeS, this.#lightSample);
       sunVis = this.#debugOverride?.sunVisible ?? this.#lightSample.sunVisible;
       sunX = this.#debugOverride?.sunDirLocal?.[0] ?? this.#lightSample.sunDirLocal[0];
       sunY = this.#debugOverride?.sunDirLocal?.[1] ?? this.#lightSample.sunDirLocal[1];
@@ -390,58 +429,67 @@ export class SandDevilsPass implements RenderPass {
     const sunG = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.94) : 0.94;
     const sunB = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.84) : 0.84;
 
-    const sunLen = Math.hypot(sunX, sunY, sunZ) || 1;
-    const p0 = Math.fround(
-      this.#reducedMotion ? SAND_DEVILS_FROZEN_TIME_S : floorMod(safeTimeS, 4096),
-    );
-    const p1 = this.#reducedMotion ? 0 : 1;
-    const p2 = Math.fround(daylight);
-    const p3 = 0;
-    const p4 = Math.fround(sunX / sunLen);
-    const p5 = Math.fround(sunY / sunLen);
-    const p6 = Math.fround(sunZ / sunLen);
-    const p7 = 0;
-    const p8 = Math.fround(Math.min(1.2, Math.max(0.4, sunR)));
-    const p9 = Math.fround(Math.min(1.2, Math.max(0.4, sunG)));
-    const p10 = Math.fround(Math.min(1.2, Math.max(0.4, sunB)));
-    const p11 = 0;
+    const safeSunX = Number.isFinite(sunX) ? sunX : 0.6;
+    const safeSunY = Number.isFinite(sunY) ? sunY : 0.2;
+    const safeSunZ = Number.isFinite(sunZ) ? sunZ : 0.77;
+    const rawSunLen = Math.hypot(safeSunX, safeSunY, safeSunZ);
+    const invSunLen = rawSunLen > 1e-5 ? 1 / rawSunLen : 1;
+    const wrappedT = this.#reducedMotion ? SAND_DEVILS_FROZEN_TIME_S : floorMod(safeTimeS, 4096);
+    const p = this.#paramsData;
+    p[0] = wrappedT === 0 ? 0 : wrappedT;
+    p[1] = this.#reducedMotion ? 0 : 1;
+    p[2] = daylight;
+    p[3] = 0;
+    p[4] = rawSunLen > 1e-5 ? safeSunX * invSunLen : 0.6;
+    p[5] = rawSunLen > 1e-5 ? safeSunY * invSunLen : 0.2;
+    p[6] = rawSunLen > 1e-5 ? safeSunZ * invSunLen : 0.77;
+    p[7] = 0;
+    p[8] = Math.min(1.2, Math.max(0.4, sunR));
+    p[9] = Math.min(1.2, Math.max(0.4, sunG));
+    p[10] = Math.min(1.2, Math.max(0.4, sunB));
+    p[11] = 0;
 
-    if (
-      this.#paramsData[0] !== p0 ||
-      this.#paramsData[1] !== p1 ||
-      this.#paramsData[2] !== p2 ||
-      this.#paramsData[3] !== p3 ||
-      this.#paramsData[4] !== p4 ||
-      this.#paramsData[5] !== p5 ||
-      this.#paramsData[6] !== p6 ||
-      this.#paramsData[7] !== p7 ||
-      this.#paramsData[8] !== p8 ||
-      this.#paramsData[9] !== p9 ||
-      this.#paramsData[10] !== p10 ||
-      this.#paramsData[11] !== p11
-    ) {
-      this.#paramsData[0] = p0;
-      this.#paramsData[1] = p1;
-      this.#paramsData[2] = p2;
-      this.#paramsData[3] = p3;
-      this.#paramsData[4] = p4;
-      this.#paramsData[5] = p5;
-      this.#paramsData[6] = p6;
-      this.#paramsData[7] = p7;
-      this.#paramsData[8] = p8;
-      this.#paramsData[9] = p9;
-      this.#paramsData[10] = p10;
-      this.#paramsData[11] = p11;
-      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    let uploadedBytes = 0;
+    let paramsChanged = !this.#hasUploadedParams;
+    if (!paramsChanged) {
+      for (let i = 0; i < SD_PARAMS_FLOATS; i++) {
+        if (this.#paramsWords[i] !== this.#lastUploadedParamsWords[i]) {
+          paramsChanged = true;
+          break;
+        }
+      }
+    }
+    if (paramsChanged) {
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p);
+      this.#lastUploadedParamsWords.set(this.#paramsWords);
+      this.#hasUploadedParams = true;
+      uploadedBytes += SD_PARAMS_BYTES;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * SAND_DEVILS_INSTANCE_FLOATS,
-    );
+    const activeWords = visible * SAND_DEVILS_INSTANCE_FLOATS;
+    let instancesChanged = this.#lastUploadedInstanceCount !== visible;
+    if (!instancesChanged) {
+      for (let i = 0; i < activeWords; i++) {
+        if (this.#instanceWords[i] !== this.#lastUploadedInstanceWords[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instances,
+        0,
+        activeWords,
+      );
+      for (let i = 0; i < activeWords; i++) {
+        this.#lastUploadedInstanceWords[i] = this.#instanceWords[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = visible;
+      uploadedBytes += visible * SAND_DEVILS_INSTANCE_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -499,6 +547,8 @@ export class SandDevilsPass implements RenderPass {
     this.stats.lastDrawCalls = 1;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
+    this.stats.lastUploadedBytes = uploadedBytes;
+    this.stats.usedF16 = this.#usedF16;
   }
 
   destroy(): void {
@@ -509,6 +559,11 @@ export class SandDevilsPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#usedF16 = false;
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceCount = -1;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.usedF16 = false;
 
     try {
       this.#instanceBuffer?.destroy();
