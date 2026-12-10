@@ -14,12 +14,16 @@ import {
   buildGeneratorCuratedDestinations,
   buildOneillAxisVistaShortcut,
   buildOneillLandStripShortcuts,
+  buildOnlineRelayDestination,
+  buildShelterBeaconDestination,
   computeSwoopPose,
   FAST_TRAVEL_ARRIVAL_PROFILES,
+  FAST_TRAVEL_BEACON_EVENT,
   FAST_TRAVEL_CATEGORIES,
   FAST_TRAVEL_GENERATOR_CATALOG,
   FAST_TRAVEL_MAX_BREADCRUMB,
   FAST_TRAVEL_MAX_HISTORY,
+  FAST_TRAVEL_RELAY_EVENT,
   FAST_TRAVEL_STORAGE_KEY,
   filterCuratedCatalogDestinations,
   filterFastTravelDestinations,
@@ -1215,5 +1219,160 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
       ':where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)))',
     );
     expect(FAST_TRAVEL_CSS).toContain('ButtonFace');
+  });
+
+  it('supports Fast Travel v5: all 24 curated generators, passive Shelter Beacon & Online Relay destinations with Option B + <= 0.85 R safety, body.aw-clean & forced-colors disabled parity', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(24);
+    expect(FAST_TRAVEL_GENERATOR_CATALOG.length).toBeGreaterThanOrEqual(24);
+    const curatedIds = Object.keys(GENERATOR_CURATED_SPOTS);
+    expect(curatedIds.length).toBeGreaterThanOrEqual(24);
+    for (const newest of [
+      'sea-stacks-v1',
+      'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+    ]) {
+      expect(curatedIds).toContain(newest);
+      expect(GENERATOR_CURATED_SPOTS[newest]).toHaveLength(3);
+    }
+    expect(getFastTravelGeneratorMeta('future-biome-v9').name).toBe('Future Biome');
+
+    // Option B even 6 & odd 3 Land-Strip snapping + <= 0.85 * R clamping for Shelter Beacon & Online Relay
+    const oneillEven = makeSpec({
+      name: 'island-three-banded',
+      ends: 'caps',
+      bands: 6,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    });
+    const oneillOdd = makeSpec({ ...oneillEven, bands: 3 });
+    const origin = { ts0: 26, s: 0, u: 0, h: 40 };
+    const capM = Math.floor(oneillEven.radiusM * 0.85);
+    const windowS = oneillEven.circumferenceM * (0.72 / 3);
+    const windowPos = { ts0: Math.floor(windowS / 64), s: windowS % 64, u: 0, h: 1_800 };
+
+    expect(buildShelterBeaconDestination(null, oneillEven, origin, () => 25)).toBeNull();
+    expect(
+      buildOnlineRelayDestination(
+        { stage: 'damaged', worldPos: windowPos },
+        oneillEven,
+        origin,
+        () => 25,
+      ),
+    ).toBeNull();
+
+    for (const cyl of [oneillEven, oneillOdd]) {
+      const beacon = buildShelterBeaconDestination(
+        { pos: windowPos, label: 'Camp Hearth' },
+        cyl,
+        origin,
+        () => 25,
+      );
+      expect(beacon).not.toBeNull();
+      if (beacon) {
+        expect(beacon.kind).toBe('shelter-beacon');
+        expect(beacon.label).toBe('Jump to Camp Hearth');
+        expect(isWindowStripAt(cyl, absS(beacon.pos))).toBe(false);
+        expect(beacon.pos.h).toBeLessThanOrEqual(capM);
+      }
+
+      const relay = buildOnlineRelayDestination(
+        { stationId: 'hub-north', stage: 'online', worldPos: windowPos },
+        cyl,
+        origin,
+        () => 25,
+      );
+      expect(relay).not.toBeNull();
+      if (relay) {
+        expect(relay.kind).toBe('transit-relay');
+        expect(relay.label).toBe('Jump to Online Relay · hub-north');
+        expect(isWindowStripAt(cyl, absS(relay.pos))).toBe(false);
+        expect(relay.pos.h).toBeLessThanOrEqual(capM);
+      }
+    }
+
+    // Passive WeakSet doc->win deduplication, ring-change reset & clean listener detach in stop()
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const ringListeners = new Set<() => void>();
+    const fakeDoc = {
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let s = docListeners.get(type);
+        if (!s) {
+          s = new Set();
+          docListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Document;
+    const fakeWin = {
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const app = {
+      spec: oneillEven,
+      address: { ring: oneillEven.name, overrides: {}, flags: [FAST_TRAVEL_FLAG] },
+      flags: [FAST_TRAVEL_FLAG],
+      sim: { send: () => {}, on: () => () => {} },
+      readCurrentView: () => ({
+        pos: origin,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: (fn: () => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const ctrl = attachFastTravel(app, {
+      doc: fakeDoc,
+      win: fakeWin,
+      storage: makeMemoryStorage(),
+      reducedMotion: true,
+      sampleHeightM: () => 20,
+    });
+
+    const beaconEv = { detail: { pos: windowPos, label: 'Shelter Beacon' } };
+    for (const fn of [...(docListeners.get(FAST_TRAVEL_BEACON_EVENT) ?? [])]) fn(beaconEv);
+    for (const fn of [...(winListeners.get(FAST_TRAVEL_BEACON_EVENT) ?? [])]) fn(beaconEv);
+
+    const relayEv = { detail: { stationId: 'rim-east', stage: 'online', worldPos: windowPos } };
+    for (const fn of [...(docListeners.get(FAST_TRAVEL_RELAY_EVENT) ?? [])]) fn(relayEv);
+    for (const fn of [...(winListeners.get(FAST_TRAVEL_RELAY_EVENT) ?? [])]) fn(relayEv);
+
+    expect(ctrl.liveDestinations).toHaveLength(2);
+    expect(ctrl.liveDestinations[0]?.label).toBe('Jump to Shelter Beacon');
+    expect(ctrl.liveDestinations[1]?.label).toBe('Jump to Online Relay · rim-east');
+
+    for (const fn of ringListeners) fn();
+    expect(ctrl.liveDestinations).toHaveLength(0);
+
+    ctrl.stop();
+    expect(docListeners.get(FAST_TRAVEL_BEACON_EVENT)?.size ?? 0).toBe(0);
+    expect(winListeners.get(FAST_TRAVEL_BEACON_EVENT)?.size ?? 0).toBe(0);
+    expect(docListeners.get(FAST_TRAVEL_RELAY_EVENT)?.size ?? 0).toBe(0);
+    expect(winListeners.get(FAST_TRAVEL_RELAY_EVENT)?.size ?? 0).toBe(0);
+
+    // Clean View body.aw-clean & forced-colors disabled GrayText parity
+    expect(FAST_TRAVEL_CSS).toContain('body.aw-clean .aw-ft-host');
+    expect(FAST_TRAVEL_CSS).toContain('color: GrayText;');
   });
 });

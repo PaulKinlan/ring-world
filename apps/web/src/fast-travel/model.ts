@@ -21,6 +21,8 @@ export const FAST_TRAVEL_MAX_BOOKMARKS_PER_RING = 24;
 export const FAST_TRAVEL_MAX_NAME_LEN = 48;
 export const FAST_TRAVEL_MAX_HISTORY = 6;
 export const FAST_TRAVEL_MAX_BREADCRUMB = 5;
+export const FAST_TRAVEL_BEACON_EVENT = 'arcward:gear-beacon-deployed';
+export const FAST_TRAVEL_RELAY_EVENT = 'arcward:transit-relay-repaired';
 
 export type FastTravelCategoryId =
   | 'all'
@@ -59,6 +61,7 @@ export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] =
   { id: 'coral-atoll-v1', name: 'Coral Atolls', category: 'oceans-ice' },
   { id: 'glacial-icecap-v1', name: 'Glacial Icecap', category: 'oceans-ice' },
   { id: 'glacial-lagoons-v1', name: 'Iceberg Glacial Lagoons', category: 'oceans-ice' },
+  { id: 'sea-stacks-v1', name: 'Sea Stacks', category: 'oceans-ice' },
   { id: 'canyon-rift-v1', name: 'Canyon Rift', category: 'peaks-canyons' },
   { id: 'fist-of-god-v1', name: 'Fist-of-God Spire', category: 'peaks-canyons' },
   { id: 'karst-towers-v1', name: 'Karst Towers', category: 'peaks-canyons' },
@@ -68,9 +71,12 @@ export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] =
   { id: 'desert-dunes-v1', name: 'Desert Dunes', category: 'arid-volcanic' },
   { id: 'salt-flats-v1', name: 'Salar Salt Flats', category: 'arid-volcanic' },
   { id: 'badlands-hoodoos-v1', name: 'Painted Badlands & Hoodoos', category: 'arid-volcanic' },
+  { id: 'obsidian-steppes-v1', name: 'Obsidian Steppes', category: 'arid-volcanic' },
   { id: 'terraced-garden-v1', name: 'Terraced Gardens', category: 'lush-wetlands' },
   { id: 'braided-delta-v1', name: 'Braided Delta', category: 'lush-wetlands' },
   { id: 'cloud-forest-v1', name: 'Tepui Cloud Forest', category: 'lush-wetlands' },
+  { id: 'limestone-cenotes-v1', name: 'Limestone Cenotes', category: 'lush-wetlands' },
+  { id: 'mangrove-deltas-v1', name: 'Mangrove Deltas', category: 'lush-wetlands' },
 ]);
 
 const GENERATOR_META_BY_ID = new Map<string, FastTravelGeneratorMeta>(
@@ -146,6 +152,8 @@ export type ScenicDestinationKind =
   | 'opposite-strip'
   | 'land-strip'
   | 'curated'
+  | 'shelter-beacon'
+  | 'transit-relay'
   | 'bookmark';
 
 export interface GeneratorCuratedSpot {
@@ -1675,6 +1683,132 @@ export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly Generator
         preferFly: true,
       },
     ],
+    'sea-stacks-v1': [
+      {
+        id: 'sea-stacks-chalk-pillars',
+        label: 'Chalk Sea-Stack Pillars',
+        tagline: 'Soaring coastal chalk spires rising from foaming surf shelves',
+        sFrac: 0.14,
+        uFrac: 0.1,
+        preferredAglM: 140,
+        look: [0.22, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'sea-stacks-tidal-arch',
+        label: 'Tidal Sea-Arch Cove',
+        tagline: 'Wave-carved limestone headland archway above turquoise shoals',
+        sFrac: 0.48,
+        uFrac: -0.18,
+        preferredAglM: 95,
+        look: [0.78, -0.05],
+        preferFly: true,
+      },
+      {
+        id: 'sea-stacks-headland-promenade',
+        label: 'Headland Cliff Promenade',
+        tagline: 'High grassy bluff sweeping across offshore stack chains',
+        sFrac: 0.81,
+        uFrac: 0.28,
+        preferredAglM: 420,
+        look: [-0.52, -0.11],
+        preferFly: true,
+      },
+    ],
+    'limestone-cenotes-v1': [
+      {
+        id: 'cenotes-emerald-sinkhole',
+        label: 'Emerald Cenote Sinkhole',
+        tagline: 'Sunlit limestone collapse shaft opening into a sapphire pool',
+        sFrac: 0.16,
+        uFrac: 0.12,
+        preferredAglM: 150,
+        look: [0.35, -0.09],
+        preferFly: true,
+      },
+      {
+        id: 'cenotes-karst-canopy-rim',
+        label: 'Karst Canopy Rim',
+        tagline: 'Lush jungle plateau riddled with turquoise water-filled dolines',
+        sFrac: 0.51,
+        uFrac: -0.22,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0.6, -0.04],
+      },
+      {
+        id: 'cenotes-basin-vista',
+        label: 'Subterranean Aquifer Overlook',
+        tagline: 'Panoramic ridge view linking emerald cenote rings to the coast',
+        sFrac: 0.83,
+        uFrac: 0.3,
+        preferredAglM: 480,
+        look: [-0.58, -0.12],
+        preferFly: true,
+      },
+    ],
+    'mangrove-deltas-v1': [
+      {
+        id: 'mangrove-estuary-maze',
+        label: 'Mangrove Estuary Maze',
+        tagline: 'Interlacing tidal creeks threading verdant root-arch islands',
+        sFrac: 0.13,
+        uFrac: 0.08,
+        preferredAglM: 120,
+        look: [0.28, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'mangrove-stilted-shoal',
+        label: 'Tidal Shoal Sandbar',
+        tagline: 'Warm brackish lagoon bordered by dense coastal mangrove flats',
+        sFrac: 0.47,
+        uFrac: -0.16,
+        preferredAglM: 160,
+        look: [0.72, -0.06],
+        preferFly: true,
+      },
+      {
+        id: 'mangrove-delta-panorama',
+        label: 'Alluvial Delta Panorama',
+        tagline: 'High-altitude view of emerald channels fanning into the sea',
+        sFrac: 0.79,
+        uFrac: 0.32,
+        preferredAglM: 460,
+        look: [-0.6, -0.12],
+        preferFly: true,
+      },
+    ],
+    'obsidian-steppes-v1': [
+      {
+        id: 'obsidian-glass-scarp',
+        label: 'Obsidian Glass Escarpment',
+        tagline: 'Gleaming volcanic glass ridges splitting dark basalt steppes',
+        sFrac: 0.15,
+        uFrac: 0.14,
+        preferredAglM: 190,
+        look: [0.32, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'obsidian-fissure-rift',
+        label: 'Fissure Rift Corridor',
+        tagline: 'Tectonic volcanic trench carving across highland lava benches',
+        sFrac: 0.49,
+        uFrac: -0.24,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0.68, -0.03],
+      },
+      {
+        id: 'obsidian-highland-sweep',
+        label: 'Highland Steppe Sweep',
+        tagline: 'Soaring panoramic arc over obsidian mesas and ash plains',
+        sFrac: 0.82,
+        uFrac: 0.34,
+        preferredAglM: 580,
+        look: [-0.55, -0.12],
+        preferFly: true,
+      },
+    ],
   });
 
 function buildCuratedSpotsForGenerator(
@@ -2062,5 +2196,160 @@ export function parseFastTravelImport(
       clampedCeiling,
       groundH,
     },
+  };
+}
+
+function extractFiniteRingPos(raw: unknown): RingPos | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Record<string, unknown>;
+  if (
+    typeof p.ts0 !== 'number' ||
+    typeof p.s !== 'number' ||
+    typeof p.u !== 'number' ||
+    typeof p.h !== 'number' ||
+    !Number.isFinite(p.ts0) ||
+    !Number.isFinite(p.s) ||
+    !Number.isFinite(p.u) ||
+    !Number.isFinite(p.h)
+  ) {
+    return null;
+  }
+  return { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
+}
+
+function clampLiveDestinationTarget(
+  rawPos: RingPos,
+  spec: RingSpec,
+  origin: RingPos,
+  sampleHeightM: HeightSampler,
+): {
+  readonly pos: RingPos;
+  readonly mode: FastTravelMode;
+  readonly groundH: number;
+  readonly distanceM: number;
+  readonly nudgedFromWindow: boolean;
+  readonly stripNumber: number;
+  readonly totalLandStrips: number;
+} {
+  const C = Math.max(
+    TILE_BASE_M,
+    Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 262_144,
+  );
+  const normOrigin = normalisePos(origin, C);
+  const clampedRaw: RingPos = normalisePos(
+    {
+      ts0: rawPos.ts0,
+      s: rawPos.s,
+      u: clampUInsideRing(spec, rawPos.u),
+      h: rawPos.h,
+    },
+    C,
+  );
+  const guarded = guardOneillWarpTarget(
+    { pos: clampedRaw, look: [0, -0.05], mode: 'walk' },
+    spec,
+    sampleHeightM,
+  );
+  const groundH = guarded.groundH;
+  const overWater = groundH <= 0.25;
+  let targetH = Math.max(
+    overWater ? FLY_WATER_CLEARANCE_M : groundH + WALK_EYE_CLEARANCE_M,
+    guarded.pose.pos.h,
+  );
+  if (spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
+    const maxCylinderM = Math.max(36, Math.floor(spec.radiusM * CYLINDER_ARRIVAL_MAX_ALT_FRAC));
+    if (targetH > maxCylinderM) targetH = maxCylinderM;
+  }
+  const mode: FastTravelMode = overWater || targetH > groundH + 12 ? 'fly' : 'walk';
+  const finalPos: RingPos = { ...guarded.pose.pos, h: targetH };
+  const distanceM = dhypot(deltaPosS(normOrigin, finalPos, C), finalPos.u - normOrigin.u);
+  return {
+    pos: finalPos,
+    mode,
+    groundH,
+    distanceM,
+    nudgedFromWindow: guarded.nudgedFromWindow,
+    stripNumber: guarded.stripNumber,
+    totalLandStrips: guarded.totalLandStrips,
+  };
+}
+
+/**
+ * Builds a live **"Jump to Shelter Beacon"** destination from an `arcward:gear-beacon-deployed`
+ * event payload, enforcing O'Neill Option B (`3L+3W`) Land-Strip snapping and `<= 0.85 * R` ceiling.
+ */
+export function buildShelterBeaconDestination(
+  detail: unknown,
+  spec: RingSpec,
+  origin: RingPos,
+  sampleHeightM: HeightSampler,
+): ScenicDestination | null {
+  if (!detail || typeof detail !== 'object') return null;
+  const d = detail as Record<string, unknown>;
+  const rawPos = extractFiniteRingPos(d.pos) ?? extractFiniteRingPos(d.worldPos);
+  if (!rawPos) return null;
+  const rawLabel =
+    typeof d.label === 'string' && d.label.trim().length > 0
+      ? d.label.trim().slice(0, 40)
+      : 'Shelter Beacon';
+  const label = /^jump to /i.test(rawLabel) ? rawLabel : `Jump to ${rawLabel}`;
+  const safe = clampLiveDestinationTarget(rawPos, spec, origin, sampleHeightM);
+  const stripNote =
+    safe.totalLandStrips > 0
+      ? safe.nudgedFromWindow
+        ? ` · Land Strip ${safe.stripNumber}/${safe.totalLandStrips} (window-safe)`
+        : ` · Land Strip ${safe.stripNumber}/${safe.totalLandStrips}`
+      : '';
+  return {
+    id: 'live-shelter-beacon',
+    kind: 'shelter-beacon',
+    label,
+    subtitle: `M5 Shelter Respawn Beacon${stripNote} · ${formatDistanceM(safe.distanceM)} away`,
+    pos: safe.pos,
+    look: [0, -0.05],
+    mode: safe.mode,
+    groundH: safe.groundH,
+    distanceM: safe.distanceM,
+  };
+}
+
+/**
+ * Builds a live **"Jump to Online Relay"** destination from an `arcward:transit-relay-repaired`
+ * event payload, ignoring `'damaged'` hubs and enforcing Option B Land-Strip & `<= 0.85 * R` safety.
+ */
+export function buildOnlineRelayDestination(
+  detail: unknown,
+  spec: RingSpec,
+  origin: RingPos,
+  sampleHeightM: HeightSampler,
+): ScenicDestination | null {
+  if (!detail || typeof detail !== 'object') return null;
+  const d = detail as Record<string, unknown>;
+  if (d.stage === 'damaged') return null;
+  const rawPos = extractFiniteRingPos(d.worldPos) ?? extractFiniteRingPos(d.pos);
+  if (!rawPos) return null;
+  const stationId =
+    typeof d.stationId === 'string' && d.stationId.trim().length > 0
+      ? d.stationId.trim().slice(0, 32)
+      : '';
+  const stageLabel = d.stage === 'salvaged' ? 'Salvaged Relay' : 'Online Relay';
+  const label = stationId ? `Jump to ${stageLabel} · ${stationId}` : `Jump to ${stageLabel}`;
+  const safe = clampLiveDestinationTarget(rawPos, spec, origin, sampleHeightM);
+  const stripNote =
+    safe.totalLandStrips > 0
+      ? safe.nudgedFromWindow
+        ? ` · Land Strip ${safe.stripNumber}/${safe.totalLandStrips} (window-safe)`
+        : ` · Land Strip ${safe.stripNumber}/${safe.totalLandStrips}`
+      : '';
+  return {
+    id: stationId ? `live-relay-${stationId}` : 'live-online-relay',
+    kind: 'transit-relay',
+    label,
+    subtitle: `M4/M5 Transit Hub (${d.stage === 'salvaged' ? 'Salvaged' : 'Online'})${stripNote} · ${formatDistanceM(safe.distanceM)} away`,
+    pos: safe.pos,
+    look: [0, -0.05],
+    mode: safe.mode,
+    groundH: safe.groundH,
+    distanceM: safe.distanceM,
   };
 }
