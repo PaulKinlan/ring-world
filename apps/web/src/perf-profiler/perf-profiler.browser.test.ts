@@ -1,6 +1,7 @@
 import type { ObsRecord } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { discoverPanels, mountUi, OPTIONS_PANEL_ID, OPTIONS_STORAGE_KEY } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachPerfProfiler } from './boot.ts';
@@ -10,6 +11,7 @@ import {
   recordAppRenderSize,
 } from './device.ts';
 import type { PerfProfilerSnapshot } from './model.ts';
+import { disposePerfProfiler, isPerfProfilerActive, setPerfProfilerSource } from './toggle.ts';
 
 describe('perf-profiler v2 browser HUD & JSON export', () => {
   afterEach(() => {
@@ -200,5 +202,97 @@ describe('perf-profiler v2 browser HUD & JSON export', () => {
     }
     expect(document.querySelector('.aw-pp-root')).toBeNull();
     expect(document.getElementById('aw-perf-profiler-style')).toBeNull();
+  });
+
+  it('release build (dev: false): ⚙ Options FPS counter renders "NN fps", and Off from chip or Drawer unmounts even when the flag was set (#4741)', async () => {
+    const optionsPanel = discoverPanels().find((p) => p.id === OPTIONS_PANEL_ID);
+    expect(optionsPanel).toBeDefined();
+    if (!optionsPanel) return;
+    const app = {
+      address: { ring: 'release-fps', overrides: {}, flags: [] },
+      flags: [],
+      hub: { addSink: () => {}, removeSink: () => {} },
+    } as unknown as App;
+    const loadBoot = async () => ({ attachPerfProfiler });
+    const mem = new Map<string, string>();
+    const root = document.createElement('div');
+    document.body.append(root);
+    const ui = mountUi(
+      root,
+      {
+        presets: [],
+        dev: false,
+        storage: {
+          getItem: (k: string) => mem.get(k) ?? null,
+          setItem: (k: string, v: string) => void mem.set(k, v),
+        },
+        initial: {
+          ring: {
+            name: 'release-fps',
+            ringClass: 'ringlet',
+            radiusM: 1000,
+            circumferenceM: 6283,
+            widthM: 100,
+            dayLengthS: 30 * 3600,
+            gravityG: 1,
+            totalSectors: 2048,
+            spectacles: [],
+          },
+          address: {
+            ring: 'release-fps',
+            sector: 'a',
+            x: 0,
+            y: 0,
+            t: 0.35,
+            look: [0, 0],
+            overrides: {},
+            flags: [],
+          },
+          dayFraction: 0.35,
+          timeScale: 1,
+          mode: 'walk',
+          survey: null,
+        },
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+        // Same bridge as the web app's `setPerfHud` (flags/ui-onboarding-and-privacy.ts).
+        setPerfHud: (on: boolean) => setPerfProfilerSource(app, 'option', on, { loadBoot }),
+      },
+      { panels: [optionsPanel] },
+    );
+    const pill = () => document.querySelector<HTMLElement>('.aw-pp-pill');
+    try {
+      ui.flush();
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const chip = root.querySelector<HTMLButtonElement>('button[data-opt-toggle="showPerfHud"]');
+      expect(chip?.title).toBe('FPS counter (Alt+Shift+O)');
+
+      // 1. Chip On: the corner counter shows real "NN fps" from requestAnimationFrame.
+      chip?.click();
+      await expect.poll(() => pill()?.textContent ?? '', { timeout: 5000 }).toMatch(/^\d+ fps · /);
+
+      // 2. Options Drawer also enables it (flag source), then chip Off: everything unmounts.
+      setPerfProfilerSource(app, 'flag', true, { defaultOpen: true, loadBoot });
+      chip?.click();
+      expect(chip?.getAttribute('aria-pressed')).toBe('false');
+      expect(isPerfProfilerActive(app)).toBe(false);
+      expect(pill()).toBeNull();
+
+      // 3. Drawer On from cold: chip mirrors it; Drawer Off unmounts and the chip follows.
+      setPerfProfilerSource(app, 'flag', true, { defaultOpen: true, loadBoot });
+      expect(chip?.getAttribute('aria-pressed')).toBe('true');
+      await expect.poll(() => pill()?.textContent ?? '', { timeout: 5000 }).toMatch(/\d+ fps/);
+      setPerfProfilerSource(app, 'flag', false);
+      expect(isPerfProfilerActive(app)).toBe(false);
+      expect(pill()).toBeNull();
+      expect(chip?.getAttribute('aria-pressed')).toBe('false');
+      expect(JSON.parse(mem.get(OPTIONS_STORAGE_KEY) ?? '{}').showPerfHud).toBe(false);
+    } finally {
+      ui.destroy();
+      disposePerfProfiler(app);
+      root.remove();
+    }
+    expect(document.querySelector('.aw-pp-root')).toBeNull();
   });
 });
