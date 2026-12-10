@@ -393,5 +393,30 @@ describe('apps/web/artifacts/store & permalink (#194)', () => {
     const cleaned = sanitizeArtifactRenderItems([protoItem, protoPosItem, longIdItem]);
     expect(cleaned).toHaveLength(1);
     expect(cleaned[0]?.id?.length).toBe(64);
+
+    // Control-char origin rejection, nullish buildArtifactPermalink opts, non-string artifactFileNameForRingKey & nullish store opts.
+    const ctrlOrigin = buildArtifactPermalink(
+      spec,
+      { kind: 'chime', pos: { ts0: 10, s: 12, u: 0, h: 2 }, scale: 'lydian', material: 'glass' },
+      { origin: 'https://arcward.app\x07' },
+    );
+    expect(ctrlOrigin).toMatch(/^\/r\/amber-reach\//);
+    expect(
+      buildArtifactPermalink(
+        spec,
+        { kind: 'chime', pos: { ts0: 10, s: 12, u: 0, h: 2 }, scale: 'lydian', material: 'glass' },
+        null as unknown as Parameters<typeof buildArtifactPermalink>[2],
+      ),
+    ).toMatch(/^\/r\/amber-reach\//);
+    expect(
+      artifactFileNameForRingKey(
+        null as unknown as Parameters<typeof artifactFileNameForRingKey>[0],
+      ),
+    ).toMatch(/^[0-9a-f]{16}\.json$/);
+    const nullOptsStore = createArtifactStore(
+      null as unknown as Parameters<typeof createArtifactStore>[0],
+    );
+    expect(() => nullOptsStore.save([] as unknown as ArtifactSnapshot)).not.toThrow();
+    nullOptsStore.dispose();
   });
 });

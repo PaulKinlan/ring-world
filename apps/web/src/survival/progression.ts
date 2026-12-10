@@ -435,10 +435,22 @@ export function listSurvivalBiomeGeneratorIds(): readonly string[] {
   return Object.keys(BIOME_PROFILES);
 }
 
+const MAX_SURVIVAL_GENERATOR_LEN = 128;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 /** Prototype-key-safe check for whether a world generator ID has a curated survival biome profile. */
 export function hasCuratedSurvivalBiomeProfile(id: string | null | undefined): boolean {
   if (typeof id !== 'string') return false;
-  const clean = id.trim().toLowerCase();
+  const clean = stripControlChars(id).trim().toLowerCase();
   return clean.length > 0 && Object.hasOwn(BIOME_PROFILES, clean);
 }
 
@@ -456,7 +468,14 @@ function titleCaseGeneratorId(id: string): string {
 export function resolveSurvivalBiomeProfile(
   spec: RingSpec | null | undefined,
 ): SurvivalBiomeProfile {
-  const raw = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const raw =
+    typeof safeSpec?.generator === 'string'
+      ? stripControlChars(safeSpec.generator)
+          .trim()
+          .slice(0, MAX_SURVIVAL_GENERATOR_LEN)
+          .toLowerCase()
+      : '';
   const id = raw || 'ring-v1';
   if (Object.hasOwn(BIOME_PROFILES, id)) {
     return BIOME_PROFILES[id] as SurvivalBiomeProfile;
@@ -473,7 +492,7 @@ export function resolveSurvivalBiomeProfile(
  * `generator: 'oneill-banded-v1'` with omitted `bands` -> `6` strips = 3L+3W).
  */
 export function resolveSurvivalOptionBStripCount(spec: RingSpec | null | undefined): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
     const raw = Math.floor(spec.bands);
     if (raw < 2) return 0;

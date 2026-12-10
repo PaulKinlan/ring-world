@@ -52,10 +52,18 @@ export interface BuildArtifactPermalinkOptions {
 /** Maximum accepted URL search string length for `?artifact=` parsing. */
 export const MAX_ARTIFACT_SEARCH_LENGTH = 4_096;
 
+function hasControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 function parseSafeHttpOrigin(raw: string | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
+  if (trimmed.length === 0 || hasControlChars(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
@@ -67,7 +75,9 @@ function parseSafeHttpOrigin(raw: string | undefined): string | null {
 }
 
 function roundKm(v: number): number {
-  return Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 0;
+  if (!Number.isFinite(v)) return 0;
+  const rounded = Math.round(v * 1000) / 1000;
+  return rounded === 0 ? 0 : rounded;
 }
 
 export function formatChimeLabel(scale: ChimeScale, material: ChimeMaterial): string {
@@ -99,8 +109,10 @@ export function buildArtifactPermalink(
       },
   opts: BuildArtifactPermalinkOptions = {},
 ): string {
+  const safeOpts: BuildArtifactPermalinkOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const sec = sectorOf(spec, artifact.pos);
-  const flags = opts.flags ? [...opts.flags] : [PHYSICAL_ARTIFACTS_FLAG];
+  const flags = Array.isArray(safeOpts.flags) ? [...safeOpts.flags] : [PHYSICAL_ARTIFACTS_FLAG];
   if (!flags.includes(PHYSICAL_ARTIFACTS_FLAG)) flags.push(PHYSICAL_ARTIFACTS_FLAG);
 
   const path = formatAddress({
@@ -108,9 +120,9 @@ export function buildArtifactPermalink(
     sector: sec.sector,
     x: roundKm(sec.x),
     y: roundKm(sec.y),
-    overrides: opts.overrides ?? {},
+    overrides: safeOpts.overrides ?? {},
     flags,
-    ...(opts.shared === true ? { shared: true } : {}),
+    ...(safeOpts.shared === true ? { shared: true } : {}),
   });
 
   const token =
@@ -119,7 +131,7 @@ export function buildArtifactPermalink(
       : `chime.${artifact.scale}.${artifact.material}`;
   const sep = path.includes('?') ? '&' : '?';
   const relative = `${path}${sep}${ARTIFACT_QUERY_PARAM}=${encodeURIComponent(token)}`;
-  const safeOrigin = parseSafeHttpOrigin(opts.origin);
+  const safeOrigin = parseSafeHttpOrigin(safeOpts.origin);
   if (!safeOrigin) return relative;
   return `${safeOrigin}${relative}`;
 }

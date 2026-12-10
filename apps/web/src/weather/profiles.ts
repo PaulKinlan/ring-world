@@ -26,18 +26,28 @@ export interface WeatherHabitatProfileContext {
   readonly mistScale: number;
 }
 
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 function resolveOptionBPairCountSafe(spec: RingSpec | null | undefined): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const rawBands = spec.bands;
   if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
     if (rawBands < 2) return 0;
     const fromWorldgen = oneillWeatherBandPairCount(spec);
-    if (fromWorldgen > 0) return fromWorldgen;
-    const rounded = Math.round(rawBands);
-    return rounded % 2 === 0 ? rounded / 2 : rounded;
+    if (fromWorldgen > 0) return Math.min(12, fromWorldgen);
+    const rounded = Math.floor(rawBands);
+    return Math.min(12, rounded % 2 === 0 ? Math.floor(rounded / 2) : rounded);
   }
   const fromWorldgen = oneillWeatherBandPairCount(spec);
-  if (fromWorldgen > 0) return fromWorldgen;
+  if (fromWorldgen > 0) return Math.min(12, fromWorldgen);
   const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
   return gen === 'oneill-banded-v1' ? 3 : 0;
 }
@@ -75,7 +85,7 @@ const WEATHER_CURATED_GENERATOR_IDS: Readonly<Record<string, true>> = {
 /** Prototype-safe check for whether `id` has a curated Weather HUD meteorological profile. */
 export function hasCuratedWeatherGenerator(id: unknown): boolean {
   if (typeof id !== 'string') return false;
-  const key = id.trim().toLowerCase();
+  const key = stripControlChars(id).trim().toLowerCase();
   if (!key) return false;
   return Object.hasOwn(WEATHER_CURATED_GENERATOR_IDS, key);
 }
@@ -85,7 +95,18 @@ function resolveOptionBWindowSafe(
   pos: RingPos | null | undefined,
   pairCount: number,
 ): boolean {
-  if (!spec || !pos || pairCount <= 0) return false;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    pairCount <= 0 ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return false;
+  }
   if (oneillWeatherBandPairCount(spec) > 0) {
     return isWeatherPosInOneillWindow(spec, pos);
   }
@@ -207,7 +228,7 @@ export const WEATHER_HUD_CSS = `
   z-index: 24;
   box-sizing: border-box;
   min-width: 236px;
-  max-width: min(296px, calc(100vw - 24px));
+  max-width: min(296px, calc(100dvw - 24px));
   padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid rgba(148, 163, 184, 0.28);
@@ -359,8 +380,8 @@ body:has(.aw-ui.aw-clean) .aw-weather-flash {
     right: 12px;
     top: 64px;
     min-width: 0;
-    width: calc(100vw - 24px);
-    max-width: calc(100vw - 24px);
+    width: calc(100dvw - 24px);
+    max-width: calc(100dvw - 24px);
     max-height: calc(100dvh - 140px);
     overflow-y: auto;
     overscroll-behavior: contain;
