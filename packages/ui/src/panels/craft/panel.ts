@@ -16,7 +16,13 @@ import {
   formatCraftSpeed,
 } from './format.ts';
 
-const CSS = `
+export const CRAFT_CSS = `
+html.aw-clean .aw-panel.aw-p-craft,
+body.aw-clean .aw-panel.aw-p-craft,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-craft,
+.aw-ui.aw-clean .aw-panel.aw-p-craft {
+  display: none;
+}
 .aw-p-craft .aw-craft-tiers {
   display: flex;
   flex-wrap: wrap;
@@ -80,6 +86,10 @@ const CSS = `
 .aw-p-craft .aw-craft-warn[hidden],
 .aw-p-craft .aw-craft-instruments[hidden],
 .aw-p-craft .aw-craft-body[hidden] { display: none; }
+.aw-p-craft button:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-p-craft .aw-craft-fill { transition: none; }
 }
@@ -89,12 +99,33 @@ const CSS = `
     background: Canvas;
     forced-color-adjust: none;
   }
-  .aw-p-craft .aw-craft-fill {
+  .aw-p-craft .aw-craft-fill,
+  .aw-p-craft .aw-craft-fill[data-boost="true"],
+  .aw-p-craft .aw-craft-fill[data-low="true"] {
     background: Highlight;
     forced-color-adjust: none;
   }
+  .aw-p-craft button,
+  .aw-p-craft button:hover:not(:disabled) {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-p-craft button[aria-pressed="true"],
+  .aw-p-craft button[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-p-craft button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+const CSS = CRAFT_CSS;
 
 const WATCHED_KEYS: readonly (keyof UiState)[] = ['craft', 'mode'];
 

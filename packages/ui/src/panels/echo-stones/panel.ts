@@ -57,7 +57,7 @@ import {
   type UiEchoTimbre,
 } from './types.ts';
 
-const CSS = `
+export const ECHO_STONES_CSS = `
 .aw-panel.aw-p-echo-stones {
   width: auto;
   max-width: min(26em, calc(100dvw - 24px));
@@ -68,8 +68,14 @@ const CSS = `
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
 }
 .aw-ui.aw-clean .aw-p-echo-stones,
-.aw-ui.aw-clean .aw-echo-markers-layer {
-  display: none !important;
+html.aw-clean .aw-p-echo-stones,
+body.aw-clean .aw-p-echo-stones,
+body:has(.aw-ui.aw-clean) .aw-p-echo-stones,
+.aw-ui.aw-clean .aw-echo-markers-layer,
+html.aw-clean .aw-echo-markers-layer,
+body.aw-clean .aw-echo-markers-layer,
+body:has(.aw-ui.aw-clean) .aw-echo-markers-layer {
+  display: none;
 }
 .aw-echo-bar {
   display: inline-flex;
@@ -250,6 +256,25 @@ const CSS = `
   color: var(--aw-text);
   box-shadow: 0 18px 48px rgb(0 0 0 / 0.68);
 }
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-echo-dialog {
+  max-height: calc(100dvh - 328px);
+}
 .aw-echo-dialog::backdrop {
   background: rgb(5 8 14 / 0.62);
 }
@@ -395,25 +420,50 @@ const CSS = `
 @media (forced-colors: active) {
   .aw-echo-proximity,
   .aw-echo-dialog,
-  .aw-ui button.aw-echo-marker {
+  .aw-echo-preview-out {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border-color: Highlight;
+    border-color: CanvasText;
   }
+  .aw-ui button.aw-echo-marker,
+  button.aw-echo-marker,
+  .aw-ui button.aw-echo-open-btn,
+  button.aw-echo-open-btn,
   .aw-ui button.aw-echo-play-btn,
+  button.aw-echo-play-btn,
   .aw-ui button.aw-echo-policy-btn,
+  button.aw-echo-policy-btn,
   .aw-ui button.aw-echo-chip,
+  button.aw-echo-chip,
   .aw-ui button.aw-echo-submit,
-  .aw-ui button.aw-echo-secondary {
+  button.aw-echo-submit,
+  .aw-ui button.aw-echo-secondary,
+  button.aw-echo-secondary {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-echo-marker-label,
+  .aw-echo-marker-dist {
+    color: inherit;
   }
   .aw-ui button.aw-echo-policy-btn[aria-pressed="true"],
-  .aw-ui button.aw-echo-chip[aria-pressed="true"] {
+  button.aw-echo-policy-btn[aria-pressed="true"],
+  .aw-ui button.aw-echo-chip[aria-pressed="true"],
+  button.aw-echo-chip[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-echo-field select {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border-color: FieldText;
   }
   .aw-echo-dir,
   .aw-echo-badge {
@@ -440,12 +490,20 @@ const CSS = `
   .aw-ui button.aw-echo-chip:focus-visible,
   .aw-ui button.aw-echo-submit:focus-visible,
   .aw-ui button.aw-echo-secondary:focus-visible,
+  button.aw-echo-marker:focus-visible,
+  button.aw-echo-open-btn:focus-visible,
+  button.aw-echo-play-btn:focus-visible,
+  button.aw-echo-policy-btn:focus-visible,
+  button.aw-echo-chip:focus-visible,
+  button.aw-echo-submit:focus-visible,
+  button.aw-echo-secondary:focus-visible,
   .aw-echo-field select:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
 }
 `;
+const CSS = ECHO_STONES_CSS;
 
 interface EchoMarkerSlot {
   button: HTMLButtonElement;

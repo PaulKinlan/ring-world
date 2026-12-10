@@ -27,7 +27,7 @@ type FilterKind = 'all' | 'decoded' | 'locked';
 
 const STYLE_ID = 'aw-script-decoder-style';
 
-const CSS = `
+export const SCRIPT_DECODER_CSS = `
 .aw-panel.aw-p-script-decoder {
   padding: 0;
   background: transparent;
@@ -37,6 +37,8 @@ const CSS = `
 }
 .aw-panel.aw-p-script-decoder[hidden],
 html.aw-clean .aw-panel.aw-p-script-decoder,
+body.aw-clean .aw-panel.aw-p-script-decoder,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-script-decoder,
 .aw-ui.aw-clean .aw-panel.aw-p-script-decoder {
   display: none;
 }
@@ -83,6 +85,25 @@ dialog.aw-decoder-dialog {
   font: 400 0.92em/1.45 var(--aw-font, system-ui, sans-serif);
   pointer-events: auto;
   overflow: auto;
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-decoder-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-decoder-dialog::backdrop {
   background: rgba(2, 6, 23, 0.66);
@@ -275,36 +296,76 @@ button.aw-decoder-card[aria-pressed="true"] {
   .aw-decoder-item,
   .aw-decoder-inspector,
   .aw-decoder-token {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border-color: Highlight;
+    border-color: CanvasText;
+  }
+  .aw-decoder-title,
+  .aw-decoder-sub,
+  .aw-decoder-section-title,
+  .aw-decoder-empty {
+    color: CanvasText;
   }
   .aw-ui button.aw-decoder-open,
+  button.aw-decoder-open,
+  .aw-ui button.aw-decoder-open:hover:not(:disabled),
+  button.aw-decoder-open:hover:not(:disabled),
   .aw-ui button.aw-decoder-tab,
+  button.aw-decoder-tab,
+  .aw-ui button.aw-decoder-tab:hover:not(:disabled),
+  button.aw-decoder-tab:hover:not(:disabled),
   .aw-ui button.aw-decoder-close,
-  .aw-ui button.aw-decoder-study,
-  .aw-ui button.aw-decoder-card {
+  button.aw-decoder-close,
+  .aw-ui button.aw-decoder-close:hover:not(:disabled),
+  button.aw-decoder-close:hover:not(:disabled),
+  .aw-ui button.aw-decoder-card,
+  button.aw-decoder-card,
+  .aw-ui button.aw-decoder-card[data-decoded="true"],
+  button.aw-decoder-card[data-decoded="true"] {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-decoder-card-sub,
+  .aw-decoder-count {
+    color: inherit;
+    background: transparent;
   }
   .aw-ui button.aw-decoder-tab[aria-pressed="true"],
+  button.aw-decoder-tab[aria-pressed="true"],
+  .aw-ui button.aw-decoder-tab[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-decoder-tab[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-decoder-study,
-  .aw-ui button.aw-decoder-card[aria-pressed="true"] {
+  button.aw-decoder-study,
+  .aw-ui button.aw-decoder-study:hover:not(:disabled),
+  button.aw-decoder-study:hover:not(:disabled),
+  .aw-ui button.aw-decoder-card[aria-pressed="true"],
+  button.aw-decoder-card[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+    box-shadow: none;
   }
   .aw-ui button.aw-decoder-open:focus-visible,
   .aw-ui button.aw-decoder-tab:focus-visible,
   .aw-ui button.aw-decoder-close:focus-visible,
   .aw-ui button.aw-decoder-study:focus-visible,
-  .aw-ui button.aw-decoder-card:focus-visible {
+  .aw-ui button.aw-decoder-card:focus-visible,
+  button.aw-decoder-open:focus-visible,
+  button.aw-decoder-tab:focus-visible,
+  button.aw-decoder-close:focus-visible,
+  button.aw-decoder-study:focus-visible,
+  button.aw-decoder-card:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
 }
 `;
+const CSS = SCRIPT_DECODER_CSS;
 
 function ensureStyles(doc: Document): void {
   if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;

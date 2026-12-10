@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mountScriptDecoderPanel } from './panel.ts';
+import { mountScriptDecoderPanel, SCRIPT_DECODER_CSS } from './panel.ts';
 import { buildGlyphArcPath, renderGlyphSvg } from './svg.ts';
 import {
   formatScriptBearing,
@@ -190,5 +190,23 @@ describe('ui/panels/script-decoder types & svg math (#1297)', () => {
     } finally {
       globalThis.document = origDocument;
     }
+  });
+
+  it('ships zero-!important Clean View, #3053/#3088 HUD-yield & forced-colors hover/pressed specificity CSS', () => {
+    expect(SCRIPT_DECODER_CSS).not.toContain('!important');
+    expect(SCRIPT_DECODER_CSS).toContain('body.aw-clean .aw-panel.aw-p-script-decoder');
+    expect(SCRIPT_DECODER_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-decoder-dialog',
+    );
+    const fcBlock = SCRIPT_DECODER_CSS.slice(
+      SCRIPT_DECODER_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-decoder-open:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-decoder-tab[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-decoder-card[data-decoded="true"]');
+    expect(fcBlock).toContain('button.aw-decoder-open:focus-visible');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });
