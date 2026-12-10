@@ -1,9 +1,17 @@
 import type { MainToSim, RingPos, RingSpec } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import type { StartView } from '../integration/start-view-search.ts';
-import { attachNextOverlook, pickNextOverlookIndex, shouldIgnoreOverlookHotkey } from './boot.ts';
+import {
+  attachNextOverlook,
+  isOverlookPosInOptionBWindow,
+  OVERLOOK_HUD_CSS,
+  pickNextOverlookIndex,
+  resolveOverlookOptionBPairs,
+  shouldIgnoreOverlookHotkey,
+  snapOverlookPosToLandStrip,
+} from './boot.ts';
 
 function vista(s: number, over: Partial<StartView> = {}): StartView {
   return {
@@ -133,6 +141,86 @@ describe('shouldIgnoreOverlookHotkey (#1974)', () => {
         sel === '[aria-modal="true"]:not([hidden])' ? ({} as Element) : null,
     };
     expect(shouldIgnoreOverlookHotkey(baseEv(), modalDoc)).toBe(true);
+
+    // v2: IME keyCode 229 & body.aw-clean guard + throwing querySelector isolation
+    expect(shouldIgnoreOverlookHotkey({ ...baseEv(), keyCode: 229 }, fakeDoc())).toBe(true);
+    expect(
+      shouldIgnoreOverlookHotkey(baseEv(), {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+        querySelector: () => null,
+      }),
+    ).toBe(true);
+    expect(
+      shouldIgnoreOverlookHotkey(baseEv(), {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: () => {
+          throw new Error('stub');
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("v2: enforces O'Neill Option B 3L+3W Land-Strip snap (even 6, odd 3, defaulted/NaN) while honoring Option A & open rings + CSS contracts", () => {
+    const bandedBase = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const omittedB: RingSpec = {
+      ...bandedBase,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const nanB: RingSpec = {
+      ...bandedBase,
+      bands: Number.NaN,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    const explicitA: RingSpec = {
+      ...bandedBase,
+      bands: 1,
+      generator: 'oneill-banded-v1',
+    };
+    const openBanded: RingSpec = {
+      ...ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+
+    expect(resolveOverlookOptionBPairs(bandedBase)).toBe(3);
+    expect(resolveOverlookOptionBPairs({ ...bandedBase, bands: 3 })).toBe(3);
+    expect(resolveOverlookOptionBPairs(omittedB)).toBe(3);
+    expect(resolveOverlookOptionBPairs(nanB)).toBe(3);
+    expect(resolveOverlookOptionBPairs(explicitA)).toBe(0);
+    expect(resolveOverlookOptionBPairs(openBanded)).toBe(0);
+
+    // Target inside Option B Window Strip 1/3 (0.25 * C) snaps safely onto solid Land Strip 1/3
+    const windowS = omittedB.circumferenceM * 0.25;
+    const glassPos: RingPos = {
+      ts0: Math.floor(windowS / 64),
+      s: windowS % 64,
+      u: 999_999,
+      h: omittedB.radiusM * 0.95,
+    };
+    expect(isOverlookPosInOptionBWindow(omittedB, glassPos)).toBe(true);
+    const snapped = snapOverlookPosToLandStrip(omittedB, glassPos);
+    expect(isOverlookPosInOptionBWindow(omittedB, snapped)).toBe(false);
+    expect(Math.abs(snapped.u)).toBeLessThanOrEqual(omittedB.widthM * 0.5);
+    expect(snapped.h).toBeLessThanOrEqual(omittedB.radiusM * 0.85);
+
+    // Explicit Option A preserves circumferential coordinate untouched
+    expect(isOverlookPosInOptionBWindow(explicitA, glassPos)).toBe(false);
+
+    // CSS contracts: 4-selector Clean View, caption/toast yields, mobile clamp, reduced-motion, forced-colors, zero !important
+    expect(OVERLOOK_HUD_CSS).not.toContain('!important');
+    expect(OVERLOOK_HUD_CSS).toContain('body.aw-clean button.aw-overlook-btn');
+    expect(OVERLOOK_HUD_CSS).toContain('.aw-p-audio-captions:not([hidden]):not(:empty)');
+    expect(OVERLOOK_HUD_CSS).toContain('.aw-toast.aw-show');
+    expect(OVERLOOK_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(OVERLOOK_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(OVERLOOK_HUD_CSS).toContain('@media (forced-colors: active)');
   });
 });
 
