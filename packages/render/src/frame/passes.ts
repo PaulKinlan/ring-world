@@ -5,7 +5,13 @@
 // export `flag`: then the pass is created only when that flag is on (`?flags=<flag>`).
 import type { PassEntry, PassModule } from './pass-filter.ts';
 
-export { enabledPasses, type PassEntry, type PassModule } from './pass-filter.ts';
+export {
+  CLOSED_CYLINDER_AUTO_FLAGS,
+  enabledPasses,
+  isClosedCylinderRing,
+  type PassEntry,
+  type PassModule,
+} from './pass-filter.ts';
 
 /** The pass modules found in this package, sorted by folder name (order comes from `order`). */
 export function discoverPasses(): PassEntry[] {
