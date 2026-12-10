@@ -12,6 +12,7 @@ import {
   formatCraftSpeed,
   nextCraftTier,
 } from './format.ts';
+import { CRAFT_CSS } from './panel.ts';
 
 describe('craft panel formatting (#331)', () => {
   it('orders tier options and cycles Foot -> Suit -> Flycycle -> Ship -> Foot', () => {
@@ -107,5 +108,18 @@ describe('craft panel formatting (#331)', () => {
     );
     expect(formatCraftGravity({ effectiveG: 1e25, mounted: false })).not.toContain('e+');
     expect(formatCraftAtmosphere(1e25)).not.toContain('e+');
+  });
+
+  it('ships Clean View, focus-visible & forced-colors ButtonFace/Highlight/meter CSS', () => {
+    expect(CRAFT_CSS).not.toContain('!important');
+    expect(CRAFT_CSS).toContain('body.aw-clean .aw-panel.aw-p-craft');
+    expect(CRAFT_CSS).toContain('.aw-p-craft button:focus-visible');
+    const fcBlock = CRAFT_CSS.slice(CRAFT_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('.aw-p-craft .aw-craft-fill[data-boost="true"]');
+    expect(fcBlock).toContain('.aw-p-craft .aw-craft-fill[data-low="true"]');
+    expect(fcBlock).toContain('.aw-p-craft button:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-p-craft button[aria-pressed="true"]:hover:not(:disabled)');
+    expect(fcBlock).toContain('background: ButtonFace;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

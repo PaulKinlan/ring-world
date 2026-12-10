@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CAIRNS_CSS } from './panel.ts';
 import {
   DEFAULT_SIGNAL_CAIRNS_COUNTS,
   DEFAULT_UI_CAIRN_PHRASE,
@@ -184,5 +185,21 @@ describe('ui/panels/cairns helpers', () => {
       statusMessage: status,
       arrivalPreview: { kind: 'beacon', label: 'Camp' },
     });
+  });
+
+  it('ships zero-!important Clean View, #3053/#3088 HUD-yield & complete forced-colors ButtonFace CSS', () => {
+    expect(CAIRNS_CSS).not.toContain('!important');
+    expect(CAIRNS_CSS).toContain('body.aw-clean .aw-panel.aw-p-cairns');
+    expect(CAIRNS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-cairn-markers-layer');
+    expect(CAIRNS_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-cairn-dialog',
+    );
+    const fcBlock = CAIRNS_CSS.slice(CAIRNS_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('.aw-ui button.aw-cairn-marker:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-cairn-marker[data-kind="beacon"]');
+    expect(fcBlock).toContain('background: ButtonFace;');
+    expect(fcBlock).toContain('.aw-cairn-field select');
+    expect(fcBlock).toContain('background: Field;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

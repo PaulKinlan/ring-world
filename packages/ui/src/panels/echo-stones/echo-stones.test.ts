@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ECHO_STONES_CSS } from './panel.ts';
 import {
   cadenceLabel,
   DEFAULT_UI_ECHO_CADENCE,
@@ -222,5 +223,23 @@ describe('ui/panels/echo-stones types', () => {
     expect(formatEchoMotif('toString' as never, '__proto__' as never)).toBe('Crystal · Beacon');
     expect(timbreLabel('constructor' as never)).toBe('Crystal');
     expect(cadenceLabel(null as never)).toBe('Beacon');
+  });
+
+  it('ships zero-!important Clean View, #3053/#3088 HUD-yield & complete forced-colors ButtonFace CSS', () => {
+    expect(ECHO_STONES_CSS).not.toContain('!important');
+    expect(ECHO_STONES_CSS).toContain('body.aw-clean .aw-p-echo-stones');
+    expect(ECHO_STONES_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-echo-markers-layer');
+    expect(ECHO_STONES_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-echo-dialog',
+    );
+    const fcBlock = ECHO_STONES_CSS.slice(
+      ECHO_STONES_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('button.aw-echo-marker');
+    expect(fcBlock).toContain('button.aw-echo-open-btn');
+    expect(fcBlock).toContain('background: ButtonFace;');
+    expect(fcBlock).toContain('.aw-echo-field select');
+    expect(fcBlock).toContain('background: Field;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });
