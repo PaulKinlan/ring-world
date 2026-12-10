@@ -22,6 +22,8 @@ export const JOURNAL_LIVE_EVENTS = [
 
 export const JOURNAL_DEFAULT_LIVE_COOLDOWN_MS = 60_000;
 export const JOURNAL_MAX_AUTO_ENTRIES_PER_RING = 24;
+/** Maximum sanitized character length for dynamic labels extracted from live journal events. */
+export const MAX_JOURNAL_LIVE_LABEL_CHARS = 80;
 
 export type JournalMilestoneCategory = 'M3' | 'M4' | 'M5' | 'M6';
 
@@ -42,14 +44,46 @@ function asRecord(raw: unknown): Record<string, unknown> | null {
   return raw as Record<string, unknown>;
 }
 
-function readFinite(v: unknown): number | null {
+function readOwn(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function readOwnBool(rec: Record<string, unknown>, key: string): boolean | null {
+  const v = readOwn(rec, key);
+  return typeof v === 'boolean' ? v : null;
+}
+
+function readOwnFinite(rec: Record<string, unknown>, key: string): number | null {
+  const v = readOwn(rec, key);
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-function readString(v: unknown): string | null {
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
+export function sanitizeJournalLiveLabel(
+  v: unknown,
+  maxLen: number = MAX_JOURNAL_LIVE_LABEL_CHARS,
+): string | null {
   if (typeof v !== 'string') return null;
-  const trimmed = v.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  let cleaned = '';
+  for (let i = 0; i < v.length; i++) {
+    const code = v.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += ' ';
+    } else {
+      cleaned += v[i];
+    }
+  }
+  const normalized = cleaned.replace(/\s+/g, ' ').trim();
+  if (normalized.length === 0) return null;
+  return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
+}
+
+function readOwnString(
+  rec: Record<string, unknown>,
+  key: string,
+  maxLen: number = MAX_JOURNAL_LIVE_LABEL_CHARS,
+): string | null {
+  return sanitizeJournalLiveLabel(readOwn(rec, key), maxLen);
 }
 
 function formatSlug(slug: string): string {
@@ -80,14 +114,14 @@ export function parseJournalLiveEvent(
 
   if (eventType === JOURNAL_FAUNA_CALL_EVENT) {
     const rawSpecies =
-      readString(rec.speciesName) ??
-      readString(rec.species) ??
-      readString(rec.speciesId) ??
-      readString(rec.label);
-    const callKind = readString(rec.callKind) ?? readString(rec.vocalisation);
+      readOwnString(rec, 'speciesName') ??
+      readOwnString(rec, 'species') ??
+      readOwnString(rec, 'speciesId') ??
+      readOwnString(rec, 'label');
+    const callKind = readOwnString(rec, 'callKind') ?? readOwnString(rec, 'vocalisation');
     if (!rawSpecies && !callKind) return null;
     const speciesLabel = rawSpecies ? formatSlug(rawSpecies) : 'Wildlife';
-    const keySlug = (readString(rec.speciesId) ?? rawSpecies ?? 'wildlife').toLowerCase();
+    const keySlug = (readOwnString(rec, 'speciesId') ?? rawSpecies ?? 'wildlife').toLowerCase();
     return {
       action: 'log',
       milestone: {
@@ -102,12 +136,15 @@ export function parseJournalLiveEvent(
   }
 
   if (eventType === JOURNAL_ECOLOGY_EVENT) {
-    const season = readString(rec.seasonKind) ?? readString(rec.season) ?? readString(rec.phase);
+    const season =
+      readOwnString(rec, 'seasonKind') ??
+      readOwnString(rec, 'season') ??
+      readOwnString(rec, 'phase');
     const migration =
-      readString(rec.migrationCorridor) ??
-      readString(rec.corridor) ??
-      (rec.migrationActive === true ? 'seasonal migration' : null);
-    const biome = readString(rec.biome) ?? readString(rec.zone);
+      readOwnString(rec, 'migrationCorridor') ??
+      readOwnString(rec, 'corridor') ??
+      (readOwnBool(rec, 'migrationActive') === true ? 'seasonal migration' : null);
+    const biome = readOwnString(rec, 'biome') ?? readOwnString(rec, 'zone');
     if (!season && !migration && !biome) return null;
     const detailParts = [
       season ? formatSlug(season) : null,
@@ -128,17 +165,18 @@ export function parseJournalLiveEvent(
 
   if (eventType === JOURNAL_TRANSIT_RELAY_EVENT) {
     const rawStation =
-      readString(rec.stationName) ??
-      readString(rec.stationId) ??
-      readString(rec.relayId) ??
-      readString(rec.label);
-    const stage = readString(rec.stage) ?? 'online';
+      readOwnString(rec, 'stationName') ??
+      readOwnString(rec, 'stationId') ??
+      readOwnString(rec, 'relayId') ??
+      readOwnString(rec, 'label');
+    const explicitStage = readOwnString(rec, 'stage');
+    const stage = explicitStage ?? 'online';
     if (stage.toLowerCase() === 'damaged') return null;
-    if (!rawStation && !readString(rec.stage)) return null;
+    if (!rawStation && !explicitStage) return null;
     const stationLabel = rawStation ? formatSlug(rawStation) : 'Transit Relay';
     const keySlug = (
-      readString(rec.stationId) ??
-      readString(rec.relayId) ??
+      readOwnString(rec, 'stationId') ??
+      readOwnString(rec, 'relayId') ??
       stationLabel
     ).toLowerCase();
     return {
@@ -154,12 +192,15 @@ export function parseJournalLiveEvent(
   }
 
   if (eventType === JOURNAL_SHELTER_EVENT) {
+    const boolEnclosed = readOwnBool(rec, 'enclosed');
     const rawFactor =
-      readFinite(rec.enclosureFactor) ??
-      readFinite(rec.enclosure) ??
-      (typeof rec.enclosed === 'boolean' ? (rec.enclosed ? 1 : 0) : null);
-    const warm = (readFinite(rec.hearthWarmth) ?? 0) >= 0.25 || rec.hearthActive === true;
-    const enclosed = rec.enclosed === true || (rawFactor ?? 0) >= 0.4;
+      readOwnFinite(rec, 'enclosureFactor') ??
+      readOwnFinite(rec, 'enclosure') ??
+      (boolEnclosed !== null ? (boolEnclosed ? 1 : 0) : null);
+    const warm =
+      (readOwnFinite(rec, 'hearthWarmth') ?? 0) >= 0.25 ||
+      readOwnBool(rec, 'hearthActive') === true;
+    const enclosed = boolEnclosed === true || (rawFactor ?? 0) >= 0.4;
     if (!enclosed && !warm) return null;
     const pct = Math.round(Math.max(0, Math.min(1, rawFactor ?? (enclosed ? 1 : 0))) * 100);
     const keyKind = warm ? 'hearth' : 'enclosed';
@@ -177,12 +218,15 @@ export function parseJournalLiveEvent(
   }
 
   if (eventType === JOURNAL_BEACON_EVENT) {
-    const rawId = readString(rec.beaconId) ?? readString(rec.id) ?? 'beacon-1';
-    const label = readString(rec.label) ?? readString(rec.name) ?? 'Shelter Beacon';
+    const rawId = readOwnString(rec, 'beaconId') ?? readOwnString(rec, 'id');
+    const rawLabel = readOwnString(rec, 'label') ?? readOwnString(rec, 'name');
+    if (!rawId && !rawLabel) return null;
+    const beaconId = rawId ?? 'beacon-1';
+    const label = rawLabel ?? 'Shelter Beacon';
     return {
       action: 'log',
       milestone: {
-        key: `beacon:${rawId.toLowerCase()}`,
+        key: `beacon:${beaconId.toLowerCase()}`,
         category: 'M5',
         note: `M5 Beacon: Deployed ${label}`,
         cooldownMs: 0,
@@ -193,20 +237,21 @@ export function parseJournalLiveEvent(
 
   if (eventType === JOURNAL_DIG_SALVAGE_EVENT) {
     const rawResource =
-      readString(rec.resource) ??
-      readString(rec.material) ??
-      readString(rec.item) ??
-      readString(rec.yieldType) ??
-      readString(rec.stratum);
-    const builderAlloy = readFinite(rec.builderAlloy) ?? 0;
-    const calcite = readFinite(rec.calcite) ?? 0;
-    const basalt = readFinite(rec.basalt) ?? 0;
-    const soil = readFinite(rec.soil) ?? 0;
-    const excavatedVol = readFinite(rec.excavatedVolumeM3) ?? 0;
+      readOwnString(rec, 'resource') ??
+      readOwnString(rec, 'material') ??
+      readOwnString(rec, 'item') ??
+      readOwnString(rec, 'yieldType') ??
+      readOwnString(rec, 'stratum');
+    const builderAlloy = readOwnFinite(rec, 'builderAlloy') ?? 0;
+    const calcite = readOwnFinite(rec, 'calcite') ?? 0;
+    const basalt = readOwnFinite(rec, 'basalt') ?? 0;
+    const soil = readOwnFinite(rec, 'soil') ?? 0;
+    const excavatedVol = readOwnFinite(rec, 'excavatedVolumeM3') ?? 0;
+    const explicitAmount = readOwnFinite(rec, 'amount');
     const rawAmount =
-      readFinite(rec.amount) ??
-      readFinite(rec.quantity) ??
-      readFinite(rec.count) ??
+      explicitAmount ??
+      readOwnFinite(rec, 'quantity') ??
+      readOwnFinite(rec, 'count') ??
       (builderAlloy > 0
         ? builderAlloy
         : calcite > 0
@@ -237,7 +282,7 @@ export function parseJournalLiveEvent(
           : `${Math.round(rawAmount)} `
         : '';
     const extraAlloy =
-      rawResource && builderAlloy > 0 && readFinite(rec.amount) === null
+      rawResource && builderAlloy > 0 && explicitAmount === null
         ? ` (+${Math.round(builderAlloy)} Builder Alloy)`
         : '';
     return {
@@ -254,8 +299,8 @@ export function parseJournalLiveEvent(
   }
 
   if (eventType === JOURNAL_FLIGHT_ENVELOPE_EVENT) {
-    const regime = (readString(rec.regime) ?? '').toLowerCase();
-    const handoffReady = rec.orbitalHandoffReady === true;
+    const regime = (readOwnString(rec, 'regime') ?? '').toLowerCase();
+    const handoffReady = readOwnBool(rec, 'orbitalHandoffReady') === true;
     if (regime === 'surface-aero') {
       return { action: 'clear-flight' };
     }
@@ -308,12 +353,14 @@ export function parseJournalLiveEvent(
 
   if (eventType === JOURNAL_SYSTEM_SPACE_EVENT) {
     const active =
-      rec.active === true || rec.visible === true || (readFinite(rec.altitudeKm) ?? 0) >= 40;
+      readOwnBool(rec, 'active') === true ||
+      readOwnBool(rec, 'visible') === true ||
+      (readOwnFinite(rec, 'altitudeKm') ?? 0) >= 40;
     if (!active) return null;
     const landmark =
-      readString(rec.landmark) ??
-      readString(rec.target) ??
-      readString(rec.phase) ??
+      readOwnString(rec, 'landmark') ??
+      readOwnString(rec, 'target') ??
+      readOwnString(rec, 'phase') ??
       'Ringworld Orbital View';
     const landmarkLabel = formatSlug(landmark);
     return {

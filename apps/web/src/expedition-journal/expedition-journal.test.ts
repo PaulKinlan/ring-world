@@ -20,7 +20,9 @@ import {
   JOURNAL_SHELTER_EVENT,
   JOURNAL_SYSTEM_SPACE_EVENT,
   JOURNAL_TRANSIT_RELAY_EVENT,
+  MAX_JOURNAL_LIVE_LABEL_CHARS,
   parseJournalLiveEvent,
+  sanitizeJournalLiveLabel,
 } from './live-hooks.ts';
 import {
   computeCylinderGravityG,
@@ -42,19 +44,27 @@ import {
   JOURNAL_FILTER_MODES,
   JOURNAL_GENERATOR_LABELS,
   loadJournalStore,
+  MAX_EXPEDITION_JOURNAL_LABEL_CHARS,
+  MAX_EXPEDITION_JOURNAL_RINGS,
+  MAX_EXPEDITION_JOURNAL_STORAGE_BYTES,
   MAX_TELEPORT_STEP_M,
   mergeExpeditionRecords,
   mergeJournalEntries,
   normalizeJournalSearchQuery,
+  resolveExpeditionJournalOrigin,
   resolveJournalBandPairs,
   resolveJournalGeneratorId,
   resolveJournalHabitatClass,
   resolveJournalStripLabel,
   ringJournalKey,
+  sanitizeExpeditionDeepLinkUrl,
+  sanitizeExpeditionText,
   saveJournalStore,
   shouldHandleExpeditionJournalEscape,
   shouldIgnoreExpeditionJournalHotkey,
   stepExpeditionRecord,
+  wrapExpeditionAbsS,
+  wrapExpeditionDeltaS,
 } from './model.ts';
 
 function makeRingSpec(over: Partial<RingSpec> = {}): RingSpec {
@@ -1258,7 +1268,273 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     // Clean View hides dialog.aw-ej-dialog & mobile clamp protects 390x844 viewports.
     expect(EXPEDITION_JOURNAL_CSS).toContain('html.aw-clean dialog.aw-ej-dialog');
     expect(EXPEDITION_JOURNAL_CSS).toContain('body.aw-clean dialog.aw-ej-dialog');
-    expect(EXPEDITION_JOURNAL_CSS).toContain('width: calc(100vw - 24px)');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('width: calc(100dvw - 24px)');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('84dvh');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('min-height: 36px');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('overflow-wrap: anywhere');
     expect(EXPEDITION_JOURNAL_CSS).not.toContain('!important');
+  });
+
+  it('v5: hardens all 8 live-hook parsers with Object.hasOwn, bounds storage/rings/deep-links, wraps extreme ts0/s without overflow, filters storageArea & ignores stale async dialog close events', () => {
+    // 1. Live-hook prototype-chain isolation across all 8 event types + control-char stripping.
+    expect(sanitizeJournalLiveLabel('Sky\x00\x1bHeron\r\nChorus')).toBe('Sky Heron Chorus');
+    expect(sanitizeJournalLiveLabel('x'.repeat(200))?.length).toBe(MAX_JOURNAL_LIVE_LABEL_CHARS);
+
+    const protoFauna = Object.create({ speciesId: 'sky-heron', callKind: 'chorus' });
+    expect(parseJournalLiveEvent(JOURNAL_FAUNA_CALL_EVENT, protoFauna)).toBeNull();
+    const protoEcology = Object.create({ eventKind: 'bloom', label: 'Algae' });
+    expect(parseJournalLiveEvent(JOURNAL_ECOLOGY_EVENT, protoEcology)).toBeNull();
+    const protoTransit = Object.create({ stationId: 'rim-north', stage: 'online' });
+    expect(parseJournalLiveEvent(JOURNAL_TRANSIT_RELAY_EVENT, protoTransit)).toBeNull();
+    const protoShelter = Object.create({ enclosed: true, enclosureFactor: 1, hearthActive: true });
+    expect(parseJournalLiveEvent(JOURNAL_SHELTER_EVENT, protoShelter)).toBeNull();
+    const protoBeacon = Object.create({ beaconId: 'camp-1', label: 'Ridge Beacon' });
+    expect(parseJournalLiveEvent(JOURNAL_BEACON_EVENT, protoBeacon)).toBeNull();
+    expect(parseJournalLiveEvent(JOURNAL_BEACON_EVENT, {})).toBeNull();
+    const protoSalvage = Object.create({ resource: 'builder-alloy', amount: 4 });
+    expect(parseJournalLiveEvent(JOURNAL_DIG_SALVAGE_EVENT, protoSalvage)).toBeNull();
+    const protoFlight = Object.create({ regime: 'orbital-handoff', orbitalHandoffReady: true });
+    expect(parseJournalLiveEvent(JOURNAL_FLIGHT_ENVELOPE_EVENT, protoFlight)).toBeNull();
+    const protoSpace = Object.create({ active: true, landmark: 'builders-gate' });
+    expect(parseJournalLiveEvent(JOURNAL_SYSTEM_SPACE_EVENT, protoSpace)).toBeNull();
+    expect(parseJournalLiveEvent(JOURNAL_FAUNA_CALL_EVENT, ['sky-heron'])).toBeNull();
+
+    // 2. Storage pre-parse byte cap, prototype ring keys, 64-ring bound & deep-link scheme guard.
+    const oversizedStorage = makeMemoryStorage();
+    oversizedStorage.setItem(
+      EXPEDITION_JOURNAL_STORAGE_KEY,
+      'x'.repeat(MAX_EXPEDITION_JOURNAL_STORAGE_BYTES + 16),
+    );
+    expect(Object.keys(loadJournalStore(oversizedStorage).rings)).toHaveLength(0);
+
+    const pollutedStorage = makeMemoryStorage();
+    const manyRings: Record<string, unknown> = {};
+    for (let i = 0; i < MAX_EXPEDITION_JOURNAL_RINGS + 12; i++) {
+      manyRings[`ring-${i}`] = createEmptyExpeditionRecord();
+    }
+    const pollutedJson =
+      `{"v":1,"rings":{"__proto__":{"walkDistanceM":999},"constructor":{"walkDistanceM":888},"safe-ring":{"walkDistanceM":10},` +
+      `${Object.entries(manyRings)
+        .map(([k, v]) => `${JSON.stringify(k)}:${JSON.stringify(v)}`)
+        .join(',')}},` +
+      `"entries":[{"id":"e1","ringKey":"safe-ring","worldName":"Safe\\u0000World","createdAtMs":1000,"note":"Safe\\u0000Note","pinned":false,"generator":"ring-v1","habitatClass":"Ringworld","stripLabel":null,"posS":10,"posU":0,"altitudeM":2,"gravityG":null,"mode":"walk","deepLinkUrl":"javascript:alert(1)"}]}`;
+    pollutedStorage.setItem(EXPEDITION_JOURNAL_STORAGE_KEY, pollutedJson);
+    const loaded = loadJournalStore(pollutedStorage);
+    expect(Object.getPrototypeOf(loaded.rings)).toBeNull();
+    expect(Object.hasOwn(loaded.rings, '__proto__')).toBe(false);
+    expect(Object.hasOwn(loaded.rings, 'constructor')).toBe(false);
+    expect(Object.keys(loaded.rings).length).toBeLessThanOrEqual(MAX_EXPEDITION_JOURNAL_RINGS);
+    expect(loaded.entries?.[0]?.deepLinkUrl).toBeUndefined();
+    expect(loaded.entries?.[0]?.worldName).toBe('Safe World');
+
+    expect(sanitizeExpeditionText('a'.repeat(200)).length).toBe(MAX_EXPEDITION_JOURNAL_LABEL_CHARS);
+    expect(resolveExpeditionJournalOrigin('https://arcward.app')).toBe('https://arcward.app');
+    expect(resolveExpeditionJournalOrigin('javascript:alert(1)')).toBe('https://arcward.app');
+    expect(resolveExpeditionJournalOrigin('file:///etc/passwd')).toBe('https://arcward.app');
+    expect(sanitizeExpeditionDeepLinkUrl('https://arcward.app/r/test?s=1')).toBe(
+      'https://arcward.app/r/test?s=1',
+    );
+    expect(sanitizeExpeditionDeepLinkUrl('/r/test?s=1')).toBe('/r/test?s=1');
+    expect(sanitizeExpeditionDeepLinkUrl('//evil.example/phish')).toBeUndefined();
+    expect(sanitizeExpeditionDeepLinkUrl('javascript:alert(1)')).toBeUndefined();
+    expect(sanitizeExpeditionDeepLinkUrl('data:text/html,hi')).toBeUndefined();
+
+    // 3. Overflow-safe ts0 = 1e305 / s = 1e308 wrapping & delta calculation.
+    const cylSpec = makeRingSpec({
+      ends: 'caps',
+      bands: 6,
+      radiusM: 3200,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+      gravityG: 1.0,
+    });
+    const absHuge = wrapExpeditionAbsS(
+      { ts0: 1e305, s: 1e308, u: 0, h: 12 },
+      cylSpec.circumferenceM,
+    );
+    expect(Number.isFinite(absHuge)).toBe(true);
+    expect(absHuge).toBeGreaterThanOrEqual(0);
+    expect(absHuge).toBeLessThan(cylSpec.circumferenceM);
+
+    const deltaHuge = wrapExpeditionDeltaS(
+      { ts0: 1e305, s: 100, u: 0, h: 12 },
+      { ts0: 1e305, s: 125, u: 0, h: 12 },
+      cylSpec.circumferenceM,
+    );
+    expect(deltaHuge).toBeCloseTo(25, 6);
+
+    const entryHuge = createJournalEntry({
+      spec: cylSpec,
+      pos: { ts0: 1e305, s: 1e308, u: 0, h: 12 },
+      mode: 'walk',
+      note: 'Extreme orbit',
+      deepLinkUrl: 'javascript:alert(1)',
+      nowMs: 1000,
+    });
+    expect(Number.isFinite(entryHuge.posS)).toBe(true);
+    expect(entryHuge.deepLinkUrl).toBeUndefined();
+
+    const stepHuge = stepExpeditionRecord(createEmptyExpeditionRecord(), {
+      spec: cylSpec,
+      prevPos: { ts0: 1e305, s: 100, u: 0, h: 3 },
+      pos: { ts0: 1e305, s: 130, u: 0, h: 3 },
+      mode: 'walk',
+      dtS: 3,
+      timeS: 100,
+      nowMs: 1000,
+    });
+    expect(stepHuge.next.walkDistanceM).toBeCloseTo(30, 6);
+
+    // 4. Stale async <dialog> 'close' event arriving after synchronous reopen must NOT shut the dialog,
+    //    unsafe origin/protocol-relative path produces canonical https://arcward.app/ deep link,
+    //    and foreign storageArea events must be ignored.
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const storageA = makeMemoryStorage();
+    const storageB = makeMemoryStorage();
+    const makeMinNode = (tag: string) => {
+      const listeners = new Map<string, Set<(ev: unknown) => void>>();
+      const attrs = new Map<string, string>();
+      const node = {
+        tag,
+        id: '',
+        className: '',
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+        children: [] as unknown[],
+        hidden: false,
+        open: false,
+        disabled: false,
+        value: '',
+        type: '',
+        placeholder: '',
+        textContent: '',
+        listeners,
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute(k: string) {
+          return attrs.get(k) ?? null;
+        },
+        removeAttribute(k: string) {
+          attrs.delete(k);
+        },
+        addEventListener(t: string, fn: (ev: unknown) => void) {
+          let set = listeners.get(t);
+          if (!set) {
+            set = new Set();
+            listeners.set(t, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener(t: string, fn: (ev: unknown) => void) {
+          listeners.get(t)?.delete(fn);
+        },
+        dispatch(t: string) {
+          for (const fn of listeners.get(t) ?? []) {
+            fn({ type: t, target: node, preventDefault: () => undefined });
+          }
+        },
+        appendChild(c: unknown) {
+          this.children.push(c);
+          return c;
+        },
+        replaceChildren(...c: unknown[]) {
+          this.children = c;
+        },
+        remove() {},
+        showModal() {
+          this.open = true;
+        },
+        close() {
+          this.open = false;
+        },
+        focus() {},
+        contains: () => false,
+        closest: () => null,
+        classList: { contains: () => false },
+      };
+      return node;
+    };
+    const createdDialogs: ReturnType<typeof makeMinNode>[] = [];
+    const docStub = {
+      head: makeMinNode('head'),
+      body: makeMinNode('body'),
+      documentElement: { classList: { contains: () => false } },
+      activeElement: null,
+      createElement(tag: string) {
+        const n = makeMinNode(tag);
+        if (tag === 'dialog') createdDialogs.push(n);
+        return n;
+      },
+      getElementById: () => null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => true,
+    };
+    const winStub = {
+      location: { origin: 'javascript:alert(1)', pathname: '//evil.example/x', search: '' },
+      addEventListener(t: string, fn: (ev: unknown) => void) {
+        let set = winListeners.get(t);
+        if (!set) {
+          set = new Set();
+          winListeners.set(t, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(t: string, fn: (ev: unknown) => void) {
+        winListeners.get(t)?.delete(fn);
+      },
+    };
+    const app = {
+      spec: cylSpec,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [EXPEDITION_JOURNAL_FLAG] },
+      flags: [EXPEDITION_JOURNAL_FLAG],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => undefined,
+    } as unknown as App;
+
+    const ctrl = attachExpeditionJournal(app, {
+      doc: docStub as unknown as Document,
+      win: winStub as unknown as Window,
+      storage: storageA,
+      sampleMs: 60_000,
+    });
+    const dlg = createdDialogs[0];
+    expect(dlg).toBeDefined();
+
+    // Unsafe window.location origin + protocol-relative pathname falls back to https://arcward.app/ (never javascript: or //evil.example).
+    const added = ctrl.addEntry('Unsafe origin test');
+    expect(added?.deepLinkUrl?.startsWith('https://arcward.app/')).toBe(true);
+    expect(added?.deepLinkUrl).not.toContain('evil.example');
+    expect(added?.deepLinkUrl).not.toContain('javascript:');
+
+    // Simulate real Chromium queued async 'close' event firing AFTER synchronous reopen.
+    ctrl.setOpen(true);
+    ctrl.setOpen(false);
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    expect(dlg?.open).toBe(true);
+    dlg?.dispatch('close'); // Stale queued 'close' while dlg.open === true!
+    expect(ctrl.open).toBe(true);
+    expect(dlg?.open).toBe(true);
+
+    // Foreign storageArea must be ignored by cross-tab storage sync.
+    storageA.setItem(EXPEDITION_JOURNAL_STORAGE_KEY, JSON.stringify({ v: 1, rings: {} }));
+    for (const fn of winListeners.get('storage') ?? []) {
+      fn({ key: EXPEDITION_JOURNAL_STORAGE_KEY, storageArea: storageB });
+    }
+    expect(ctrl.entries.length).toBe(1);
+
+    ctrl.stop();
   });
 });
