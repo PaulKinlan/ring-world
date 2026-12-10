@@ -39,8 +39,10 @@ export function formatArchAngularWidth(deg: number): string {
   if (!Number.isFinite(deg) || deg <= 0) return '0°';
   if (deg >= 1) return `${deg.toFixed(1)}°`;
   const arcmin = deg * 60;
+  if (arcmin >= 59.95) return '1.0°';
   if (arcmin >= 1) return `${arcmin.toFixed(1)}'`;
   const arcsec = arcmin * 60;
+  if (arcsec >= 59.95) return "1.0'";
   return `${arcsec.toFixed(1)}"`;
 }
 
@@ -56,11 +58,12 @@ export function computeOrreryGeometry(
   const observerX = cx;
   const observerY = cy + ORRERY_RING_R;
 
-  const rawYaw = look?.[0];
-  const rawPitch = look?.[1];
-  const yawRad = (rawYaw !== undefined && Number.isFinite(rawYaw) ? rawYaw : 0) * DEG_TO_RAD;
+  const safeLook = Array.isArray(look) ? look : undefined;
+  const rawYaw = safeLook?.[0];
+  const rawPitch = safeLook?.[1];
+  const yawRad = (typeof rawYaw === 'number' && Number.isFinite(rawYaw) ? rawYaw : 0) * DEG_TO_RAD;
   const pitchRad =
-    (rawPitch !== undefined && Number.isFinite(rawPitch) ? rawPitch : 0) * DEG_TO_RAD;
+    (typeof rawPitch === 'number' && Number.isFinite(rawPitch) ? rawPitch : 0) * DEG_TO_RAD;
   const cp = Math.cos(pitchRad);
   const dx = cp * Math.cos(yawRad);
   const dy = cp * Math.sin(yawRad);
@@ -104,10 +107,15 @@ export function computeOrreryGeometry(
     rayEndY = observerY - dz * 14;
   }
 
-  const refDistM = chordDistanceM ?? 2 * R;
+  const halfWidthOverRef =
+    widthM > 0
+      ? chordDistanceM !== null && Number.isFinite(chordDistanceM) && chordDistanceM > 0
+        ? (widthM * 0.5) / chordDistanceM
+        : (widthM / R) * 0.25
+      : 0;
   const archApparentWidthDeg =
-    widthM > 0 && Number.isFinite(refDistM) && refDistM > 0
-      ? 2 * Math.atan((widthM * 0.5) / refDistM) * RAD_TO_DEG
+    Number.isFinite(halfWidthOverRef) && halfWidthOverRef > 0
+      ? 2 * Math.atan(halfWidthOverRef) * RAD_TO_DEG
       : 0;
 
   const rawF = Number.isFinite(dayFraction) ? dayFraction : 0;
@@ -126,7 +134,8 @@ export function computeOrreryGeometry(
     let distText = `${Math.round(chordDistanceM)} m`;
     if (typeof formatDist === 'function') {
       try {
-        distText = formatDist(chordDistanceM);
+        const formatted = formatDist(chordDistanceM);
+        if (typeof formatted === 'string' && formatted.trim().length > 0) distText = formatted;
       } catch {
         // Fall back to default metre rounding if custom formatter throws.
       }

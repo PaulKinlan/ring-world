@@ -72,4 +72,25 @@ describe('ring-picker guided tour helpers', () => {
       }),
     ).toBe('/r/amber-hollow?t=0.4&look=0,40&class=orbital&tour=1');
   });
+
+  it('guards multi-step negative/NaN deltas, non-array look, nullish ringClass, and /w/ shared-world tour URLs', () => {
+    expect(adjacentTourPreset(PRESETS, 'great', -7 as unknown as -1)?.id).toBe('small');
+    expect(adjacentTourPreset(PRESETS, 'great', Number.NaN as unknown as 1)?.id).toBe('orbital');
+    expect(detectTourView('40' as unknown as [number, number])).toBe('ground');
+    expect(detectTourView([0, Number.POSITIVE_INFINITY])).toBe('ground');
+    expect(tourStepLabel(PRESETS, null as unknown as string, [0, 40])).toBe(' · Arch');
+    expect(
+      formatTourPath({
+        ring: 'amber-hollow',
+        shared: true,
+        gen: 'oneill-banded-v1',
+        overrides: { ringClass: 'orbital', ends: 'caps', bands: 6 },
+        look: [0, 40],
+        t: 0.5,
+        flags: ['hud'],
+      }),
+    ).toBe(
+      '/w/amber-hollow?t=0.5&look=0,40&gen=oneill-banded-v1&class=orbital&ends=caps&bands=6&flags=hud&tour=1',
+    );
+  });
 });
