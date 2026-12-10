@@ -2129,4 +2129,123 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       vi.unstubAllGlobals();
     }
   });
+
+  it('packs worldNormal/foamInfo varyings in f16, fuses macro-swell log2 & exp2, returns wvec3 from SSR filter, and preserves binary16/FTZ parity (#736)', () => {
+    for (const wgsl of [WATER_SHADER_WGSL, WATER_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('@location(3) worldNormal: wvec3,');
+      expect(wgsl).toContain('@location(4) foamInfo: wvec4,');
+      // High-precision positions, depths, and O'Neill strip phase remain strictly f32.
+      expect(wgsl).toContain('@location(0) camRelAndAct: vec4<f32>,');
+      expect(wgsl).toContain('@location(1) worldCoordInfo: vec4<f32>,');
+      expect(wgsl).toContain('@location(2) flowDepthCov: vec4<f32>,');
+      expect(wgsl).toContain('oneillBandPhase: f32,');
+      expect(wgsl).toContain(
+        'let mipB = clamp(baseMip - 1.4594316, 0.0, mix(4.0, 2.8, flyFactor));',
+      );
+      expect(wgsl).toContain('const WATER_LOG2E: f32 = 1.44269504;');
+      expect(wgsl).toContain(
+        'transmittance = wvec3(exp2(-absorption * (optDepth * WATER_LOG2E)));',
+      );
+      expect(wgsl).toContain(') -> wvec3 {');
+      expect(wgsl).toContain('let invWSum = wf16(1.0) / wSum;');
+      expect(wgsl).toContain('edge > 0.92');
+      expect(wgsl).toContain('if (distM < 260.0 && ndoth > 0.65)');
+      expect(wgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+
+      // `shoreKindGain` is deferred inside `if (depthM < shoreMaxDepth)` to skip deep-ocean pixels.
+      const shoreIfIdx = wgsl.indexOf('if (depthM < shoreMaxDepth) {');
+      const shoreGainIdx = wgsl.indexOf('let shoreKindGain = select(');
+      expect(shoreIfIdx).toBeGreaterThan(-1);
+      expect(shoreGainIdx).toBeGreaterThan(shoreIfIdx);
+    }
+
+    const f16 = (x: number): number => {
+      const f = Math.fround(x);
+      const buf = new ArrayBuffer(4);
+      new Float32Array(buf)[0] = f;
+      const bits = new Uint32Array(buf)[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127;
+      const mant = bits & 0x7fffff;
+      if (exp > 15) return sign ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+      if (exp < -14) return sign ? -0 : 0;
+      const val = (1 + Math.round(mant / 8192) / 1024) * 2 ** exp;
+      return sign ? -val : val;
+    };
+    const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+    const smoothstep = (e0: number, e1: number, x: number) => {
+      const t = clamp((x - e0) / (e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    const smoothstepH = (e0: number, e1: number, x: number) => {
+      const t = f16(clamp(f16(f16(x - e0) / f16(e1 - e0)), 0, 1));
+      return f16(f16(t * t) * f16(f16(3) - f16(f16(2) * t)));
+    };
+
+    // 1. Exactness of single-log2 macro-swell mipB & exp2 Beer-Lambert + capGlint cone gate.
+    expect(0.65 ** 32 * 1.35).toBeLessThan(2e-6);
+    let seed = 0x736a7e1f;
+    const next01 = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let maxMipErr = 0;
+    let maxExpErr = 0;
+    let maxEdgeErr = 0;
+    let maxMacroErr = 0;
+    for (let i = 0; i < 2000; i++) {
+      const distM = 55.0 + next01() * 5945.0;
+      const flyFactor = next01();
+      const mipScale = 1.0 + (0.52 - 1.0) * flyFactor;
+      const baseMip = Math.log2(Math.max(distM * 0.0022 * mipScale, 1e-4));
+      const mipHi = 4.0 + (2.8 - 4.0) * flyFactor;
+      const mipRef = clamp(Math.log2(Math.max(distM * 0.0008 * mipScale, 1e-4)), 0, mipHi);
+      const mipFast = clamp(baseMip - 1.4594316, 0, mipHi);
+      maxMipErr = Math.max(maxMipErr, Math.abs(mipRef - mipFast));
+
+      const x = next01() * 12.0;
+      const expRef = Math.exp(-x);
+      const expFast = 2 ** (-x * Math.fround(Math.LOG2E));
+      maxExpErr = Math.max(maxExpErr, Math.abs(expRef - expFast));
+
+      const uvx = next01();
+      const uvy = next01();
+      const edge32 = Math.max(Math.abs(uvx - 0.5), Math.abs(uvy - 0.5)) * 2.0;
+      const inB32 = 1.0 - smoothstep(0.92, 1.0, edge32);
+      const inB16 = edge32 > 0.92 ? f16(1.0 - smoothstep(0.92, 1.0, edge32)) : f16(1.0);
+      expect(Number.isFinite(inB16)).toBe(true);
+      maxEdgeErr = Math.max(maxEdgeErr, Math.abs(inB32 - inB16));
+
+      const depthM = i < 20 ? 1e5 : next01() * 40.0;
+      const act = next01();
+      const kindScale = i % 4 === 0 ? 1.0 : 0.42;
+      const dm32 = 0.25 + 0.75 * smoothstep(0.0, 4.0, Math.max(depthM, 0.0));
+      const fc32 = 1.0 - (0.35 + (0.12 - 0.35) * flyFactor) * smoothstep(2200.0, 4800.0, distM);
+      const ag32 = 1.0 + 0.65 * flyFactor;
+      const ma32 = act * (0.08 + 0.2 * kindScale) * dm32 * fc32 * ag32;
+
+      const dm16 = f16(
+        f16(0.25) +
+          f16(f16(0.75) * smoothstepH(f16(0), f16(4), f16(Math.min(Math.max(depthM, 0), 8)))),
+      );
+      const flyH = f16(flyFactor);
+      const fc16 = f16(
+        f16(1) -
+          f16(
+            f16(f16(0.35) + f16(f16(0.12 - 0.35) * flyH)) * f16(smoothstep(2200.0, 4800.0, distM)),
+          ),
+      );
+      const ag16 = f16(f16(1) + f16(f16(0.65) * flyH));
+      const ma16 = f16(
+        f16(f16(f16(f16(act) * f16(f16(0.08) + f16(f16(0.2) * f16(kindScale)))) * dm16) * fc16) *
+          ag16,
+      );
+      expect(Number.isFinite(ma16)).toBe(true);
+      maxMacroErr = Math.max(maxMacroErr, Math.abs(ma32 - ma16));
+    }
+    expect(maxMipErr).toBeLessThan(1e-6);
+    expect(maxExpErr).toBeLessThan(1e-6);
+    expect(maxEdgeErr).toBeLessThan(1e-3);
+    expect(maxMacroErr).toBeLessThan(2e-3);
+  });
 });
