@@ -20,6 +20,7 @@ export * from './habitat-acoustics/public.ts';
 export * from './maglev-transit/public.ts';
 export * from './music/public.ts';
 export * from './shelter-hearth/public.ts';
+export * from './soaring-wind/public.ts';
 export * from './soundscape/public.ts';
 export * from './stings/public.ts';
 export * from './storm-audio/public.ts';

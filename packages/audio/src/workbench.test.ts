@@ -23,6 +23,7 @@ const NON_ENGINE_DIRS = new Set([
   'habitat-acoustics',
   'maglev-transit',
   'shelter-hearth',
+  'soaring-wind',
   'storm-audio',
   'traversal-audio',
   'unified-worklet',
