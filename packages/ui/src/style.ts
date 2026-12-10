@@ -364,9 +364,57 @@ export const UI_CSS = `
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.36) transparent;
+  }
+  :where(.aw-ui .aw-bottom-left:has(> .aw-panel:not([hidden]):not(:empty))) {
+    pointer-events: auto;
+  }
+  .aw-ui.aw-locked .aw-bottom-left {
+    pointer-events: none;
   }
   .aw-ui .aw-bottom-left > .aw-panel {
     flex: 0 0 auto;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+    ) {
+    gap: 5px;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+    )
+    > .aw-panel {
+    padding: 0.5em 0.78em;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+    )
+    .aw-row
+    + .aw-row {
+    margin-top: 0.28em;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+    )
+    button {
+    min-height: max(24px, 1.85em);
+    padding: 0.2em 0.62em;
   }
 }
 .aw-panel.aw-p-perf-hud {

@@ -275,4 +275,67 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(perfRect.bottom).toBeLessThanOrEqual((brRect?.top ?? 0) + 1);
     expect(perfRect.bottom).toBeLessThanOrEqual(atlasRect.top + 1);
   });
+
+  it('compacts and scrolls bottom-left rail cleanly when Fly, Time, Caves HUD, Survival, Pack and Building stack at 1440x900 (#3346)', async () => {
+    await page.viewport(1440, 900);
+    const { root, panel, ui } = mountFake();
+    root.style.width = '1440px';
+    root.style.height = '900px';
+    ui.flush();
+
+    const controlsHint = panel('controls-hint');
+    controlsHint.hidden = false;
+
+    const stackSpecs: ReadonlyArray<readonly [string, number]> = [
+      ['time', 110],
+      ['mode', 150],
+      ['caves-hud', 96],
+      ['survival', 142],
+      ['inventory', 30],
+      ['building', 120],
+    ];
+    for (const [id, minHeightPx] of stackSpecs) {
+      const el = panel(id);
+      el.hidden = false;
+      if (el.childElementCount === 0) {
+        const box = document.createElement('div');
+        box.style.minHeight = `${minHeightPx}px`;
+        box.textContent = id;
+        el.append(box);
+      }
+    }
+
+    const uiEl = root.querySelector<HTMLElement>('.aw-ui');
+    const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+    const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+    expect(uiEl).toBeTruthy();
+    expect(topLeft).toBeTruthy();
+    expect(bottomLeft).toBeTruthy();
+    if (!uiEl || !topLeft || !bottomLeft) return;
+
+    const tlRect = topLeft.getBoundingClientRect();
+    const blRect = bottomLeft.getBoundingClientRect();
+    const blStyle = getComputedStyle(bottomLeft);
+
+    expect(blStyle.overflowY).toBe('auto');
+    expect(blStyle.pointerEvents).toBe('auto');
+    expect(blStyle.rowGap).toBe('5px');
+    expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top + 1);
+    expect(blRect.bottom).toBeLessThanOrEqual(900);
+    expect(bottomLeft.scrollHeight).toBeGreaterThan(bottomLeft.clientHeight);
+
+    // Scroll to the bottom of the rail so the final card (`building`) is reachable inside the viewport.
+    bottomLeft.scrollTop = bottomLeft.scrollHeight;
+    const buildingRect = panel('building').getBoundingClientRect();
+    expect(buildingRect.bottom).toBeLessThanOrEqual(blRect.bottom + 1);
+
+    // Pointer-lock mode releases pointer events on the rail cleanly.
+    uiEl.classList.add('aw-locked');
+    expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
+    uiEl.classList.remove('aw-locked');
+
+    // Hiding every bottom-left panel restores pointer-events: none so the canvas stays clickable.
+    for (const [id] of stackSpecs) panel(id).hidden = true;
+    expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
+  });
 });
