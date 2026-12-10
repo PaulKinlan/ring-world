@@ -1,0 +1,231 @@
+// Pure M4 Shared Worlds `/w/` <-> Solo `/r/` URL switching, 1-click `/w/` invite builder,
+// and live Human + AI Agent co-explorer roster formatter for `?flags=live-presence`.
+// Zero DOM construction and zero heavy package imports.
+import { deltaPosS, type RingPos } from '@arcward/core';
+import type { RemoteExplorerActor } from './client.ts';
+import type { PresenceActorKind, PresenceEmote, PresenceMoveMode } from './wire.ts';
+
+export type WorldModeTarget = 'shared' | 'solo';
+
+export const SHARED_WORLD_COEXPLORE_FLAGS = [
+  'live-presence',
+  'explorer-avatars',
+  'shared-edits',
+  'shared-world-sync',
+] as const;
+
+const VALID_RING_SLUG_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+
+export interface WorldModeToggleInput {
+  readonly pathname?: string | null;
+  readonly search?: string | null;
+  readonly hash?: string | null;
+  readonly ringKey?: string | null;
+  readonly targetMode: WorldModeTarget;
+}
+
+export interface SharedInviteUrlInput {
+  readonly origin?: string | null;
+  readonly pathname?: string | null;
+  readonly search?: string | null;
+  readonly hash?: string | null;
+  readonly ringKey?: string | null;
+}
+
+export interface CoExplorerRosterEntry {
+  readonly id: string;
+  readonly entityId: number;
+  readonly actorKind: PresenceActorKind;
+  readonly displayName: string;
+  readonly mode: PresenceMoveMode;
+  readonly modeLabel: string;
+  readonly emote: PresenceEmote;
+  readonly distanceM: number;
+  readonly distanceLabel: string;
+  readonly bearingDeg: number;
+  readonly cardinal: string;
+  readonly regionLabel: string;
+  readonly freshnessLabel: string;
+}
+
+function sanitizeOrigin(rawOrigin: string | undefined | null): string {
+  if (typeof rawOrigin === 'string') {
+    const trimmed = rawOrigin.trim().replace(/\/+$/, '');
+    if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return 'https://arcward.app';
+}
+
+/** Extracts a safe canonical ring slug from pathname (`/r/<slug>` or `/w/<slug>`) or fallback `ringKey`. */
+export function resolveWorldRingSlug(
+  pathname: string | undefined | null,
+  fallbackRingKey?: string | null,
+): string | null {
+  if (typeof pathname === 'string') {
+    const m = /^\/(?:r|w)\/([^/?#]+)/i.exec(pathname.trim());
+    if (m?.[1]) {
+      let decoded = m[1];
+      try {
+        decoded = decodeURIComponent(m[1]);
+      } catch {
+        return null;
+      }
+      const trimmed = decoded.trim();
+      if (VALID_RING_SLUG_RE.test(trimmed)) return trimmed;
+    }
+  }
+  if (typeof fallbackRingKey === 'string') {
+    const trimmed = fallbackRingKey.trim();
+    if (VALID_RING_SLUG_RE.test(trimmed)) return trimmed;
+  }
+  return null;
+}
+
+export function isSafeRelativeWorldUrl(url: string): boolean {
+  return /^\/(?:r|w)\/[a-z0-9%._:-]+(?:[?#].*)?$/i.test(url) && !url.startsWith('//');
+}
+
+/**
+ * Builds a safe same-origin relative URL toggling between Solo `/r/<slug>` and Shared `/w/<slug>`,
+ * preserving world geometry/generator query params (`ends`, `bands`, `gen`, `cylinder`, etc.)
+ * and camera `#hash`. Switching to `'shared'` merges M4 co-exploration flags cleanly.
+ */
+export function buildWorldModeToggleUrl(input: Readonly<WorldModeToggleInput>): string | null {
+  const slug = resolveWorldRingSlug(input.pathname, input.ringKey);
+  if (!slug) return null;
+
+  const params = new URLSearchParams(input.search ?? '');
+  const existingFlags = (params.get('flags') ?? '')
+    .split(',')
+    .map((f) => f.trim())
+    .filter((f) => f.length > 0);
+  const flagSet = new Set(existingFlags);
+
+  if (input.targetMode === 'shared') {
+    for (const f of SHARED_WORLD_COEXPLORE_FLAGS) flagSet.add(f);
+  }
+
+  if (flagSet.size > 0) {
+    params.set('flags', [...flagSet].join(','));
+  }
+
+  const prefix = input.targetMode === 'shared' ? '/w/' : '/r/';
+  const qs = params.toString();
+  const hash =
+    typeof input.hash === 'string' && input.hash.startsWith('#') && !/[\r\n]/.test(input.hash)
+      ? input.hash
+      : '';
+  const url = `${prefix}${encodeURIComponent(slug)}${qs ? `?${qs}` : ''}${hash}`;
+  return isSafeRelativeWorldUrl(url) ? url : null;
+}
+
+/** Builds a copy-ready full `https://<origin>/w/<slug>?...` invite link for humans & AI agents. */
+export function buildSharedWorldInviteUrl(input: Readonly<SharedInviteUrlInput>): string | null {
+  const rel = buildWorldModeToggleUrl({
+    pathname: input.pathname,
+    search: input.search,
+    hash: input.hash,
+    ringKey: input.ringKey,
+    targetMode: 'shared',
+  });
+  if (!rel) return null;
+  return `${sanitizeOrigin(input.origin)}${rel}`;
+}
+
+export function formatDistanceCompact(distanceM: number): string {
+  if (!Number.isFinite(distanceM) || distanceM < 0) return '0 m';
+  if (distanceM < 1_000) return `${Math.round(distanceM)} m`;
+  return `${(distanceM / 1_000).toFixed(1)} km`;
+}
+
+export function formatMoveModeLabel(mode: PresenceMoveMode): string {
+  switch (mode) {
+    case 'walk':
+      return 'Walking';
+    case 'glide':
+      return 'Gliding';
+    case 'fly':
+      return 'Flying';
+    case 'flycycle':
+      return 'Flycycle';
+    case 'ship':
+      return 'Starship';
+  }
+}
+
+function cardinalFromDeg(deg: number): string {
+  const norm = ((deg % 360) + 360) % 360;
+  const idx = Math.round(norm / 45) % CARDINALS.length;
+  return CARDINALS[idx] ?? 'N';
+}
+
+function formatFreshness(ageMs: number): string {
+  if (!Number.isFinite(ageMs) || ageMs < 1_500) return 'live';
+  return `${Math.max(1, Math.round(ageMs / 1_000))}s ago`;
+}
+
+/**
+ * Formats live remote Human & AI Agent actors into a deterministic, nearest-first co-explorer
+ * roster with wrap-safe distance, compass bearing, movement mode, and region coordinates.
+ */
+export function formatCoExplorerRoster(
+  actors: readonly RemoteExplorerActor[],
+  localPos: Readonly<RingPos> | null,
+  circumferenceM: number,
+  nowMs: number,
+): readonly CoExplorerRosterEntry[] {
+  const entries: CoExplorerRosterEntry[] = actors.map((actor) => {
+    let ds = 0;
+    let du = 0;
+    let dh = 0;
+    if (localPos) {
+      if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
+        ds = deltaPosS(localPos, actor.pos, circumferenceM);
+      } else {
+        ds =
+          ((Number.isFinite(actor.pos.ts0) ? actor.pos.ts0 : 0) -
+            (Number.isFinite(localPos.ts0) ? localPos.ts0 : 0)) *
+            64 +
+          ((Number.isFinite(actor.pos.s) ? actor.pos.s : 0) -
+            (Number.isFinite(localPos.s) ? localPos.s : 0));
+      }
+      du =
+        (Number.isFinite(actor.pos.u) ? actor.pos.u : 0) -
+        (Number.isFinite(localPos.u) ? localPos.u : 0);
+      dh =
+        (Number.isFinite(actor.pos.h) ? actor.pos.h : 0) -
+        (Number.isFinite(localPos.h) ? localPos.h : 0);
+    }
+    const distanceM = localPos ? Math.hypot(ds, du, dh) : 0;
+    const rawDeg = localPos ? (Math.atan2(du, ds) * 180) / Math.PI : 0;
+    const bearingDeg = Math.round(((rawDeg % 360) + 360) % 360);
+
+    return {
+      id: `${actor.actorKind}:${actor.entityId}`,
+      entityId: actor.entityId,
+      actorKind: actor.actorKind,
+      displayName:
+        actor.actorKind === 'agent' ? `AI Agent #${actor.entityId}` : `Explorer #${actor.entityId}`,
+      mode: actor.mode,
+      modeLabel: formatMoveModeLabel(actor.mode),
+      emote: actor.emote,
+      distanceM: Math.round(distanceM),
+      distanceLabel: formatDistanceCompact(distanceM),
+      bearingDeg,
+      cardinal: cardinalFromDeg(bearingDeg),
+      regionLabel: `(${actor.rs}, ${actor.ru})`,
+      freshnessLabel: formatFreshness(nowMs - actor.lastSeenMs),
+    };
+  });
+
+  entries.sort(
+    (a, b) =>
+      a.distanceM - b.distanceM ||
+      (a.actorKind === b.actorKind ? 0 : a.actorKind === 'agent' ? -1 : 1) ||
+      a.entityId - b.entityId,
+  );
+  return entries;
+}
