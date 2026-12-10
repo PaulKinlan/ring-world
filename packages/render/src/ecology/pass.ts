@@ -229,9 +229,21 @@ export class EcologyPass implements RenderPass {
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.frameUniforms) {
+    if (
+      !ctx ||
+      !device ||
+      !pipeline ||
+      !layout ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx.frameUniforms ||
+      !ctx.depthView ||
+      !ctx.encoder ||
+      !ctx.view
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -305,6 +317,17 @@ export class EcologyPass implements RenderPass {
       return;
     }
 
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(sharedPipe);
+    const canStandalone = Boolean(
+      ctx.colorView && typeof ctx.encoder.beginRenderPass === 'function',
+    );
+    if (!canCoalesce && !canStandalone) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     computeEcologyCameraWrapInto(wrapAbsS, rawU, altitudeM, this.#wrap);
     packEcologyUniformsInto(
       this.#uniforms,
@@ -325,8 +348,6 @@ export class EcologyPass implements RenderPass {
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'ecology',
         layout,
@@ -341,9 +362,7 @@ export class EcologyPass implements RenderPass {
     }
 
     const instances = ecologyInstanceCountForQuality(ctx.quality);
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (canCoalesce && shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);

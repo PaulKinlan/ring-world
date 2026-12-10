@@ -991,4 +991,111 @@ describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('guards missing frameUniforms, targets, encoders, and invalid viewports before draining uploads or writing GPU buffers', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+      VERTEX: 0x20,
+      INDEX: 0x10,
+    });
+    try {
+      const writeBuffer = vi.fn();
+      const createBindGroup = vi.fn(() => ({}));
+      const mockDevice = {
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup,
+        queue: { writeBuffer },
+      } as unknown as GPUDevice;
+
+      const ring = debugRing();
+      const pass = new DiggingPass();
+      await pass.init(mockDevice, ring);
+      const initWrites = writeBuffer.mock.calls.length;
+      expect(initWrites).toBe(1);
+
+      pass.enqueueChunk('guarded-chunk', { ts0: 0, s: 12, u: 0, h: 0 }, fakeMesh());
+      expect(pass.stats.pendingUploads).toBe(1);
+
+      const rp = {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        end: vi.fn(),
+      };
+      const baseCtx = {
+        encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 0,
+        dtS: 1 / 60,
+        frameIndex: 1,
+        frameSeq: 1,
+        prepassRan: false,
+        origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+        view: { ts0: 0, s: 0, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.15, timeS: 0 },
+        ring,
+      } as unknown as HifiFrameContext;
+
+      // prepass() skips missing pass or missing frameUniforms without draining uploads.
+      pass.prepass(baseCtx, undefined as unknown as GPURenderPassEncoder);
+      pass.prepass(
+        { ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer },
+        rp as unknown as GPURenderPassEncoder,
+      );
+
+      // encode() skips missing colorView/depthView, non-coalesced sharedColorPass, zero viewport, or invalid encoder.
+      pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+      pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+      pass.encode({
+        ...baseCtx,
+        prepassRan: true,
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: { encoder: undefined as unknown as GPURenderPassEncoder, hasDepth: true },
+      } as HifiFrameContext);
+      pass.encode({
+        ...baseCtx,
+        encoder: {} as unknown as GPUCommandEncoder,
+      });
+      pass.encode({ ...baseCtx, width: 0, height: 720 });
+      pass.encode({
+        ...baseCtx,
+        frameUniforms: undefined as unknown as GPUBuffer,
+      });
+
+      expect(pass.stats.pendingUploads).toBe(1);
+      expect(pass.stats.totalUploads).toBe(0);
+      expect(writeBuffer).toHaveBeenCalledTimes(initWrites);
+      expect(createBindGroup).not.toHaveBeenCalled();
+
+      // Valid standalone frame drains the pending chunk, writes instances, and applies dynres viewport.
+      pass.encode({
+        ...baseCtx,
+        targets: { internalWidth: 640, internalHeight: 360 } as HifiFrameContext['targets'],
+      });
+      expect(pass.stats.totalUploads).toBe(1);
+      expect(pass.stats.pendingUploads).toBe(0);
+      expect(rp.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+      expect(rp.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+      expect(rp.drawIndexed).toHaveBeenCalledTimes(1);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

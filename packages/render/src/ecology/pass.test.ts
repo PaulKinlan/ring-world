@@ -507,4 +507,94 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(() => pass.destroy()).not.toThrow();
   });
+
+  it('guards missing depthView, encoder, layout, and uncoalesced color targets before buffer writes or bindGroup rebuilds', async () => {
+    const mock = makeMockDevice();
+    const pass = createEcologyPass() as EcologyPass;
+    const ring = debugRing();
+    await pass.init(mock.device, ring);
+
+    // 1. Missing depthView / encoder skips immediately with zero writeBuffer or createBindGroup calls.
+    pass.encode(makeCtx(mock.rpEncoder, { depthView: undefined as unknown as GPUTextureView }));
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(makeCtx(mock.rpEncoder, { encoder: undefined as unknown as GPUCommandEncoder }));
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    // 2. Missing colorView + non-coalescible / missing sharedColorPass.encoder skips BEFORE writeBuffer & createBindGroup.
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: undefined,
+      }),
+    );
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: { encoder: undefined as unknown as GPURenderPassEncoder, hasDepth: false },
+      }),
+    );
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: false,
+        },
+      }),
+    );
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        encoder: {} as unknown as GPUCommandEncoder,
+        sharedColorPass: undefined,
+      }),
+    );
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    expect(mock.raw.queue.writeBuffer).not.toHaveBeenCalled();
+    expect(mock.raw.createBindGroup).not.toHaveBeenCalled();
+
+    // 3. Domain skip reasons ('vacuum', 'inactive') remain intact ahead of target checks.
+    pass.setRing({ ...ring, atmosphere: { ...ring.atmosphere, density: 0 } });
+    pass.encode(makeCtx(mock.rpEncoder, { colorView: undefined as unknown as GPUTextureView }));
+    expect(pass.lastSkipReason).toBe('vacuum');
+
+    pass.setRing(ring);
+    pass.setActive(false);
+    pass.encode(makeCtx(mock.rpEncoder, { colorView: undefined as unknown as GPUTextureView }));
+    expect(pass.lastSkipReason).toBe('inactive');
+
+    // 4. Re-activating with valid read-only-depth sharedColorPass draws & coalesces cleanly.
+    pass.setActive(true);
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      }),
+    );
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(mock.raw.queue.writeBuffer).toHaveBeenCalledTimes(1);
+    expect(mock.raw.createBindGroup).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+  });
 });

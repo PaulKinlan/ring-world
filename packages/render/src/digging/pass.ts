@@ -1086,8 +1086,24 @@ export class DiggingPass implements FrameHookPass {
   }
 
   prepass(baseCtx: FrameContext, pass: GPURenderPassEncoder): void {
-    if (this.#destroyed || !this.#prepassPipeline) return;
-    const ctx = baseCtx as HifiFrameContext;
+    const ctx = baseCtx as HifiFrameContext | null | undefined;
+    if (
+      this.#destroyed ||
+      !pass ||
+      !ctx ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
+      !ctx.ring ||
+      !ctx.view ||
+      !this.#prepassPipeline ||
+      !this.#device ||
+      !this.#bgl ||
+      !this.#paletteBuffer ||
+      !this.#instanceBuffer ||
+      !this.#pool
+    ) {
+      return;
+    }
     this.#prepareFrame(ctx);
     if (this.#drawCount === 0) return;
     const pipeline = this.#selectPrepassPipeline();
@@ -1098,15 +1114,30 @@ export class DiggingPass implements FrameHookPass {
   }
 
   encode(baseCtx: FrameContext): void {
-    if (this.#destroyed) return;
-    const ctx = baseCtx as HifiFrameContext;
-    this.#prepareFrame(ctx);
-    if (this.#drawCount === 0) return;
+    const ctx = baseCtx as HifiFrameContext | null | undefined;
+    if (
+      this.#destroyed ||
+      !ctx ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
+      !ctx.ring ||
+      !ctx.view ||
+      !this.#device ||
+      !this.#bgl ||
+      !this.#paletteBuffer ||
+      !this.#instanceBuffer ||
+      !this.#pool
+    ) {
+      return;
+    }
+
     const useEqual = ctx.prepassRan === true;
-    const pipeline = this.#selectLitPipeline(useEqual);
-    if (!pipeline) return;
-    const bg = this.#ensureBindGroup(ctx.frameUniforms);
-    if (!bg) return;
+    const shared = ctx.sharedColorPass;
+    const canCoalesce = Boolean(useEqual && shared?.hasDepth && shared.encoder);
+    const canStandalone = Boolean(
+      ctx.colorView && ctx.depthView && typeof ctx.encoder.beginRenderPass === 'function',
+    );
+    if (!canCoalesce && !canStandalone) return;
 
     const rawW =
       ctx.targets && Number.isFinite(ctx.targets.internalWidth) && ctx.targets.internalWidth >= 1
@@ -1118,10 +1149,32 @@ export class DiggingPass implements FrameHookPass {
         : ctx.height;
     const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
     const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+    if (fbW <= 0 || fbH <= 0) return;
 
-    const shared = ctx.sharedColorPass;
-    if (useEqual && shared?.hasDepth) {
-      applySharedColorViewport(shared.encoder, fbW, fbH);
+    const hasLitFallback = this.#debugSeamOverlay
+      ? useEqual
+        ? this.#debugEqualPipeline
+        : this.#debugGreaterPipeline
+      : useEqual
+        ? this.#litEqualPipeline
+        : this.#litGreaterPipeline;
+    if (!hasLitFallback) return;
+
+    this.#prepareFrame(ctx);
+    if (this.#drawCount === 0) return;
+    const pipeline = this.#selectLitPipeline(useEqual);
+    if (!pipeline) return;
+    const bg = this.#ensureBindGroup(ctx.frameUniforms);
+    if (!bg) return;
+
+    if (canCoalesce && shared) {
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       this.#recordDraws(shared.encoder, pipeline, bg);
       return;
     }
@@ -1135,7 +1188,13 @@ export class DiggingPass implements FrameHookPass {
         this.#depthWriteAttachment.view = ctx.depthView;
       }
       pass = ctx.encoder.beginRenderPass(useEqual ? this.#litEqualDesc : this.#litWriteDesc);
-      applySharedColorViewport(pass, fbW, fbH);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       this.#recordDraws(pass, pipeline, bg);
     } finally {
       try {
