@@ -509,15 +509,16 @@ describe('Sky Trails (?flags=sky-trails)', () => {
 
     const c1 = attachSkyTrails(app, { doc: doc as unknown as Document, win });
     const c2 = attachSkyTrails(app, { doc: doc as unknown as Document, win });
-    expect(rafCount).toBe(2);
+    // Both controllers coalesce onto the single per-window shared rAF loop.
+    expect(rafCount).toBe(1);
 
     hidden = true;
-    for (const fn of visListeners) fn();
-    expect(cancelCount).toBe(2);
+    for (const fn of [...visListeners]) fn();
+    expect(cancelCount).toBe(1);
 
     hidden = false;
-    for (const fn of visListeners) fn();
-    expect(rafCount).toBe(4);
+    for (const fn of [...visListeners]) fn();
+    expect(rafCount).toBe(2);
 
     // Stopping first controller keeps shared <style> alive; stopping second removes it.
     c1.stop();
