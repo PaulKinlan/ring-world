@@ -167,6 +167,8 @@ const PLUMBING = [
   'no-render-atmosphere',
   // Opt out of default-on procedural soundscape so `sk.flags` stays exact for plumbing tests.
   'no-audio-soundscape',
+  // Default-on page flag (task lighter-graphics-offer, #4569); left out for the same reason.
+  'no-lighter-graphics-offer',
   // The skeleton's own hint and status line are what these tests read.
   'no-ui-onboarding-and-privacy',
   // A page flag that only acts on touch devices; left out so `sk.flags` is the link's.
