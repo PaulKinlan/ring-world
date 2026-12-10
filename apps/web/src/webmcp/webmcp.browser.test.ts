@@ -259,17 +259,24 @@ describe('webmcp v2 (Chromium)', () => {
       expect(tc.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
       expect(tc.transitSummary.rowCount).toBeGreaterThan(0);
 
-      // v10 `arcward_get_session_capabilities` inspects bare-/ launchers, Share bar, 26/26 generators, Option B, and /health.
+      // v10 `arcward_get_session_capabilities` inspects live bare-/ launchers, `.aw-p-share > .aw-share-bar` Photo & Live buttons, 26/26 generators, Option B, and /health.
       const apLauncher = document.createElement('button');
       apLauncher.setAttribute('data-aw-launcher', 'flight-autopilot');
       apLauncher.setAttribute('aria-pressed', 'true');
       document.body.appendChild(apLauncher);
+      const sharePanel = document.createElement('section');
+      sharePanel.className = 'aw-panel aw-p-share';
       const shareBar = document.createElement('div');
-      shareBar.setAttribute('data-aw-share-bar', '');
+      shareBar.className = 'aw-share-bar';
       const photoBtn = document.createElement('button');
-      photoBtn.setAttribute('data-role', 'share-screenshot');
+      photoBtn.className = 'aw-share-btn aw-share-photo';
+      const liveBtn = document.createElement('button');
+      liveBtn.className = 'aw-share-btn aw-share-live';
+      liveBtn.setAttribute('aria-pressed', 'true');
       shareBar.appendChild(photoBtn);
-      document.body.appendChild(shareBar);
+      shareBar.appendChild(liveBtn);
+      sharePanel.appendChild(shareBar);
+      document.body.appendChild(sharePanel);
 
       try {
         clockMs += 600;
@@ -285,11 +292,13 @@ describe('webmcp v2 (Chromium)', () => {
         expect(cap.traversal.autopilotActive).toBe(true);
         expect(cap.share.barMounted).toBe(true);
         expect(cap.share.screenshotControlMounted).toBe(true);
+        expect(cap.share.liveLocationControlMounted).toBe(true);
+        expect(cap.share.liveActive).toBe(true);
         expect(cap.hostedHealth.available).toBe(true);
         expect(cap.hostedHealth.health?.shortCommit).toBe('ecdebb60');
       } finally {
         apLauncher.remove();
-        shareBar.remove();
+        sharePanel.remove();
       }
     } finally {
       ctrl.stop();

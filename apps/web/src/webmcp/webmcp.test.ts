@@ -1611,11 +1611,11 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       '[data-aw-launcher="craft"]': {
         getAttribute: () => null,
       },
-      '.aw-p-share, [data-aw-share-bar]': { getAttribute: () => null },
-      '[data-role="share-screenshot"], [data-aw-share-action="screenshot"]': {
+      '.aw-p-share, .aw-share-bar, [data-aw-share-bar]': { getAttribute: () => null },
+      '.aw-share-photo, [data-role="share-screenshot"], [data-aw-share-action="screenshot"]': {
         getAttribute: () => null,
       },
-      '[data-role="share-live"], [data-aw-share-action="live"]': {
+      '.aw-share-live, [data-role="share-live"], [data-aw-share-action="live"]': {
         getAttribute: (k) => (k === 'aria-pressed' ? 'true' : null),
       },
     };

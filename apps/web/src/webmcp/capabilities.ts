@@ -426,13 +426,13 @@ function readShareCapabilities(
 
   if (doc && typeof doc.querySelector === 'function') {
     try {
-      barMounted = doc.querySelector('.aw-p-share, [data-aw-share-bar]') != null;
+      barMounted = doc.querySelector('.aw-p-share, .aw-share-bar, [data-aw-share-bar]') != null;
       const photoEl = doc.querySelector(
-        '[data-role="share-screenshot"], [data-aw-share-action="screenshot"]',
+        '.aw-share-photo, [data-role="share-screenshot"], [data-aw-share-action="screenshot"]',
       );
       screenshotControlMounted = photoEl != null;
       const liveEl = doc.querySelector(
-        '[data-role="share-live"], [data-aw-share-action="live"]',
+        '.aw-share-live, [data-role="share-live"], [data-aw-share-action="live"]',
       ) as HTMLElement | null;
       liveLocationControlMounted = liveEl != null;
       liveActive =
