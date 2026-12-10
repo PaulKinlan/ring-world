@@ -22,6 +22,11 @@ import {
   type SalarSaltflatsStats,
   type SalarSaltflatsTargets,
 } from './types.ts';
+import {
+  getSalarSaltflatsWasmKernel,
+  SALAR_SALTFLATS_WASM_MAX_FRAMES,
+  type SalarSaltflatsWasmKernel,
+} from './wasm/index.ts';
 
 function softClip(x: number): number {
   const a = x < 0 ? -x : x;
@@ -32,6 +37,11 @@ function softClip(x: number): number {
 export class SalarSaltflatsEngine {
   readonly #sr: number;
   readonly #invSr: number;
+  readonly #smooth: number;
+  readonly #lfoInc: number;
+  readonly #crackleSweep: number;
+  readonly #crackleDecay: number;
+  readonly #chimeDecay: number;
   readonly #sample: SalarSaltflatsSample;
   #targets: SalarSaltflatsTargets;
   #rng: XorShift32;
@@ -73,12 +83,19 @@ export class SalarSaltflatsEngine {
   constructor(sampleRate = 48_000, initialSample?: Readonly<SalarSaltflatsSampleInput>) {
     this.#sr = Number.isFinite(sampleRate) && sampleRate >= 8_000 ? sampleRate : 48_000;
     this.#invSr = 1 / this.#sr;
+    this.#smooth = 1 - Math.exp(-1 / (0.05 * this.#sr));
+    this.#lfoInc = TWO_PI * 0.1 * this.#invSr;
+    this.#crackleSweep = Math.exp(Math.log(0.92) / (0.016 * this.#sr));
+    this.#crackleDecay = Math.exp(-1 / (0.011 * this.#sr));
+    this.#chimeDecay = Math.exp(-1 / (0.28 * this.#sr));
     this.#sample = mergeSalarSaltflatsSample(emptySalarSaltflatsSample(), initialSample);
     this.#targets = computeSalarSaltflatsTargets(this.#sample);
     this.#rng = new XorShift32(this.#sample.seed || 0x5c3e_9b41);
     this.#updateFilters();
     this.#scheduleNextCrackle();
     this.#scheduleNextChime();
+    // Pre-warm singleton WASM kernel in constructor so block-0 process() allocates 0 heap objects.
+    getSalarSaltflatsWasmKernel();
   }
 
   get sample(): Readonly<SalarSaltflatsSample> {
@@ -220,9 +237,15 @@ export class SalarSaltflatsEngine {
       return;
     }
 
+    const kernel = getSalarSaltflatsWasmKernel();
+    if (kernel !== null) {
+      this.#processWasm(kernel, outL, outR, frames);
+      return;
+    }
+
     const mono = this.#sample.monoAudio || outR === outL;
-    const smooth = 1 - Math.exp(-1 / (0.05 * this.#sr));
-    const lfoInc = TWO_PI * 0.1 * this.#invSr; // 0.10 Hz WCAG-safe slow heat-mirage shimmer
+    const smooth = this.#smooth;
+    const lfoInc = this.#lfoInc; // 0.10 Hz WCAG-safe slow heat-mirage shimmer
     const lfoDepth = t.mirageLfoDepth;
     let peak = this.#peakAbs;
 
@@ -322,6 +345,129 @@ export class SalarSaltflatsEngine {
     this.#humEnv = flushDenormal(this.#humEnv);
     this.#masterGain = flushDenormal(this.#masterGain);
     this.#peakAbs = peak;
+  }
+
+  #processWasm(
+    kernel: SalarSaltflatsWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+  ): void {
+    const t = this.#targets;
+    const profile = SALAR_SALTFLATS_MODE_PROFILES[this.#sample.mode];
+    const sf = kernel.stateF64;
+    const si = kernel.stateI32;
+
+    sf[0] = this.#sr;
+    sf[1] = this.#invSr;
+    sf[2] = this.#smooth;
+    sf[3] = this.#lfoInc;
+    sf[4] = t.mirageLfoDepth;
+    sf[5] = t.shimmerLevel;
+    sf[6] = t.humLevel;
+    sf[7] = t.masterGain;
+    sf[8] = t.crackleRateHz;
+    sf[9] = t.chimeRateHz;
+    sf[10] = profile.crackleBaseHz;
+    sf[11] = profile.chimeBaseHz;
+    sf[12] = this.#crackleSweep;
+    sf[13] = this.#crackleDecay;
+    sf[14] = this.#chimeDecay;
+    sf[15] = this.#sample.gain;
+
+    sf[16] = this.#shimmerEnv;
+    sf[17] = this.#humEnv;
+    sf[18] = this.#masterGain;
+    sf[19] = this.#mirageLfoPhase;
+    sf[20] = this.#peakAbs;
+
+    sf[21] = this.#shimmerSvfL.ic1;
+    sf[22] = this.#shimmerSvfL.ic2;
+    sf[23] = this.#shimmerSvfL.a1;
+    sf[24] = this.#shimmerSvfL.a2;
+    sf[25] = this.#shimmerSvfL.a3;
+
+    sf[26] = this.#shimmerSvfR.ic1;
+    sf[27] = this.#shimmerSvfR.ic2;
+    sf[28] = this.#shimmerSvfR.a1;
+    sf[29] = this.#shimmerSvfR.a2;
+    sf[30] = this.#shimmerSvfR.a3;
+
+    sf[31] = this.#humSvfL.ic1;
+    sf[32] = this.#humSvfL.ic2;
+    sf[33] = this.#humSvfL.a1;
+    sf[34] = this.#humSvfL.a2;
+    sf[35] = this.#humSvfL.a3;
+
+    sf[36] = this.#humSvfR.ic1;
+    sf[37] = this.#humSvfR.ic2;
+    sf[38] = this.#humSvfR.a1;
+    sf[39] = this.#humSvfR.a2;
+    sf[40] = this.#humSvfR.a3;
+
+    const sampleMono = this.#sample.monoAudio ? 1 : 0;
+    const monoOut = sampleMono || outR === outL ? 1 : 0;
+    si[0] = this.#rng.rng | 0;
+    si[1] = t.active ? 1 : 0;
+    si[2] = monoOut;
+    si[3] = sampleMono;
+    si[4] = this.#nextVoice;
+    si[5] = this.#samplesUntilCrackle;
+    si[6] = this.#samplesUntilChime;
+    si[7] = this.#crackleCount;
+    si[8] = this.#chimeCount;
+    si[9] = !t.vacuumSilent && !t.optionBSilent && this.#sample.gain > 1e-4 ? 1 : 0;
+
+    kernel.vActive.set(this.#vActive);
+    kernel.vKind.set(this.#vKind);
+    kernel.vPhase.set(this.#vPhase);
+    kernel.vFreq.set(this.#vFreq);
+    kernel.vSweep.set(this.#vSweep);
+    kernel.vEnv.set(this.#vEnv);
+    kernel.vDecay.set(this.#vDecay);
+    kernel.vGainL.set(this.#vGainL);
+    kernel.vGainR.set(this.#vGainR);
+    kernel.vOvertoneRatio.set(this.#vOvertoneRatio);
+
+    for (let offset = 0; offset < frames; offset += SALAR_SALTFLATS_WASM_MAX_FRAMES) {
+      const chunk = Math.min(SALAR_SALTFLATS_WASM_MAX_FRAMES, frames - offset);
+      const flushEnd = offset + chunk >= frames ? 1 : 0;
+      kernel.renderBlock(chunk, flushEnd);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+    }
+
+    this.#shimmerEnv = sf[16] ?? 0;
+    this.#humEnv = sf[17] ?? 0;
+    this.#masterGain = sf[18] ?? 0;
+    this.#mirageLfoPhase = sf[19] ?? 0;
+    this.#peakAbs = sf[20] ?? 0;
+
+    this.#shimmerSvfL.ic1 = sf[21] ?? 0;
+    this.#shimmerSvfL.ic2 = sf[22] ?? 0;
+    this.#shimmerSvfR.ic1 = sf[26] ?? 0;
+    this.#shimmerSvfR.ic2 = sf[27] ?? 0;
+    this.#humSvfL.ic1 = sf[31] ?? 0;
+    this.#humSvfL.ic2 = sf[32] ?? 0;
+    this.#humSvfR.ic1 = sf[36] ?? 0;
+    this.#humSvfR.ic2 = sf[37] ?? 0;
+
+    this.#rng.rng = (si[0] ?? 1) >>> 0;
+    this.#nextVoice = si[4] ?? 0;
+    this.#samplesUntilCrackle = si[5] ?? 0;
+    this.#samplesUntilChime = si[6] ?? 0;
+    this.#crackleCount = si[7] ?? 0;
+    this.#chimeCount = si[8] ?? 0;
+
+    this.#vActive.set(kernel.vActive);
+    this.#vKind.set(kernel.vKind);
+    this.#vPhase.set(kernel.vPhase);
+    this.#vFreq.set(kernel.vFreq);
+    this.#vSweep.set(kernel.vSweep);
+    this.#vEnv.set(kernel.vEnv);
+    this.#vDecay.set(kernel.vDecay);
+    this.#vGainL.set(kernel.vGainL);
+    this.#vGainR.set(kernel.vGainR);
+    this.#vOvertoneRatio.set(kernel.vOvertoneRatio);
   }
 
   #updateFilters(): void {
