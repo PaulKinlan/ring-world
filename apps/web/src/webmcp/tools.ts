@@ -61,6 +61,7 @@ import {
   WEBMCP_OBSERVE_MIN_INTERVAL_MS,
   WEBMCP_PROBE_TIMEOUT_MS,
   type WebMcpCapturePayload,
+  type WebMcpLiveActivitySnapshot,
   type WebMcpLocomotionResponse,
   type WebMcpMoveResponse,
   type WebMcpObserveSurroundingsResponse,
@@ -164,6 +165,7 @@ export interface WebMcpToolsRuntime {
   readonly isStopped: () => boolean;
   readonly onActivity: (toolName: string | null) => void;
   readonly getLatestWeather?: () => WebMcpWeatherTelemetry | null;
+  readonly getLiveActivity?: () => WebMcpLiveActivitySnapshot | null;
   readonly capture?: WorkerFrameCaptureHandle | null;
   readonly encodeCapture?: (
     rgba: ArrayBuffer,
@@ -803,7 +805,8 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
           const limited = guardObserveRate('arcward_get_environment_telemetry');
           if (limited) return limited;
           const weather = rt.getLatestWeather?.() ?? null;
-          const telemetry = buildWebMcpEnvironmentTelemetry(rt.app, weather);
+          const liveActivity = rt.getLiveActivity?.() ?? null;
+          const telemetry = buildWebMcpEnvironmentTelemetry(rt.app, weather, liveActivity);
           if (!telemetry) return errResult('Ringworld is not initialized yet.');
           return okResult(telemetry);
         }),
