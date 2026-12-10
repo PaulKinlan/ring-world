@@ -114,6 +114,24 @@ describe('options panel browser integration', () => {
     expect(dialog.open).toBe(false);
     document.removeEventListener('arcward:open-help', onHelp);
 
+    // Quick launcher matches live bare-launchers [data-aw-launcher="<flag>"] in-page (zero reload),
+    // and falls back to api.navigate when no in-page launcher exists.
+    const liveDigBtn = document.createElement('button');
+    liveDigBtn.type = 'button';
+    liveDigBtn.setAttribute('data-aw-launcher', 'digging');
+    let liveDigClicks = 0;
+    liveDigBtn.addEventListener('click', () => {
+      liveDigClicks += 1;
+    });
+    document.body.append(liveDigBtn);
+
+    document.dispatchEvent(new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true } }));
+    expect(dialog.open).toBe(true);
+    dialog.querySelector<HTMLButtonElement>('[data-opt-launch="dig"]')?.click();
+    expect(liveDigClicks).toBe(1);
+    expect(navigated.length).toBe(0);
+    liveDigBtn.remove();
+
     document.dispatchEvent(new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true } }));
     expect(dialog.open).toBe(true);
     dialog.querySelector<HTMLButtonElement>('[data-opt-launch="craft"]')?.click();

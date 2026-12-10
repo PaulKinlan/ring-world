@@ -873,6 +873,15 @@ const optionsPanel: Panel = {
         }
         return;
       }
+      if (entry.flag) {
+        const liveLauncher = doc.querySelector<HTMLButtonElement>(
+          `[data-aw-launcher="${entry.flag}"]`,
+        );
+        if (liveLauncher && !liveLauncher.closest('[hidden]')) {
+          liveLauncher.click();
+          return;
+        }
+      }
       if (entry.id === 'world-lab') {
         const wlBtn = doc.querySelector<HTMLButtonElement>('.aw-p-world-lab button');
         if (wlBtn && !wlBtn.closest('[hidden]')) {
@@ -881,27 +890,16 @@ const optionsPanel: Panel = {
         }
       }
       if (entry.id === 'craft') {
-        const craftBtn = doc.querySelector<HTMLButtonElement>(
-          '[data-bare-launcher="craft"], .aw-p-craft button',
-        );
+        const craftBtn = doc.querySelector<HTMLButtonElement>('.aw-p-craft button');
         if (craftBtn && !craftBtn.closest('[hidden]')) {
           craftBtn.click();
           return;
         }
       }
       if (entry.id === 'autopilot') {
-        const apBtn = doc.querySelector<HTMLButtonElement>(
-          '[data-bare-launcher="autopilot"], [data-autopilot-toggle]',
-        );
+        const apBtn = doc.querySelector<HTMLButtonElement>('[data-autopilot-toggle]');
         if (apBtn && !apBtn.closest('[hidden]')) {
           apBtn.click();
-          return;
-        }
-      }
-      if (entry.id === 'dig' || entry.id === 'draw' || entry.id === 'build') {
-        const toolBtn = doc.querySelector<HTMLButtonElement>(`[data-bare-launcher="${entry.id}"]`);
-        if (toolBtn && !toolBtn.closest('[hidden]')) {
-          toolBtn.click();
           return;
         }
       }

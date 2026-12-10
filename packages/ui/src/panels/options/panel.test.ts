@@ -130,7 +130,9 @@ describe('options panel pure model & guards', () => {
     const fakeDoc = {
       documentElement: { classList: { contains: () => false } },
       body: { classList: { contains: () => false } },
+      activeElement: null,
       querySelector: () => null,
+      querySelectorAll: () => [],
     } as unknown as Document;
     const ownDialog = { open: true } as unknown as HTMLDialogElement;
 
@@ -142,6 +144,12 @@ describe('options panel pure model & guards', () => {
       shouldHandleOptionsHotkey({ code: 'Comma', key: ',', repeat: true }, fakeDoc, ownDialog),
     ).toBe(false);
     expect(
+      shouldHandleOptionsHotkey({ code: 'Comma', key: ',', isComposing: true }, fakeDoc, ownDialog),
+    ).toBe(false);
+    expect(
+      shouldHandleOptionsHotkey({ code: 'Comma', key: ',', keyCode: 229 }, fakeDoc, ownDialog),
+    ).toBe(false);
+    expect(
       shouldHandleOptionsHotkey(
         { code: 'Comma', key: ',', target: { tagName: 'INPUT' } as unknown as EventTarget },
         fakeDoc,
@@ -149,14 +157,45 @@ describe('options panel pure model & guards', () => {
       ),
     ).toBe(false);
 
+    const editableActiveDoc = {
+      ...fakeDoc,
+      activeElement: { tagName: 'TEXTAREA' },
+    } as unknown as Document;
+    expect(
+      shouldHandleOptionsHotkey({ code: 'Comma', key: ',' }, editableActiveDoc, ownDialog),
+    ).toBe(false);
+
+    const cleanDoc = {
+      ...fakeDoc,
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    } as unknown as Document;
+    expect(shouldHandleOptionsHotkey({ code: 'Comma', key: ',' }, cleanDoc, ownDialog)).toBe(false);
+    expect(shouldCloseOptionsOnEscape({ key: 'Escape' }, cleanDoc, ownDialog, cleanDoc)).toBe(
+      false,
+    );
+
+    const stackedModal = { open: true } as unknown as Element;
     const otherDialogDoc = {
       ...fakeDoc,
-      querySelector: (sel: string) =>
-        sel === 'dialog[open]' ? ({ open: true } as unknown as Element) : null,
+      querySelector: (sel: string) => (sel.includes('dialog[open]') ? stackedModal : null),
+      querySelectorAll: (sel: string) =>
+        sel.includes('dialog[open]') ? [ownDialog as unknown as Element, stackedModal] : [],
     } as unknown as Document;
     expect(shouldHandleOptionsHotkey({ code: 'Comma' }, otherDialogDoc, ownDialog)).toBe(false);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape' }, otherDialogDoc, ownDialog, otherDialogDoc),
+    ).toBe(false);
 
     expect(shouldCloseOptionsOnEscape({ key: 'Escape' }, fakeDoc, ownDialog, fakeDoc)).toBe(true);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape', ctrlKey: true }, fakeDoc, ownDialog, fakeDoc),
+    ).toBe(false);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape', repeat: true }, fakeDoc, ownDialog, fakeDoc),
+    ).toBe(false);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape', keyCode: 229 }, fakeDoc, ownDialog, fakeDoc),
+    ).toBe(false);
     expect(
       shouldCloseOptionsOnEscape({ key: 'Escape' }, fakeDoc, ownDialog, OPTIONS_NO_ACTIVE_DOC),
     ).toBe(false);

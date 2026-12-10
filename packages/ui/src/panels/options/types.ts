@@ -325,7 +325,32 @@ export function isCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   if (doc.body?.classList?.contains('aw-clean')) return true;
-  if (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean')) return true;
+  if (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean, .aw-clean')) {
+    return true;
+  }
+  return false;
+}
+
+function hasOtherOpenModal(
+  doc: Document | null | undefined,
+  ownDialog: HTMLDialogElement | null | undefined,
+): boolean {
+  if (!doc) return false;
+  const selector = 'dialog[open], [aria-modal="true"]:not([hidden])';
+  if (typeof doc.querySelectorAll === 'function') {
+    const modals = doc.querySelectorAll(selector);
+    if (modals.length === 0) return false;
+    // If another modal is open (or stacked above ownDialog), yield to it.
+    if (ownDialog && modals.length > 0 && modals[modals.length - 1] !== ownDialog) return true;
+    for (let i = 0; i < modals.length; i += 1) {
+      if (modals[i] !== ownDialog) return true;
+    }
+    return false;
+  }
+  if (typeof doc.querySelector === 'function') {
+    const openModal = doc.querySelector(selector);
+    return Boolean(openModal && openModal !== ownDialog);
+  }
   return false;
 }
 
@@ -334,6 +359,8 @@ export function shouldHandleOptionsHotkey(
   ev: {
     readonly key?: string;
     readonly code?: string;
+    readonly keyCode?: number;
+    readonly isComposing?: boolean;
     readonly ctrlKey?: boolean;
     readonly metaKey?: boolean;
     readonly altKey?: boolean;
@@ -346,14 +373,13 @@ export function shouldHandleOptionsHotkey(
   ownDialog: HTMLDialogElement | null | undefined,
 ): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat) return false;
+  if (ev.isComposing || ev.keyCode === 229) return false;
   if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return false;
   if (ev.code !== 'Comma' && ev.key !== ',') return false;
   if (isEditableTarget(ev.target ?? null)) return false;
+  if (isEditableTarget(doc?.activeElement ?? null)) return false;
   if (isCleanViewActive(doc)) return false;
-  if (doc && typeof doc.querySelector === 'function') {
-    const openDialog = doc.querySelector('dialog[open]');
-    if (openDialog && openDialog !== ownDialog) return false;
-  }
+  if (hasOtherOpenModal(doc, ownDialog)) return false;
   return true;
 }
 
@@ -361,14 +387,26 @@ export function shouldCloseOptionsOnEscape(
   ev: {
     readonly key?: string;
     readonly code?: string;
+    readonly keyCode?: number;
+    readonly isComposing?: boolean;
+    readonly ctrlKey?: boolean;
+    readonly metaKey?: boolean;
+    readonly altKey?: boolean;
+    readonly shiftKey?: boolean;
+    readonly repeat?: boolean;
     readonly defaultPrevented?: boolean;
   },
   doc: Document | null | undefined,
   ownDialog: HTMLDialogElement | null | undefined,
   ownerDoc: unknown,
 ): boolean {
-  if (!ev || ev.defaultPrevented) return false;
+  if (!ev || ev.defaultPrevented || ev.repeat) return false;
+  if (ev.isComposing || ev.keyCode === 229) return false;
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return false;
   if (ev.key !== 'Escape' && ev.code !== 'Escape') return false;
   if (!doc || ownerDoc === OPTIONS_NO_ACTIVE_DOC || ownerDoc !== doc) return false;
-  return Boolean(ownDialog?.open);
+  if (isCleanViewActive(doc)) return false;
+  if (!ownDialog?.open) return false;
+  if (hasOtherOpenModal(doc, ownDialog)) return false;
+  return true;
 }
