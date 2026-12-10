@@ -45,23 +45,31 @@ describe('production dist AudioWorklet build output (#4780)', () => {
       const assetsDir = join(outDir, 'assets');
       const assetFiles = readdirSync(assetsDir);
       const jsAssets = assetFiles.filter((file) => file.endsWith('.js'));
-      const workletJsFiles = jsAssets.filter((file) => /^(?:worklet|wind)-.+\.js$/.test(file));
-      expect(workletJsFiles).toHaveLength(37);
 
       const videoMp2tBundles: string[] = [];
+      const workletJsFiles: string[] = [];
+      const workletsMissingRegister: string[] = [];
       const workletsWithExternalImports: string[] = [];
-      const workletSet = new Set(workletJsFiles);
 
       for (const file of jsAssets) {
         const code = readFileSync(join(assetsDir, file), 'utf8');
         if (code.includes('video/mp2t')) {
           videoMp2tBundles.push(file);
         }
-        if (workletSet.has(file) && /\bimport\s+[^;]+from\s+['"][^'"]+['"]/.test(code)) {
-          workletsWithExternalImports.push(file);
+        // Identify AudioWorklets by `registerProcessor(` so non-worklet chunks such as
+        // split render `wind-*.js` passes are not misclassified as AudioWorklet bundles.
+        if (/\bregisterProcessor\s*\(/.test(code)) {
+          workletJsFiles.push(file);
+          if (/\bimport\s+[^;]+from\s+['"][^'"]+['"]/.test(code)) {
+            workletsWithExternalImports.push(file);
+          }
+        } else if (/^worklet-.+\.js$/.test(file)) {
+          workletsMissingRegister.push(file);
         }
       }
 
+      expect(workletJsFiles).toHaveLength(37);
+      expect(workletsMissingRegister).toEqual([]);
       expect(videoMp2tBundles).toEqual([]);
       expect(workletsWithExternalImports).toEqual([]);
     } finally {
