@@ -12,7 +12,7 @@ import {
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
-import { json, methodNotAllowed } from '../lib/body.ts';
+import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 
 export const ADMIN_ACTIVITY_ENDPOINT = '/admin/api/activity';
 
@@ -633,7 +633,10 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     return methodNotAllowed('GET, HEAD');
   }
 
-  const url = new URL(request.url);
+  const url = parseRequestUrl(request);
+  if (!url) {
+    return json({ error: 'invalid url' }, 400);
+  }
   const dbParam = url.searchParams.get('db') ?? 'prod';
   if (dbParam !== 'prod' && dbParam !== 'preview') {
     return json({ error: 'db: prod or preview' }, 400);

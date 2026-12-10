@@ -9,8 +9,8 @@
 // consumed by `apps/web/src/shared-edits/client.ts` (`?flags=shared-edits`).
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import type { Env } from '../env.ts';
-import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
-import type { RateLimiter } from '../lib/rate-limit.ts';
+import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
+import { clientIpRateKey, type RateLimiter } from '../lib/rate-limit.ts';
 import {
   compactChunkSnapshot,
   HourlyEditRateLimiter,
@@ -30,8 +30,9 @@ const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 const MAX_RING_CIRCUMFERENCE_CACHE = 32;
 
-/** Isolate-scoped hourly edit quota bucket (`256 ops/hr` human, `128 ops/hr` agent). */
+/** Isolate-scoped hourly edit quota bucket (`256 ops/hr` human, `128 ops/hr` agent) + IP cap (`1024/hr`). */
 const defaultHourlyLimiter = new HourlyEditRateLimiter();
+const defaultIpHourlyLimiter = new HourlyEditRateLimiter(1024, 1024);
 
 /** Default 35 m protected spawn anchor at ring origin `(ts0: 0, s: 0, u: 0)`. */
 export const DEFAULT_SPAWN_PROTECTED_ZONE: ProtectedZoneAnchor = Object.freeze({
@@ -51,6 +52,7 @@ export interface SharedEditsHandlerOptions {
   readonly circumferenceM?: number;
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
   readonly limiter?: HourlyEditRateLimiter;
+  readonly ipLimiter?: HourlyEditRateLimiter;
   readonly rollbackLimiter?: RateLimiter;
   readonly compactionThreshold?: number;
   readonly now?: () => number;
@@ -132,7 +134,7 @@ async function handleEditsPost(
         413,
       );
     }
-    throw e;
+    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
   }
 
   let raw: unknown;
@@ -145,6 +147,7 @@ async function handleEditsPost(
   const circumferenceM = opts.circumferenceM ?? resolveRingCircumferenceM(ringKey);
   const protectedZones = opts.protectedZones ?? DEFAULT_PROTECTED_ZONES;
   const limiter = opts.limiter ?? defaultHourlyLimiter;
+  const ipLimiter = opts.ipLimiter ?? defaultIpHourlyLimiter;
   const db = worldDb(env);
 
   let result: Awaited<ReturnType<typeof submitSharedEditOp>>;
@@ -153,6 +156,8 @@ async function handleEditsPost(
       circumferenceM,
       protectedZones,
       limiter,
+      ipLimiter,
+      ipKey: clientIpRateKey(request),
       ...(opts.compactionThreshold !== undefined
         ? { compactionThreshold: opts.compactionThreshold }
         : {}),
@@ -249,7 +254,10 @@ export async function handleSharedEdits(
   if (!request || !env) {
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid request' }, 400);
   }
-  const url = new URL(request.url);
+  const url = parseRequestUrl(request);
+  if (!url) {
+    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid url' }, 400);
+  }
   if (!url.pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
     return noStoreJson({ ok: false, error: 'not found' }, 404);
   }
@@ -309,12 +317,16 @@ export async function handleAdminSharedEditsRollback(
   env: Env,
 ): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
+  const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
+  if (ct !== 'application/json') {
+    return noStoreJson({ error: 'unsupported content type' }, 415);
+  }
   let text: string;
   try {
     text = await readLimited(request, 4096);
   } catch (e) {
     if (e instanceof TooLarge) return noStoreJson({ error: 'body too large' }, 413);
-    throw e;
+    return noStoreJson({ error: 'invalid body' }, 400);
   }
   let body: unknown;
   try {

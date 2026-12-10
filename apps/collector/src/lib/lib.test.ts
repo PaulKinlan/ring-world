@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { batch } from '../test/samples.ts';
-import { readLimited, TooLarge } from './body.ts';
+import { parseRequestUrl, readLimited, readLimitedBytes, TooLarge } from './body.ts';
 import { fingerprint, normaliseMessage, topFrames } from './fingerprint.ts';
 import {
   scrubAddress,
@@ -11,7 +11,7 @@ import {
   shortHash,
   userAgentClass,
 } from './privacy.ts';
-import { RateLimiter } from './rate-limit.ts';
+import { clientIpRateKey, extractClientIp, HourlyQuotaLimiter, RateLimiter } from './rate-limit.ts';
 import { checkBatch, checkReports } from './validate.ts';
 
 describe('userAgentClass', () => {
@@ -392,5 +392,46 @@ describe('hardening guards across body, privacy, and validation', () => {
       body: 'hello',
     });
     await expect(readLimited(req, Number.NaN)).rejects.toBeInstanceOf(TooLarge);
+  });
+
+  it('evicts only the least-recently-used keys at maxKeys without wiping active rate limits (#4763)', () => {
+    const lru = new RateLimiter(1, 0, 2);
+    expect(lru.take('attacker', 0)).toBe(true); // exhausted
+    expect(lru.take('victim-oldest', 0)).toBe(true); // idle oldest
+    // Touching 'attacker' keeps it hot (MRU), so 'victim-oldest' is evicted when 'newcomer' arrives.
+    expect(lru.take('attacker', 100)).toBe(false);
+    expect(lru.take('newcomer', 100)).toBe(true);
+    expect(lru.take('attacker', 200)).toBe(false); // must remain throttled (no global .clear() reset!)
+
+    const hourly = new HourlyQuotaLimiter(1, 1, 2);
+    expect(hourly.allow('hot', 'human', 10_000)).toBe(true);
+    expect(hourly.allow('cold', 'human', 10_000)).toBe(true);
+    expect(hourly.allow('hot', 'human', 20_000)).toBe(false); // refreshes 'hot' to MRU
+    expect(hourly.allow('fresh', 'human', 20_000)).toBe(true); // evicts 'cold', preserves 'hot'
+    expect(hourly.allow('hot', 'human', 30_000)).toBe(false);
+  });
+
+  it('extracts CF-Connecting-IP strictly without trusting X-Forwarded-For and guards parseRequestUrl (#4763)', async () => {
+    const spoofed = new Request('https://arcward.app/_/obs', {
+      headers: {
+        'CF-Connecting-IP': ' 203.0.113.9\r\n ',
+        'X-Forwarded-For': '198.51.100.1',
+      },
+    });
+    expect(extractClientIp(spoofed)).toBe('203.0.113.9');
+    expect(clientIpRateKey(spoofed)).toBe('ip:203.0.113.9');
+
+    const onlyXff = new Request('https://arcward.app/_/obs', {
+      headers: { 'X-Forwarded-For': '198.51.100.1' },
+    });
+    expect(extractClientIp(onlyXff)).toBeNull();
+    expect(clientIpRateKey(onlyXff)).toBe('ip:anonymous');
+
+    expect(parseRequestUrl({ url: '::not-a-url::' } as Request)).toBeNull();
+    const bytes = await readLimitedBytes(
+      new Request('https://arcward.app/', { method: 'POST', body: new Uint8Array([1, 2, 3]) }),
+      8,
+    );
+    expect(bytes).toEqual(new Uint8Array([1, 2, 3]));
   });
 });

@@ -3,6 +3,7 @@
 // automatic global hiding at >= 3 distinct reports (`apps/collector/src/echo-stones/store.ts`, Refs #193).
 import type { RingPos } from '@arcward/core';
 import type { R2Bucket } from '../env.ts';
+import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
 import type { WorldAuthorKind } from '../routes/world-validate.ts';
 import {
   checkEchoProtectedZones,
@@ -22,75 +23,22 @@ import {
   validateEchoAudioPayload,
 } from './validate.ts';
 
-const ONE_HOUR_MS = 3_600_000;
-
-/** Per-author sliding 1-hour Echo-Stone quota limiter (`12/hr` human, `4/hr` agent). */
-export class HourlyEchoRateLimiter {
-  readonly #buckets = new Map<string, number[]>();
-  readonly #humanLimit: number;
-  readonly #agentLimit: number;
-  readonly #maxKeys: number;
-
+/** Per-author sliding 1-hour Echo-Stone quota limiter (`12/hr` human, `4/hr` agent) with LRU eviction. */
+export class HourlyEchoRateLimiter extends HourlyQuotaLimiter {
   constructor(
     humanLimit = ECHO_STONE_HOURLY_LIMIT_HUMAN,
     agentLimit = ECHO_STONE_HOURLY_LIMIT_AGENT,
     maxKeys = 10_000,
   ) {
-    this.#humanLimit =
+    super(
       typeof humanLimit === 'number' && Number.isFinite(humanLimit)
         ? Math.max(1, Math.floor(humanLimit))
-        : ECHO_STONE_HOURLY_LIMIT_HUMAN;
-    this.#agentLimit =
+        : ECHO_STONE_HOURLY_LIMIT_HUMAN,
       typeof agentLimit === 'number' && Number.isFinite(agentLimit)
         ? Math.max(1, Math.floor(agentLimit))
-        : ECHO_STONE_HOURLY_LIMIT_AGENT;
-    this.#maxKeys =
-      typeof maxKeys === 'number' && Number.isFinite(maxKeys)
-        ? Math.max(1, Math.floor(maxKeys))
-        : 10_000;
-  }
-
-  limitFor(kind: WorldAuthorKind): number {
-    return kind === 'agent' ? this.#agentLimit : this.#humanLimit;
-  }
-
-  allow(authorId: string, authorKind: WorldAuthorKind, nowMs: number): boolean {
-    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
-    const limit = this.limitFor(authorKind);
-    const cutoff = safeNow - ONE_HOUR_MS;
-    let list = this.#buckets.get(authorId);
-    if (!list) {
-      if (this.#buckets.size >= this.#maxKeys) this.#evict(cutoff);
-      list = [];
-      this.#buckets.set(authorId, list);
-    }
-    while (list.length > 0 && (list[0] ?? 0) <= cutoff) {
-      list.shift();
-    }
-    if (list.length >= limit) return false;
-    list.push(safeNow);
-    return true;
-  }
-
-  remaining(authorId: string, authorKind: WorldAuthorKind, nowMs: number): number {
-    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
-    const limit = this.limitFor(authorKind);
-    const list = this.#buckets.get(authorId);
-    if (!list) return limit;
-    const cutoff = safeNow - ONE_HOUR_MS;
-    let active = 0;
-    for (const ts of list) {
-      if (ts > cutoff) active += 1;
-    }
-    return Math.max(0, limit - active);
-  }
-
-  #evict(cutoff: number): void {
-    for (const [k, list] of this.#buckets.entries()) {
-      while (list.length > 0 && (list[0] ?? 0) <= cutoff) list.shift();
-      if (list.length === 0) this.#buckets.delete(k);
-    }
-    if (this.#buckets.size >= this.#maxKeys) this.#buckets.clear();
+        : ECHO_STONE_HOURLY_LIMIT_AGENT,
+      maxKeys,
+    );
   }
 }
 
@@ -147,6 +95,8 @@ export interface PlaceEchoStoneOptions {
   readonly circumferenceM?: number;
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
   readonly limiter?: HourlyEchoRateLimiter;
+  readonly ipLimiter?: HourlyEchoRateLimiter;
+  readonly ipKey?: string;
   readonly now?: () => number;
 }
 
@@ -516,12 +466,32 @@ export async function placeEchoStone(
   }
 
   const nowMs = Math.floor((opts.now ?? Date.now)());
+  if (
+    opts.ipLimiter &&
+    opts.ipKey &&
+    opts.ipLimiter.remaining(opts.ipKey, input.authorKind, nowMs) < 1
+  ) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'rate_limited',
+      error: `hourly IP echo-stone limit (${opts.ipLimiter.limitFor(input.authorKind)}/hr) exceeded`,
+    };
+  }
   if (opts.limiter && !opts.limiter.allow(input.authorId, input.authorKind, nowMs)) {
     return {
       ok: false,
       status: 429,
       code: 'rate_limited',
       error: `hourly echo-stone limit (${opts.limiter.limitFor(input.authorKind)}/hr) exceeded`,
+    };
+  }
+  if (opts.ipLimiter && opts.ipKey && !opts.ipLimiter.allow(opts.ipKey, input.authorKind, nowMs)) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'rate_limited',
+      error: `hourly IP echo-stone limit (${opts.ipLimiter.limitFor(input.authorKind)}/hr) exceeded`,
     };
   }
 
