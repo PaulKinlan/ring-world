@@ -34,6 +34,7 @@ import {
   computeBuildersGateTargets,
   computeCylinderResonanceTargets,
   computeDesertCanyonTargets,
+  computeExcavationBedTargets,
   computeShelterHearthTargets,
   computeSoaringWindTargets,
   computeTransitMaglevTargets,
@@ -44,10 +45,16 @@ import {
   type DesertCanyonHandle,
   type DesertCanyonSample,
   type DesertCanyonTargets,
+  EXCAVATION_BED_VACUUM_DENSITY,
+  type ExcavationBedHandle,
+  type ExcavationBedSample,
+  type ExcavationBedTargets,
+  type ExcavationStratum,
   type HabitatAcousticsHandle,
   type HabitatBiomeKind,
   type HabitatRingInput,
   isBuildersGatePhase,
+  isExcavationStratum,
   isShelterMaterialKind,
   isTransitMaglevLineMode,
   type MusicBloomKind,
@@ -147,6 +154,12 @@ export const AUDIO_DIRECTOR_MAGLEV_BASE_GAIN = 0.72;
 
 /** Default base gain for `soaring-wind` (M2/M6 airspeed wing-whistle, thermal updraft swell & cloud flutter). */
 export const AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN = 0.68;
+
+/** Default base gain for `excavation-bed` (M5 stratum excavation crunch, builder-alloy resonance & Option B glass guard). */
+export const AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN = 0.72;
+
+/** Elapsed time (ms) after last dig yield before continuous excavation bed settles back to 0.0000 idle silence. */
+export const EXCAVATION_ACTIVITY_DECAY_MS = 1_800;
 
 /** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
 export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
@@ -350,6 +363,21 @@ export interface AudioDirectorSoaringWindStatus {
   readonly cloudFlutter: number;
 }
 
+/** Live status snapshot for the `excavation-bed` M5 stratum excavation & Option B glass-guard AudioWorklet bridge. */
+export interface AudioDirectorExcavationStatus {
+  readonly active: boolean;
+  readonly stratum: ExcavationStratum;
+  readonly digIntensity: number;
+  readonly depthM: number;
+  readonly airDensity: number;
+  readonly inVacuum: boolean;
+  readonly surfaceCrunch: number;
+  readonly crunchHz: number;
+  readonly airborneDust: number;
+  readonly solidConduct: number;
+  readonly alloyShimmer: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -377,6 +405,7 @@ export interface AudioDirectorStatus {
   readonly buildersGate: AudioDirectorBuildersGateStatus;
   readonly maglev: AudioDirectorMaglevStatus;
   readonly soaringWind: AudioDirectorSoaringWindStatus;
+  readonly excavation: AudioDirectorExcavationStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -397,6 +426,7 @@ export interface AudioDirectorController {
   readonly buildersGate: BuildersGateHandle | null;
   readonly maglev: TransitMaglevHandle | null;
   readonly soaringWind: SoaringWindHandle | null;
+  readonly excavation: ExcavationBedHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -1946,6 +1976,94 @@ export function resolveAudioDirectorSoaringWindStatus(
     wingWhistleHz: t.wingWhistleHz,
     thermalSwell: t.thermalSwell,
     cloudFlutter: t.cloudFlutter,
+  };
+}
+
+/** Normalizes live web digging stratum tokens (`'builder-alloy'` -> `'builderAlloy'`) into `ExcavationStratum`. */
+export function normalizeDigStratum(raw: unknown): ExcavationStratum {
+  if (isExcavationStratum(raw)) return raw;
+  if (typeof raw === 'string') {
+    const token = raw.trim().toLowerCase();
+    if (token === 'builder-alloy' || token === 'builderalloy' || token === 'alloy') {
+      return 'builderAlloy';
+    }
+    if (token === 'basalt') return 'basalt';
+    if (token === 'calcite') return 'calcite';
+  }
+  return 'soil';
+}
+
+export interface BuildExcavationBedSampleInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly stratum: unknown;
+  readonly digIntensity: number;
+  readonly depthM: number;
+  readonly pan?: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, excavation stratum, depth & a11y mix into a vacuum-honest
+ * `ExcavationBedSample` (muting airborne dust scatter in vacuum while preserving
+ * attenuated solid-conducted tool vibration when actively excavating).
+ */
+export function buildExcavationBedSample(
+  input: BuildExcavationBedSampleInput,
+): ExcavationBedSample {
+  const spec = input.spec;
+  const rawSpecDensity = spec?.atmosphere?.density;
+  const specAirDensity =
+    typeof rawSpecDensity === 'number' && Number.isFinite(rawSpecDensity)
+      ? Math.max(0, Math.min(4, rawSpecDensity))
+      : 1;
+  const airDensity = specAirDensity <= EXCAVATION_BED_VACUUM_DENSITY ? 0 : specAirDensity;
+  const digIntensity =
+    typeof input.digIntensity === 'number' && Number.isFinite(input.digIntensity)
+      ? clamp01(input.digIntensity)
+      : 0;
+  const depthM =
+    typeof input.depthM === 'number' && Number.isFinite(input.depthM)
+      ? Math.max(0, Math.min(200, input.depthM))
+      : 0;
+  const pan =
+    typeof input.pan === 'number' && Number.isFinite(input.pan)
+      ? Math.max(-1, Math.min(1, input.pan))
+      : 0;
+
+  return {
+    stratum: normalizeDigStratum(input.stratum),
+    digIntensity,
+    depthM,
+    airDensity,
+    pan,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x3e71_a4b5),
+  };
+}
+
+/** Resolves live `AudioDirectorExcavationStatus` from an `ExcavationBedSample` and active flag. */
+export function resolveAudioDirectorExcavationStatus(
+  active: boolean,
+  sample: Readonly<ExcavationBedSample>,
+  precomputed?: Readonly<ExcavationBedTargets> | null,
+): AudioDirectorExcavationStatus {
+  const t = precomputed ?? computeExcavationBedTargets(sample);
+  return {
+    active,
+    stratum: sample.stratum,
+    digIntensity: sample.digIntensity,
+    depthM: sample.depthM,
+    airDensity: sample.airDensity,
+    inVacuum: t.inVacuum,
+    surfaceCrunch: t.surfaceCrunch,
+    crunchHz: t.crunchHz,
+    airborneDust: t.airborneDust,
+    solidConduct: t.solidConduct,
+    alloyShimmer: t.alloyShimmer,
   };
 }
 
