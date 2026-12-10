@@ -3,14 +3,67 @@
 // Pure @arcward/detmath + @arcward/core IEEE-754 arithmetic, zero per-step heap allocations,
 // exact wrap-safe `deltaPosS`, and strict O'Neill cylinder corridor & land-strip guards.
 import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  AUTOPILOT_MAX_BATCH,
+  AUTOPILOT_SLOT_STRIDE_F64,
+  getAutopilotWasmRuntime,
+} from './wasm/runtime.ts';
 
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+  if (v <= lo) return lo;
+  if (v >= hi) return hi;
+  return v;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp((x - edge0) / Math.max(1e-9, edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+/** Overflow-safe deterministic IEEE-754 hypot2 matching `autopilot-kernel.wat` bit-for-bit. */
+export function detHypot2(a: number, b: number): number {
+  const ax = Math.abs(a);
+  const ay = Math.abs(b);
+  const m = Math.max(ax, ay);
+  if (m === 0) return 0;
+  const rx = ax / m;
+  const ry = ay / m;
+  return m * Math.sqrt(rx * rx + ry * ry);
+}
+
+/** Deterministic IEEE-754 atan2 via octant symmetry + pi/6 split + degree-25 Taylor (<= 2 ULP vs libm, 0 ULP vs WAT). */
+export function detAtan2(y: number, x: number): number {
+  const ax = Math.abs(x);
+  const ay = Math.abs(y);
+  if (ax === 0 && ay === 0) return y;
+  const swap = ay > ax;
+  const t = swap ? ax / ay : ay / ax;
+  let u: number;
+  let off: number;
+  if (t > 0.2679491924311227) {
+    u = (t * 1.7320508075688772 - 1) / (t + 1.7320508075688772);
+    off = 0.5235987755982989;
+  } else {
+    u = t;
+    off = 0;
+  }
+  const u2 = u * u;
+  let p = 0.04;
+  p = -0.043478260869565216 + u2 * p;
+  p = 0.047619047619047616 + u2 * p;
+  p = -0.05263157894736842 + u2 * p;
+  p = 0.058823529411764705 + u2 * p;
+  p = -0.06666666666666667 + u2 * p;
+  p = 0.07692307692307693 + u2 * p;
+  p = -0.09090909090909091 + u2 * p;
+  p = 0.1111111111111111 + u2 * p;
+  p = -0.14285714285714285 + u2 * p;
+  p = 0.2 + u2 * p;
+  p = -0.3333333333333333 + u2 * p;
+  let ang = off + (u + u * (u2 * p));
+  if (swap) ang = HALF_PI - ang;
+  if (x < 0) ang = Math.PI - ang;
+  return y < 0 ? -ang : ang;
 }
 
 const TWO_PI = 2 * Math.PI;
@@ -218,10 +271,9 @@ function sampleHeightAtAbs(
 }
 
 /**
- * Steps the deterministic terrain-following, waypoint intercept/orbit, and O'Neill cylinder
- * corridor autopilot in place with zero heap allocations.
+ * Pure-TS deterministic fallback for `stepFlightAutopilot` (0-ULP bit-identical to `autopilot-kernel.wat`).
  */
-export function stepFlightAutopilot(
+function stepFlightAutopilotTs(
   state: FlightAutopilotState,
   input: FlightAutopilotInput,
   dtS: number,
@@ -306,7 +358,7 @@ export function stepFlightAutopilot(
     let wp = waypoints[state.waypointIndex] as FlightAutopilotWaypoint;
     let ds = deltaPosS(input.pos, wp.pos, C);
     let du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
-    let dist = Math.hypot(ds, du);
+    let dist = detHypot2(ds, du);
     const arrivalR =
       typeof wp.arrivalRadiusM === 'number' && Number.isFinite(wp.arrivalRadiusM)
         ? Math.max(25, wp.arrivalRadiusM)
@@ -318,14 +370,14 @@ export function stepFlightAutopilot(
         wp = waypoints[state.waypointIndex] as FlightAutopilotWaypoint;
         ds = deltaPosS(input.pos, wp.pos, C);
         du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
-        dist = Math.hypot(ds, du);
+        dist = detHypot2(ds, du);
       } else if (loopCircuit) {
         state.waypointIndex = 0;
         state.completedLaps += 1;
         wp = waypoints[0] as FlightAutopilotWaypoint;
         ds = deltaPosS(input.pos, wp.pos, C);
         du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
-        dist = Math.hypot(ds, du);
+        dist = detHypot2(ds, du);
       } else {
         state.circuitCompleted = true;
         state.arrivedAtWaypoint = true;
@@ -353,15 +405,15 @@ export function stepFlightAutopilot(
     if (state.circuitCompleted) {
       // Smooth orbit loiter around final waypoint when loop === false.
       const orbitR = isCylinder
-        ? Math.min(clamp(arrivalR * 1.1, 140, 320), C * 0.12, halfW * 0.35)
+        ? Math.min(clamp(arrivalR * 1.1, 140, 320), Math.min(C * 0.12, halfW * 0.35))
         : clamp(arrivalR * 1.1, 140, 320);
-      const radialAngle = dist > 1e-3 ? Math.atan2(-du, -ds) : 0;
+      const radialAngle = dist > 1e-3 ? detAtan2(-du, -ds) : 0;
       const tangentYaw = radialAngle + HALF_PI;
       const radialError = dist - orbitR;
-      const convergeAngle = Math.atan2(radialError, Math.max(40, orbitR * 0.65));
+      const convergeAngle = detAtan2(radialError, Math.max(40, orbitR * 0.65));
       desiredYaw = tangentYaw + convergeAngle;
     } else if (dist > 1) {
-      desiredYaw = Math.atan2(du, ds);
+      desiredYaw = detAtan2(du, ds);
     }
   }
 
@@ -369,14 +421,14 @@ export function stepFlightAutopilot(
   if (target && (state.activeMode === 'intercept' || state.activeMode === 'orbit')) {
     const ds = deltaPosS(input.pos, target.pos, C);
     const du = (Number.isFinite(target.pos.u) ? target.pos.u : 0) - posU;
-    const dist = Math.hypot(ds, du);
+    const dist = detHypot2(ds, du);
     state.distanceToTargetM = dist;
 
     const rawOrbitR =
       typeof target.orbitRadiusM === 'number' && Number.isFinite(target.orbitRadiusM)
         ? Math.max(60, target.orbitRadiusM)
         : 320;
-    const orbitR = isCylinder ? Math.min(rawOrbitR, C * 0.12, halfW * 0.35) : rawOrbitR;
+    const orbitR = isCylinder ? Math.min(rawOrbitR, Math.min(C * 0.12, halfW * 0.35)) : rawOrbitR;
     const arrivalR =
       typeof target.arrivalRadiusM === 'number' && Number.isFinite(target.arrivalRadiusM)
         ? Math.max(40, target.arrivalRadiusM)
@@ -392,17 +444,17 @@ export function stepFlightAutopilot(
 
     if (state.activeMode === 'intercept') {
       if (dist > 1) {
-        desiredYaw = Math.atan2(du, ds);
+        desiredYaw = detAtan2(du, ds);
       }
     } else {
       // Vector-field circular orbit loiter around target center.
       const dir = target.orbitDirection === -1 ? -1 : 1;
       // Vector from target center to craft: (-ds, -du).
-      const radialAngle = dist > 1e-3 ? Math.atan2(-du, -ds) : 0;
+      const radialAngle = dist > 1e-3 ? detAtan2(-du, -ds) : 0;
       const tangentYaw = radialAngle + dir * HALF_PI;
       // Positive radialError (outside circle) turns inward (-dir); negative turns outward (+dir).
       const radialError = dist - orbitR;
-      const convergeAngle = Math.atan2(radialError, Math.max(40, orbitR * 0.65));
+      const convergeAngle = detAtan2(radialError, Math.max(40, orbitR * 0.65));
       desiredYaw = tangentYaw + dir * convergeAngle;
     }
   }
@@ -489,7 +541,7 @@ export function stepFlightAutopilot(
 
   // Coordinated turn bank angle: atan2(v * omega_yaw, g0), clamped to comfort bank.
   const targetBank = clamp(
-    Math.atan2(speed * state.commandedYawRateRadS, G0_MPS2),
+    detAtan2(speed * state.commandedYawRateRadS, G0_MPS2),
     -maxBankRad,
     maxBankRad,
   );
@@ -515,7 +567,7 @@ export function stepFlightAutopilot(
   const climbAlpha = state.cliffAvoidanceActive ? clamp(safeDt * 14, 0, 1) : slewAlpha;
   state.commandedClimbMps += (targetClimb - state.commandedClimbMps) * climbAlpha;
 
-  const targetPitch = clamp(Math.atan2(state.commandedClimbMps, speed), -maxPitchRad, maxPitchRad);
+  const targetPitch = clamp(detAtan2(state.commandedClimbMps, speed), -maxPitchRad, maxPitchRad);
   state.commandedPitchRad += (targetPitch - state.commandedPitchRad) * slewAlpha;
 
   // Proportional throttle around nominal cruise speed + climb power compensation.
@@ -525,4 +577,315 @@ export function stepFlightAutopilot(
 
   state.steps += 1;
   return state;
+}
+
+const MODE_LIST: readonly FlightAutopilotMode[] = ['cruise', 'intercept', 'orbit', 'circuit'];
+
+function modeToCode(mode: FlightAutopilotMode): number {
+  if (mode === 'intercept') return 1;
+  if (mode === 'orbit') return 2;
+  if (mode === 'circuit') return 3;
+  return 0;
+}
+
+function packAutopilotSlot(
+  f64: Float64Array,
+  base: number,
+  state: FlightAutopilotState,
+  input: FlightAutopilotInput,
+  dtS: number,
+): void {
+  const safeDt = Number.isFinite(dtS) ? clamp(dtS, 1e-4, 0.5) : 1 / 60;
+  const spec = input.spec;
+  const C =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > TILE_BASE_M
+      ? spec.circumferenceM
+      : 262_144;
+  const R = Number.isFinite(spec.radiusM) && spec.radiusM > 100 ? spec.radiusM : 3_200;
+  const W = Number.isFinite(spec.widthM) && spec.widthM > 100 ? spec.widthM : 32_000;
+  const halfW = W * 0.5;
+  const isCylinder = spec.ends === 'caps';
+  const bandPairs = resolveAutopilotBandPairs(spec);
+  const reduced = Boolean(input.reducedMotion);
+
+  const yaw = Number.isFinite(input.yawRad) ? input.yawRad : 0;
+  const speed = Number.isFinite(input.speedMps) ? Math.max(1, input.speedMps) : 40;
+  const preset: CruiseAltitudePreset = input.altitudePreset ?? 'scenic';
+  const targetAgl =
+    typeof input.targetAglM === 'number' && Number.isFinite(input.targetAglM)
+      ? Math.max(10, input.targetAglM)
+      : CRUISE_AGL_PRESETS_M[preset];
+  const targetSpeed =
+    typeof input.targetSpeedMps === 'number' && Number.isFinite(input.targetSpeedMps)
+      ? Math.max(8, input.targetSpeedMps)
+      : CRUISE_SPEED_PRESETS_MPS[preset];
+  const desiredHeading =
+    typeof input.desiredHeadingRad === 'number' && Number.isFinite(input.desiredHeadingRad)
+      ? input.desiredHeadingRad
+      : yaw;
+
+  const posU = Number.isFinite(input.pos.u) ? input.pos.u : 0;
+  const posH = Number.isFinite(input.pos.h) ? input.pos.h : targetAgl;
+  const sampler = input.sampleHeightM ?? null;
+
+  let h0 = 0;
+  let h30 = 0;
+  let h90 = 0;
+  let h220 = 0;
+  if (sampler !== null) {
+    const posAbsS = floorMod(absS(input.pos), C);
+    const fwdS = Math.cos(yaw);
+    const fwdU = Math.sin(yaw);
+    h0 = sampleHeightAtAbs(sampler, posAbsS, posU, C, halfW);
+    h30 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 30, posU + fwdU * 30, C, halfW);
+    h90 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 90, posU + fwdU * 90, C, halfW);
+    h220 = sampleHeightAtAbs(sampler, posAbsS + fwdS * 220, posU + fwdU * 220, C, halfW);
+  }
+
+  let flagsIn = 0;
+  if (isCylinder) flagsIn |= 1;
+  if (reduced) flagsIn |= 2;
+  if (input.stayOnLandStrip) flagsIn |= 4;
+  if (sampler !== null) flagsIn |= 8;
+  if (input.contourFollow === true) flagsIn |= 16;
+  if (input.contourFollow === false) flagsIn |= 32;
+  const loopCircuit = input.loop !== false;
+  if (loopCircuit) flagsIn |= 64;
+
+  const reqMode = modeToCode(input.mode);
+  const waypoints = input.waypoints ?? null;
+  const target = input.target ?? null;
+
+  let wpCount = 0;
+  let wp0Ts0 = 0;
+  let wp0S = 0;
+  let wp0U = 0;
+  let wp0H = 0;
+  let wp0ArrivalR = 0;
+  let wp0OrbitR = 320;
+  let wp0TargetAgl = 0;
+  let wp0TargetSpeed = 0;
+  let wp1Ts0 = 0;
+  let wp1S = 0;
+  let wp1U = 0;
+  let wp1H = 0;
+  let wp1TargetAgl = 0;
+  let wp1TargetSpeed = 0;
+
+  if (reqMode === 3 && waypoints && waypoints.length > 0) {
+    wpCount = waypoints.length;
+    flagsIn |= 256;
+    const idx = state.waypointIndex < 0 || state.waypointIndex >= wpCount ? 0 : state.waypointIndex;
+    const wp0 = waypoints[idx] as FlightAutopilotWaypoint;
+    wp0Ts0 = wp0.pos.ts0;
+    wp0S = wp0.pos.s;
+    wp0U = Number.isFinite(wp0.pos.u) ? wp0.pos.u : 0;
+    if (Number.isFinite(wp0.pos.h) && wp0.pos.h > 0) {
+      wp0H = wp0.pos.h;
+      flagsIn |= 1024;
+    }
+    wp0ArrivalR =
+      typeof wp0.arrivalRadiusM === 'number' && Number.isFinite(wp0.arrivalRadiusM)
+        ? Math.max(25, wp0.arrivalRadiusM)
+        : clamp(speed * 2.2, 90, 260);
+    if (typeof wp0.targetAglM === 'number' && Number.isFinite(wp0.targetAglM)) {
+      wp0TargetAgl = wp0.targetAglM;
+      flagsIn |= 8192;
+    }
+    if (typeof wp0.targetSpeedMps === 'number' && Number.isFinite(wp0.targetSpeedMps)) {
+      wp0TargetSpeed = wp0.targetSpeedMps;
+      flagsIn |= 16384;
+    }
+    const nextIdx = idx + 1 < wpCount ? idx + 1 : loopCircuit ? 0 : -1;
+    if (nextIdx >= 0) {
+      const wp1 = waypoints[nextIdx] as FlightAutopilotWaypoint;
+      flagsIn |= 131072;
+      wp1Ts0 = wp1.pos.ts0;
+      wp1S = wp1.pos.s;
+      wp1U = Number.isFinite(wp1.pos.u) ? wp1.pos.u : 0;
+      if (Number.isFinite(wp1.pos.h) && wp1.pos.h > 0) {
+        wp1H = wp1.pos.h;
+        flagsIn |= 2048;
+      }
+      if (typeof wp1.targetAglM === 'number' && Number.isFinite(wp1.targetAglM)) {
+        wp1TargetAgl = wp1.targetAglM;
+        flagsIn |= 32768;
+      }
+      if (typeof wp1.targetSpeedMps === 'number' && Number.isFinite(wp1.targetSpeedMps)) {
+        wp1TargetSpeed = wp1.targetSpeedMps;
+        flagsIn |= 65536;
+      }
+    }
+  } else if (target && reqMode !== 0 && reqMode !== 3) {
+    flagsIn |= 128;
+    if (target.orbitDirection === -1) flagsIn |= 512;
+    wp0Ts0 = target.pos.ts0;
+    wp0S = target.pos.s;
+    wp0U = Number.isFinite(target.pos.u) ? target.pos.u : 0;
+    if (Number.isFinite(target.pos.h)) {
+      wp0H = target.pos.h;
+      flagsIn |= 4096;
+    }
+    const rawOrbitR =
+      typeof target.orbitRadiusM === 'number' && Number.isFinite(target.orbitRadiusM)
+        ? Math.max(60, target.orbitRadiusM)
+        : 320;
+    const cylOrbitR = isCylinder
+      ? Math.min(rawOrbitR, Math.min(C * 0.12, halfW * 0.35))
+      : rawOrbitR;
+    wp0OrbitR = rawOrbitR;
+    wp0ArrivalR =
+      typeof target.arrivalRadiusM === 'number' && Number.isFinite(target.arrivalRadiusM)
+        ? Math.max(40, target.arrivalRadiusM)
+        : Math.max(120, cylOrbitR * 1.15);
+  }
+
+  let stateFlags = 0;
+  if (state.contourFollowActive) stateFlags |= 1;
+  if (state.circuitCompleted) stateFlags |= 2;
+  if (state.cylinderCapGuardActive) stateFlags |= 4;
+  if (state.cylinderCeilingGuardActive) stateFlags |= 8;
+  if (state.landStripGuardActive) stateFlags |= 16;
+  if (state.cliffAvoidanceActive) stateFlags |= 32;
+  if (state.arrivedAtWaypoint) stateFlags |= 64;
+
+  f64[base + 0] = safeDt;
+  f64[base + 1] = C;
+  f64[base + 2] = R;
+  f64[base + 3] = W;
+  f64[base + 4] = input.pos.ts0;
+  f64[base + 5] = input.pos.s;
+  f64[base + 6] = posU;
+  f64[base + 7] = posH;
+  f64[base + 8] = yaw;
+  f64[base + 9] = speed;
+  f64[base + 10] = targetAgl;
+  f64[base + 11] = targetSpeed;
+  f64[base + 12] = desiredHeading;
+  f64[base + 13] = h0;
+  f64[base + 14] = h30;
+  f64[base + 15] = h90;
+  f64[base + 16] = h220;
+  f64[base + 17] = flagsIn;
+  f64[base + 18] = bandPairs;
+  f64[base + 19] = reqMode;
+  f64[base + 20] = wpCount;
+  f64[base + 21] = wp0Ts0;
+  f64[base + 22] = wp0S;
+  f64[base + 23] = wp0U;
+  f64[base + 24] = wp0H;
+  f64[base + 25] = wp0ArrivalR;
+  f64[base + 26] = wp0OrbitR;
+  f64[base + 27] = wp0TargetAgl;
+  f64[base + 28] = wp0TargetSpeed;
+  f64[base + 29] = wp1Ts0;
+  f64[base + 30] = wp1S;
+  f64[base + 31] = wp1U;
+  f64[base + 32] = wp1H;
+  f64[base + 33] = wp1TargetAgl;
+  f64[base + 34] = wp1TargetSpeed;
+  f64[base + 35] = modeToCode(state.activeMode);
+  f64[base + 36] = state.commandedYawRateRadS;
+  f64[base + 37] = state.commandedBankRad;
+  f64[base + 38] = state.commandedPitchRad;
+  f64[base + 39] = state.commandedClimbMps;
+  f64[base + 40] = state.commandedThrottle01;
+  f64[base + 41] = state.targetAltitudeM;
+  f64[base + 42] = state.contourTargetAltM;
+  f64[base + 43] = state.lookaheadMaxGroundM;
+  f64[base + 44] = state.distanceToTargetM;
+  f64[base + 45] = state.waypointIndex;
+  f64[base + 46] = state.completedLaps;
+  f64[base + 47] = stateFlags;
+  f64[base + 48] = state.steps;
+}
+
+function unpackAutopilotSlot(f64: Float64Array, base: number, state: FlightAutopilotState): void {
+  const modeIdx = (f64[base + 35] ?? 0) | 0;
+  state.activeMode = MODE_LIST[modeIdx] ?? 'cruise';
+  state.commandedYawRateRadS = f64[base + 36] ?? 0;
+  state.commandedBankRad = f64[base + 37] ?? 0;
+  state.commandedPitchRad = f64[base + 38] ?? 0;
+  state.commandedClimbMps = f64[base + 39] ?? 0;
+  state.commandedThrottle01 = f64[base + 40] ?? 0.5;
+  state.targetAltitudeM = f64[base + 41] ?? 0;
+  state.contourTargetAltM = f64[base + 42] ?? 0;
+  state.lookaheadMaxGroundM = f64[base + 43] ?? 0;
+  state.distanceToTargetM = f64[base + 44] ?? 0;
+  state.waypointIndex = (f64[base + 45] ?? 0) | 0;
+  state.completedLaps = f64[base + 46] ?? 0;
+  const stateFlags = (f64[base + 47] ?? 0) | 0;
+  state.contourFollowActive = (stateFlags & 1) !== 0;
+  state.circuitCompleted = (stateFlags & 2) !== 0;
+  state.cylinderCapGuardActive = (stateFlags & 4) !== 0;
+  state.cylinderCeilingGuardActive = (stateFlags & 8) !== 0;
+  state.landStripGuardActive = (stateFlags & 16) !== 0;
+  state.cliffAvoidanceActive = (stateFlags & 32) !== 0;
+  state.arrivedAtWaypoint = (stateFlags & 64) !== 0;
+  state.steps = f64[base + 48] ?? 0;
+}
+
+/**
+ * Steps the deterministic terrain-following, waypoint intercept/orbit, and O'Neill cylinder
+ * corridor autopilot in place with zero heap allocations. Uses the zero-import WAT/WASM
+ * kernel when available and falls back transparently to bit-identical pure TS otherwise.
+ */
+export function stepFlightAutopilot(
+  state: FlightAutopilotState,
+  input: FlightAutopilotInput,
+  dtS: number,
+): FlightAutopilotState {
+  const rt = getAutopilotWasmRuntime();
+  if (rt !== null) {
+    packAutopilotSlot(rt.f64, 0, state, input, dtS);
+    rt.exports.stepSlot(0);
+    unpackAutopilotSlot(rt.f64, 0, state);
+    return state;
+  }
+  return stepFlightAutopilotTs(state, input, dtS);
+}
+
+/**
+ * Steps a batch of autopilot states in place, chunking across up to `144` slots per WASM
+ * `stepBatch` invocation (falling back transparently to bit-identical pure TS when unavailable).
+ */
+export function stepFlightAutopilotBatch(
+  states: readonly FlightAutopilotState[],
+  inputs: readonly FlightAutopilotInput[],
+  dtS: number,
+): void {
+  const count = Math.min(states.length, inputs.length);
+  if (count <= 0) return;
+  const rt = getAutopilotWasmRuntime();
+  if (rt === null) {
+    for (let i = 0; i < count; i++) {
+      stepFlightAutopilotTs(
+        states[i] as FlightAutopilotState,
+        inputs[i] as FlightAutopilotInput,
+        dtS,
+      );
+    }
+    return;
+  }
+  const f64 = rt.f64;
+  for (let offset = 0; offset < count; offset += AUTOPILOT_MAX_BATCH) {
+    const chunk = Math.min(AUTOPILOT_MAX_BATCH, count - offset);
+    for (let j = 0; j < chunk; j++) {
+      packAutopilotSlot(
+        f64,
+        j * AUTOPILOT_SLOT_STRIDE_F64,
+        states[offset + j] as FlightAutopilotState,
+        inputs[offset + j] as FlightAutopilotInput,
+        dtS,
+      );
+    }
+    rt.exports.stepBatch(chunk);
+    for (let j = 0; j < chunk; j++) {
+      unpackAutopilotSlot(
+        f64,
+        j * AUTOPILOT_SLOT_STRIDE_F64,
+        states[offset + j] as FlightAutopilotState,
+      );
+    }
+  }
 }
