@@ -48,6 +48,13 @@ const MOTIF_SLOTS = MUSIC_MOTIF_SLOTS;
 const PEAK_CEILING = 0.52;
 const SOFT_KNEE = 0.36;
 const SILENCE_THRESHOLD = 1e-5;
+const MIN_MUSIC_SAMPLE_RATE = 8_000;
+const MAX_MUSIC_SAMPLE_RATE = 192_000;
+
+function clampMusicSampleRate(sr: number): number {
+  const safe = safeSampleRate(sr);
+  return Math.max(MIN_MUSIC_SAMPLE_RATE, Math.min(MAX_MUSIC_SAMPLE_RATE, safe));
+}
 
 function softLimit(x: number): number {
   const ax = Math.abs(x);
@@ -103,7 +110,7 @@ export class AmbientMusicVoice {
   #lastBloomKind: MusicBloomKind = 'horizon';
 
   constructor(sampleRate: number, profile?: RingMusicProfile | null) {
-    this.#sr = safeSampleRate(sampleRate);
+    this.#sr = clampMusicSampleRate(sampleRate);
     this.#invSr = 1 / this.#sr;
     this.#params = emptyAmbientMusicParams();
     this.#profile = sanitizeMusicProfile(profile);
@@ -586,7 +593,7 @@ export function renderMusicBloomToBuffers(
   params?: Readonly<Partial<AmbientMusicParams>> | null,
   bloomOpts?: MusicBloomOptions | null,
 ): { readonly left: Float32Array; readonly right: Float32Array; readonly sampleRate: number } {
-  const sr = safeSampleRate(sampleRate);
+  const sr = clampMusicSampleRate(sampleRate);
   const dur = clampFinite(durationS, 0.05, 30, 4.0);
   const frames = Math.max(1, Math.round(sr * dur));
   const left = new Float32Array(frames);

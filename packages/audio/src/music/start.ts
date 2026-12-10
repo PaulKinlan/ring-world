@@ -97,7 +97,8 @@ export function createAmbientMusicController(
   opts?: CreateAmbientMusicOptions | null,
 ): AmbientMusicController {
   const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const createCtx = safeOpts.createContext ?? defaultCreateContext;
+  const createCtx =
+    typeof safeOpts.createContext === 'function' ? safeOpts.createContext : defaultCreateContext;
   const readNow = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => performance.now();
   const cooldownMs =
     typeof safeOpts.bloomCooldownMs === 'number' &&
@@ -132,6 +133,10 @@ export function createAmbientMusicController(
   };
 
   const ensureOutput = (c: BaseAudioContext): GainNode | null => {
+    if (c.state === 'closed') {
+      outputGain = null;
+      return null;
+    }
     if (outputGain) return outputGain;
     try {
       const g = c.createGain();
@@ -291,17 +296,27 @@ export function createAmbientMusicController(
       buf.getChannelData(1).set(rendered.right);
       const src = c.createBufferSource();
       src.buffer = buf;
-      src.connect(out);
-      activeFallbackSources.add(src);
-      src.onended = () => {
+      try {
+        src.connect(out);
+        activeFallbackSources.add(src);
+        src.onended = () => {
+          activeFallbackSources.delete(src);
+          try {
+            src.disconnect();
+          } catch {
+            // Ignore already-disconnected nodes.
+          }
+        };
+        src.start();
+      } catch {
         activeFallbackSources.delete(src);
+        src.onended = null;
         try {
           src.disconnect();
         } catch {
-          // Ignore already-disconnected nodes.
+          // Ignore cleanup errors.
         }
-      };
-      src.start();
+      }
     } catch {
       // Isolate host AudioContext state errors.
     }
@@ -339,7 +354,7 @@ export function createAmbientMusicController(
           audioCtx = null;
         }
       }
-      if (!audioCtx) return;
+      if (!audioCtx || audioCtx.state === 'closed') return;
       unlocked = true;
       resumeIfSuspended(audioCtx);
       bootWorklet(audioCtx);
@@ -384,7 +399,7 @@ export function createAmbientMusicController(
         }
       }
 
-      if (!audioCtx) return true;
+      if (!audioCtx || audioCtx.state === 'closed') return true;
       const canPlay = unlocked || audioCtx.state === 'running' || isOfflineContext(audioCtx);
       if (!canPlay) return true;
 

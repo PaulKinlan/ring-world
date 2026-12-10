@@ -423,5 +423,19 @@ describe('arcward-music AudioWorkletProcessor guards', () => {
 
     proc.port.onmessage?.({ data: { type: 'stop' } } as MessageEvent);
     expect(proc.process([], [[ch0, ch1]])).toBe(false);
+
+    // Non-object processorOptions and non-array outputs must never throw.
+    const procBadOpts = new (ProcCtor as NonNullable<typeof ProcCtor>)({
+      processorOptions: 'bad-opts' as unknown as Record<string, unknown>,
+    });
+    expect(procBadOpts.process([], null as unknown as Float32Array[][])).toBe(true);
+
+    // Extreme sampleRate clamping prevents multi-GB offline bloom OOM allocations.
+    const extreme = renderMusicBloomToBuffers(null, 'dawn', 1e9, 0.1);
+    expect(extreme.sampleRate).toBe(192_000);
+    expect(extreme.left.length).toBe(Math.round(192_000 * 0.1));
+    const lowRate = renderMusicBloomToBuffers(null, 'dawn', 500, 0.1);
+    expect(lowRate.sampleRate).toBe(8_000);
+    expect(lowRate.left.length).toBe(Math.round(8_000 * 0.1));
   });
 });
