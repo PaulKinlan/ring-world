@@ -434,6 +434,7 @@ export function attachAudioDirector(
   let maglevBraking = 0;
   let maglevCabinPressurized = true;
   let maglevWasArrived = false;
+  let maglevWasMoving = false;
   let lastHandledTransitRideEv: Event | null = null;
   let lastHandledTransitRelayEv: Event | null = null;
   let daylight = 0.85;
@@ -2278,47 +2279,70 @@ export function attachAudioDirector(
         ? (detail.ride as Record<string, unknown>)
         : null;
     if (!active || !ride) {
+      const fireArrivalOnStop = maglevWasMoving && !maglevWasArrived;
       maglevSpeedMps = 0;
       maglevBraking = 0;
+      maglevWasMoving = false;
       maglevWasArrived = false;
       syncMaglevParams();
+      if (fireArrivalOnStop && maglevHandle && !director.getMixState().muted) {
+        try {
+          maglevHandle.triggerStationDetent(reducedMotion ? 0.55 : 0.9, 0);
+        } catch {
+          // Isolate detent port errors.
+        }
+      }
       emitStatus();
       return;
     }
 
     const phase = typeof ride.phase === 'string' ? ride.phase.toLowerCase() : '';
     const rimWeightless = Boolean(ride.rimWeightless);
-    maglevLineMode = rimWeightless ? 'rim-wall' : 'under-floor-tube';
+    maglevLineMode =
+      rimWeightless || phase === 'rim-ascend' || phase === 'rim-cruise'
+        ? 'rim-wall'
+        : 'under-floor-tube';
     const rawSpeedMps =
       typeof ride.speedMps === 'number' && Number.isFinite(ride.speedMps)
         ? ride.speedMps
         : typeof ride.speedKms === 'number' && Number.isFinite(ride.speedKms)
           ? ride.speedKms * 1_000
           : 0;
-    maglevSpeedMps = phase === 'arrived' || phase === 'boarding' ? 0 : Math.max(0, rawSpeedMps);
+    const isIdleOrBoarding = phase === 'idle' || phase === 'boarding' || phase === 'arrived';
+    maglevSpeedMps = isIdleOrBoarding ? 0 : Math.max(0, rawSpeedMps);
     const progress =
       typeof ride.progress === 'number' && Number.isFinite(ride.progress)
         ? clamp01(ride.progress)
         : 0;
-    maglevBraking =
-      phase === 'braking' || phase === 'decelerating'
-        ? Math.max(0.55, progress)
-        : phase === 'arrived'
-          ? 0
-          : 0;
+    const isBrakingPhase = phase === 'arriving' || phase === 'braking' || phase === 'decelerating';
+    maglevBraking = isBrakingPhase ? Math.max(0.55, progress) : 0;
     maglevCabinPressurized =
       typeof ride.cabinPressurized === 'boolean' ? ride.cabinPressurized : true;
 
-    const isArrived = phase === 'arrived';
+    const isArrivalPhase = phase === 'arriving' || phase === 'arrived';
+    const fireOnIdleStop = phase === 'idle' && maglevWasMoving && !maglevWasArrived;
     syncMaglevParams();
-    if (isArrived && !maglevWasArrived && maglevHandle && !director.getMixState().muted) {
+    if (
+      ((isArrivalPhase && !maglevWasArrived) || fireOnIdleStop) &&
+      maglevHandle &&
+      !director.getMixState().muted
+    ) {
       try {
         maglevHandle.triggerStationDetent(reducedMotion ? 0.55 : 0.9, 0);
       } catch {
         // Isolate detent port errors.
       }
     }
-    maglevWasArrived = isArrived;
+    if (isArrivalPhase) {
+      maglevWasArrived = true;
+      maglevWasMoving = false;
+    } else if (phase === 'idle' || phase === 'boarding') {
+      maglevWasArrived = false;
+      maglevWasMoving = false;
+    } else if (maglevSpeedMps > 0.25) {
+      maglevWasArrived = false;
+      maglevWasMoving = true;
+    }
     emitStatus();
   };
 
@@ -2763,6 +2787,7 @@ export function attachAudioDirector(
     maglevBraking = 0;
     maglevCabinPressurized = true;
     maglevWasArrived = false;
+    maglevWasMoving = false;
     if (maglevHandle) {
       lastMaglevTargets = null;
       try {

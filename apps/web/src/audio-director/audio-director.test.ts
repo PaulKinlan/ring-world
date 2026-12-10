@@ -3856,15 +3856,15 @@ describe('apps/web/src/audio-director', () => {
     expect(ctrl.getStatus().maglev.active).toBe(true);
     expect(ctrl.getStatus().maglev.speedMps).toBe(0);
 
-    // Cruising under-floor tube ride (`speedKms: 0.35 -> 350 m/s`, doc->win deduped).
+    // Cruising under-floor tube ride (`phase: 'tube-cruise'`, `speedKms: 0.35 -> 350 m/s`, doc->win deduped).
     const cruiseEv = {
       type: 'arcward:transit-ride',
       detail: {
         active: true,
         ride: {
-          phase: 'cruising',
+          phase: 'tube-cruise',
           speedKms: 0.35,
-          progress: 0.4,
+          progress: 0.25,
           rimWeightless: false,
         },
       },
@@ -3877,30 +3877,58 @@ describe('apps/web/src/audio-director', () => {
     expect(ctrl.getStatus().maglev.tubeWhoosh).toBeGreaterThan(0.1);
     expect(detentCalls.length).toBe(0);
 
-    // Braking phase on rim-wall track ramps brake whine.
+    // Live `rim-ascend` engages 'rim-wall' mode even before weightless cruise (`rimWeightless: false`).
     docTarget.emit('arcward:transit-ride', {
       active: true,
       ride: {
-        phase: 'braking',
-        speedKms: 0.18,
-        progress: 0.85,
+        phase: 'rim-ascend',
+        speedKms: 0.42,
+        progress: 0.55,
+        rimWeightless: false,
+      },
+    });
+    expect(ctrl.getStatus().maglev.lineMode).toBe('rim-wall');
+    expect(ctrl.getStatus().maglev.rimWindShear).toBeGreaterThan(0.1);
+    expect(detentCalls.length).toBe(0);
+
+    // Live `rim-cruise` maintains 'rim-wall' mode.
+    docTarget.emit('arcward:transit-ride', {
+      active: true,
+      ride: {
+        phase: 'rim-cruise',
+        speedKms: 0.65,
+        progress: 0.72,
         rimWeightless: true,
       },
     });
     expect(ctrl.getStatus().maglev.lineMode).toBe('rim-wall');
-    expect(ctrl.getStatus().maglev.brakeWhine).toBeGreaterThan(0.1);
+    expect(detentCalls.length).toBe(0);
 
-    // Arrival triggers 1 station brake-chime detent & drops speed to 0.
-    const arrivedEv = {
+    // Live `arriving` deceleration ramps brake whine AND fires 1 station arrival detent chime (deduped).
+    const arrivingEv = {
       type: 'arcward:transit-ride',
       detail: {
         active: true,
-        ride: { phase: 'arrived', speedKms: 0, progress: 1, rimWeightless: true },
+        ride: {
+          phase: 'arriving',
+          speedKms: 0.18,
+          progress: 0.88,
+          rimWeightless: true,
+        },
       },
     } as unknown as Event;
-    docTarget.dispatchEvent(arrivedEv);
-    winTarget.dispatchEvent(arrivedEv);
+    docTarget.dispatchEvent(arrivingEv);
+    winTarget.dispatchEvent(arrivingEv);
+    expect(ctrl.getStatus().maglev.brakeWhine).toBeGreaterThan(0.1);
+    expect(detentCalls.length).toBe(1);
+
+    // Subsequent `ride: null` completion settles speed to 0 without double-firing the arrival detent.
+    docTarget.emit('arcward:transit-ride', {
+      active: true,
+      ride: null,
+    });
     expect(ctrl.getStatus().maglev.speedMps).toBe(0);
+    expect(ctrl.getStatus().maglev.brakeWhine).toBe(0);
     expect(detentCalls.length).toBe(1);
 
     // Transit relay repair ignores 'damaged' and fires chime detent on 'online'.
