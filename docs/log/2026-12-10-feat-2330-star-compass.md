@@ -28,5 +28,6 @@
   - `pnpm --filter @arcward/web test:node`: `249/249` files, `1443/1443` tests pass
   - `node tools/check/src/cli.ts`: `17/17` repo checks pass
   - `pnpm --filter @arcward/web build`: `2240` modules built cleanly (`2.56 s`)
-- **`pnpm check` (on `46c5f1cb6`, uncached code + merged `origin/main` `1e54630ee` + refreshed `README.md` via `flags:doc`):**
-  - `pnpm check passed on 46c5f1cb6 in 43 s` (`repo checks` `17/17` in `2.6 s`; `4/4` affected tasks in `7.1 s`: `@arcward/web:lint` `905` files `0` fixes, `typecheck`, `vite build`, `@arcward/web:test:node` `251/251` files `1454/1454` tests; `@arcward/web:test:browser` `chromium-isolated` `91/91` files `239/239` tests + `vitest.copy.config.ts` `22 passed | 1 skipped (23)` files `71 passed | 2 skipped (73)` tests in `31.7 s`).
+- **`pnpm check` (latest `origin/main` `3bd61b6f6`, refreshed `README.md` `241 flags, 31 on by default` via `flags:doc`):**
+  - Uncached prior run on `46c5f1cb6`: `pnpm check passed on 46c5f1cb6 in 43 s` (`@arcward/web:test:node` `251/251` `1454/1454`, `@arcward/web:test:browser` `91/91` `239/239` + `22 passed | 1 skipped (23)` `71 passed | 2 skipped (73)`).
+  - Final `3bd61b6f6` merge + `flags:doc`: `@arcward/web:test:browser` `91/91` `240/240` + `22 passed | 1 skipped (23)` `72 passed | 2 skipped (74)` (`27.3 s`); `@arcward/web:test:node` `252/252` `1460/1460` verified cleanly after `flags:doc` update (final `pnpm check` run recorded on PR).
