@@ -16,6 +16,7 @@ import {
   checkRingGenProperty,
   checkWorldgenNonPotWrap,
 } from './pr-quality-guards.ts';
+import { changedPackageDirs, parseFileTimes } from './run-check.ts';
 import { formatBoard, readTasks } from './tasks.ts';
 import { readWorkspace } from './workspace.ts';
 
@@ -833,5 +834,32 @@ describe('PR quality guards (#3110)', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('run-check', () => {
+  it('maps changed files to workspace package folders', () => {
+    expect(
+      changedPackageDirs([
+        'packages/render/src/a.ts',
+        'apps/web/x.ts',
+        'docs/a.md',
+        'README.md',
+        'packages/render/b.ts',
+      ]),
+    ).toEqual(['apps/web', 'packages/render']);
+  });
+  it('reads per-file times from turbo-prefixed vitest output', () => {
+    const out = [
+      '@arcward/worldgen:test:  \u001b[32m✓\u001b[39m  node  src/features/features.test.ts (12 tests) 30893ms',
+      '@arcward/tool-models:test:  ✓ generate/ruins/ruins.test.ts (31 tests) 33768ms',
+      '@arcward/tool-bench:test:  ❯ visual/visual.test.ts (14 tests | 1 failed) 1.5s',
+      '@arcward/web:test:  Test Files  229 passed (229)',
+    ].join('\n');
+    expect(parseFileTimes(out)).toEqual([
+      { pkg: '@arcward/worldgen', file: 'src/features/features.test.ts', seconds: 30.893 },
+      { pkg: '@arcward/tool-models', file: 'generate/ruins/ruins.test.ts', seconds: 33.768 },
+      { pkg: '@arcward/tool-bench', file: 'visual/visual.test.ts', seconds: 1.5 },
+    ]);
   });
 });

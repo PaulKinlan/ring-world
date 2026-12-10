@@ -102,6 +102,9 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   const isolated = options.isolated ?? true;
   // ARCWARD_CHROMIUM points at a Chromium binary when Playwright's own download is not there.
   const launchOptions = webgpuLaunchOptions(process.env.ARCWARD_CHROMIUM);
+  // `pnpm check` sets ARCWARD_NODE_ONLY=1 for packages that only depend on a change, so
+  // their Chromium tests are skipped there (decision 2026-12-10-agents-run-the-check).
+  const nodeOnly = process.env.ARCWARD_NODE_ONLY === '1';
   return defineConfig({
     server: isolated ? { headers: { ...ISOLATION_HEADERS } } : {},
     test: {
@@ -119,23 +122,27 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
             exclude: include,
           },
         },
-        {
-          extends: true,
-          test: {
-            name: isolated ? 'chromium-isolated' : 'chromium',
-            include,
-            maxWorkers: options.maxWorkers ?? defaultBrowserMaxWorkers(),
-            sequence: { groupOrder: 1 },
-            browser: {
-              enabled: true,
-              headless: true,
-              screenshotFailures: false,
-              connectTimeout: BROWSER_CONNECT_TIMEOUT_MS,
-              provider: resilientPlaywright({ launchOptions }),
-              instances: [{ browser: 'chromium' }],
-            },
-          },
-        },
+        ...(nodeOnly
+          ? []
+          : [
+              {
+                extends: true as const,
+                test: {
+                  name: isolated ? 'chromium-isolated' : 'chromium',
+                  include,
+                  maxWorkers: options.maxWorkers ?? defaultBrowserMaxWorkers(),
+                  sequence: { groupOrder: 1 },
+                  browser: {
+                    enabled: true,
+                    headless: true,
+                    screenshotFailures: false,
+                    connectTimeout: BROWSER_CONNECT_TIMEOUT_MS,
+                    provider: resilientPlaywright({ launchOptions }),
+                    instances: [{ browser: 'chromium' as const }],
+                  },
+                },
+              },
+            ]),
       ],
     },
   });
