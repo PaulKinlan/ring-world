@@ -28,7 +28,7 @@ export const THERMAL_RADAR_CSS = `
   right: auto;
   bottom: 72px;
   left: 16px;
-  z-index: 22;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(332px, calc(100dvw - 32px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -43,6 +43,11 @@ export const THERMAL_RADAR_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   user-select: none;
+}
+.aw-thermal-radar[data-open="true"],
+.aw-thermal-radar:has([data-open="true"]),
+.aw-thermal-radar:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-thermal-radar[data-open='false'] .aw-tr-body {
   display: none;

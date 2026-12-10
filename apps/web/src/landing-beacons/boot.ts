@@ -38,7 +38,7 @@ export const LANDING_BEACONS_CSS = `
   top: 132px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 40;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;

@@ -18,7 +18,7 @@ import {
   writeInput,
 } from '@arcward/core';
 import { flushAll, stopObs } from '@arcward/obs';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { SnapshotReader, SnapshotWriter } from '@arcward/transport';
 import { heightAt, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -33,14 +33,19 @@ import { MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './craft/tuning.
 import { FLY_GROUND_CLEARANCE_M } from './fly/fly.ts';
 import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
-import { setPlayerGround } from './player/system.ts';
+import { getPlayerGround, setPlayerGround } from './player/system.ts';
 import {
   CRASH_REPLAY_FLAG,
   CRASH_REPLAY_MAX_ENCODED_BYTES,
   decodeCrashReplay,
 } from './replay/index.ts';
 import { getWaterState, setWorldWater } from './water/state.ts';
-import { CRAFT_TELEMETRY_EVERY, type SimWorkerHandle, startSimWorker } from './worker.ts';
+import {
+  CRAFT_TELEMETRY_EVERY,
+  isDiggingSimPortMessage,
+  type SimWorkerHandle,
+  startSimWorker,
+} from './worker.ts';
 
 function fakeScope() {
   const listeners = new Set<(ev: MessageEvent) => void>();
@@ -1171,5 +1176,161 @@ describe('sim worker telemetry metrics', () => {
     deliver({ v: 1, type: 'debugHop', kind: 'altitude', altM: 50 });
     expect(world.view.mode).toBe('fly');
     expect(world.view.pos.h).toBeGreaterThanOrEqual(400 + FLY_GROUND_CLEARANCE_M - 1e-6);
+  });
+
+  it('syncs digging ops over __arcwardDiggingSimPort so the player physically drops into carved pits, supports undo/clear/restore, and logs zero transport errors', async () => {
+    const { scope, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    const digCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2, digCh.port1, digCh.port2);
+
+    expect(isDiggingSimPortMessage({ __arcwardDiggingSimPort: true, port: digCh.port2 })).toBe(
+      true,
+    );
+    expect(
+      isDiggingSimPortMessage(Object.create({ __arcwardDiggingSimPort: true, port: digCh.port2 })),
+    ).toBe(false);
+    expect(isDiggingSimPortMessage({ __arcwardDiggingSimPort: false, port: digCh.port2 })).toBe(
+      false,
+    );
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      handle = startSimWorker(scope);
+      deliver({ __arcwardDiggingSimPort: true, port: digCh.port2 });
+      expect(errSpy).not.toHaveBeenCalled();
+
+      deliver({
+        v: 1,
+        type: 'init',
+        flags: ['digging'],
+        snapshots: {
+          input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+          view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+        },
+        snapshotPort: snapCh.port2,
+        obs: obsCh.port2,
+      });
+      const world = handle.world;
+      expect(world).not.toBeNull();
+      if (!world) return;
+
+      const spec = ringSpecFromName('tessaly-dawn', { ringClass: 'small' }).spec;
+      const rk = ringKey(spec);
+      const ctx = ringContext(spec);
+      let land = { ts0: 0, s: 32, u: 0, h: heightAt(ctx, 0, 32, 0) };
+      for (let ts0 = 0; ts0 < ctx.tilesAround0; ts0++) {
+        const h = heightAt(ctx, ts0, 32, 0);
+        if (h > ctx.waterLevelM + 6) {
+          land = { ts0, s: 32, u: 0, h };
+          break;
+        }
+      }
+
+      deliver({
+        v: 1,
+        type: 'setRing',
+        spec,
+        spawn: { ts0: land.ts0, s: land.s, u: land.u, h: 0 },
+        look: [0, -0.5],
+      });
+      expect(world.view.mode).toBe('walk');
+
+      const startPos = { ...world.view.pos };
+      const initialGroundH = getPlayerGround(world, spec).heightAt(
+        startPos.ts0,
+        startPos.s,
+        startPos.u,
+      );
+      expect(startPos.h).toBeCloseTo(initialGroundH + EYE_HEIGHT_M, 0);
+
+      // Carve a 3 m pit right beneath the standing player over the digging sim port.
+      const digOp = {
+        kind: 'dig' as const,
+        centre: { ts0: startPos.ts0, s: startPos.s, u: startPos.u, h: initialGroundH - 0.5 },
+        radiusM: 3.0,
+        strength: 1.0,
+      };
+      digCh.port1.postMessage({ type: 'applyOp', ringKey: rk, op: digOp });
+
+      // Ground height drops immediately and 60 Hz sim ticks drop the walking player into the pit.
+      await vi.waitFor(
+        () => {
+          const nextGroundH = getPlayerGround(world, spec).heightAt(
+            startPos.ts0,
+            startPos.s,
+            startPos.u,
+          );
+          expect(nextGroundH).toBeLessThan(initialGroundH - 1.5);
+          expect(world.view.pos.h).toBeLessThan(startPos.h - 1.2);
+        },
+        { timeout: 3_000, interval: 10 },
+      );
+
+      // Mismatched ringKey is ignored cleanly.
+      digCh.port1.postMessage({ type: 'clear', ringKey: 'wrong-ring-key' });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(
+        getPlayerGround(world, spec).heightAt(startPos.ts0, startPos.s, startPos.u),
+      ).toBeLessThan(initialGroundH - 1.5);
+
+      // Undo reverts the carved ground back to unmodified terrain.
+      digCh.port1.postMessage({ type: 'undo', ringKey: rk });
+      await vi.waitFor(
+        () => {
+          const restoredH = getPlayerGround(world, spec).heightAt(
+            startPos.ts0,
+            startPos.s,
+            startPos.u,
+          );
+          expect(restoredH).toBeCloseTo(initialGroundH, 1);
+        },
+        { timeout: 2_000, interval: 10 },
+      );
+
+      // Restore replays an op even far from the player's current position, and clear resets it.
+      const farOp = {
+        kind: 'dig' as const,
+        centre: { ts0: startPos.ts0, s: startPos.s + 24, u: startPos.u, h: initialGroundH - 0.5 },
+        radiusM: 3.0,
+        strength: 1.0,
+      };
+      const farBefore = getPlayerGround(world, spec).heightAt(
+        farOp.centre.ts0,
+        farOp.centre.s,
+        farOp.centre.u,
+      );
+      farOp.centre.h = farBefore - 0.5;
+      digCh.port1.postMessage({ type: 'restore', ringKey: rk, ops: [farOp] });
+      await vi.waitFor(
+        () => {
+          const farAfter = getPlayerGround(world, spec).heightAt(
+            farOp.centre.ts0,
+            farOp.centre.s,
+            farOp.centre.u,
+          );
+          expect(farAfter).toBeLessThan(farBefore - 1.5);
+        },
+        { timeout: 2_000, interval: 10 },
+      );
+
+      digCh.port1.postMessage({ type: 'clear', ringKey: rk });
+      await vi.waitFor(
+        () => {
+          const farCleared = getPlayerGround(world, spec).heightAt(
+            farOp.centre.ts0,
+            farOp.centre.s,
+            farOp.centre.u,
+          );
+          expect(farCleared).toBeCloseTo(farBefore, 1);
+        },
+        { timeout: 2_000, interval: 10 },
+      );
+
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

@@ -21,7 +21,7 @@ export const FLYTHROUGH_TOURS_CSS = `
   left: 16px;
   right: auto;
   bottom: auto;
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(328px, calc(100dvw - 32px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -36,6 +36,11 @@ export const FLYTHROUGH_TOURS_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   user-select: none;
+}
+.aw-flythrough-tours[data-open="true"],
+.aw-flythrough-tours:has([data-open="true"]),
+.aw-flythrough-tours:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-flythrough-tours[data-open='false'] .aw-ft-body,
 .aw-flythrough-tours[data-open='false'] .aw-ft-status {
