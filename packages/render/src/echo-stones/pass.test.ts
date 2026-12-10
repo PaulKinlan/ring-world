@@ -4,7 +4,14 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import echoStonesBodyWgsl from './echo-stones.wgsl?raw';
-import { createEchoStonesPass, ECHO_STONES_SHADER_WGSL, flag } from './pass.ts';
+import {
+  buildEchoStonesShaderWgsl,
+  createEchoStonesPass,
+  ECHO_STONES_HDR_CAP,
+  ECHO_STONES_SHADER_F16_WGSL,
+  ECHO_STONES_SHADER_WGSL,
+  flag,
+} from './pass.ts';
 import {
   buildEchoStoneMesh,
   createEchoStonePackScratch,
@@ -15,6 +22,7 @@ import {
   ECHO_STONES_PASS_ORDER,
   ECHO_TIMBRES,
   type EchoStoneRenderItem,
+  isEchoStoneInOneillWindow,
   MAX_VISIBLE_ECHO_STONES,
   packVisibleEchoStonesInto,
 } from './types.ts';
@@ -434,8 +442,8 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
 
   it('avoids pow(0) and unguarded normalize(0) UB in composed echo-stones WGSL', () => {
     expect(echoStonesBodyWgsl).not.toMatch(/\bnormalize\s*\(/);
-    expect(echoStonesBodyWgsl).toContain('pow(ndoth, specPow)');
-    expect(echoStonesBodyWgsl).toContain('max(dot(N, H), 1e-4)');
+    expect(echoStonesBodyWgsl).not.toMatch(/\bpow\s*\(/);
+    expect(echoStonesBodyWgsl).toContain('mix(ndh8, ndh32, specTight)');
     expect(ECHO_STONES_SHADER_WGSL).toContain('cylinderCamRelPos');
     expect(ECHO_STONES_SHADER_WGSL).toContain('shadowAt');
     expect(ECHO_STONES_SHADER_WGSL).toContain('ambientAt');
@@ -590,5 +598,126 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     pass.encode(fake.makeCtx({ quality: 'low' }));
     expect(pipeCalls).toHaveLength(callsAfterFirstSpecialize);
     pass.destroy();
+  });
+
+  it('uses power-free shader-f16, excludes O’Neill Option B glass strips (even 6 & odd 3), sets standalone viewport & settles waitForPendingPipelines()', async () => {
+    expect(ECHO_STONES_HDR_CAP).toBe(2.4);
+    expect(buildEchoStonesShaderWgsl(true)).toBe(ECHO_STONES_SHADER_F16_WGSL);
+    expect(ECHO_STONES_SHADER_F16_WGSL).toContain('enable f16;');
+    // Power-free WGSL hygiene on echo-stones body (zero pow(), zero derivatives, smoothstep lo < hi).
+    expect(echoStonesBodyWgsl).not.toMatch(/\bpow\s*\(/);
+    expect(echoStonesBodyWgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+    for (const m of echoStonesBodyWgsl.matchAll(
+      /smoothstep\s*\(\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*,/g,
+    )) {
+      expect(Number(m[1])).toBeLessThan(Number(m[2]));
+    }
+    expect(echoStonesBodyWgsl).toContain('ECHO_HDR_CAP');
+    expect(echoStonesBodyWgsl).toContain('rimAmt');
+
+    // O'Neill Option B even 6 & odd 3 glass-strip exclusion (open rings & Option A unaffected).
+    const base = fakeRing();
+    const circM = Math.round(2 * Math.PI * 3_200);
+    const optB6: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+    const optB3: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 3,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+    const optA: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 1,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+    const landPos = { ts0: 0, s: circM * 0.08, u: 0, h: 0 };
+    const glassPos = { ts0: 0, s: circM * 0.25, u: 0, h: 0 };
+
+    expect(isEchoStoneInOneillWindow(base, glassPos)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optA, glassPos)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optB6, landPos)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optB6, glassPos)).toBe(true);
+    expect(isEchoStoneInOneillWindow(optB3, landPos)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optB3, glassPos)).toBe(true);
+
+    const scratch = createEchoStonePackScratch(8);
+    const packedCount = packVisibleEchoStonesInto(
+      [
+        { pos: { ts0: 0, s: circM * 0.08 + 15, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+        { pos: glassPos, timbre: 'brass', cadence: 'welcome' },
+      ],
+      landPos,
+      circM,
+      scratch.instanceData,
+      scratch.selIdx,
+      scratch.selDistSq,
+      160,
+      8,
+      optB6,
+    );
+    expect(packedCount).toBe(1);
+
+    // Hardware shader-f16, standalone applySharedColorViewport, and waitForPendingPipelines().
+    const fake = makeFakeDevice();
+    (fake.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const releaseSpecs: Array<() => void> = [];
+    const origAsync = fake.device.createRenderPipelineAsync;
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        if (desc.label?.includes('-0-1') || desc.label?.includes('ring-1')) {
+          await new Promise<void>((resolve) => {
+            releaseSpecs.push(resolve);
+          });
+        }
+        return await origAsync(desc);
+      });
+
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, base);
+    expect(pass.usingF16).toBe(true);
+    pass.setEchoStones([
+      { pos: { ts0: 0, s: 12, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+    ]);
+    pass.setReducedMotion(true);
+
+    const standalonePassMock = {
+      ...fake.makePassMock(),
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+    };
+    const ctx = fake.makeCtx({
+      quality: 'low',
+      width: 960,
+      height: 540,
+      encoder: {
+        beginRenderPass: vi.fn(() => standalonePassMock),
+      } as unknown as GPUCommandEncoder,
+    });
+    pass.encode(ctx);
+    expect(standalonePassMock.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(standalonePassMock.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(pass.pendingSpecializedPipelineCount).toBe(2);
+
+    let settled = false;
+    const waiter = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    while (releaseSpecs.length > 0) releaseSpecs.shift()?.();
+    await waiter;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
   });
 });
