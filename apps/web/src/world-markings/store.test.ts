@@ -140,8 +140,9 @@ describe('apps/web/world-markings/store', () => {
     expect(opfs.files.has(fileName)).toBe(false);
 
     target.dispatchEvent(new Event('pagehide'));
-    await new Promise((r) => setTimeout(r, 10));
-    expect(opfs.files.has(fileName)).toBe(true);
+    await vi.waitFor(() => {
+      expect(opfs.files.has(fileName)).toBe(true);
+    });
     store.dispose();
 
     const store2 = createWorldMarkingStore({

@@ -62,7 +62,7 @@ import {
   type WeatherAudioParams,
 } from '@arcward/audio';
 import type { LightSample, RingPos, RingSpec, StarClass } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import flag, { AUDIO_DIRECTOR_FLAG } from '../flags/audio-director.ts';
@@ -718,9 +718,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.habitat).toBeNull();
-    expect(fallbackCtrl.getStatus().habitat.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.habitat).toBeNull();
+      expect(fallbackCtrl.getStatus().habitat.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -917,9 +918,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.traversal).toBeNull();
-    expect(fallbackCtrl.getStatus().traversal.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.traversal).toBeNull();
+      expect(fallbackCtrl.getStatus().traversal.active).toBe(false);
+    });
     fallbackCtrl.stop();
 
     // 8. Uphill walking on a 10° slope with EYE_HEIGHT_M = 1.65 m stays grounded cleanly without 500 ms polling.
@@ -1229,9 +1231,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.storm).toBeNull();
-    expect(fallbackCtrl.getStatus().storm.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.storm).toBeNull();
+      expect(fallbackCtrl.getStatus().storm.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -1519,9 +1522,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.biome).toBeNull();
-    expect(fallbackCtrl.getStatus().biome.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.biome).toBeNull();
+      expect(fallbackCtrl.getStatus().biome.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -1845,9 +1849,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.beacons).toBeNull();
-    expect(fallbackCtrl.getStatus().beacons.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.beacons).toBeNull();
+      expect(fallbackCtrl.getStatus().beacons.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -2143,9 +2148,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.water).toBeNull();
-    expect(fallbackCtrl.getStatus().water.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.water).toBeNull();
+      expect(fallbackCtrl.getStatus().water.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -2434,9 +2440,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.cylinder).toBeNull();
-    expect(fallbackCtrl.getStatus().cylinder.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.cylinder).toBeNull();
+      expect(fallbackCtrl.getStatus().cylinder.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -2785,9 +2792,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.volcanic).toBeNull();
-    expect(fallbackCtrl.getStatus().volcanic.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.volcanic).toBeNull();
+      expect(fallbackCtrl.getStatus().volcanic.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -3234,11 +3242,12 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.glacier).toBeNull();
-    expect(fallbackCtrl.desert).toBeNull();
-    expect(fallbackCtrl.getStatus().glacier.active).toBe(false);
-    expect(fallbackCtrl.getStatus().desert.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.glacier).toBeNull();
+      expect(fallbackCtrl.desert).toBeNull();
+      expect(fallbackCtrl.getStatus().glacier.active).toBe(false);
+      expect(fallbackCtrl.getStatus().desert.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -3469,9 +3478,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.shelter).toBeNull();
-    expect(fallbackCtrl.getStatus().shelter.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.shelter).toBeNull();
+      expect(fallbackCtrl.getStatus().shelter.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -3727,9 +3737,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.buildersGate).toBeNull();
-    expect(fallbackCtrl.getStatus().buildersGate.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.buildersGate).toBeNull();
+      expect(fallbackCtrl.getStatus().buildersGate.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -4007,9 +4018,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.maglev).toBeNull();
-    expect(fallbackCtrl.getStatus().maglev.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.maglev).toBeNull();
+      expect(fallbackCtrl.getStatus().maglev.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -4298,9 +4310,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.soaringWind).toBeNull();
-    expect(fallbackCtrl.getStatus().soaringWind.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.soaringWind).toBeNull();
+      expect(fallbackCtrl.getStatus().soaringWind.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });

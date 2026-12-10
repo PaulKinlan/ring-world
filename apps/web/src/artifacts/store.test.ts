@@ -1,6 +1,6 @@
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { type ArtifactSnapshot, RingArtifactLog } from '@arcward/sim';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildArtifactPermalink, parseArtifactPermalinkParam } from './permalink.ts';
 import {
   artifactFileNameForRingKey,
@@ -96,8 +96,9 @@ describe('apps/web/artifacts/store & permalink (#194)', () => {
     expect(opfs.files.has(fileName)).toBe(false);
 
     target.dispatchEvent(new Event('pagehide'));
-    await new Promise((r) => setTimeout(r, 10));
-    expect(opfs.files.has(fileName)).toBe(true);
+    await vi.waitFor(() => {
+      expect(opfs.files.has(fileName)).toBe(true);
+    });
     store.dispose();
 
     const store2 = createArtifactStore({
@@ -284,7 +285,7 @@ describe('apps/web/artifacts/store & permalink (#194)', () => {
     const idleFlush = store.flush().then(() => {
       idleFlushResolved = true;
     });
-    await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(idleFlushResolved).toBe(false);
 
     // A second save + flush arriving mid-write must wait and drain sequentially without overlap.
@@ -293,7 +294,7 @@ describe('apps/web/artifacts/store & permalink (#194)', () => {
     const flush2 = store.flush().then(() => {
       secondFlushResolved = true;
     });
-    await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(secondFlushResolved).toBe(false);
     expect(maxConcurrentWriters).toBe(1);
 
