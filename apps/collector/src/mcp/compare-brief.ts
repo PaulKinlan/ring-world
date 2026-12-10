@@ -15,7 +15,11 @@ import {
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
-import { classifyHabitatStrip, type HabitatStripStatus } from './habitat.ts';
+import {
+  classifyHabitatStrip,
+  type HabitatStripStatus,
+  resolveOptionBPairCount,
+} from './habitat.ts';
 import { buildHabitatProfile } from './profile.ts';
 import { queryWorldActivity, resolveOptionBSafePos } from './world-activity.ts';
 import { createHeadlessMcpSession, resolveRingRuntime } from './world-session.ts';
@@ -86,13 +90,12 @@ function round3(n: number): number {
   return Math.round(n * 1_000) / 1_000;
 }
 
-/** Normalizes even (`6`) and odd (`3`) Option B cylinder band counts to exact Land/Window pair count. */
+/**
+ * Normalizes even (`6`), odd (`3`), and defaulted `oneill-banded-v1` (omitted `bands`) Option B
+ * cylinder band counts to exact Land/Window pair count.
+ */
 export function normalizeOptionBBandPairs(spec: Readonly<RingSpec>): number {
-  const ends = spec.ends ?? DEFAULT_RING_ENDS;
-  const bands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
-  if (ends !== 'caps' || bands < 2) return 0;
-  return bands % 2 === 0 ? bands / 2 : bands;
+  return resolveOptionBPairCount(spec);
 }
 
 /** Derives a human-readable habitat class label (`Ringworld` | `Island Three` | `Rama`). */

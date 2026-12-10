@@ -4,17 +4,54 @@
 // Queries D1 `shared_edit_ops` + `world_ops` cleanly (with graceful fallback when D1 or a
 // table is absent), classifies human vs AI-agent collaborators, and computes Option B
 // land-strip-safe `safePos` coordinates ready for `observe_surroundings` / `plan_route`.
-import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  DEFAULT_RING_ENDS,
+  DEFAULT_WORLD_GENERATOR,
+  floorMod,
+  type RingEnds,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import type { Env } from '../env.ts';
 import { WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
-import { classifyHabitatStrip, type HabitatStripStatus, safeAbsS } from './habitat.ts';
+import {
+  classifyHabitatStrip,
+  type HabitatStripStatus,
+  resolveHabitatBands,
+  resolveOptionBPairCount,
+  safeAbsS,
+} from './habitat.ts';
 import { parseOptionalRingPos } from './types.ts';
 import { resolveRingRuntime } from './world-session.ts';
 
 export type WorldActivityAuthorFilter = 'all' | 'agent' | 'human';
 export type WorldActivityAuthorType = 'agent' | 'human';
 export type WorldActivitySource = 'shared_edit' | 'world_op';
+export type WorldActivityMilestoneBucket =
+  | 'm3World'
+  | 'm4Multiplayer'
+  | 'm5Survival'
+  | 'm6Orbital'
+  | 'other';
+
+export interface WorldActivityMilestoneBreakdown {
+  readonly m3World: number;
+  readonly m4Multiplayer: number;
+  readonly m5Survival: number;
+  readonly m6Orbital: number;
+  readonly other: number;
+}
+
+export interface WorldActivityHabitatSummary {
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly generator: string;
+  readonly isCylinder: boolean;
+  readonly optionBPairCount: number;
+  readonly stripLabel: string;
+}
 
 export interface WorldActivityEntry {
   readonly source: WorldActivitySource;
@@ -47,6 +84,7 @@ export interface WorldActivitySnapshot {
   readonly scope: 'ring' | 'global';
   readonly ringKey: string | null;
   readonly authorType: WorldActivityAuthorFilter;
+  readonly habitat: WorldActivityHabitatSummary | null;
   readonly stats: {
     readonly totalEntries: number;
     readonly sharedEditsCount: number;
@@ -57,6 +95,7 @@ export interface WorldActivitySnapshot {
     readonly uniqueHumans: number;
     readonly uniqueAgents: number;
     readonly activeRings: readonly ActiveWorldSummary[];
+    readonly milestoneBreakdown: WorldActivityMilestoneBreakdown;
   };
   readonly collaborators: {
     readonly humans: readonly string[];
@@ -113,6 +152,50 @@ function resolveSpec(ringKey: string): RingSpec {
 function classifyAuthor(authorKind: string, authorId: string): WorldActivityAuthorType {
   if (authorKind === 'agent' || authorId.startsWith('agent:')) return 'agent';
   return 'human';
+}
+
+const M6_ORBITAL_RE = /orbital|launch|gate|relay|system-space|dock|plume|star-?port/i;
+const M5_SURVIVAL_RE = /shelter|camp|craft|harvest|forage|dig|excavat|hearth|tool|consum/i;
+const M3_WORLD_RE = /sculpt|terrain|transit|rail|cave|starwell|landmark|vista|geology|hydro/i;
+const M4_MULTIPLAYER_RE =
+  /build|cairn|beacon|annotat|presence|collab|share|chat|emote|place|remove/i;
+
+/** Classifies a shared-world activity record into M3–M6 milestone buckets for observatory parity. */
+export function classifyWorldActivityMilestone(
+  source: WorldActivitySource,
+  kind: string,
+  action: string,
+  entityId: string,
+): WorldActivityMilestoneBucket {
+  const haystack = `${kind} ${action} ${entityId}`;
+  if (M6_ORBITAL_RE.test(haystack)) return 'm6Orbital';
+  if (M5_SURVIVAL_RE.test(haystack)) return 'm5Survival';
+  if (M3_WORLD_RE.test(haystack)) return 'm3World';
+  if (M4_MULTIPLAYER_RE.test(haystack)) return 'm4Multiplayer';
+  if (source === 'shared_edit' || source === 'world_op') return 'other';
+  return 'other';
+}
+
+/** Builds a compact habitat summary (including Option B 3L+3W normalization) for a ring spec. */
+export function summarizeActivityHabitat(spec: Readonly<RingSpec>): WorldActivityHabitatSummary {
+  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
+  const bands = resolveHabitatBands(spec);
+  const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
+  const isCylinder = ends === 'caps';
+  const optionBPairCount = resolveOptionBPairCount(spec);
+  const stripLabel = !isCylinder
+    ? 'Open Ring (continuous)'
+    : optionBPairCount > 0
+      ? `Option B (${optionBPairCount}L+${optionBPairCount}W)`
+      : 'Cylinder (continuous)';
+  return {
+    ends,
+    bands,
+    generator,
+    isCylinder,
+    optionBPairCount,
+    stripLabel,
+  };
 }
 
 function isMissingTableOrUnavailable(err: unknown): boolean {
@@ -386,9 +469,18 @@ export async function queryWorldActivity(
     { totalOps: number; humanOps: number; agentOps: number; lastActivityMs: number }
   >();
 
+  const milestoneBreakdown = {
+    m3World: 0,
+    m4Multiplayer: 0,
+    m5Survival: 0,
+    m6Orbital: 0,
+    other: 0,
+  };
+
   for (const e of entries) {
     if (e.source === 'shared_edit') sharedEditsCount += 1;
     else worldOpsCount += 1;
+    milestoneBreakdown[classifyWorldActivityMilestone(e.source, e.kind, e.action, e.entityId)] += 1;
     if (e.authorType === 'agent') {
       agentEntries += 1;
       agentSet.add(e.authorId);
@@ -418,11 +510,13 @@ export async function queryWorldActivity(
 
   const humans = [...humanSet];
   const agents = [...agentSet];
+  const habitat = ringKey ? summarizeActivityHabitat(getSpec(ringKey)) : null;
 
   return {
     scope: ringKey ? 'ring' : 'global',
     ringKey,
     authorType,
+    habitat,
     stats: {
       totalEntries: entries.length,
       sharedEditsCount,
@@ -433,6 +527,7 @@ export async function queryWorldActivity(
       uniqueHumans: humans.length,
       uniqueAgents: agents.length,
       activeRings,
+      milestoneBreakdown,
     },
     collaborators: {
       humans,
