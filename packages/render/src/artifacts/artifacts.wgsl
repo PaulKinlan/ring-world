@@ -6,7 +6,7 @@
 // Zero pow(), zero derivatives, zero fragment discard (preserves Apple TBDR early-Z),
 // strictly ordered smoothstep(lo < hi), exact 0-byte reducedMotion freeze.
 
-const ARTIFACT_HDR_CAP: af_f = af_f(2.4);
+const ARTIFACT_HDR_CAP: f32 = 2.4;
 const ARTIFACT_CULLED_CLIP: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 
 struct ArtifactInstance {
@@ -55,12 +55,13 @@ fn buildArtifactBasis(upIn: vec3<f32>) -> mat3x3<f32> {
   return mat3x3<f32>(right, fwd, up);
 }
 
-fn clampArtifactHdr(rgb: af_v3) -> af_v3 {
-  let peak = max(rgb.x, max(rgb.y, rgb.z));
+fn clampArtifactHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let peak = max(clean.x, max(clean.y, clean.z));
   if (peak > ARTIFACT_HDR_CAP) {
-    return rgb * (ARTIFACT_HDR_CAP / peak);
+    return clean * (ARTIFACT_HDR_CAP / peak);
   }
-  return max(rgb, af_v3(af_f(0.0)));
+  return clean;
 }
 
 @vertex
@@ -166,7 +167,7 @@ fn fsArtifact(in: ArtifactVertOut) -> @location(0) vec4<f32> {
     frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
     sunLen2 > 1e-8,
   );
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVis = clamp(select(0.0, frame.sunDir.w, frame.sunDir.w >= 0.0), 0.0, 1.0);
   let hv = L + V;
   let hvLen2 = dot(hv, hv);
   let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
@@ -202,11 +203,18 @@ fn fsArtifact(in: ArtifactVertOut) -> @location(0) vec4<f32> {
   );
   let rough = af_f(clamp(baseRough + patina * 0.28 - isCollar * 0.12, 0.08, 0.92));
 
-  // Weathering patina blends toward verdigris-mineral tint.
+  // Weathering patina blends toward verdigris-mineral tint (pre-clamped safely before f16 cast).
   let patinaTint = af_v3(af_f(0.18), af_f(0.36), af_f(0.32));
-  let albedo = mix(af_v3(in.baseRgb), patinaTint, af_f(patina * 0.42));
-  let starCol = af_v3(max(frame.sunColor.rgb, vec3<f32>(0.25, 0.25, 0.25)));
-  let glowCol = af_v3(in.glowRgb);
+  let safeBase = clamp(select(vec3<f32>(0.0), in.baseRgb, in.baseRgb >= vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(4.0));
+  let safeStar = clamp(
+    select(vec3<f32>(0.25), frame.sunColor.rgb, frame.sunColor.rgb >= vec3<f32>(0.0)),
+    vec3<f32>(0.25),
+    vec3<f32>(64.0),
+  );
+  let safeGlow = clamp(select(vec3<f32>(0.0), in.glowRgb, in.glowRgb >= vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  let albedo = mix(af_v3(safeBase), patinaTint, af_f(patina * 0.42));
+  let starCol = af_v3(safeStar);
+  let glowCol = af_v3(safeGlow);
 
   // Power-free multi-lobe Blinn-Phong metallic catchlights (zero pow()).
   let h1 = af_f(ndoth);
@@ -243,6 +251,8 @@ fn fsArtifact(in: ArtifactVertOut) -> @location(0) vec4<f32> {
   let bevelGlint = mix(starCol, glowCol, af_f(0.55)) * bevelRim * af_f(0.75 + 0.45 * resonance);
   let coreEmit = glowCol * af_f(isCollar * 0.42 + isTube * 0.28) * resonantShimmer;
 
-  let lit = clampArtifactHdr(diffTerm + specTerm + bevelGlint + coreEmit);
-  return vec4<f32>(vec3<f32>(lit), distFade);
+  let lit = clampArtifactHdr(
+    vec3<f32>(diffTerm) + vec3<f32>(specTerm) + vec3<f32>(bevelGlint) + vec3<f32>(coreEmit),
+  );
+  return vec4<f32>(lit, distFade);
 }
