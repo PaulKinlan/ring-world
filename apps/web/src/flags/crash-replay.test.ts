@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { attachCrashReplay, isDevOrPreviewHost } from '../crash-replay/boot.ts';
 import crashReplayFlag from './crash-replay.ts';
@@ -109,8 +109,9 @@ describe('crash-replay feature flag (#181)', () => {
       encoded: 'TkVXX1RSQUNF',
       byteLength: 12,
     });
-    await new Promise((r) => setTimeout(r, 10));
-    expect(copied).toEqual(['TkVXX1RSQUNF']);
+    await vi.waitFor(() => {
+      expect(copied).toEqual(['TkVXX1RSQUNF']);
+    });
 
     ctrl.stop();
     expect(fake.getProvider()).toBeNull();
