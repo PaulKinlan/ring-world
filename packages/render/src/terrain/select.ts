@@ -133,6 +133,13 @@ export function createSelectScratch(initialCapacity = 512): SelectScratch {
 }
 
 /**
+ * Internal viewport height (px) that defines the `high` tier's angular geometry density (#4722).
+ * Taller internal buffers (MacBook Retina `2429x1518`, 1440p, 4K) reuse 1080p's CDLOD multiplier, so
+ * extra pixels sharpen shading without adding terrain triangles (Retina drew ~35-44% more before).
+ */
+export const HIGH_LOD_REFERENCE_HEIGHT_PX = 1080;
+
+/**
  * Computes the CDLOD split multiplier C (so range(L) = C * edge(L)) from screen-space error,
  * quality, and optional camera altitude above ground (`aglM`). Clamped to C >= 3.5 so 2:1 balance
  * (C > 2*sqrt(2)) and clean morph bands hold unconditionally across all viewport sizes and FOVs.
@@ -157,9 +164,14 @@ export function computeLodMultiplier(
   const rawFlyT = safeAgl > 25 ? Math.min(1, (safeAgl - 25) / 325) : 0;
   const flyT = rawFlyT * rawFlyT * (3 - 2 * rawFlyT);
   if (quality === 'high') {
-    // Cap Retina/1440p+ base multiplier at 4.45 (5.0 flying) so high-DPR internal buffers
-    // avoid quadratic C^2 tile/vertex blowups while keeping 1080p (sseC = 3.854) bit-identical.
-    const base = Math.max(3.85, Math.min(4.45, sseC));
+    // Retina/1440p+ internal buffers keep 1080p angular geometric density (#4722): the focal length
+    // that sets C uses at most HIGH_LOD_REFERENCE_HEIGHT_PX of viewport height, so high-DPR buffers
+    // no longer inflate C (and C^2 tiles/triangles across prepass, color and shadow draws). Narrow-FOV
+    // zoom still raises C up to the 4.45 cap, and every viewport <= 1080 px stays bit-identical.
+    const refHeight = Math.min(safeHeight, HIGH_LOD_REFERENCE_HEIGHT_PX);
+    const refFocalPx = refHeight / (2 * Math.tan(safeFov * 0.5));
+    const refSseC = (refFocalPx * 2.5) / (targetQuadPx * TILE_QUADS);
+    const base = Math.max(3.85, Math.min(4.45, refSseC));
     return Math.min(5.0, base * (1 + 0.14 * flyT));
   }
   const base = Math.max(MIN_LOD_MULTIPLIER, Math.min(4.5, sseC));

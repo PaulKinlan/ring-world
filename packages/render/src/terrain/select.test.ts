@@ -15,6 +15,7 @@ import {
   computeMorphStartRatio,
   createSelectScratch,
   defaultMaxDrawDist,
+  HIGH_LOD_REFERENCE_HEIGHT_PX,
   MIN_LOD_MULTIPLIER,
   maxTerrainLevelForCircumference,
   type SelectedTile,
@@ -558,5 +559,114 @@ describe('terrain CDLOD selectTiles', () => {
       expect(t.key.ts).toBeLessThan(n);
     }
     assertNeighbourDeltaAtMostOne(ramaTiles, rama.circumferenceM);
+  });
+});
+
+describe('high-tier Retina CDLOD cap (#4722)', () => {
+  /** Verbatim pre-#4722 `computeLodMultiplier('high', ...)` for bit-identity checks. */
+  function legacyHighLodMultiplier(viewportHeight: number, fovRad: number, aglM: number): number {
+    const safeFov = Math.max(0.2, Math.min(2.8, Number.isFinite(fovRad) ? fovRad : 1.2));
+    const safeHeight = Number.isFinite(viewportHeight) ? Math.max(1, viewportHeight) : 1;
+    const focalPx = safeHeight / (2 * Math.tan(safeFov * 0.5));
+    const sseC = (focalPx * 2.5) / (8 * 64);
+    const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 0;
+    const rawFlyT = safeAgl > 25 ? Math.min(1, (safeAgl - 25) / 325) : 0;
+    const flyT = rawFlyT * rawFlyT * (3 - 2 * rawFlyT);
+    const base = Math.max(3.85, Math.min(4.45, sseC));
+    return Math.min(5.0, base * (1 + 0.14 * flyT));
+  }
+
+  // Fine 65x65 grid (64x64 quads x 2 + 4 skirts) and stride-2 33x33 coarse grid triangle counts.
+  const FINE_TILE_TRIS = 64 * 64 * 2 + 4 * 64 * 2;
+  const COARSE_TILE_TRIS = 32 * 32 * 2 + 4 * 32 * 2;
+  const COARSE_MIN_LEVEL_HIGH = 6;
+
+  const RETINA_CAMERAS = [
+    // Pre-#4722 Retina (`vh = 1518`, C = 4.45) triangle counts measured offline on debugRing().
+    { name: 'walk', cam: { ts0: 0, s: 0, u: 0, h: 1.7 }, pitch: 0.05, legacyTris: 1_449_984 },
+    { name: 'coastal', cam: { ts0: 0, s: 0, u: -42, h: 14 }, pitch: -0.16, legacyTris: 1_580_544 },
+    { name: 'alt175', cam: { ts0: 0, s: 0, u: 0, h: 175 }, pitch: 0.07, legacyTris: 1_834_496 },
+  ] as const;
+
+  function retinaParams(cam: RingPos, pitch: number, viewportHeight: number): SelectParams {
+    return makeParams({
+      cam,
+      yaw: 0.2,
+      pitch,
+      fovRad: 1.2,
+      aspect: 1.6,
+      viewportHeight,
+      quality: 'high',
+      refH: 0,
+      frustumCull: true,
+      heightBoundsM: [-100, 1200],
+    });
+  }
+
+  function triangleCount(tiles: readonly SelectedTile[]): number {
+    let tris = 0;
+    for (const t of tiles) {
+      tris += t.key.level >= COARSE_MIN_LEVEL_HIGH ? COARSE_TILE_TRIS : FINE_TILE_TRIS;
+    }
+    return tris;
+  }
+
+  it('keeps every viewport <= 1080 px bit-identical to the pre-#4722 high formula (any FOV, any altitude)', () => {
+    expect(HIGH_LOD_REFERENCE_HEIGHT_PX).toBe(1080);
+    for (const vh of [1, 360, 540, 720, 900, 1000, 1079, 1080]) {
+      for (const fov of [0.3, 0.6, 0.9, 1.2, 1.6, 2.4]) {
+        for (const agl of [0, 20, 160, 500]) {
+          expect(computeLodMultiplier('high', vh, fov, agl), `vh=${vh} fov=${fov} agl=${agl}`).toBe(
+            legacyHighLodMultiplier(vh, fov, agl),
+          );
+        }
+      }
+    }
+    // Low tier is untouched by #4722 at every resolution.
+    expect(computeLodMultiplier('low', 1518, 1.2, 0)).toBeGreaterThan(
+      computeLodMultiplier('low', 1080, 1.2, 0),
+    );
+  });
+
+  it('reuses 1080p angular density above 1080 px while narrow-FOV zoom and flight still raise C', () => {
+    const c1080 = computeLodMultiplier('high', 1080, 1.2, 0);
+    expect(c1080).toBeCloseTo(3.854, 3);
+    for (const vh of [1081, 1200, 1350, 1440, 1518, 1800, 2160, 2880]) {
+      expect(computeLodMultiplier('high', vh, 1.2, 0), `vh=${vh}`).toBe(c1080);
+      expect(computeLodMultiplier('high', vh, 1.2, 500), `vh=${vh} flying`).toBe(
+        computeLodMultiplier('high', 1080, 1.2, 500),
+      );
+    }
+    // Pre-#4722 Retina inflated C to the 4.45 cap (C^2 = 1.33x tiles).
+    expect(legacyHighLodMultiplier(1518, 1.2, 0)).toBe(4.45);
+    expect(computeLodMultiplier('high', 1518, 1.2, 0)).toBeLessThan(4.45);
+
+    // Narrow-FOV zoom keeps raising C exactly as at 1080p (still capped at 4.45 / 5.0 flying).
+    const zoom1518 = computeLodMultiplier('high', 1518, 0.6, 0);
+    expect(zoom1518).toBe(computeLodMultiplier('high', 1080, 0.6, 0));
+    expect(zoom1518).toBeGreaterThan(c1080);
+    expect(zoom1518).toBeLessThanOrEqual(4.45);
+    expect(computeLodMultiplier('high', 2160, 0.6, 500)).toBeLessThanOrEqual(5.0);
+
+    // Monotonic non-decreasing in viewport height, flat beyond the 1080 px reference.
+    let prev = 0;
+    for (let vh = 100; vh <= 3000; vh += 37) {
+      const c = computeLodMultiplier('high', vh, 1.2, 0);
+      expect(c).toBeGreaterThanOrEqual(prev);
+      prev = c;
+    }
+  });
+
+  it('draws >= 25% fewer Retina terrain triangles with the same tile set as 1080p', () => {
+    const ring = makeParams().ring;
+    for (const c of RETINA_CAMERAS) {
+      const retina = selectTiles(retinaParams(c.cam, c.pitch, 1518));
+      const fullHd = selectTiles(retinaParams(c.cam, c.pitch, 1080));
+      expect(retina.length, c.name).toBeGreaterThan(0);
+      expect(retina.map((t) => t.key)).toEqual(fullHd.map((t) => t.key));
+      const tris = triangleCount(retina);
+      expect(tris / c.legacyTris, `${c.name} triangle ratio`).toBeLessThanOrEqual(0.75);
+      assertNeighbourDeltaAtMostOne(retina, ring.circumferenceM);
+    }
   });
 });
