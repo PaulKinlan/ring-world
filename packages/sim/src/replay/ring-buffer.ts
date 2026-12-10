@@ -9,6 +9,7 @@ import {
   type CrashReplayTick,
   type CrashReplayTickMarkers,
   type CrashReplayTrace,
+  MAX_REPLAY_BUFFER_CAPACITY,
   REPLAY_LOOK_QUANT,
   REPLAY_MOVE_QUANT,
   REPLAY_WHEEL_QUANT,
@@ -71,7 +72,14 @@ function emptyMutableAnchor(): MutableAnchor {
 }
 
 function writeAnchorInto(src: CrashReplayAnchor, dst: MutableAnchor): void {
-  if (!src || typeof src !== 'object' || !src.spec) {
+  if (
+    !src ||
+    typeof src !== 'object' ||
+    Array.isArray(src) ||
+    !src.spec ||
+    typeof src.spec !== 'object' ||
+    Array.isArray(src.spec)
+  ) {
     throw new TypeError('InputRingBuffer.reset requires a valid CrashReplayAnchor with spec');
   }
   const spawn = src.spawn;
@@ -104,23 +112,25 @@ function copyWorldToMutableAnchor(
   logicalTick: number,
   dst: MutableAnchor,
 ): void {
+  const pos = world.view?.pos;
+  const curInput = world.input?.cur;
   dst.valid = true;
   dst.spec = spec;
-  dst.ts0 = Number.isFinite(world.view.pos.ts0) ? world.view.pos.ts0 : 0;
-  dst.s = Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0;
-  dst.u = Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0;
-  dst.h = Number.isFinite(world.view.pos.h) ? world.view.pos.h : 0;
-  dst.yaw = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
-  dst.pitch = Number.isFinite(world.view.pitch) ? world.view.pitch : 0;
-  dst.timeS = Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
-  dst.timeScale = Number.isFinite(world.clock.scale) ? world.clock.scale : 1;
-  dst.mode = world.view.mode === 'fly' ? 'fly' : 'walk';
-  dst.flySpeed = Number.isFinite(world.fly.speedLog10) ? world.fly.speedLog10 : 1;
+  dst.ts0 = pos && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  dst.s = pos && Number.isFinite(pos.s) ? pos.s : 0;
+  dst.u = pos && Number.isFinite(pos.u) ? pos.u : 0;
+  dst.h = pos && Number.isFinite(pos.h) ? pos.h : 0;
+  dst.yaw = world.view && Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
+  dst.pitch = world.view && Number.isFinite(world.view.pitch) ? world.view.pitch : 0;
+  dst.timeS = world.clock && Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0;
+  dst.timeScale = world.clock && Number.isFinite(world.clock.scale) ? world.clock.scale : 1;
+  dst.mode = world.view?.mode === 'fly' ? 'fly' : 'walk';
+  dst.flySpeed = world.fly && Number.isFinite(world.fly.speedLog10) ? world.fly.speedLog10 : 1;
   dst.tick = Number.isFinite(logicalTick) ? Math.max(0, Math.trunc(logicalTick)) : 0;
   dst.worldTick = Number.isFinite(world.tick) ? Math.max(0, Math.trunc(world.tick)) : 0;
-  dst.consumedX = Number.isFinite(world.input.cur.lookAccumX) ? world.input.cur.lookAccumX : 0;
-  dst.consumedY = Number.isFinite(world.input.cur.lookAccumY) ? world.input.cur.lookAccumY : 0;
-  dst.initialButtons = (world.input.cur.buttons >>> 0) & U16_MAX;
+  dst.consumedX = curInput && Number.isFinite(curInput.lookAccumX) ? curInput.lookAccumX : 0;
+  dst.consumedY = curInput && Number.isFinite(curInput.lookAccumY) ? curInput.lookAccumY : 0;
+  dst.initialButtons = curInput ? (curInput.buttons >>> 0) & U16_MAX : 0;
 }
 
 function materializeAnchor(src: MutableAnchor): CrashReplayAnchor {
@@ -197,33 +207,35 @@ export function captureCrashReplayAnchor(
   consumed: Readonly<LookConsumed>,
   logicalTick = 0,
 ): CrashReplayAnchor {
-  if (!world?.ring) {
+  if (!world?.ring || typeof world.ring !== 'object' || Array.isArray(world.ring)) {
     throw new Error('cannot capture crash replay anchor before world.ring is set');
   }
+  const pos = world.view?.pos;
+  const curInput = world.input?.cur;
   const cx = consumed && Number.isFinite(consumed.x) ? consumed.x : 0;
   const cy = consumed && Number.isFinite(consumed.y) ? consumed.y : 0;
   return {
     v: CRASH_REPLAY_FORMAT_VERSION,
     spec: world.ring,
     spawn: {
-      ts0: Number.isFinite(world.view.pos.ts0) ? world.view.pos.ts0 : 0,
-      s: Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0,
-      u: Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0,
-      h: Number.isFinite(world.view.pos.h) ? world.view.pos.h : 0,
+      ts0: pos && Number.isFinite(pos.ts0) ? pos.ts0 : 0,
+      s: pos && Number.isFinite(pos.s) ? pos.s : 0,
+      u: pos && Number.isFinite(pos.u) ? pos.u : 0,
+      h: pos && Number.isFinite(pos.h) ? pos.h : 0,
     },
     look: [
-      Number.isFinite(world.view.yaw) ? world.view.yaw : 0,
-      Number.isFinite(world.view.pitch) ? world.view.pitch : 0,
+      world.view && Number.isFinite(world.view.yaw) ? world.view.yaw : 0,
+      world.view && Number.isFinite(world.view.pitch) ? world.view.pitch : 0,
     ],
-    timeS: Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0,
-    mode: world.view.mode === 'fly' ? 'fly' : 'walk',
-    flySpeed: Number.isFinite(world.fly.speedLog10) ? world.fly.speedLog10 : 1,
+    timeS: world.clock && Number.isFinite(world.clock.timeS) ? world.clock.timeS : 0,
+    mode: world.view?.mode === 'fly' ? 'fly' : 'walk',
+    flySpeed: world.fly && Number.isFinite(world.fly.speedLog10) ? world.fly.speedLog10 : 1,
     tick: Number.isFinite(logicalTick) ? Math.max(0, Math.trunc(logicalTick)) : 0,
     worldTick: Number.isFinite(world.tick) ? Math.max(0, Math.trunc(world.tick)) : 0,
     consumedX: cx,
     consumedY: cy,
-    timeScale: Number.isFinite(world.clock.scale) ? world.clock.scale : 1,
-    initialButtons: (world.input.cur.buttons >>> 0) & U16_MAX,
+    timeScale: world.clock && Number.isFinite(world.clock.scale) ? world.clock.scale : 1,
+    initialButtons: curInput ? (curInput.buttons >>> 0) & U16_MAX : 0,
   };
 }
 
@@ -267,8 +279,10 @@ export class InputRingBuffer {
   #prevSurvey = 0;
 
   constructor(capacity: number = CRASH_REPLAY_TICKS) {
-    if (!Number.isInteger(capacity) || capacity < 1) {
-      throw new RangeError(`InputRingBuffer capacity must be a positive integer, got ${capacity}`);
+    if (!Number.isInteger(capacity) || capacity < 1 || capacity > MAX_REPLAY_BUFFER_CAPACITY) {
+      throw new RangeError(
+        `InputRingBuffer capacity must be an integer in 1..${MAX_REPLAY_BUFFER_CAPACITY}, got ${capacity}`,
+      );
     }
     this.capacity = capacity;
     this.#epochInterval = Math.max(1, Math.floor(capacity / 6));
@@ -343,7 +357,7 @@ export class InputRingBuffer {
     const idx = this.#writeIdx;
 
     if (!this.#hasPrevCounters) {
-      if (world.input.primed) {
+      if (world.input?.primed && world.input.prev) {
         this.#prevJump = world.input.prev.jumpPresses >>> 0;
         this.#prevFly = world.input.prev.flyTogglePresses >>> 0;
         this.#prevSurvey = world.input.prev.surveyPresses >>> 0;
