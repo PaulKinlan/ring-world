@@ -10,6 +10,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
 import createSurveyLensPass, { flag, type SurveyLensPass } from './pass.ts';
 import { BUDGET_SURVEY_LENS_GPU_MS, SURVEY_LENS_MODES } from './types.ts';
 
@@ -198,17 +199,8 @@ describe('SurveyLensPass (WebGPU, #1616, ?flags=gear)', () => {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return t.skip();
 
-    const info = adapter.info;
-    const adapterMeta = [
-      info?.vendor ?? '',
-      info?.architecture ?? '',
-      info?.description ?? '',
-      info?.device ?? '',
-    ].join(' ');
-    const isSoftwareGpu =
-      ('isFallbackAdapter' in adapter &&
-        (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter === true) ||
-      /swiftshader|llvmpipe|software|microsoft basic render/i.test(adapterMeta);
+    const adapterTier = tierForAdapter(adapter);
+    const isSoftwareGpu = adapterTier.software;
 
     const hasTs = adapter.features.has('timestamp-query');
     const device = await adapter.requestDevice(
@@ -247,16 +239,11 @@ describe('SurveyLensPass (WebGPU, #1616, ?flags=gear)', () => {
         ],
       });
 
-      const tiers = isSoftwareGpu
-        ? ([
-            { label: 'laptop', width: 320, height: 180 },
-            { label: 'hero', width: 640, height: 360 },
-          ] as const)
-        : ([
-            { label: 'laptop', width: 1920, height: 1080 },
-            { label: 'hero', width: 2560, height: 1440 },
-          ] as const);
-      const totalFrames = isSoftwareGpu ? 4 : 24;
+      const tiers = [
+        { label: 'laptop', ...adapterTier.laptop },
+        { label: 'hero', ...adapterTier.hero },
+      ] as const;
+      const totalFrames = adapterTier.frames;
       const warmupFrames = isSoftwareGpu ? 1 : 8;
 
       for (const tier of tiers) {
