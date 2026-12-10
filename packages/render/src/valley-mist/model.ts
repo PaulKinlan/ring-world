@@ -1,5 +1,6 @@
 // Pure CPU model & uniform packing for Dawn/Dusk Low-Lying Valley & River-Basin Ground Mist (`?flags=valley-mist`).
-import { floorMod, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   VALLEY_MIST_CEILING_M,
   VALLEY_MIST_MAX_ALPHA,
@@ -58,17 +59,44 @@ export function computeValleyMistStrength(
 }
 
 /**
+ * Returns `true` when `pos` lies over an O'Neill Option B (`ends === 'caps'`, even `6` or odd `3`
+ * -> `3L+3W`) structural Glass Window Strip where low-lying river-basin mist cannot pool.
+ * Always `false` on open Ringworlds and Option A continuous-land cylinders.
+ */
+export function isValleyMistOnOneillWindow(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly circumferenceM?: number }
+    | null
+    | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  if (!ring || !pos || !isCappedCylinder(ring)) return false;
+  if (windowBandPairCount(ring) <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const sNorm = floorMod(absS(pos) / circ, 1);
+  return isOneillWindowStrip(ring, sNorm);
+}
+
+/**
  * Returns `true` when `ValleyMistPass` must fast-skip with `0` GPU draws:
  * - airless worlds (`atmosphere.density <= 0.02`)
  * - dry deserts (`oceanFraction <= 0.01`, unless debug override forces `mistStrength > 0`)
  * - bright high noon (`sunDirZ > 0.55`, unless debug override forces `mistStrength > 0`)
+ * - O'Neill Option B structural glass window strips (unless debug override forces `mistStrength > 0`)
  * - extreme orbit altitude (`camH > 4,000 m`) or non-finite inputs
  */
 export function shouldSkipValleyMist(
-  ring: Pick<RingSpec, 'atmosphere' | 'oceanFraction'> | null | undefined,
+  ring:
+    | Pick<RingSpec, 'atmosphere' | 'oceanFraction' | 'ends' | 'bands' | 'circumferenceM'>
+    | null
+    | undefined,
   sunDirZ: number,
   camH: number,
   override?: ValleyMistDebugOverride | null,
+  camPos?: RingPos | null,
 ): boolean {
   if (!ring || !Number.isFinite(camH) || camH > VALLEY_MIST_MAX_CAM_H_M) return true;
   const density = finiteOr(ring.atmosphere?.density, 0);
@@ -76,6 +104,7 @@ export function shouldSkipValleyMist(
   if (override?.mistStrength !== undefined && Number.isFinite(override.mistStrength)) {
     return override.mistStrength <= 1e-4;
   }
+  if (camPos && isValleyMistOnOneillWindow(ring, camPos)) return true;
   const oceanFrac = finiteOr(ring.oceanFraction, 0);
   if (oceanFrac <= VALLEY_MIST_MIN_OCEAN_FRAC) return true;
   const effSunZ =

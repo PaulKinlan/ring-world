@@ -1,8 +1,8 @@
 // Dawn/Dusk Low-Lying Valley & River-Basin Ground Mist (`?flags=valley-mist`).
-// Prepended with FRAME_UNIFORMS_WGSL and DEPTH_RECONSTRUCT_WGSL in pass.ts.
+// Prepended with f16/f32 aliases + FRAME_UNIFORMS_WGSL + DEPTH_RECONSTRUCT_WGSL in pass.ts.
 // Analytically integrates height-exponential basin mist from reversed-Z depth with slow
 // 2-octave wind-drifted wisps, golden forward sun scatter, cool blue-hour ambient fill,
-// zero extra textures, zero fragment derivatives, and zero sky leakage.
+// hue-preserving HDR cap, zero extra textures, zero fragment derivatives, and zero sky leakage.
 
 struct ValleyMistUniforms {
   // x: wrappedCamS, y: wrappedCamU, z: camH, w: wrappedAnimTimeS
@@ -24,6 +24,15 @@ struct ValleyMistUniforms {
 @group(0) @binding(2) var depthTex: texture_depth_2d;
 
 const VM_INV_FOUR_PI: f32 = 0.07957747;
+const VM_HDR_CAP: f32 = 0.92;
+
+fn vmClampHdr(rgb: vmvec3) -> vmvec3 {
+  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
+  if (peak > VM_HDR_CAP) {
+    return rgb * vmf16(VM_HDR_CAP / peak);
+  }
+  return rgb;
+}
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
@@ -154,11 +163,21 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   let skyLight = vm.atmos0.w;
   let sunCos = clamp(dot(rd, sunDir), -1.0, 1.0);
   let fwdPhase = 0.65 * vmHgPhase(sunCos, 0.62) + 0.35 * vmHgPhase(sunCos, 0.15);
-  let goldenTint = mix(vm.star0.xyz, vec3<f32>(1.16, 0.72, 0.40), clamp(warmth * 0.82, 0.0, 0.85));
-  let forwardSun = goldenTint * (sunVis * (0.28 + 1.85 * fwdPhase));
-  let coolAmbient = mix(vec3<f32>(0.16, 0.22, 0.38), vm.atmos0.xyz * vec3<f32>(0.58, 0.66, 0.94), 0.5) *
-    (0.18 + 0.82 * skyLight);
+  let starCol = vmvec3(vmf16(vm.star0.x), vmf16(vm.star0.y), vmf16(vm.star0.z));
+  let atmosCol = vmvec3(vmf16(vm.atmos0.x), vmf16(vm.atmos0.y), vmf16(vm.atmos0.z));
+  let goldenTint = mix(
+    starCol,
+    vmvec3(vmf16(1.16), vmf16(0.72), vmf16(0.40)),
+    vmf16(clamp(warmth * 0.82, 0.0, 0.85)),
+  );
+  let forwardSun = goldenTint * vmf16(sunVis * (0.28 + 1.85 * fwdPhase));
+  let coolAmbient = mix(
+    vmvec3(vmf16(0.16), vmf16(0.22), vmf16(0.38)),
+    atmosCol * vmvec3(vmf16(0.58), vmf16(0.66), vmf16(0.94)),
+    vmf16(0.5),
+  ) * vmf16(0.18 + 0.82 * skyLight);
 
-  let mistRgb = min(forwardSun + coolAmbient, vec3<f32>(0.92));
-  return vec4<f32>(mistRgb * alpha, alpha);
+  let mistRgb = vmClampHdr(forwardSun + coolAmbient);
+  let premul = mistRgb * vmf16(alpha);
+  return vec4<f32>(f32(premul.r), f32(premul.g), f32(premul.b), alpha);
 }

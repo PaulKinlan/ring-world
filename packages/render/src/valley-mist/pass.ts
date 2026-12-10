@@ -28,6 +28,7 @@ import {
 } from './model.ts';
 import {
   VALLEY_MIST_FLAG,
+  VALLEY_MIST_HDR_CAP,
   VALLEY_MIST_PASS_ORDER,
   VALLEY_MIST_UNIFORM_BYTES,
   VALLEY_MIST_UNIFORM_FLOATS,
@@ -36,17 +37,42 @@ import {
 } from './types.ts';
 import valleyMistBodyWgsl from './valley-mist.wgsl?raw';
 
+// Standard WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+
+const VM_F32_ALIASES = 'alias vmf16 = f32;\nalias vmvec3 = vec3<f32>;';
+const VM_F16_ALIASES = 'enable f16;\nalias vmf16 = f16;\nalias vmvec3 = vec3<f16>;';
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
 /** Feature flag gating this pass (`?flags=valley-mist`). */
 export const flag = VALLEY_MIST_FLAG;
 
-/** Full composed WGSL source for `ValleyMistPass`. */
-export const VALLEY_MIST_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  valleyMistBodyWgsl,
-);
+/** Composes WGSL for `ValleyMistPass` (`shader-f16` color math or `f32` fallback). */
+export function buildValleyMistShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? VM_F16_ALIASES : VM_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    DEPTH_RECONSTRUCT_WGSL,
+    valleyMistBodyWgsl,
+  );
+}
 
-export { VALLEY_MIST_PASS_ORDER };
+/** Full composed `f32` WGSL source for `ValleyMistPass`. */
+export const VALLEY_MIST_SHADER_WGSL = buildValleyMistShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for `ValleyMistPass`. */
+export const VALLEY_MIST_SHADER_F16_WGSL = buildValleyMistShaderWgsl(true);
+
+export { VALLEY_MIST_HDR_CAP, VALLEY_MIST_PASS_ORDER };
 
 export class ValleyMistPass implements RenderPass {
   readonly name = 'valley-mist';
@@ -63,6 +89,7 @@ export class ValleyMistPass implements RenderPass {
   #boundDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
   #reducedMotion = false;
+  #usingF16 = false;
   #explicitTimeS: number | null = null;
   #debugOverride: ValleyMistDebugOverride | null = null;
 
@@ -80,6 +107,8 @@ export class ValleyMistPass implements RenderPass {
   lastDrawn = false;
   /** True when the last frame coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  lastUsedF16 = false;
   /** Last CPU encode duration in milliseconds. */
   lastEncodeCpuMs = 0;
 
@@ -99,6 +128,10 @@ export class ValleyMistPass implements RenderPass {
     return this.#reducedMotion;
   }
 
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
   setAnimationTime(timeS: number | null): void {
     if (timeS !== null && !Number.isFinite(timeS)) return;
     this.#explicitTimeS = timeS;
@@ -113,16 +146,17 @@ export class ValleyMistPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const useF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
-      label: 'valley-mist',
-      code: VALLEY_MIST_SHADER_WGSL,
+      label: useF16 ? 'valley-mist-f16' : 'valley-mist-f32',
+      code: buildValleyMistShaderWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'valley-mist',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
     const desc: GPURenderPipelineDescriptor = {
@@ -157,7 +191,7 @@ export class ValleyMistPass implements RenderPass {
     const paramsBuffer = device.createBuffer({
       label: 'valley-mist-uniforms',
       size: VALLEY_MIST_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
     });
 
     this.#device = device;
@@ -165,6 +199,8 @@ export class ValleyMistPass implements RenderPass {
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#usingF16 = useF16;
+    this.lastUsedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -207,7 +243,7 @@ export class ValleyMistPass implements RenderPass {
         ? override.sunDirZ
         : rawSunZ;
 
-    if (shouldSkipValleyMist(ring, sunDirZ, camH, override)) {
+    if (shouldSkipValleyMist(ring, sunDirZ, camH, override, ctx.view)) {
       this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
@@ -300,20 +336,30 @@ export class ValleyMistPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawn = true;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {
+    const paramsBuffer = this.#paramsBuffer;
     ++this.#initToken;
-    this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
@@ -323,6 +369,11 @@ export class ValleyMistPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
+    this.lastDrawn = false;
+    this.lastCoalesced = false;
+    this.lastUsedF16 = false;
+    safeDestroy(paramsBuffer);
   }
 }
 

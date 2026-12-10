@@ -28,6 +28,8 @@ export const VALLEY_MIST_CEILING_M = 140;
 export const VALLEY_MIST_SCALE_H_M = 42;
 /** WCAG-calm maximum atmospheric veil alpha. */
 export const VALLEY_MIST_MAX_ALPHA = 0.68;
+/** Hue-preserving HDR radiance ceiling for golden-dawn forward scatter & cool ambient fill. */
+export const VALLEY_MIST_HDR_CAP = 0.92;
 
 export interface ValleyMistOptions {
   /** Freezes wind-drifted wisp advection to exact 0-byte frames. */
