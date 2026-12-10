@@ -2,11 +2,21 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { FRAME_BUDGET_MS, GPU_PASS_BUDGETS_MS, type GpuPassBudgetsMs } from './budgets.ts';
 import type { Quality } from './ids.ts';
 import {
+  isQualityPreset,
   QUALITY_LEVEL_OF,
   QUALITY_LEVELS,
+  QUALITY_PRESET_BASE,
+  QUALITY_PRESET_MAX_DPR,
+  QUALITY_PRESET_SETTINGS,
+  QUALITY_PRESETS,
   QUALITY_TIERS,
   type QualityLevel,
+  type QualityPreset,
   type QualityTierSettings,
+  qualityPresetFromLegacy,
+  resolveQualityPreset,
+  stepDownQualityPreset,
+  stepUpQualityPreset,
 } from './quality.ts';
 
 const sum = (b: Readonly<GpuPassBudgetsMs>) =>
@@ -129,5 +139,141 @@ describe('GPU budgets per pass', () => {
     for (const level of QUALITY_LEVELS) {
       expect(GPU_PASS_BUDGETS_MS[level].ambient > 0, level).toBe(QUALITY_TIERS[level].gtao);
     }
+  });
+});
+
+describe('four-tier QualityPreset contract (#4603)', () => {
+  it('defines ordered presets, legacy base mapping, DPR caps, and runtime guard', () => {
+    expect(QUALITY_PRESETS).toEqual(['low', 'medium', 'high', 'ultra']);
+    expectTypeOf<QualityPreset>().toEqualTypeOf<'low' | 'medium' | 'high' | 'ultra'>();
+    expect(QUALITY_PRESET_BASE).toEqual({
+      low: 'low',
+      medium: 'low',
+      high: 'high',
+      ultra: 'high',
+    });
+    expect(QUALITY_PRESET_MAX_DPR).toEqual({
+      low: 1.5,
+      medium: 1.5,
+      high: 2,
+      ultra: 2,
+    });
+
+    for (const preset of QUALITY_PRESETS) {
+      expect(isQualityPreset(preset)).toBe(true);
+    }
+    for (const invalid of ['auto', 'laptop', 'hero', '', null, undefined, 42, {}]) {
+      expect(isQualityPreset(invalid)).toBe(false);
+    }
+  });
+
+  it('aligns low/high with QUALITY_TIERS, completes all 19 fields, and steps monotonically', () => {
+    expect(QUALITY_PRESET_SETTINGS.low).toEqual(QUALITY_TIERS.laptop);
+    expect(QUALITY_PRESET_SETTINGS.high).toEqual(QUALITY_TIERS.hero);
+    expect(QUALITY_PRESET_SETTINGS.medium).toEqual({
+      outputHeightPx: 1080,
+      internalScaleMin: 0.65,
+      internalScaleMax: 0.85,
+      taa: true,
+      aerialSlices: 24,
+      lightShafts: true,
+      cloudScale: 0.25,
+      cloudSteps: 48,
+      cloudLightSteps: 4,
+      cloudHistoryFrames: 16,
+      shadowCascades: 3,
+      shadowMapSize: 1024,
+      contactShadows: false,
+      gtao: false,
+      ssrOpaque: false,
+      reflectionScale: 0.5,
+      surfaceLayers: 3,
+      surfaceDetailMapSize: 1024,
+      plants: 'low',
+    });
+    expect(QUALITY_PRESET_SETTINGS.ultra).toEqual({
+      outputHeightPx: 2160,
+      internalScaleMin: 0.85,
+      internalScaleMax: 1,
+      taa: true,
+      aerialSlices: 32,
+      lightShafts: true,
+      cloudScale: 0.35,
+      cloudSteps: 128,
+      cloudLightSteps: 6,
+      cloudHistoryFrames: 12,
+      shadowCascades: 4,
+      shadowMapSize: 2048,
+      contactShadows: true,
+      gtao: true,
+      ssrOpaque: true,
+      reflectionScale: 1,
+      surfaceLayers: 4,
+      surfaceDetailMapSize: 2048,
+      plants: 'high',
+    });
+
+    const expectedFields = Object.keys(QUALITY_TIERS.laptop).sort();
+    for (const preset of QUALITY_PRESETS) {
+      const settings = QUALITY_PRESET_SETTINGS[preset];
+      expectTypeOf(settings).toEqualTypeOf<Readonly<QualityTierSettings>>();
+      expect(Object.keys(settings).sort(), preset).toEqual(expectedFields);
+      expect(settings.internalScaleMin, preset).toBeGreaterThan(0);
+      expect(settings.internalScaleMin, preset).toBeLessThanOrEqual(settings.internalScaleMax);
+      expect(settings.internalScaleMax, preset).toBeLessThanOrEqual(1);
+      for (const [k, v] of Object.entries(settings)) {
+        if (typeof v === 'number') expect(Number.isFinite(v), `${preset}.${k}`).toBe(true);
+      }
+    }
+
+    const monotonicFields = [
+      'outputHeightPx',
+      'internalScaleMin',
+      'internalScaleMax',
+      'aerialSlices',
+      'cloudScale',
+      'cloudSteps',
+      'cloudLightSteps',
+      'shadowCascades',
+      'shadowMapSize',
+      'reflectionScale',
+      'surfaceLayers',
+      'surfaceDetailMapSize',
+    ] as const;
+
+    for (let i = 1; i < QUALITY_PRESETS.length; i++) {
+      const prev = QUALITY_PRESET_SETTINGS[QUALITY_PRESETS[i - 1] as QualityPreset];
+      const next = QUALITY_PRESET_SETTINGS[QUALITY_PRESETS[i] as QualityPreset];
+      for (const key of monotonicFields) {
+        expect(next[key], `${QUALITY_PRESETS[i]}.${key}`).toBeGreaterThanOrEqual(prev[key]);
+      }
+      for (const key of ['taa', 'lightShafts', 'contactShadows', 'gtao', 'ssrOpaque'] as const) {
+        expect(prev[key] && !next[key], `${QUALITY_PRESETS[i]}.${key}`).toBe(false);
+      }
+    }
+  });
+
+  it('steps presets up/down cleanly and resolves optional presets with legacy fallback', () => {
+    expect(stepDownQualityPreset('ultra')).toBe('high');
+    expect(stepDownQualityPreset('high')).toBe('medium');
+    expect(stepDownQualityPreset('medium')).toBe('low');
+    expect(stepDownQualityPreset('low')).toBeNull();
+    expect(stepDownQualityPreset('bogus' as QualityPreset)).toBeNull();
+
+    expect(stepUpQualityPreset('low')).toBe('medium');
+    expect(stepUpQualityPreset('medium')).toBe('high');
+    expect(stepUpQualityPreset('high')).toBe('ultra');
+    expect(stepUpQualityPreset('ultra')).toBeNull();
+    expect(stepUpQualityPreset('bogus' as QualityPreset)).toBeNull();
+
+    expect(qualityPresetFromLegacy('low')).toBe('low');
+    expect(qualityPresetFromLegacy('high')).toBe('high');
+
+    expect(resolveQualityPreset('low')).toBe('low');
+    expect(resolveQualityPreset('high')).toBe('high');
+    expect(resolveQualityPreset('low', 'medium')).toBe('medium');
+    expect(resolveQualityPreset('high', 'ultra')).toBe('ultra');
+    expect(resolveQualityPreset('low', 'bogus' as QualityPreset)).toBe('low');
+    expect(resolveQualityPreset('high', undefined)).toBe('high');
   });
 });
