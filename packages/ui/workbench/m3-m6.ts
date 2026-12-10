@@ -16,6 +16,7 @@ import {
   type CavesHudActionDetail,
   type CavesHudDetail,
   DEFAULT_A11Y_PREFERENCES,
+  discoverPanels,
   FAUNA_GUIDE_ACTION_EVENT,
   FAUNA_GUIDE_EVENT,
   type FaunaGuideActionDetail,
@@ -788,7 +789,7 @@ export function mountM3M6Showcase(doc: Document = document): void {
   const gameBackdrop = doc.getElementById('game') as HTMLElement;
 
   const api = fakeApi({ dev: true });
-  mountUi(uiRoot, api);
+  mountUi(uiRoot, api, { panels: discoverPanels() });
 
   const states = createInitialShowcaseStates();
   let activeTab: ShowcaseTabId = 'flag-hub';

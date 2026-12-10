@@ -99,7 +99,7 @@ export function attachAudioSoundscape(
 
   let audioMod: typeof import('@arcward/audio') | undefined;
   let lightMod: typeof import('@arcward/light') | undefined;
-  let uiMod: typeof import('@arcward/ui') | undefined;
+  let soundscapeCueEvent: string | undefined;
   let lightScratch: LightSample | undefined;
   let cueTracker: SoundscapeCueTracker | undefined;
   let cueScratch: SoundscapeParams | undefined;
@@ -291,10 +291,10 @@ export function attachAudioSoundscape(
     // Keep directional captions updating at 10 Hz even before audio starts or when muted.
     audioMod.mergeSoundscapeParams(cueScratch, patch);
     const events = audioMod.evaluateSoundscapeCues(cueTracker, cueScratch, now);
-    if (uiMod && typeof document !== 'undefined' && events.length > 0) {
+    if (soundscapeCueEvent && typeof document !== 'undefined' && events.length > 0) {
       for (const ev of events) {
         try {
-          document.dispatchEvent(new CustomEvent(uiMod.AUDIO_SOUNDSCAPE_CUE_EVENT, { detail: ev }));
+          document.dispatchEvent(new CustomEvent(soundscapeCueEvent, { detail: ev }));
         } catch {
           // Ignore DOM dispatch errors so audio parameters still stream.
         }
@@ -354,12 +354,12 @@ export function attachAudioSoundscape(
   const lazyModules = Promise.all([
     import('@arcward/audio'),
     import('@arcward/light'),
-    import('@arcward/ui'),
-  ]).then(([a, l, u]) => {
+    import('@arcward/ui').then(({ AUDIO_SOUNDSCAPE_CUE_EVENT }) => AUDIO_SOUNDSCAPE_CUE_EVENT),
+  ]).then(([a, l, cueEvent]) => {
     if (disposed) return;
     audioMod = a;
     lightMod = l;
-    uiMod = u;
+    soundscapeCueEvent = cueEvent;
     lightScratch = l.createLightSample();
     cueTracker = a.createSoundscapeCueTracker();
     cueScratch = a.emptySoundscapeParams();

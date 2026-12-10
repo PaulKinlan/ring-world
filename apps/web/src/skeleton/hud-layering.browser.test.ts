@@ -7,6 +7,7 @@
 // checks paint order with `document.elementsFromPoint` at 1280×720 and 1440×900.
 import type { RingSpec } from '@arcward/core';
 import {
+  discoverPanels,
   mountUi,
   SKY_ARCH_BEACONS_EVENT,
   type SkyArchBeaconsPanelDetail,
@@ -142,29 +143,33 @@ function mountProductionUiRoot(spec: RingSpec): HTMLDivElement {
   el.style.cssText = 'position:fixed;inset:0;pointer-events:none';
   releaseLadder = ensureHudLadderStyle(document);
   document.body.append(el);
-  ui = mountUi(el, {
-    presets: [{ id: 'small', name: 'Small' }],
-    dev: false,
-    initial: {
-      ring: {
-        name: spec.name,
-        ringClass: 'small',
-        radiusM: RADIUS_M,
-        circumferenceM: CIRC_M,
-        widthM: 80_000,
-        dayLengthS: 1_440,
-        gravityG: 1,
+  ui = mountUi(
+    el,
+    {
+      presets: [{ id: 'small', name: 'Small' }],
+      dev: false,
+      initial: {
+        ring: {
+          name: spec.name,
+          ringClass: 'small',
+          radiusM: RADIUS_M,
+          circumferenceM: CIRC_M,
+          widthM: 80_000,
+          dayLengthS: 1_440,
+          gravityG: 1,
+        },
+        address: { ring: spec.name, overrides: {}, flags: ['sky-arch-beacons'] },
+        dayFraction: 0.38,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
       },
-      address: { ring: spec.name, overrides: {}, flags: ['sky-arch-beacons'] },
-      dayFraction: 0.38,
-      timeScale: 1,
-      mode: 'walk',
-      survey: null,
+      setTimeScale: () => undefined,
+      setTimeOfDay: () => undefined,
+      setMode: () => undefined,
     },
-    setTimeScale: () => undefined,
-    setTimeOfDay: () => undefined,
-    setMode: () => undefined,
-  });
+    { panels: discoverPanels() },
+  );
   return el;
 }
 

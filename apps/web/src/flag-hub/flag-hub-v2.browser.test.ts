@@ -1,6 +1,6 @@
 // Real Chromium DOM & WCAG 2.2 AA tests for Flag Hub v2 live search filter & 4 Experience Bundles (#3598).
 import { ringSpecFromName } from '@arcward/ringspec';
-import { mountUi } from '@arcward/ui';
+import { discoverPanels, mountUi } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
@@ -72,32 +72,36 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     await page.viewport(1440, 900);
     container = document.createElement('div');
     document.body.appendChild(container);
-    const ui = mountUi(container, {
-      presets: [{ id: 'bishop', name: 'Bishop' }],
-      initial: {
-        ring: {
-          name: 'test-ring',
-          ringClass: 'bishop',
-          radiusM: 1_000_000,
-          widthM: 500_000,
-          dayLengthS: 86_400,
-          gravityG: 1,
+    const ui = mountUi(
+      container,
+      {
+        presets: [{ id: 'bishop', name: 'Bishop' }],
+        initial: {
+          ring: {
+            name: 'test-ring',
+            ringClass: 'bishop',
+            radiusM: 1_000_000,
+            widthM: 500_000,
+            dayLengthS: 86_400,
+            gravityG: 1,
+          },
+          address: {
+            ring: 'test-ring',
+            overrides: {},
+            flags: ['flag-hub'],
+          },
+          dayFraction: 0.25,
+          timeScale: 1,
+          mode: 'walk',
+          survey: null,
         },
-        address: {
-          ring: 'test-ring',
-          overrides: {},
-          flags: ['flag-hub'],
-        },
-        dayFraction: 0.25,
-        timeScale: 1,
-        mode: 'walk',
-        survey: null,
+        dev: false,
+        setTimeScale: () => {},
+        setTimeOfDay: () => {},
+        setMode: () => {},
       },
-      dev: false,
-      setTimeScale: () => {},
-      setTimeOfDay: () => {},
-      setMode: () => {},
-    });
+      { panels: discoverPanels() },
+    );
     uiUnmount = () => ui.destroy();
 
     const navigated: string[] = [];

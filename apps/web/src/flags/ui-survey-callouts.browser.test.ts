@@ -1,6 +1,6 @@
 import type { RingPos, SimToMain, SurveyResult } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { mountUi, SURVEY_CALLOUTS_DATASET_KEY, type UiApi } from '@arcward/ui';
+import { discoverPanels, mountUi, SURVEY_CALLOUTS_DATASET_KEY, type UiApi } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachSurveyCallouts, type SurveyCalloutsController } from '../survey-callouts/boot.ts';
@@ -121,7 +121,7 @@ describe('flags/ui-survey-callouts end-to-end (Chromium, #166 Part 2)', () => {
     activeRoot = document.createElement('div');
     activeRoot.style.cssText = 'position:relative;width:1280px;height:720px';
     document.body.append(activeRoot);
-    activeUi = mountUi(activeRoot, harness.uiApi);
+    activeUi = mountUi(activeRoot, harness.uiApi, { panels: discoverPanels() });
 
     // READY handshake immediately replays the queued survey pin into `.aw-sc-root`.
     const card = activeRoot.querySelector<HTMLElement>('.aw-sc-root .aw-sc-pin:not([hidden])');

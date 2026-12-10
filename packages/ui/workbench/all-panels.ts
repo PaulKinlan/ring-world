@@ -19,6 +19,7 @@ import {
   type ChordDriveHudDetail,
   CORIOLIS_HOPS_EVENT,
   type CoriolisHopsHudDetail,
+  discoverPanels,
   ECHO_STONES_ACTION_EVENT,
   ECHO_STONES_EVENT,
   type EchoStonesPanelDetail,
@@ -783,7 +784,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
     max: p95 * 1.35,
   });
 
-  const ui = mountUi(uiRoot, api);
+  const ui = mountUi(uiRoot, api, { panels: discoverPanels() });
   ui.sink.write([
     makeHist('sim', tickMetric('sim'), 1.8),
     makeHist('render', gpuPassMetric('sky'), 0.9),
