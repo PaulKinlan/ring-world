@@ -278,7 +278,7 @@ export class BuildersGatePass implements RenderPass {
     }
 
     const depthView = ctx.depthView;
-    if (!depthView || !ctx.frameUniforms) {
+    if (!depthView || !ctx.frameUniforms || !ctx.colorView || !ctx.encoder) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -321,14 +321,22 @@ export class BuildersGatePass implements RenderPass {
       return;
     }
 
-    this.#colorAttachment.view = ctx.colorView;
-    const rp = ctx.encoder.beginRenderPass(this.#passDesc);
-    applySharedColorViewport(rp, w, h);
-    rp.setPipeline(pipeline);
-    rp.setBindGroup(0, this.#bindGroup);
-    rp.draw(3, 1, 0, 0);
-    rp.end();
-    this.lastDrawCalls = 1;
+    let rp: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(3, 1, 0, 0);
+      this.lastDrawCalls = 1;
+    } finally {
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
+    }
   }
 
   destroy(): void {
@@ -342,6 +350,7 @@ export class BuildersGatePass implements RenderPass {
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
   }
