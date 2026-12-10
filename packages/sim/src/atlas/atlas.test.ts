@@ -32,6 +32,7 @@ import {
 } from './atlas.ts';
 import { snapFeatureOnRay } from './snap.ts';
 import {
+  ATLAS_OPTION_B_WINDOW_MARGIN,
   atlasEnabled,
   attachSurveyFeature,
   type FeatureSource,
@@ -40,10 +41,15 @@ import {
   handleClearWaypoint,
   handleLoadAtlas,
   handleSetWaypoint,
+  isAtlasPosOnOptionBWindow,
+  normaliseAtlasPosSafe,
+  resolveAtlasOptionBBandPairs,
   ringKeyForSpec,
   setAtlasClock,
   setWorldFeatureSource,
+  snapAtlasPosToLandStripInto,
   stepAtlas,
+  wrapAtlasAbsS,
 } from './state.ts';
 import { system as atlasSystem } from './system.ts';
 
@@ -931,5 +937,156 @@ describe('sim-atlas worker message wiring', () => {
     expect(Number.isSafeInteger(ref.j)).toBe(true);
     expect(atlasEnabled(null as unknown as typeof world)).toBe(false);
     expect(ringKeyForSpec(null as unknown as typeof ring)).toBe('fixture:unknown:0:0');
+  });
+
+  it('excludes Option B glass bays from arrival discovery, survey snapping, loaded snapshots, and snaps waypoints onto solid land strips', () => {
+    const base = makeRing(71n);
+    const optionB: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optionBOdd: RingSpec = { ...optionB, bands: 3 };
+    const optionBDefaulted: RingSpec = {
+      ...optionB,
+      bands: undefined,
+    };
+    const optionBNaN: RingSpec = { ...optionB, bands: Number.NaN };
+    const optionA: RingSpec = { ...base, ends: 'caps', bands: 1, generator: 'oneill-v1' };
+
+    expect(resolveAtlasOptionBBandPairs(optionB)).toBe(3);
+    expect(resolveAtlasOptionBBandPairs(optionBOdd)).toBe(3);
+    expect(resolveAtlasOptionBBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolveAtlasOptionBBandPairs(optionBNaN)).toBe(3);
+    expect(resolveAtlasOptionBBandPairs(optionA)).toBe(0);
+    expect(resolveAtlasOptionBBandPairs(base)).toBe(0);
+    expect(resolveAtlasOptionBBandPairs(null)).toBe(0);
+
+    const C = optionB.circumferenceM;
+    const periodM = C / 3;
+    const landAbsS = periodM * 0.25;
+    const glassAbsS = periodM * 0.75;
+    const seamAbsS = periodM * 0.49;
+    const landPos: RingPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 0, h: 12 };
+    const glassPos: RingPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 12 };
+    const seamPos: RingPos = { ts0: Math.floor(seamAbsS / 64), s: seamAbsS % 64, u: 0, h: 12 };
+
+    expect(isAtlasPosOnOptionBWindow(optionB, landPos, ATLAS_OPTION_B_WINDOW_MARGIN)).toBe(false);
+    expect(isAtlasPosOnOptionBWindow(optionB, glassPos)).toBe(true);
+    expect(isAtlasPosOnOptionBWindow(optionB, seamPos, ATLAS_OPTION_B_WINDOW_MARGIN)).toBe(true);
+    expect(isAtlasPosOnOptionBWindow(base, glassPos)).toBe(false);
+
+    // Zero-alloc snap moves glass & seam-margin targets onto safe land interior and leaves safe land intact.
+    const snapped: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(snapAtlasPosToLandStripInto(optionB, glassPos, snapped)).toBe(true);
+    expect(isAtlasPosOnOptionBWindow(optionB, snapped, ATLAS_OPTION_B_WINDOW_MARGIN)).toBe(false);
+    expect(snapAtlasPosToLandStripInto(optionB, seamPos, snapped)).toBe(true);
+    expect(isAtlasPosOnOptionBWindow(optionB, snapped, ATLAS_OPTION_B_WINDOW_MARGIN)).toBe(false);
+    expect(snapAtlasPosToLandStripInto(optionB, landPos, snapped)).toBe(false);
+    expect(Math.abs(deltaPosS(snapped, landPos, C))).toBeLessThan(1e-6);
+
+    // 1. Arrival discovery & survey snapping filter out glass-bay features while preserving land-strip features.
+    const landPeak = makeFeature({ id: 101, pos: landPos, sizeM: 30, score: 0.9 });
+    const glassPeak = makeFeature({ id: 102, pos: glassPos, sizeM: 30, score: 0.95 });
+    const world = createWorld([SIM_ATLAS_FLAG]);
+    setAtlasClock(world, () => 12_345);
+    setWorldFeatureSource(world, fakeSource([landPeak, glassPeak]).source);
+    setRing(world, optionB, { ...glassPos, h: glassPos.h + EYE_HEIGHT_M }, [0, 0]);
+    stepAtlas(world);
+    expect(getWorldAtlas(world)?.entryCount).toBe(0);
+
+    const glassSurvey: SurveyResult = { kind: 'ground', distanceM: 25 };
+    expect(
+      attachSurveyFeature(world, optionB, glassSurvey, glassPos, 25, {
+        pos: { ts0: glassPos.ts0, s: glassPos.s - 25, u: 0, h: glassPos.h },
+        yaw: 0,
+        pitch: 0,
+      }),
+    ).toBeNull();
+    expect(glassSurvey.feature).toBeUndefined();
+
+    // Survey snapping hits the solid land-strip peak (`surveyed`), then arrival upgrades it to `arrived`.
+    const landSurvey: SurveyResult = { kind: 'ground', distanceM: 25 };
+    const surveyMsg = attachSurveyFeature(world, optionB, landSurvey, landPos, 25, {
+      pos: { ts0: landPos.ts0, s: landPos.s - 25, u: 0, h: landPos.h },
+      yaw: 0,
+      pitch: 0,
+    });
+    expect(surveyMsg?.entry.ref.id).toBe(101);
+    expect(surveyMsg?.entry.how).toBe('surveyed');
+    expect(landSurvey.feature?.ref.id).toBe(101);
+
+    world.view.pos = { ...landPos, h: landPos.h + EYE_HEIGHT_M };
+    stepAtlas(world);
+    const afterArrive = getWorldAtlas(world)?.snapshot().entries ?? [];
+    expect(afterArrive.map((e) => [e.ref.id, e.how])).toEqual([[101, 'arrived']]);
+
+    // 2. handleSetWaypoint snaps glass-bay targets onto safe solid land strips and strips C0/DEL control bytes.
+    const rawLabel = `Ridge\u0000\u0007\u001f\u007f${'X'.repeat(160)}`;
+    const wp = handleSetWaypoint(world, glassPos, rawLabel);
+    expect(wp).not.toBeNull();
+    if (!wp) throw new Error('expected snapped waypoint');
+    expect(isAtlasPosOnOptionBWindow(optionB, wp.pos, ATLAS_OPTION_B_WINDOW_MARGIN)).toBe(false);
+    expect(wp.label.length).toBe(128);
+    expect(wp.label.startsWith('RidgeXXXX')).toBe(true);
+
+    // 3. handleLoadAtlas filters glass-bay entries/waypoints and rejects array-typed payloads.
+    const keyB = ringKeyForSpec(optionB);
+    expect(handleLoadAtlas(world, [] as unknown as AtlasSnapshot)).toBeNull();
+    const loaded = handleLoadAtlas(world, {
+      ringKey: keyB,
+      entries: [
+        {
+          ref: { i: 0, j: 0, id: 101 },
+          kind: 'peak',
+          nameSeed: 1,
+          pos: landPos,
+          atMs: 100,
+          how: 'arrived',
+        },
+        {
+          ref: { i: 1, j: 0, id: 102 },
+          kind: 'peak',
+          nameSeed: 2,
+          pos: glassPos,
+          atMs: 200,
+          how: 'surveyed',
+        },
+      ],
+      waypoints: [
+        { id: 1, pos: landPos, label: 'Land\nCamp' },
+        { id: 2, pos: glassPos, label: 'GlassBay' },
+      ],
+      sectorsVisited: 2,
+    });
+    expect(loaded?.entries.map((e) => e.ref.id)).toEqual([101]);
+    expect(loaded?.waypoints.map((w) => [w.id, w.label])).toEqual([[1, 'LandCamp']]);
+
+    // 4. Overflow-safe circumferential wrap on huge safe-integer ts0 discovers land feature cleanly.
+    const tilesPerRing = Math.round(C / 64);
+    const hugeTs0Pos: RingPos = {
+      ts0: landPos.ts0 + tilesPerRing * 1_000_000,
+      s: landPos.s,
+      u: landPos.u,
+      h: landPos.h + EYE_HEIGHT_M,
+    };
+    expect(Math.abs(wrapAtlasAbsS(hugeTs0Pos, C) - landAbsS)).toBeLessThan(1e-6);
+    const norm = normaliseAtlasPosSafe(hugeTs0Pos, C);
+    expect(Math.abs(deltaPosS(norm, landPos, C))).toBeLessThan(1e-6);
+
+    const worldHuge = createWorld([SIM_ATLAS_FLAG]);
+    setWorldFeatureSource(worldHuge, fakeSource([landPeak]).source);
+    setRing(worldHuge, optionB, hugeTs0Pos, [0, 0]);
+    stepAtlas(worldHuge);
+    expect(
+      getWorldAtlas(worldHuge)
+        ?.snapshot()
+        .entries.map((e) => e.ref.id),
+    ).toEqual([101]);
+
+    // Malformed feature / spec passed to featureRefFor never throws.
+    expect(featureRefFor(optionB, null as unknown as Feature)).toEqual({ i: 0, j: 0, id: 0 });
+    expect(featureRefFor(null as unknown as RingSpec, landPeak)).toEqual({ i: 0, j: 0, id: 0 });
   });
 });

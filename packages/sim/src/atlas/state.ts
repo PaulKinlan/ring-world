@@ -2,13 +2,11 @@
 import { SECTOR_I_LIMIT, SECTOR_J_LIMIT } from '@arcward/address';
 import {
   type AtlasSnapshot,
-  absS,
   deltaPosS,
   type Feature,
   type FeatureRef,
   featureRefKey,
   floorMod,
-  normalisePos,
   type RingKey,
   type RingPos,
   type RingSpec,
@@ -35,6 +33,15 @@ import {
   SIM_ATLAS_FLAG,
   type WaypointIdCounter,
 } from './atlas.ts';
+import {
+  ATLAS_OPTION_B_WINDOW_MARGIN,
+  isAtlasPosOnOptionBWindow,
+  normaliseAtlasPosSafe,
+  resolveAtlasOptionBBandPairs,
+  snapAtlasPosToLandStripInto,
+  wrapAtlasAbsS,
+  wrapAtlasPosInto,
+} from './option-b.ts';
 import { snapFeatureOnRay, surveySnapQueryRadiusM } from './snap.ts';
 import {
   type AtlasFeatureBuffer,
@@ -42,6 +49,16 @@ import {
   hypot2,
   scanCachedAtlasArrivals,
 } from './wasm/runtime.ts';
+
+export {
+  ATLAS_OPTION_B_WINDOW_MARGIN,
+  isAtlasPosOnOptionBWindow,
+  normaliseAtlasPosSafe,
+  resolveAtlasOptionBBandPairs,
+  snapAtlasPosToLandStripInto,
+  wrapAtlasAbsS,
+  wrapAtlasPosInto,
+};
 
 /** Query boundary matching `@arcward/worldgen`'s `featuresNear` (injectable for deterministic tests). */
 export interface FeatureSource {
@@ -81,11 +98,17 @@ interface AtlasRuntime {
 const EMPTY_FEATURES: readonly Feature[] = [];
 const WORLDGEN_SOURCE: FeatureSource = {
   featuresNear(spec, pos, radiusM) {
-    return isFullRingSpec(spec)
-      ? featuresNear(sharedRingContext(spec), pos, radiusM)
-      : EMPTY_FEATURES;
+    if (!isFullRingSpec(spec)) return EMPTY_FEATURES;
+    try {
+      return featuresNear(sharedRingContext(spec), pos, radiusM);
+    } catch {
+      return EMPTY_FEATURES;
+    }
   },
 };
+
+const stepPosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const waypointPosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 const runtimes = new WeakMap<World, AtlasRuntime>();
 
@@ -118,18 +141,7 @@ function safeFeaturesNear(
 }
 
 function safeAlongM(pos: RingPos, circumferenceM: number): number {
-  const raw = absS(pos);
-  if (Number.isFinite(raw)) {
-    return Number.isFinite(circumferenceM) && circumferenceM > 0
-      ? floorMod(raw, circumferenceM)
-      : raw;
-  }
-  if (!Number.isFinite(circumferenceM) || !(circumferenceM > 0)) return 0;
-  const tilesAround = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tilesAround) || !(tilesAround > 0)) return 0;
-  const wrappedTs0 = floorMod(pos.ts0, tilesAround);
-  const along = floorMod(wrappedTs0 * TILE_BASE_M + pos.s, circumferenceM);
-  return Number.isFinite(along) ? along : 0;
+  return wrapAtlasAbsS(pos, circumferenceM);
 }
 
 function runtime(world: World): AtlasRuntime {
@@ -173,6 +185,7 @@ export function ringKeyForSpec(spec: RingSpec): RingKey {
 
 /** Canonical `(i, j, id)` ref for a notable feature on `spec`. */
 export function featureRefFor(spec: RingSpec, feature: Pick<Feature, 'id' | 'pos'>): FeatureRef {
+  if (!spec || !feature?.pos) return { i: 0, j: 0, id: 0 };
   const along = safeAlongM(feature.pos, spec.circumferenceM);
   const { i, j } = sectorCoordsAt(spec, along, feature.pos.u);
   return { i, j, id: feature.id };
@@ -308,14 +321,16 @@ function collectSurveyCandidates(
 ): Feature[] {
   const C = ring.circumferenceM;
   if (!isValidPos(origin) || !isValidPos(hitPos) || !Number.isFinite(C) || !(C > 0)) return [];
-  const dsTotal = deltaPosS(origin, hitPos, C);
-  const duTotal = hitPos.u - origin.u;
-  const dhTotal = hitPos.h - origin.h;
+  const normOrigin = normaliseAtlasPosSafe(origin, C);
+  const normHit = normaliseAtlasPosSafe(hitPos, C);
+  const dsTotal = deltaPosS(normOrigin, normHit, C);
+  const duTotal = normHit.u - normOrigin.u;
+  const dhTotal = normHit.h - normOrigin.h;
   const horizDist = hypot2(dsTotal, duTotal);
   const safeHitDist = Math.max(0, Number.isFinite(hitDistM) ? hitDistM : horizDist);
   if (!(horizDist > 0)) {
-    return safeFeaturesNear(source, ring, hitPos, surveySnapQueryRadiusM(safeHitDist)).filter(
-      isUsableFeature,
+    return safeFeaturesNear(source, ring, normHit, surveySnapQueryRadiusM(safeHitDist)).filter(
+      (f) => isUsableFeature(f) && !isAtlasPosOnOptionBWindow(ring, f.pos),
     );
   }
 
@@ -326,7 +341,7 @@ function collectSurveyCandidates(
     const batch = safeFeaturesNear(source, ring, pos, radiusM);
     for (let i = 0; i < batch.length; i++) {
       const f = batch[i];
-      if (!isUsableFeature(f)) continue;
+      if (!isUsableFeature(f) || isAtlasPosOnOptionBWindow(ring, f.pos)) continue;
       const key = featureRefKey(featureRefFor(ring, f));
       if (seen.has(key)) continue;
       seen.add(key);
@@ -337,21 +352,22 @@ function collectSurveyCandidates(
   let t = 0;
   let lastQueried = -1;
   const sampleScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const wrappedSample: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   while (t < horizLimit) {
     const frac = t / horizDist;
     const slantDist = frac * safeHitDist;
     const radiusM = surveySnapQueryRadiusM(slantDist);
-    sampleScratch.ts0 = origin.ts0;
-    sampleScratch.s = origin.s + dsTotal * frac;
-    sampleScratch.u = origin.u + duTotal * frac;
-    sampleScratch.h = origin.h + dhTotal * frac;
-    addDisc(normalisePos(sampleScratch, C), radiusM);
+    sampleScratch.ts0 = normOrigin.ts0;
+    sampleScratch.s = normOrigin.s + dsTotal * frac;
+    sampleScratch.u = normOrigin.u + duTotal * frac;
+    sampleScratch.h = normOrigin.h + dhTotal * frac;
+    addDisc(wrapAtlasPosInto(sampleScratch, C, wrappedSample), radiusM);
     lastQueried = t;
     t += radiusM * 1.2;
   }
 
   if (lastQueried < horizDist) {
-    addDisc(hitPos, surveySnapQueryRadiusM(safeHitDist));
+    addDisc(normHit, surveySnapQueryRadiusM(safeHitDist));
   }
   return out;
 }
@@ -372,20 +388,31 @@ export function handleLoadAtlas(
       standingKey = sectorKey(i, j);
     }
   }
-  if (!atlas.loadSnapshot(snapshot, standingKey)) return null;
+  if (!atlas.loadSnapshot(snapshot, standingKey, world.ring)) return null;
   rt.hasWalkSector = false;
   return atlas.takePendingSnapshot(world.tick);
 }
 
-/** Places a waypoint on the active ring (`setWaypoint`). */
+/** Places a waypoint on the active ring (`setWaypoint`), snapping Option B glass targets to safe land. */
 export function handleSetWaypoint(
   world: World,
   pos: RingPos,
   label: string,
   feature?: FeatureRef,
 ): Waypoint | null {
-  if (!atlasEnabled(world) || !world.ring) return null;
-  return activeAtlas(runtime(world), world.ring).setWaypoint(pos, label, feature);
+  if (!atlasEnabled(world) || !world.ring || !isValidPos(pos)) return null;
+  const ring = world.ring;
+  let targetPos = pos;
+  if (Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0) {
+    if (resolveAtlasOptionBBandPairs(ring) > 0) {
+      snapAtlasPosToLandStripInto(ring, pos, waypointPosScratch, ATLAS_OPTION_B_WINDOW_MARGIN);
+      targetPos = waypointPosScratch;
+    } else {
+      wrapAtlasPosInto(pos, ring.circumferenceM, waypointPosScratch);
+      targetPos = waypointPosScratch;
+    }
+  }
+  return activeAtlas(runtime(world), ring).setWaypoint(targetPos, label, feature);
 }
 
 /** Clears a waypoint by id on the active ring (`clearWaypoint`). */
@@ -458,15 +485,16 @@ export function stepAtlas(world: World): void {
   const rt = runtime(world);
   const atlas = activeAtlas(rt, ring);
 
+  const wrappedPos = wrapAtlasPosInto(pos, C, stepPosScratch);
   const tilesAround0 = Math.max(1, Math.round(C / TILE_BASE_M));
-  const cellS = floorMod(pos.ts0, tilesAround0);
-  const cellU = Math.floor(pos.u / TILE_BASE_M);
+  const cellS = floorMod(wrappedPos.ts0, tilesAround0);
+  const cellU = Math.floor(wrappedPos.u / TILE_BASE_M);
   const cellChanged = !rt.hasCell || rt.cellS !== cellS || rt.cellU !== cellU;
 
   if (isStandingOnGround(world)) {
     const halfW = W * 0.5;
-    const along = safeAlongM(pos, C);
-    const u = Math.min(Math.max(pos.u, -halfW), halfW);
+    const along = safeAlongM(wrappedPos, C);
+    const u = Math.min(Math.max(wrappedPos.u, -halfW), halfW);
     const i = Math.min(Math.floor(along / rt.sectorSize), rt.alongCount - 1);
     const rawJ = Math.min(Math.max(Math.floor(u / rt.sectorSize + 0.5), -rt.maxAbsJ), rt.maxAbsJ);
     const j = rawJ === 0 ? 0 : rawJ;
@@ -479,11 +507,11 @@ export function stepAtlas(world: World): void {
   }
 
   if (cellChanged) {
-    const nearby = safeFeaturesNear(activeSource(rt), ring, pos, ATLAS_QUERY_RADIUS_M);
+    const nearby = safeFeaturesNear(activeSource(rt), ring, wrappedPos, ATLAS_QUERY_RADIUS_M);
     rt.cellFeatures.length = 0;
     for (let k = 0; k < nearby.length; k++) {
       const feature = nearby[k];
-      if (!isUsableFeature(feature)) continue;
+      if (!isUsableFeature(feature) || isAtlasPosOnOptionBWindow(ring, feature.pos)) continue;
       rt.cellFeatures.push({ feature, ref: featureRefFor(ring, feature) });
     }
     syncCellBuffer(rt);
@@ -493,12 +521,12 @@ export function stepAtlas(world: World): void {
   }
 
   if (rt.cellBuffer && rt.cellBuffer.count > 0) {
-    const footH = pos.h - EYE_HEIGHT_M;
+    const footH = wrappedPos.h - EYE_HEIGHT_M;
     const arrived = scanCachedAtlasArrivals(
       rt.cellBuffer,
-      pos.ts0,
-      pos.s,
-      pos.u,
+      wrappedPos.ts0,
+      wrappedPos.s,
+      wrappedPos.u,
       footH,
       C,
       MAX_ARRIVAL_ALTITUDE_M,
