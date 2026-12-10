@@ -442,7 +442,7 @@ export async function buildWorldExpeditionBrief(ringKey: string, env: Env): Prom
   });
   const routeParams = JSON.stringify({
     ringKey,
-    startPos: primaryStartPos,
+    pos: primaryStartPos,
     target: activity.entries[0]
       ? { kind: 'pos', pos: activity.entries[0].safePos }
       : { kind: 'bearing', bearingDeg: 45, distM: 600 },

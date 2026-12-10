@@ -274,6 +274,30 @@ describe('controls-guide Chromium', () => {
     dialog?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(dialog?.open).toBe(false);
 
+    // CSSOM verifies @media (forced-colors: active) matches :hover specificity and styles search input with Field/FieldText (#3061).
+    const styleEl = document.getElementById(CONTROLS_GUIDE_STYLE_ID) as HTMLStyleElement | null;
+    expect(styleEl?.sheet).not.toBeNull();
+    const fcRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+      (r) =>
+        typeof CSSMediaRule !== 'undefined' &&
+        r instanceof CSSMediaRule &&
+        r.conditionText.includes('forced-colors: active'),
+    ) as CSSMediaRule | undefined;
+    expect(fcRule).toBeDefined();
+    const fcCss = Array.from(fcRule?.cssRules ?? [])
+      .map((r) => r.cssText)
+      .join('\n')
+      .toLowerCase();
+    expect(fcCss).toContain('button.aw-cg-trigger:hover');
+    expect(fcCss).toContain('dialog.aw-cg-dialog button.aw-cg-search-clear:hover');
+    expect(fcCss).toContain('dialog.aw-cg-dialog button.aw-cg-device-filter:hover');
+    expect(fcCss).toContain('dialog.aw-cg-dialog button.aw-cg-copy-btn:hover');
+    expect(fcCss).toContain(
+      'dialog.aw-cg-dialog button.aw-cg-device-filter[aria-pressed="true"]:hover',
+    );
+    expect(fcCss).toContain('background: field');
+    expect(fcCss).toContain('color: fieldtext');
+
     // Clean View hides trigger pill cleanly.
     document.documentElement.classList.add('aw-clean');
     if (trigger) {

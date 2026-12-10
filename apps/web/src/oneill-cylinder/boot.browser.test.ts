@@ -201,6 +201,30 @@ describe('oneill-cylinder HUD v2 browser UI, WCAG 2.2 AA contrast & capture Esca
     expect(popover?.hidden).toBe(true);
     expect(document.activeElement).toBe(inspectBtn);
 
+    // CSSOM verifies @media (forced-colors: active) restores ButtonFace/ButtonText, Highlight focus, and matching :hover specificity (#3061).
+    const styleEl = document.getElementById('aw-oneill-cylinder-style') as HTMLStyleElement | null;
+    expect(styleEl?.sheet).not.toBeNull();
+    const fcRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+      (r) =>
+        typeof CSSMediaRule !== 'undefined' &&
+        r instanceof CSSMediaRule &&
+        r.conditionText.includes('forced-colors: active'),
+    ) as CSSMediaRule | undefined;
+    expect(fcRule).toBeDefined();
+    const fcCss = Array.from(fcRule?.cssRules ?? [])
+      .map((r) => r.cssText)
+      .join('\n')
+      .toLowerCase();
+    expect(fcCss).toContain('.aw-oneill-btn:hover:not(:disabled)');
+    expect(fcCss).toContain('.aw-oneill-action:hover:not(:disabled)');
+    expect(fcCss).toContain('.aw-oneill-action--accent:hover:not(:disabled)');
+    expect(fcCss).toContain('.aw-oneill-close:hover');
+    expect(fcCss).toContain('.aw-oneill-link:hover');
+    expect(fcCss).toContain('buttonface');
+    expect(fcCss).toContain('buttontext');
+    expect(fcCss).toContain('highlight');
+    expect(fcCss).toContain('outline: 2px solid highlight');
+
     // Clean View hides both `.aw-oneill-pill` and `.aw-oneill-popover`.
     activeCtrl.setInspectorOpen(true);
     const hud = document.createElement('div');
