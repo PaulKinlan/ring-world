@@ -3,6 +3,7 @@ import {
   ACTIVITY_HABITAT_TYPES,
   type ActivityAuthorFilter,
   type ActivityHabitatType,
+  isValidActivityRingKey,
   MAX_ACTIVITY_LIMIT,
 } from './activity.ts';
 
@@ -113,7 +114,6 @@ options
   -h, --help       this text`;
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
 const VALID_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 /** Node.js `setTimeout` caps signed 32-bit delays at 2^31 - 1 ms (~24.8 days); larger values wrap to 1 ms. */
 export const MAX_INTERVAL_MS = 2_147_483_647;
@@ -269,7 +269,7 @@ export function parseArgs(
         break;
       case '--ring': {
         const ringVal = value(a).trim();
-        if (!VALID_RING_KEY_RE.test(ringVal)) {
+        if (!isValidActivityRingKey(ringVal)) {
           throw new ArgError(`--ring: invalid ring key "${ringVal}"`);
         }
         args.ring = ringVal;
