@@ -66,5 +66,5 @@ Source-map audit of `frame-yield-*.js`:
 - `pnpm --filter @arcward/collector build`: PASS (`collector dry-run build passed`).
 - `pnpm --filter @arcward/web build`: PASS (`built in 1.5s`, `0` new warnings).
 - `pnpm --filter @arcward/web exec vitest run --project node src/skeleton/bundle-diet.test.ts`: PASS (`4/4` tests in `13 ms`).
-- `pnpm check --browser=none --no-shared-browser`: PASS (`19/19` repo checks, `59/59` Turbo tasks across all `20` affected workspace packages — `lint`, `typecheck`, `test:node`, `build`; `@arcward/web:test:node` `273/273` files / `1,550/1,550` tests, `@arcward/collector:test:node` `37/37` files / `291/291` tests).
-- Full `[chromium-slot]` `pnpm check`: pending `[chromium-slot]` turn (will record verbatim final SHA result below).
+- `pnpm check --browser=none --no-shared-browser`: **`pnpm check passed on bc97df16e in 80 s`** (`19/19` repo checks, `59/59` Turbo tasks across all `20` affected workspace packages — `lint`, `typecheck`, `test:node`, `@arcward/web` + `@arcward/collector` `build`).
+- Full uncached `[chromium-slot]` `pnpm check` (post-`70f345b3a` merge): **`pnpm check passed on 1e9d65848 in 74 s`** (`19/19` repo checks in `3.7 s`, `59/59` main Turbo tasks, and **`9/9` uncached browser suites (`0` cached) in `22.4 s`** covering `@arcward/{audio,detmath,input,noise,obs,ringspec,rng,sim,transport}`, incl. `@arcward/audio:test:browser` `14/14` / `32/32` and `@arcward/sim:test:browser` `1/1` / `3/3`).
