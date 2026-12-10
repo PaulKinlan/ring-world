@@ -26,10 +26,12 @@ html.aw-clean .aw-panel.aw-p-mobile-menu,
 body.aw-clean .aw-panel.aw-p-mobile-menu,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mobile-menu,
 .aw-ui.aw-clean .aw-panel.aw-p-mobile-menu,
+.aw-clean .aw-panel.aw-p-mobile-menu,
 html.aw-clean .aw-ui.aw-phone dialog.aw-sheet,
 body.aw-clean .aw-ui.aw-phone dialog.aw-sheet,
 body:has(.aw-ui.aw-clean) .aw-ui.aw-phone dialog.aw-sheet,
-.aw-ui.aw-clean.aw-phone dialog.aw-sheet {
+.aw-ui.aw-clean.aw-phone dialog.aw-sheet,
+.aw-clean .aw-ui.aw-phone dialog.aw-sheet {
   display: none;
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet,
@@ -174,19 +176,72 @@ type Quality = 'low' | 'high';
 
 /** The overlay's panel hotkeys (mount.ts) whose panels live in the sheet on a phone. */
 const SHEET_HOTKEYS: ReadonlySet<string> = new Set(['KeyM', 'KeyR', 'KeyT', 'KeyK']);
+const TYPING_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox', 'combobox']);
 
 function isTypingTarget(t: EventTarget | null): boolean {
   const el = t as HTMLElement | null;
-  if (!el?.tagName) return false;
-  if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
-  if (el.tagName !== 'INPUT') return false;
-  const type = (el as HTMLInputElement).type;
+  if (!el || typeof el !== 'object') return false;
+  if (el.isContentEditable) return true;
+  const ce = typeof el.getAttribute === 'function' ? el.getAttribute('contenteditable') : null;
+  if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+  const role = typeof el.getAttribute === 'function' ? el.getAttribute('role') : null;
+  if (role && TYPING_ROLES.has(role.trim().toLowerCase())) return true;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  if (!tag) return false;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag !== 'INPUT') return false;
+  const type = String((el as HTMLInputElement).type ?? '').toLowerCase();
   return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
 }
 
-function currentQuality(search: string): Quality | null {
-  const q = new URLSearchParams(search).get('q')?.trim().toLowerCase();
-  return q === 'low' || q === 'high' ? q : null;
+function hasOpenModal(doc: Document): boolean {
+  try {
+    if (typeof doc.querySelector !== 'function') return false;
+    return doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null;
+  } catch {
+    return false;
+  }
+}
+
+function isCleanViewActive(doc: Document, host: HTMLElement): boolean {
+  return Boolean(
+    host.classList?.contains('aw-clean') ||
+      doc.documentElement?.classList?.contains('aw-clean') ||
+      doc.body?.classList?.contains('aw-clean'),
+  );
+}
+
+export function currentQuality(search: string | null | undefined): Quality | null {
+  if (typeof search !== 'string' || !search) return null;
+  try {
+    const q = new URLSearchParams(search).get('q')?.trim().toLowerCase();
+    return q === 'low' || q === 'high' ? q : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds a safe same-origin relative navigation path with `?q=low|high` set.
+ * Rejects non-http(s) URLs and normalizes protocol-relative `//` pathnames to `/`.
+ */
+export function buildQualityNavigationPath(
+  href: string | null | undefined,
+  quality: Quality,
+): string | null {
+  if (quality !== 'low' && quality !== 'high') return null;
+  if (typeof href !== 'string' || !href) return null;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  url.searchParams.set('q', quality);
+  const rawPath = url.pathname.replace(/^\/{2,}/, '/');
+  const pathname = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  return `${pathname}${url.search}${url.hash}`;
 }
 
 const panel: Panel = {
@@ -256,11 +311,11 @@ const panel: Panel = {
         q === 'low' ? 'Low' : 'High',
       ) as HTMLButtonElement;
       b.addEventListener('click', () => {
-        const url = new URL(win.location.href);
-        url.searchParams.set('q', q);
-        const path = `${url.pathname}${url.search}${url.hash}`;
+        if (destroyed) return;
+        const path = buildQualityNavigationPath(win.location?.href, q);
+        if (!path) return;
         if (api.navigate) api.navigate(path);
-        else win.location.assign(path);
+        else win.location?.assign?.(path);
       });
       return b;
     });
@@ -279,7 +334,7 @@ const panel: Panel = {
       ),
     );
     const syncQuality = () => {
-      const q = currentQuality(win.location.search);
+      const q = currentQuality(win.location?.search);
       for (const b of qualityButtons) setAttr(b, 'aria-pressed', String(b.dataset.quality === q));
     };
 
@@ -359,6 +414,7 @@ const panel: Panel = {
     // Escape (unless a panel inside used it first, as the privacy card does) and the back
     // gesture close the sheet. Keys stop here, so the game never sees them.
     sheet.addEventListener('keydown', (e) => {
+      if (destroyed || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
         closeSheet();
@@ -368,7 +424,7 @@ const panel: Panel = {
     // open sheet, so keys still stop at the overlay instead of reaching the game.
     sheet.addEventListener('focusout', () => {
       queueMicrotask(() => {
-        if (!sheet.open) return;
+        if (destroyed || !sheet.open || !sheet.isConnected) return;
         const a = doc.activeElement;
         if (a === null || a === doc.body || !sheet.contains(a)) sheet.focus();
       });
@@ -376,21 +432,43 @@ const panel: Panel = {
     // The panel hotkeys (M, R, T, K) focus panels that now live in the sheet: open it
     // first (capture phase, before the overlay's own handler focuses the panel).
     const onHotkey = (e: KeyboardEvent) => {
-      if (!active || sheet.open || !SHEET_HOTKEYS.has(e.code)) return;
-      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (destroyed || !active || sheet.open || !SHEET_HOTKEYS.has(e.code)) return;
+      if (
+        e.defaultPrevented ||
+        e.repeat ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey
+      ) {
+        return;
+      }
       if (isTypingTarget(e.target)) return;
-      if (doc.querySelector('dialog[open]') || host.classList.contains('aw-clean')) return;
+      if (hasOpenModal(doc) || isCleanViewActive(doc, host)) return;
       openSheet();
     };
     doc.addEventListener('keydown', onHotkey, { capture: true });
     sheet.addEventListener('cancel', (e) => {
+      if (destroyed) return;
       e.preventDefault();
       closeSheet();
     });
     // A tap on the dimmed backdrop (outside the sheet's box) closes it too.
     sheet.addEventListener('click', (e) => {
-      if (e.target !== sheet) return;
+      if (destroyed || e.target !== sheet || typeof sheet.getBoundingClientRect !== 'function') {
+        return;
+      }
       const r = sheet.getBoundingClientRect();
+      if (
+        !Number.isFinite(r.left) ||
+        !Number.isFinite(r.right) ||
+        !Number.isFinite(r.top) ||
+        !Number.isFinite(r.bottom)
+      ) {
+        return;
+      }
       const inside =
         e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
       if (!inside) closeSheet();
