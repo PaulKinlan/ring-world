@@ -3,6 +3,7 @@ import { absS, type RingPos } from '@arcward/core';
 import { dayFractionAt } from '@arcward/light';
 import type { App } from '../app.ts';
 import { addressFromView } from '../world.ts';
+import { resolvePostcardOptionBStripLabel } from './compose.ts';
 import { mountPostcardOverlay } from './overlay.ts';
 import { createWorkerFrameCapture } from './worker-capture.ts';
 
@@ -76,6 +77,10 @@ export function attachPostcardCapture(app: App): () => void {
       if (!spec) {
         return { address: app.address, origin };
       }
+      const specGen =
+        typeof (spec as { generator?: unknown }).generator === 'string'
+          ? ((spec as { generator?: string }).generator as string)
+          : undefined;
       const live = app.readLiveView();
       if (live && isFinitePos(live.pos) && isFiniteLook(live.look) && lastView) {
         const view = {
@@ -83,17 +88,23 @@ export function attachPostcardCapture(app: App): () => void {
           look: [live.look[0], live.look[1]] as [number, number],
           timeS: lastView.timeS,
         };
+        const optionBStrip = resolvePostcardOptionBStripLabel(spec, view.pos);
         return {
           address: addressFromView(spec, app.address, view),
           ringClass: spec.ringClass,
+          ...(specGen ? { generator: specGen } : {}),
+          ...(optionBStrip ? { optionBStrip } : {}),
           dayFraction: dayFractionAt(spec, absS(view.pos), view.timeS),
           origin,
         };
       }
       if (lastView) {
+        const optionBStrip = resolvePostcardOptionBStripLabel(spec, lastView.pos);
         return {
           address: addressFromView(spec, app.address, lastView),
           ringClass: spec.ringClass,
+          ...(specGen ? { generator: specGen } : {}),
+          ...(optionBStrip ? { optionBStrip } : {}),
           dayFraction: dayFractionAt(spec, absS(lastView.pos), lastView.timeS),
           origin,
         };
@@ -101,6 +112,7 @@ export function attachPostcardCapture(app: App): () => void {
       return {
         address: app.address,
         ringClass: spec.ringClass,
+        ...(specGen ? { generator: specGen } : {}),
         dayFraction: app.address.t,
         origin,
       };
