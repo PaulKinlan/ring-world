@@ -12,6 +12,7 @@ import type {
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
+import type { QualityPreset } from './quality.ts';
 import type { RingKey, RingSpec } from './ring-spec.ts';
 import type { WaterKind } from './water.ts';
 import type { MaterialId, OverviewData, TileData } from './worldgen.ts';
@@ -31,6 +32,7 @@ export type RenderInit = M<
   {
     canvas: OffscreenCanvas;
     quality: Quality;
+    preset?: QualityPreset;
     flags: string[];
     dpr: number;
     snapshots: SnapshotBuffers;
@@ -81,7 +83,7 @@ export type MainToRender =
   | RenderInit
   | M<'resize', { width: number; height: number; dpr: number }>
   | M<'setRing', { spec: RingSpec }>
-  | M<'setQuality', { quality: Quality }>
+  | M<'setQuality', { quality: Quality; preset?: QualityPreset }>
   /** Switch `?flags=shader-debug` pass visualization mode or split position live (#265). */
   | M<'setShaderDebug', { mode: ShaderDebugMode; splitX?: number }>
   /** Request a 1×1 pixel depth/normal probe at normalized `[0, 1]` viewport coordinates (#265). */

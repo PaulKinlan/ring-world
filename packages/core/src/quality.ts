@@ -106,3 +106,122 @@ export const QUALITY_TIERS: Readonly<Record<QualityLevel, Readonly<QualityTierSe
     plants: 'high',
   },
 };
+
+/** Selectable four-tier quality presets (#4603, decision 2026-12-10-four-tier-quality-and-smart-default). */
+export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
+
+/** Ordered list of quality presets from lightest (`low`) to showcase maximum (`ultra`). */
+export const QUALITY_PRESETS: readonly QualityPreset[] = ['low', 'medium', 'high', 'ultra'];
+
+/** Runtime guard checking whether an unknown value is a valid `QualityPreset`. */
+export function isQualityPreset(value: unknown): value is QualityPreset {
+  return value === 'low' || value === 'medium' || value === 'high' || value === 'ultra';
+}
+
+/** Legacy 2-tier `Quality` backing each 4-tier `QualityPreset` for compatible bridges/passes. */
+export const QUALITY_PRESET_BASE: Readonly<Record<QualityPreset, Quality>> = {
+  low: 'low',
+  medium: 'low',
+  high: 'high',
+  ultra: 'high',
+};
+
+/** Maximum offscreen canvas DPR cap per `QualityPreset`. */
+export const QUALITY_PRESET_MAX_DPR: Readonly<Record<QualityPreset, number>> = {
+  low: 1.5,
+  medium: 1.5,
+  high: 2,
+  ultra: 2,
+};
+
+/** Full render-pass quality settings for each of the four selectable presets (#4603). */
+export const QUALITY_PRESET_SETTINGS: Readonly<
+  Record<QualityPreset, Readonly<QualityTierSettings>>
+> = {
+  low: QUALITY_TIERS.laptop,
+  medium: {
+    outputHeightPx: 1080,
+    internalScaleMin: 0.65,
+    internalScaleMax: 0.85,
+    taa: true,
+    aerialSlices: 24,
+    lightShafts: true,
+    cloudScale: 0.25,
+    cloudSteps: 48,
+    cloudLightSteps: 4,
+    cloudHistoryFrames: 16,
+    shadowCascades: 3,
+    shadowMapSize: 1024,
+    contactShadows: false,
+    gtao: false,
+    ssrOpaque: false,
+    reflectionScale: 0.5,
+    surfaceLayers: 3,
+    surfaceDetailMapSize: 1024,
+    plants: 'low',
+  },
+  high: QUALITY_TIERS.hero,
+  ultra: {
+    outputHeightPx: 2160,
+    internalScaleMin: 0.85,
+    internalScaleMax: 1,
+    taa: true,
+    aerialSlices: 32,
+    lightShafts: true,
+    cloudScale: 0.35,
+    cloudSteps: 128,
+    cloudLightSteps: 6,
+    cloudHistoryFrames: 12,
+    shadowCascades: 4,
+    shadowMapSize: 2048,
+    contactShadows: true,
+    gtao: true,
+    ssrOpaque: true,
+    reflectionScale: 1,
+    surfaceLayers: 4,
+    surfaceDetailMapSize: 2048,
+    plants: 'high',
+  },
+};
+
+/** Next lighter quality preset (`ultra -> high -> medium -> low -> null`), or `null` at `low` / invalid. */
+export function stepDownQualityPreset(preset: QualityPreset): QualityPreset | null {
+  switch (preset) {
+    case 'ultra':
+      return 'high';
+    case 'high':
+      return 'medium';
+    case 'medium':
+      return 'low';
+    case 'low':
+      return null;
+    default:
+      return null;
+  }
+}
+
+/** Next heavier quality preset (`low -> medium -> high -> ultra -> null`), or `null` at `ultra` / invalid. */
+export function stepUpQualityPreset(preset: QualityPreset): QualityPreset | null {
+  switch (preset) {
+    case 'low':
+      return 'medium';
+    case 'medium':
+      return 'high';
+    case 'high':
+      return 'ultra';
+    case 'ultra':
+      return null;
+    default:
+      return null;
+  }
+}
+
+/** Maps a legacy 2-tier `Quality` (`'low' | 'high'`) to its corresponding `QualityPreset`. */
+export function qualityPresetFromLegacy(quality: Quality): QualityPreset {
+  return quality === 'low' ? 'low' : 'high';
+}
+
+/** Resolves an optional `QualityPreset`, falling back cleanly to `qualityPresetFromLegacy(quality)`. */
+export function resolveQualityPreset(quality: Quality, preset?: QualityPreset): QualityPreset {
+  return isQualityPreset(preset) ? preset : qualityPresetFromLegacy(quality);
+}
