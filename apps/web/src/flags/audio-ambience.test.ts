@@ -2,6 +2,11 @@ import type { RingSpec } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
 
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
+
 const startAmbienceMock = vi.fn();
 const windStrengthMock = vi.fn((_h: number, _speedMps: number) => 0.5);
 

@@ -20,6 +20,11 @@ import { attachSignalCairns, shouldIgnoreCairnHotkey } from './boot.ts';
 import { attachSignalCairnsRenderBridge, type SignalCairnRenderInput } from './render-bridge.ts';
 import { type CairnStore, createCairnStore } from './store.ts';
 
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
+
 class FakeDoc extends EventTarget {
   querySelector(): null {
     return null;

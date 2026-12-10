@@ -7,7 +7,7 @@ import {
   RIM_ASCENDER_READY_EVENT,
   type RimAscenderHudDetail,
 } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import rimAscenderFlag, { RIM_ASCENDER_FLAG } from '../flags/rim-ascender.ts';
 import { allFlags } from '../skeleton/flags.ts';
@@ -22,6 +22,11 @@ import {
   shouldIgnoreRimAscenderHotkey,
   wrapRimAscenderAbsS,
 } from './boot.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function createStubHost() {
   const docListeners = new Map<string, Set<(ev: Event) => void>>();
@@ -163,10 +168,10 @@ function createStubHost() {
 }
 
 describe('?flags=rim-ascender live web bridge (Refs #173 Mechanic #3)', () => {
-  it('registers lazily without touching bare `/` defaults and cancels cleanly if stopped mid-load', async () => {
+  it('registers lazily as a core default-on flag (Wave 7) outside SKELETON_DEFAULT_FLAGS and cancels cleanly if stopped mid-load', async () => {
     expect(rimAscenderFlag.name).toBe(RIM_ASCENDER_FLAG);
     expect(rimAscenderFlag.task).toBe('sim-rim-ascender');
-    expect(rimAscenderFlag.defaultEnabled).toBeUndefined();
+    expect(rimAscenderFlag.defaultEnabled).toBe(true);
     expect(rimAscenderFlag.configure).toBeUndefined();
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(RIM_ASCENDER_FLAG);
     expect(allFlags().some((f) => f.name === RIM_ASCENDER_FLAG)).toBe(true);

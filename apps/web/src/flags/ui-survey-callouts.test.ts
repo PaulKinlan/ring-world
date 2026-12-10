@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { shouldIgnoreSurveyCalloutsHotkey } from '../survey-callouts/boot.ts';
 import surveyCalloutsFlag, { SURVEY_CALLOUTS_FLAG } from './ui-survey-callouts.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function fakeDoc(
   opts: { openDialog?: boolean; cleanRoot?: boolean; cleanUi?: boolean; activeTag?: string } = {},
