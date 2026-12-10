@@ -133,6 +133,7 @@ import {
   type AudioA11yPreferences,
   subscribeAudioA11yPreferences,
 } from '../audio/a11y-bridge.ts';
+import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import {
   claimDiscoveryMoment,
   createEarnedMomentTracker,
@@ -2971,35 +2972,39 @@ export function attachAudioDirector(
     return fired;
   };
 
-  const unlock = (): void => {
-    if (disposed) return;
+  const runUnlockAttempt = (): Promise<boolean> | boolean => {
+    if (disposed) return true;
+    const firstUnlock = !unlocked;
     unlocked = true;
-    removeGestureListeners();
-    void director.resume();
+    const resumePromise = director.resume();
     music.unlock();
-    ensureHabitatStarted();
-    ensureTraversalStarted();
-    ensureStormStarted();
-    ensureBiomeStarted();
-    ensureBeaconsStarted();
-    ensureWaterStarted();
-    ensureCylinderStarted();
-    ensureVolcanicStarted();
-    ensureGlacierStarted();
-    ensureDesertStarted();
-    ensureShelterStarted();
-    ensureBuildersGateStarted();
-    ensureMaglevStarted();
-    ensureSoaringWindStarted();
-    ensureExcavationStarted();
-    ensureCaveDripStarted();
-    ensureAuroraChoirStarted();
-    ensureTidalEstuaryStarted();
-    ensureRedwoodCanopyStarted();
-    ensureObsidianSteppeStarted();
-    ensureCoralLagoonStarted();
-    syncMusicMix();
-    emitStatus();
+    if (firstUnlock) {
+      ensureHabitatStarted();
+      ensureTraversalStarted();
+      ensureStormStarted();
+      ensureBiomeStarted();
+      ensureBeaconsStarted();
+      ensureWaterStarted();
+      ensureCylinderStarted();
+      ensureVolcanicStarted();
+      ensureGlacierStarted();
+      ensureDesertStarted();
+      ensureShelterStarted();
+      ensureBuildersGateStarted();
+      ensureMaglevStarted();
+      ensureSoaringWindStarted();
+      ensureExcavationStarted();
+      ensureCaveDripStarted();
+      ensureAuroraChoirStarted();
+      ensureTidalEstuaryStarted();
+      ensureRedwoodCanopyStarted();
+      ensureObsidianSteppeStarted();
+      ensureCoralLagoonStarted();
+      syncMusicMix();
+      emitStatus();
+    }
+    if (director.context === null) return true;
+    return resumePromise;
   };
 
   const setMuted = (muted: boolean): void => {
@@ -3023,17 +3028,19 @@ export function attachAudioDirector(
     return next;
   };
 
-  const onGesture = (): void => {
-    unlock();
+  const gestureUnlock = unlockAudioContextOnGesture(() => runUnlockAttempt(), {
+    target: win,
+    getContext: () => director.context,
+    isSettled: () => director.context === null || isAudioContextSettled(director.context),
+  });
+
+  const unlock = (): void => {
+    gestureUnlock.trigger();
   };
 
   const removeGestureListeners = (): void => {
-    safeCall(() => win?.removeEventListener?.('pointerdown', onGesture));
-    safeCall(() => win?.removeEventListener?.('keydown', onGesture));
+    gestureUnlock.dispose();
   };
-
-  win?.addEventListener?.('pointerdown', onGesture, { passive: true });
-  win?.addEventListener?.('keydown', onGesture, { passive: true });
 
   const onKeyDown = (ev: Event): void => {
     if (disposed) return;
