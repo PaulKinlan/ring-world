@@ -440,6 +440,7 @@ export class CraftPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const device = this.#device;
+    const layout = this.#layout;
     const framePipeline = this.#framePipeline;
     const trailPipeline = this.#trailPipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -447,6 +448,7 @@ export class CraftPass implements RenderPass {
     if (
       !ctx ||
       !device ||
+      !layout ||
       !framePipeline ||
       !trailPipeline ||
       !paramsBuffer ||
@@ -458,6 +460,21 @@ export class CraftPass implements RenderPass {
       !Number.isFinite(ctx.height) ||
       ctx.height <= 0
     ) {
+      this.#lastDrawnFrameVerts = 0;
+      this.#lastDrawnTrails = 0;
+      this.#lastCoalesced = false;
+      this.#lastExternalModelReplaced = false;
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const targets = hifiCtx.targets;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared && !shared.hasDepth && shared.encoder);
+    const canStandalone = Boolean(
+      ctx.colorView && typeof ctx.encoder.beginRenderPass === 'function',
+    );
+    if (!canCoalesce && !canStandalone) {
       this.#lastDrawnFrameVerts = 0;
       this.#lastDrawnTrails = 0;
       this.#lastCoalesced = false;
@@ -524,8 +541,6 @@ export class CraftPass implements RenderPass {
     }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'craft',
         layout,
@@ -543,9 +558,7 @@ export class CraftPass implements RenderPass {
     const activeTrailPipeline =
       trailCount > 0 ? this.#trailPipelineFor(device, trailCount, trailPipeline) : trailPipeline;
 
-    const targets = (ctx as HifiFrameContext).targets;
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && !shared.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -564,14 +577,6 @@ export class CraftPass implements RenderPass {
       this.#lastDrawnTrails = trailCount;
       this.#lastCoalesced = true;
       this.#lastExternalModelReplaced = externalModelReplaced;
-      return;
-    }
-
-    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.#lastDrawnFrameVerts = 0;
-      this.#lastDrawnTrails = 0;
-      this.#lastCoalesced = false;
-      this.#lastExternalModelReplaced = false;
       return;
     }
 

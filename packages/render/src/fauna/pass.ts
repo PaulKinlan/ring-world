@@ -332,6 +332,9 @@ export class FaunaPass implements RenderPass {
       try {
         ambient?.release();
       } catch {}
+      if (token === this.#initToken) {
+        this.#destroyed = true;
+      }
       throw err;
     }
   }
@@ -344,6 +347,8 @@ export class FaunaPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+
+    if (!ctx) return;
 
     const ring = this.#ring ?? ctx.ring;
     if (
@@ -359,6 +364,7 @@ export class FaunaPass implements RenderPass {
       !this.#ambient ||
       !ring ||
       !ctx.frameUniforms ||
+      !ctx.view ||
       !this.#batch ||
       this.#batch.count <= 0
     ) {
@@ -382,7 +388,13 @@ export class FaunaPass implements RenderPass {
     // open its own writable-depth pass (flushing the read-only shared pass) rather than binding
     // a depth-writing pipeline into a read-only-depth sharedColorPass.
     const coalesced = Boolean(shared?.hasDepth && shared.encoder && hifiCtx.prepassRan !== true);
-    if (!coalesced && (!ctx.encoder || !ctx.colorView || !ctx.depthView)) {
+    if (
+      !coalesced &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    ) {
       return;
     }
 
