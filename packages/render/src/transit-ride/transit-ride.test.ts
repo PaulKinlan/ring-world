@@ -582,4 +582,49 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     pass.destroy();
     expect(pass.usingF16).toBe(false);
   });
+
+  it('initializes without WebGPU globals and guards invalid standalone encoders before writeBuffer', async () => {
+    vi.unstubAllGlobals();
+    const { device, raw } = makeMockDevice({ hasF16: false });
+    const pass = new TransitRidePass();
+    await pass.init(device, debugRing());
+    pass.setRideTelemetry(sampleRide());
+
+    const baseCtx = {
+      frame: 1,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(raw.queue.writeBuffer).not.toHaveBeenCalled();
+
+    const draw = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(draw).toHaveBeenCalledWith(3);
+    pass.destroy();
+  });
 });

@@ -692,4 +692,69 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('initializes without WebGPU globals and guards invalid standalone encoders before writeBuffer', async () => {
+    const ring = debugRing();
+    const view = emptyViewState();
+    const writeBuffer = vi.fn();
+    const device = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label }) as unknown as GPURenderPipeline,
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new SystemSpacePass();
+    await pass.init(device, ring);
+    pass.setSystemState({
+      active: true,
+      blendAlpha: 1,
+      camStarPosM: [ring.radiusM * 1.8, 0, ring.radiusM * 0.65],
+      camForward: [-0.94, 0, -0.34],
+      camRight: [0, 1, 0],
+      camUp: [-0.34, 0, 0.94],
+    });
+
+    const baseCtx = {
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 0,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    const draw = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: {
+        encoder: {
+          setViewport() {},
+          setScissorRect() {},
+          setPipeline() {},
+          setBindGroup() {},
+          draw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(draw).toHaveBeenCalledWith(3);
+    pass.destroy();
+  });
 });

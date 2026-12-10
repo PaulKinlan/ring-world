@@ -49,6 +49,23 @@ export interface OverviewSkirtOptions {
 
 const SKIRT_WGSL = `${FRAME_UNIFORMS_WGSL}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
 
+// Numeric WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_INDEX = 0x10;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_TEX_COPY_DST = 0x02;
+const GPU_TEX_BINDING = 0x04;
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
+}
+
 /** Forward-cone probe rings (m) for zero-allocation resident terrain occlusion sampling. */
 const TERRAIN_PROBE_RADII_M = [500, 1500, 4000, 8000, 14000] as const;
 /** Forward-cone yaw offsets (rad) so frustum-culled rear tiles never collapse coverage probes. */
@@ -278,34 +295,33 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.destroy();
     this.#initToken++;
     this.#destroyed = false;
-    this.#device = device;
     try {
       this.#layout = device.createBindGroupLayout({
         label: 'horizon-skirt layout',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 4,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             sampler: { type: 'filtering' },
           },
         ],
@@ -390,7 +406,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#uniformBuffer = device.createBuffer({
         label: 'horizon-skirt uniforms',
         size: SKIRT_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
       this.#sampler = device.createSampler({
         label: 'horizon-skirt sampler',
@@ -400,25 +416,24 @@ export class OverviewSkirtPass implements FrameHookPass {
         minFilter: 'linear',
         mipmapFilter: 'linear',
       });
-      if (typeof GPUBufferUsage !== 'undefined' && typeof GPUBufferUsage.INDEX === 'number') {
-        const indices = buildSkirtIndices();
-        const indexBuffer = device.createBuffer({
-          label: 'horizon-skirt indices',
-          size: indices.byteLength,
-          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-          mappedAtCreation: true,
-        });
-        if (
-          typeof indexBuffer.getMappedRange === 'function' &&
-          typeof indexBuffer.unmap === 'function'
-        ) {
-          new Uint16Array(indexBuffer.getMappedRange()).set(indices);
-          indexBuffer.unmap();
-        } else {
-          device.queue.writeBuffer(indexBuffer, 0, indices as Uint16Array<ArrayBuffer>);
-        }
-        this.#indexBuffer = indexBuffer;
+      const indices = buildSkirtIndices();
+      const indexBuffer = device.createBuffer({
+        label: 'horizon-skirt indices',
+        size: indices.byteLength,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
+        mappedAtCreation: true,
+      });
+      if (
+        typeof indexBuffer.getMappedRange === 'function' &&
+        typeof indexBuffer.unmap === 'function'
+      ) {
+        new Uint16Array(indexBuffer.getMappedRange()).set(indices);
+        indexBuffer.unmap();
+      } else {
+        device.queue.writeBuffer(indexBuffer, 0, indices as Uint16Array<ArrayBuffer>);
       }
+      this.#indexBuffer = indexBuffer;
+      this.#device = device;
     } catch (err) {
       this.destroy();
       throw err;
@@ -470,7 +485,7 @@ export class OverviewSkirtPass implements FrameHookPass {
         size: { width: band.width, height: band.height },
         mipLevelCount: mipCount,
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       let nextHeightsTex: GPUTexture | undefined;
       let nextAlbedoView: GPUTextureView;
@@ -480,21 +495,13 @@ export class OverviewSkirtPass implements FrameHookPass {
           label: 'horizon-skirt overview heights',
           size: { width: band.width, height: band.height },
           format: 'r16float',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
         });
         nextAlbedoView = nextAlbedoTex.createView();
         nextHeightsView = nextHeightsTex.createView();
       } catch (err) {
-        try {
-          nextHeightsTex?.destroy();
-        } catch {
-          // Ignore secondary cleanup error during resize failure.
-        }
-        try {
-          nextAlbedoTex.destroy();
-        } catch {
-          // Ignore secondary cleanup error during resize failure.
-        }
+        safeDestroy(nextHeightsTex);
+        safeDestroy(nextAlbedoTex);
         throw err;
       }
       const prevAlbedo = this.#albedoTex;
@@ -602,6 +609,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       !heightsView ||
       !ring ||
       !view ||
+      !ctx.frameUniforms ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
       !(ring.widthM > 0) ||
@@ -870,6 +878,20 @@ export class OverviewSkirtPass implements FrameHookPass {
     const pipeline = this.#pipeline;
     if (!pipeline || !ctx) return;
     const hifiCtx = ctx as HifiFrameContext;
+    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
+    // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(useEqual && shared?.hasDepth && shared.encoder);
+    if (
+      !canCoalesce &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    ) {
+      return;
+    }
+
     const seq = hifiCtx.frameSeq;
     const reusedPrepass =
       this.#preparedReady &&
@@ -887,7 +909,6 @@ export class OverviewSkirtPass implements FrameHookPass {
     }
     if (!this.#bindGroup || !this.#device) return;
 
-    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
     const hasAir = (this.#uniformData[15] ?? 0) > 0.5;
     const activePipeline = this.#colorPipelineFor(
       this.#device,
@@ -898,9 +919,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       useEqual,
     );
 
-    // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
-    const shared = hifiCtx.sharedColorPass;
-    if (useEqual && shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -992,26 +1011,10 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#layout = null;
     this.#sampler = null;
     this.#device = null;
-    try {
-      uniformBuffer?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      indexBuffer?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      albedoTex?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      heightsTex?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
+    safeDestroy(uniformBuffer);
+    safeDestroy(indexBuffer);
+    safeDestroy(albedoTex);
+    safeDestroy(heightsTex);
   }
 }
 
