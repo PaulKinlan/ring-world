@@ -11,6 +11,7 @@ import {
   VALLEY_MIST_SCALE_H_M,
   type ValleyMistDebugOverride,
 } from './types.ts';
+import { getValleyMistWasmKernel, VALLEY_MIST_WASM_UNIFORM_FLOATS } from './wasm/index.ts';
 
 const COORD_WRAP_M = 4_096;
 
@@ -39,6 +40,19 @@ function smoothstepVM(lo: number, hi: number, x: number): number {
  * Remains finite even at extreme tile indices (`ts0 = 1e305`) where `absS(pos)` overflows.
  */
 export function wrapValleyMistAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos) return 0;
+  const k = getValleyMistWasmKernel();
+  if (k) {
+    return k.exports.wrapMistAbsS(pos.ts0, pos.s, circumferenceM, TILE_BASE_M);
+  }
+  return wrapValleyMistAbsSTs(pos, circumferenceM);
+}
+
+/** Pure TypeScript reference implementation of `wrapValleyMistAbsS` for parity tests & fallback. */
+export function wrapValleyMistAbsSTs(
   pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   circumferenceM: number,
 ): number {
@@ -81,6 +95,27 @@ export function wrapValleyMistAbsS(
  * Peaks gracefully at golden dawn & cool blue-hour dusk, settling to gentle twilight mist at night.
  */
 export function computeValleyMistStrength(
+  sunDirZ: number,
+  sunVis: number,
+  skyLight: number,
+  atmosDensity: number,
+): number {
+  const k = getValleyMistWasmKernel();
+  if (k) {
+    return k.exports.computeMistStrength(
+      sunDirZ,
+      sunVis,
+      skyLight,
+      atmosDensity,
+      VALLEY_MIST_MIN_AIR_DENSITY,
+      VALLEY_MIST_MAX_SUN_Z,
+    );
+  }
+  return computeValleyMistStrengthTs(sunDirZ, sunVis, skyLight, atmosDensity);
+}
+
+/** Pure TypeScript reference implementation of `computeValleyMistStrength` for parity tests & fallback. */
+export function computeValleyMistStrengthTs(
   sunDirZ: number,
   sunVis: number,
   skyLight: number,
@@ -195,6 +230,42 @@ export interface ValleyMistUniformInput {
 
 /** Packs 6 x vec4<f32> (96 bytes) into `out` with zero heap allocations and non-finite sanitization. */
 export function packValleyMistUniforms(out: Float32Array, p: ValleyMistUniformInput): void {
+  const k = out.length >= VALLEY_MIST_WASM_UNIFORM_FLOATS ? getValleyMistWasmKernel() : null;
+  if (k) {
+    const pf = k.paramsF64;
+    pf[0] = p.camAbsS;
+    pf[1] = p.camU;
+    pf[2] = p.camH;
+    pf[3] = p.animTimeS;
+    pf[4] = p.mistStrength;
+    pf[5] = p.sunDir?.[0] ?? Number.NaN;
+    pf[6] = p.sunDir?.[1] ?? Number.NaN;
+    pf[7] = p.sunDir?.[2] ?? Number.NaN;
+    pf[8] = p.sunVis;
+    pf[9] = p.starRGB?.[0] ?? Number.NaN;
+    pf[10] = p.starRGB?.[1] ?? Number.NaN;
+    pf[11] = p.starRGB?.[2] ?? Number.NaN;
+    pf[12] = p.warmth;
+    pf[13] = p.tintRGB?.[0] ?? Number.NaN;
+    pf[14] = p.tintRGB?.[1] ?? Number.NaN;
+    pf[15] = p.tintRGB?.[2] ?? Number.NaN;
+    pf[16] = p.skyLight;
+    pf[17] = p.windS;
+    pf[18] = p.windU;
+    pf[19] = p.radiusM;
+    pf[20] = VALLEY_MIST_CEILING_M;
+    pf[21] = 1 / VALLEY_MIST_SCALE_H_M;
+    pf[22] = VALLEY_MIST_MAX_ALPHA;
+    pf[23] = p.reducedMotion ? 1 : 0;
+    k.exports.packMistUniforms();
+    out.set(k.outF32, 0);
+    return;
+  }
+  packValleyMistUniformsTs(out, p);
+}
+
+/** Pure TypeScript reference implementation of `packValleyMistUniforms` for parity tests & fallback. */
+export function packValleyMistUniformsTs(out: Float32Array, p: ValleyMistUniformInput): void {
   const wrappedS = Number.isFinite(p.camAbsS) ? zeroNorm(floorMod(p.camAbsS, COORD_WRAP_M)) : 0;
   const wrappedU = Number.isFinite(p.camU) ? zeroNorm(floorMod(p.camU, COORD_WRAP_M)) : 0;
   const camH = zeroNorm(finiteOr(p.camH, 0));

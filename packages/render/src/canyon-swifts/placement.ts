@@ -11,6 +11,13 @@
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  CANYON_SWIFTS_WASM_F64_STRIDE,
+  CANYON_SWIFTS_WASM_MAX_OUT,
+  CANYON_SWIFTS_WASM_MAX_RECORDS,
+  type CanyonSwiftsWasmKernel,
+  getCanyonSwiftsWasmKernel,
+} from './wasm/index.ts';
 
 /** Feature flag gating wheeling cliff, karst-spire & canyon swift flocks. */
 export const CANYON_SWIFTS_FLAG = 'canyon-swifts';
@@ -400,6 +407,84 @@ export function resolveCanyonSwiftsAglM(
   return camHM - scratch.cacheCamGroundH;
 }
 
+interface SwiftWasmBacking {
+  snapshotF64: Float64Array;
+  recordCount: number;
+  dirty: boolean;
+}
+
+const swiftBackings = new WeakMap<CanyonSwiftsScratch, SwiftWasmBacking>();
+let activeSwiftOwner: CanyonSwiftsScratch | null = null;
+let activeSwiftKernel: CanyonSwiftsWasmKernel | null = null;
+
+function getSwiftBacking(scratch: CanyonSwiftsScratch): SwiftWasmBacking {
+  let b = swiftBackings.get(scratch);
+  if (!b) {
+    b = {
+      snapshotF64: new Float64Array(MAX_CACHED_SWIFTS * CANYON_SWIFTS_WASM_F64_STRIDE),
+      recordCount: 0,
+      dirty: true,
+    };
+    swiftBackings.set(scratch, b);
+  }
+  return b;
+}
+
+function markSwiftsDirty(scratch: CanyonSwiftsScratch, count: number): void {
+  const b = getSwiftBacking(scratch);
+  b.recordCount = count;
+  b.dirty = true;
+}
+
+function snapshotSwiftsToFlat(
+  scratch: CanyonSwiftsScratch,
+  count: number,
+  dst: Float64Array,
+): void {
+  for (let i = 0; i < count; i++) {
+    const rec = scratch.records[i];
+    if (!rec) break;
+    const base = i * CANYON_SWIFTS_WASM_F64_STRIDE;
+    dst[base + 0] = rec.absS;
+    dst[base + 1] = rec.u;
+    dst[base + 2] = rec.altHM;
+    dst[base + 3] = rec.orbitRadiusM;
+    dst[base + 4] = rec.wallTanS;
+    dst[base + 5] = rec.wallTanU;
+    dst[base + 6] = rec.wingspanM;
+    dst[base + 7] = rec.phase;
+    dst[base + 8] = rec.circuitMode;
+    dst[base + 9] = rec.speedDir;
+    dst[base + 10] = rec.variant;
+    dst[base + 11] = 0;
+  }
+}
+
+function ensureSwiftsResidentInWasm(
+  scratch: CanyonSwiftsScratch,
+  count: number,
+  k: CanyonSwiftsWasmKernel,
+): void {
+  const b = getSwiftBacking(scratch);
+  if (
+    activeSwiftOwner === scratch &&
+    activeSwiftKernel === k &&
+    !b.dirty &&
+    b.recordCount === count
+  ) {
+    return;
+  }
+  if (b.dirty || b.recordCount !== count) {
+    snapshotSwiftsToFlat(scratch, count, b.snapshotF64);
+    b.recordCount = count;
+    b.dirty = false;
+  }
+  const srcSlice = b.snapshotF64.subarray(0, count * CANYON_SWIFTS_WASM_F64_STRIDE);
+  k.recordsF64.set(srcSlice);
+  activeSwiftOwner = scratch;
+  activeSwiftKernel = k;
+}
+
 /**
  * Probes steep cliff faces (`h >= 12 m`, `slope >= 0.42`) in the wrap-safe local cell window,
  * caches wheeling swift flock records, and packs up to `cap` visible instances into
@@ -414,6 +499,57 @@ export function packCanyonSwiftsInto(
   enabled: boolean,
   scratch: CanyonSwiftsScratch,
   heightSampler: CanyonSwiftsHeightSampler = defaultCanyonSwiftsHeightSampler,
+): PackCanyonSwiftsResult {
+  return packCanyonSwiftsImpl(
+    ring,
+    camAbsS,
+    camU,
+    camHM,
+    quality,
+    enabled,
+    scratch,
+    heightSampler,
+    true,
+  );
+}
+
+/**
+ * Pure TypeScript reference implementation of `packCanyonSwiftsInto` for parity tests
+ * and automatic runtime fallback when WebAssembly is unavailable.
+ */
+export function packCanyonSwiftsIntoTs(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  camHM: number,
+  quality: 'low' | 'high',
+  enabled: boolean,
+  scratch: CanyonSwiftsScratch,
+  heightSampler: CanyonSwiftsHeightSampler = defaultCanyonSwiftsHeightSampler,
+): PackCanyonSwiftsResult {
+  return packCanyonSwiftsImpl(
+    ring,
+    camAbsS,
+    camU,
+    camHM,
+    quality,
+    enabled,
+    scratch,
+    heightSampler,
+    false,
+  );
+}
+
+function packCanyonSwiftsImpl(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  camHM: number,
+  quality: 'low' | 'high',
+  enabled: boolean,
+  scratch: CanyonSwiftsScratch,
+  heightSampler: CanyonSwiftsHeightSampler,
+  allowWasm: boolean,
 ): PackCanyonSwiftsResult {
   const staticSkip = canyonSwiftsStaticSkipReason(ring, enabled);
   if (staticSkip !== 'none') {
@@ -576,6 +712,7 @@ export function packCanyonSwiftsInto(
         }
       }
     }
+    markSwiftsDirty(scratch, scratch.recordCount);
   }
 
   if (scratch.recordCount === 0) {
@@ -583,6 +720,34 @@ export function packCanyonSwiftsInto(
   }
 
   const maxR = CANYON_SWIFTS_MAX_RADIUS_M;
+  const cap = CANYON_SWIFTS_CAPS[quality];
+  const k =
+    allowWasm &&
+    scratch.recordCount <= CANYON_SWIFTS_WASM_MAX_RECORDS &&
+    cap <= CANYON_SWIFTS_WASM_MAX_OUT
+      ? getCanyonSwiftsWasmKernel()
+      : null;
+
+  if (k) {
+    ensureSwiftsResidentInWasm(scratch, scratch.recordCount, k);
+    const visibleCount = k.exports.filterAndPackSwifts(
+      scratch.recordCount,
+      camAbsS,
+      camU,
+      circumferenceM,
+      maxR,
+      cap,
+    );
+    if (visibleCount === 0) {
+      return setPackResult(scratch, 0, cacheHit, 'no-cliffs');
+    }
+    const slice = k.outSlices[visibleCount];
+    if (slice) {
+      scratch.packed.set(slice, 0);
+    }
+    return setPackResult(scratch, visibleCount, cacheHit, 'none');
+  }
+
   const maxRSq = maxR * maxR;
   let candidateCount = 0;
 
@@ -602,7 +767,6 @@ export function packCanyonSwiftsInto(
     return setPackResult(scratch, 0, cacheHit, 'no-cliffs');
   }
 
-  const cap = CANYON_SWIFTS_CAPS[quality];
   const visibleCount = Math.min(candidateCount, cap);
 
   // Partial selection sort for top `visibleCount` nearest swifts (zero heap allocations).

@@ -12,6 +12,7 @@ import {
   type ViewState,
 } from '@arcward/core';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
+import { CLOUD_VIRGA_WASM_MAX_SHAFTS, getCloudVirgaWasmKernel } from './wasm/index.ts';
 
 /** Feature flag gating distant rain-curtain virga & cloudburst shafts (`?flags=cloud-virga`). */
 export const CLOUD_VIRGA_FLAG = 'cloud-virga';
@@ -222,6 +223,29 @@ export function packCloudVirgaInto(
   out: Float32Array,
   opts: PackCloudVirgaOptions = {},
 ): number {
+  return packCloudVirgaImpl(ring, view, out, opts, true);
+}
+
+/**
+ * Pure TypeScript reference implementation of `packCloudVirgaInto` for parity tests
+ * and automatic runtime fallback when WebAssembly is unavailable.
+ */
+export function packCloudVirgaIntoTs(
+  ring: RingSpec,
+  view: Readonly<ViewState>,
+  out: Float32Array,
+  opts: PackCloudVirgaOptions = {},
+): number {
+  return packCloudVirgaImpl(ring, view, out, opts, false);
+}
+
+function packCloudVirgaImpl(
+  ring: RingSpec,
+  view: Readonly<ViewState>,
+  out: Float32Array,
+  opts: PackCloudVirgaOptions,
+  allowWasm: boolean,
+): number {
   const maxOut = Math.min(
     CLOUD_VIRGA_MAX_SHAFTS,
     Math.floor(out.length / CLOUD_VIRGA_INSTANCE_FLOATS),
@@ -282,8 +306,87 @@ export function packCloudVirgaInto(
   const radiusCellsS = Math.min(Math.floor(cellsAround * 0.5), Math.ceil(maxDistM / cellS) + 1);
   const radiusCellsU = Math.ceil(maxDistM / cellU) + 1;
 
-  // Keep a fixed small sorted selection (closest/strongest shafts within maxOut) with zero allocations:
-  // we iterate outward in concentric square rings so nearby horizon shafts fill `out` deterministically.
+  const k = allowWasm && maxOut <= CLOUD_VIRGA_WASM_MAX_SHAFTS ? getCloudVirgaWasmKernel() : null;
+  if (k) {
+    const pf64 = k.paramsF64;
+    const pi32 = k.paramsI32;
+    pf64[0] = camAbsS;
+    pf64[1] = camU;
+    pf64[2] = circM;
+    pf64[3] = radiusM;
+    pf64[4] = uLimit;
+    pf64[5] = cellS;
+    pf64[6] = cellU;
+    pf64[7] = minDistSq;
+    pf64[8] = maxDistSq;
+    pf64[9] = baseSpawnChance;
+    pf64[10] = airDensity;
+
+    pi32[0] = seed | 0;
+    pi32[1] = cellsAround;
+    pi32[2] = camCellS;
+    pi32[3] = camCellU;
+    pi32[4] = radiusCellsS;
+    pi32[5] = radiusCellsU;
+    pi32[6] = cloudVirgaOneillBandPairCount(ring);
+    pi32[7] = capped ? 1 : 0;
+
+    const count = k.exports.packCloudVirga(maxOut);
+    if (count > 0) {
+      const slice = k.outSlices[count];
+      if (slice) out.set(slice, 0);
+    }
+    return count;
+  }
+
+  return packCloudVirgaPreparedTs(
+    ring,
+    camAbsS,
+    camU,
+    circM,
+    radiusM,
+    uLimit,
+    cellS,
+    cellU,
+    cellsAround,
+    minDistSq,
+    maxDistSq,
+    airDensity,
+    baseSpawnChance,
+    seed,
+    camCellS,
+    camCellU,
+    radiusCellsS,
+    radiusCellsU,
+    capped,
+    maxOut,
+    out,
+  );
+}
+
+function packCloudVirgaPreparedTs(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  circM: number,
+  radiusM: number,
+  uLimit: number,
+  cellS: number,
+  cellU: number,
+  cellsAround: number,
+  minDistSq: number,
+  maxDistSq: number,
+  airDensity: number,
+  baseSpawnChance: number,
+  seed: number,
+  camCellS: number,
+  camCellU: number,
+  radiusCellsS: number,
+  radiusCellsU: number,
+  capped: boolean,
+  maxOut: number,
+  out: Float32Array,
+): number {
   const maxRing = Math.max(radiusCellsS, radiusCellsU);
   let count = 0;
 
