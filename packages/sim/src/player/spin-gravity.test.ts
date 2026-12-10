@@ -183,9 +183,15 @@ describe('rotating-frame spin gravity simulation', () => {
 
     // Jump upward from the floor: radial ascent (v_h > 0) produces spinward (+s) Coriolis acceleration.
     const jumpState = createCapsuleState({ ts0: 0, s: 100, u: 0, h: 0 }, C);
-    stepCapsule(jumpState, ground, C, 1, 0, 0, true, DT, { radiusM: R, omegaRadS: omega });
+    stepCapsule(jumpState, ground, C, 1, 0, 0, true, DT, undefined, undefined, {
+      radiusM: R,
+      omegaRadS: omega,
+    });
     for (let t = 0; t < 180; t++) {
-      stepCapsule(jumpState, ground, C, 1, 0, 0, false, DT, { radiusM: R, omegaRadS: omega });
+      stepCapsule(jumpState, ground, C, 1, 0, 0, false, DT, undefined, undefined, {
+        radiusM: R,
+        omegaRadS: omega,
+      });
       if (jumpState.grounded) break;
     }
     const jumpFoot = getFootPos(jumpState, C);
@@ -199,7 +205,10 @@ describe('rotating-frame spin gravity simulation', () => {
       state.velH = -20;
       const w = omega * mult;
       for (let t = 0; t < 60; t++) {
-        stepCapsule(state, ground, C, mult * mult, 0, 0, false, DT, { radiusM: R, omegaRadS: w });
+        stepCapsule(state, ground, C, mult * mult, 0, 0, false, DT, undefined, undefined, {
+          radiusM: R,
+          omegaRadS: w,
+        });
       }
       return deltaPosS({ ts0: 0, s: 100, u: 0, h: 0 }, getFootPos(state, C), C);
     }
@@ -219,10 +228,16 @@ describe('rotating-frame spin gravity simulation', () => {
 
     function apexAndEffectiveG(velS: number): { apexH: number; effG: number } {
       const state = createCapsuleState({ ts0: 0, s: 500, u: 0, h: 0 }, C);
-      stepCapsule(state, ground, C, 1, velS, 0, true, DT, { radiusM: R, omegaRadS: omega });
+      stepCapsule(state, ground, C, 1, velS, 0, true, DT, undefined, undefined, {
+        radiusM: R,
+        omegaRadS: omega,
+      });
       let apexH = state.localH;
       for (let t = 0; t < 240; t++) {
-        stepCapsule(state, ground, C, 1, 0, 0, false, DT, { radiusM: R, omegaRadS: omega });
+        stepCapsule(state, ground, C, 1, 0, 0, false, DT, undefined, undefined, {
+          radiusM: R,
+          omegaRadS: omega,
+        });
         const footH = getFootPos(state, C).h;
         if (footH > apexH) apexH = footH;
         if (state.grounded) break;
