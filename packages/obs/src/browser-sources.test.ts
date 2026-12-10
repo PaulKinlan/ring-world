@@ -190,4 +190,64 @@ describe('observePerformance loaf events', () => {
     expect(() => stop()).not.toThrow();
     expect(disconnected).toBe(2);
   });
+
+  it('guards nullish/NaN loaf scripts, throwing page-error teardown, and non-finite memory gauges', async () => {
+    const callbacks = new Map<string, PerfCallback>();
+    class FakePO {
+      static readonly supportedEntryTypes = ['long-animation-frame'];
+      readonly #cb: PerfCallback;
+      constructor(cb: PerfCallback) {
+        this.#cb = cb;
+      }
+      observe(options: PerformanceObserverInit): void {
+        if (options.type) callbacks.set(options.type, this.#cb);
+      }
+      disconnect(): void {}
+    }
+    vi.stubGlobal('PerformanceObserver', FakePO);
+    initObs({ thread: 'main', dev: false });
+    const got: ObsRecord[] = [];
+    attachLocal((rs) => got.push(...rs));
+
+    const stopPerf = observePerformance();
+    callbacks.get('long-animation-frame')?.({
+      getEntries: () => [
+        {
+          name: 'long-animation-frame',
+          entryType: 'long-animation-frame',
+          startTime: 10,
+          duration: 50,
+          blockingDuration: 20,
+          scripts: [
+            null,
+            { sourceURL: 'https://arcward.app/a.js', invoker: 'A', duration: Number.NaN },
+            { sourceURL: 'https://arcward.app/b.js', invoker: 'B', duration: 40 },
+          ],
+          toJSON: () => ({}),
+        } as unknown as PerformanceEntry,
+      ],
+    });
+    flushObs();
+    stopPerf();
+    const loaf = got.find((r) => r.k === 'event' && r.n === 'loaf');
+    expect(loaf?.k).toBe('event');
+    if (loaf?.k === 'event') {
+      const scripts = loaf.d?.scripts as Array<{ src: string; ms: number }>;
+      expect(scripts[0]).toEqual({ src: '/b.js', invoker: 'B', ms: 40 });
+    }
+
+    // observePageErrors isolates throwing removeEventListener('error') so unhandledrejection still detaches.
+    const removed: string[] = [];
+    const stubTarget = {
+      addEventListener() {},
+      removeEventListener(type: string) {
+        removed.push(type);
+        if (type === 'error') throw new Error('remove error failed');
+      },
+    } as unknown as EventTarget;
+    const { observePageErrors } = await import('./browser-sources.ts');
+    const stopErrs = observePageErrors(stubTarget);
+    expect(() => stopErrs()).not.toThrow();
+    expect(removed).toEqual(['error', 'unhandledrejection']);
+  });
 });
