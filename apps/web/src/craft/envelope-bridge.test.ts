@@ -1,0 +1,230 @@
+// Unit & performance tests for M2/M6 Web Craft Flight-Envelope Event Bridge & O'Neill
+// Option B Safe Touchdown Guard (#4872).
+import { absS, PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import {
+  createCraftController,
+  isWebCraftPosOverOptionBWindow,
+  resolveWebCraftOptionBBandPairs,
+} from './controller.ts';
+import {
+  createWebCraftEnvelopeDetail,
+  sampleWebCraftEnvelopeInto,
+  WEB_CRAFT_ONEILL_CEILING_FRAC,
+} from './envelope-bridge.ts';
+
+function createFakeCraftApp(initialSpec: RingSpec) {
+  let spec = initialSpec;
+  const simHandlers = new Map<string, Set<(msg: unknown) => void>>();
+  let ringListener: ((next: AppRingUpdate) => void) | undefined;
+
+  const app = {
+    get spec() {
+      return spec;
+    },
+    sim: {
+      on(type: string, fn: (msg: unknown) => void) {
+        let set = simHandlers.get(type);
+        if (!set) {
+          set = new Set();
+          simHandlers.set(type, set);
+        }
+        set.add(fn);
+        return () => {
+          set.delete(fn);
+        };
+      },
+      send: () => {},
+    },
+    render: { send: () => {} },
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 0, u: 0, h: 10 },
+      look: [0, 0] as [number, number],
+      mode: 'walk' as const,
+      timeS: 0,
+      fov: 1,
+      underwater: false,
+      inCave: false,
+    }),
+    onRingChange(fn: (next: AppRingUpdate) => void) {
+      ringListener = fn;
+      return () => {
+        ringListener = undefined;
+      };
+    },
+  } as unknown as App;
+
+  return {
+    app,
+    emitSim(type: string, msg: unknown) {
+      const set = simHandlers.get(type);
+      if (!set) return;
+      for (const fn of set) fn(msg);
+    },
+    triggerRingChange(nextSpec: RingSpec) {
+      spec = nextSpec;
+      ringListener?.({
+        spec: nextSpec,
+        address: { name: nextSpec.name } as unknown as AppRingUpdate['address'],
+        spawn: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+        fromClass: 'bishop',
+        toClass: 'bishop',
+        keepView: false,
+      });
+    },
+  };
+}
+
+describe("web-craft M2/M6 Flight-Envelope Event Bridge & O'Neill Safe Touchdown Guard (#4872)", () => {
+  it('streams aero -> stratosphere -> exosphere -> orbital-handoff telemetry and resets on ring swap & stop', async () => {
+    const base = ringSpecFromName('amber-hollow', { ringClass: 'bishop' }).spec;
+    const openRing: RingSpec = { ...base, gravityG: 1.0, rimWallHeightM: 50_000 };
+    const { app, emitSim, triggerRingChange } = createFakeCraftApp(openRing);
+    const ctrl = createCraftController(app);
+    expect(ctrl.getFlightEnvelope()).toBeNull();
+
+    const pushTelemetry = (h: number, speedMps: number) => {
+      emitSim('view', {
+        v: PROTOCOL_VERSION,
+        type: 'view',
+        mode: 'walk',
+        pos: { ts0: 1, s: 10, u: 0, h },
+        look: [0, 0],
+      });
+      emitSim('craft', {
+        v: PROTOCOL_VERSION,
+        type: 'craft',
+        tier: 'ship',
+        mounted: true,
+        speedMps,
+        velS: speedMps,
+        velU: 0,
+        velH: 0,
+        altAglM: h,
+        energy: 0.9,
+        boostActive: false,
+        overWater: false,
+        grounded: false,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      });
+    };
+
+    pushTelemetry(150, 120);
+    expect(ctrl.getFlightEnvelope()?.regime).toBe('surface-aero');
+    expect(ctrl.getFlightEnvelope()?.aeroAuthority).toBeGreaterThan(0.95);
+    expect(ctrl.getFlightEnvelope()?.orbitalHandoffReady).toBe(false);
+
+    pushTelemetry(15_000, 260);
+    expect(ctrl.getFlightEnvelope()?.regime).toBe('stratosphere-blend');
+
+    pushTelemetry(45_000, 520);
+    expect(ctrl.getFlightEnvelope()?.regime).toBe('orbital-handoff');
+    expect(ctrl.getFlightEnvelope()?.aeroAuthority).toBe(0);
+    expect(ctrl.getFlightEnvelope()?.rcsAuthority).toBe(1);
+    expect(ctrl.getFlightEnvelope()?.orbitalHandoffReady).toBe(true);
+
+    // Ring swap & stop clear envelope cleanly
+    triggerRingChange(ringSpecFromName('birch-hollow', { ringClass: 'bishop' }).spec);
+    expect(ctrl.getFlightEnvelope()).toBeNull();
+
+    pushTelemetry(200, 90);
+    expect(ctrl.getFlightEnvelope()).not.toBeNull();
+    ctrl.stop();
+    expect(ctrl.getFlightEnvelope()).toBeNull();
+
+    // Rule-9 zero-alloc hot-path budget (< 0.05 ms real / < 0.50 ms 10x CI cap)
+    const scratch = createWebCraftEnvelopeDetail();
+    const pos: RingPos = { ts0: 2, s: 10, u: 0, h: 12_000 };
+    const tel = {
+      tier: 'ship' as const,
+      mounted: true,
+      speedMps: 240,
+      altAglM: 12_000,
+      airDensity: 0.3,
+    };
+    const n = 2_000;
+    const budget = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          sampleWebCraftEnvelopeInto(openRing, pos, tel, scratch);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
+    const perCallMs = budget.normalisedMs / n;
+    console.log(
+      `[web-craft-envelope] sampleWebCraftEnvelopeInto=${(perCallMs * 1000).toFixed(3)}us/call (factor=${budget.runnerFactor.toFixed(2)}, budget=50us)`,
+    );
+    expect(perCallMs).toBeLessThan(0.5);
+  });
+
+  it("enforces O'Neill 0.85*R ceiling & Option B even bands=6 / odd bands=3 glass-bay landing guard", () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const oneillEven: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      gravityG: 1.0,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOdd: RingSpec = { ...oneillEven, bands: 3 };
+    const oneillOptionA: RingSpec = { ...oneillEven, bands: 1, generator: 'oneill-habitat-v1' };
+
+    expect(resolveWebCraftOptionBBandPairs(base)).toBe(0);
+    expect(resolveWebCraftOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveWebCraftOptionBBandPairs(oneillEven)).toBe(3);
+    expect(resolveWebCraftOptionBBandPairs(oneillOdd)).toBe(3);
+
+    const glassAbsS = oneillEven.circumferenceM * (0.72 / 3);
+    const glassPos: RingPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 45 };
+    const landAbsS = oneillEven.circumferenceM * (0.25 / 3);
+    const landPos: RingPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 0, h: 45 };
+    const out = createWebCraftEnvelopeDetail();
+    const tel = {
+      tier: 'flycycle' as const,
+      mounted: true,
+      speedMps: 40,
+      altAglM: 45,
+      airDensity: 1,
+    };
+
+    for (const cyl of [oneillEven, oneillOdd]) {
+      expect(isWebCraftPosOverOptionBWindow(cyl, glassPos)).toBe(true);
+      expect(isWebCraftPosOverOptionBWindow(cyl, landPos)).toBe(false);
+
+      sampleWebCraftEnvelopeInto(cyl, glassPos, tel, out);
+      expect(out.overOptionBWindow).toBe(true);
+      expect(out.landingSafe).toBe(false);
+      expect(out.landingWarning).toContain('glass bay');
+      expect(Math.abs(out.lateralNudgeSM)).toBeGreaterThan(500);
+      expect(isWebCraftPosOverOptionBWindow(cyl, out.safeTouchdownPos)).toBe(false);
+      const safePhase = ((absS(out.safeTouchdownPos) / cyl.circumferenceM) * 3) % 1;
+      expect(safePhase).toBeCloseTo(0.25, 2);
+
+      sampleWebCraftEnvelopeInto(cyl, landPos, tel, out);
+      expect(out.overOptionBWindow).toBe(false);
+      expect(out.landingSafe).toBe(true);
+      expect(out.landingWarning).toBeNull();
+
+      // Ceiling check > 0.85 * R
+      const highPos: RingPos = { ...landPos, h: cyl.radiusM * 0.92 };
+      sampleWebCraftEnvelopeInto(cyl, highPos, tel, out);
+      expect(out.ceilingExceeded).toBe(true);
+      expect(out.regime).toBe('oneill-axial-lowg');
+      expect(out.maxInteriorAltitudeM).toBeCloseTo(cyl.radiusM * WEB_CRAFT_ONEILL_CEILING_FRAC, 3);
+      expect(out.safeTouchdownPos.h).toBeCloseTo(cyl.radiusM * WEB_CRAFT_ONEILL_CEILING_FRAC, 3);
+    }
+  });
+});
