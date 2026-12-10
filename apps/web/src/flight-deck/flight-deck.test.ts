@@ -1,4 +1,4 @@
-import { type CraftTelemetry, fromAbsS, type RingSpec } from '@arcward/core';
+import { type CraftTelemetry, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
@@ -6,6 +6,7 @@ import flag, { FLIGHT_DECK_FLAG } from '../flags/flight-deck.ts';
 import { attachFlightDeck, shouldIgnoreFlightDeckHotkey } from './boot.ts';
 import {
   computeFlightDeckTelemetry,
+  type FlightDeckInput,
   formatCompassCardinal,
   formatSigned,
   getFlightProfileEnvelope,
@@ -964,5 +965,28 @@ describe('flight-deck hotkey guards, boot lifecycle & lazy flag (#736, #1844)', 
     expect(env.winRaw.activeRafCount()).toBe(1);
     handle.stop();
     expect(visListeners.size).toBe(0);
+
+    // 5. Nullish / array input, spec, craft, prevLook & safeFlightDeckDeltaS never throw or leak arrays.
+    const tNull = computeFlightDeckTelemetry(null as unknown as FlightDeckInput);
+    expect(Number.isFinite(tNull.speedMps)).toBe(true);
+    expect(tNull.profile).toBe('flycycle');
+    const tArrays = computeFlightDeckTelemetry({
+      spec: [] as unknown as RingSpec,
+      craft: [] as unknown as CraftTelemetry,
+      pos: [] as unknown as RingPos,
+      prevPos: [] as unknown as RingPos,
+      look: {} as unknown as readonly [number, number],
+      prevLook: {} as unknown as readonly [number, number],
+      dtS: 0.016,
+    });
+    expect(Number.isFinite(tArrays.speedMps)).toBe(true);
+    expect(tArrays.profile).toBe('flycycle');
+    expect(tArrays.airDensity).toBeGreaterThan(0);
+    expect(safeFlightDeckDeltaS([] as unknown as RingPos, [] as unknown as RingPos, 100_000)).toBe(
+      0,
+    );
+    expect(
+      safeFlightDeckDeltaS('bad' as unknown as RingPos, { ts0: 0, s: 10, u: 0, h: 0 }, 100_000),
+    ).toBe(0);
   });
 });

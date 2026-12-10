@@ -185,7 +185,18 @@ export function safeFlightDeckDeltaS(
   to: RingPos | null | undefined,
   circM: number,
 ): number {
-  if (!from || !to || !Number.isFinite(circM) || circM <= 0) return 0;
+  if (
+    !from ||
+    typeof from !== 'object' ||
+    Array.isArray(from) ||
+    !to ||
+    typeof to !== 'object' ||
+    Array.isArray(to) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return 0;
+  }
   const maxSafeTile = 1e11;
   if (
     Number.isFinite(from.ts0) &&
@@ -257,33 +268,39 @@ export function stepBoostCharge01(
  * using `@arcward/detmath` (`0` raw `Math.*`, `Date`, or `**`).
  */
 export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTelemetry {
+  const safeInput = input && typeof input === 'object' && !Array.isArray(input) ? input : undefined;
   const safeSpec =
-    input?.spec && typeof input.spec === 'object' && !Array.isArray(input.spec)
-      ? input.spec
+    safeInput?.spec && typeof safeInput.spec === 'object' && !Array.isArray(safeInput.spec)
+      ? safeInput.spec
       : undefined;
+  const safeCraft =
+    safeInput?.craft && typeof safeInput.craft === 'object' && !Array.isArray(safeInput.craft)
+      ? safeInput.craft
+      : null;
+  const safePrevLook = Array.isArray(safeInput?.prevLook) ? safeInput.prevLook : null;
   const circM = safeCircM(safeSpec);
   const radiusM = safeRadiusM(safeSpec, circM);
   const baseG = safeGravityG(safeSpec);
   const spinMps = safeSpinMps(safeSpec, baseG, radiusM);
   const omega = spinMps / radiusM;
   const profile: FlightDeckProfile = resolveSafeProfile(
-    input?.profile ?? (input?.craft ? profileFromCraftTier(input.craft.tier) : 'flycycle'),
+    safeInput?.profile ?? (safeCraft ? profileFromCraftTier(safeCraft.tier) : 'flycycle'),
   );
   const envelope = PROFILE_ENVELOPES[profile];
 
-  const curPos = safeRingPos(input?.pos, circM);
-  const dtS = finiteOr(input?.dtS, 0);
+  const curPos = safeRingPos(safeInput?.pos, circM);
+  const dtS = finiteOr(safeInput?.dtS, 0);
 
   let velS = 0;
   let velU = 0;
   let velH = 0;
-  if (input?.craft && typeof input.craft === 'object' && !Array.isArray(input.craft)) {
-    velS = finiteOr(input.craft.velS, 0);
-    velU = finiteOr(input.craft.velU, 0);
-    velH = finiteOr(input.craft.velH, 0);
-  } else if (input?.prevPos && dtS > 1e-4) {
-    const prevPos = safeRingPos(input.prevPos, circM);
-    const ds = safeFlightDeckDeltaS(input.prevPos, input.pos, circM);
+  if (safeCraft) {
+    velS = finiteOr(safeCraft.velS, 0);
+    velU = finiteOr(safeCraft.velU, 0);
+    velH = finiteOr(safeCraft.velH, 0);
+  } else if (safeInput?.prevPos && dtS > 1e-4) {
+    const prevPos = safeRingPos(safeInput.prevPos, circM);
+    const ds = safeFlightDeckDeltaS(safeInput.prevPos, safeInput.pos, circM);
     velS = ds / dtS;
     velU = (curPos.u - prevPos.u) / dtS;
     velH = (curPos.h - prevPos.h) / dtS;
@@ -291,30 +308,30 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
 
   const derivedSpeed = dhypot(dhypot(velS, velU), velH);
   const speedMps = normZero(
-    input.craft ? Math.max(0, finiteOr(input.craft.speedMps, derivedSpeed)) : derivedSpeed,
+    safeCraft ? Math.max(0, finiteOr(safeCraft.speedMps, derivedSpeed)) : derivedSpeed,
   );
   const speedKph = normZero(speedMps * 3.6);
 
   const altMslM = normZero(curPos.h);
   const altAglM = normZero(
-    input.craft ? finiteOr(input.craft.altAglM, Math.max(0, curPos.h)) : Math.max(0, curPos.h),
+    safeCraft ? finiteOr(safeCraft.altAglM, Math.max(0, curPos.h)) : Math.max(0, curPos.h),
   );
 
   // Atmospheric scale height H = H_0 * (g_0 / g) from docs/design/01-physics-and-scale.md
   const scaleHeightM = normZero(EARTH_SCALE_HEIGHT_M * (1 / baseG));
-  const atmoBaseDensity = clamp(finiteOr(input.spec?.atmosphere?.density, 1), 0, 4);
+  const atmoBaseDensity = clamp(finiteOr(safeSpec?.atmosphere?.density, 1), 0, 4);
   const computedDensity =
     atmoBaseDensity <= 0
       ? 0
       : clamp(atmoBaseDensity * dexp(-Math.max(0, altMslM) / Math.max(1, scaleHeightM)), 0, 4);
   const hasLiveCraftAir =
-    input.craft != null &&
-    (input.craft.mounted === true ||
-      input.craft.tier !== 'none' ||
-      (typeof input.craft.airDensity === 'number' && input.craft.airDensity > 0));
+    safeCraft != null &&
+    (safeCraft.mounted === true ||
+      safeCraft.tier !== 'none' ||
+      (typeof safeCraft.airDensity === 'number' && safeCraft.airDensity > 0));
   const airDensity = normZero(
     hasLiveCraftAir
-      ? clamp(finiteOr(input.craft?.airDensity, computedDensity), 0, 4)
+      ? clamp(finiteOr(safeCraft?.airDensity, computedDensity), 0, 4)
       : computedDensity,
   );
 
@@ -324,24 +341,24 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   );
   const mach = airDensity >= 0.005 && soundSpeedMps > 1 ? normZero(speedMps / soundSpeedMps) : null;
 
-  const lookArr = Array.isArray(input?.look) ? input.look : ([0, 0] as const);
+  const lookArr = Array.isArray(safeInput?.look) ? safeInput.look : ([0, 0] as const);
   const yawRad = finiteOr(lookArr[0], 0);
   const pitchRad = finiteOr(lookArr[1], 0);
   const headingDeg = normZero(floorMod(yawRad * RAD_TO_DEG, 360));
   const pitchDeg = normZero(clamp(pitchRad * RAD_TO_DEG, -89.9, 89.9));
 
   let bankDeg = 0;
-  if (input.craft) {
-    bankDeg = clamp(finiteOr(input.craft.rollRad, 0) * RAD_TO_DEG, -85, 85);
-  } else if (input.prevLook && dtS > 1e-4) {
-    const prevYaw = finiteOr(input.prevLook[0], yawRad);
+  if (safeCraft) {
+    bankDeg = clamp(finiteOr(safeCraft.rollRad, 0) * RAD_TO_DEG, -85, 85);
+  } else if (safePrevLook && dtS > 1e-4) {
+    const prevYaw = finiteOr(safePrevLook[0], yawRad);
     const yawRate = shortestAngleDiffRad(prevYaw, yawRad) / dtS;
     bankDeg = clamp(-yawRate * 14, -60, 60);
   }
   bankDeg = normZero(bankDeg);
 
-  const cylinderActive = isClosedCylinderPhysics(input.spec);
-  const micro = cylinderActive ? axialMicrogravityState(input.spec, altMslM) : null;
+  const cylinderActive = safeSpec ? isClosedCylinderPhysics(safeSpec) : false;
+  const micro = cylinderActive && safeSpec ? axialMicrogravityState(safeSpec, altMslM) : null;
   const isCylinder = Boolean(micro?.active);
   const cylinderAxisRadiusM = isCylinder
     ? normZero(Math.max(0, radiusM - Math.max(0, altMslM)))
@@ -352,13 +369,13 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   let coriolisSpinwardMps2: number;
   let coriolisTotalMps2: number;
   let computedEffG: number;
-  if (isCylinder) {
+  if (isCylinder && safeSpec) {
     // Closed O'Neill cylinder interior physics (#2219, #2505, #2566):
     // gravity tapers linearly with radial distance from the spin axis g(h) = g_rim * (R - h) / R,
     // modulated by spinward velocity shift, with exact right-handed cylinder Coriolis.
-    const effG = Math.max(0, effectiveGravityAt(input.spec, altMslM, velS) / EARTH_G0_MPS2);
+    const effG = Math.max(0, effectiveGravityAt(safeSpec, altMslM, velS) / EARTH_G0_MPS2);
     const cor = coriolisAcceleration(
-      input.spec,
+      safeSpec,
       { vs: velS, vu: velU, vh: velH },
       { comfortScale: 1 },
     );
@@ -375,14 +392,14 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
     computedEffG = Math.max(0, baseG + deltaCentrifugalG);
   }
   const effectiveG = normZero(
-    input.craft ? Math.max(0, finiteOr(input.craft.effectiveG, computedEffG)) : computedEffG,
+    safeCraft ? Math.max(0, finiteOr(safeCraft.effectiveG, computedEffG)) : computedEffG,
   );
 
   const boostCharge01 = normZero(
-    clamp(input.craft ? finiteOr(input.craft.energy, 1) : finiteOr(input.boostCharge01, 1), 0, 1),
+    clamp(safeCraft ? finiteOr(safeCraft.energy, 1) : finiteOr(safeInput?.boostCharge01, 1), 0, 1),
   );
   const boostChargePct = normZero(Math.round(boostCharge01 * 100));
-  const boostActive = Boolean(input.craft ? input.craft.boostActive : input.boosting);
+  const boostActive = Boolean(safeCraft ? safeCraft.boostActive : safeInput?.boosting);
 
   const inMicrogravity = isCylinder && effectiveG < 0.15;
 
@@ -402,7 +419,7 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
     altAglM > 8 &&
     speedMps > 0.25 &&
     speedMps < envelope.stallMps &&
-    !input.craft?.grounded
+    !safeCraft?.grounded
   ) {
     status = 'stall';
     statusLabel = 'LOW SPD / STALL';
