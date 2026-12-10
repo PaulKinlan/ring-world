@@ -28,11 +28,14 @@ export class CanvasOutput implements Output {
     this.#canvas = canvas;
     this.#context = context;
     this.format = format;
+    const texRenderAttachment =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+    const texCopySrc = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
     context.configure({
       device,
       format,
       alphaMode: 'opaque',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | (readable ? GPUTextureUsage.COPY_SRC : 0),
+      usage: texRenderAttachment | (readable ? texCopySrc : 0),
     });
   }
 
@@ -92,11 +95,14 @@ export class TextureOutput implements Output {
     this.height = h;
     const t = this.#texture;
     if (t && t.width === w && t.height === h) return t;
+    const texRenderAttachment =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+    const texCopySrc = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
     const next = this.#device.createTexture({
       label: 'output',
       size: { width: w, height: h },
       format: this.format,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      usage: texRenderAttachment | texCopySrc,
     });
     try {
       t?.destroy();

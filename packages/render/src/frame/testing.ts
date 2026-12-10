@@ -62,13 +62,16 @@ export async function captureFrame(
   let height = 0;
   let bytesPerRow = 0;
   let buffer: GPUBuffer | null = null;
+  const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+  const bufMapRead = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
+  const mapRead = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
   const remove = r.addPostToneMapHook((encoder, _view, texture) => {
     width = texture.width;
     height = texture.height;
     bytesPerRow = Math.ceil((width * 4) / 256) * 256;
     buffer = device.createBuffer({
       size: bytesPerRow * height,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      usage: bufCopyDst | bufMapRead,
     });
     encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, { width, height });
   });
@@ -79,23 +82,38 @@ export async function captureFrame(
   }
   const b = buffer as GPUBuffer | null;
   if (!b) throw new Error('frame did not run');
-  await b.mapAsync(GPUMapMode.READ);
-  const src = new Uint8Array(b.getMappedRange());
-  const rgba = new Uint8Array(width * height * 4);
-  const bgra = r.format.startsWith('bgra');
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = y * bytesPerRow + x * 4;
-      const o = (y * width + x) * 4;
-      rgba[o] = src[bgra ? i + 2 : i] ?? 0;
-      rgba[o + 1] = src[i + 1] ?? 0;
-      rgba[o + 2] = src[bgra ? i : i + 2] ?? 0;
-      rgba[o + 3] = src[i + 3] ?? 0;
+  let mapped = false;
+  try {
+    await b.mapAsync(mapRead);
+    mapped = true;
+    const src = new Uint8Array(b.getMappedRange());
+    const rgba = new Uint8Array(width * height * 4);
+    const bgra = r.format.startsWith('bgra');
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = y * bytesPerRow + x * 4;
+        const o = (y * width + x) * 4;
+        rgba[o] = src[bgra ? i + 2 : i] ?? 0;
+        rgba[o + 1] = src[i + 1] ?? 0;
+        rgba[o + 2] = src[bgra ? i : i + 2] ?? 0;
+        rgba[o + 3] = src[i + 3] ?? 0;
+      }
+    }
+    return { width, height, rgba };
+  } finally {
+    if (mapped) {
+      try {
+        b.unmap();
+      } catch {
+        // Buffer may already be unmapped or destroyed on device loss.
+      }
+    }
+    try {
+      b.destroy();
+    } catch {
+      // Buffer may already be destroyed on device loss.
     }
   }
-  b.unmap();
-  b.destroy();
-  return { width, height, rgba };
 }
 
 /**

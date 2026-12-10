@@ -195,13 +195,19 @@ class OverlayRenderer {
   #bindGroup: GPUBindGroup | null = null;
 
   constructor(device: GPUDevice, format: GPUTextureFormat) {
+    const stageFragment = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+    const bufUniform = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const texBinding =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+    const texCopyDst = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
     this.#layout = device.createBindGroupLayout({
       label: 'hifi-debug',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 0, visibility: stageFragment, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: stageFragment, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: stageFragment, texture: { sampleType: 'depth' } },
+        { binding: 3, visibility: stageFragment, sampler: { type: 'filtering' } },
       ],
     });
     const module = device.createShaderModule({
@@ -218,14 +224,14 @@ class OverlayRenderer {
     this.#paramsBuf = device.createBuffer({
       label: 'hifi-debug params',
       size: 16,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage: bufUniform | bufCopyDst,
     });
     this.#sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.#dummyColor = device.createTexture({
       label: 'hifi-debug dummy',
       size: { width: 1, height: 1 },
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage: texBinding | texCopyDst,
     });
     device.queue.writeTexture(
       { texture: this.#dummyColor },

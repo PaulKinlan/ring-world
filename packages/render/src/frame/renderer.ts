@@ -447,6 +447,9 @@ export class Renderer {
     let staging: GPUBuffer | null = null;
     let mapped = false;
     this.#capturing = true;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const bufMapRead = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
+    const mapRead = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
     const remove = this.addPostToneMapHook((encoder, _view, texture) => {
       width = texture.width;
       height = texture.height;
@@ -454,7 +457,7 @@ export class Renderer {
       staging = device.createBuffer({
         label: 'postcard-readback',
         size: bytesPerRow * height,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        usage: bufCopyDst | bufMapRead,
       });
       encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow }, { width, height });
     });
@@ -470,7 +473,7 @@ export class Renderer {
       }
       const buf = staging as GPUBuffer | null;
       if (!buf || width <= 0 || height <= 0) throw new Error('capture frame did not execute');
-      await buf.mapAsync(GPUMapMode.READ);
+      await buf.mapAsync(mapRead);
       mapped = true;
       if (this.#destroyed || this.#gpu?.device !== device) {
         throw new Error('renderer destroyed during frame capture');
@@ -900,10 +903,12 @@ export class Renderer {
         out = new TextureOutput(device, this.#width, this.#height);
       }
       const format = out.format;
+      const bufUniform = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+      const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
       uniformBuffer = device.createBuffer({
         label: 'frame uniforms',
         size: FRAME_UNIFORMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniform | bufCopyDst,
       });
       toneMap = gpuErrorScope(
         device,

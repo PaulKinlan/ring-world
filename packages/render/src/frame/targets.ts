@@ -56,24 +56,24 @@ export class SceneTargets {
     let nextDepth: GPUTexture | null = null;
     let nextColorView: GPUTextureView;
     let nextDepthView: GPUTextureView;
+    const texRenderAttachment =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+    const texBinding =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+    const texCopySrc = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+    const sceneUsage = texRenderAttachment | texBinding | texCopySrc;
     try {
       nextColor = device.createTexture({
         label: 'scene colour',
         size: { width: w, height: h },
         format: SCENE_COLOR_FORMAT,
-        usage:
-          GPUTextureUsage.RENDER_ATTACHMENT |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC,
+        usage: sceneUsage,
       });
       nextDepth = device.createTexture({
         label: 'scene depth',
         size: { width: w, height: h },
         format: SCENE_DEPTH_FORMAT,
-        usage:
-          GPUTextureUsage.RENDER_ATTACHMENT |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC,
+        usage: sceneUsage,
       });
       nextColorView = nextColor.createView();
       nextDepthView = nextDepth.createView();

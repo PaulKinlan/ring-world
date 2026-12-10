@@ -34,8 +34,19 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   let maxPx = dims - vec2<i32>(1);
   let px = clamp(vec2<i32>(pos.xy), vec2<i32>(0), maxPx);
   let hdr = textureLoad(scene, px, 0).rgb;
-  let exposure = select(1.0, min(frame.time.w, 65504.0), frame.time.w > 0.0);
-  var c = aces(min(max(hdr, vec3<f32>(0.0)) * exposure, vec3<f32>(65504.0)));
+  // Ordered comparisons keep NaN and +/-Inf finite under Apple Metal 3 -ffast-math.
+  let safeHdr = select(
+    select(vec3<f32>(0.0), vec3<f32>(65504.0), hdr > vec3<f32>(65504.0)),
+    hdr,
+    (hdr >= vec3<f32>(0.0)) & (hdr <= vec3<f32>(65504.0)),
+  );
+  let rawExp = frame.time.w;
+  let exposure = select(
+    select(1.0, 65504.0, rawExp > 65504.0),
+    rawExp,
+    rawExp > 0.0 && rawExp <= 65504.0,
+  );
+  var c = aces(min(safeHdr * exposure, vec3<f32>(65504.0)));
   if (SRGB_ENCODE) { c = srgb(c); }
   return vec4<f32>(c, 1.0);
 }
@@ -62,11 +73,12 @@ export class ToneMap {
   constructor(device: GPUDevice, canvasFormat: GPUTextureFormat, uniforms: GPUBuffer) {
     this.#device = device;
     this.#uniforms = uniforms;
+    const stageFragment = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
     this.#layout = device.createBindGroupLayout({
       label: 'tonemap',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 0, visibility: stageFragment, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: stageFragment, texture: { sampleType: 'float' } },
       ],
     });
     const module = device.createShaderModule({ label: 'tonemap', code: TONEMAP_WGSL });
@@ -112,8 +124,11 @@ export class ToneMap {
       pass.setBindGroup(0, bindGroup);
       pass.draw(3);
     } finally {
-      pass?.end();
-      this.#attachment.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#attachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 }
