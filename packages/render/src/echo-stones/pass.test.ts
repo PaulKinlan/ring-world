@@ -866,4 +866,77 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     pass.destroy();
     expect(pass.stats.lastUploadedBytes).toBe(0);
   });
+
+  it('expands shader-f16 varyings, Blinn-Phong/Fresnel, and exp2 pulse rings with IEEE binary16/FTZ parity and < 65504 bounds (#736)', () => {
+    const f16MinNormal = 6.103515625e-5;
+    const f16Max = 65504;
+    const f32ToF16 = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      const ax = Math.abs(x);
+      if (ax < f16MinNormal) return 0;
+      if (ax > f16Max) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      const exp = Math.floor(Math.log2(ax));
+      const scale = 2 ** (10 - exp);
+      return Math.round(x * scale) / scale;
+    };
+
+    expect(ECHO_STONES_SHADER_WGSL).toContain('alias es_v2 = vec2<f32>;');
+    expect(ECHO_STONES_SHADER_WGSL).toContain('alias es_v4 = vec4<f32>;');
+    expect(ECHO_STONES_SHADER_F16_WGSL).toContain('alias es_v2 = vec2<f16>;');
+    expect(ECHO_STONES_SHADER_F16_WGSL).toContain('alias es_v4 = vec4<f16>;');
+    expect(echoStonesBodyWgsl).toContain('worldNormal: es_v3');
+    expect(echoStonesBodyWgsl).toContain('emissive: es_v3');
+    expect(echoStonesBodyWgsl).toContain('specParams: es_v2');
+    expect(echoStonesBodyWgsl).toContain('ringParams: es_v4');
+    expect(echoStonesBodyWgsl).toContain('exp2(-min(d1 * d1 * es_f(1.44269504), es_f(40.0)))');
+    expect(echoStonesBodyWgsl).not.toMatch(/\bexp\s*\(/);
+    expect(ECHO_STONES_SHADER_WGSL).not.toMatch(/\b\d+\.\d+h\b/);
+    expect(ECHO_STONES_SHADER_F16_WGSL).not.toMatch(/\b\d+\.\d+h\b/);
+
+    // Worst-case intermediates under hue-preserving <= 64 clamp stay strictly << 65504.
+    const maxDirect = 64 * 64 * 1.85;
+    const maxHemi = 64 * (64 * 0.28) * 2.0;
+    const maxSpecRim = 64 * (0.35 + 0.22);
+    const maxPulseArg = (1.0 * 18.0) ** 2 * Math.LOG2E;
+    const maxPulseGlow = 64 * 64;
+    expect(maxDirect + maxHemi + maxSpecRim + 64).toBeLessThan(f16Max);
+    expect(maxPulseArg).toBeLessThan(f16Max);
+    expect(maxPulseGlow).toBeLessThan(f16Max);
+
+    // IEEE binary16 + FTZ parity for Blinn-Phong specular + Fresnel rim + exp2 harmonic ring bands.
+    let maxSpecRimDiff = 0;
+    let maxPulseDiff = 0;
+    for (let i = 0; i <= 40; i++) {
+      const t = i / 40;
+      const ndoth = t;
+      const ndh8_32 = ndoth ** 8;
+      const ndh32_32 = ndoth ** 32;
+      const spec32 = (ndh8_32 * 0.4 + ndh32_32 * 0.6) * 0.3;
+      const rim32 = (1 - t) ** 3 * 0.22;
+
+      const nh = f32ToF16(ndoth);
+      const nh2 = f32ToF16(nh * nh);
+      const nh4 = f32ToF16(nh2 * nh2);
+      const nh8 = f32ToF16(nh4 * nh4);
+      const nh16 = f32ToF16(nh8 * nh8);
+      const nh32 = f32ToF16(nh16 * nh16);
+      const spec16 = f32ToF16(
+        f32ToF16(f32ToF16(nh8 * f32ToF16(0.4)) + f32ToF16(nh32 * f32ToF16(0.6))) * f32ToF16(0.3),
+      );
+      const f1 = f32ToF16(1 - f32ToF16(t));
+      const rim16 = f32ToF16(f32ToF16(f32ToF16(f1 * f1) * f1) * f32ToF16(0.22));
+      maxSpecRimDiff = Math.max(maxSpecRimDiff, Math.abs(spec32 + rim32 - (spec16 + rim16)));
+
+      const r = t * 0.99;
+      const d1_32 = (r - 0.52) * 18.0;
+      const b1_32 = Math.exp(-(d1_32 * d1_32)) * 0.85;
+      const rH = f32ToF16(r);
+      const d1H = f32ToF16(f32ToF16(rH - f32ToF16(0.52)) * f32ToF16(18.0));
+      const argH = Math.min(f32ToF16(f32ToF16(d1H * d1H) * f32ToF16(Math.LOG2E)), 40);
+      const b1_16 = f32ToF16(f32ToF16(2 ** -argH) * f32ToF16(0.85));
+      maxPulseDiff = Math.max(maxPulseDiff, Math.abs(b1_32 - b1_16));
+    }
+    expect(maxSpecRimDiff).toBeLessThan(0.005);
+    expect(maxPulseDiff).toBeLessThan(0.005);
+  });
 });

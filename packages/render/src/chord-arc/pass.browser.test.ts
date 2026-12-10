@@ -128,6 +128,7 @@ describe('ChordArcPass (WebGPU, ?flags=chord-arc)', () => {
     expect(await gpuDevice.popErrorScope()).toBeNull();
 
     expect(pass.lastActive).toBe(true);
+    expect(pass.usingF16).toBe(gpuDevice.features.has('shader-f16'));
     expect(pass.lastUsedF16).toBe(pass.usingF16);
     expect(pass.lastSegmentCount).toBe(31);
     expect(pass.lastInstanceCount).toBe(33); // 31 ribbon segments + 1 apex + 1 target ring
