@@ -30,11 +30,13 @@ import {
   GENERATOR_CURATED_SPOTS,
   getFastTravelGeneratorMeta,
   guardOneillWarpTarget,
+  hasCuratedFastTravelGenerator,
   isWindowStripAt,
   loadFastTravelBookmarks,
   parseFastTravelImport,
   pushWarpHistory,
   removeFastTravelBookmark,
+  resolveOneillBandPairs,
   resolveOptionBStripCount,
   saveFastTravelBookmarks,
   scanScenicDestinations,
@@ -1374,5 +1376,80 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     // Clean View body.aw-clean & forced-colors disabled GrayText parity
     expect(FAST_TRAVEL_CSS).toContain('body.aw-clean .aw-ft-host');
     expect(FAST_TRAVEL_CSS).toContain('color: GrayText;');
+  });
+
+  it('supports Fast Travel v6: 26/26 live worldgen catalog & curated spots with Object.hasOwn safety, defaulted Option B 3L+3W warp guard, Live-Presence yields & mobile clamp CSS', () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    for (const g of live) {
+      expect(hasCuratedFastTravelGenerator(g.id)).toBe(true);
+      expect(Object.hasOwn(GENERATOR_CURATED_SPOTS, g.id)).toBe(true);
+      expect(GENERATOR_CURATED_SPOTS[g.id]).toHaveLength(3);
+      expect(getFastTravelGeneratorMeta(g.id.toUpperCase()).id).toBe(g.id);
+    }
+
+    // Prototype keys never crash buildGeneratorCuratedDestinations or leak Object.prototype methods.
+    const origin = { ts0: 26, s: 0, u: 0, h: 40 };
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedFastTravelGenerator(protoKey)).toBe(false);
+      const fallbackSpots = buildGeneratorCuratedDestinations(
+        makeSpec({ generator: protoKey }),
+        origin,
+        () => 25,
+      );
+      expect(fallbackSpots).toHaveLength(3);
+    }
+
+    // Defaulted Option B: omitted or NaN bands on ends === 'caps' + oneill-banded-v1 -> 3L+3W (6 strips).
+    const defaultedOptionB = makeSpec({
+      name: 'island-three-default',
+      ends: 'caps',
+      bands: undefined,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    });
+    const nanOptionB = makeSpec({
+      ...defaultedOptionB,
+      bands: Number.NaN,
+      generator: 'ONEILL-BANDED-V1',
+    });
+    const explicitOptionA = makeSpec({
+      ...defaultedOptionB,
+      bands: 1,
+    });
+    const openBanded = makeSpec({
+      ends: 'rim',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    });
+
+    expect(resolveOneillBandPairs(defaultedOptionB)).toBe(3);
+    expect(resolveOptionBStripCount(defaultedOptionB)).toBe(6);
+    expect(resolveOneillBandPairs(nanOptionB)).toBe(3);
+    expect(resolveOneillBandPairs(explicitOptionA)).toBe(0);
+    expect(resolveOneillBandPairs(openBanded)).toBe(0);
+
+    const windowS = defaultedOptionB.circumferenceM * (0.72 / 3);
+    const windowPos = { ts0: Math.floor(windowS / 64), s: windowS % 64, u: 0, h: 25 };
+    const guarded = guardOneillWarpTarget(
+      { pos: windowPos, look: [0, 0], mode: 'walk' },
+      defaultedOptionB,
+      () => 22,
+    );
+    expect(guarded.nudgedFromWindow).toBe(true);
+    expect(guarded.totalLandStrips).toBe(3);
+    expect(isWindowStripAt(defaultedOptionB, absS(guarded.pose.pos))).toBe(false);
+
+    expect(buildOneillLandStripShortcuts(defaultedOptionB, origin, () => 22)).toHaveLength(3);
+    expect(buildOneillLandStripShortcuts(explicitOptionA, origin, () => 22)).toHaveLength(0);
+
+    // CSS contracts: Clean View on dialog.aw-ft-dialog, Live-Presence/MCPC dialog yields, mobile clamp, zero !important.
+    expect(FAST_TRAVEL_CSS).not.toContain('!important');
+    expect(FAST_TRAVEL_CSS).toContain('body.aw-clean dialog.aw-ft-dialog');
+    expect(FAST_TRAVEL_CSS).toContain('.aw-live-presence:not([hidden])');
+    expect(FAST_TRAVEL_CSS).toContain('.aw-mcpc-trigger:not([hidden])');
+    expect(FAST_TRAVEL_CSS).toContain('@media (max-width: 600px)');
   });
 });
