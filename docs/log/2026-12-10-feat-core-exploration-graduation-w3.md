@@ -13,9 +13,11 @@ Graduates 5 mature, cold-boot-safe, `apply()`-only exploration, comfort, and aud
 - `apps/web/src/flags/ring-thermals.ts` (`ring-thermals`, `defaultEnabled: true`, dormant `KeyL` thermal lift-variometer HUD, `{ progressiveInit: true }`, zero fixed overlays)
 - `apps/web/src/flags/ui-adaptive-scrim.ts` (`ui-adaptive-scrim`, `defaultEnabled: true`, adaptive `--aw-bg-alpha` luminance contrast, zero DOM elements)
 - `apps/web/src/flags/core-graduation-w3.test.ts`: Unit regression tests verifying `defaultEnabled: true`, `configure === undefined`, bare-boot `flagsOn([], allFlags())` activation, and independent `no-<name>` / `-<name>` opt-outs for all 5 Wave 3 flags.
-- `README.md`: Regenerated via `pnpm --filter @arcward/web run flags:doc`.
+- `README.md`: Regenerated via `pnpm --filter @arcward/web run flags:doc` (`242 flags, 36 on by default`).
 
-## Off-GPU Verification (`origin/main` `65836512a`)
+## Verification (`origin/main` `d3fb9b0ec`)
 
-- `biome check --vcs-enabled=false` on touched `.ts` files, `@arcward/web` `tsc --noEmit` (`tsconfig.json` + `tsconfig.node.json`), `vitest run --project node --repeats 10 src/flags/core-graduation-w3.test.ts`, `vitest run --project node src/skeleton/{bundle-diet,flags-doc}.test.ts src/flags/{audio-stings,field-journal,ring-thermals,ui-survey-callouts}.test.ts`, and `pnpm check --browser=none` (`repo checks` `17/17`, `biome`, `typecheck`, `@arcward/web:test:node`, `vite build`).
-- Browser suite + full `pnpm check`: pending `[gpu-lock]` slot.
+- Uncached `pnpm check` (`pnpm install --frozen-lockfile --prefer-offline`) on `cf2ff0d48`: **`pnpm check passed on cf2ff0d48 in 40 s`**
+  - `repo checks`: `17/17` passed in `2.3 s`
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `7.7 s` (`biome` `914` files, `@arcward/web` `tsc --noEmit`, `vite build` `2250` modules, `@arcward/web:test:node` `254 passed (254)` files / `1465 passed (1465)` tests)
+  - `browser tests (@arcward/web)`: passed in `28.2 s` (`chromium-isolated` `91 passed (91)` files / `240 passed (240)` tests including `src/mobile/integration.browser.test.ts`, `src/flags/instant-class-switch.browser.test.ts`, `src/skeleton/bare-launchers.browser.test.ts`, `src/skeleton/skeleton-defaults.browser.test.ts`; `chromium` copy fallback `22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests with pre-existing `skeleton-shared.browser.test.ts` skip).
