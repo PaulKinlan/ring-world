@@ -26,6 +26,11 @@ import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
 import {
+  isEcologyNormSInOptionBWindow,
+  isEcologyRingSterile,
+  resolveEcologyOptionBBandPairs,
+} from './option-b.ts';
+import {
   createEcologyLocalSample,
   ECOLOGY_SIM_DEFAULT_COLS_PER_TICK,
   ECOLOGY_SIM_DEFAULT_MAX_CELLS,
@@ -210,7 +215,31 @@ function populateLocalSample(
   const sNorm = resolveNormS(ring, pos);
   const uNorm = resolveNormU(ring, pos);
 
+  out.stepIndex = grid.stepIndex;
+  out.phaseQ16 = season.phaseQ16;
+  out.tempDeltaC = season.tempDeltaC * 0.1;
+  out.wetnessScale = season.wetnessScaleQ16 * Q16_INV;
+  out.growthScale = season.growthScaleQ16 * Q16_INV;
+  out.speciesCount = speciesCount;
+
+  // Enforce zero surface biomass on airless vacuum rings, wrecked hulks, and O'Neill Option B
+  // transparent glass window strips (preventing bilinear bleed from adjacent Land Strips).
+  if (isEcologyRingSterile(ring) || isEcologyNormSInOptionBWindow(ring, sNorm)) {
+    out.densities.fill(0);
+    out.totalProducer = 0;
+    out.totalConsumer = 0;
+    out.totalBiomass = 0;
+    out.damage = 0;
+    out.dominantSpeciesId = null;
+    out.dominantRole = null;
+    out.dominantDensity = 0;
+    return out;
+  }
+
   sampleEcologyInto(grid, sNorm, uNorm, out.densities);
+  if (out.densities.length > speciesCount) {
+    out.densities.fill(0, speciesCount);
+  }
 
   const col = Math.max(0, Math.min(cols - 1, Math.floor(sNorm * cols)));
   const row = Math.max(0, Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows)));
@@ -237,11 +266,6 @@ function populateLocalSample(
     }
   }
 
-  out.stepIndex = grid.stepIndex;
-  out.phaseQ16 = season.phaseQ16;
-  out.tempDeltaC = season.tempDeltaC * 0.1;
-  out.wetnessScale = season.wetnessScaleQ16 * Q16_INV;
-  out.growthScale = season.growthScaleQ16 * Q16_INV;
   out.totalProducer = totalProducer;
   out.totalConsumer = totalConsumer;
   out.totalBiomass = totalProducer + totalConsumer;
@@ -249,7 +273,6 @@ function populateLocalSample(
   out.dominantSpeciesId = domId;
   out.dominantRole = domRole;
   out.dominantDensity = domDensity;
-  out.speciesCount = speciesCount;
   return out;
 }
 
@@ -462,7 +485,25 @@ export function sampleLocalEcologyBatch(
     coords[i * 2] = resolveNormS(ring, pos);
     coords[i * 2 + 1] = resolveNormU(ring, pos);
   }
-  return sampleAndSummarizeBatch(grid, coords, n, out);
+  const res = sampleAndSummarizeBatch(grid, coords, n, out);
+  const sterile = isEcologyRingSterile(ring);
+  const hasOptionB = !sterile && resolveEcologyOptionBBandPairs(ring) > 0;
+  if (sterile || hasOptionB) {
+    const count = Math.min(n, res.totalProducer.length);
+    for (let i = 0; i < count; i++) {
+      if (sterile || isEcologyNormSInOptionBWindow(ring, coords[i * 2] ?? 0)) {
+        res.totalProducer[i] = 0;
+        res.totalConsumer[i] = 0;
+        res.dominantDensity[i] = 0;
+        res.damage[i] = 0;
+        res.dominantSlot[i] = -1;
+        const base = i * speciesCount;
+        const end = Math.min(res.densities.length, base + speciesCount);
+        if (base < end) res.densities.fill(0, base, end);
+      }
+    }
+  }
+  return res;
 }
 
 /** Returns compact diagnostic status for the frame-sliced driver, or `null` when dormant. */

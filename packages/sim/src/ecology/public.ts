@@ -1,5 +1,11 @@
 // Public exports for packages/sim/src/ecology (#1495, #2049).
 export {
+  isEcologyNormSInOptionBWindow,
+  isEcologyPosInOptionBWindow,
+  isEcologyRingSterile,
+  resolveEcologyOptionBBandPairs,
+} from './option-b.ts';
+export {
   ecologySimEnabled,
   exportEcologySnapshot,
   getEcologyDriverStatus,
