@@ -3,8 +3,25 @@
 // Uses exact `cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x)` from `CYLINDER_MATH_WGSL`.
 // Graceful wave-skimming dynamic-soaring S-curve banking trajectories + ultra-slender
 // high-aspect-ratio swept gull-wings (snow-white underwing + dark charcoal-slate trailing tips +
-// warm sunlit rim; zero exponential calls, zero derivatives, all smoothstep(lo < hi),
-// premultiplied alpha WCAG-calm HDR clamp <= 0.48, exact 0-px reducedMotion freeze).
+// warm sunlit rim; zero `discard` preserving Metal TBDR Early-Z, zero exponential calls, zero
+// derivatives, all `smoothstep(lo < hi)`, `NaN`-safe hue-preserving WCAG-calm HDR clamp
+// (`OA_HDR_CAP <= 0.48`), exact 0-px `reducedMotion` freeze).
+
+const OA_HDR_CAP: f32 = 0.48;
+
+fn clampOceanAlbatrossHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(OA_HDR_CAP, clamp(capIn, 0.05, OA_HDR_CAP), capIn > 0.0 && capIn == capIn);
+  let safe = vec3<f32>(
+    select(0.0, max(0.0, rgb.x), rgb.x == rgb.x && rgb.x < 1e6),
+    select(0.0, max(0.0, rgb.y), rgb.y == rgb.y && rgb.y < 1e6),
+    select(0.0, max(0.0, rgb.z), rgb.z == rgb.z && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  if (peak <= cap) {
+    return safe;
+  }
+  return safe * (cap / peak);
+}
 
 struct OceanAlbatrossParams {
   // x = simTimeS, y = sunVisible [0, 1], z = hdrCap (0.48), w = daylight [0, 1]
@@ -129,9 +146,12 @@ fn vsMain(
     camHorizLen > 0.05,
   );
   let signAlign = select(-1.0, 1.0, dot(safeCamRight, bankedRight) >= 0.0);
-  let quadRight = normalize(mix(bankedRight, safeCamRight * signAlign, tiltBlend * 0.72));
-  let camBillboardUp = normalize(cross(toCam, quadRight));
-  let quadFwd = normalize(mix(fwd, camBillboardUp, tiltBlend * 0.84));
+  let rawQuadRight = mix(bankedRight, safeCamRight * signAlign, tiltBlend * 0.72);
+  let quadRight = rawQuadRight / max(1e-4, length(rawQuadRight));
+  let rawBillboardUp = cross(toCam, quadRight);
+  let camBillboardUp = rawBillboardUp / max(1e-4, length(rawBillboardUp));
+  let rawQuadFwd = mix(fwd, camBillboardUp, tiltBlend * 0.84);
+  let quadFwd = rawQuadFwd / max(1e-4, length(rawQuadFwd));
 
   // Long pelagic span scaling for crisp silhouette readability across open ocean swells
   let distScale = 1.0 + smoothstep(35.0, 380.0, distCam) * 2.05;
@@ -156,8 +176,19 @@ fn vsMain(
   let forwardSun = clamp(dot(-toCam, sunD) * 0.5 + 0.5, 0.0, 1.0);
   let sunRim = clamp(grazingRim * (0.45 + 0.55 * forwardSun) + dorsalSun * 0.4, 0.0, 1.0);
 
-  out.wingCoord = oavec4(oaf16(corner.x), oaf16(corner.y), oaf16(bankAngle), oaf16(variant));
-  out.lightInfo = oavec4(oaf16(distFade), oaf16(sunRim), oaf16(dorsalSun), oaf16(underWing));
+  // Pre-cast clamps keep shader-f16 varyings strictly finite and overflow-free.
+  out.wingCoord = oavec4(
+    oaf16(clamp(corner.x, -1.0, 1.0)),
+    oaf16(clamp(corner.y, -1.0, 1.0)),
+    oaf16(clamp(bankAngle, -1.0, 1.0)),
+    oaf16(clamp(variant, 0.0, 1.0)),
+  );
+  out.lightInfo = oavec4(
+    oaf16(clamp(distFade, 0.0, 1.0)),
+    oaf16(clamp(sunRim, 0.0, 1.0)),
+    oaf16(clamp(dorsalSun, 0.0, 1.0)),
+    oaf16(clamp(underWing, 0.0, 1.0)),
+  );
   return out;
 }
 
@@ -174,11 +205,12 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let underWing = f32(in.lightInfo.w);
 
   let hdrCap = params.anim.z;
-  let daylight = params.anim.w;
-  let goldenFactor = params.sunDir.w;
+  let daylight = clamp(params.anim.w, 0.0, 1.0);
+  let goldenFactor = clamp(params.sunDir.w, 0.0, 1.0);
 
+  // Premultiplied zero output preserves Metal TBDR Early-Z (`depthWriteEnabled: false`).
   if (distFade <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let ax = abs(x);
@@ -214,7 +246,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let silhouette = clamp(max(max(bodyMask, tailMask), wingMask), 0.0, 1.0);
   let alpha = clamp(silhouette * distFade * (0.84 + 0.12 * daylight), 0.0, 0.95);
   if (alpha <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Pelagic white-and-slate plumage:
@@ -237,14 +269,15 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let bankBias = clamp(0.5 + 0.5 * bankAngle * sign(x), 0.0, 1.0);
   let rimGlow = leadEdge * (0.45 + 0.55 * bankBias) * (0.35 + 0.65 * sunRim);
 
+  let safeStarRgb = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let sunTint = mix(vec3<f32>(1.0, 0.97, 0.92), vec3<f32>(1.0, 0.80, 0.54), goldenFactor)
-    * params.starRgb.xyz;
+    * safeStarRgb;
   let litBody = basePlumage * sunTint * (0.42 + 0.46 * dorsalSun + 0.16 * underWing);
   let rimHighlight = sunTint * (rimGlow * (0.28 + 0.20 * goldenFactor));
 
   let rawRgb = (litBody + rimHighlight) * (0.40 + 0.60 * daylight);
-  let clampedRgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let clampedRgb = clampOceanAlbatrossHdr(rawRgb, hdrCap);
 
-  // Premultiplied alpha output
+  // Premultiplied alpha output with NaN-safe hue-preserving WCAG-calm HDR clamp (<= 0.48)
   return vec4<f32>(clampedRgb * alpha, alpha);
 }
