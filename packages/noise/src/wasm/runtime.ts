@@ -212,8 +212,16 @@ export function getNoiseWarpWasmBytes(): Uint8Array<ArrayBuffer> {
   return warpBytes;
 }
 
+function hasWasmRuntime(): boolean {
+  return (
+    typeof WebAssembly !== 'undefined' &&
+    typeof WebAssembly.Module === 'function' &&
+    typeof WebAssembly.Instance === 'function'
+  );
+}
+
 function compileModule(bytes: Uint8Array<ArrayBuffer>): WebAssembly.Module | null {
-  if (typeof WebAssembly === 'undefined' || typeof WebAssembly.Module !== 'function') {
+  if (!hasWasmRuntime()) {
     wasmUnavailable = true;
     return null;
   }
@@ -282,7 +290,7 @@ function matchesModuleSignature(
   requiredExports: readonly ExportSpec[],
   allowedImports: readonly ImportSpec[] = [],
 ): mod is WebAssembly.Module {
-  if (!(mod instanceof WebAssembly.Module)) return false;
+  if (!hasWasmRuntime() || !(mod instanceof WebAssembly.Module)) return false;
   try {
     const imports = WebAssembly.Module.imports(mod);
     if (imports.length !== allowedImports.length) return false;
@@ -311,15 +319,27 @@ function matchesModuleSignature(
  */
 export function seedNoiseWasmModules(modules: Partial<NoiseWasmModules>): void {
   if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return;
-  if (fractalModule === null && matchesModuleSignature(modules.fractal, FRACTAL_EXPORTS)) {
+  if (
+    fractalModule === null &&
+    Object.hasOwn(modules, 'fractal') &&
+    matchesModuleSignature(modules.fractal, FRACTAL_EXPORTS)
+  ) {
     fractalModule = modules.fractal;
     wasmUnavailable = false;
   }
-  if (tileModule === null && matchesModuleSignature(modules.tile, TILE_EXPORTS, TILE_IMPORTS)) {
+  if (
+    tileModule === null &&
+    Object.hasOwn(modules, 'tile') &&
+    matchesModuleSignature(modules.tile, TILE_EXPORTS, TILE_IMPORTS)
+  ) {
     tileModule = modules.tile;
     wasmUnavailable = false;
   }
-  if (warpModule === null && matchesModuleSignature(modules.warp, WARP_EXPORTS)) {
+  if (
+    warpModule === null &&
+    Object.hasOwn(modules, 'warp') &&
+    matchesModuleSignature(modules.warp, WARP_EXPORTS)
+  ) {
     warpModule = modules.warp;
     wasmUnavailable = false;
   }
@@ -336,6 +356,10 @@ function initGxyTable(buffer: ArrayBuffer): void {
 function getWarpExports(): NoiseWarpExports | null {
   if (forceFallback || wasmUnavailable) return null;
   if (warpExports !== null) return warpExports;
+  if (!hasWasmRuntime()) {
+    wasmUnavailable = true;
+    return null;
+  }
   if (warpModule === null) {
     warpModule = compileModule(getNoiseWarpWasmBytes());
     if (warpModule === null) return null;
@@ -367,6 +391,10 @@ function getWarpViews(exports: NoiseWarpExports): WarpViews {
 function getFractalExports(): NoiseFractalExports | null {
   if (forceFallback || wasmUnavailable) return null;
   if (fractalExports !== null) return fractalExports;
+  if (!hasWasmRuntime()) {
+    wasmUnavailable = true;
+    return null;
+  }
   if (fractalModule === null) {
     fractalModule = compileModule(getNoiseFractalWasmBytes());
     if (fractalModule === null) return null;
@@ -391,6 +419,10 @@ function getTileExports(): { fractal: NoiseFractalExports; tile: NoiseTileExport
   const fractal = getFractalExports();
   if (fractal === null) return null;
   if (tileExports !== null) return { fractal, tile: tileExports };
+  if (!hasWasmRuntime()) {
+    wasmUnavailable = true;
+    return null;
+  }
   if (tileModule === null) {
     tileModule = compileModule(getNoiseTileWasmBytes());
     if (tileModule === null) return null;
@@ -607,11 +639,11 @@ function fillTileCore(
     );
   }
 
-  const views = getViews(rt.fractal);
   const ridgedFlag = ridged ? 1 : 0;
   const seed = seed32 | 0;
 
   try {
+    const views = getViews(rt.fractal);
     // Single WASM call fast path: covers all standard tiles up to 256x256 within 8,192 samples (incl. 65x65).
     if (width <= TILE_STRIP_MAX && height <= TILE_STRIP_MAX && total <= TILE_OUT_CAP) {
       rt.tile.fill_tile(
@@ -788,12 +820,13 @@ function evalBatchTs(
   out: Float64Array,
   octaveStart: number,
   octaveEnd: number,
+  startIndex = 0,
 ): Float64Array {
   const fn = ridged ? ridged2Unchecked : fbm2Unchecked;
   const safeX = overlapsForward(xs, out, 1) ? new Float64Array(xs) : xs;
   const safeY = overlapsForward(ys, out, 1) ? new Float64Array(ys) : ys;
   const nTotal = xs.length;
-  for (let i = 0; i < nTotal; i++) {
+  for (let i = startIndex; i < nTotal; i++) {
     out[i] = fn(seed32, safeX[i] as number, safeY[i] as number, o, octaveStart, octaveEnd);
   }
   return out;
@@ -833,14 +866,15 @@ function evalBatchCore(
     return evalBatchTs(ridged, seed32, xs, ys, o, out, octaveStart, octaveEnd);
   }
 
-  const views = getViews(exports);
   const ridgedFlag = ridged ? 1 : 0;
   const seed = seed32 | 0;
   const safeX = overlapsForward(xs, out, BATCH_CHUNK) ? new Float64Array(xs) : xs;
   const safeY = overlapsForward(ys, out, BATCH_CHUNK) ? new Float64Array(ys) : ys;
 
+  let offset = 0;
   try {
-    for (let offset = 0; offset < nTotal; offset += BATCH_CHUNK) {
+    const views = getViews(exports);
+    for (; offset < nTotal; offset += BATCH_CHUNK) {
       const n = Math.min(BATCH_CHUNK, nTotal - offset);
       views.x.set(safeX.subarray(offset, offset + n));
       views.y.set(safeY.subarray(offset, offset + n));
@@ -862,7 +896,7 @@ function evalBatchCore(
     }
     return out;
   } catch {
-    return evalBatchTs(ridged, seed32, safeX, safeY, o, out, octaveStart, octaveEnd);
+    return evalBatchTs(ridged, seed32, safeX, safeY, o, out, octaveStart, octaveEnd, offset);
   }
 }
 
@@ -992,12 +1026,12 @@ export function warp2Batch(
   const dst = out ?? new Float64Array(nTotal);
   if (nTotal === 0) return dst;
 
-  const runTs = (inX: Float64Array, inY: Float64Array): Float64Array => {
+  const runTs = (inX: Float64Array, inY: Float64Array, startIndex = 0): Float64Array => {
     const sx = anyOverlapsForward(inX, 1, dst, outWx, outWy) ? new Float64Array(inX) : inX;
     const sy = anyOverlapsForward(inY, 1, dst, outWx, outWy) ? new Float64Array(inY) : inY;
     const seedX = warp2SeedX(seed32);
     const seedY = warp2SeedY(seed32);
-    for (let i = 0; i < nTotal; i++) {
+    for (let i = startIndex; i < nTotal; i++) {
       warp2Unchecked(
         seed32,
         seedX,
@@ -1020,13 +1054,14 @@ export function warp2Batch(
     return runTs(xs, ys);
   }
 
-  const views = getWarpViews(exports);
   const seed = seed32 | 0;
   const safeX = anyOverlapsForward(xs, WARP_CHUNK, dst, outWx, outWy) ? new Float64Array(xs) : xs;
   const safeY = anyOverlapsForward(ys, WARP_CHUNK, dst, outWx, outWy) ? new Float64Array(ys) : ys;
 
+  let offset = 0;
   try {
-    for (let offset = 0; offset < nTotal; offset += WARP_CHUNK) {
+    const views = getWarpViews(exports);
+    for (; offset < nTotal; offset += WARP_CHUNK) {
       const n = Math.min(WARP_CHUNK, nTotal - offset);
       views.x.set(safeX.subarray(offset, offset + n));
       views.y.set(safeY.subarray(offset, offset + n));
@@ -1037,7 +1072,7 @@ export function warp2Batch(
     }
     return dst;
   } catch {
-    return runTs(safeX, safeY);
+    return runTs(safeX, safeY, offset);
   }
 }
 
@@ -1101,10 +1136,10 @@ export function warp2Tile(
   const exports = canRunPeriodsInWasm(o, end) ? getWarpExports() : null;
   if (exports === null) return runTs();
 
-  const views = getWarpViews(exports);
   const seed = seed32 | 0;
 
   try {
+    const views = getWarpViews(exports);
     if (width <= TILE_STRIP_MAX && height <= TILE_STRIP_MAX && total <= WARP_CHUNK) {
       exports.fill_warp_tile(
         seed,
