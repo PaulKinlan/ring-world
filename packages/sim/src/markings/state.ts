@@ -1,6 +1,6 @@
 // Per-world surface-marking runtime, imperative placement/erase/query APIs, and O(1) tick step
 // (docs/tasks/world-markings.md). Strictly zero allocations on idle ticks when flag is off or empty.
-import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
+import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { featuresNear } from '@arcward/worldgen';
 import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
@@ -8,6 +8,7 @@ import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { RingMarkingLog, validateMarkingPlacement } from './log.ts';
+import { normaliseMarkingPosSafe } from './option-b.ts';
 import {
   MARKING_DEFAULT_RADIUS_M,
   type StampMarkingOutcome,
@@ -30,9 +31,12 @@ interface MarkingsRuntime {
 const EMPTY_FEATURES = [] as const;
 const WORLDGEN_SOURCE: FeatureSource = {
   featuresNear(spec, pos, radiusM) {
-    return isFullRingSpec(spec)
-      ? featuresNear(sharedRingContext(spec), pos, radiusM)
-      : EMPTY_FEATURES;
+    if (!isFullRingSpec(spec)) return EMPTY_FEATURES;
+    try {
+      return featuresNear(sharedRingContext(spec), pos, radiusM);
+    } catch {
+      return EMPTY_FEATURES;
+    }
   },
 };
 
@@ -105,7 +109,7 @@ export function setWorldMarkingSpawnAnchor(world: World, pos: RingPos | null): v
   }
   const circM = world.ring?.circumferenceM;
   if (circM !== undefined && Number.isFinite(circM) && circM > 0) {
-    const norm = normalisePos({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, circM);
+    const norm = normaliseMarkingPosSafe(pos, circM);
     rt.spawnAnchor = isValidAnchorPos(norm) ? norm : null;
   } else {
     rt.spawnAnchor = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
@@ -170,7 +174,9 @@ export function stampWorldMarking(world: World, req: StampMarkingRequest): Stamp
     world.ring.circumferenceM,
     req.author,
   );
-  rt.lastPlaceTick = world.tick;
+  if (Number.isFinite(world.tick)) {
+    rt.lastPlaceTick = world.tick;
+  }
   obs.count('markings.place', 1);
   obs.event('markings.place', {
     stampId: marking.stampId,
@@ -238,7 +244,7 @@ export function importWorldMarkingSnapshot(world: World, snapshot: unknown): boo
   }
   const log = getWorldMarkingLog(world);
   if (!log) return false;
-  const ok = log.importSnapshot(snapshot, ring.circumferenceM, ring.widthM * 0.5);
+  const ok = log.importSnapshot(snapshot, ring.circumferenceM, ring.widthM * 0.5, ring);
   if (!ok) {
     obs.count('markings.store.rejected', 1);
     obs.event('markings.store.rejected', { ringKey: log.ringKey });

@@ -23,6 +23,15 @@ export {
   validateMarkingPlacement,
 } from './log.ts';
 export {
+  isMarkingPosOnOptionBWindow,
+  MARKING_OPTION_B_WINDOW_MARGIN,
+  normaliseMarkingPosSafe,
+  resolveMarkingOptionBBandPairs,
+  snapMarkingPosToLandStripInto,
+  wrapMarkingAbsS,
+  wrapMarkingPosInto,
+} from './option-b.ts';
+export {
   eraseWorldMarking,
   exportWorldMarkingSnapshot,
   getWorldMarkingLog,
