@@ -18,5 +18,24 @@ describe('perf-hud quality readout formatting (#300)', () => {
     ).toBe('high');
     expect(formatBackingResolution(null)).toBe('');
     expect(formatBackingResolution(undefined)).toBe('');
+    expect(
+      formatBackingResolution([] as unknown as Parameters<typeof formatBackingResolution>[0]),
+    ).toBe('');
+    expect(
+      formatBackingResolution({
+        quality: 'high\u0000\u001b' as unknown as 'high',
+        width: 1280,
+        height: 720,
+        dpr: 1,
+      }),
+    ).toBe('1280×720 · high');
+    expect(
+      formatBackingResolution({
+        quality: 42 as unknown as 'high',
+        width: 1280,
+        height: 720,
+        dpr: 1,
+      }),
+    ).toBe('1280×720');
   });
 });

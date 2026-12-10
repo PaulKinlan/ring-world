@@ -11,12 +11,13 @@ import {
   UI_UPDATE_METRIC,
 } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { FrameRing } from './frames.ts';
+import { FrameRing, MAX_FRAME_RING_CAPACITY } from './frames.ts';
 import {
   budgetStatus,
   buildPerfSnapshot,
   frameIntervalStatus,
   groupMetrics,
+  MAX_METRIC_STORE_ENTRIES,
   METRIC_STALE_MS,
   MetricStore,
   metricBudgetStatus,
@@ -355,5 +356,46 @@ describe('shared names', () => {
     );
     expect(Object.getPrototypeOf(snap.histograms)).toBeNull();
     expect(Object.getPrototypeOf(snap.counters)).toBeNull();
+  });
+
+  it('caps FrameRing capacity & Float32 overflow, bounds MetricStore cardinality, and validates own-property quality & http(s) origins', () => {
+    const capped = new FrameRing(1e12);
+    expect(capped.capacity).toBe(MAX_FRAME_RING_CAPACITY);
+    capped.push(1e39); // overflows Float32 to Infinity -> must be ignored
+    expect(capped.stats()).toEqual({ count: 0, mean: 0, max: 0 });
+    capped.push(8.5);
+    expect(capped.stats()).toEqual({ count: 1, mean: 8.5, max: 8.5 });
+
+    const s = new MetricStore();
+    // Prototype-inherited quality/tier must be ignored, while own sanitized quality is accepted.
+    const inheritedData = Object.create({ quality: 'evil' }) as Record<string, unknown>;
+    s.add([{ k: 'event', n: 'quality.start', th: 'main', t: 1000, d: inheritedData }]);
+    expect(s.quality).toBeNull();
+    s.add([
+      { k: 'event', n: 'quality.start', th: 'main', t: 1000, d: { quality: 'high\u0000\u001b' } },
+    ]);
+    expect(s.quality).toBe('high');
+
+    // MetricStore caps distinct keys at MAX_METRIC_STORE_ENTRIES while still updating existing keys.
+    const flood: ObsRecord[] = [];
+    for (let i = 0; i < MAX_METRIC_STORE_ENTRIES + 25; i++) {
+      flood.push(hist('render', gpuPassMetric(`pass${i}`), 1.0, 1000));
+    }
+    s.add(flood);
+    expect(s.hists.size).toBe(MAX_METRIC_STORE_ENTRIES);
+    expect(s.add([hist('render', gpuPassMetric('pass0'), 2.5, 1100)])).toBe(true);
+    expect(s.hists.get('render\u0000gpu.pass0')?.p95).toBe(2.5);
+
+    // Non-http(s) origin falls back to canonical relative path, and negative jsHeapBytes is ignored.
+    const snap = buildPerfSnapshot(
+      s,
+      { address: { ring: 'test', overrides: {}, flags: [] } },
+      { origin: 'javascript:alert(1)' },
+      capped,
+      1100,
+      -512,
+    );
+    expect(snap.url).toBe('/r/test');
+    expect(snap.counters['mem.jsHeap.main']).toBeUndefined();
   });
 });

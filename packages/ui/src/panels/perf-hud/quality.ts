@@ -7,9 +7,17 @@ import type { UiQualityInfo } from '../../types.ts';
  * are still zero, or `''` when quality info is unavailable.
  */
 export function formatBackingResolution(info: UiQualityInfo | null | undefined): string {
-  if (!info) return '';
+  if (!info || typeof info !== 'object' || Array.isArray(info)) return '';
   const w = Number.isFinite(info.width) ? Math.round(info.width) : 0;
   const h = Number.isFinite(info.height) ? Math.round(info.height) : 0;
-  if (w > 0 && h > 0) return `${w}×${h} · ${info.quality}`;
-  return info.quality;
+  const rawQuality = typeof info.quality === 'string' ? info.quality : '';
+  let quality = '';
+  for (let i = 0; i < rawQuality.length; i++) {
+    const code = rawQuality.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    quality += rawQuality[i] ?? '';
+  }
+  quality = quality.trim().slice(0, 32);
+  if (w > 0 && h > 0) return quality ? `${w}×${h} · ${quality}` : `${w}×${h}`;
+  return quality;
 }

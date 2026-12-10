@@ -24,6 +24,20 @@ export function histKey(th: ThreadId, n: string): string {
 export const METRIC_STALE_MS = 15_000;
 /** Memory is sampled once a minute (obs `observeMemory`), so it is kept longer. */
 export const MEMORY_STALE_MS = 150_000;
+/** Upper bound on distinct histogram / counter keys held in MetricStore before pruning. */
+export const MAX_METRIC_STORE_ENTRIES = 512;
+
+function sanitizeQualityLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let clean = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    clean += raw[i] ?? '';
+  }
+  const trimmed = clean.trim().slice(0, 32);
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 /** Non-colour budget state shown alongside every HUD bar (30-accessibility). */
 export type BudgetStatus = 'ok' | 'warn' | 'over';
@@ -113,8 +127,13 @@ export class MetricStore {
           (r.n === 'quality.start' || r.n === 'quality.scale' || r.n === 'quality.refresh') &&
           d
         ) {
-          const q = d.quality ?? d.tier;
-          if (typeof q === 'string' && q.length > 0) this.quality = q;
+          const rawQ = Object.hasOwn(d, 'quality')
+            ? d.quality
+            : Object.hasOwn(d, 'tier')
+              ? d.tier
+              : undefined;
+          const q = sanitizeQualityLabel(rawQ);
+          if (q !== null) this.quality = q;
         }
         continue;
       }
@@ -135,6 +154,7 @@ export class MetricStore {
         ) {
           continue;
         }
+        if (!this.hists.has(key) && this.hists.size >= MAX_METRIC_STORE_ENTRIES) continue;
         this.hists.set(key, {
           th: r.th,
           n: r.n,
@@ -149,6 +169,7 @@ export class MetricStore {
         added = true;
       } else if (cls.group === 'counter') {
         if (!Number.isFinite(r.v)) continue;
+        if (!this.counts.has(key) && this.counts.size >= MAX_METRIC_STORE_ENTRIES) continue;
         this.counts.set(key, { th: r.th, n: r.n, t: r.t, v: r.v, bytes: cls.bytes });
         added = true;
       }
@@ -262,21 +283,22 @@ export interface PerfSnapshot {
 }
 
 function resolveSnapshotUrl(api: Pick<UiApi, 'origin'>, state: Pick<UiState, 'address'>): string {
-  const path = formatAddress(state.address);
-  const origin = api.origin ?? globalThis.location?.origin;
-  if (!origin) return path;
+  const path = state?.address ? formatAddress(state.address) : '/';
+  const origin = api?.origin ?? globalThis.location?.origin;
+  if (typeof origin !== 'string' || origin.length === 0) return path;
   try {
-    return new URL(path, origin).href;
+    const base = new URL(origin);
+    if (base.protocol !== 'http:' && base.protocol !== 'https:') return path;
+    return new URL(path, base.origin).href;
   } catch {
     return path;
   }
 }
 
 function queryQuality(search: string | undefined): string | null {
-  if (!search) return null;
+  if (typeof search !== 'string' || search.length === 0) return null;
   const params = new URLSearchParams(search);
-  const q = params.get('quality') ?? params.get('q');
-  return q && q.length > 0 ? q : null;
+  return sanitizeQualityLabel(params.get('quality') ?? params.get('q'));
 }
 
 /** Builds a serializable performance snapshot for 1-click JSON export in bug reports (#288). */
@@ -318,7 +340,7 @@ export function buildPerfSnapshot(
     const key = c.th === 'main' && !Object.hasOwn(counters, c.n) ? c.n : `${c.n} (${c.th})`;
     counters[key] = { th: c.th, n: c.n, value: c.v, bytes: c.bytes };
   }
-  if (typeof jsHeapBytes === 'number' && Number.isFinite(jsHeapBytes)) {
+  if (typeof jsHeapBytes === 'number' && Number.isFinite(jsHeapBytes) && jsHeapBytes >= 0) {
     counters['mem.jsHeap.main'] = {
       th: 'main',
       n: 'mem.jsHeap.main',
