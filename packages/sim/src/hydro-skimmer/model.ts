@@ -30,6 +30,7 @@ import {
   type RiverSkimRunResult,
   type RiverSkimSample,
 } from './types.ts';
+import { createHydroSkimmerWasmSummary, solveRiverSkimRunWasmInto } from './wasm/runtime.ts';
 
 const bitBuf = new ArrayBuffer(8);
 const bitF64 = new Float64Array(bitBuf);
@@ -37,6 +38,8 @@ const bitI32 = new Int32Array(bitBuf);
 const HI_WORD = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1 ? 1 : 0;
 const LO_WORD = 1 - HI_WORD;
 const SQRT_BIAS_HALF_HI = 0x1ff8_0000;
+const ZERO_RING_POS: Readonly<RingPos> = { ts0: 0, s: 0, u: 0, h: 0 };
+const wasmRunSummaryScratch = createHydroSkimmerWasmSummary();
 
 const CD_DISPLACEMENT_HULL = 0.055;
 const CD_PLANING_HULL = 0.032;
@@ -917,7 +920,6 @@ export function solveRiverSkimRun(
   const rideSign = rideMode === 'upstream' ? -1 : 1;
 
   const g0 = spec.gravityG * HYDRO_SKIMMER_STANDARD_G_MPS2;
-  const omega = exactSkimmerSqrt(g0 * spec.radiusM) / spec.radiusM;
   const flow = normalizeFlowDir(input.channel.flowDirS, input.channel.flowDirU);
   const currentSpeed = Math.max(0, input.channel.currentSpeedMps);
   const slopeGrade = clamp(input.channel.slopeGrade ?? 0, -0.25, 0.25);
@@ -952,6 +954,83 @@ export function solveRiverSkimRun(
     60,
   );
 
+  const steps = Math.min(2000, Math.max(1, Math.ceil(durationS / stepS)));
+  const dt = durationS / steps;
+  const sampleCap = Math.round(clamp(input.recordSamples ?? 0, 0, 128));
+
+  const basePos = isFiniteHydroSkimmerPos(input.startPos) ? input.startPos : ZERO_RING_POS;
+  const startHeightM = normZero(basePos.h);
+  const wasmSamples: RiverSkimSample[] = [];
+  if (
+    solveRiverSkimRunWasmInto(
+      spec.radiusM,
+      g0,
+      initialSpeed,
+      startHeightM,
+      durationS,
+      dt,
+      thrustN,
+      rideSign,
+      currentSpeed,
+      flow.s,
+      flow.u,
+      slopeGrade,
+      cascadeUpdraft,
+      massKg,
+      foilAreaM2,
+      foilClMax,
+      foilDepthM,
+      cavitationIndex,
+      hullAreaM2,
+      aeroDragAreaM2,
+      gliderLaunch1GMps,
+      steps,
+      sampleCap,
+      wasmRunSummaryScratch,
+      sampleCap >= 2 ? wasmSamples : null,
+    )
+  ) {
+    const endPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    offsetHydroSkimmerPosInPlace(basePos, 0, 0, startHeightM, spec.circumferenceM, endPos);
+    offsetHydroSkimmerPosInPlace(
+      endPos,
+      wasmRunSummaryScratch.distanceM * flow.s * rideSign,
+      wasmRunSummaryScratch.distanceM * flow.u * rideSign,
+      wasmRunSummaryScratch.finalHeightM,
+      spec.circumferenceM,
+      endPos,
+    );
+    const energyPerKmJ =
+      wasmRunSummaryScratch.distanceM > 1e-6
+        ? (wasmRunSummaryScratch.totalPropulsionWorkJ * 1000) / wasmRunSummaryScratch.distanceM
+        : 0;
+    return {
+      valid: true,
+      rideMode,
+      durationS: wasmRunSummaryScratch.timeS,
+      distanceM: wasmRunSummaryScratch.distanceM,
+      finalSpeedMps: wasmRunSummaryScratch.finalSpeedMps,
+      peakSpeedMps: wasmRunSummaryScratch.peakSpeedMps,
+      finalRegime: wasmRunSummaryScratch.finalRegime,
+      reachedFoilBorne: wasmRunSummaryScratch.foilTakeoffTimeS >= 0,
+      foilTakeoffTimeS: wasmRunSummaryScratch.foilTakeoffTimeS,
+      foilTimeFraction: normZero(
+        clamp(wasmRunSummaryScratch.foilTimeS / Math.max(wasmRunSummaryScratch.timeS, 1e-9), 0, 1),
+      ),
+      cavitated: wasmRunSummaryScratch.cavitated,
+      gliderHandoffAchieved: wasmRunSummaryScratch.gliderHandoffAchieved,
+      peakGliderClimbRateMps: wasmRunSummaryScratch.peakGliderClimbRateMps,
+      peakCoriolisAccelMps2: wasmRunSummaryScratch.peakCoriolisAccelMps2,
+      minFoilDragDropRatio: wasmRunSummaryScratch.minFoilDragDropRatio,
+      totalPropulsionWorkJ: wasmRunSummaryScratch.totalPropulsionWorkJ,
+      totalWakeEnergyJ: wasmRunSummaryScratch.totalWakeEnergyJ,
+      energyPerKmJ: normZero(energyPerKmJ),
+      endPos,
+      samples: wasmSamples,
+    };
+  }
+
+  const omega = exactSkimmerSqrt(g0 * spec.radiusM) / spec.radiusM;
   const state = createHydroSkimmerState(
     spec,
     input.startPos,
@@ -960,8 +1039,6 @@ export function solveRiverSkimRun(
     rideMode,
   );
   const scratch = createHydroSkimmerTelemetry();
-  const steps = Math.min(2000, Math.max(1, Math.ceil(durationS / stepS)));
-  const dt = durationS / steps;
 
   let foilTakeoffTimeS = -1;
   let cavitated = false;
@@ -969,7 +1046,6 @@ export function solveRiverSkimRun(
   let peakGliderClimbRateMps = 0;
   let minFoilDragDropRatio = 1;
 
-  const sampleCap = Math.round(clamp(input.recordSamples ?? 0, 0, 128));
   const rawSamples: RiverSkimSample[] = [];
 
   for (let i = 0; i < steps; i++) {
