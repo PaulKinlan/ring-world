@@ -25,7 +25,6 @@ import {
   UNIVERSE_CHART_ACTION_EVENT,
   UNIVERSE_CHART_EVENT,
   UNIVERSE_CHART_READY_EVENT,
-  type UniverseChartActionDetail,
   type UniverseChartPanelDetail,
   type UniverseFlightMode,
 } from '@arcward/ui';
@@ -60,10 +59,36 @@ export const SYSTEM_SPACE_V3_STYLE_ID = 'aw-system-space-v3-styles';
 export const SYSTEM_SPACE_V3_CSS = `
 html.aw-clean .aw-ss-v3-strip,
 body.aw-clean .aw-ss-v3-strip,
-body:has(.aw-ui.aw-clean) .aw-ss-v3-strip {
+.aw-clean .aw-ss-v3-strip,
+.aw-ui.aw-clean .aw-ss-v3-strip,
+body:has(.aw-ui.aw-clean) .aw-ss-v3-strip,
+html.aw-clean dialog.aw-uchart-dialog,
+body.aw-clean dialog.aw-uchart-dialog,
+.aw-clean dialog.aw-uchart-dialog,
+.aw-ui.aw-clean dialog.aw-uchart-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-uchart-dialog {
   display: none;
 }
+dialog.aw-uchart-dialog {
+  box-sizing: border-box;
+}
+:where(body:has(.aw-live-presence:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(
+  body:has(.aw-p-tool-dock:not([hidden])):has(.aw-toast.aw-show),
+  body:has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty))
+) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 328px);
+}
 .aw-ss-v3-strip {
+  box-sizing: border-box;
   margin-top: 10px;
   padding: 9px 12px;
   border-radius: 10px;
@@ -73,6 +98,8 @@ body:has(.aw-ui.aw-clean) .aw-ss-v3-strip {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 .aw-ss-v3-strip[hidden] {
@@ -86,13 +113,16 @@ body:has(.aw-ui.aw-clean) .aw-ss-v3-strip {
   flex-wrap: wrap;
 }
 .aw-ss-v3-badge {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid rgba(125, 211, 252, 0.55);
   background: #0c4a6e;
   color: #e0f2fe;
+  overflow-wrap: anywhere;
   font: 700 11px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
@@ -111,15 +141,28 @@ body:has(.aw-ui.aw-clean) .aw-ss-v3-strip {
   font: 600 11px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: #bae6fd;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .aw-ss-v3-detail {
   font-size: 12px;
   line-height: 1.35;
   color: #e2e8f0;
+  overflow-wrap: anywhere;
 }
 .aw-ss-v3-detail[data-warn="true"] {
   color: #fde68a;
   font-weight: 600;
+}
+@media (max-width: 600px) {
+  dialog.aw-uchart-dialog {
+    box-sizing: border-box;
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    padding: 12px;
+  }
+  .aw-ss-v3-strip {
+    padding: 8px 10px;
+  }
 }
 @media (forced-colors: active) {
   .aw-ss-v3-strip,
@@ -127,6 +170,7 @@ body:has(.aw-ui.aw-clean) .aw-ss-v3-strip {
   .aw-ss-v3-badge[data-state="handoff"],
   .aw-ss-v3-badge[data-state="gate"],
   .aw-ss-v3-badge[data-state="warn"] {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
@@ -134,21 +178,25 @@ body:has(.aw-ui.aw-clean) .aw-ss-v3-strip {
   .aw-ss-v3-meta,
   .aw-ss-v3-detail,
   .aw-ss-v3-detail[data-warn="true"] {
+    forced-color-adjust: auto;
     color: CanvasText;
   }
   .aw-ss-v3-strip button,
   .aw-ss-v3-strip button:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
   .aw-ss-v3-strip button[aria-pressed="true"],
   .aw-ss-v3-strip button[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
   .aw-ss-v3-strip button:disabled {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
@@ -312,6 +360,19 @@ function starOrbitDistanceForRing(ring: RingSpec): number {
   return Math.sqrt(lum) * SYSTEM_SPACE_AU_M;
 }
 
+function wrapRingAbsS(safeTs0: number, safeS: number, circ: number): number {
+  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
+  if (Number.isFinite(rawAbsS)) {
+    return floorMod(rawAbsS, circ);
+  }
+  const tiles = circ / TILE_BASE_M;
+  const candidate =
+    Number.isFinite(tiles) && tiles > 0
+      ? floorMod(floorMod(safeTs0, tiles) * TILE_BASE_M + floorMod(safeS, circ), circ)
+      : 0;
+  return Number.isFinite(candidate) ? candidate : 0;
+}
+
 function computeStarPosInto(
   ring: RingSpec,
   pos: Readonly<RingPos>,
@@ -327,18 +388,7 @@ function computeStarPosInto(
   const safeS = Number.isFinite(pos?.s) ? pos.s : 0;
   const safeU = Number.isFinite(pos?.u) ? pos.u : 0;
   const safeH = Number.isFinite(pos?.h) ? pos.h : 0;
-  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
-  let wrappedAbsS: number;
-  if (Number.isFinite(rawAbsS)) {
-    wrappedAbsS = floorMod(rawAbsS, circ);
-  } else {
-    const tiles = circ / TILE_BASE_M;
-    const candidate =
-      Number.isFinite(tiles) && tiles > 0
-        ? floorMod(floorMod(safeTs0, tiles) * TILE_BASE_M + floorMod(safeS, circ), circ)
-        : 0;
-    wrappedAbsS = Number.isFinite(candidate) ? candidate : 0;
-  }
+  const wrappedAbsS = wrapRingAbsS(safeTs0, safeS, circ);
   const theta = ringPhaseRad + (wrappedAbsS / circ) * TWO_PI;
   const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
   const rLocal = Math.max(1, safeRadiusM - safeH);
@@ -442,8 +492,7 @@ function computeStarVelInto(
   const safeTs0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;
   const safeS = Number.isFinite(pos?.s) ? pos.s : 0;
   const safeH = Number.isFinite(pos?.h) ? pos.h : 0;
-  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
-  const wrappedAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, circ) : 0;
+  const wrappedAbsS = wrapRingAbsS(safeTs0, safeS, circ);
   const theta = ringPhaseRad + (wrappedAbsS / circ) * TWO_PI;
   const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
   const rLocal = Math.max(1, safeRadiusM - safeH);
@@ -1479,20 +1528,30 @@ export function attachSystemSpace(
 
   const onAction = (ev: Event): void => {
     if (stopped) return;
-    const detail = (ev as CustomEvent<UniverseChartActionDetail | undefined>).detail;
-    if (!detail) return;
-    if (detail.action === 'launch-rim-port') {
+    const rawDetail = (ev as CustomEvent<unknown>).detail;
+    if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) return;
+    const d = rawDetail as Record<string, unknown>;
+    const action = Object.hasOwn(d, 'action') ? d.action : undefined;
+    if (action === 'launch-rim-port') {
       launchFromRimPort();
-    } else if (detail.action === 'return-rim-port') {
+    } else if (action === 'return-rim-port') {
       returnToRimPort();
-    } else if (detail.action === 'select-system') {
-      const target = store.find(detail.systemId);
-      if (target) {
-        statusMessage = `Selected ${target.name} (${target.ringClass})`;
-        emitUi();
+    } else if (action === 'select-system') {
+      const systemId = Object.hasOwn(d, 'systemId') ? d.systemId : undefined;
+      if (typeof systemId === 'string') {
+        const target = store.find(systemId);
+        if (target) {
+          statusMessage = `Selected ${target.name} (${target.ringClass})`;
+          emitUi();
+        }
       }
-    } else if (detail.action === 'jump-system') {
-      jumpToSystem(detail.systemId, detail.method);
+    } else if (action === 'jump-system') {
+      const systemId = Object.hasOwn(d, 'systemId') ? d.systemId : undefined;
+      if (typeof systemId === 'string') {
+        const rawMethod = Object.hasOwn(d, 'method') ? d.method : undefined;
+        const method = rawMethod === 'jump-drive' ? 'jump-drive' : 'gate';
+        jumpToSystem(systemId, method);
+      }
     }
   };
 
