@@ -406,9 +406,32 @@ describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Esc
     expect(activeCtrl.open).toBe(true);
     foreignModal.remove();
 
-    // Close dialog & verify responsive mobile viewport (390×844) keeps host fully on-screen
-    activeCtrl.setOpen(false);
+    // Verify responsive mobile viewport (390×844) keeps BOTH open dialog (0 px horizontal overflow,
+    // captions+toast height yield, >= 36 px chip/close tap height) AND host fully on-screen
     await page.viewport(390, 844);
+    const capWrap = document.createElement('div');
+    capWrap.className = 'aw-p-audio-captions';
+    const capPill = document.createElement('div');
+    capPill.className = 'aw-cap-pill';
+    capWrap.appendChild(capPill);
+    const toastEl = document.createElement('div');
+    toastEl.className = 'aw-toast aw-show';
+    document.body.append(capWrap, toastEl);
+    if (dialog) {
+      const dlg390 = dialog.getBoundingClientRect();
+      expect(dlg390.left).toBeGreaterThanOrEqual(0);
+      expect(dlg390.right).toBeLessThanOrEqual(390.5);
+      expect(dlg390.height).toBeLessThanOrEqual(844 - 248 + 2);
+      expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
+      const mobileChip = dialog.querySelector<HTMLButtonElement>('.aw-fa-chip');
+      if (mobileChip) {
+        expect(mobileChip.getBoundingClientRect().height).toBeGreaterThanOrEqual(36);
+      }
+    }
+    capWrap.remove();
+    toastEl.remove();
+
+    activeCtrl.setOpen(false);
     const mobileHostRect = host.getBoundingClientRect();
     expect(mobileHostRect.left).toBeGreaterThanOrEqual(0);
     expect(mobileHostRect.right).toBeLessThanOrEqual(390);

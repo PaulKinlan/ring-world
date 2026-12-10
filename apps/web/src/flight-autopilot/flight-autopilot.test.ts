@@ -1131,4 +1131,84 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
 
     ctrl.stop();
   });
+
+  it('guards prototype generator keys, extreme ts0 = 1e305 wrap, non-http(s) share URLs, prototype craft envelopes, throwing height samplers & 5-selector Clean View', () => {
+    // 1. Prototype-key safety on generator profiles (no Object.prototype.toString crash!)
+    for (const badGen of ['toString', 'constructor', '__proto__']) {
+      const defaults = resolveAutopilotGeneratorDefaults({ generator: badGen });
+      expect(defaults.curated).toBe(false);
+      expect(defaults.defaultAglM).toBe(180);
+      expect(defaults.speedMps).toBe(88);
+
+      const circuit = buildAutopilotScenicCircuit(
+        { ...makeOpenRingSpec(), generator: badGen },
+        { ts0: 0, s: 100, u: 0, h: 120 },
+      );
+      expect(circuit.waypoints).toHaveLength(4);
+      expect(circuit.waypoints[0]?.label).toBe('Origin Leg');
+
+      const sess = createFlightAutopilotSession();
+      const tel = buildAutopilotTelemetry(sess, { ...makeOpenRingSpec(), generator: badGen });
+      expect(tel.circuit.title).toBe('4-Stop Scenic Circuit');
+    }
+
+    // 2. Extreme ts0 = 1e305 overflow safety on Option B corridor, circuit, orbit & step
+    const oneill = makeOneillBandedSpec();
+    const hugePos = { ts0: 1e305, s: 120, u: 0, h: 180 };
+    const corridor = resolveOneillStripCorridor(oneill, hugePos, true, false);
+    expect(corridor.stripLabel).not.toContain('NaN');
+    expect(corridor.stripIndex).toBeGreaterThanOrEqual(1);
+    expect(corridor.stripIndex).toBeLessThanOrEqual(3);
+
+    const hugeCircuit = buildAutopilotScenicCircuit(oneill, hugePos);
+    expect(hugeCircuit.waypoints).toHaveLength(4);
+    for (const wp of hugeCircuit.waypoints) {
+      expect(Number.isFinite(wp.pos.ts0)).toBe(true);
+      expect(Number.isFinite(wp.pos.s)).toBe(true);
+    }
+
+    // 3. Throwing sampleHeightM during stepAutopilotSession is isolated cleanly
+    const sess = createFlightAutopilotSession({ pos: hugePos, look: [0, 0] });
+    engageAutopilotPreset(sess, 'scenic', oneill, { pos: hugePos, look: [0, 0] });
+    const pose = stepAutopilotSession(sess, oneill, 0.05, () => {
+      throw new Error('height sampler offline');
+    });
+    expect(pose).not.toBeNull();
+    expect(Number.isFinite(pose?.pos.ts0)).toBe(true);
+    expect(Number.isFinite(pose?.pos.h)).toBe(true);
+
+    // 4. buildAutopilotCircuitShareUrl rejects javascript:/file: origins, blocks //evil path, preserves /w/ & finite coords
+    const jsUrl = buildAutopilotCircuitShareUrl(
+      oneill,
+      { ts0: 1e305, s: 120, u: Number.NaN, h: Number.NaN },
+      { baseHref: 'javascript:alert(1)', pathname: '//evil.example/steal' },
+    );
+    expect(jsUrl.startsWith('https://arcward.app/r/')).toBe(true);
+    expect(jsUrl).not.toContain('Infinity');
+    expect(jsUrl).not.toContain('NaN');
+
+    const sharedWorldUrl = buildAutopilotCircuitShareUrl(
+      oneill,
+      { ts0: 10, s: 20, u: 30, h: 200 },
+      { baseHref: 'https://arcward.app/w/alpha-world', pathname: '/w/alpha-world' },
+    );
+    expect(sharedWorldUrl.startsWith('https://arcward.app/w/alpha-world?')).toBe(true);
+
+    // 5. sanitizeCraftEnvelopeSnapshot rejects arrays & prototype-inherited fields
+    expect(sanitizeCraftEnvelopeSnapshot(['orbital-handoff'])).toBeNull();
+    const protoEnv = Object.create({
+      regime: 'orbital-handoff',
+      orbitalHandoffReady: true,
+      altitudeM: 50_000,
+    });
+    expect(sanitizeCraftEnvelopeSnapshot(protoEnv)).toBeNull();
+
+    // 6. CSS hygiene: box-sizing: border-box, overscroll-behavior: contain, 100dvh, 5th Clean View selector, captions/toast yields
+    expect(FLIGHT_AUTOPILOT_CSS).not.toContain('!important');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('box-sizing: border-box;');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('overscroll-behavior: contain;');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-clean dialog.aw-fa-dialog');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-p-audio-captions:not([hidden])');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-toast.aw-show');
+  });
 });

@@ -117,10 +117,12 @@ export const FLIGHT_AUTOPILOT_CSS = `
 }
 html.aw-clean .aw-fa-host,
 body.aw-clean .aw-fa-host,
+.aw-clean .aw-fa-host,
 body:has(.aw-ui.aw-clean) .aw-fa-host,
 .aw-ui.aw-clean .aw-fa-host,
 html.aw-clean dialog.aw-fa-dialog,
 body.aw-clean dialog.aw-fa-dialog,
+.aw-clean dialog.aw-fa-dialog,
 body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
 .aw-ui.aw-clean dialog.aw-fa-dialog {
   display: none;
@@ -189,8 +191,10 @@ body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
   display: none;
 }
 .aw-fa-dialog {
-  width: min(500px, calc(100vw - 28px));
-  max-height: min(640px, calc(100vh - 48px));
+  box-sizing: border-box;
+  width: min(500px, calc(100vw - 24px));
+  max-width: calc(100vw - 20px);
+  max-height: min(640px, calc(100dvh - 48px));
   margin: auto;
   padding: 16px;
   border-radius: 14px;
@@ -200,6 +204,25 @@ body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 600px) {
+  .aw-fa-dialog {
+    width: min(500px, calc(100vw - 20px));
+    padding: 12px;
+    max-height: calc(100dvh - 80px);
+  }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-fa-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-fa-dialog {
+  max-height: min(640px, calc(100dvh - 196px));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-fa-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-fa-dialog {
+  max-height: min(640px, calc(100dvh - 248px));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-fa-dialog {
+  max-height: min(640px, calc(100dvh - 300px));
 }
 .aw-fa-dialog::backdrop {
   background: rgba(4, 8, 16, 0.64);
@@ -498,6 +521,14 @@ body:has(.aw-ui.aw-clean) dialog.aw-fa-dialog,
   min-height: 18px;
   font-size: 12px;
   color: #bae6fd;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .aw-fa-chip,
+  .aw-fa-close,
+  .aw-fa-switch {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-fa-pill,
@@ -1132,12 +1163,14 @@ export function attachFlightAutopilot(
     return buildAutopilotCircuitShareUrl(activeSpec, stopPos, {
       baseHref:
         opts.baseHref ??
-        (typeof win?.location?.href === 'string' && win.location.href.startsWith('http')
+        (typeof win?.location?.href === 'string' && /^https?:\/\//i.test(win.location.href)
           ? win.location.href
           : undefined),
       pathname:
         opts.pathname ??
-        (typeof win?.location?.pathname === 'string' && win.location.pathname.startsWith('/')
+        (typeof win?.location?.pathname === 'string' &&
+        win.location.pathname.startsWith('/') &&
+        !win.location.pathname.startsWith('//')
           ? win.location.pathname
           : undefined),
       loop: session.circuitLoop,
@@ -1266,7 +1299,7 @@ export function attachFlightAutopilot(
         } else {
           dialogEl.removeAttribute('open');
         }
-        if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+        if (!isFlightAutopilotCleanViewActive(doc)) pillBtn?.focus?.();
       }
     }
   };
@@ -1302,7 +1335,7 @@ export function attachFlightAutopilot(
     if (stopped || !open) return;
     open = false;
     pillBtn?.setAttribute('aria-expanded', 'false');
-    if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+    if (!isFlightAutopilotCleanViewActive(doc)) pillBtn?.focus?.();
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
