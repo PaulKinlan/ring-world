@@ -245,6 +245,13 @@ describe('?flags=coriolis-hops lazy flag, seam math, physics bridge & hotkey gua
     expect(spinDetail?.gRatio ?? 1).toBeGreaterThan(1);
     expect(spinDetail?.spinwardGripFactor ?? 1).toBeGreaterThan(1);
 
+    // Teleport jump (> 500 m in one sample) resets derived velocity to 0 instead of spiking gravity.
+    now += 100;
+    pos.s += 900;
+    const teleportDetail = ctrl.sampleNow(now);
+    expect(teleportDetail?.tangentialSpeedMps).toBe(0);
+    expect(teleportDetail?.gRatio).toBeCloseTo(1, 2);
+
     // CORIOLIS_HOPS_READY_EVENT replays latest snapshot cleanly (#959).
     const beforeReplay = env.dispatched.length;
     env.doc.dispatchEvent(new CustomEvent(CORIOLIS_HOPS_READY_EVENT));
