@@ -229,26 +229,56 @@ button.aw-survival-respawn:focus-visible {
   }
 }
 @media (forced-colors: active) {
-  .aw-panel.aw-p-survival {
+  .aw-panel.aw-p-survival,
+  .aw-survival-alert,
+  .aw-survival-alert[data-alert="advisory"],
+  .aw-survival-alert[data-alert="warning"],
+  .aw-survival-alert[data-alert="critical"] {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 2px solid ButtonText;
+    border: 1px solid CanvasText;
+  }
+  .aw-survival-hazard-chip {
+    forced-color-adjust: auto;
+    border: 1px solid Highlight;
   }
   .aw-survival-fill {
     background: Highlight;
     forced-color-adjust: none;
   }
   .aw-ui button.aw-survival-btn,
-  .aw-ui button.aw-survival-respawn {
+  .aw-ui button.aw-survival-btn:hover:not(:disabled),
+  button.aw-survival-btn,
+  button.aw-survival-btn:hover:not(:disabled),
+  .aw-ui button.aw-survival-respawn,
+  .aw-ui button.aw-survival-respawn:hover:not(:disabled),
+  button.aw-survival-respawn,
+  button.aw-survival-respawn:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
   }
+  .aw-ui button.aw-survival-btn:hover:not(:disabled),
+  button.aw-survival-btn:hover:not(:disabled),
+  .aw-ui button.aw-survival-respawn:hover:not(:disabled),
+  button.aw-survival-respawn:hover:not(:disabled) {
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-survival-btn:disabled,
+  button.aw-survival-btn:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border: 2px solid GrayText;
+  }
   .aw-ui button.aw-survival-btn:focus-visible,
-  .aw-ui button.aw-survival-respawn:focus-visible {
+  .aw-ui button.aw-survival-respawn:focus-visible,
+  button.aw-survival-btn:focus-visible,
+  button.aw-survival-respawn:focus-visible {
     outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;

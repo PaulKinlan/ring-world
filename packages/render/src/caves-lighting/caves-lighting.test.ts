@@ -786,4 +786,105 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(asyncDevice.rpEncoder.setPipeline).toHaveBeenLastCalledWith(baseSync);
     pass.destroy();
   });
+
+  it('forwards suit headlamp focus after distance sorting, freezes torch pulse under reducedMotion, enables shader-f16, and applies standalone viewport', async () => {
+    const writes: Float32Array[] = [];
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const rpEncoder = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const shaderCodes: string[] = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: vi.fn((desc: { code: string }) => {
+        shaderCodes.push(desc.code);
+        return {};
+      }),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(async () => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: {
+        writeBuffer: vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+          writes.push(new Float32Array(data));
+        }),
+      },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing(13);
+    const pass = new CavesLightingPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+
+    pass.setCaveContext(40, 0.9);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 32, intensity: 1.6, focus: 0.85 });
+    pass.setPointLights([
+      {
+        absS: 8,
+        u: 0,
+        h: -20,
+        radiusM: 20,
+        colorRgb: [1.0, 0.6, 0.25],
+        intensity: 1.8,
+        phaseRad: 1.2,
+      },
+    ]);
+
+    const makeCtx = (timeS: number) =>
+      ({
+        device,
+        timeS,
+        width: 1920,
+        height: 1080,
+        targets: { internalWidth: 960, internalHeight: 540 },
+        quality: 'high',
+        ring,
+        view: { ts0: 0, s: 0, u: 0, h: -20, yaw: 0, pitch: 0, fovRad: 1.1 },
+        flags: new Set([flag]),
+        encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx(10));
+    pass.encode(makeCtx(610));
+    expect(writes).toHaveLength(2);
+
+    // Exact 0-byte uniform match across +600 s under reducedMotion (torch pulse frozen).
+    expect(Array.from(writes[0] ?? [])).toEqual(Array.from(writes[1] ?? []));
+
+    // Standalone beginRenderPass pairs with applySharedColorViewport at scaled internal target dimensions.
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+
+    // lampFwd = (1, 0, 0, 1) and exactly one point-light lane carries headlamp focus 0.85 while torch carries 0.
+    const u0 = writes[0] as Float32Array;
+    expect(u0[136]).toBeCloseTo(1, 5);
+    expect(u0[137]).toBeCloseTo(0, 5);
+    expect(u0[138]).toBeCloseTo(0, 5);
+    expect(u0[139]).toBe(1);
+    const focuses = [u0[140], u0[141], u0[142], u0[143]].sort((a, b) => (b ?? 0) - (a ?? 0));
+    expect(focuses[0]).toBeCloseTo(0.85, 5);
+    expect(focuses[1]).toBe(0);
+
+    // Disabling reducedMotion lets torch pulse vary smoothly across time.
+    pass.setReducedMotion(false);
+    pass.encode(makeCtx(10));
+    pass.encode(makeCtx(11.4));
+    expect(Array.from(writes[2] ?? [])).not.toEqual(Array.from(writes[3] ?? []));
+
+    await pass.waitForPendingPipelines();
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+  });
 });
