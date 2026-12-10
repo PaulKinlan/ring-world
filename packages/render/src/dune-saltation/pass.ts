@@ -306,7 +306,12 @@ export class DuneSaltationPass implements RenderPass {
       !this.#pipeline ||
       !this.#uniformBuffer ||
       !this.#storageBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -370,8 +375,8 @@ export class DuneSaltationPass implements RenderPass {
     );
 
     const shared = hifi.sharedColorPass;
-    if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, drawW, drawH);
+    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, bindGroup);
       shared.encoder.draw(6, pack.streamerCount, 0, 0);
@@ -382,6 +387,7 @@ export class DuneSaltationPass implements RenderPass {
         this.#color.view = ctx.colorView;
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(pass, targetW, targetH, ctx.width, ctx.height);
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, bindGroup);
         pass.draw(6, pack.streamerCount, 0, 0);
@@ -408,6 +414,8 @@ export class DuneSaltationPass implements RenderPass {
     this.#storageBuffer = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
