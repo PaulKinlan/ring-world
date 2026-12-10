@@ -308,6 +308,16 @@ export class ExplorerAvatarsPass implements RenderPass {
       return;
     }
 
+    if (!this.#layout) return;
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const colorView = ctx.colorView;
+    if (!sharedPipe && (!colorView || typeof ctx.encoder.beginRenderPass !== 'function')) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
     device.queue.writeBuffer(
       storageBuffer,
@@ -320,11 +330,9 @@ export class ExplorerAvatarsPass implements RenderPass {
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'explorer-avatars',
-        layout,
+        layout: this.#layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: uniformBuffer } },
@@ -336,8 +344,6 @@ export class ExplorerAvatarsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
@@ -353,14 +359,13 @@ export class ExplorerAvatarsPass implements RenderPass {
       return;
     }
 
-    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
+    if (!colorView) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
-
     let rp: GPURenderPassEncoder | null = null;
     try {
-      this.#colorAttachment.view = ctx.colorView;
+      this.#colorAttachment.view = colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
       applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
@@ -377,6 +382,7 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.lastHumanCount = packed.humanCount;
     this.lastAgentCount = packed.agentCount;
     this.lastAgentEmblemCount = packed.agentEmblems;
+    this.lastCoalesced = false;
     this.lastActive = true;
     this.lastSkipReason = 'ok';
   }

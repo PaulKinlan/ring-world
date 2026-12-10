@@ -329,6 +329,10 @@ export class RiverRapidsPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const colorView = ctx.colorView;
+    const depthView = ctx.depthView;
     if (
       !device ||
       !pipeline ||
@@ -336,10 +340,10 @@ export class RiverRapidsPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      !ctx.encoder ||
+      (!useShared &&
+        (!colorView || !depthView || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -445,8 +449,7 @@ export class RiverRapidsPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (shared && useShared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -467,10 +470,14 @@ export class RiverRapidsPass implements RenderPass {
       return;
     }
 
+    if (!colorView || !depthView) {
+      this.#recordSkip('uninitialized', false, 0);
+      return;
+    }
     let pass: GPURenderPassEncoder | null = null;
     try {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
+      this.#colorAttachment.view = colorView;
+      this.#depthAttachment.view = depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
       applySharedColorViewport(
         pass,

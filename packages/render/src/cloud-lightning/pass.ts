@@ -192,7 +192,7 @@ export class CloudLightningPass implements RenderPass {
       ],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'cloud-lightning',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
@@ -223,7 +223,11 @@ export class CloudLightningPass implements RenderPass {
         depthCompare: 'greater-equal',
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
 
     if (this.#initToken !== token) return;
 
@@ -293,18 +297,27 @@ export class CloudLightningPass implements RenderPass {
     this.lastVisibilityGain = 0;
     this.lastCeilingAltM = 0;
 
+    const hifi = ctx as HifiFrameContext;
+    const shared = hifi.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const colorView = ctx.colorView;
+    const depthView = ctx.depthView;
     if (
       !this.#device ||
       !this.#pipeline ||
       !this.#uniformBuffer ||
       !this.#storageBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
+      (!useShared &&
+        (!colorView || !depthView || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifi = ctx as HifiFrameContext;
     const targets = hifi.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
@@ -362,8 +375,7 @@ export class CloudLightningPass implements RenderPass {
       pack.cellCount * CLOUD_LIGHTNING_INSTANCE_BYTES,
     );
 
-    const shared = hifi.sharedColorPass;
-    if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (shared && useShared) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -375,11 +387,11 @@ export class CloudLightningPass implements RenderPass {
       shared.encoder.setBindGroup(0, bindGroup);
       shared.encoder.draw(6, pack.cellCount, 0, 0);
       this.lastCoalesced = true;
-    } else {
+    } else if (colorView && depthView) {
       let pass: GPURenderPassEncoder | null = null;
       try {
-        this.#color.view = ctx.colorView;
-        this.#depth.view = ctx.depthView;
+        this.#color.view = colorView;
+        this.#depth.view = depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
         applySharedColorViewport(
           pass,
