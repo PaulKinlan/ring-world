@@ -45,7 +45,15 @@ export function shouldIgnoreScaleGuideHotkey(
   e: KeyboardEvent,
   doc: Document | null | undefined,
 ): boolean {
-  if (!e || e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (
+    !e ||
+    e.defaultPrevented ||
+    e.repeat ||
+    e.isComposing ||
+    (e as { keyCode?: number }).keyCode === 229
+  ) {
+    return true;
+  }
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return true;
   const pathTarget =
     typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
@@ -66,6 +74,7 @@ export function shouldIgnoreScaleGuideHotkey(
     }
   }
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc?.body?.classList?.contains('aw-clean')) return true;
   return false;
 }
 

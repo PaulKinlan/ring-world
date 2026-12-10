@@ -42,7 +42,7 @@ export interface ScaleGuideTick {
 }
 
 export interface RingScaleSummary {
-  /** Habitable surface area (C * W) in Earth surface areas. */
+  /** Habitable surface area (`C * W * habitableLandFraction`) in Earth surface areas. */
   readonly habitableEarths: number;
   /** Ring circumference in Earth diameters. */
   readonly circumferenceEarths: number;
@@ -56,8 +56,82 @@ export interface RingScaleSummary {
   readonly zenithMoonRatio: number;
   /** Apparent angular diameter of Earth placed at the zenith arch distance (rad). */
   readonly zenithEarthAngularRad: number;
+  /** O'Neill Option B land/window pair count (`3` for `3L+3W`), or `0` on Open Rings & Option A. */
+  readonly optionBBandPairs: number;
+  /** Fraction of hull circumference carrying habitable land (`0.5` on Option B, `1` otherwise). */
+  readonly habitableLandFraction: number;
   /** One-line D1 summary headline. */
   readonly headline: string;
+}
+
+/** Curated labels across all 26 live registered world generators. */
+export const SCALE_GUIDE_GENERATOR_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  'ring-v1': 'Ring Continents',
+  'archipelago-v1': 'Archipelago',
+  'canyon-rift-v1': 'Canyon Rift',
+  'alpine-fjord-v1': 'Alpine Fjord',
+  'terraced-garden-v1': 'Terraced Garden',
+  'volcanic-caldera-v1': 'Volcanic Caldera',
+  'coral-atoll-v1': 'Coral Atoll',
+  'desert-dunes-v1': 'Desert Dunes',
+  'glacial-icecap-v1': 'Glacial Icecap',
+  'karst-towers-v1': 'Karst Towers',
+  'braided-delta-v1': 'Braided Delta',
+  'mesa-buttes-v1': 'Mesa Buttes',
+  'basalt-columns-v1': 'Basalt Columns',
+  'salt-flats-v1': 'Salar Salt Flats',
+  'cloud-forest-v1': 'Tepui Cloud Forest',
+  'fist-of-god-v1': 'Fist of God',
+  'oneill-habitat-v1': "O'Neill Habitat",
+  'oneill-banded-v1': "O'Neill Banded 3+3",
+  'badlands-hoodoos-v1': 'Badlands Hoodoos',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjords',
+  'glacial-lagoons-v1': 'Glacial Lagoons',
+  'limestone-cenotes-v1': 'Limestone Cenotes',
+  'mangrove-deltas-v1': 'Mangrove Deltas',
+  'obsidian-steppes-v1': 'Obsidian Steppes',
+  'redwood-calderas-v1': 'Redwood Calderas',
+  'sea-stacks-v1': 'Sea Stacks',
+});
+
+/** Prototype-safe check for whether `raw` matches a curated Scale Guide generator label. */
+export function hasCuratedScaleGuideGenerator(raw: string | undefined): boolean {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return clean.length > 0 && Object.hasOwn(SCALE_GUIDE_GENERATOR_LABELS, clean);
+}
+
+/** Formats any live (26/26) or future (27+) world generator ID cleanly without prototype leaks. */
+export function formatScaleGuideGeneratorLabel(raw: string | undefined): string {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!clean) return 'Ring Continents';
+  if (Object.hasOwn(SCALE_GUIDE_GENERATOR_LABELS, clean)) {
+    return SCALE_GUIDE_GENERATOR_LABELS[clean] as string;
+  }
+  return clean
+    .replace(/-v\d+$/, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
+    .join(' ');
+}
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * defaulted/non-finite `bands` on `ends === 'caps'` + case-insensitive `oneill-banded-v1`),
+ * returning `0` on open rings and explicit Option A (`bands <= 1`).
+ */
+export function resolveScaleGuideOptionBPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 export interface ProjectedPoint {
@@ -139,7 +213,10 @@ export function ringScaleSummary(spec: RingSpec): RingScaleSummary {
       : 0;
   const safeWidthM = spec && Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM : 0;
   const safeRadiusM = spec && Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 0;
-  const rawHabitable = (safeCircumferenceM * safeWidthM) / EARTH_SURFACE_AREA_M2;
+  const optionBBandPairs = resolveScaleGuideOptionBPairs(spec);
+  const habitableLandFraction = optionBBandPairs > 0 ? 0.5 : 1;
+  const rawHabitable =
+    (safeCircumferenceM * safeWidthM * habitableLandFraction) / EARTH_SURFACE_AREA_M2;
   const habitableEarths = Number.isFinite(rawHabitable) ? rawHabitable : 0;
   const circumferenceEarths = safeCircumferenceM / EARTH_DIAMETER_M;
   const widthEarths = safeWidthM / EARTH_DIAMETER_M;
@@ -153,8 +230,10 @@ export function ringScaleSummary(spec: RingSpec): RingScaleSummary {
     habitableEarths >= 100
       ? `${formatScaleCount(habitableEarths)} Earths area`
       : `${habitableEarths.toFixed(2)} Earths area`;
+  const optionBPrefix =
+    optionBBandPairs > 0 ? `O'Neill ${optionBBandPairs}L+${optionBBandPairs}W · ` : '';
   const headline =
-    `Zenith ${formatMetricDistance(zenithDistanceM)} · ` +
+    `${optionBPrefix}Zenith ${formatMetricDistance(zenithDistanceM)} · ` +
     `${formatAngleDeg(zenithApparentWidthRad)} (${formatScaleCount(zenithMoonRatio)}× Moon) · ` +
     areaLabel;
 
@@ -166,6 +245,8 @@ export function ringScaleSummary(spec: RingSpec): RingScaleSummary {
     zenithApparentWidthRad,
     zenithMoonRatio,
     zenithEarthAngularRad,
+    optionBBandPairs,
+    habitableLandFraction,
     headline,
   };
 }
