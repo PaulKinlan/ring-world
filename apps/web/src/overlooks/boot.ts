@@ -38,7 +38,7 @@ button.aw-overlook-btn {
   position: fixed;
   right: 16px;
   bottom: 16px;
-  z-index: 20;
+  z-index: var(--aw-z-hud-pill, 15);
   box-sizing: border-box;
   max-width: calc(100dvw - 24px);
   min-height: 36px;

@@ -39,7 +39,7 @@ export const RING_MINIMAP_CSS = `
   position: fixed;
   top: 112px;
   right: 372px;
-  z-index: 40;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -48,6 +48,9 @@ export const RING_MINIMAP_CSS = `
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
+}
+.aw-rm-root:has(.aw-rm-card:not([hidden])) {
+  z-index: 50; /* HUD ladder: open non-modal drawer (#4734) */
 }
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-rm-root {
   top: 156px;
@@ -579,7 +582,7 @@ function mountMinimapDom(
     const trigger = doc.createElement('button');
     trigger.type = 'button';
     trigger.className = 'aw-rm-trigger';
-    trigger.setAttribute('aria-expanded', 'true');
+    trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-controls', CARD_ID);
     trigger.setAttribute('aria-keyshortcuts', RING_MINIMAP_HOTKEY);
     trigger.textContent = `Ring Map · ${RING_MINIMAP_HOTKEY}`;
@@ -824,7 +827,9 @@ export function attachRingMinimap(
       : REFRESH_MS;
 
   let stopped = false;
-  let open = safeOpts.startOpen ?? true;
+  // Collapsed to the trigger pill by default (#4739): since `ring-minimap` became default-on
+  // (#4637), an open Orbital Map card would cover the canvas on bare `/` and in bench shots.
+  let open = safeOpts.startOpen ?? false;
   let zoom: MinimapZoomScale =
     safeOpts.initialZoom && MINIMAP_ZOOM_SCALES.some((z) => z.id === safeOpts.initialZoom)
       ? safeOpts.initialZoom

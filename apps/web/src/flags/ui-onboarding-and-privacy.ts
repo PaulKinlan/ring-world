@@ -17,6 +17,7 @@ import { presets as ringPresets } from '@arcward/ringspec';
 import type { DebugHopKind } from '@arcward/ui';
 import { DEFAULT_START_DAY_FRACTION } from '../app.ts';
 import { craftUiApi, subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { ensureHudLadderStyle } from '../hud/z-ladder.ts';
 import { instantClassSwitchUiApi } from '../instant-class-switch/bridge.ts';
 import { createExploreBinding, totalRingSectors } from '../integration/explore-api.ts';
 import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
@@ -196,7 +197,10 @@ const flag: FeatureFlag = {
           const liveSpec = curSpec();
           const root = document.createElement('div');
           root.id = 'arcward-ui';
-          root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10';
+          // Stacking comes from the HUD ladder (`hud/z-ladder.ts`): 30 at rest, 60 while a flyout is
+          // open, so resting launcher pills (15) never paint over `Presence` / `Atlas` (#4734).
+          root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+          cleanups.push(ensureHudLadderStyle(document));
           document.body.append(root);
           cleanups.push(() => root.remove());
 

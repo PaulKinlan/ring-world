@@ -118,7 +118,7 @@ export const OPTIONS_DRAWER_CSS = `
   position: fixed;
   top: max(14px, env(safe-area-inset-top, 0px));
   left: calc(50% + 172px);
-  z-index: 16;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: inline-flex;
   align-items: center;
   gap: 6px;
