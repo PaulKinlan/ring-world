@@ -5,6 +5,12 @@
 // centre, and leaves the bottom corners to the touch controls. It moves the panels' own
 // elements, so they keep working unchanged, and puts them back when the layout stops
 // applying (a rotation or a resize to tablet size).
+import {
+  isQualityPreset,
+  QUALITY_PRESETS,
+  type QualityPreset,
+  resolveQualityPreset,
+} from '@arcward/core';
 import { h, setAttr, uid } from '../../dom.ts';
 import {
   BOTTOM_CENTRE_PANEL_IDS,
@@ -45,6 +51,15 @@ body:has(.aw-ui.aw-clean) .aw-ui.aw-phone dialog.aw-sheet,
 .aw-ui.aw-phone .aw-sheet input:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
+}
+.aw-ui.aw-phone .aw-p-quality .aw-quality-row {
+  flex-wrap: wrap;
+}
+.aw-ui.aw-phone .aw-quality-hint {
+  margin: 0.35em 0 0;
+  font-size: 0.78em;
+  line-height: 1.3;
+  color: #cbd5e1;
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-ui.aw-phone .aw-sheet,
@@ -104,6 +119,9 @@ body:has(.aw-ui.aw-clean) .aw-ui.aw-phone dialog.aw-sheet,
   .aw-ui.aw-phone .aw-sheet input:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+  .aw-ui.aw-phone .aw-quality-hint {
+    color: CanvasText;
   }
 }
 `;
@@ -204,6 +222,32 @@ export function currentQuality(search: string | null | undefined): Quality | nul
   }
 }
 
+/** Parses an explicit `?q=low|medium|high|ultra` preset query parameter cleanly (#4603). */
+export function currentQualityPreset(search: string | null | undefined): QualityPreset | null {
+  if (typeof search !== 'string' || !search) return null;
+  try {
+    const q = new URLSearchParams(search).get('q')?.trim().toLowerCase();
+    return isQualityPreset(q) ? q : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildQualityQueryPath(href: string | null | undefined, value: string): string | null {
+  if (typeof href !== 'string' || !href) return null;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  url.searchParams.set('q', value);
+  const rawPath = url.pathname.replace(/^\/{2,}/, '/');
+  const pathname = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  return `${pathname}${url.search}${url.hash}`;
+}
+
 /**
  * Builds a safe same-origin relative navigation path with `?q=low|high` set.
  * Rejects non-http(s) URLs and normalizes protocol-relative `//` pathnames to `/`.
@@ -213,18 +257,16 @@ export function buildQualityNavigationPath(
   quality: Quality,
 ): string | null {
   if (quality !== 'low' && quality !== 'high') return null;
-  if (typeof href !== 'string' || !href) return null;
-  let url: URL;
-  try {
-    url = new URL(href);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-  url.searchParams.set('q', quality);
-  const rawPath = url.pathname.replace(/^\/{2,}/, '/');
-  const pathname = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
-  return `${pathname}${url.search}${url.hash}`;
+  return buildQualityQueryPath(href, quality);
+}
+
+/** Builds a safe same-origin relative navigation path with `?q=low|medium|high|ultra` set (#4603). */
+export function buildQualityPresetNavigationPath(
+  href: string | null | undefined,
+  preset: QualityPreset,
+): string | null {
+  if (!isQualityPreset(preset)) return null;
+  return buildQualityQueryPath(href, preset);
 }
 
 const panel: Panel = {
@@ -232,7 +274,7 @@ const panel: Panel = {
   area: 'top-right',
   // First in its corner, so the button sits in the corner itself.
   order: -100,
-  mount({ api, el }) {
+  mount({ api, state, el }) {
     // Off unless the page asks for it: the element stays empty and `:empty` hides it, so
     // the laptop layout is exactly the M1 one.
     if (!api.mobileLayout) return {};
@@ -285,23 +327,53 @@ const panel: Panel = {
       body,
     ) as HTMLDialogElement;
 
-    // Quality: the page's `?q=low|high`, which a reload applies. No choice = automatic.
+    // Quality: 4-tier live presets when `setQualityPreset` is wired (#4603), otherwise legacy `?q=low|high`.
+    const fourTierEnabled = typeof api.setQualityPreset === 'function';
+    let selectedPreset: QualityPreset | undefined = isQualityPreset(state.qualityPreset)
+      ? state.qualityPreset
+      : undefined;
+    const presetLabels: Readonly<Record<QualityPreset, string>> = {
+      low: 'Low',
+      medium: 'Medium',
+      high: 'High',
+      ultra: 'Ultra',
+    };
     const qualityLabelId = uid('quality');
-    const qualityButtons = (['low', 'high'] as const).map((q) => {
-      const b = h(
-        'button',
-        { type: 'button', 'aria-pressed': 'false', 'data-quality': q },
-        q === 'low' ? 'Low' : 'High',
-      ) as HTMLButtonElement;
-      b.addEventListener('click', () => {
-        if (destroyed) return;
-        const path = buildQualityNavigationPath(win.location?.href, q);
-        if (!path) return;
-        if (api.navigate) api.navigate(path);
-        else win.location?.assign?.(path);
-      });
-      return b;
-    });
+    const qualityButtons = fourTierEnabled
+      ? QUALITY_PRESETS.map((preset) => {
+          const b = h(
+            'button',
+            {
+              type: 'button',
+              'aria-pressed': 'false',
+              'data-quality-preset': preset,
+              'aria-label': `${presetLabels[preset]} quality preset`,
+            },
+            presetLabels[preset],
+          ) as HTMLButtonElement;
+          b.addEventListener('click', () => {
+            if (destroyed) return;
+            selectedPreset = preset;
+            api.setQualityPreset?.(preset);
+            syncQuality();
+          });
+          return b;
+        })
+      : (['low', 'high'] as const).map((q) => {
+          const b = h(
+            'button',
+            { type: 'button', 'aria-pressed': 'false', 'data-quality': q },
+            q === 'low' ? 'Low' : 'High',
+          ) as HTMLButtonElement;
+          b.addEventListener('click', () => {
+            if (destroyed) return;
+            const path = buildQualityNavigationPath(win.location?.href, q);
+            if (!path) return;
+            if (api.navigate) api.navigate(path);
+            else win.location?.assign?.(path);
+          });
+          return b;
+        });
     const qualityPanel = h(
       'section',
       {
@@ -315,8 +387,28 @@ const panel: Panel = {
         { class: 'aw-row aw-quality-row', role: 'group', 'aria-labelledby': qualityLabelId },
         ...qualityButtons,
       ),
+      ...(fourTierEnabled
+        ? [h('p', { class: 'aw-quality-hint' }, 'Medium = balanced 60 fps · Ultra = showcase max')]
+        : []),
     );
     const syncQuality = () => {
+      if (fourTierEnabled) {
+        const activePreset =
+          selectedPreset ??
+          currentQualityPreset(win.location?.search) ??
+          resolveQualityPreset(
+            api.getQualityInfo?.().quality ?? 'high',
+            api.getQualityInfo?.().preset,
+          );
+        for (const b of qualityButtons) {
+          setAttr(
+            b,
+            'aria-pressed',
+            String(b.getAttribute('data-quality-preset') === activePreset),
+          );
+        }
+        return;
+      }
       const q = currentQuality(win.location?.search);
       for (const b of qualityButtons) setAttr(b, 'aria-pressed', String(b.dataset.quality === q));
     };
@@ -517,9 +609,18 @@ const panel: Panel = {
     let started = false;
 
     return {
-      render() {
-        if (started) return;
+      render(changed) {
+        if (started) {
+          if (fourTierEnabled && changed.has('qualityPreset')) {
+            selectedPreset = isQualityPreset(state.qualityPreset) ? state.qualityPreset : undefined;
+            if (active) syncQuality();
+          }
+          return;
+        }
         started = true;
+        if (fourTierEnabled && isQualityPreset(state.qualityPreset)) {
+          selectedPreset = state.qualityPreset;
+        }
         sync();
       },
       destroy() {

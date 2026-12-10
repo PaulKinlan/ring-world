@@ -29,6 +29,7 @@ function safeObsError(err: unknown, where: string): void {
 const flag: FeatureFlag = {
   name: 'audio-ambience',
   task: 'audio-ambience',
+  defaultEnabled: true,
   turnsOn:
     'procedural AudioWorklet wind, thin-air attenuation, submersion muffling, and shoreline water ambience',
   apply(app: App) {
