@@ -287,18 +287,20 @@ describe('audio/tidal-estuary WASM DSP kernel', () => {
         name: 'aliased-mono-buffer-option-b-cutoff',
         sr: 48_000,
         blockSize: 256,
-        blocks: 20,
+        // 120 * 256 = 30,720 frames (> 24,000) so autonomous voices trigger while outR === outL && !monoAudio.
+        blocks: 120,
         sample: {
           mode: 'cenote-basin',
           wetlandPresence: 0.9,
           tideSurge: 0.65,
           windSpeedMps: 8,
           duskFactor: 0.75,
+          monoAudio: false,
           seed: 6006,
         },
         triggerInitial: true,
         aliasMono: true,
-        patchAtBlock: { block: 12, patch: { inOptionBWindow: true } },
+        patchAtBlock: { block: 112, patch: { inOptionBWindow: true } },
       },
       {
         name: 'multi-chunk-5000-frames',

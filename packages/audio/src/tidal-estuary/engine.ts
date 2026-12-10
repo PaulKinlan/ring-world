@@ -314,6 +314,7 @@ export class TidalEstuaryEngine {
     si[7] = this.#nextVoice | 0;
     si[8] = this.#bubbleCount | 0;
     si[9] = this.#callCount | 0;
+    si[10] = this.#sample.monoAudio ? 1 : 0;
 
     for (let v = 0; v < TIDAL_ESTUARY_MAX_VOICES; v++) {
       kernel.vActive[v] = this.#vActive[v] ?? 0;

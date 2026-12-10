@@ -16,7 +16,7 @@
 ;;   512..559     i32 I[0..11]:
 ;;                  [0] rngState, [1] mono, [2] reducedMotion, [3] targetActive,
 ;;                  [4] canTrigger, [5] samplesUntilBubble, [6] samplesUntilCall,
-;;                  [7] nextVoice, [8] bubbleCount, [9] callCount, [10..11] reserved
+;;                  [7] nextVoice, [8] bubbleCount, [9] callCount, [10] sampleMonoAudio, [11] reserved
 ;;   576..839     6-voice SoA pool (TIDAL_ESTUARY_MAX_VOICES = 6):
 ;;                  576..599  i32 vActive[6]
 ;;                  600..623  i32 vKind[6]
@@ -217,8 +217,8 @@
         (i32.store (i32.const 548) (i32.add (i32.load (i32.const 548)) (i32.const 1)))
       )
     )
-    ;; Constant-power stereo pan (centered when monoAudio is set).
-    (if (i32.load (i32.const 516))
+    ;; Constant-power stereo pan (centered strictly when sample.monoAudio I[10] is set, matching `#setVoicePan`).
+    (if (i32.load (i32.const 552))
       (then (local.set $p (f64.const 0.0)))
       (else (local.set $p (f64.min (f64.max (local.get $pan) (f64.const -1.0)) (f64.const 1.0))))
     )
