@@ -112,6 +112,16 @@ export const FIELD_EXPLORATION_PACK_FLAGS: readonly string[] = Object.freeze([
   'ambient-mixer',
 ]);
 
+/** All 6 Ring-Native Travel Mechanics (`#173`), toggled together or individually. */
+export const RING_TRAVEL_PACK_FLAGS = Object.freeze([
+  'chord-drive',
+  'coriolis-hops',
+  'rim-ascender',
+  'ring-thermals',
+  'hydro-skimmer',
+  'craft',
+] as const);
+
 const WAVE1_CORE_SET = new Set<string>(WAVE1_GRADUATED_CORE_FLAGS);
 const GRADUATED_CORE_SET = new Set<string>(GRADUATED_CORE_FLAGS);
 
@@ -290,6 +300,50 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         defaultOn: true,
         applyMode: 'live',
         shortcut: 'L',
+      },
+      // Ring-Native Travel Mechanics (#173)
+      {
+        id: 'chord-drive',
+        flag: 'chord-drive',
+        label: 'Sub-Orbital Chord Drive',
+        description:
+          'Ballistic high-altitude chord targeting & pulse launch above the atmospheric slab.',
+        category: 'craft-exploration',
+        defaultOn: true,
+        applyMode: 'live',
+        shortcut: 'G / H',
+      },
+      {
+        id: 'coriolis-hops',
+        flag: 'coriolis-hops',
+        label: 'Coriolis Hops & Effective Gravity',
+        description:
+          'Rotating-frame hop preview, spinward/anti-spinward drift & effective-gravity gauge.',
+        category: 'craft-exploration',
+        defaultOn: false,
+        applyMode: 'live',
+        shortcut: 'Alt+Shift+\\',
+      },
+      {
+        id: 'rim-ascender',
+        flag: 'rim-ascender',
+        label: 'Rim-Wall Ascender & Sky-Track',
+        description:
+          'Rim-wall barometric climb, vacuum sky-track cruise & controlled re-entry telemetry.',
+        category: 'craft-exploration',
+        defaultOn: false,
+        applyMode: 'live',
+        shortcut: "Alt+Shift+'",
+      },
+      {
+        id: 'hydro-skimmer',
+        flag: 'hydro-skimmer',
+        label: 'River Hydro-Skimmer & Cascade',
+        description: 'Hydrofoil river skimming, current boost & rim-cascade launch telemetry.',
+        category: 'craft-exploration',
+        defaultOn: false,
+        applyMode: 'live',
+        shortcut: 'Alt+Shift+Home',
       },
       {
         id: 'field-journal',
@@ -872,6 +926,48 @@ export function isFieldPackFullyEnabled(
     }
   }
   return true;
+}
+
+/** Returns updated preferences with all 6 `#173` Ring-Native Travel Mechanics toggled. */
+export function setRingTravelPackEnabled(
+  prefs: OptionsPreferences,
+  enabled = true,
+): OptionsPreferences {
+  const nextOverrides: Record<string, boolean> = { ...prefs.flagOverrides };
+  for (const flag of RING_TRAVEL_PACK_FLAGS) {
+    nextOverrides[flag] = enabled;
+  }
+  return normalizeOptionsPreferences({
+    ...prefs,
+    flagOverrides: nextOverrides,
+  });
+}
+
+/** Counts how many of the 6 `#173` Ring-Native Travel Mechanics are effectively enabled. */
+export function countRingTravelPackEnabled(
+  prefs: OptionsPreferences,
+  urlRequested: ReadonlySet<string>,
+  activeAppFlags: ReadonlySet<string>,
+): number {
+  let count = 0;
+  for (const flag of RING_TRAVEL_PACK_FLAGS) {
+    if (resolveEffectiveOptionEnabled(flag, prefs, urlRequested, activeAppFlags)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** True when all 6 `#173` Ring-Native Travel Mechanics are effectively enabled. */
+export function isRingTravelPackEnabled(
+  prefs: OptionsPreferences,
+  urlRequested: ReadonlySet<string>,
+  activeAppFlags: ReadonlySet<string>,
+): boolean {
+  return (
+    countRingTravelPackEnabled(prefs, urlRequested, activeAppFlags) ===
+    RING_TRAVEL_PACK_FLAGS.length
+  );
 }
 
 /**

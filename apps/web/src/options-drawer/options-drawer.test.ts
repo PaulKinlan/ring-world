@@ -23,22 +23,26 @@ import {
   buildFieldPackOverrides,
   buildOptionsReloadFlagList,
   countOptionsByCategory,
+  countRingTravelPackEnabled,
   DEFAULT_OPTIONS_PREFERENCES,
   FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
   GRADUATED_CORE_FLAGS,
   isFieldPackFullyEnabled,
   isOptionOptedOut,
+  isRingTravelPackEnabled,
   loadOptionsPreferences,
   normalizeOptionsPreferences,
   OPTION_CATEGORIES,
   OPTION_TOGGLE_CATALOG,
   OPTIONS_DRAWER_FLAG,
   OPTIONS_STORAGE_KEY,
+  RING_TRAVEL_PACK_FLAGS,
   resolveEffectiveOptionEnabled,
   resolveGraduatedBootFlags,
   resolveWave1BootFlags,
   saveOptionsPreferences,
+  setRingTravelPackEnabled,
   WAVE1_GRADUATED_CORE_FLAGS,
   WAVE2_GRADUATED_CORE_FLAGS,
   WAVE3_GRADUATED_CORE_FLAGS,
@@ -701,9 +705,19 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(Object.isFrozen(WAVE3_GRADUATED_CORE_FLAGS)).toBe(true);
     expect(Object.isFrozen(GRADUATED_CORE_FLAGS)).toBe(true);
     expect(Object.isFrozen(FIELD_EXPLORATION_PACK_FLAGS)).toBe(true);
+    expect(Object.isFrozen(RING_TRAVEL_PACK_FLAGS)).toBe(true);
     expect(Object.isFrozen(DEFAULT_OPTIONS_PREFERENCES)).toBe(true);
     expect(Object.isFrozen(DEFAULT_OPTIONS_PREFERENCES.flagOverrides)).toBe(true);
     expect(FIELD_EXPLORATION_PACK_FLAGS).toHaveLength(10);
+    expect(RING_TRAVEL_PACK_FLAGS).toHaveLength(6);
+    expect([...RING_TRAVEL_PACK_FLAGS]).toEqual([
+      'chord-drive',
+      'coriolis-hops',
+      'rim-ascender',
+      'ring-thermals',
+      'hydro-skimmer',
+      'craft',
+    ]);
 
     const validCategories = new Set(OPTION_CATEGORIES.map((c) => c.id));
     const seenIds = new Set<string>();
@@ -745,6 +759,10 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       'ring-minimap': 'Alt+Shift+5',
       'flight-autopilot': 'Alt+Shift+=',
       'ring-thermals': 'L',
+      'chord-drive': 'G / H',
+      'coriolis-hops': 'Alt+Shift+\\',
+      'rim-ascender': "Alt+Shift+'",
+      'hydro-skimmer': 'Alt+Shift+Home',
       'field-journal': 'J',
       'echo-stones': 'N',
       waypoints: 'Shift+M',
@@ -804,6 +822,29 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(filterOptionCatalog('Shift+Z').map((i) => i.flag)).toEqual(['flythrough-tours']);
     expect(filterOptionCatalog('polar sweep').map((i) => i.flag)).toEqual(['thermal-radar']);
     expect(filterOptionCatalog('perf-profiler').map((i) => i.flag)).toEqual(['perf-profiler']);
+    expect(filterOptionCatalog('coriolis', 'craft-exploration').map((i) => i.flag)).toEqual([
+      'coriolis-hops',
+    ]);
+    expect(filterOptionCatalog('sky-track', 'craft-exploration').map((i) => i.flag)).toEqual([
+      'rim-ascender',
+    ]);
+    expect(filterOptionCatalog('hydrofoil', 'craft-exploration').map((i) => i.flag)).toEqual([
+      'hydro-skimmer',
+    ]);
+    expect(filterOptionCatalog('Alt+Shift+Home').map((i) => i.flag)).toEqual(['hydro-skimmer']);
+    expect(filterOptionCatalog('chord-drive').map((i) => i.flag)).toEqual(['chord-drive']);
+
+    // All 6 Ring-Native Travel Mechanics (#173) are in craft-exploration with live applyMode.
+    for (const f of RING_TRAVEL_PACK_FLAGS) {
+      const entry = byFlag.get(f);
+      expect(entry).toBeDefined();
+      expect(entry?.category).toBe('craft-exploration');
+      expect(entry?.applyMode).toBe('live');
+    }
+    expect(byFlag.get('chord-drive')?.defaultOn).toBe(true);
+    expect(byFlag.get('coriolis-hops')?.defaultOn).toBe(false);
+    expect(byFlag.get('rim-ascender')?.defaultOn).toBe(false);
+    expect(byFlag.get('hydro-skimmer')?.defaultOn).toBe(false);
 
     // Category count badges sum to `all` for empty and filtered queries.
     const allCounts = countOptionsByCategory('');
@@ -824,6 +865,25 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(isFieldPackFullyEnabled(packOn, new Set(), new Set())).toBe(true);
     const packOff = buildFieldPackOverrides(packOn, false);
     expect(isFieldPackFullyEnabled(packOff, new Set(), new Set())).toBe(false);
+
+    // Ring Travel Pack (#173) helpers count and toggle all 6 cleanly (honoring URL opt-outs).
+    expect(countRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(3);
+    expect(isRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(false);
+    const travelOn = setRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, true);
+    expect(countRingTravelPackEnabled(travelOn, new Set(), new Set())).toBe(6);
+    expect(isRingTravelPackEnabled(travelOn, new Set(), new Set())).toBe(true);
+    expect(
+      countRingTravelPackEnabled(travelOn, parseFlags('?flags=no-hydro-skimmer'), new Set()),
+    ).toBe(5);
+    expect(
+      isRingTravelPackEnabled(travelOn, parseFlags('?flags=no-hydro-skimmer'), new Set()),
+    ).toBe(false);
+    const travelOff = setRingTravelPackEnabled(travelOn, false);
+    expect(countRingTravelPackEnabled(travelOff, new Set(), new Set())).toBe(0);
+    expect(isRingTravelPackEnabled(travelOff, new Set(), new Set())).toBe(false);
+    expect(buildOptionsReloadFlagList('', ['craft', 'chord-drive'], travelOff)).toContain(
+      'no-chord-drive',
+    );
   });
 
   it('updates category count badges, clears search on first Escape and closes on second, toggles Field Pack (All 10), and resets to core defaults', () => {
@@ -843,6 +903,9 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       ...WAVE1_GRADUATED_CORE_FLAGS,
       'expedition-journal',
       'ring-thermals',
+      'chord-drive',
+      'coriolis-hops',
+      'rim-ascender',
       'waypoints',
       'eclipse-watch',
       'star-compass',
@@ -967,12 +1030,80 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(loadOptionsPreferences(env.storage)).toEqual(DEFAULT_OPTIONS_PREFERENCES);
     expect(fieldPackBtn?.getAttribute('aria-pressed')).toBe('false');
 
+    // One-click Ring Travel Pack (All 6) sits next to Field Pack & Reset, updates active count badge,
+    // and gracefully skips unregistered `hydro-skimmer` without throwing or queuing reloads.
+    const travelPackBtn = dialog
+      ? findAll(dialog, (e) => e.dataset.role === 'ring-travel-pack-toggle')[0]
+      : undefined;
+    const travelPackBadge = dialog
+      ? findAll(dialog, (e) => e.dataset.role === 'ring-travel-pack-count')[0]
+      : undefined;
+    expect(travelPackBtn).toBeDefined();
+    expect(travelPackBtn?.children[0]?.textContent).toBe('Ring Travel Pack (All 6)');
+    expect(travelPackBtn?.parent).toBe(fieldPackBtn?.parent);
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('3/6');
+
+    // Clicking Ring Travel Pack turns all 6 on (`6/6`), activates registered live travel flags, skips unregistered cleanly.
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(travelPackBadge?.textContent).toBe('6/6');
+    expect(ctrl.pendingReloadCount).toBe(0);
+    const savedAfterTravel = loadOptionsPreferences(env.storage);
+    for (const f of RING_TRAVEL_PACK_FLAGS) {
+      expect(savedAfterTravel.flagOverrides[f]).toBe(true);
+    }
+    expect(applied).toContain('chord-drive');
+    expect(applied).toContain('coriolis-hops');
+    expect(applied).toContain('rim-ascender');
+
+    // Disabling one travel mechanic drops badge to `5/6` and unpresses the pack button.
+    expect(ctrl.toggleOption('coriolis-hops', false)).toBe(false);
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('5/6');
+    expect(stopped).toContain('coriolis-hops');
+
+    // Clicking again restores all 6 (`6/6`), then clicking while all 6 are on turns all 6 off (`0/6`).
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(travelPackBadge?.textContent).toBe('6/6');
+
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('0/6');
+    expect(stopped).toContain('rim-ascender');
+    expect(stopped).toContain('chord-drive');
+    // Boot-loaded `craft` (in `app.flags`) queues 1 reload when disabled via the pack.
+    expect(ctrl.pendingReloadCount).toBe(1);
+
+    // Direct controller API + Reset to Core Defaults restores default `3/6` state cleanly.
+    expect(ctrl.toggleRingTravelPack(true)).toBe(true);
+    expect(travelPackBadge?.textContent).toBe('6/6');
+    resetBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('3/6');
+    expect(ctrl.pendingReloadCount).toBe(0);
+
     ctrl.stop();
+    expect(ctrl.toggleRingTravelPack(true)).toBe(false);
   });
 
   it('meets search/filter + category count CPU budget (< 0.10 ms real) via measureBudget', async () => {
-    // Real budget: < 0.10 ms/call for live keystroke filtering + category badge counting (Rule 9 10x CI cap = 1.0 ms).
-    const queries = ['', 'minimap', 'Alt+Shift+]', 'thermal', 'compass', 'eclipse', 'perf'];
+    // Real budget: < 0.10 ms/call for live keystroke filtering + category/pack badge counting (Rule 9 10x CI cap = 1.0 ms).
+    const queries = [
+      '',
+      'minimap',
+      'Alt+Shift+]',
+      'thermal',
+      'compass',
+      'eclipse',
+      'perf',
+      'coriolis',
+      'ascender',
+      'hydro-skimmer',
+      'chord-drive',
+    ];
+    const emptySet = new Set<string>();
     const ITERS = 400;
     const m = await measureBudget(
       () => {
@@ -980,6 +1111,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
           const q = queries[i % queries.length] ?? '';
           filterOptionCatalog(q, 'all');
           countOptionsByCategory(q);
+          countRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, emptySet, emptySet);
         }
       },
       { rounds: 5, warmups: 1, pauseMs: 10 },
