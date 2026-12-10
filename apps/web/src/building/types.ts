@@ -36,9 +36,19 @@ export {
 export const BUILDING_RENDER_EVENT = 'arcward:building-render';
 export const BUILDING_AUDIO_CUE_EVENT = 'arcward:building-audio-cue';
 export {
+  BUILDING_BIOME_HINTS,
+  BUILDING_HINT_GENERATORS,
+  type BuildingBiomeMaterialHint,
+  resolveBuildingBiomeMaterialHint,
+} from './biome-hints.ts';
+export {
   BUILDING_ENCLOSURE_EVENT,
   BUILDING_ENCLOSURE_RADIUS_M,
   type BuildingEnclosureDetail,
   type BuildingEnclosureMaterial,
+  type BuildingOptionBStripInfo,
   type BuildingPlacementValidation,
+  classifyBuildingOptionBStrip,
+  resolveBuildingOptionBPairCount,
+  resolveBuildingOptionBStripCount,
 } from './enclosure.ts';

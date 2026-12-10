@@ -32,13 +32,86 @@ export interface BuildingEnclosureDetail {
   readonly onOptionBWindow: boolean;
 }
 
-/** Normalizes O'Neill Option B alternating strip count (even `bands: 6` & odd `bands: 3` -> `6` strips = 3L+3W). */
-export function resolveBuildingOptionBStripCount(spec: RingSpec | null | undefined): number {
+export interface BuildingOptionBStripInfo {
+  readonly optionBPairs: number;
+  readonly landStripIndex: number;
+  readonly onOptionBWindow: boolean;
+  readonly anchorLabel: string;
+}
+
+const DEFAULT_OPTION_B_STRIP_COUNT = 6;
+
+/**
+ * Normalizes O'Neill Option B alternating strip count (`6` strips = 3L+3W for even `bands: 6`,
+ * odd `bands: 3`, or defaulted/omitted `bands` on `generator === 'oneill-banded-v1'`).
+ * Returns `0` for open Ringworlds and solid Option A cylinders (`bands < 2`).
+ */
+export function resolveBuildingOptionBStripCount(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
   if (spec?.ends !== 'caps') return 0;
-  const raw =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
+  if (spec.bands === undefined || spec.bands === null) {
+    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_STRIP_COUNT : 0;
+  }
+  if (typeof spec.bands !== 'number' || !Number.isFinite(spec.bands)) return 0;
+  const raw = Math.floor(spec.bands);
   if (raw < 2) return 0;
   return raw % 2 === 0 ? raw : raw * 2;
+}
+
+/** Normalizes O'Neill Option B land/window pair count (`3` for `3L+3W`, `0` for open rings / Option A). */
+export function resolveBuildingOptionBPairCount(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  const strips = resolveBuildingOptionBStripCount(spec);
+  return strips >= 2 ? Math.floor(strips / 2) : 0;
+}
+
+/**
+ * Classifies `pos` across O'Neill Option B `3L+3W` strips using multi-tile `absS(pos)` + `floorMod`.
+ */
+export function classifyBuildingOptionBStrip(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: RingPos | null | undefined,
+): BuildingOptionBStripInfo {
+  const pairs = resolveBuildingOptionBPairCount(spec);
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  if (pairs <= 0 || circ <= 0 || !pos) {
+    return {
+      optionBPairs: pairs,
+      landStripIndex: 0,
+      onOptionBWindow: false,
+      anchorLabel:
+        spec?.ends === 'caps' && pairs === 0 ? "O'Neill Option A · Full Hull" : 'Open Ring Terrain',
+    };
+  }
+  const sAbs = absS(pos);
+  if (!Number.isFinite(sAbs)) {
+    return {
+      optionBPairs: pairs,
+      landStripIndex: 1,
+      onOptionBWindow: false,
+      anchorLabel: `O'Neill ${pairs}L+${pairs}W · Land Strip 1/${pairs}`,
+    };
+  }
+  const wrapped = floorMod(sAbs, circ);
+  const scaled = (wrapped / circ) * pairs;
+  const pairIdx = Math.floor(scaled) % pairs;
+  const onWindow = isBuildingPosOnOptionBWindow(spec, pos);
+  const landStripIndex = pairIdx + 1;
+  return {
+    optionBPairs: pairs,
+    landStripIndex,
+    onOptionBWindow: onWindow,
+    anchorLabel: onWindow
+      ? `Glass Bay Protected (${pairs}L+${pairs}W) · Move to Land Strip ${landStripIndex}/${pairs}`
+      : `O'Neill ${pairs}L+${pairs}W · Land Strip ${landStripIndex}/${pairs} Anchored`,
+  };
 }
 
 /**
@@ -46,7 +119,7 @@ export function resolveBuildingOptionBStripCount(spec: RingSpec | null | undefin
  * transparent glass window strip. Always `false` for open Ringworlds and solid Option A cylinders.
  */
 export function isBuildingPosOnOptionBWindow(
-  spec: RingSpec | null | undefined,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
   pos: RingPos | null | undefined,
 ): boolean {
   const stripCount = resolveBuildingOptionBStripCount(spec);
