@@ -4,6 +4,7 @@
 // Zero third-party dependencies; runs natively on Node 22+.
 import { fetchWorldActivity, type WorldActivityReport } from './activity.ts';
 import type { ArcwardMcpClient, McpPromptResult, McpServerInfo, RingPos } from './client.ts';
+import { resolveCliOptionBBands, resolveCliOptionBPairCount } from './option-b.ts';
 
 export type ScenicCircuitMode = 'fly' | 'soar' | 'walk';
 export type ScenicCircuitEnds = 'open' | 'rim' | 'caps';
@@ -129,16 +130,32 @@ export async function fetchScenicCircuit(
   const mode: ScenicCircuitMode =
     modeRaw === 'soar' || modeRaw === 'walk' || modeRaw === 'fly' ? modeRaw : (opts.mode ?? 'fly');
 
+  const circuitGenId = asStr(sc.generatorId, opts.generatorId ?? 'ring-v1');
+  const circuitEnds = asStr(sc.ends, 'rim');
+  const circuitBands = resolveCliOptionBBands({
+    ends: circuitEnds,
+    bands: typeof sc.bands === 'number' ? sc.bands : undefined,
+    generator: circuitGenId,
+  });
+  const circuitPairs =
+    typeof sc.normalizedBandPairs === 'number' && Number.isFinite(sc.normalizedBandPairs)
+      ? Math.trunc(sc.normalizedBandPairs)
+      : resolveCliOptionBPairCount({
+          ends: circuitEnds,
+          bands: circuitBands,
+          generator: circuitGenId,
+        });
+
   return {
     endpoint: client.url,
     serverInfo: init.serverInfo,
     ringKey: asStr(sc.ringKey, opts.ringKey ?? 'amber-hollow'),
     habitatClass: asStr(sc.habitatClass, 'Ringworld'),
-    generatorId: asStr(sc.generatorId, opts.generatorId ?? 'ring-v1'),
-    generatorLabel: asStr(sc.generatorLabel, asStr(sc.generatorId, 'ring-v1')),
-    ends: asStr(sc.ends, 'rim'),
-    bands: Math.trunc(asNum(sc.bands, 1)),
-    normalizedBandPairs: Math.trunc(asNum(sc.normalizedBandPairs, 0)),
+    generatorId: circuitGenId,
+    generatorLabel: asStr(sc.generatorLabel, circuitGenId),
+    ends: circuitEnds,
+    bands: circuitBands,
+    normalizedBandPairs: circuitPairs,
     mode,
     loop: sc.loop !== false,
     optionBSafe: sc.optionBSafe !== false,

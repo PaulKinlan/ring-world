@@ -3,6 +3,11 @@
 //   - `join --url <endpoint> [--ring <name>] [--goal <text>] [--avoid-windows] [--json]`
 // Zero third-party dependencies; runs natively on Node 22+.
 import type { ArcwardMcpClient, McpPromptResult, McpServerInfo, RingPos } from './client.ts';
+import {
+  formatCliOptionBStripLabel,
+  resolveCliOptionBBands,
+  resolveCliOptionBPairCount,
+} from './option-b.ts';
 import type { HabitatProfileData } from './v4.ts';
 
 export type ActivityAuthorFilter = 'all' | 'agent' | 'human';
@@ -34,12 +39,30 @@ export interface ActiveWorldRow {
   readonly lastActivityMs: number;
 }
 
+export interface WorldActivityMilestoneBreakdown {
+  readonly m3World: number;
+  readonly m4Multiplayer: number;
+  readonly m5Survival: number;
+  readonly m6Orbital: number;
+  readonly other: number;
+}
+
+export interface WorldActivityHabitatSummary {
+  readonly ends: string;
+  readonly bands: number;
+  readonly generator: string;
+  readonly isCylinder: boolean;
+  readonly optionBPairCount: number;
+  readonly stripLabel: string;
+}
+
 export interface WorldActivityReport {
   readonly endpoint: string;
   readonly serverInfo: McpServerInfo;
   readonly scope: 'ring' | 'global';
   readonly ringKey: string | null;
   readonly authorType: ActivityAuthorFilter;
+  readonly habitat: WorldActivityHabitatSummary | null;
   readonly stats: {
     readonly totalEntries: number;
     readonly sharedEditsCount: number;
@@ -50,6 +73,7 @@ export interface WorldActivityReport {
     readonly uniqueHumans: number;
     readonly uniqueAgents: number;
     readonly activeRings: readonly ActiveWorldRow[];
+    readonly milestoneBreakdown: WorldActivityMilestoneBreakdown;
   };
   readonly collaborators: {
     readonly humans: readonly string[];
@@ -172,10 +196,50 @@ function parseActivityStructured(
       ? authorVal
       : fallbackAuthor;
 
+  const rawMilestones = asObj(statsObj.milestoneBreakdown);
+  const milestoneBreakdown: WorldActivityMilestoneBreakdown = {
+    m3World: Math.max(0, Math.trunc(asNum(rawMilestones?.m3World, 0))),
+    m4Multiplayer: Math.max(0, Math.trunc(asNum(rawMilestones?.m4Multiplayer, 0))),
+    m5Survival: Math.max(0, Math.trunc(asNum(rawMilestones?.m5Survival, 0))),
+    m6Orbital: Math.max(0, Math.trunc(asNum(rawMilestones?.m6Orbital, 0))),
+    other: Math.max(0, Math.trunc(asNum(rawMilestones?.other, 0))),
+  };
+
+  const rawHabitat = asObj(sc.habitat);
+  let habitat: WorldActivityHabitatSummary | null = null;
+  if (rawHabitat) {
+    const ends = asStr(rawHabitat.ends, 'rim');
+    const generator = asStr(rawHabitat.generator, 'ring-v1');
+    const explicitBands =
+      typeof rawHabitat.bands === 'number' && Number.isFinite(rawHabitat.bands)
+        ? rawHabitat.bands
+        : undefined;
+    const bands = resolveCliOptionBBands({ ends, bands: explicitBands, generator });
+    const optionBPairCount =
+      typeof rawHabitat.optionBPairCount === 'number' &&
+      Number.isFinite(rawHabitat.optionBPairCount)
+        ? Math.max(0, Math.trunc(rawHabitat.optionBPairCount))
+        : resolveCliOptionBPairCount({ ends, bands, generator });
+    const stripLabel = asStr(
+      rawHabitat.stripLabel,
+      formatCliOptionBStripLabel({ ends, bands, generator }),
+    );
+    habitat = {
+      ends,
+      bands,
+      generator,
+      isCylinder:
+        typeof rawHabitat.isCylinder === 'boolean' ? rawHabitat.isCylinder : ends === 'caps',
+      optionBPairCount,
+      stripLabel,
+    };
+  }
+
   return {
     scope: sc.scope === 'ring' ? 'ring' : 'global',
     ringKey: typeof sc.ringKey === 'string' && sc.ringKey.length > 0 ? sc.ringKey : null,
     authorType,
+    habitat,
     stats: {
       totalEntries: asNum(statsObj.totalEntries, entries.length),
       sharedEditsCount: asNum(statsObj.sharedEditsCount),
@@ -186,6 +250,7 @@ function parseActivityStructured(
       uniqueHumans: asNum(statsObj.uniqueHumans),
       uniqueAgents: asNum(statsObj.uniqueAgents),
       activeRings,
+      milestoneBreakdown,
     },
     collaborators: {
       humans: rawHumans.filter((v): v is string => typeof v === 'string'),
@@ -270,7 +335,11 @@ export async function runCollaborativeJoin(
 
   const isOptionBCylinder = Boolean(
     habitatProfile?.optionBStrips ||
-      (habitatProfile?.ends === 'caps' && (habitatProfile.bands ?? 1) >= 2),
+      resolveCliOptionBPairCount({
+        ends: habitatProfile?.ends ?? activity.habitat?.ends ?? opts.ends,
+        bands: habitatProfile?.bands ?? activity.habitat?.bands ?? opts.bands,
+        generator: habitatProfile?.generator ?? activity.habitat?.generator ?? opts.generator,
+      }) > 0,
   );
   const avoidWindowStrips = opts.avoidWindowStrips === true || isOptionBCylinder;
 
@@ -322,9 +391,22 @@ export function formatWorldActivity(report: Readonly<WorldActivityReport>, json 
   const scopeLabel = report.ringKey ? `Ring ${report.ringKey}` : 'All Shared Worlds';
   lines.push(`Arcward Shared World Activity — ${scopeLabel} (filter: ${report.authorType})`);
   lines.push(`Server: ${report.serverInfo.name} v${report.serverInfo.version}`);
+  if (report.habitat) {
+    const h = report.habitat;
+    lines.push(
+      `Habitat: ${h.stripLabel} · generator=${h.generator} · ends=${h.ends} (bands=${h.bands})`,
+    );
+  }
   lines.push(
     `Totals: ${report.stats.totalEntries} entries (${report.stats.humanEntries} human, ${report.stats.agentEntries} AI agent; ${report.stats.sharedEditsCount} edits, ${report.stats.worldOpsCount} world ops)`,
   );
+  const mb = report.stats.milestoneBreakdown;
+  if (mb.m3World + mb.m4Multiplayer + mb.m5Survival + mb.m6Orbital + mb.other > 0) {
+    const otherPart = mb.other > 0 ? ` · Other=${mb.other}` : '';
+    lines.push(
+      `Milestones: M3=${mb.m3World} · M4=${mb.m4Multiplayer} · M5=${mb.m5Survival} · M6=${mb.m6Orbital}${otherPart}`,
+    );
+  }
   if (report.collaborators.humans.length > 0 || report.collaborators.agents.length > 0) {
     const hText =
       report.collaborators.humans.length > 0 ? report.collaborators.humans.join(', ') : '(none)';
@@ -370,8 +452,18 @@ export function formatCollaborativeJoin(
   );
   if (report.habitatProfile) {
     const p = report.habitatProfile;
+    const ends = String(p.ends ?? 'rim');
+    const generator = String(p.generator ?? 'ring-v1');
+    const bands = resolveCliOptionBBands({
+      ends,
+      bands: typeof p.bands === 'number' ? p.bands : undefined,
+      generator,
+    });
+    const pairs = resolveCliOptionBPairCount({ ends, bands, generator });
+    const stripSuffix =
+      pairs > 0 ? ` [${formatCliOptionBStripLabel({ ends, bands, generator })}]` : '';
     lines.push(
-      `Habitat: ends=${String(p.ends ?? 'rim')} bands=${String(p.bands ?? 1)} generator=${String(p.generator ?? 'ring-v1')} R=${asNum(p.radiusM).toFixed(0)}m C=${asNum(p.circumferenceM).toFixed(0)}m`,
+      `Habitat: ends=${ends} bands=${bands} generator=${generator} R=${asNum(p.radiusM).toFixed(0)}m C=${asNum(p.circumferenceM).toFixed(0)}m${stripSuffix}`,
     );
   }
   if (report.targetEntry) {
