@@ -11,64 +11,50 @@ import {
   mergeBeaconChimeParams,
   sanitizeBeaconChimeParams,
 } from './types.ts';
+import {
+  BEACON_CHIMES_WASM_MAX_FRAMES,
+  type BeaconChimesKernelViews,
+  createBeaconChimesWasmViews,
+  F64_INV_SR,
+  F64_MASTER_ENV,
+  F64_PEAK_ABS,
+  F64_RAMP_ALPHA,
+  F64_SAMPLE_RATE,
+  F64_TARGET_MASTER,
+  F64_TWO_PI_INV_SR,
+  I32_MONO,
+  I32_REDUCED,
+  I32_RNG,
+  I32_SILENT_TARGET,
+  isBeaconChimesTsFallbackForced,
+  VO_F64_BED_AMP,
+  VO_F64_CHIME_DECAY,
+  VO_F64_CHIME_ENV,
+  VO_F64_FREQ_HZ,
+  VO_F64_GAIN_L,
+  VO_F64_GAIN_R,
+  VO_F64_PARTIAL2_AMP,
+  VO_F64_PARTIAL2_RATIO,
+  VO_F64_PARTIAL3_AMP,
+  VO_F64_PARTIAL3_RATIO,
+  VO_F64_PHASE1,
+  VO_F64_PHASE2,
+  VO_F64_PHASE3,
+  VO_F64_SHIFT,
+  VO_F64_SHIMMER_INC,
+  VO_F64_SHIMMER_PHASE,
+  VO_F64_TARGET_FREQ_HZ,
+  VO_F64_TARGET_GAIN_L,
+  VO_F64_TARGET_GAIN_R,
+  VO_I32_ACTIVE_TARGET,
+  VO_I32_CHIME_COUNTDOWN,
+  VO_I32_SHIFT,
+} from './wasm/runtime.ts';
 
 const TWO_PI = Math.PI * 2;
 const LIMITER_KNEE = 0.68;
 const LIMITER_CEIL = 0.9;
 const LIMITER_HEADROOM = LIMITER_CEIL - LIMITER_KNEE;
-
-interface VoiceSlot {
-  // Smooth per-sample ramped control state (zero zipper noise)
-  gainL: number;
-  gainR: number;
-  targetGainL: number;
-  targetGainR: number;
-  freqHz: number;
-  targetFreqHz: number;
-
-  // Timbre parameters
-  partial2Ratio: number;
-  partial3Ratio: number;
-  partial2Amp: number;
-  partial3Amp: number;
-  bedAmp: number;
-  chimeDecayCoeff: number;
-  shimmerInc: number;
-  activeTarget: boolean;
-
-  // Oscillator & chime strike phases
-  phase1: number;
-  phase2: number;
-  phase3: number;
-  shimmerPhase: number;
-  chimeEnv: number;
-  chimeCountdownSamples: number;
-}
-
-function makeVoiceSlot(index: number): VoiceSlot {
-  return {
-    gainL: 0,
-    gainR: 0,
-    targetGainL: 0,
-    targetGainR: 0,
-    freqHz: 220,
-    targetFreqHz: 220,
-    partial2Ratio: 2,
-    partial3Ratio: 3,
-    partial2Amp: 0.3,
-    partial3Amp: 0.15,
-    bedAmp: 0.2,
-    chimeDecayCoeff: 0.9999,
-    shimmerInc: 0,
-    activeTarget: false,
-    phase1: index * 0.71,
-    phase2: index * 1.13,
-    phase3: index * 1.97,
-    shimmerPhase: index * 1.57,
-    chimeEnv: 0,
-    chimeCountdownSamples: 400 + index * 1_600,
-  };
-}
 
 function softLimit(x: number): number {
   if (!Number.isFinite(x)) return 0;
@@ -93,13 +79,12 @@ function flushDenormal(x: number): number {
 export class BeaconChimesEngine {
   readonly #sampleRate: number;
   readonly #invSampleRate: number;
+  readonly #twoPiInvSr: number;
+  readonly #rampAlpha: number;
   readonly #params: BeaconChimeParams;
-  readonly #slots: VoiceSlot[];
+  readonly #v: BeaconChimesKernelViews;
 
-  #rngState: number;
-  #masterEnv = 0;
   #blocks = 0;
-  #peakAbs = 0;
 
   constructor(sampleRate = 48_000, initialParams?: Readonly<Partial<BeaconChimeParams>> | null) {
     this.#sampleRate =
@@ -107,65 +92,89 @@ export class BeaconChimesEngine {
         ? sampleRate
         : 48_000;
     this.#invSampleRate = 1 / this.#sampleRate;
+    this.#twoPiInvSr = TWO_PI * this.#invSampleRate;
+    this.#rampAlpha = 1 - Math.exp(-this.#invSampleRate / 0.045);
     this.#params = sanitizeBeaconChimeParams(initialParams, emptyBeaconChimeParams());
-    this.#rngState = this.#params.seed;
-    this.#slots = [];
-    for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
-      this.#slots.push(makeVoiceSlot(i));
-    }
-    this.#syncTargets(true);
+    this.#v = createBeaconChimesWasmViews();
+
+    const v = this.#v;
+    v.scalF64[F64_SAMPLE_RATE] = this.#sampleRate;
+    v.scalF64[F64_INV_SR] = this.#invSampleRate;
+    v.scalF64[F64_TWO_PI_INV_SR] = this.#twoPiInvSr;
+    v.scalF64[F64_RAMP_ALPHA] = this.#rampAlpha;
+
+    this.reset();
   }
 
   get params(): Readonly<BeaconChimeParams> {
     return this.#params;
   }
 
+  get usesWasm(): boolean {
+    return !isBeaconChimesTsFallbackForced() && this.#v.renderBlock !== null;
+  }
+
   setParams(patch: Readonly<Partial<BeaconChimeParams>> | null | undefined): void {
     const prevSeed = this.#params.seed;
     mergeBeaconChimeParams(this.#params, patch);
     if (this.#params.seed !== prevSeed) {
-      this.#rngState = this.#params.seed;
+      this.#v.rngU32[I32_RNG] = this.#params.seed >>> 0;
     }
     this.#syncTargets(false);
   }
 
   reset(): void {
-    this.#rngState = this.#params.seed;
-    this.#masterEnv = 0;
-    this.#peakAbs = 0;
+    const v = this.#v;
+    v.rngU32[I32_RNG] = this.#params.seed >>> 0;
+    v.scalF64[F64_MASTER_ENV] = 0;
+    v.scalF64[F64_PEAK_ABS] = 0;
+    this.#blocks = 0;
     for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
-      const slot = this.#slots[i] as VoiceSlot;
-      slot.gainL = 0;
-      slot.gainR = 0;
-      slot.chimeEnv = 0;
-      slot.phase1 = i * 0.71;
-      slot.phase2 = i * 1.13;
-      slot.phase3 = i * 1.97;
-      slot.shimmerPhase = i * 1.57;
-      slot.chimeCountdownSamples = 400 + i * 1_600;
+      const b32 = i << VO_I32_SHIFT;
+      const b64 = i << VO_F64_SHIFT;
+      v.slotF64[b64 + VO_F64_GAIN_L] = 0;
+      v.slotF64[b64 + VO_F64_GAIN_R] = 0;
+      v.slotF64[b64 + VO_F64_FREQ_HZ] = 220;
+      v.slotF64[b64 + VO_F64_TARGET_FREQ_HZ] = 220;
+      v.slotF64[b64 + VO_F64_PARTIAL2_RATIO] = 2;
+      v.slotF64[b64 + VO_F64_PARTIAL3_RATIO] = 3;
+      v.slotF64[b64 + VO_F64_PARTIAL2_AMP] = 0.3;
+      v.slotF64[b64 + VO_F64_PARTIAL3_AMP] = 0.15;
+      v.slotF64[b64 + VO_F64_BED_AMP] = 0.2;
+      v.slotF64[b64 + VO_F64_CHIME_DECAY] = 0.9999;
+      v.slotF64[b64 + VO_F64_SHIMMER_INC] = 0;
+      v.slotF64[b64 + VO_F64_CHIME_ENV] = 0;
+      v.slotF64[b64 + VO_F64_PHASE1] = i * 0.71;
+      v.slotF64[b64 + VO_F64_PHASE2] = i * 1.13;
+      v.slotF64[b64 + VO_F64_PHASE3] = i * 1.97;
+      v.slotF64[b64 + VO_F64_SHIMMER_PHASE] = i * 1.57;
+      v.slotI32[b32 + VO_I32_CHIME_COUNTDOWN] = 400 + i * 1_600;
     }
     this.#syncTargets(true);
   }
 
   #nextUniform(): number {
-    let x = this.#rngState | 0;
+    let x = (this.#v.rngU32[I32_RNG] ?? 0) | 0;
     x ^= x << 13;
     x ^= x >>> 17;
     x ^= x << 5;
-    this.#rngState = x >>> 0 || 1;
-    return this.#rngState / 4_294_967_296;
+    const next = x >>> 0 || 1;
+    this.#v.rngU32[I32_RNG] = next;
+    return next / 4_294_967_296;
   }
 
   #syncTargets(snapFreq: boolean): void {
     const p = this.#params;
+    const v = this.#v;
     const silent = p.airDensity <= BEACON_CHIMES_VACUUM_DENSITY || p.gain <= 0;
     for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
-      const slot = this.#slots[i] as VoiceSlot;
+      const b32 = i << VO_I32_SHIFT;
+      const b64 = i << VO_F64_SHIFT;
       const src = p.sources[i];
       if (silent || !src) {
-        slot.activeTarget = false;
-        slot.targetGainL = 0;
-        slot.targetGainR = 0;
+        v.slotI32[b32 + VO_I32_ACTIVE_TARGET] = 0;
+        v.slotF64[b64 + VO_F64_TARGET_GAIN_L] = 0;
+        v.slotF64[b64 + VO_F64_TARGET_GAIN_R] = 0;
         continue;
       }
       const resolved: BeaconChimeResolvedVoice = computeBeaconChimeVoice(
@@ -174,20 +183,26 @@ export class BeaconChimesEngine {
         p.baseRootHz,
         p.reducedMotion,
       );
-      slot.activeTarget = resolved.active;
-      slot.targetGainL = resolved.gainL;
-      slot.targetGainR = resolved.gainR;
-      slot.targetFreqHz = resolved.rootHz;
-      if (snapFreq || (slot.gainL < 1e-5 && slot.gainR < 1e-5)) {
-        slot.freqHz = resolved.rootHz;
+      v.slotI32[b32 + VO_I32_ACTIVE_TARGET] = resolved.active ? 1 : 0;
+      v.slotF64[b64 + VO_F64_TARGET_GAIN_L] = resolved.gainL;
+      v.slotF64[b64 + VO_F64_TARGET_GAIN_R] = resolved.gainR;
+      v.slotF64[b64 + VO_F64_TARGET_FREQ_HZ] = resolved.rootHz;
+      if (
+        snapFreq ||
+        ((v.slotF64[b64 + VO_F64_GAIN_L] ?? 0) < 1e-5 &&
+          (v.slotF64[b64 + VO_F64_GAIN_R] ?? 0) < 1e-5)
+      ) {
+        v.slotF64[b64 + VO_F64_FREQ_HZ] = resolved.rootHz;
       }
-      slot.partial2Ratio = resolved.partial2Ratio;
-      slot.partial3Ratio = resolved.partial3Ratio;
-      slot.partial2Amp = resolved.partial2Amp;
-      slot.partial3Amp = resolved.partial3Amp;
-      slot.bedAmp = resolved.bedAmp;
-      slot.chimeDecayCoeff = Math.exp(-this.#invSampleRate / Math.max(0.2, resolved.chimeDecayS));
-      slot.shimmerInc = TWO_PI * resolved.shimmerRateHz * this.#invSampleRate;
+      v.slotF64[b64 + VO_F64_PARTIAL2_RATIO] = resolved.partial2Ratio;
+      v.slotF64[b64 + VO_F64_PARTIAL3_RATIO] = resolved.partial3Ratio;
+      v.slotF64[b64 + VO_F64_PARTIAL2_AMP] = resolved.partial2Amp;
+      v.slotF64[b64 + VO_F64_PARTIAL3_AMP] = resolved.partial3Amp;
+      v.slotF64[b64 + VO_F64_BED_AMP] = resolved.bedAmp;
+      v.slotF64[b64 + VO_F64_CHIME_DECAY] = Math.exp(
+        -this.#invSampleRate / Math.max(0.2, resolved.chimeDecayS),
+      );
+      v.slotF64[b64 + VO_F64_SHIMMER_INC] = TWO_PI * resolved.shimmerRateHz * this.#invSampleRate;
     }
   }
 
@@ -197,87 +212,125 @@ export class BeaconChimesEngine {
     if (frames <= 0) return;
     this.#blocks++;
 
+    const v = this.#v;
     const p = this.#params;
     const silentTarget = p.airDensity <= BEACON_CHIMES_VACUUM_DENSITY || p.gain <= 0;
     const targetMaster = silentTarget ? 0 : p.gain * 0.42;
+    const masterEnv = v.scalF64[F64_MASTER_ENV] ?? 0;
 
     let anyLive = targetMaster > 0;
-    if (!anyLive && this.#masterEnv > 1e-6) anyLive = true;
+    if (!anyLive && masterEnv > 1e-6) anyLive = true;
     let anySlotActive = false;
     for (let s = 0; s < BEACON_CHIMES_MAX_SOURCES; s++) {
-      const slot = this.#slots[s] as VoiceSlot;
-      if (slot.activeTarget || slot.gainL > 1e-6 || slot.gainR > 1e-6 || slot.chimeEnv > 1e-6) {
+      const b32 = s << VO_I32_SHIFT;
+      const b64 = s << VO_F64_SHIFT;
+      if (
+        (v.slotI32[b32 + VO_I32_ACTIVE_TARGET] ?? 0) === 1 ||
+        (v.slotF64[b64 + VO_F64_GAIN_L] ?? 0) > 1e-6 ||
+        (v.slotF64[b64 + VO_F64_GAIN_R] ?? 0) > 1e-6 ||
+        (v.slotF64[b64 + VO_F64_CHIME_ENV] ?? 0) > 1e-6
+      ) {
         anySlotActive = true;
         break;
       }
     }
 
     // Fast-path exact 0.0000 silence when airless, muted, or all sources off and settled.
-    if ((!anyLive || !anySlotActive) && this.#masterEnv <= 1e-6) {
-      this.#masterEnv = 0;
+    if ((!anyLive || !anySlotActive) && masterEnv <= 1e-6) {
+      v.scalF64[F64_MASTER_ENV] = 0;
       for (let s = 0; s < BEACON_CHIMES_MAX_SOURCES; s++) {
-        const slot = this.#slots[s] as VoiceSlot;
-        slot.gainL = 0;
-        slot.gainR = 0;
-        slot.chimeEnv = 0;
+        const b64 = s << VO_F64_SHIFT;
+        v.slotF64[b64 + VO_F64_GAIN_L] = 0;
+        v.slotF64[b64 + VO_F64_GAIN_R] = 0;
+        v.slotF64[b64 + VO_F64_CHIME_ENV] = 0;
       }
       outL.fill(0, 0, frames);
       outR.fill(0, 0, frames);
       return;
     }
 
-    // Smooth 45 ms per-sample exponential ramp (zero zipper noise on sudden source/pan/Doppler changes).
-    const rampAlpha = 1 - Math.exp(-this.#invSampleRate / 0.045);
     const mono = p.monoAudio;
     const reduced = p.reducedMotion;
-    const twoPiInvSr = TWO_PI * this.#invSampleRate;
 
-    // Zero output buffers before summing active spatial voices.
-    for (let i = 0; i < frames; i++) {
+    v.scalI32[I32_SILENT_TARGET] = silentTarget ? 1 : 0;
+    v.scalI32[I32_MONO] = mono ? 1 : 0;
+    v.scalI32[I32_REDUCED] = reduced ? 1 : 0;
+    v.scalF64[F64_TARGET_MASTER] = targetMaster;
+
+    const useWasm = !isBeaconChimesTsFallbackForced() && v.renderBlock !== null;
+    for (let offset = 0; offset < frames; offset += BEACON_CHIMES_WASM_MAX_FRAMES) {
+      const chunk = Math.min(BEACON_CHIMES_WASM_MAX_FRAMES, frames - offset);
+      if (useWasm && v.renderBlock) {
+        v.renderBlock(chunk);
+        v.copyOutputs(outL, outR, offset, chunk);
+      } else {
+        this.#processChunkTs(outL, outR, offset, chunk, silentTarget, targetMaster, mono, reduced);
+      }
+    }
+  }
+
+  /** Pure-TypeScript per-sample fallback used when `WebAssembly` is missing or disallowed. */
+  #processChunkTs(
+    outL: Float32Array,
+    outR: Float32Array,
+    offset: number,
+    chunk: number,
+    silentTarget: boolean,
+    targetMaster: number,
+    mono: boolean,
+    reduced: boolean,
+  ): void {
+    const v = this.#v;
+    const rampAlpha = this.#rampAlpha;
+    const twoPiInvSr = this.#twoPiInvSr;
+    const end = offset + chunk;
+
+    for (let i = offset; i < end; i++) {
       outL[i] = 0;
       outR[i] = 0;
     }
 
-    // Render each active spatial voice slot into outL/outR.
     for (let s = 0; s < BEACON_CHIMES_MAX_SOURCES; s++) {
-      const slot = this.#slots[s] as VoiceSlot;
-      if (!slot.activeTarget && slot.gainL <= 1e-6 && slot.gainR <= 1e-6 && slot.chimeEnv <= 1e-6) {
-        slot.gainL = 0;
-        slot.gainR = 0;
-        slot.chimeEnv = 0;
+      const b32 = s << VO_I32_SHIFT;
+      const b64 = s << VO_F64_SHIFT;
+      const activeTarget = (v.slotI32[b32 + VO_I32_ACTIVE_TARGET] ?? 0) === 1;
+      let gL = v.slotF64[b64 + VO_F64_GAIN_L] ?? 0;
+      let gR = v.slotF64[b64 + VO_F64_GAIN_R] ?? 0;
+      let chimeEnv = v.slotF64[b64 + VO_F64_CHIME_ENV] ?? 0;
+
+      if (!activeTarget && gL <= 1e-6 && gR <= 1e-6 && chimeEnv <= 1e-6) {
+        v.slotF64[b64 + VO_F64_GAIN_L] = 0;
+        v.slotF64[b64 + VO_F64_GAIN_R] = 0;
+        v.slotF64[b64 + VO_F64_CHIME_ENV] = 0;
         continue;
       }
 
-      const tGL = silentTarget ? 0 : slot.targetGainL;
-      const tGR = silentTarget ? 0 : slot.targetGainR;
-      const tFreq = slot.targetFreqHz;
-      const r2 = slot.partial2Ratio;
-      const r3 = slot.partial3Ratio;
-      const a2 = slot.partial2Amp;
-      const a3 = slot.partial3Amp;
-      const bedAmp = slot.bedAmp;
-      const decay = slot.chimeDecayCoeff;
-      const shimInc = slot.shimmerInc;
+      const tGL = silentTarget ? 0 : (v.slotF64[b64 + VO_F64_TARGET_GAIN_L] ?? 0);
+      const tGR = silentTarget ? 0 : (v.slotF64[b64 + VO_F64_TARGET_GAIN_R] ?? 0);
+      const tFreq = v.slotF64[b64 + VO_F64_TARGET_FREQ_HZ] ?? 220;
+      const r2 = v.slotF64[b64 + VO_F64_PARTIAL2_RATIO] ?? 2;
+      const r3 = v.slotF64[b64 + VO_F64_PARTIAL3_RATIO] ?? 3;
+      const a2 = v.slotF64[b64 + VO_F64_PARTIAL2_AMP] ?? 0.3;
+      const a3 = v.slotF64[b64 + VO_F64_PARTIAL3_AMP] ?? 0.15;
+      const bedAmp = v.slotF64[b64 + VO_F64_BED_AMP] ?? 0.2;
+      const decay = v.slotF64[b64 + VO_F64_CHIME_DECAY] ?? 0.9999;
+      const shimInc = v.slotF64[b64 + VO_F64_SHIMMER_INC] ?? 0;
 
-      let gL = slot.gainL;
-      let gR = slot.gainR;
-      let freq = slot.freqHz;
-      let ph1 = slot.phase1;
-      let ph2 = slot.phase2;
-      let ph3 = slot.phase3;
-      let shimPh = slot.shimmerPhase;
-      let chimeEnv = slot.chimeEnv;
-      let countdown = slot.chimeCountdownSamples;
+      let freq = v.slotF64[b64 + VO_F64_FREQ_HZ] ?? 220;
+      let ph1 = v.slotF64[b64 + VO_F64_PHASE1] ?? 0;
+      let ph2 = v.slotF64[b64 + VO_F64_PHASE2] ?? 0;
+      let ph3 = v.slotF64[b64 + VO_F64_PHASE3] ?? 0;
+      let shimPh = v.slotF64[b64 + VO_F64_SHIMMER_PHASE] ?? 0;
+      let countdown = v.slotI32[b32 + VO_I32_CHIME_COUNTDOWN] ?? 0;
 
-      for (let i = 0; i < frames; i++) {
+      for (let i = offset; i < end; i++) {
         gL += (tGL - gL) * rampAlpha;
         gR += (tGR - gR) * rampAlpha;
         freq += (tFreq - freq) * rampAlpha;
 
-        if (slot.activeTarget && !silentTarget) {
+        if (activeTarget && !silentTarget) {
           countdown--;
           if (countdown <= 0) {
-            // Trigger soft crystalline chime ping; calmer and sparser under reducedMotion.
             chimeEnv = reduced ? 0.45 : 0.78;
             const minGapS = reduced ? 2.4 : 1.1;
             const spanS = reduced ? 2.8 : 1.8;
@@ -296,7 +349,6 @@ export class BeaconChimesEngine {
         shimPh += shimInc;
         if (shimPh >= TWO_PI) shimPh -= TWO_PI;
 
-        // Gentle breathing harmonic shimmer bed + struck chime bell envelope.
         const shimmerMod = reduced ? 0.85 : 0.72 + 0.28 * Math.sin(shimPh);
         const s1 = Math.sin(ph1);
         const s2 = Math.sin(ph2) * a2;
@@ -312,21 +364,20 @@ export class BeaconChimesEngine {
         outR[i] = (outR[i] ?? 0) + voiceSig * gR;
       }
 
-      slot.gainL = flushDenormal(gL);
-      slot.gainR = flushDenormal(gR);
-      slot.freqHz = freq;
-      slot.phase1 = ph1;
-      slot.phase2 = ph2;
-      slot.phase3 = ph3;
-      slot.shimmerPhase = shimPh;
-      slot.chimeEnv = flushDenormal(chimeEnv < 1e-6 ? 0 : chimeEnv);
-      slot.chimeCountdownSamples = countdown;
+      v.slotF64[b64 + VO_F64_GAIN_L] = flushDenormal(gL);
+      v.slotF64[b64 + VO_F64_GAIN_R] = flushDenormal(gR);
+      v.slotF64[b64 + VO_F64_FREQ_HZ] = freq;
+      v.slotF64[b64 + VO_F64_PHASE1] = ph1;
+      v.slotF64[b64 + VO_F64_PHASE2] = ph2;
+      v.slotF64[b64 + VO_F64_PHASE3] = ph3;
+      v.slotF64[b64 + VO_F64_SHIMMER_PHASE] = shimPh;
+      v.slotF64[b64 + VO_F64_CHIME_ENV] = flushDenormal(chimeEnv < 1e-6 ? 0 : chimeEnv);
+      v.slotI32[b32 + VO_I32_CHIME_COUNTDOWN] = countdown;
     }
 
-    // Apply master envelope ramp, exact mono fold-down, and C1 soft-knee limiter.
-    let master = this.#masterEnv;
+    let master = v.scalF64[F64_MASTER_ENV] ?? 0;
     let blockPeak = 0;
-    for (let i = 0; i < frames; i++) {
+    for (let i = offset; i < end; i++) {
       master += (targetMaster - master) * rampAlpha;
       let l = (outL[i] ?? 0) * master;
       let r = (outR[i] ?? 0) * master;
@@ -342,23 +393,31 @@ export class BeaconChimesEngine {
       const a = Math.max(Math.abs(l), Math.abs(r));
       if (a > blockPeak) blockPeak = a;
     }
-    this.#masterEnv = flushDenormal(master < 1e-6 && targetMaster === 0 ? 0 : master);
-    if (blockPeak > this.#peakAbs) this.#peakAbs = blockPeak;
+    v.scalF64[F64_MASTER_ENV] = flushDenormal(master < 1e-6 && targetMaster === 0 ? 0 : master);
+    if (blockPeak > (v.scalF64[F64_PEAK_ABS] ?? 0)) v.scalF64[F64_PEAK_ABS] = blockPeak;
   }
 
   getStats(): BeaconChimesStats {
+    const v = this.#v;
     let activeSources = 0;
     let ringingChimes = 0;
     for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
-      const slot = this.#slots[i] as VoiceSlot;
-      if (slot.activeTarget || slot.gainL > 1e-4 || slot.gainR > 1e-4) activeSources++;
-      if (slot.chimeEnv > 0.02) ringingChimes++;
+      const b32 = i << VO_I32_SHIFT;
+      const b64 = i << VO_F64_SHIFT;
+      if (
+        (v.slotI32[b32 + VO_I32_ACTIVE_TARGET] ?? 0) === 1 ||
+        (v.slotF64[b64 + VO_F64_GAIN_L] ?? 0) > 1e-4 ||
+        (v.slotF64[b64 + VO_F64_GAIN_R] ?? 0) > 1e-4
+      ) {
+        activeSources++;
+      }
+      if ((v.slotF64[b64 + VO_F64_CHIME_ENV] ?? 0) > 0.02) ringingChimes++;
     }
     return {
       blocks: this.#blocks,
       activeSources,
       ringingChimes,
-      peakAbs: this.#peakAbs,
+      peakAbs: v.scalF64[F64_PEAK_ABS] ?? 0,
     };
   }
 }
