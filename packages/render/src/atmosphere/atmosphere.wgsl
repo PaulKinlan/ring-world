@@ -25,6 +25,21 @@ alias hvec3 = vec3<f32>;
 alias hvec4 = vec4<f32>;
 
 const ATMOS_INV_TWO_PI: f32 = 0.15915494309189535;
+const ATMOS_HDR_CAP: f32 = 32.0;
+
+// Hue-preserving finite HDR clamp: guards rgba16float HDR blending and Bloom against NaN/+Inf
+// fireflies while leaving normal physical aerial-perspective radiance in [0, ATMOS_HDR_CAP] bit-exact.
+fn atmosClampHdr(rawCol: vec3<f32>) -> vec3<f32> {
+  let nonNeg = select(vec3<f32>(0.0), rawCol, rawCol >= vec3<f32>(0.0));
+  let peak = max(nonNeg.r, max(nonNeg.g, nonNeg.b));
+  if (peak <= ATMOS_HDR_CAP) {
+    return nonNeg;
+  }
+  if (peak > 1e30) {
+    return min(nonNeg, vec3<f32>(ATMOS_HDR_CAP));
+  }
+  return nonNeg * (ATMOS_HDR_CAP / peak);
+}
 
 fn atmosFastAtanUnit(z: f32) -> f32 {
   let z2 = z * z;
@@ -181,7 +196,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let m1 = distM * invAirThicknessM;
       if (ATMOS_CLAMP_LUT || m1 <= ATMOS_LUT_MAX_M) {
         let near = evalNearSlabLut(m1, sunDot, invRayLen, verticalTau);
-        return vec4<f32>(vec3<f32>(near.rgb), clamp(f32(near.a), 0.0, 1.0));
+        let t1 = f32(near.a);
+        let safeT1 = select(1.0, clamp(t1, 0.0, 1.0), t1 >= 0.0 && t1 <= 1.0);
+        return vec4<f32>(atmosClampHdr(vec3<f32>(near.rgb)), safeT1);
       }
     }
   }
@@ -327,5 +344,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Exact compositing matching sky.wgsl: (terrain * T2 + farScatter) * T1 + nearScatter.
   let totalT = clamp(T1 * T2, hf(0.0), hf(1.0));
   let totalInScatter = max(farScatter * T1 + nearScatter, hvec3(0.0));
-  return vec4<f32>(vec3<f32>(totalInScatter), f32(totalT));
+  let tOut = f32(totalT);
+  let safeT = select(1.0, clamp(tOut, 0.0, 1.0), tOut >= 0.0 && tOut <= 1.0);
+  return vec4<f32>(atmosClampHdr(vec3<f32>(totalInScatter)), safeT);
 }
