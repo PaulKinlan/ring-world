@@ -4,6 +4,7 @@ import type { App, AppRingUpdate, AppViewSnapshot } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   DEFAULT_SCAN_RANGE_M,
+  isValidRimScannerPresetId,
   loadRimScannerPrefs,
   type RimScannerPresetId,
   sampleRimProfile,
@@ -20,9 +21,14 @@ function hasCleanModeActive(doc: Document | null | undefined): boolean {
   } catch {
     // Ignore non-standard document mocks.
   }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard document mocks.
+  }
   if (typeof doc.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean, .aw-clean') != null) return true;
     } catch {
       // Fall through cleanly if querySelector throws.
     }
@@ -68,15 +74,19 @@ export function shouldIgnoreRimScannerHotkey(
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== 'KeyI') return true;
   if (hasCleanModeActive(doc) || isModalBlocked(doc)) return true;
 
-  let pathTarget: EventTarget | null | undefined;
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = e.composedPath()[0];
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (isEditableKeyTarget(node)) return true;
+        }
+      }
     } catch {
-      pathTarget = undefined;
+      // Ignore synthetic composedPath errors.
     }
   }
-  if (isEditableKeyTarget(pathTarget ?? e.target)) return true;
+  if (isEditableKeyTarget(e.target)) return true;
   if (doc && isEditableKeyTarget((doc as { activeElement?: EventTarget | null }).activeElement)) {
     return true;
   }
@@ -110,32 +120,48 @@ function isBenchShotSearch(win: Pick<Window, 'location'> | undefined): boolean {
 }
 
 export function attachRimScanner(app: App, opts: AttachRimScannerOptions = {}): RimScannerHandle {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachRimScannerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const rafFn =
-    opts.raf ??
+    safeOpts.raf ??
     (typeof win?.requestAnimationFrame === 'function'
       ? win.requestAnimationFrame.bind(win)
       : undefined);
   const cancelRafFn =
-    opts.cancelRaf ??
+    safeOpts.cancelRaf ??
     (typeof win?.cancelAnimationFrame === 'function'
       ? win.cancelAnimationFrame.bind(win)
       : undefined);
 
   let stopped = false;
-  let activeSpec: RingSpec | undefined = app.spec;
-  let latestView: AppViewSnapshot = app.readCurrentView?.() ?? {
+  let activeSpec: RingSpec | undefined = app?.spec;
+  let initialCur: AppViewSnapshot | null | undefined;
+  try {
+    initialCur = app?.readCurrentView?.();
+  } catch {
+    initialCur = undefined;
+  }
+  let latestView: AppViewSnapshot = initialCur ?? {
     pos: { ts0: 0, s: 0, u: 0, h: 12 },
     look: [0, 0],
     timeS: 0,
     mode: 'fly',
   };
 
-  const initialPrefs = loadRimScannerPrefs(opts.storage);
+  const initialPrefs = loadRimScannerPrefs(safeOpts.storage);
   let presetId: RimScannerPresetId = initialPrefs.presetId;
   let rangeM: number = initialPrefs.rangeM;
   let rafId: number | undefined;
+
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
 
   const ui = createRimScannerUi({
     doc,
@@ -152,7 +178,12 @@ export function attachRimScanner(app: App, opts: AttachRimScannerOptions = {}): 
 
   function refresh(): void {
     if (stopped) return;
-    const live = app.readLiveView?.();
+    let live: ReturnType<NonNullable<App['readLiveView']>> | null | undefined;
+    try {
+      live = app?.readLiveView?.();
+    } catch {
+      live = undefined;
+    }
     if (live) {
       latestView = {
         pos: live.pos,
@@ -161,14 +192,19 @@ export function attachRimScanner(app: App, opts: AttachRimScannerOptions = {}): 
         mode: latestView.mode,
       };
     } else {
-      const cur = app.readCurrentView?.();
+      let cur: AppViewSnapshot | null | undefined;
+      try {
+        cur = app?.readCurrentView?.();
+      } catch {
+        cur = undefined;
+      }
       if (cur) latestView = cur;
     }
 
     const profile = sampleRimProfile({
       spec: activeSpec,
       pos: latestView.pos,
-      headingRad: latestView.look[0],
+      headingRad: Array.isArray(latestView.look) ? latestView.look[0] : 0,
       presetId,
       rangeM,
     });
@@ -176,35 +212,48 @@ export function attachRimScanner(app: App, opts: AttachRimScannerOptions = {}): 
   }
 
   function scheduleLoop(): void {
-    if (stopped || !ui.isVisible() || !rafFn || rafId !== undefined) return;
+    if (stopped || !ui.isVisible() || isDocHidden() || !rafFn || rafId !== undefined) return;
     const step = () => {
       rafId = undefined;
-      if (stopped || !ui.isVisible()) return;
+      if (stopped || !ui.isVisible() || isDocHidden()) return;
       refresh();
       scheduleLoop();
     };
-    rafId = rafFn(step);
+    try {
+      rafId = rafFn(step);
+    } catch {
+      rafId = undefined;
+    }
   }
 
   function cancelLoop(): void {
-    if (rafId !== undefined && cancelRafFn) {
-      cancelRafFn(rafId);
-    }
+    const active = rafId;
     rafId = undefined;
+    if (active !== undefined && cancelRafFn) {
+      try {
+        cancelRafFn(active);
+      } catch {
+        // Isolate cancelAnimationFrame failures.
+      }
+    }
   }
 
   function setPreset(nextPreset: RimScannerPresetId): void {
-    if (stopped) return;
+    if (stopped || !isValidRimScannerPresetId(nextPreset)) return;
     presetId = nextPreset;
-    saveRimScannerPrefs({ presetId, rangeM }, opts.storage);
-    obs.event('rim_scanner.preset', { presetId });
+    saveRimScannerPrefs({ presetId, rangeM }, safeOpts.storage);
+    try {
+      obs.event('rim_scanner.preset', { presetId });
+    } catch {
+      // Isolate telemetry failures.
+    }
     refresh();
   }
 
   function setRangeM(nextRangeM: number): void {
     if (stopped) return;
     rangeM = Number.isFinite(nextRangeM) ? nextRangeM : DEFAULT_SCAN_RANGE_M;
-    saveRimScannerPrefs({ presetId, rangeM }, opts.storage);
+    saveRimScannerPrefs({ presetId, rangeM }, safeOpts.storage);
     refresh();
   }
 
@@ -212,7 +261,11 @@ export function attachRimScanner(app: App, opts: AttachRimScannerOptions = {}): 
     if (stopped) return;
     const next = visible ?? !ui.isVisible();
     ui.setVisible(next);
-    obs.event('rim_scanner.toggle', { visible: next });
+    try {
+      obs.event('rim_scanner.toggle', { visible: next });
+    } catch {
+      // Isolate telemetry failures.
+    }
     if (next) {
       refresh();
       scheduleLoop();
@@ -222,30 +275,73 @@ export function attachRimScanner(app: App, opts: AttachRimScannerOptions = {}): 
   }
 
   const unsubs: Array<() => void> = [];
-  if (app.sim) {
-    unsubs.push(
-      app.sim.on('view', (msg) => {
-        if (stopped) return;
-        latestView = { pos: msg.pos, look: msg.look, timeS: msg.timeS, mode: msg.mode };
-        if (ui.isVisible() && rafId === undefined) refresh();
-      }),
-    );
+  if (app?.sim && typeof app.sim.on === 'function') {
+    try {
+      unsubs.push(
+        app.sim.on('view', (msg) => {
+          if (stopped || !msg || typeof msg !== 'object') return;
+          latestView = { pos: msg.pos, look: msg.look, timeS: msg.timeS, mode: msg.mode };
+          if (ui.isVisible() && !isDocHidden() && rafId === undefined) refresh();
+        }),
+      );
+    } catch {
+      // Isolate sim subscription failures.
+    }
   }
 
-  if (typeof app.onRingChange === 'function') {
-    unsubs.push(
-      app.onRingChange((next: AppRingUpdate) => {
-        if (stopped) return;
-        activeSpec = next.spec;
-        if (ui.isVisible()) refresh();
-      }),
-    );
+  if (typeof app?.onRingChange === 'function') {
+    try {
+      unsubs.push(
+        app.onRingChange((next: AppRingUpdate) => {
+          if (stopped || !next || typeof next !== 'object') return;
+          activeSpec = next.spec;
+          if (ui.isVisible()) refresh();
+        }),
+      );
+    } catch {
+      // Isolate ring-change subscription failures.
+    }
+  }
+
+  const onVisibilityChange = () => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelLoop();
+    } else if (ui.isVisible()) {
+      refresh();
+      scheduleLoop();
+    }
+  };
+
+  if (doc && typeof doc.addEventListener === 'function') {
+    try {
+      doc.addEventListener('visibilitychange', onVisibilityChange);
+      unsubs.push(() => {
+        try {
+          doc.removeEventListener('visibilitychange', onVisibilityChange);
+        } catch {
+          // Isolate teardown errors.
+        }
+      });
+    } catch {
+      // Isolate non-standard document mocks.
+    }
   }
 
   const onWindowKeyDown = (e: KeyboardEvent) => {
     if (stopped) return;
     if (e.code === 'Escape' && ui.isVisible()) {
-      if (hasCleanModeActive(doc) || isModalBlocked(doc)) return;
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        hasCleanModeActive(doc) ||
+        isModalBlocked(doc) ||
+        isEditableKeyTarget(e.target) ||
+        (doc && isEditableKeyTarget((doc as { activeElement?: EventTarget | null }).activeElement))
+      ) {
+        return;
+      }
       toggle(false);
       return;
     }
@@ -255,11 +351,21 @@ export function attachRimScanner(app: App, opts: AttachRimScannerOptions = {}): 
   };
 
   if (win && typeof win.addEventListener === 'function') {
-    win.addEventListener('keydown', onWindowKeyDown);
-    unsubs.push(() => win.removeEventListener('keydown', onWindowKeyDown));
+    try {
+      win.addEventListener('keydown', onWindowKeyDown);
+      unsubs.push(() => {
+        try {
+          win.removeEventListener('keydown', onWindowKeyDown);
+        } catch {
+          // Isolate teardown errors.
+        }
+      });
+    } catch {
+      // Isolate listener errors.
+    }
   }
 
-  const startOpen = opts.initialVisible ?? !isBenchShotSearch(win);
+  const startOpen = safeOpts.initialVisible ?? !isBenchShotSearch(win);
   if (startOpen) {
     ui.setVisible(true);
     refresh();
@@ -271,9 +377,17 @@ export function attachRimScanner(app: App, opts: AttachRimScannerOptions = {}): 
     stopped = true;
     cancelLoop();
     while (unsubs.length > 0) {
-      unsubs.pop()?.();
+      try {
+        unsubs.pop()?.();
+      } catch {
+        // Isolate unsubscribe errors.
+      }
     }
-    ui.destroy();
+    try {
+      ui.destroy();
+    } catch {
+      // Isolate DOM teardown errors.
+    }
   }
 
   return {

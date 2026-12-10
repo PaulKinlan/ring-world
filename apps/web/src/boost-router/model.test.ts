@@ -7,14 +7,20 @@ import {
   adjustPip,
   BOOST_PROFILES,
   BOOST_ROUTER_STORAGE_KEY,
+  type BoostCraftClass,
+  type BoostProfileId,
+  type BoostRouterInput,
   evaluateBoostRouter,
   loadBoostRouterPrefs,
+  MAX_BOOST_ROUTER_PREFS_BYTES,
   normZero,
+  type PipAllocation,
+  type PipChannel,
   sanitizePips,
   saveBoostRouterPrefs,
   TOTAL_PIPS,
 } from './model.ts';
-import { createBoostRouterUi } from './ui.ts';
+import { BOOST_ROUTER_CSS, createBoostRouterUi } from './ui.ts';
 
 interface FakeEl {
   tagName: string;
@@ -471,5 +477,106 @@ describe('boost-router UI, hotkeys, & lazy flag', () => {
     expect(boostRouterFlag.name).toBe('boost-router');
     expect(boostRouterFlag.configure).toBeUndefined();
     expect(typeof boostRouterFlag.apply).toBe('function');
+  });
+
+  it('guards prototype profiles/pips/channels, array inputs, visibilitychange rAF & ref-counted style', () => {
+    // Reject array/inherited pips & invalid channels.
+    expect(sanitizePips([] as unknown as PipAllocation)).toEqual(BOOST_PROFILES.balanced);
+    const inheritedPips = Object.create({ thrust: 8, boost: 2, cooling: 2 }) as PipAllocation;
+    expect(sanitizePips(inheritedPips)).toEqual(BOOST_PROFILES.balanced);
+    expect(adjustPip(BOOST_PROFILES.balanced, 'toString' as unknown as PipChannel, 1)).toEqual(
+      BOOST_PROFILES.balanced,
+    );
+
+    // Nullish/array input & craft never throw.
+    const fromNull = evaluateBoostRouter(null as unknown as BoostRouterInput);
+    expect(fromNull.totalPips).toBe(TOTAL_PIPS);
+    const fromArrays = evaluateBoostRouter({
+      craftClass: 'toString' as unknown as BoostCraftClass,
+      pips: [] as unknown as PipAllocation,
+      craft: [] as unknown as NonNullable<BoostRouterInput['craft']>,
+    });
+    expect(fromArrays.craftClass).toBe('flycycle');
+    expect(fromArrays.totalPips).toBe(TOTAL_PIPS);
+
+    // Oversized prefs payload rejected cleanly.
+    const bigRaw = `{"craftClass":"skiff","pad":"${'x'.repeat(MAX_BOOST_ROUTER_PREFS_BYTES)}"}`;
+    expect(loadBoostRouterPrefs({ getItem: () => bigRaw })).toEqual({
+      craftClass: 'flycycle',
+      pips: BOOST_PROFILES.balanced,
+    });
+
+    // 5 Clean View selectors + mobile 100dvw/100dvh/36px before forced-colors.
+    expect(BOOST_ROUTER_CSS).toContain('body.aw-clean .aw-boost-router');
+    expect(BOOST_ROUTER_CSS).toContain('.aw-ui.aw-clean .aw-boost-router');
+    expect(BOOST_ROUTER_CSS).toContain('100dvw');
+    expect(BOOST_ROUTER_CSS).toContain('100dvh');
+    expect(BOOST_ROUTER_CSS.indexOf('@media (max-width: 680px)')).toBeGreaterThan(-1);
+    expect(BOOST_ROUTER_CSS.indexOf('@media (max-width: 680px)')).toBeLessThan(
+      BOOST_ROUTER_CSS.indexOf('@media (forced-colors: active)'),
+    );
+
+    // Full composedPath walk blocks nested editable input at index > 0.
+    const doc = makeFakeDoc();
+    expect(
+      shouldIgnoreBoostRouterHotkey(
+        makeKeyEvent({
+          composedPath: () => [
+            { tagName: 'DIV' } as unknown as EventTarget,
+            { tagName: 'TEXTAREA' } as unknown as EventTarget,
+          ],
+        }),
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // Ref-counted style stays alive while a second instance remains mounted.
+    const ui1 = createBoostRouterUi({ doc: doc as unknown as Document });
+    const ui2 = createBoostRouterUi({ doc: doc as unknown as Document });
+    ui1.destroy();
+    expect(doc.head.querySelector('#aw-boost-router-style')).not.toBeNull();
+    ui2.destroy();
+    expect(doc.head.querySelector('#aw-boost-router-style')).toBeNull();
+
+    // Prototype profile/craftClass calls ignored; visibilitychange pauses/resumes rAF.
+    let hidden = false;
+    const visListeners = new Set<() => void>();
+    const docVis = Object.assign(makeFakeDoc(), {
+      addEventListener(type: string, fn: () => void) {
+        if (type === 'visibilitychange') visListeners.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        if (type === 'visibilitychange') visListeners.delete(fn);
+      },
+    });
+    Object.defineProperty(docVis, 'hidden', { get: () => hidden, configurable: true });
+    const win = makeFakeWin();
+    let rafId = 0;
+    const rafCbs = new Map<number, (t: number) => void>();
+    const handle = attachBoostRouter({} as unknown as App, {
+      doc: docVis as unknown as Document,
+      win: win as unknown as Window & typeof globalThis,
+      storage: null,
+      initialVisible: true,
+      raf: (cb) => {
+        rafId += 1;
+        rafCbs.set(rafId, cb);
+        return rafId;
+      },
+      cancelRaf: (id) => {
+        rafCbs.delete(id);
+      },
+    });
+    handle.setProfile('toString' as unknown as Exclude<BoostProfileId, 'custom'>);
+    handle.setCraftClass('constructor' as unknown as BoostCraftClass);
+    expect(rafCbs.size).toBe(1);
+    hidden = true;
+    for (const fn of visListeners) fn();
+    expect(rafCbs.size).toBe(0);
+    hidden = false;
+    for (const fn of visListeners) fn();
+    expect(rafCbs.size).toBe(1);
+    handle.stop();
+    expect(visListeners.size).toBe(0);
   });
 });

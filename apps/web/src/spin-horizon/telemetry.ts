@@ -1,5 +1,5 @@
 import type { CraftTelemetry, RingSpec } from '@arcward/core';
-import { clamp, datan2, dsin, dsqrt, floorMod } from '@arcward/detmath';
+import { clamp, datan2, dhypot, dsin, dsqrt, floorMod } from '@arcward/detmath';
 
 export type SpinHorizonPresetId = 'live' | 'great' | 'small' | 'bishop';
 
@@ -47,6 +47,7 @@ export interface SpinHorizonPrefs {
 }
 
 export const SPIN_HORIZON_STORAGE_KEY = 'arcward.spin-horizon.v1';
+export const MAX_SPIN_HORIZON_PREFS_BYTES = 4096;
 const EARTH_G_MS2 = 9.80665;
 const RAD_TO_DEG = 180 / Math.PI;
 const BASE_STALL_EAS_MPS = 22;
@@ -75,15 +76,19 @@ export function resolveHorizonPreset(
   presetId: SpinHorizonPresetId,
   liveSpec?: RingSpec,
 ): PresetShape {
-  if (presetId !== 'live') return PRESETS[presetId];
-  if (!liveSpec) return PRESETS.great;
+  if (presetId !== 'live') {
+    return typeof presetId === 'string' && Object.hasOwn(PRESETS, presetId)
+      ? PRESETS[presetId as Exclude<SpinHorizonPresetId, 'live'>]
+      : PRESETS.great;
+  }
+  if (!liveSpec || typeof liveSpec !== 'object' || Array.isArray(liveSpec)) return PRESETS.great;
   const radiusM =
     Number.isFinite(liveSpec.radiusM) && liveSpec.radiusM > 1000
       ? liveSpec.radiusM
       : PRESETS.great.radiusM;
   const gravityG = clamp(finiteOr(liveSpec.gravityG, 1), 0.05, 15);
   return {
-    label: `Live (${liveSpec.name || liveSpec.ringClass})`,
+    label: `Live (${liveSpec.name || liveSpec.ringClass || 'Ring'})`,
     radiusM,
     gravityG,
   };
@@ -95,8 +100,21 @@ export function resolveHorizonPreset(
  * dynamic pressure, and stall margin via `@arcward/detmath`.
  */
 export function sampleSpinHorizon(input: SpinHorizonInput): SpinHorizonSample {
-  const presetId: SpinHorizonPresetId = input.presetId ?? 'live';
-  const preset = resolveHorizonPreset(presetId, input.spec);
+  const safeInput: SpinHorizonInput =
+    input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const presetId: SpinHorizonPresetId = isValidPresetId(safeInput.presetId)
+    ? safeInput.presetId
+    : 'live';
+  const safeSpec =
+    safeInput.spec && typeof safeInput.spec === 'object' && !Array.isArray(safeInput.spec)
+      ? safeInput.spec
+      : undefined;
+  const safeCraft =
+    safeInput.craft && typeof safeInput.craft === 'object' && !Array.isArray(safeInput.craft)
+      ? safeInput.craft
+      : null;
+  const safeLook = Array.isArray(safeInput.look) ? safeInput.look : null;
+  const preset = resolveHorizonPreset(presetId, safeSpec);
   const radiusM = preset.radiusM;
   const baseG = preset.gravityG;
   const gMs2 = baseG * EARTH_G_MS2;
@@ -104,33 +122,31 @@ export function sampleSpinHorizon(input: SpinHorizonInput): SpinHorizonSample {
   const spinVelocityMps = normZero(dsqrt(gMs2 * radiusM));
   const omegaRadS = normZero(spinVelocityMps / radiusM);
 
-  const yawRad = input.look ? finiteOr(input.look[0], 0) : 0;
-  const lookPitchRad = input.look ? finiteOr(input.look[1], 0) : 0;
+  const yawRad = safeLook ? finiteOr(safeLook[0], 0) : 0;
+  const lookPitchRad = safeLook ? finiteOr(safeLook[1], 0) : 0;
   const headingDeg = normZero(floorMod(yawRad * RAD_TO_DEG, 360));
 
-  const velS = input.craft ? finiteOr(input.craft.velS, 0) : 0;
-  const velU = input.craft ? finiteOr(input.craft.velU, 0) : 0;
-  const velH = input.craft ? finiteOr(input.craft.velH, 0) : 0;
-  const craftSpeed = input.craft ? finiteOr(input.craft.speedMps, 0) : 0;
+  const velS = safeCraft ? finiteOr(safeCraft.velS, 0) : 0;
+  const velU = safeCraft ? finiteOr(safeCraft.velU, 0) : 0;
+  const velH = safeCraft ? finiteOr(safeCraft.velH, 0) : 0;
+  const craftSpeed = safeCraft ? Math.max(0, finiteOr(safeCraft.speedMps, 0)) : 0;
 
-  const airspeedMps = normZero(
-    Math.max(craftSpeed, dsqrt(velS * velS + velU * velU + velH * velH)),
-  );
+  const horizSpeed = normZero(dhypot(velS, velU));
+  const airspeedMps = normZero(Math.max(craftSpeed, dhypot(horizSpeed, velH)));
   const spinwardVelMps = normZero(velS);
   const verticalVelMps = normZero(velH);
 
   // Spinward vs antispinward apparent centrifuge gravity g_eff = (v_spin +/- v_ground)^2 / (R * g0)
   const denom = radiusM * EARTH_G_MS2;
   const vTotal = spinVelocityMps + spinwardVelMps;
-  const effectiveG = normZero((vTotal * vTotal) / denom);
+  const effectiveG = normZero((vTotal / denom) * vTotal);
   const speedMag = Math.abs(spinwardVelMps) > 0.1 ? Math.abs(spinwardVelMps) : airspeedMps;
-  const spinwardG = normZero(((spinVelocityMps + speedMag) * (spinVelocityMps + speedMag)) / denom);
-  const antiSpinwardG = normZero(
-    ((spinVelocityMps - speedMag) * (spinVelocityMps - speedMag)) / denom,
-  );
+  const vSpin = spinVelocityMps + speedMag;
+  const vAnti = spinVelocityMps - speedMag;
+  const spinwardG = normZero((vSpin / denom) * vSpin);
+  const antiSpinwardG = normZero((vAnti / denom) * vAnti);
 
   // Pitch from craft climb path when airborne, falling back to camera pitch
-  const horizSpeed = dsqrt(velS * velS + velU * velU);
   const flightPitchDeg =
     airspeedMps > 1
       ? datan2(velH, Math.max(0.5, horizSpeed)) * RAD_TO_DEG
@@ -147,17 +163,15 @@ export function sampleSpinHorizon(input: SpinHorizonInput): SpinHorizonSample {
   const rollDeg = normZero(clamp(coriolisBankDeg + turnBankHintDeg, -75, 75));
 
   // Boost G-load from pitch rate & thrust-coupled climb acceleration
-  const dtS = finiteOr(input.dtS, 0);
-  const prevPitch = finiteOr(input.prevPitchDeg, pitchDeg);
+  const dtS = finiteOr(safeInput.dtS, 0);
+  const prevPitch = finiteOr(safeInput.prevPitchDeg, pitchDeg);
   const pitchRateRadS = dtS > 1e-4 ? ((pitchDeg - prevPitch) / dtS) * (Math.PI / 180) : 0;
   const turnNormalG = clamp((airspeedMps * Math.abs(pitchRateRadS)) / EARTH_G_MS2, 0, 6);
   const latG = Math.abs(coriolisLatMs2) / EARTH_G_MS2;
-  const boostGLoad = normZero(
-    dsqrt((effectiveG + turnNormalG) * (effectiveG + turnNormalG) + latG * latG),
-  );
+  const boostGLoad = normZero(dhypot(effectiveG + turnNormalG, latG));
 
   const relDensity = clamp(
-    finiteOr(input.craft ? input.craft.airDensity : input.spec?.atmosphere?.density, 1),
+    finiteOr(safeCraft ? safeCraft.airDensity : safeSpec?.atmosphere?.density, 1),
     0,
     4,
   );
@@ -218,8 +232,12 @@ export function sampleSpinHorizon(input: SpinHorizonInput): SpinHorizonSample {
   };
 }
 
-function isValidPresetId(v: unknown): v is SpinHorizonPresetId {
+export function isValidSpinHorizonPresetId(v: unknown): v is SpinHorizonPresetId {
   return v === 'live' || v === 'great' || v === 'small' || v === 'bishop';
+}
+
+function isValidPresetId(v: unknown): v is SpinHorizonPresetId {
+  return isValidSpinHorizonPresetId(v);
 }
 
 export function loadSpinHorizonPrefs(storage?: Pick<Storage, 'getItem'> | null): SpinHorizonPrefs {
@@ -227,7 +245,9 @@ export function loadSpinHorizonPrefs(storage?: Pick<Storage, 'getItem'> | null):
   try {
     const target = storage === undefined ? globalThis.localStorage : storage;
     const raw = target?.getItem(SPIN_HORIZON_STORAGE_KEY);
-    if (!raw) return defaults;
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_SPIN_HORIZON_PREFS_BYTES) {
+      return defaults;
+    }
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
     const rec = parsed as Record<string, unknown>;
@@ -246,10 +266,14 @@ export function saveSpinHorizonPrefs(
   storage?: Pick<Storage, 'setItem'> | null,
 ): void {
   try {
+    const safePrefs =
+      prefs && typeof prefs === 'object' && !Array.isArray(prefs) ? prefs : undefined;
     const target = storage === undefined ? globalThis.localStorage : storage;
     target?.setItem(
       SPIN_HORIZON_STORAGE_KEY,
-      JSON.stringify({ presetId: isValidPresetId(prefs.presetId) ? prefs.presetId : 'live' }),
+      JSON.stringify({
+        presetId: isValidPresetId(safePrefs?.presetId) ? safePrefs.presetId : 'live',
+      }),
     );
   } catch {
     // Non-fatal in private browsing or quota-restricted environments.

@@ -42,6 +42,7 @@ export interface BoostRouterPrefs {
 }
 
 export const BOOST_ROUTER_STORAGE_KEY = 'arcward.boost-router.v1';
+export const MAX_BOOST_ROUTER_PREFS_BYTES = 4096;
 export const TOTAL_PIPS = 12;
 export const MAX_CHANNEL_PIPS = 8;
 const SOUND_SPEED_SL_MPS = 340.29;
@@ -102,10 +103,14 @@ function finiteOr(v: number | undefined, fallback: number): number {
 }
 
 export function sanitizePips(raw?: Partial<PipAllocation> | null): PipAllocation {
-  if (!raw || typeof raw !== 'object') return { ...BOOST_PROFILES.balanced };
-  const t = Math.trunc(clamp(finiteOr(raw.thrust, 4), 0, MAX_CHANNEL_PIPS));
-  const b = Math.trunc(clamp(finiteOr(raw.boost, 4), 0, MAX_CHANNEL_PIPS));
-  const c = Math.trunc(clamp(finiteOr(raw.cooling, 4), 0, MAX_CHANNEL_PIPS));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...BOOST_PROFILES.balanced };
+  const rec = raw as Record<string, unknown>;
+  const rawT = Object.hasOwn(rec, 'thrust') ? (rec.thrust as number | undefined) : undefined;
+  const rawB = Object.hasOwn(rec, 'boost') ? (rec.boost as number | undefined) : undefined;
+  const rawC = Object.hasOwn(rec, 'cooling') ? (rec.cooling as number | undefined) : undefined;
+  const t = Math.trunc(clamp(finiteOr(rawT, 4), 0, MAX_CHANNEL_PIPS));
+  const b = Math.trunc(clamp(finiteOr(rawB, 4), 0, MAX_CHANNEL_PIPS));
+  const c = Math.trunc(clamp(finiteOr(rawC, 4), 0, MAX_CHANNEL_PIPS));
   let sum = t + b + c;
   let thrust = t;
   let boost = b;
@@ -143,8 +148,11 @@ export function adjustPip(
   delta: 1 | -1,
 ): PipAllocation {
   const safe = sanitizePips(current);
+  if (channel !== 'thrust' && channel !== 'boost' && channel !== 'cooling') return safe;
+  const step = delta === 1 || delta === -1 ? delta : 0;
+  if (step === 0) return safe;
   const val = safe[channel];
-  const nextVal = clamp(val + delta, 0, MAX_CHANNEL_PIPS);
+  const nextVal = clamp(val + step, 0, MAX_CHANNEL_PIPS);
   if (nextVal === val) return safe;
 
   const others: PipChannel[] =
@@ -172,10 +180,11 @@ export function adjustPip(
 }
 
 export function detectProfileId(pips: PipAllocation): BoostProfileId {
+  const safe = sanitizePips(pips);
   for (const [id, p] of Object.entries(BOOST_PROFILES) as Array<
     [Exclude<BoostProfileId, 'custom'>, PipAllocation]
   >) {
-    if (p.thrust === pips.thrust && p.boost === pips.boost && p.cooling === pips.cooling) {
+    if (p.thrust === safe.thrust && p.boost === safe.boost && p.cooling === safe.cooling) {
       return id;
     }
   }
@@ -187,11 +196,12 @@ export function detectProfileId(pips: PipAllocation): BoostProfileId {
  * margin, and specific impulse for a 12-pip Flycycle / Shuttle / Skiff power allocation.
  */
 export function evaluateBoostRouter(input: BoostRouterInput): BoostRouterSample {
-  const craftClass: BoostCraftClass = isValidCraftClass(input.craftClass)
-    ? input.craftClass
+  const safeInput = input && typeof input === 'object' && !Array.isArray(input) ? input : undefined;
+  const craftClass: BoostCraftClass = isValidCraftClass(safeInput?.craftClass)
+    ? safeInput.craftClass
     : 'flycycle';
   const spec = CRAFT_BASELINES[craftClass];
-  const pips = sanitizePips(input.pips);
+  const pips = sanitizePips(safeInput?.pips);
   const profileId = detectProfileId(pips);
 
   const thrustFrac = pips.thrust / MAX_CHANNEL_PIPS;
@@ -202,7 +212,11 @@ export function evaluateBoostRouter(input: BoostRouterInput): BoostRouterSample 
   const boostMult = 1 + (spec.maxBoostMult - 1) * (0.25 + 0.75 * boostFrac);
   const peakSpeedMps = normZero(cruiseSpeed * boostMult);
 
-  const relAir = input.craft ? clamp(finiteOr(input.craft.airDensity, 1), 0.05, 2) : 1;
+  const safeCraft =
+    safeInput?.craft && typeof safeInput.craft === 'object' && !Array.isArray(safeInput.craft)
+      ? safeInput.craft
+      : null;
+  const relAir = safeCraft ? clamp(finiteOr(safeCraft.airDensity, 1), 0.05, 2) : 1;
   const localSoundMps = SOUND_SPEED_SL_MPS * dsqrt(clamp(0.75 + 0.25 * relAir, 0.7, 1.2));
   const peakMach = normZero(peakSpeedMps / localSoundMps);
 
@@ -240,8 +254,16 @@ export function evaluateBoostRouter(input: BoostRouterInput): BoostRouterSample 
   };
 }
 
-function isValidCraftClass(v: unknown): v is BoostCraftClass {
+export function isValidBoostCraftClass(v: unknown): v is BoostCraftClass {
   return v === 'flycycle' || v === 'shuttle' || v === 'skiff';
+}
+
+export function isValidBoostProfileId(v: unknown): v is Exclude<BoostProfileId, 'custom'> {
+  return typeof v === 'string' && Object.hasOwn(BOOST_PROFILES, v);
+}
+
+function isValidCraftClass(v: unknown): v is BoostCraftClass {
+  return isValidBoostCraftClass(v);
 }
 
 export function loadBoostRouterPrefs(storage?: Pick<Storage, 'getItem'> | null): BoostRouterPrefs {
@@ -252,7 +274,9 @@ export function loadBoostRouterPrefs(storage?: Pick<Storage, 'getItem'> | null):
   try {
     const target = storage === undefined ? globalThis.localStorage : storage;
     const raw = target?.getItem(BOOST_ROUTER_STORAGE_KEY);
-    if (!raw) return defaults;
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_BOOST_ROUTER_PREFS_BYTES) {
+      return defaults;
+    }
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
     const rec = parsed as Record<string, unknown>;
@@ -278,12 +302,14 @@ export function saveBoostRouterPrefs(
   storage?: Pick<Storage, 'setItem'> | null,
 ): void {
   try {
+    const safePrefs =
+      prefs && typeof prefs === 'object' && !Array.isArray(prefs) ? prefs : undefined;
     const target = storage === undefined ? globalThis.localStorage : storage;
     target?.setItem(
       BOOST_ROUTER_STORAGE_KEY,
       JSON.stringify({
-        craftClass: isValidCraftClass(prefs.craftClass) ? prefs.craftClass : 'flycycle',
-        pips: sanitizePips(prefs.pips),
+        craftClass: isValidCraftClass(safePrefs?.craftClass) ? safePrefs.craftClass : 'flycycle',
+        pips: sanitizePips(safePrefs?.pips),
       }),
     );
   } catch {

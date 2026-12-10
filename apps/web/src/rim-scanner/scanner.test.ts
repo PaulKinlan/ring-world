@@ -7,13 +7,18 @@ import { attachRimScanner, shouldIgnoreRimScannerHotkey } from './boot.ts';
 import {
   DEFAULT_SCAN_RANGE_M,
   loadRimScannerPrefs,
+  MAX_RIM_SCANNER_PREFS_BYTES,
   normZero,
   RIM_SCAN_COUNT,
   RIM_SCANNER_STORAGE_KEY,
+  type RimScannerInput,
+  type RimScannerPresetId,
+  resolveRimPreset,
   sampleRimProfile,
   saveRimScannerPrefs,
+  wrapRimScannerAbsS,
 } from './profiler.ts';
-import { createRimScannerUi } from './ui.ts';
+import { createRimScannerUi, RIM_SCANNER_CSS } from './ui.ts';
 
 function makeGreatLiveSpec(): RingSpec {
   return {
@@ -504,5 +509,116 @@ describe('rim-scanner UI, hotkeys, & lazy flag', () => {
     expect(rimScannerFlag.name).toBe('rim-scanner');
     expect(rimScannerFlag.configure).toBeUndefined();
     expect(typeof rimScannerFlag.apply).toBe('function');
+  });
+
+  it('guards prototype presets, extreme ts0=1e305 wrap, non-bigint seed, visibilitychange rAF & ref-counted style', () => {
+    // Prototype-key preset & non-bigint seed never throw or leak Object.prototype.
+    expect(resolveRimPreset('toString' as unknown as RimScannerPresetId).label).toBe('Great Ring');
+    const badSeedSpec = { ...makeGreatLiveSpec(), seed: 'not-bigint' as unknown as bigint };
+    expect(resolveRimPreset('live', badSeedSpec).seedFactor).toBe(1);
+
+    // Extreme ts0 = 1e305 & s = 1e308 stay finite; throwing heightAt & null input are isolated.
+    expect(
+      Number.isFinite(wrapRimScannerAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 0 }, 31_457_280)),
+    ).toBe(true);
+    const extreme = sampleRimProfile({
+      presetId: 'toString' as unknown as RimScannerPresetId,
+      spec: [] as unknown as RingSpec,
+      pos: { ts0: 1e305, s: 1e308, u: 0, h: 12 },
+      heightAt: () => {
+        throw new Error('height boom');
+      },
+    });
+    expect(extreme.samples).toHaveLength(RIM_SCAN_COUNT);
+    expect(Number.isFinite(extreme.endCurvatureRiseM)).toBe(true);
+    expect(sampleRimProfile(null as unknown as RimScannerInput).samples).toHaveLength(
+      RIM_SCAN_COUNT,
+    );
+
+    // Oversized prefs payload rejected cleanly.
+    const bigRaw = `{"presetId":"bishop","pad":"${'x'.repeat(MAX_RIM_SCANNER_PREFS_BYTES)}"}`;
+    expect(loadRimScannerPrefs({ getItem: () => bigRaw })).toEqual({
+      presetId: 'live',
+      rangeM: DEFAULT_SCAN_RANGE_M,
+    });
+
+    // 5 Clean View selectors + mobile 100dvw/100dvh/36px before forced-colors.
+    expect(RIM_SCANNER_CSS).toContain('body.aw-clean .aw-rim-scanner');
+    expect(RIM_SCANNER_CSS).toContain('.aw-ui.aw-clean .aw-rim-scanner');
+    expect(RIM_SCANNER_CSS).toContain('100dvw');
+    expect(RIM_SCANNER_CSS).toContain('100dvh');
+    expect(RIM_SCANNER_CSS.indexOf('@media (max-width: 680px)')).toBeGreaterThan(-1);
+    expect(RIM_SCANNER_CSS.indexOf('@media (max-width: 680px)')).toBeLessThan(
+      RIM_SCANNER_CSS.indexOf('@media (forced-colors: active)'),
+    );
+
+    // Full composedPath walk blocks nested editable input at index > 0.
+    const doc = makeFakeDoc();
+    expect(
+      shouldIgnoreRimScannerHotkey(
+        makeKeyEvent({
+          composedPath: () => [
+            { tagName: 'SPAN' } as unknown as EventTarget,
+            { tagName: 'INPUT', type: 'text' } as unknown as EventTarget,
+          ],
+        }),
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // Ref-counted style stays alive while a second instance remains mounted.
+    const ui1 = createRimScannerUi({ doc: doc as unknown as Document });
+    const ui2 = createRimScannerUi({ doc: doc as unknown as Document });
+    ui1.destroy();
+    expect(doc.head.querySelector('#aw-rim-scanner-style')).not.toBeNull();
+    ui2.destroy();
+    expect(doc.head.querySelector('#aw-rim-scanner-style')).toBeNull();
+
+    // Tab visibilitychange pauses rAF when hidden and resumes on visible; Escape respects IME.
+    let hidden = false;
+    const visListeners = new Set<() => void>();
+    const docVis = Object.assign(makeFakeDoc(), {
+      addEventListener(type: string, fn: () => void) {
+        if (type === 'visibilitychange') visListeners.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        if (type === 'visibilitychange') visListeners.delete(fn);
+      },
+    });
+    Object.defineProperty(docVis, 'hidden', { get: () => hidden, configurable: true });
+    const win = makeFakeWin();
+    let rafId = 0;
+    const rafCbs = new Map<number, (t: number) => void>();
+    const app = {
+      spec: makeGreatLiveSpec(),
+      readLiveView: () => {
+        throw new Error('live boom');
+      },
+    } as unknown as App;
+    const handle = attachRimScanner(app, {
+      doc: docVis as unknown as Document,
+      win: win as unknown as Window & typeof globalThis,
+      storage: null,
+      initialVisible: true,
+      raf: (cb) => {
+        rafId += 1;
+        rafCbs.set(rafId, cb);
+        return rafId;
+      },
+      cancelRaf: (id) => {
+        rafCbs.delete(id);
+      },
+    });
+    expect(rafCbs.size).toBe(1);
+    win.dispatchKey({ code: 'Escape', isComposing: true });
+    expect(handle.ui.isVisible()).toBe(true);
+    hidden = true;
+    for (const fn of visListeners) fn();
+    expect(rafCbs.size).toBe(0);
+    hidden = false;
+    for (const fn of visListeners) fn();
+    expect(rafCbs.size).toBe(1);
+    handle.stop();
+    expect(visListeners.size).toBe(0);
   });
 });

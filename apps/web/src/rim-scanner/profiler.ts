@@ -1,4 +1,4 @@
-import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
+import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clamp, datan2, dcos, dsin, floorMod } from '@arcward/detmath';
 
 export type RimScannerPresetId = 'live' | 'great' | 'small' | 'bishop';
@@ -56,6 +56,7 @@ export interface RimScannerPrefs {
 }
 
 export const RIM_SCANNER_STORAGE_KEY = 'arcward.rim-scanner.v1';
+export const MAX_RIM_SCANNER_PREFS_BYTES = 4096;
 export const RIM_SCAN_COUNT = 48;
 export const DEFAULT_SCAN_RANGE_M = 25_000;
 const MIN_SCAN_RANGE_M = 2_000;
@@ -114,9 +115,30 @@ function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`). */
+export function wrapRimScannerAbsS(pos: RingPos | null | undefined, circM: number): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
+}
+
 export function resolveRimPreset(presetId: RimScannerPresetId, liveSpec?: RingSpec): PresetShape {
-  if (presetId !== 'live') return PRESETS[presetId];
-  if (!liveSpec) return PRESETS.great;
+  if (presetId !== 'live') {
+    return typeof presetId === 'string' && Object.hasOwn(PRESETS, presetId)
+      ? PRESETS[presetId as Exclude<RimScannerPresetId, 'live'>]
+      : PRESETS.great;
+  }
+  if (!liveSpec || typeof liveSpec !== 'object' || Array.isArray(liveSpec)) return PRESETS.great;
   const radiusM =
     Number.isFinite(liveSpec.radiusM) && liveSpec.radiusM > 1000
       ? liveSpec.radiusM
@@ -129,9 +151,9 @@ export function resolveRimPreset(presetId: RimScannerPresetId, liveSpec?: RingSp
     Number.isFinite(liveSpec.circumferenceM) && liveSpec.circumferenceM > 1000
       ? liveSpec.circumferenceM
       : 2 * Math.PI * radiusM;
-  const seedLow = Number(liveSpec.seed & 0xffffn);
+  const seedLow = typeof liveSpec.seed === 'bigint' ? Number(liveSpec.seed & 0xffffn) : 0;
   return {
-    label: `Live (${liveSpec.name || liveSpec.ringClass})`,
+    label: `Live (${liveSpec.name || liveSpec.ringClass || 'Ring'})`,
     radiusM,
     widthM,
     circumferenceM,
@@ -186,28 +208,30 @@ function sampleProceduralTerrainM(
  * upward ground-curvature rise profile (`0..rangeM`) along the viewer's heading.
  */
 export function sampleRimProfile(input: RimScannerInput): RimProfileResult {
-  const presetId: RimScannerPresetId = input.presetId ?? 'live';
-  const shape = resolveRimPreset(presetId, input.spec);
+  const safeInput: RimScannerInput =
+    input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const presetId: RimScannerPresetId = isValidPresetId(safeInput.presetId)
+    ? safeInput.presetId
+    : 'live';
+  const safeSpec =
+    safeInput.spec && typeof safeInput.spec === 'object' && !Array.isArray(safeInput.spec)
+      ? safeInput.spec
+      : undefined;
+  const shape = resolveRimPreset(presetId, safeSpec);
   const rangeM = normZero(
-    clamp(finiteOr(input.rangeM, DEFAULT_SCAN_RANGE_M), MIN_SCAN_RANGE_M, MAX_SCAN_RANGE_M),
+    clamp(finiteOr(safeInput.rangeM, DEFAULT_SCAN_RANGE_M), MIN_SCAN_RANGE_M, MAX_SCAN_RANGE_M),
   );
-  const headingRad = finiteOr(input.headingRad, 0);
+  const headingRad = finiteOr(safeInput.headingRad, 0);
   const headingDeg = normZero(floorMod(headingRad * RAD_TO_DEG, 360));
 
-  const pos = input.pos
-    ? normalisePos(
-        {
-          ts0: Number.isFinite(input.pos.ts0) ? Number.parseInt(String(input.pos.ts0), 10) || 0 : 0,
-          s: finiteOr(input.pos.s, 0),
-          u: finiteOr(input.pos.u, 0),
-          h: finiteOr(input.pos.h, 12),
-        },
-        shape.circumferenceM,
-      )
-    : { ts0: 0, s: 0, u: 0, h: 12 };
-
-  const baseAbsS = pos.ts0 * 262_144 + pos.s;
-  const observerElevM = normZero(pos.h);
+  const safePos =
+    safeInput.pos && typeof safeInput.pos === 'object' && !Array.isArray(safeInput.pos)
+      ? safeInput.pos
+      : undefined;
+  const baseAbsS = safePos ? wrapRimScannerAbsS(safePos, shape.circumferenceM) : 0;
+  const posU = safePos ? finiteOr(safePos.u, 0) : 0;
+  const observerElevM = normZero(safePos ? finiteOr(safePos.h, 12) : 12);
+  const heightAtFn = typeof safeInput.heightAt === 'function' ? safeInput.heightAt : undefined;
   const dirS = dcos(headingRad);
   const dirU = dsin(headingRad);
   const stepM = rangeM / (RIM_SCAN_COUNT - 1);
@@ -224,12 +248,18 @@ export function sampleRimProfile(input: RimScannerInput): RimProfileResult {
   for (let i = 0; i < RIM_SCAN_COUNT; i += 1) {
     const distM = normZero(i * stepM);
     const sAt = floorMod(baseAbsS + dirS * distM, shape.circumferenceM);
-    const uAt = pos.u + dirU * distM;
+    const uAt = posU + dirU * distM;
 
     const proc = sampleProceduralTerrainM(sAt, uAt, shape);
-    const terrainM = normZero(
-      input.heightAt ? finiteOr(input.heightAt(sAt, uAt), proc.elevM) : proc.elevM,
-    );
+    let customElev: number | undefined;
+    if (heightAtFn) {
+      try {
+        customElev = heightAtFn(sAt, uAt);
+      } catch {
+        customElev = undefined;
+      }
+    }
+    const terrainM = normZero(finiteOr(customElev, proc.elevM));
     const curvatureRiseM = normZero((distM * distM) / (2 * shape.radiusM));
     const apparentHeightM = normZero(terrainM + curvatureRiseM);
 
@@ -284,8 +314,12 @@ export function sampleRimProfile(input: RimScannerInput): RimProfileResult {
   };
 }
 
-function isValidPresetId(v: unknown): v is RimScannerPresetId {
+export function isValidRimScannerPresetId(v: unknown): v is RimScannerPresetId {
   return v === 'live' || v === 'great' || v === 'small' || v === 'bishop';
+}
+
+function isValidPresetId(v: unknown): v is RimScannerPresetId {
+  return isValidRimScannerPresetId(v);
 }
 
 export function loadRimScannerPrefs(storage?: Pick<Storage, 'getItem'> | null): RimScannerPrefs {
@@ -293,7 +327,9 @@ export function loadRimScannerPrefs(storage?: Pick<Storage, 'getItem'> | null): 
   try {
     const target = storage === undefined ? globalThis.localStorage : storage;
     const raw = target?.getItem(RIM_SCANNER_STORAGE_KEY);
-    if (!raw) return defaults;
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_RIM_SCANNER_PREFS_BYTES) {
+      return defaults;
+    }
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
     const rec = parsed as Record<string, unknown>;
@@ -316,13 +352,19 @@ export function saveRimScannerPrefs(
   storage?: Pick<Storage, 'setItem'> | null,
 ): void {
   try {
+    const safePrefs =
+      prefs && typeof prefs === 'object' && !Array.isArray(prefs) ? prefs : undefined;
     const target = storage === undefined ? globalThis.localStorage : storage;
     target?.setItem(
       RIM_SCANNER_STORAGE_KEY,
       JSON.stringify({
-        presetId: isValidPresetId(prefs.presetId) ? prefs.presetId : 'live',
+        presetId: isValidPresetId(safePrefs?.presetId) ? safePrefs.presetId : 'live',
         rangeM: normZero(
-          clamp(finiteOr(prefs.rangeM, DEFAULT_SCAN_RANGE_M), MIN_SCAN_RANGE_M, MAX_SCAN_RANGE_M),
+          clamp(
+            finiteOr(safePrefs?.rangeM, DEFAULT_SCAN_RANGE_M),
+            MIN_SCAN_RANGE_M,
+            MAX_SCAN_RANGE_M,
+          ),
         ),
       }),
     );

@@ -6,12 +6,16 @@ import spinHorizonFlag, { SPIN_HORIZON_FLAG } from '../flags/spin-horizon.ts';
 import { attachSpinHorizon, shouldIgnoreSpinHorizonHotkey } from './boot.ts';
 import {
   loadSpinHorizonPrefs,
+  MAX_SPIN_HORIZON_PREFS_BYTES,
   normZero,
+  resolveHorizonPreset,
   SPIN_HORIZON_STORAGE_KEY,
+  type SpinHorizonInput,
+  type SpinHorizonPresetId,
   sampleSpinHorizon,
   saveSpinHorizonPrefs,
 } from './telemetry.ts';
-import { createSpinHorizonUi } from './ui.ts';
+import { createSpinHorizonUi, SPIN_HORIZON_CSS } from './ui.ts';
 
 function makeGreatLiveSpec(): RingSpec {
   return {
@@ -531,5 +535,114 @@ describe('spin-horizon UI, hotkeys, & lazy flag', () => {
     expect(spinHorizonFlag.name).toBe('spin-horizon');
     expect(spinHorizonFlag.configure).toBeUndefined();
     expect(typeof spinHorizonFlag.apply).toBe('function');
+  });
+
+  it('guards prototype presets, extreme velS overflow, negative stall-margin display, visibilitychange rAF & ref-counted style', () => {
+    // Prototype-key preset & nullish/array inputs never throw.
+    expect(resolveHorizonPreset('toString' as unknown as SpinHorizonPresetId).label).toBe(
+      'Great Ring',
+    );
+    expect(Number.isFinite(sampleSpinHorizon(null as unknown as SpinHorizonInput).effectiveG)).toBe(
+      true,
+    );
+    const extreme = sampleSpinHorizon({
+      presetId: 'constructor' as unknown as SpinHorizonPresetId,
+      spec: [] as unknown as RingSpec,
+      craft: makeCraft({ velS: 1e200, velU: 1e200, velH: 1e200, speedMps: 1e200 }),
+    });
+    expect(Number.isFinite(extreme.airspeedMps)).toBe(true);
+    expect(Number.isFinite(extreme.effectiveG)).toBe(true);
+    expect(Number.isFinite(extreme.dynPressurePa)).toBe(true);
+    expect(Number.isFinite(extreme.boostGLoad)).toBe(true);
+
+    // Oversized prefs payload rejected cleanly.
+    const bigRaw = `{"presetId":"bishop","pad":"${'x'.repeat(MAX_SPIN_HORIZON_PREFS_BYTES)}"}`;
+    expect(loadSpinHorizonPrefs({ getItem: () => bigRaw })).toEqual({ presetId: 'live' });
+
+    // Negative stall margin renders "-45%" (not "+-45%"), and 999.6 Pa rounds to "1.0 kPa".
+    const doc = makeFakeDoc();
+    const ui = createSpinHorizonUi({ doc: doc as unknown as Document });
+    const stallSample = sampleSpinHorizon({
+      presetId: 'small',
+      craft: makeCraft({ speedMps: 12, velS: -12, airDensity: 1 }),
+    });
+    ui.update({ ...stallSample, dynPressurePa: 999.6 });
+    expect(ui.root.textContent).not.toContain('+-');
+    expect(ui.root.textContent).toContain('1.0 kPa');
+    ui.destroy();
+
+    // 5 Clean View selectors + mobile 100dvw/100dvh/36px before forced-colors.
+    expect(SPIN_HORIZON_CSS).toContain('body.aw-clean .aw-spin-horizon');
+    expect(SPIN_HORIZON_CSS).toContain('.aw-ui.aw-clean .aw-spin-horizon');
+    expect(SPIN_HORIZON_CSS).toContain('100dvw');
+    expect(SPIN_HORIZON_CSS).toContain('100dvh');
+    expect(SPIN_HORIZON_CSS.indexOf('@media (max-width: 680px)')).toBeGreaterThan(-1);
+    expect(SPIN_HORIZON_CSS.indexOf('@media (max-width: 680px)')).toBeLessThan(
+      SPIN_HORIZON_CSS.indexOf('@media (forced-colors: active)'),
+    );
+
+    // Full composedPath walk & ref-counted style lifecycle.
+    expect(
+      shouldIgnoreSpinHorizonHotkey(
+        makeKeyEvent({
+          composedPath: () => [
+            { tagName: 'SPAN' } as unknown as EventTarget,
+            { tagName: 'INPUT', type: 'search' } as unknown as EventTarget,
+          ],
+        }),
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    const ui1 = createSpinHorizonUi({ doc: doc as unknown as Document });
+    const ui2 = createSpinHorizonUi({ doc: doc as unknown as Document });
+    ui1.destroy();
+    expect(doc.head.querySelector('#aw-spin-horizon-style')).not.toBeNull();
+    ui2.destroy();
+    expect(doc.head.querySelector('#aw-spin-horizon-style')).toBeNull();
+
+    // Tab visibilitychange pauses rAF when hidden and resumes cleanly on visible.
+    let hidden = false;
+    const visListeners = new Set<() => void>();
+    const docVis = Object.assign(makeFakeDoc(), {
+      addEventListener(type: string, fn: () => void) {
+        if (type === 'visibilitychange') visListeners.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        if (type === 'visibilitychange') visListeners.delete(fn);
+      },
+    });
+    Object.defineProperty(docVis, 'hidden', { get: () => hidden, configurable: true });
+    const win = makeFakeWin();
+    let rafId = 0;
+    const rafCbs = new Map<number, (t: number) => void>();
+    const app = {
+      spec: makeGreatLiveSpec(),
+      readLiveView: () => {
+        throw new Error('live boom');
+      },
+    } as unknown as App;
+    const handle = attachSpinHorizon(app, {
+      doc: docVis as unknown as Document,
+      win: win as unknown as Window & typeof globalThis,
+      storage: null,
+      initialVisible: true,
+      raf: (cb) => {
+        rafId += 1;
+        rafCbs.set(rafId, cb);
+        return rafId;
+      },
+      cancelRaf: (id) => {
+        rafCbs.delete(id);
+      },
+    });
+    expect(rafCbs.size).toBe(1);
+    hidden = true;
+    for (const fn of visListeners) fn();
+    expect(rafCbs.size).toBe(0);
+    hidden = false;
+    for (const fn of visListeners) fn();
+    expect(rafCbs.size).toBe(1);
+    handle.stop();
+    expect(visListeners.size).toBe(0);
   });
 });
