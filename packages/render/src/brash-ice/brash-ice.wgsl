@@ -41,6 +41,17 @@ fn biWrapAngle(angleRad: f32) -> f32 {
   return fract(angleRad / BI_TWO_PI) * BI_TWO_PI;
 }
 
+fn clampBrashIceHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let cap = select(0.42, maxHdr, maxHdr > 0.0 && maxHdr <= 16.0);
+  if (!(peak >= 0.0 && peak <= 1e6)) {
+    return vec3<f32>(0.0);
+  }
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return clean * scale;
+}
+
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
   let inst = instances[iid];
@@ -50,15 +61,15 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   let distFade =
     smoothstep(2.0, 10.0, horizDist) *
     (1.0 - smoothstep(farFadeM * 0.62, farFadeM, horizDist)) *
-    u.motion.y;
-  let alphaScale = inst.attrib.x * distFade * (0.72 + 0.28 * u.motion.w) * 0.88;
+    clamp(u.motion.y, 0.0, 1.0);
+  let alphaScale = clamp(inst.attrib.x, 0.0, 1.0) * distFade * (0.72 + 0.28 * clamp(u.motion.w, 0.0, 1.0)) * 0.88;
 
   var out: VsOut;
-  if (alphaScale <= 0.004) {
-    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-    out.uvPhase = vec4<f32>(0.0);
-    out.jxJyFacetAlpha = bivec4(bif16(0.0));
-    out.attribRimHdrSeed = vec4<f32>(0.0);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.uvPhase = vec4<f32>(0.0);
+  out.jxJyFacetAlpha = bivec4(bif16(0.0));
+  out.attribRimHdrSeed = vec4<f32>(0.0);
+  if (!(alphaScale > 0.004 && alphaScale <= 1.0) || !(inst.posSpan.w > 0.0 && inst.posSpan.w <= 1e4)) {
     return out;
   }
 
@@ -103,15 +114,15 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
     biWrapAngle(seedTau - t * 0.24),
   );
   out.jxJyFacetAlpha = bivec4(
-    bif16(jx),
-    bif16(jy),
-    bif16(mix(0.68, 0.25, inst.shape.w)),
-    bif16(alphaScale),
+    bif16(clamp(jx, -0.25, 0.25)),
+    bif16(clamp(jy, -0.25, 0.25)),
+    bif16(mix(0.68, 0.25, clamp(inst.shape.w, 0.0, 1.0))),
+    bif16(clamp(alphaScale, 0.0, 1.0)),
   );
   out.attribRimHdrSeed = vec4<f32>(
-    inst.attrib.z,
-    0.35 + 0.65 * inst.shape.w,
-    u.motion.z,
+    clamp(inst.attrib.z, 0.0, 2.0),
+    0.35 + 0.65 * clamp(inst.shape.w, 0.0, 1.0),
+    clamp(u.motion.z, 0.05, 4.0),
     biWrapAngle(seedTau),
   );
   return out;
@@ -167,25 +178,28 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let skyLight = clamp(u.skyStar.x, 0.12, 1.35);
   let sunFactor = clamp(u.sunDirVis.w, 0.0, 1.0) * smoothstep(0.02, 0.32, clamp(u.sunDirVis.z, 0.0, 1.0));
+  let safeStarRgb = clamp(u.skyStar.yzw, vec3<f32>(0.0), vec3<f32>(4.0));
+  let safeSnowBright = clamp(in.attribRimHdrSeed.x, 0.0, 2.0);
+  let safeRim = clamp(pancakeRim, 0.0, 2.0);
 
   let subCyan =
     mix(
       bivec3(bif16(0.14), bif16(0.30), bif16(0.40)),
       bivec3(bif16(0.30), bif16(0.72), bif16(0.84)),
       bif16(clamp(skyLight, 0.0, 1.0)),
-    ) * bif16(0.78 + 0.22 * in.attribRimHdrSeed.x);
+    ) * bif16(0.78 + 0.22 * safeSnowBright);
   let snowBase = bivec3(bif16(0.76), bif16(0.86), bif16(0.92)) * bif16(clamp(skyLight, 0.22, 1.15));
   let snowSunlit =
     bivec3(bif16(0.92), bif16(0.96), bif16(0.98)) *
-    bivec3(u.skyStar.yzw) *
+    bivec3(safeStarRgb) *
     bif16(0.35 + 0.65 * sunFactor);
   let snowTop =
     mix(snowBase, snowSunlit, bif16(0.65)) +
-    bivec3(bif16(0.14), bif16(0.16), bif16(0.18)) * bif16(pancakeRim);
+    bivec3(bif16(0.14), bif16(0.16), bif16(0.18)) * bif16(safeRim);
 
   let topBlend = clamp(max(plateTop, slush * 0.55), 0.0, 1.0);
   let lightGain = bif16(0.42 + 0.18 * sunFactor);
-  let rawRgb = mix(subCyan, snowTop, bif16(topBlend)) * lightGain;
-  let rgb = min(rawRgb, bivec3(bif16(in.attribRimHdrSeed.z)));
-  return vec4<f32>(vec3<f32>(rgb * bif16(alpha)), alpha);
+  let rawRgb = vec3<f32>(mix(subCyan, snowTop, bif16(topBlend)) * lightGain);
+  let rgb = clampBrashIceHdr(rawRgb, in.attribRimHdrSeed.z);
+  return vec4<f32>(rgb * alpha, alpha);
 }

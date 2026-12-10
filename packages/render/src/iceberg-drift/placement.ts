@@ -3,14 +3,7 @@
 // Wrap-safe 192 m ocean-basin grid with warm-frame 0-probe per-cell cache, injectable signed
 // bathymetry sampler (`bedH <= -4.0 m`), strict O'Neill Option B window-strip exclusion, and
 // zero per-frame heap allocations.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingSpec,
-  TILE_BASE_M,
-  type ViewState,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -63,6 +56,7 @@ export interface IcebergDriftPassStats {
   usedF16: boolean;
   cacheHit: boolean;
   probesThisFrame: number;
+  lastUploadedBytes: number;
 }
 
 /** Injectable signed bathymetry height sampler (`< 0` underwater, `>= 0` land). */
@@ -112,10 +106,33 @@ function seedLow32(ring: RingSpec): number {
   return 0x6a09e667;
 }
 
+/** Overflow-safe wrapped circumferential position in `[0, circumferenceM)` (`-0 -> 0`). */
+export function wrapIcebergDriftAbsS(
+  view: Readonly<Pick<ViewState, 'ts0' | 's'>> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!view || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  const s = Number.isFinite(view.s) ? view.s : 0;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(ts0Mod * tileMod + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 function wrapDeltaS(targetS: number, originS: number, circM: number): number {
+  if (!Number.isFinite(targetS) || !Number.isFinite(originS)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return targetS - originS;
   let d = floorMod(targetS - originS, circM);
   if (d > circM * 0.5) d -= circM;
-  return d;
+  return d === 0 ? 0 : d;
+}
+
+function isIcebergDriftWrecked(ring: RingSpec | null | undefined): boolean {
+  if (!ring || typeof ring !== 'object') return false;
+  if ((ring as { wrecked?: unknown }).wrecked === true) return true;
+  return typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked';
 }
 
 /**
@@ -124,17 +141,18 @@ function wrapDeltaS(targetS: number, originS: number, circM: number): number {
  * cylinder (`ends === 'caps'`, `bands >= 2`). Always `false` on open rings and Option A cylinders.
  */
 export function isIcebergInOneillWindow(ring: RingSpec, absSCoord: number, radiusM = 20): boolean {
-  if (!isCappedCylinder(ring)) return false;
+  if (!ring || !Number.isFinite(absSCoord) || !isCappedCylinder(ring)) return false;
   const bands = ring.bands;
   if (typeof bands !== 'number' || !Number.isFinite(bands) || bands < 2) return false;
   const circM = ring.circumferenceM;
   if (!Number.isFinite(circM) || circM <= 0) return false;
 
+  const safeRadius = Number.isFinite(radiusM) ? Math.max(0, radiusM) : 0;
   const sNorm = floorMod(absSCoord, circM) / circM;
-  const marginNorm = 0.015 + Math.max(0, radiusM * 1.4) / circM;
+  const marginNorm = 0.015 + (safeRadius * 1.4) / circM;
   if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, sNorm - marginNorm)) return true;
-  if (isOneillWindowStrip(ring, sNorm + marginNorm)) return true;
+  if (isOneillWindowStrip(ring, floorMod(sNorm - marginNorm, 1))) return true;
+  if (isOneillWindowStrip(ring, floorMod(sNorm + marginNorm, 1))) return true;
   return false;
 }
 
@@ -147,7 +165,7 @@ export function icebergDriftSkipReason(
   active = true,
 ): IcebergDriftSkipReason {
   if (!active || !ring) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  if (isIcebergDriftWrecked(ring)) return 'wrecked';
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= ICEBERG_DRIFT_MIN_DENSITY) return 'vacuum';
   const oceanFrac = ring.oceanFraction ?? 0;
@@ -248,14 +266,20 @@ export function packIcebergDriftInto(
   const cellS = circM / cellsAround;
   const cellU = ICEBERG_DRIFT_CELL_M;
 
-  const camAbsS = floorMod(absS(view), circM);
+  const camAbsS = wrapIcebergDriftAbsS(view, circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const camCellS = Math.floor(camAbsS / cellS);
   const camCellU = Math.floor(camU / cellU);
 
-  const lum = ring.star?.luminositySun ?? 1;
+  const rawLum = ring.star?.luminositySun;
+  const lum = typeof rawLum === 'number' && Number.isFinite(rawLum) ? rawLum : 1;
   const coldBoost = clamp(1.25 - 0.35 * lum, 0.25, 0.85);
-  const spawnChance = clamp(opts.spawnChance ?? 0.32 + 0.28 * coldBoost, 0.05, 0.98);
+  const rawSpawn = opts.spawnChance;
+  const spawnChance = clamp(
+    typeof rawSpawn === 'number' && Number.isFinite(rawSpawn) ? rawSpawn : 0.32 + 0.28 * coldBoost,
+    0.05,
+    0.98,
+  );
 
   const hit =
     cache.ring === ring &&

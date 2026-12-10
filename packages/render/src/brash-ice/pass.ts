@@ -6,9 +6,9 @@
 // warm-frame 0-probe floe cell cache + dedicated 0-probe AGL cache, zero per-frame allocations,
 // and strict 0-draw skips.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -42,6 +42,7 @@ import {
   defaultBrashIceHeightSampler,
   type PackBrashIceOptions,
   packBrashIceInto,
+  wrapBrashIceAbsS,
 } from './placement.ts';
 
 /** Feature flag gating proglacial lagoon & fjord floating brash-ice (`?flags=brash-ice`). */
@@ -70,6 +71,8 @@ export function buildBrashIceShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const BRASH_ICE_SHADER_WGSL = buildBrashIceShaderWgsl(false);
+/** Full composed `shader-f16` WGSL source exported for unit/static checks. */
+export const BRASH_ICE_SHADER_F16_WGSL = buildBrashIceShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -128,7 +131,15 @@ export class BrashIcePass implements RenderPass {
   readonly #cache = new BrashIceCellCache();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(BRASH_ICE_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(this.#uniforms.buffer);
+  readonly #lastUploadedUniformWords = new Uint32Array(BRASH_ICE_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #instances = new Float32Array(BRASH_ICE_MAX_INSTANCES * BRASH_ICE_INSTANCE_FLOATS);
+  readonly #instanceWords = new Uint32Array(this.#instances.buffer);
+  readonly #lastUploadedInstanceWords = new Uint32Array(
+    BRASH_ICE_MAX_INSTANCES * BRASH_ICE_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceCount = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -149,6 +160,7 @@ export class BrashIcePass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(options: BrashIcePassOptions = {}) {
@@ -233,11 +245,13 @@ export class BrashIcePass implements RenderPass {
     this.#cache.clear();
     this.#destroyResources();
     this.#device = device;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
 
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'brash-ice.bgl',
         entries: [
@@ -262,47 +276,65 @@ export class BrashIcePass implements RenderPass {
         label: 'brash-ice.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'brash-ice.shader',
-        code: buildBrashIceShaderWgsl(useF16),
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'brash-ice.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vsMain' },
-        fragment: {
-          module,
-          entryPoint: 'fsMain',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
+      const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: 'brash-ice.shader',
+          code: buildBrashIceShaderWgsl(f16),
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'brash-ice.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || token !== this.#initToken) throw err;
+        usedF16 = false;
+        pipeline = await compilePipeline(false);
+      }
       if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
@@ -326,17 +358,27 @@ export class BrashIcePass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
-      this.#usedF16 = useF16;
-      this.#stats.usedF16 = useF16;
+      this.#usedF16 = usedF16;
+      this.#stats.usedF16 = usedF16;
       this.#stats.lastSkipReason = 'ok';
+      this.#stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(instanceBuffer);
+      if (token === this.#initToken) {
+        this.#destroyResources();
+        this.#device = null;
+        this.#usedF16 = false;
+        this.#stats.usedF16 = false;
+        this.#stats.lastSkipReason = 'uninitialized';
+        this.#stats.lastUploadedBytes = 0;
+      }
       throw err;
     }
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object') return;
     if (this.#ring !== ring) {
       this.#ring = ring;
       this.#cache.clear();
@@ -347,6 +389,12 @@ export class BrashIcePass implements RenderPass {
     const ctx = baseCtx as HifiFrameContext;
     const shared = ctx?.sharedColorPass;
     const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
@@ -358,11 +406,8 @@ export class BrashIcePass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder ||
-      (!canCoalesce && typeof ctx.encoder.beginRenderPass !== 'function')
+      (!canCoalesce && !hasStandalone)
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -392,7 +437,7 @@ export class BrashIcePass implements RenderPass {
       return;
     }
 
-    const camS = absS(ctx.view);
+    const camS = wrapBrashIceAbsS(ctx.view, ring.circumferenceM);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
 
@@ -416,58 +461,97 @@ export class BrashIcePass implements RenderPass {
     const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
     lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
-    const sunVis =
-      this.#sunVisOverride !== null
-        ? this.#sunVisOverride
-        : clamp(this.#lightSample.sunVisible, 0, 1);
-    const skyLight =
-      this.#skyLightOverride !== null
-        ? this.#skyLightOverride
-        : clamp(this.#lightSample.skyLight, 0.12, 1.35);
+    const sunVisRaw =
+      this.#sunVisOverride !== null ? this.#sunVisOverride : this.#lightSample.sunVisible;
+    const sunVis = Number.isFinite(sunVisRaw) ? clamp(sunVisRaw, 0, 1) : 0;
+    const skyLightRaw =
+      this.#skyLightOverride !== null ? this.#skyLightOverride : this.#lightSample.skyLight;
+    const skyLight = Number.isFinite(skyLightRaw) ? clamp(skyLightRaw, 0.12, 1.35) : 0.65;
 
-    const sunXRaw = sunDir[0] ?? 0.65;
-    const sunYRaw = sunDir[1] ?? 0.25;
-    const sunZRaw = sunDir[2] ?? 0.42;
-    const sunLen = Math.hypot(sunXRaw, sunYRaw, sunZRaw) || 1;
+    const sunXRaw = Number.isFinite(sunDir?.[0]) ? (sunDir?.[0] ?? 0.65) : 0.65;
+    const sunYRaw = Number.isFinite(sunDir?.[1]) ? (sunDir?.[1] ?? 0.25) : 0.25;
+    const sunZRaw = Number.isFinite(sunDir?.[2]) ? (sunDir?.[2] ?? 0.42) : 0.42;
+    const rawSunLen = Math.hypot(sunXRaw, sunYRaw, sunZRaw);
+    const sunX = rawSunLen > 1e-5 ? sunXRaw / rawSunLen : 0.65;
+    const sunY = rawSunLen > 1e-5 ? sunYRaw / rawSunLen : 0.25;
+    const sunZ = rawSunLen > 1e-5 ? sunZRaw / rawSunLen : 0.42;
 
     const starRgb = ring.star?.colorRGB;
     const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.72, 1.25) : 1;
     const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.72, 1.25) : 1;
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.72, 1.25) : 1;
 
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const wrappedTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
+    const animTimeS = wrappedTimeS === 0 ? 0 : wrappedTimeS;
     const altFade = 1 - smoothstep(BRASH_ICE_MAX_AGL_M * 0.72, BRASH_ICE_MAX_AGL_M, camH);
     const glacialRich = brashIceBiomeMode(ring) === 'glacial-rich' ? 1 : 0;
     const cellSizeM = packOpts.cellSizeM ?? BRASH_ICE_CELL_SIZE_M;
     const gridRadius = packOpts.gridRadius ?? BRASH_ICE_GRID_RADIUS;
     const farFadeM = Math.max(cellSizeM * gridRadius, BRASH_ICE_FAR_FADE_M);
+    const safeRadiusM =
+      Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1_000_000;
 
     const u = this.#uniforms;
     u[0] = animTimeS;
     u[1] = altFade;
     u[2] = BRASH_ICE_HDR_CAP;
     u[3] = glacialRich;
-    u[4] = sunXRaw / sunLen;
-    u[5] = sunYRaw / sunLen;
-    u[6] = sunZRaw / sunLen;
-    u[7] = clamp(sunVis, 0, 1);
-    u[8] = clamp(skyLight, 0.12, 1.35);
+    u[4] = sunX;
+    u[5] = sunY;
+    u[6] = sunZ;
+    u[7] = sunVis;
+    u[8] = skyLight;
     u[9] = starR;
     u[10] = starG;
     u[11] = starB;
     u[12] = camH;
-    u[13] = ring.radiusM;
+    u[13] = safeRadiusM;
     u[14] = farFadeM;
     u[15] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * BRASH_ICE_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < BRASH_ICE_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#lastUploadedUniformWords[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      this.#lastUploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += BRASH_ICE_UNIFORM_BYTES;
+    }
+
+    const activeWords = packed.visibleCount * BRASH_ICE_INSTANCE_FLOATS;
+    let instancesChanged = this.#lastUploadedInstanceCount !== packed.visibleCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < activeWords; i++) {
+        if (this.#instanceWords[i] !== this.#lastUploadedInstanceWords[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      const byteLen = packed.visibleCount * BRASH_ICE_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        byteLen,
+      );
+      for (let i = 0; i < activeWords; i++) {
+        this.#lastUploadedInstanceWords[i] = this.#instanceWords[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = packed.visibleCount;
+      uploadedBytes += byteLen;
+    }
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -500,6 +584,7 @@ export class BrashIcePass implements RenderPass {
       this.#stats.lastCoalesced = true;
       this.#stats.lastSkipReason = 'ok';
       this.#stats.usedF16 = this.#usedF16;
+      this.#stats.lastUploadedBytes = uploadedBytes;
       return;
     }
 
@@ -534,6 +619,7 @@ export class BrashIcePass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -543,6 +629,8 @@ export class BrashIcePass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.cacheHit = false;
@@ -550,6 +638,7 @@ export class BrashIcePass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: BrashIceSkipReason, cacheHit: boolean, probes: number): void {
@@ -559,6 +648,7 @@ export class BrashIcePass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {

@@ -6,6 +6,7 @@ import type { HifiFrameContext, SharedColorPass } from '../frame/hifi-hooks.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import defaultFactory, {
   BRASH_ICE_PASS_ORDER,
+  BRASH_ICE_SHADER_F16_WGSL,
   BRASH_ICE_SHADER_WGSL,
   BrashIcePass,
   buildBrashIceShaderWgsl,
@@ -27,6 +28,7 @@ import {
   isBrashIceCoolStar,
   isBrashIceInOneillWindow,
   packBrashIceInto,
+  wrapBrashIceAbsS,
   wrapDeltaS,
 } from './placement.ts';
 
@@ -576,6 +578,108 @@ describe('BrashIcePass (?flags=brash-ice)', () => {
     expect(gpu.counts.writeBufferCount).toBe(0);
     expect(gpu.counts.drawCount).toBe(0);
 
+    pass.destroy();
+  });
+
+  it('hardens wrapBrashIceAbsS at ts0=1e305, trimmed mixed-case metadata, Metal-3 HDR cap, f16->f32 fallback, coalesced-without-standalone, and 0-byte upload dedup', async () => {
+    const ring = makeGlacialLagoonRing();
+    const circ = ring.circumferenceM;
+
+    // Overflow-safe circumferential wrap at ts0 = 1e305 & -0 -> 0 normalization.
+    const hugeWrapped = wrapBrashIceAbsS({ ts0: 1e305, s: 123.5 }, circ);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(circ);
+    expect(Object.is(wrapBrashIceAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+    expect(isBrashIceInOneillWindow(ring, Number.NaN, 12)).toBe(false);
+
+    // Trimmed mixed-case generator, starClass, and wrecked condition / boolean normalization.
+    expect(brashIceBiomeMode({ ...ring, generator: '  Glacial-Lagoons-V1  ' })).toBe(
+      'glacial-rich',
+    );
+    expect(brashIceBiomeMode({ ...ring, generator: '  CORAL-ATOLL-V1 ' })).toBe('warm-skip');
+    expect(
+      isBrashIceCoolStar({
+        ...ring,
+        star: { ...ring.star, starClass: '  RED ' as never, luminositySun: 1.2 },
+      }),
+    ).toBe(true);
+    expect(brashIceSkipReason({ ...ring, condition: '  Wrecked  ' as never }, 50, true)).toBe(
+      'wrecked',
+    );
+    expect(brashIceSkipReason({ ...ring, wrecked: true } as RingSpec, 50, true)).toBe('wrecked');
+
+    // Static Metal-3 WGSL safety: offscreen cull, hue-preserving clampBrashIceHdr, zero self-equality.
+    expect(BRASH_ICE_SHADER_F16_WGSL).toBe(buildBrashIceShaderWgsl(true));
+    for (const src of [BRASH_ICE_SHADER_WGSL, BRASH_ICE_SHADER_F16_WGSL]) {
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).toContain('fn clampBrashIceHdr');
+      expect(src).toContain('cap / max(peak, 1e-6)');
+      expect(src).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
+    }
+
+    // shader-f16 -> f32 compile fallback when f16 pipeline compilation rejects.
+    const compiledSources: string[] = [];
+    let compileAttempt = 0;
+    const baseGpu = makeMockGpu(true);
+    const fallbackDevice = {
+      ...baseGpu.device,
+      createShaderModule: ({ code }: { code: string }) => {
+        compiledSources.push(code);
+        return { code };
+      },
+      createRenderPipelineAsync: async () => {
+        compileAttempt += 1;
+        if (compileAttempt === 1) throw new Error('simulated-f16-compile-failure');
+        return {};
+      },
+      createRenderPipeline: () => {
+        if (compileAttempt === 1) throw new Error('simulated-f16-sync-failure');
+        return {};
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createBrashIcePass({ heightSampler: () => -12 });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.getStats().usedF16).toBe(false);
+    expect(compiledSources.length).toBe(2);
+    expect(compiledSources[0]).toContain('enable f16;');
+    expect(compiledSources[1]).not.toContain('enable f16;');
+
+    // Coalescing succeeds even when standalone colorView/depthView/encoder are omitted,
+    // and negative timeS wraps cleanly into [0, 3600).
+    const sharedEnc = baseGpu.makePassEncoder();
+    const shared: SharedColorPass = {
+      encoder: sharedEnc,
+      hasDepth: false,
+      hasReadOnlyDepth: true,
+    };
+    baseGpu.resetCounts();
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 1e305, s: 1200, u: 0, h: 55, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: -25,
+      dtS: 1 / 60,
+      quality: 'high',
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: shared,
+    } as unknown as HifiFrameContext);
+    expect(pass.getStats().lastSkipReason).toBe('ok');
+    expect(pass.getStats().lastCoalesced).toBe(true);
+    expect(pass.getStats().lastUploadedBytes).toBeGreaterThan(0);
+    expect(pass.getLastUniforms()[0]).toBeCloseTo(3575, 4);
+
+    // Steady-state reducedMotion dedup: 2nd frame uploads exact 0 bytes (0 writeBuffer calls)!
+    pass.setReducedMotion(true);
+    pass.encode(makeFrameCtx(baseGpu.encoder, ring, { shared, timeS: 10 }));
+    expect(pass.getStats().lastUploadedBytes).toBeGreaterThan(0);
+    baseGpu.resetCounts();
+    pass.encode(makeFrameCtx(baseGpu.encoder, ring, { shared, timeS: 999 }));
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
+    expect(baseGpu.counts.writeBufferCount).toBe(0);
     pass.destroy();
   });
 });

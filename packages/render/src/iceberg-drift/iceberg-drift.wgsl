@@ -7,7 +7,7 @@
 // zero fragment derivatives, strict smoothstep(lo < hi), exact 0-px reducedMotion freeze.
 
 struct IcebergDriftUniforms {
-  // x: animTimeS (0 under reducedMotion), y: sunIntensity (0..1), z: ambientIntensity (0..1), w: reserved
+  // x: animTimeS (0 under reducedMotion), y: sunIntensity (0..1), z: ambientIntensity (0..1), w: motionScale (0 or 1)
   params: vec4<f32>,
   // xyz: unit sun direction in ring-local coords, w: reserved
   sunDir: vec4<f32>,
@@ -44,6 +44,26 @@ struct VOut {
 const IB_TAU: f32 = 6.28318530718;
 const IB_SIDES: u32 = 8u;
 const IB_INV_SIDES: f32 = 1.0 / 8.0;
+const IB_HDR_CAP: f32 = 4.0;
+
+fn safeIcebergUnit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  if (!(len2 > 1e-8 && len2 <= 1e20)) {
+    return fallback;
+  }
+  return v * inverseSqrt(max(len2, 1e-8));
+}
+
+fn clampIcebergHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let cap = select(IB_HDR_CAP, maxHdr, maxHdr > 0.0 && maxHdr <= 16.0);
+  if (!(peak >= 0.0 && peak <= 1e6)) {
+    return vec3<f32>(0.0);
+  }
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return clean * scale;
+}
 
 // Deterministic polygonal perimeter jitter so each iceberg has an authentic sculpted silhouette.
 fn facetRadiusScale(idx: u32, ridgeSeed: f32) -> f32 {
@@ -64,23 +84,42 @@ fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) iid: u32,
 ) -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.baseAndPart = ibvec4(ibf16(0.0));
+  out.shadeInfo = ibvec4(ibf16(0.0));
+
   let b = bergs[iid];
   let ds0 = b.posAndSize.x;
   let du0 = b.posAndSize.y;
   let baseR = b.posAndSize.z;
   let freeboard = b.posAndSize.w;
+  if (!(baseR > 0.0 && baseR <= 1e4) || !(freeboard > 0.0 && freeboard <= 1e4)) {
+    return out;
+  }
+  let centerRel = cylinderCamRelPos(ds0, du0, 0.0, frame.cameraRing.z, frame.ring.x);
+  let centerDist = length(centerRel);
+  if (
+    !(centerDist >= 0.0 && centerDist <= 1e6) ||
+    centerDist > 1280.0 + baseR * 1.6 + freeboard
+  ) {
+    return out;
+  }
   let yaw = b.shapeAndPhase.x;
-  let shelfDepth = b.shapeAndPhase.y;
+  let shelfDepth = clamp(b.shapeAndPhase.y, 0.1, 20.0);
   let phase01 = b.shapeAndPhase.z;
   let ridgeSeed = b.shapeAndPhase.w;
-  let isTabular = b.style.x;
+  let isTabular = clamp(b.style.x, 0.0, 1.0);
 
-  // Gentle ocean-swell bobbing & slight roll (0 motion when animTimeS == 0 under reducedMotion).
-  let swellPhase = ib.params.x * 0.72 + phase01 * IB_TAU;
+  // Gentle ocean-swell bobbing & slight roll (0 motion when motionScale == 0 under reducedMotion).
+  let rawMotion = clamp(ib.params.w, 0.0, 1.0);
+  let safeTime = select(0.0, ib.params.x, abs(ib.params.x) <= 1e6);
+  let motionOn = rawMotion > 0.5 && abs(ib.params.x) <= 1e6;
+  let swellPhase = safeTime * 0.72 + phase01 * IB_TAU;
   let bobAmp = mix(0.18, 0.34, isTabular);
-  let bobZ = select(sin(swellPhase) * bobAmp, 0.0, ib.params.x == 0.0);
-  let rollS = select(cos(swellPhase * 0.85 + 1.1) * 0.028, 0.0, ib.params.x == 0.0);
-  let rollU = select(sin(swellPhase * 0.65 - 0.7) * 0.024, 0.0, ib.params.x == 0.0);
+  let bobZ = select(0.0, sin(swellPhase) * bobAmp, motionOn);
+  let rollS = select(0.0, cos(swellPhase * 0.85 + 1.1) * 0.028, motionOn);
+  let rollU = select(0.0, sin(swellPhase * 0.65 - 0.7) * 0.024, motionOn);
 
   // Vertex layout (120 verts per iceberg):
   //   0..47:   8 submerged turquoise underwater ice shelf skirt quads (6 verts each)
@@ -160,7 +199,7 @@ fn vs(
     localS = cos(ang) * r;
     localU = sin(ang) * r;
     localZ = select(-0.35, freeboard * facetTopJitter(k, ridgeSeed, isTabular), isTop);
-    normal = normalize(vec3<f32>(cos(midAng), sin(midAng), 0.18));
+    normal = safeIcebergUnit(vec3<f32>(cos(midAng), sin(midAng), 0.18), vec3<f32>(0.0, 0.0, 1.0));
     shelfFade = 1.0;
     heightFrac = select(0.0, 1.0, isTop);
     facetShade = 0.90 + 0.18 * (0.5 + 0.5 * sin(f32(side) * 2.1 + ridgeSeed * 5.0));
@@ -185,7 +224,10 @@ fn vs(
       localS = cos(ang) * r;
       localU = sin(ang) * r;
       localZ = freeboard * facetTopJitter(k, ridgeSeed, isTabular);
-      normal = normalize(vec3<f32>(cos(ang) * 0.10, sin(ang) * 0.10, 0.995));
+      normal = safeIcebergUnit(
+        vec3<f32>(cos(ang) * 0.10, sin(ang) * 0.10, 0.995),
+        vec3<f32>(0.0, 0.0, 1.0),
+      );
     }
     shelfFade = 1.0;
     heightFrac = 1.0;
@@ -200,32 +242,36 @@ fn vs(
   let dist = length(camRel);
   let farFade = 1.0 - smoothstep(820.0, 1280.0, dist);
 
-  let sunGain = ib.params.y;
-  let ambGain = ib.params.z;
-  let ndotl = max(dot(normal, ib.sunDir.xyz), 0.0);
+  let sunGain = clamp(ib.params.y, 0.0, 1.0);
+  let ambGain = clamp(ib.params.z, 0.0, 1.0);
+  let sunDir = safeIcebergUnit(ib.sunDir.xyz, vec3<f32>(0.6, 0.25, 0.76));
+  let ndotl = max(dot(normal, sunDir), 0.0);
+  let snowCol = clamp(ib.snowColor.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
+  let ceruleanCol = clamp(ib.ceruleanColor.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
+  let shelfCol = clamp(ib.shelfColor.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
   var baseRgb = vec3<f32>(0.0);
   if (partId > 1.5) {
-    baseRgb = ib.shelfColor.rgb * ((0.36 * ambGain + 0.64 * sunGain) * facetShade);
+    baseRgb = shelfCol * ((0.36 * ambGain + 0.64 * sunGain) * facetShade);
   } else if (partId > 0.5) {
     let direct = ndotl * sunGain;
     let flankAlbedo = mix(
-      ib.ceruleanColor.rgb,
-      ib.snowColor.rgb * vec3<f32>(0.88, 0.95, 1.0),
+      ceruleanCol,
+      snowCol * vec3<f32>(0.88, 0.95, 1.0),
       smoothstep(0.08, 0.72, direct),
     );
     baseRgb = flankAlbedo * ((0.38 * ambGain + 0.72 * direct) * facetShade);
   } else {
     let directTop = (0.35 + 0.65 * ndotl) * sunGain;
-    baseRgb = ib.snowColor.rgb * ((0.42 * ambGain + 0.68 * directTop) * facetShade);
+    baseRgb = snowCol * ((0.42 * ambGain + 0.68 * directTop) * facetShade);
   }
+  let safeBase = clamp(baseRgb, vec3<f32>(0.0), vec3<f32>(8.0));
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.baseAndPart = ibvec4(ibf16(baseRgb.x), ibf16(baseRgb.y), ibf16(baseRgb.z), ibf16(partId));
+  out.baseAndPart = ibvec4(ibf16(safeBase.x), ibf16(safeBase.y), ibf16(safeBase.z), ibf16(partId));
   out.shadeInfo = ibvec4(
-    ibf16(shelfFade),
-    ibf16(heightFrac),
-    ibf16(farFade),
+    ibf16(clamp(shelfFade, 0.0, 1.0)),
+    ibf16(clamp(heightFrac, 0.0, 1.0)),
+    ibf16(clamp(farFade, 0.0, 1.0)),
     ibf16(0.4 + 0.6 * ambGain),
   );
   return out;
@@ -233,7 +279,7 @@ fn vs(
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let distFade = f32(in.shadeInfo.z);
+  let distFade = clamp(f32(in.shadeInfo.z), 0.0, 1.0);
   if (distFade <= 0.01) {
     return vec4<f32>(0.0);
   }
@@ -243,23 +289,29 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   if (partId > 1.5) {
     // Translucent aquamarine submerged underwater ice shelf.
-    let edgeSoft = smoothstep(0.0, 0.92, f32(in.shadeInfo.x));
+    let edgeSoft = smoothstep(0.0, 0.92, clamp(f32(in.shadeInfo.x), 0.0, 1.0));
     let alpha = edgeSoft * edgeSoft * distFade * 0.68;
     if (alpha <= 0.005) {
       return vec4<f32>(0.0);
     }
-    return vec4<f32>(baseRgb * alpha, alpha);
+    let rgb = clampIcebergHdr(baseRgb, IB_HDR_CAP);
+    return vec4<f32>(rgb * alpha, alpha);
   }
 
   if (partId > 0.5) {
     // Sculpted glacial cliff flanks with subtle turquoise waterline under-glow near the sea surface.
-    let waterlineBounce = (1.0 - smoothstep(0.0, 0.32, f32(in.shadeInfo.y))) * 0.24;
-    let rgb = baseRgb + ib.shelfColor.rgb * (waterlineBounce * f32(in.shadeInfo.w));
+    let waterlineBounce = (1.0 - smoothstep(0.0, 0.32, clamp(f32(in.shadeInfo.y), 0.0, 1.0))) * 0.24;
+    let shelfCol = clamp(ib.shelfColor.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
+    let rgb = clampIcebergHdr(
+      baseRgb + shelfCol * (waterlineBounce * clamp(f32(in.shadeInfo.w), 0.0, 2.0)),
+      IB_HDR_CAP,
+    );
     let alpha = distFade * 0.98;
     return vec4<f32>(rgb * alpha, alpha);
   }
 
   // Sunlit snow-cap plateau top.
+  let rgb = clampIcebergHdr(baseRgb, IB_HDR_CAP);
   let alpha = distFade * 0.99;
-  return vec4<f32>(baseRgb * alpha, alpha);
+  return vec4<f32>(rgb * alpha, alpha);
 }
