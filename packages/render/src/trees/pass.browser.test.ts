@@ -1407,6 +1407,7 @@ fn main() {
     await pass.waitForPendingPipelines();
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     expect(pass.usingF16).toBe(tier.f16);
+    expect(pass.lastUsedF16).toBe(tier.f16);
 
     pass.preloadMesh(generateSyntheticTreeMesh(defaultedOptionB.seed, 0, 0));
     // Preload a pure glass-bay tile (ts = 16 -> [4096, 4352) m) and a land-strip tile (ts = 0 -> [0, 256) m).
@@ -1439,6 +1440,7 @@ fn main() {
       if (frozenA.rgba[i] !== frozenB.rgba[i]) diffBytes++;
     }
     expect(diffBytes).toBe(0);
+    expect(pass.lastParamsUploadedBytes).toBe(0);
 
     // 3. Extreme star radiance (1e6, 1e5, 1e3): previously overflowed f16 sunColH * sunColH -> +Inf -> NaN.
     //    Must remain finite, visibly lit, and hue-preserved (red channel >> blue channel).
@@ -1460,5 +1462,11 @@ fn main() {
     }
     expect(litPixels).toBeGreaterThan(0);
     expect(sumR / litPixels).toBeGreaterThan(sumB / litPixels + 20);
+
+    // 4. Non-finite sunColor channels (NaN / +Inf) stay finite under Metal 3 -ffast-math ordered guards.
+    sunColorRef.rgb = [Number.NaN, 1.0, Number.POSITIVE_INFINITY];
+    r.frame();
+    const nanSafeImg = await captureFrame(r);
+    expect(countNonBlackPixels(nanSafeImg.rgba)).toBeGreaterThan(0);
   }, 60_000);
 });
