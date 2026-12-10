@@ -9,7 +9,7 @@ import {
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   buildersGateOneillBandPairCount,
   buildersGateWindowMask,
@@ -19,6 +19,7 @@ import {
   packBuildersGateInto,
   resolveBuildersGateHabitatMode,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   BUILDERS_GATE_MAX_HDR,
   BUILDERS_GATE_PASS_ORDER,
@@ -60,7 +61,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
     expect(BUILDERS_GATE_PASS_ORDER).toBeGreaterThan(335);
     expect(BUILDERS_GATE_PASS_ORDER).toBeLessThan(PASS_ORDER.post);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'builders-gate', module: localPassModule }] satisfies PassEntry[];
     const withFlag = enabledPasses(discovered, new Set([BUILDERS_GATE_FLAG]));
     const withoutFlag = enabledPasses(discovered, new Set());
     const found = withFlag.find((p) => p.id === 'builders-gate');

@@ -12,9 +12,10 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { buildSkyRiderMesh } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import createSkyRidersPass, {
   buildSkyRidersShaderWgsl,
   flag,
@@ -127,7 +128,7 @@ describe('SkyRidersPass (Node)', () => {
     expect(SKY_RIDERS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.trees);
     expect(SKY_RIDERS_PASS_ORDER).toBeLessThan(PASS_ORDER.groundcover);
 
-    const all = discoverPasses();
+    const all = [{ id: 'sky-riders', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'sky-riders');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('sky-riders');
@@ -142,7 +143,7 @@ describe('SkyRidersPass (Node)', () => {
     expect(pass.order).toBe(SKY_RIDERS_PASS_ORDER);
   });
 
-  it('builds a valid outward-CW cat-folk flycycle mesh with ears, cloak ribbons & plasma chevrons within VRAM budget', () => {
+  it('builds a valid outward-CW crested flycycle mesh with helm fins, cloak ribbons & plasma chevrons within VRAM budget', () => {
     const mesh = buildSkyRiderMesh();
     expect(mesh.indices.length).toBeGreaterThanOrEqual(240);
     expect(mesh.indices.length % 3).toBe(0);

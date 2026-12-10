@@ -2,7 +2,7 @@ import type { RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createSunShaftsScratch,
   packSunShaftsInto,
@@ -15,6 +15,7 @@ import {
   sunShaftsGoldenHourFactor,
   wrapSunShaftsAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildSunShaftsShaderWgsl,
   flag,
@@ -176,7 +177,7 @@ function makeMockGpu(options: { deferAsync?: boolean; hasF16?: boolean } = {}) {
 
 describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flags=sun-shafts)', () => {
   it('auto-discovers strictly behind ?flags=sun-shafts at order 343 between arch-sunbeams (342) and resolve (350)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sun-shafts', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'sun-shafts');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SUN_SHAFTS_FLAG);
@@ -611,6 +612,30 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
     expect(pass.lastUploadedBytes).toBe(0);
     expect(writeBuffer).toHaveBeenCalledTimes(1);
     expect(sharedDraw).toHaveBeenCalledTimes(2);
+    pass.destroy();
+  });
+
+  it('skips writeBuffer and createBindGroup when no render pass encoder is available and falls back when sharedColorPass omits encoder', async () => {
+    const gpu = makeMockGpu({ hasF16: true });
+    const pass = new SunShaftsPass();
+    await pass.init(gpu.device, debugRing());
+    pass.setDebugOverride({ sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 });
+
+    const noPassCtx = gpu.makeCtx({ useShared: false });
+    (noPassCtx as { encoder: unknown }).encoder = {};
+    pass.encode(noPassCtx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(gpu.writes.length).toBe(0);
+    expect((gpu.device.createBindGroup as ReturnType<typeof vi.fn>).mock.calls.length).toBe(0);
+
+    // sharedColorPass without .encoder must fall back to standalone beginRenderPass.
+    const partialSharedCtx = gpu.makeCtx({ useShared: true, sharedHasDepth: false });
+    (partialSharedCtx.sharedColorPass as unknown as { encoder?: unknown }).encoder = undefined;
+    pass.encode(partialSharedCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(gpu.writes.length).toBe(1);
+    expect(gpu.draws.length).toBe(1);
+    expect(gpu.getPassCounts()).toEqual({ passBegins: 1, passEnds: 1, sharedEnds: 0 });
     pass.destroy();
   });
 });

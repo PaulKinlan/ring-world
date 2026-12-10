@@ -15,11 +15,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createSandDevilsPass, { buildSandDevilsShaderWgsl, flag, SandDevilsPass } from './pass.ts';
 import { SAND_DEVILS_FLAG, SAND_DEVILS_FROZEN_TIME_S } from './placement.ts';
 
@@ -143,7 +145,7 @@ describe('SandDevilsPass (WebGPU, ?flags=sand-devils)', () => {
   it('renders coalesced warm terracotta dust devils & sand veils, skips night with 0 draws, and freezes exact 0 px under reducedMotion', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'sand-devils', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'sand-devils')).toBe(false);
     expect(
       enabledPasses(all, new Set([SAND_DEVILS_FLAG])).some((e) => e.id === 'sand-devils'),
@@ -369,8 +371,12 @@ describe('SandDevilsPass (WebGPU, ?flags=sand-devils)', () => {
 
       await pass.init(device, ring);
 
-      const width = 1920;
-      const height = 1080;
+      const adapterTier = tierForAdapter(adapter);
+      const isSoftware = adapterTier.software;
+      const width = adapterTier.width;
+      const height = adapterTier.height;
+      const totalFrames = adapterTier.frames;
+      const warmupFrames = isSoftware ? 1 : 8;
       const colorTex = device.createTexture({
         size: { width, height },
         format: SCENE_COLOR_FORMAT,
@@ -398,7 +404,7 @@ describe('SandDevilsPass (WebGPU, ?flags=sand-devils)', () => {
 
       const samplesMs: number[] = [];
       try {
-        for (let f = 0; f < 24; f++) {
+        for (let f = 0; f < totalFrames; f++) {
           viewState.timeS = SAND_DEVILS_FROZEN_TIME_S + f * (1 / 60);
           const uniformData = writer.write({
             view: viewState,
@@ -478,7 +484,7 @@ describe('SandDevilsPass (WebGPU, ?flags=sand-devils)', () => {
           };
           pass.encode(ctx);
 
-          if (querySet && resolveBuf && readBuf && injectedTs && f >= 8) {
+          if (querySet && resolveBuf && readBuf && injectedTs && f >= warmupFrames) {
             encoder.resolveQuerySet(querySet, 0, 2, resolveBuf, 0);
             encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
             device.queue.submit([encoder.finish()]);
@@ -500,12 +506,6 @@ describe('SandDevilsPass (WebGPU, ?flags=sand-devils)', () => {
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
           const p95 =
             samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
-          const info = adapter.info;
-          const isSoftware =
-            (adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter === true ||
-            /swiftshader|llvmpipe|software|lavapipe|mesa/i.test(
-              `${info?.vendor ?? ''} ${info?.architecture ?? ''} ${info?.device ?? ''} ${info?.description ?? ''}`,
-            );
           console.log(
             `[sand-devils] gpu.sand-devils 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );

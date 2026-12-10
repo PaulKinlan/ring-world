@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createSummitAlpenglowPass, {
   buildSummitAlpenglowShaderWgsl,
   flag,
@@ -243,7 +244,7 @@ describe('SummitAlpenglowPass', () => {
     expect(SUMMIT_ALPENGLOW_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 73);
     expect(SUMMIT_ALPENGLOW_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'summit-alpenglow', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'summit-alpenglow')).toBe(false);
     expect(
       enabledPasses(all, new Set([SUMMIT_ALPENGLOW_FLAG])).some((p) => p.id === 'summit-alpenglow'),

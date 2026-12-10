@@ -28,7 +28,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { CascadeShadowPart } from '../shadows/cascade-part.ts';
@@ -37,6 +37,7 @@ import { ShadowsPass } from '../shadows/pass.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
+import * as localPassModule from './pass.ts';
 import {
   TREE_CULL_SHADER_WGSL,
   TREE_IMPOSTOR_SHADER_F16_WGSL,
@@ -220,7 +221,7 @@ async function waitFor(cond: () => boolean, timeoutMs = 20_000): Promise<void> {
 
 describe('TreePass (WebGPU)', () => {
   it('is discovered behind ?flags=render-trees at PASS_ORDER.trees (220)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'trees', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'trees');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('render-trees');

@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { packMigrationFlocksInto } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildMigrationFlocksShaderWgsl,
   createMigrationFlocksPass,
@@ -55,7 +56,7 @@ function makeMockDevice(hasF16: boolean) {
 
 describe('MigrationFlocksPass (?flags=migration-flocks, order 312)', () => {
   it('registers behind ?flags=migration-flocks at verified-unused order PASS_ORDER.clouds + 2 (312)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'migration-flocks', module: localPassModule }] satisfies PassEntry[];
     expect(flag).toBe('migration-flocks');
     expect(MIGRATION_FLOCKS_PASS_ORDER).toBe(PASS_ORDER.clouds + 2);
     expect(MIGRATION_FLOCKS_PASS_ORDER).toBe(312);

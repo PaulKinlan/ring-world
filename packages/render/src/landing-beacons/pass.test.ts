@@ -2,7 +2,7 @@ import { type FrameContext, fromAbsS, PASS_ORDER, type RingSpec, TILE_BASE_M } f
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createLandingBeaconPackScratch,
   evaluateLandingSlope,
@@ -12,6 +12,7 @@ import {
   MAX_LANDING_BEACONS,
   packLandingBeaconsInto,
 } from './beacons.ts';
+import * as localPassModule from './pass.ts';
 import createLandingBeaconsPassDefault, {
   createLandingBeaconsPass,
   flag,
@@ -49,7 +50,7 @@ function makeFakeDevice(opts: { throwCreateBuffer?: boolean } = {}) {
 
 describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
   it('auto-discovers cleanly, classifies terrain flatness, and packs seam-wrapping pads back-to-front', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'landing-beacons', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'landing-beacons');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

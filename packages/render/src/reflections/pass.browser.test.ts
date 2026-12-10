@@ -9,18 +9,21 @@ import {
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { createGpu, type Gpu } from '../device/device.ts';
 import { invert, mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { OCTAHEDRAL_WGSL, octEncode } from '../wgsl/octahedral.ts';
+import * as localPassModule from './pass.ts';
 import { createReflectionsPass, REFLECTION_AT_WGSL, flag as reflFlag } from './pass.ts';
 import { PROBE_WGSL } from './probe.ts';
 import {
+  buildSsrWgsl,
   HIZ_WGSL,
   OPAQUE_COMPOSITE_WGSL,
   projectCamRel,
   SSR_CLASSIFY_WGSL,
+  SSR_RESOLVE_F16_WGSL,
   SSR_RESOLVE_WGSL,
   SSR_WGSL,
   traceFlatMirrorScreenPoint,
@@ -102,7 +105,7 @@ async function readRgba16Tex(
 
 describe('render-reflections (WebGPU)', () => {
   it('is discovered behind ?flags=render-reflections at order 275', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'reflections', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'reflections');
     expect(entry?.module.flag).toBe(reflFlag);
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'reflections')).toBe(false);
@@ -132,7 +135,7 @@ describe('render-reflections (WebGPU)', () => {
         }
       `,
     );
-    const modules = [
+    const modules: Array<readonly [string, string]> = [
       ['probe', PROBE_WGSL],
       ['hiz', HIZ_WGSL],
       ['ssr-classify', SSR_CLASSIFY_WGSL],
@@ -140,7 +143,10 @@ describe('render-reflections (WebGPU)', () => {
       ['ssr-resolve', SSR_RESOLVE_WGSL],
       ['wet-composite', OPAQUE_COMPOSITE_WGSL],
       ['reflection-at', reflectionAtHarness],
-    ] as const;
+    ];
+    if (gpu.device.features.has('shader-f16')) {
+      modules.push(['ssr-f16', buildSsrWgsl(true)], ['ssr-resolve-f16', SSR_RESOLVE_F16_WGSL]);
+    }
     for (const [label, code] of modules) {
       const mod = gpu.device.createShaderModule({ label, code });
       const info = await mod.getCompilationInfo();

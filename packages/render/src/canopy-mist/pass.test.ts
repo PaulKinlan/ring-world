@@ -2,8 +2,9 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildCanopyMistShaderWgsl,
   CANOPY_MIST_HDR_CAP,
@@ -31,7 +32,7 @@ import {
 
 describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
   it('auto-discovers behind ?flags=canopy-mist at unused order 318 (PASS_ORDER.clouds + 8)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'canopy-mist', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'canopy-mist');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

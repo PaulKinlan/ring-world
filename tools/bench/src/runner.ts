@@ -63,7 +63,7 @@ export interface RunOptions {
   chromeArgs?: readonly string[];
   url?: string;
   durationS?: number;
-  viewport?: { width: number; height: number };
+  viewport?: { width: number; height: number; deviceScaleFactor?: number };
   /** Pre-loaded baseline report compared against `--gpu-check` scene histograms (#286). */
   baseline?: { label: string; report: BenchRunReport };
   /** Percentage threshold above which p50/p95 deltas count as regressions (default 10). */
@@ -466,7 +466,6 @@ export async function runBenchmarks(
   const repoRoot = opts.repoRoot ?? REPO_ROOT;
   const log = opts.log ?? (() => {});
   const git = gitInfo(repoRoot);
-  const viewport = opts.viewport ?? { width: 1280, height: 720 };
 
   let server: BenchServer | undefined;
   let browser: Browser | undefined;
@@ -480,10 +479,28 @@ export async function runBenchmarks(
     const chromeVersion = browser.version();
     log(`chrome ${chromeVersion} (${opts.headless ? 'headless' : 'headed'}) at ${baseUrl}`);
 
-    const context = await browser.newContext({ viewport });
+    const defaultViewport = opts.viewport ?? { width: 1280, height: 720 };
     const results: SceneReport[] = [];
+    let activeKey = '';
+    let context: BrowserContext | undefined;
     try {
       for (const scene of scenes) {
+        const vp = opts.viewport ?? scene.viewport ?? defaultViewport;
+        const dpr =
+          vp.deviceScaleFactor !== undefined &&
+          Number.isFinite(vp.deviceScaleFactor) &&
+          vp.deviceScaleFactor > 0
+            ? vp.deviceScaleFactor
+            : undefined;
+        const key = `${vp.width}x${vp.height}@${dpr ?? 1}`;
+        if (!context || key !== activeKey) {
+          await context?.close().catch(() => {});
+          context = await browser.newContext({
+            viewport: { width: vp.width, height: vp.height },
+            ...(dpr !== undefined ? { deviceScaleFactor: dpr } : {}),
+          });
+          activeKey = key;
+        }
         const runOpts: {
           direct?: boolean;
           durationS?: number;
@@ -496,7 +513,7 @@ export async function runBenchmarks(
         results.push(r);
       }
     } finally {
-      await context.close().catch(() => {});
+      await context?.close().catch(() => {});
     }
 
     const anyHardware = results.some((r) => !r.isSoftwareAdapter);

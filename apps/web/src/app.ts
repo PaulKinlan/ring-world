@@ -28,10 +28,18 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
-import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
+import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { appendKeptQueryExtras } from './instant-class-switch/transform.ts';
 import { seedWorkerDetmath } from './integration/detmath-seed.ts';
+import {
+  buildPerfDeviceInfo,
+  formatPerfDeviceEventFields,
+  PERF_DEVICE_EVENT,
+  recordAppRenderAdapterFlags,
+  recordAppRenderReady,
+  recordAppRenderSize,
+} from './perf-profiler/device.ts';
 import {
   type BackingResolution,
   backingCanvasSize,
@@ -200,6 +208,8 @@ export interface App {
   /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
   exitPointerLock(): void;
   stop(): void;
+  /** Stops the app and resolves once the render worker has destroyed its WebGPU resources. */
+  stopAsync?(): Promise<void>;
 }
 
 /** Shown when the game cannot start at all. */
@@ -208,6 +218,56 @@ export const NO_WEBGPU_MESSAGE =
 
 const MAX_GEN_WORKERS = 16;
 const MAX_URL_SYNC_MS = 3_600_000;
+const RENDER_STOP_TIMEOUT_MS = 500;
+
+function stopRenderWorkerGracefully(w: Worker): Promise<void> {
+  if (
+    typeof Worker === 'undefined' ||
+    !(w instanceof Worker) ||
+    typeof MessageChannel === 'undefined'
+  ) {
+    try {
+      w.terminate();
+    } catch {
+      // Ignore terminate failures so all remaining workers still shut down.
+    }
+    return Promise.resolve();
+  }
+  const ch = new MessageChannel();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ch.port1.onmessage = null;
+      try {
+        ch.port1.close();
+      } catch {
+        // Ignore close errors on ack port.
+      }
+      try {
+        w.terminate();
+      } catch {
+        // Ignore terminate failures after worker self-close.
+      }
+      resolve();
+    };
+    const timer = setTimeout(finish, RENDER_STOP_TIMEOUT_MS);
+    (timer as { unref?: () => void }).unref?.();
+    ch.port1.onmessage = finish;
+    try {
+      w.postMessage({ __arcwardRenderStop: true, port: ch.port2 }, [ch.port2]);
+    } catch {
+      try {
+        ch.port2.close();
+      } catch {
+        // Ignore close errors on unsent port.
+      }
+      finish();
+    }
+  });
+}
 
 function show(el: HTMLElement | null | undefined, text: string, kind: 'error' | 'warning'): void {
   if (!el) return;
@@ -272,6 +332,8 @@ export function startApp(opts: AppOptions): App {
   const firstFrame = deferred<number>();
   const stops: Array<() => void> = [];
   const live: Worker[] = [];
+  let renderWorkerRef: Worker | undefined;
+  let renderStoppedPromise: Promise<void> | undefined;
 
   // (1) obs: this thread's recorder, then the hub that collects every thread's records.
   const t0 = performance.now();
@@ -565,6 +627,10 @@ export function startApp(opts: AppOptions): App {
         }
       }
       for (const w of live.splice(0)) {
+        if (w === renderWorkerRef) {
+          renderStoppedPromise = stopRenderWorkerGracefully(w);
+          continue;
+        }
         try {
           w.terminate();
         } catch {
@@ -572,6 +638,10 @@ export function startApp(opts: AppOptions): App {
         }
       }
       started.resolve(false);
+    },
+    stopAsync(): Promise<void> {
+      app.stop();
+      return renderStoppedPromise ?? Promise.resolve();
     },
   };
 
@@ -701,6 +771,7 @@ export function startApp(opts: AppOptions): App {
       };
 
       const renderWorker = workers('render', 0);
+      renderWorkerRef = renderWorker;
       live.push(renderWorker);
       const onRenderError = onWorkerError('render');
       renderWorker.addEventListener('error', onRenderError);
@@ -727,14 +798,31 @@ export function startApp(opts: AppOptions): App {
         [offscreen, ...genPorts, simRender.port2, renderObs],
       );
       render.send({ v: 1, type: 'setRing', spec });
+      const perfSizeSink: Sink = {
+        name: 'app-perf-device',
+        write(records) {
+          if (stopped || !Array.isArray(records)) return;
+          for (const rec of records) {
+            if (rec?.k === 'event' && rec.n === 'render.size') {
+              recordAppRenderSize(app, rec.d);
+            } else if (rec?.k === 'event' && rec.n === 'render.adapter') {
+              recordAppRenderAdapterFlags(app, rec.d);
+            }
+          }
+        },
+      };
+      hub.addSink(perfSizeSink);
+      stops.push(() => hub.removeSink(perfSizeSink));
       render.on('firstFrame', () => {
         if (stopped) return;
         const ms = performance.now();
         obs.event('first-frame', { ms });
+        obs.event(PERF_DEVICE_EVENT, formatPerfDeviceEventFields(buildPerfDeviceInfo(app)));
         firstFrame.resolve(ms);
       });
       render.on('ready', (m) => {
         if (stopped) return;
+        recordAppRenderReady(app, m.adapter, m.features);
         hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
       });
       render.on('fatal', (m) => {

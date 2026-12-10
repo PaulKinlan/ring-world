@@ -52,6 +52,9 @@ export const BROWSER_PROBE_TIMEOUT_MS = 15_000;
  */
 export const BROWSER_OPEN_PAGE_TIMEOUT_MS = 30_000;
 
+/** Per-attempt timeout when connecting to a shared Chromium BrowserServer (`ARCWARD_BROWSER_WS_ENDPOINT`). */
+export const BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS = 5_000;
+
 /** Bounded close timeout when discarding a wedged browser or releasing a slot. */
 const BROWSER_CLOSE_TIMEOUT_MS = 10_000;
 
@@ -529,6 +532,58 @@ export async function acquireProcessBrowserSlot(
   };
 }
 
+export interface SharedBrowserServer {
+  /** WebSocket endpoint to pass via `ARCWARD_BROWSER_WS_ENDPOINT`. */
+  readonly wsEndpoint: string;
+  /** Closes the shared Chromium BrowserServer idempotently with a bounded timeout. */
+  close(): Promise<void>;
+}
+
+export interface SharedBrowserServerOptions {
+  /** Bind address for the WebSocket server (default: `'127.0.0.1'` to avoid macOS IPv6 `::1` connect/openPage stalls). */
+  host?: string;
+  /** Playwright launch options (defaults to headless Chromium with WebGPU flags). */
+  launchOptions?: LaunchOptions;
+  /** Per-attempt launch timeout in ms (default: `BROWSER_LAUNCH_TIMEOUT_MS`). */
+  launchTimeoutMs?: number;
+}
+
+/**
+ * Starts one warm Playwright Chromium `BrowserServer` that multiple Vitest packages can
+ * connect to via `ARCWARD_BROWSER_WS_ENDPOINT`, avoiding repeated Chromium + GPU process
+ * cold launches across a multi-package `pnpm check` run.
+ *
+ * Binds IPv4 loopback (`127.0.0.1`) by default because Playwright's default IPv6 `ws://[::1]`
+ * bind triggers 5–30 s connect/openPage stalls under Vitest browser mode on macOS.
+ */
+export async function startSharedBrowserServer(
+  options: SharedBrowserServerOptions = {},
+): Promise<SharedBrowserServer> {
+  const safeOpts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const launchTimeoutMs = sanitizeTimeoutMs(safeOpts.launchTimeoutMs, BROWSER_LAUNCH_TIMEOUT_MS);
+  const host =
+    typeof safeOpts.host === 'string' && safeOpts.host.trim().length > 0
+      ? safeOpts.host.trim()
+      : '127.0.0.1';
+  const pw = await import('playwright');
+  const server = await pw.chromium.launchServer({
+    host,
+    headless: true,
+    ...safeOpts.launchOptions,
+    timeout: sanitizeTimeoutMs(safeOpts.launchOptions?.timeout, launchTimeoutMs),
+  });
+  const wsEndpoint = server.wsEndpoint();
+  let closed = false;
+  return {
+    wsEndpoint,
+    async close() {
+      if (closed) return;
+      closed = true;
+      await safeDispose(() => server.close(), BROWSER_CLOSE_TIMEOUT_MS);
+    },
+  };
+}
+
 /**
  * Drop-in replacement for `@vitest/browser-playwright`'s `playwright()` provider that
  * coordinates cross-process Chromium concurrency and retries transient startup hangs.
@@ -595,12 +650,16 @@ export function resilientPlaywright(
         shouldAbort,
       });
 
-      const shouldPrelaunchChromium =
-        project.config.browser.name === 'chromium' &&
-        !effectiveProviderOptions.connectOptions &&
-        !effectiveProviderOptions.persistentContext;
+      const wsEndpoint =
+        typeof effectiveProviderOptions.connectOptions?.wsEndpoint === 'string' &&
+        effectiveProviderOptions.connectOptions.wsEndpoint.trim().length > 0
+          ? effectiveProviderOptions.connectOptions.wsEndpoint.trim()
+          : undefined;
 
-      const launchFreshBrowser = shouldPrelaunchChromium
+      const shouldLaunchLocalChromium =
+        project.config.browser.name === 'chromium' && !effectiveProviderOptions.persistentContext;
+
+      const launchFreshBrowser = shouldLaunchLocalChromium
         ? async (): Promise<Browser> => {
             const pw = await import('playwright');
             const launchOptions = resolveChromiumLaunchOptions(
@@ -626,13 +685,42 @@ export function resilientPlaywright(
           }
         : null;
 
-      if (launchFreshBrowser) {
+      let activeProviderOptions: PlaywrightProviderOptions = effectiveProviderOptions;
+      const connectOpts = effectiveProviderOptions.connectOptions;
+      if (wsEndpoint && connectOpts && project.config.browser.name === 'chromium') {
+        try {
+          const pw = await import('playwright');
+          const { wsEndpoint: _ignored, ...restConnect } = connectOpts;
+          const connected = await withTimeout(
+            pw.chromium.connect(wsEndpoint, {
+              ...restConnect,
+              timeout: sanitizeTimeoutMs(restConnect.timeout, BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS),
+            }),
+            BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS,
+            `Connecting to shared Chromium server timed out after ${BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS}ms`,
+          );
+          if (connected.isConnected()) {
+            browser = connected;
+          } else {
+            await safeDispose(() => connected.close(), RETRY_DISPOSE_TIMEOUT_MS);
+          }
+        } catch {
+          // Shared Chromium server unreachable or stale: fall back seamlessly to a local launch.
+          browser = null;
+        }
+        if (!browser) {
+          const { connectOptions: _drop, ...fallbackProviderOptions } = effectiveProviderOptions;
+          activeProviderOptions = fallbackProviderOptions;
+        }
+      }
+
+      if (!browser && launchFreshBrowser && !activeProviderOptions.connectOptions) {
         browser = await launchFreshBrowser();
       }
 
       const provider = new ResilientPlaywrightProvider(
         project,
-        effectiveProviderOptions,
+        activeProviderOptions,
         slot,
         openPageTimeoutMs,
         launchFreshBrowser,

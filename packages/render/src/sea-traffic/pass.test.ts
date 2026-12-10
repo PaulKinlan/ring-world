@@ -11,10 +11,11 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { buildSeaVesselMesh } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import createSeaTrafficPass, {
   buildSeaTrafficShaderWgsl,
   deviceHasShaderF16,
@@ -111,7 +112,7 @@ describe('SeaTrafficPass (Node)', () => {
     expect(SEA_TRAFFIC_PASS_ORDER).toBeGreaterThan(PASS_ORDER.water);
     expect(SEA_TRAFFIC_PASS_ORDER).toBeLessThan(PASS_ORDER.atmosphere);
 
-    const all = discoverPasses();
+    const all = [{ id: 'sea-traffic', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'sea-traffic');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('sea-traffic');

@@ -1048,4 +1048,133 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     expect(shadowsOk.lastUsedF16).toBe(false);
     expect(contactOk.lastUsedF16).toBe(false);
   });
+
+  it('guards missing/destroyed encode contexts and builds hf blit bindGroup on generation -1', async () => {
+    const { device, textures } = createFakeDevice();
+    let writeBufCalls = 0;
+    let bindGroupCalls = 0;
+    const origWrite = device.queue.writeBuffer.bind(device.queue);
+    device.queue.writeBuffer = (...args: Parameters<GPUQueue['writeBuffer']>) => {
+      writeBufCalls++;
+      return origWrite(...args);
+    };
+    const origCreateBg = device.createBindGroup.bind(device);
+    device.createBindGroup = (...args: Parameters<GPUDevice['createBindGroup']>) => {
+      bindGroupCalls++;
+      return origCreateBg(...args);
+    };
+
+    const smallRing = ringSpecFromName('amber-reach', presets.small).spec;
+    const encoder = createFakeEncoder();
+    const resources = ShadowResources.acquire(device);
+    const frameUniforms = {} as GPUBuffer;
+    const depthView = {} as GPUTextureView;
+
+    // 1. HeightfieldPart builds its #blitBind even when TerrainSource starts at generation -1,
+    //    and skips cleanly when resources are destroyed or encoder/view are absent.
+    const hf = new HeightfieldPart();
+    hf.init(device, smallRing, resources);
+    const bgBeforeSource = bindGroupCalls;
+    hf.setTerrainSource({
+      heightView: { label: 'gen-neg-1' } as unknown as GPUTextureView,
+      generation: -1,
+      layerOf: () => -1,
+    });
+    const validCtx = {
+      device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView,
+      frameUniforms,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 1.7 },
+      ring: smallRing,
+      timeS: 0,
+      quality: 'high' as const,
+      width: 1280,
+      height: 720,
+    } as unknown as Parameters<HeightfieldPart['encode']>[0];
+    hf.encode(validCtx, resources);
+    expect(bindGroupCalls).toBe(bgBeforeSource + 1);
+
+    const writesBeforeBadHf = writeBufCalls;
+    hf.encode({ ...validCtx, encoder: null as unknown as GPUCommandEncoder }, resources);
+    hf.encode(
+      { ...validCtx, view: null as unknown as Parameters<HeightfieldPart['encode']>[0]['view'] },
+      resources,
+    );
+    expect(writeBufCalls).toBe(writesBeforeBadHf);
+    hf.destroy();
+
+    // 2. CascadeShadowPart guards missing encoder/view/ring and non-finite view coordinates pre-writeBuffer.
+    const cascades = new CascadeShadowPart();
+    cascades.init(device, smallRing, resources);
+    const writesBeforeBadCas = writeBufCalls;
+    cascades.encode({ ...validCtx, encoder: null as unknown as GPUCommandEncoder }, resources);
+    cascades.encode({ ...validCtx, ring: { ...smallRing, circumferenceM: 0 } }, resources);
+    cascades.encode({ ...validCtx, view: { ...validCtx.view, s: Number.NaN } }, resources);
+    expect(writeBufCalls).toBe(writesBeforeBadCas);
+    cascades.destroy();
+
+    // 3. ContactShadowPass guards missing encoder/frameUniforms/depthView/destroyed resources cleanly.
+    const contact = new ContactShadowPass(device);
+    const texCountBefore = textures.length;
+    contact.encode(
+      null as unknown as GPUCommandEncoder,
+      resources,
+      frameUniforms,
+      depthView,
+      1280,
+      720,
+      'high',
+    );
+    contact.encode(encoder, resources, null as unknown as GPUBuffer, depthView, 1280, 720, 'high');
+    contact.encode(
+      encoder,
+      resources,
+      frameUniforms,
+      null as unknown as GPUTextureView,
+      1280,
+      720,
+      'high',
+    );
+    expect(textures.length).toBe(texCountBefore);
+    contact.destroy();
+
+    // 4. ShadowsPass & ContactShadowsRenderPass guard missing encoder/frameUniforms/depthView or destroyed resources.
+    const shadowsPass = new ShadowsPass();
+    await shadowsPass.init(device, smallRing);
+    const writesBeforeBadSp = writeBufCalls;
+    shadowsPass.encode({ ...validCtx, encoder: null as unknown as GPUCommandEncoder });
+    shadowsPass.encode({
+      ...validCtx,
+      view: null as unknown as Parameters<HeightfieldPart['encode']>[0]['view'],
+    });
+    expect(writeBufCalls).toBe(writesBeforeBadSp);
+
+    const contactPass = new ContactShadowsRenderPass();
+    await contactPass.init(device, smallRing);
+    contactPass.encode({
+      ...validCtx,
+      frameUniforms: null as unknown as GPUBuffer,
+      prepassRan: true,
+      targets: {
+        internalWidth: 1280,
+        internalHeight: 720,
+        views: { normalRoughness: {} as GPUTextureView },
+      },
+    } as unknown as Parameters<ContactShadowsRenderPass['encode']>[0]);
+    expect(contactPass.contact?.texture).toBeNull();
+
+    contactPass.destroy();
+    shadowsPass.destroy();
+    resources.release();
+    expect(resources.destroyed).toBe(true);
+    const writesAtDestroyed = writeBufCalls;
+    const hf2 = new HeightfieldPart();
+    hf2.init(device, smallRing, resources);
+    hf2.encode(validCtx, resources);
+    hf2.destroy();
+    expect(writeBufCalls).toBe(writesAtDestroyed);
+  });
 });

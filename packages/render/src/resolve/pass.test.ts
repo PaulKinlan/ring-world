@@ -1257,4 +1257,36 @@ describe('frame hooks', () => {
     expect(pass.lastUploadedBytes).toBe(0);
     expect(pass.lastUsedF16).toBe(false);
   });
+
+  it('supports pacing GPU budget overrides via setGpuBudgetMs and forwards GPU samples cleanly (#4574)', () => {
+    const p = new ResolvePass();
+    const seen: number[] = [];
+    p.setOnGpuSample((ms) => {
+      seen.push(ms);
+      if (ms > 10) throw new Error('observer error');
+    });
+    // Override set before dynres creation applies to initial DynamicResolution.
+    p.setGpuBudgetMs(6.5);
+    expect(p.frameHooks.internalScale('hero', 8.33)).toBe(QUALITY_TIERS.hero.internalScaleMax);
+    expect(p.dynamicResolution?.budgetMs).toBe(6.5);
+
+    // Ignores invalid budgets while forwarding GPU samples and isolating listener throws.
+    p.setGpuBudgetMs(Number.NaN);
+    p.setGpuBudgetMs(-1);
+    expect(p.dynamicResolution?.budgetMs).toBe(6.5);
+
+    p.frameHooks.gpuSample(4.25);
+    p.frameHooks.gpuSample(15);
+    expect(seen).toEqual([4.25, 15]);
+
+    // Passing null restores the active tier's default budget (12 ms hero / 8 ms laptop).
+    p.setGpuBudgetMs(null);
+    expect(p.dynamicResolution?.budgetMs).toBe(FRAME_BUDGET_MS.gpuHero);
+    p.frameHooks.internalScale('laptop', 16.7);
+    expect(p.dynamicResolution?.budgetMs).toBe(FRAME_BUDGET_MS.gpu);
+
+    p.setOnGpuSample(null);
+    p.frameHooks.gpuSample(3.5);
+    expect(seen).toEqual([4.25, 15]);
+  });
 });

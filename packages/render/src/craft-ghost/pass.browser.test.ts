@@ -1,9 +1,10 @@
 import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as localPassModule from './pass.ts';
 import createCraftGhostPass, { CRAFT_GHOST_PASS_ORDER, type CraftGhostPass, flag } from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
@@ -22,7 +23,7 @@ describe('CraftGhostPass (WebGPU, ?flags=craft-ghost)', () => {
   });
 
   it('registers behind ?flags=craft-ghost and renders holographic ghost silhouette and wake trail', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-ghost', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft-ghost');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

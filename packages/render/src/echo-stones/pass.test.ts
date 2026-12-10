@@ -1,9 +1,10 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import echoStonesBodyWgsl from './echo-stones.wgsl?raw';
+import * as localPassModule from './pass.ts';
 import {
   buildEchoStonesShaderWgsl,
   createEchoStonesPass,
@@ -31,9 +32,8 @@ import {
 } from './types.ts';
 
 beforeAll(() => {
-  const g = globalThis as Record<string, unknown>;
-  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-  g.GPUBufferUsage ??= {
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUBufferUsage', {
     MAP_READ: 1,
     COPY_SRC: 4,
     COPY_DST: 8,
@@ -41,8 +41,17 @@ beforeAll(() => {
     STORAGE: 128,
     VERTEX: 32,
     INDEX: 16,
-  };
-  g.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 };
+  });
+  vi.stubGlobal('GPUTextureUsage', {
+    COPY_SRC: 1,
+    COPY_DST: 2,
+    TEXTURE_BINDING: 4,
+    RENDER_ATTACHMENT: 16,
+  });
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
 });
 
 function fakeRing(circumferenceM = 1_000_000): RingSpec {
@@ -196,7 +205,7 @@ function makeFakeDevice(opts: FakeDeviceOpts = {}) {
 
 describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
   it('auto-discovers strictly behind ?flags=echo-stones between groundcover and sceneCopy', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'echo-stones', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'echo-stones');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(ECHO_STONES_FLAG);

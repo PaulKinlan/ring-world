@@ -16,9 +16,18 @@ import {
 import { obs } from '@arcward/obs';
 import { readModelGlbWithLayout } from './glb.ts';
 
-const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
-const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
-const GPU_BUF_VERTEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x0020;
+const GPU_BUF_COPY_DST =
+  typeof GPUBufferUsage !== 'undefined' && typeof GPUBufferUsage.COPY_DST === 'number'
+    ? GPUBufferUsage.COPY_DST
+    : 0x0008;
+const GPU_BUF_INDEX =
+  typeof GPUBufferUsage !== 'undefined' && typeof GPUBufferUsage.INDEX === 'number'
+    ? GPUBufferUsage.INDEX
+    : 0x0010;
+const GPU_BUF_VERTEX =
+  typeof GPUBufferUsage !== 'undefined' && typeof GPUBufferUsage.VERTEX === 'number'
+    ? GPUBufferUsage.VERTEX
+    : 0x0020;
 
 export type FetchModelBytes = (file: string, entry: ModelEntry) => Promise<ArrayBuffer>;
 

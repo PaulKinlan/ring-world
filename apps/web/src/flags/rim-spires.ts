@@ -1,5 +1,5 @@
 // ?flags=rim-spires (Refs #736):
-// Enables Niven Ringworld 1,600 km rim-wall containment buttresses, jagged spill-mountain
+// Enables Great Ring 1,600 km rim-wall containment buttresses, jagged spill-mountain
 // spires & stratospheric cloud-shelf caps (`RimSpiresPass`) behind a lazy import (0 cost on bare `/`).
 import { obs } from '@arcward/obs';
 import { defaultWorkers } from '../app.ts';
@@ -30,7 +30,7 @@ const flag: FeatureFlag = {
   name: RIM_SPIRES_FLAG,
   task: 'feat-render-rim-spires',
   turnsOn:
-    'Niven Ringworld 1,600 km rim-wall containment buttresses, dredged spill-mountain spires & cloud caps',
+    'Great Ring 1,600 km rim-wall containment buttresses, dredged spill-mountain spires & cloud caps',
   configure(opts) {
     const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
     const entry: PendingRimSpiresBoot = {
