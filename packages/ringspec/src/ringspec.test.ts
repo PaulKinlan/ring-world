@@ -445,5 +445,63 @@ describe('boundary and non-finite guards (#865)', () => {
     const canon = canonicalSpec(protoSpec as unknown as RingSpec);
     expect(canon).toContain('"__proto__":{"polluted":true}');
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // Prototype-inherited overrides & options must be ignored; control-char/oversized generator falls back cleanly.
+    const inheritedOverrides = Object.create({
+      ends: 'caps',
+      bands: 6,
+      ringClass: 'great',
+      radiusM: 500_000,
+      oceanFraction: 0.99,
+      generator: 'oneill-banded-v1',
+    }) as RingOverrides;
+    const fromInherited = ringSpecFromName(
+      'amber-hollow',
+      inheritedOverrides,
+      Object.create({ classAtmosphere: true }),
+    );
+    expect(fromInherited.spec).toEqual(spec);
+    expect(fromInherited.corrected).toEqual({});
+
+    const badGen = ringSpecFromName('amber-hollow', { generator: 'oneill\x00v1' });
+    expect(badGen.spec.generator).toBeUndefined();
+    expect(badGen.corrected.generator).toBe('ring-v1');
+    const longGen = ringSpecFromName('amber-hollow', { generator: 'a'.repeat(120) });
+    expect(longGen.spec.generator).toBeUndefined();
+    expect(longGen.corrected.generator).toBe('ring-v1');
+
+    // ringKey & sectorSizeM reject invalid/colon/inherited gen, seed, and ringClass.
+    expect(() => ringKey({ ...spec, gen: '' })).toThrow(RangeError);
+    expect(() => ringKey({ ...spec, gen: '1:evil' })).toThrow(RangeError);
+    expect(() => ringKey(Object.create(spec) as RingSpec)).toThrow(RangeError);
+    expect(() => sectorSizeM(Object.create(spec) as RingSpec)).toThrow(RangeError);
+    expect(() => sectorSizeM({ ...spec, ringClass: '' })).toThrow(RangeError);
+
+    // specProblems rejects array sub-blocks, non-numeric RGB elements, and control-char generators.
+    expect(specProblems({ ...spec, star: [] as unknown as RingSpec['star'] })).toContain(
+      'missing star',
+    );
+    expect(specProblems({ ...spec, light: [] as unknown as RingSpec['light'] })).toContain(
+      'missing light',
+    );
+    expect(
+      specProblems({ ...spec, atmosphere: [] as unknown as RingSpec['atmosphere'] }),
+    ).toContain('missing atmosphere');
+    expect(
+      specProblems({
+        ...spec,
+        atmosphere: {
+          ...spec.atmosphere,
+          tintRGB: [0, '1', 0] as unknown as RingSpec['atmosphere']['tintRGB'],
+        },
+      }),
+    ).toContain('missing atmosphere tintRGB');
+    expect(
+      specProblems({
+        ...spec,
+        star: { ...spec.star, colorRGB: [-0.1, 1, 0] as unknown as RingSpec['star']['colorRGB'] },
+      }),
+    ).toContain('missing star colorRGB');
+    expect(specProblems({ ...spec, generator: 'bad\u0085gen' })).toContain('invalid generator');
   });
 });
