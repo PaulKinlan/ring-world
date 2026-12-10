@@ -13,6 +13,8 @@ export const ATLAS_DB_VERSION = 1;
 export const ATLAS_STORE_NAME = 'rings';
 /** Coalescing delay between debounced IndexedDB writes, milliseconds. */
 export const DEFAULT_SAVE_DEBOUNCE_MS = 5_000;
+/** Maximum distinct ring snapshots held in the pending write map while IDB is unavailable/blocked. */
+export const MAX_PENDING_RINGS = 128;
 
 export interface AtlasStore {
   load(ringKey: RingKey): Promise<AtlasSnapshot | null>;
@@ -85,7 +87,8 @@ function reportRejected(
  * with an in-visit atlas only, and nothing leaves the browser.
  */
 export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
-  const dbName = opts.dbName ?? ATLAS_DB_NAME;
+  const dbName =
+    typeof opts.dbName === 'string' && opts.dbName.trim().length > 0 ? opts.dbName : ATLAS_DB_NAME;
   const debounceMs =
     opts.debounceMs !== undefined && Number.isFinite(opts.debounceMs)
       ? Math.max(0, opts.debounceMs)
@@ -152,7 +155,14 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
         }
       };
       req.onsuccess = () => {
-        const db = req.result;
+        let db: IDBDatabase;
+        try {
+          db = req.result;
+        } catch {
+          openPromise = null;
+          resolve(null);
+          return;
+        }
         if (disposed) {
           try {
             db.close();
@@ -278,7 +288,11 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
   const onPageHide = (): void => {
     void flush();
   };
-  eventTarget?.addEventListener('pagehide', onPageHide);
+  try {
+    eventTarget?.addEventListener('pagehide', onPageHide);
+  } catch {
+    // Isolate restricted eventTarget environments so persistence still works.
+  }
 
   return {
     async load(ringKey: RingKey): Promise<AtlasSnapshot | null> {
@@ -322,8 +336,21 @@ export function createAtlasStore(opts: AtlasStoreOptions = {}): AtlasStore {
     },
 
     save(snapshot: AtlasSnapshot): void {
-      if (unavailable || disposed || !snapshot || typeof snapshot !== 'object') return;
+      if (
+        unavailable ||
+        disposed ||
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        Array.isArray(snapshot) ||
+        !Object.hasOwn(snapshot, 'ringKey')
+      ) {
+        return;
+      }
       if (typeof snapshot.ringKey !== 'string' || snapshot.ringKey.length === 0) return;
+      if (!pending.has(snapshot.ringKey) && pending.size >= MAX_PENDING_RINGS) {
+        const oldestKey = pending.keys().next().value;
+        if (oldestKey !== undefined) pending.delete(oldestKey);
+      }
       pending.set(snapshot.ringKey, snapshot);
       if (openDb === null && openPromise === null) void ensureOpen();
       if (timer === undefined) {
