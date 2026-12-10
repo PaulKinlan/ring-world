@@ -36,3 +36,11 @@ Polished `@arcward/sim` (`packages/sim/src/craft/**`) across three personal craf
 - `node --experimental-strip-types tools/check/src/cli.ts`: `17/17` checks passed.
 - `pnpm --filter @arcward/tool-check test`: `10/10` files, `68/68` tests passed.
 - `pnpm --filter @arcward/web run build`: succeeded (`1.80s`).
+
+## Final `origin/main` Merge & `pnpm check` (`2026-12-10`, `antigravity` `render-terrain`)
+
+- Merged latest `origin/main` (`277d2e064`, incl. `#4601`, `#4635`, `#4634`) cleanly (`MT_RC=0`, strict `6`-file scope inside `packages/sim/src/craft/` + this log).
+- `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on uncached merge commit `2d4c4c3ff`: **`pnpm check passed on 2d4c4c3ff in 35 s`**
+  - `repo checks`: `17/17` passed (`8.5 s`).
+  - `typecheck, lint, Node tests, and build (affected)`: `11/11` passed (`20.9 s`): `@arcward/sim:test:node` `77 passed | 1 skipped (78)` files / `603 passed | 1 skipped (604)` tests (`13.84s`; pre-existing skip in `src/water/capture.test.ts`), `@arcward/web:test:node` `248/248` files / `1436/1436` tests (`12.30s`), `@arcward/collector:test:node` `34/34` files / `278/278` tests (`9.69s`), `@arcward/web:build` & `@arcward/collector:build` passed.
+  - `browser tests (@arcward/sim)`: `1/1` file (`src/core/worker.browser.test.ts`), `3/3` tests passed (`3.24s` / `4.1 s` total).
