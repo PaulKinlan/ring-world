@@ -230,6 +230,17 @@ export const BUILDING_BIOME_HINTS: Readonly<Record<string, BuildingBiomeMaterial
       materialHint:
         'Mild cylinder weather favors timber pavilions anchored along full-hull terraces.',
     }),
+    'topopolis-v1': Object.freeze({
+      generator: 'topopolis-v1',
+      biomeName: 'Topopolis Cylinder',
+      paletteName: 'Hull-Terrace Timber Pavilion',
+      recommendedMaterial: 'timber',
+      recommendedPart: 'timber-beam',
+      recommendedYawDeg: 0,
+      starterKit: Object.freeze(['timber-beam', 'roof-slate', 'shelter-beacon'] as const),
+      materialHint:
+        'Mild cylinder weather favors timber pavilions anchored along full-hull terraces.',
+    }),
     'redwood-calderas-v1': Object.freeze({
       generator: 'redwood-calderas-v1',
       biomeName: 'Redwood Calderas',

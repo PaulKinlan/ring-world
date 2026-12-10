@@ -210,6 +210,14 @@ export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Obj
     elevationZones: 'Rim floor (1.0 g) · Ridges (0.5–0.8 g) · Zero-G central axis (h ≈ R)',
   },
   {
+    id: 'topopolis-v1',
+    name: 'Topopolis · Option A',
+    geology: 'Continuous 360° curved valley floor bounded by hemispherical end-cap foothills.',
+    floraAndPhenomena:
+      'Axial rivers, terraced groves, Coriolis wind spirals & axial low-g soaring.',
+    elevationZones: 'Rim floor (1.0 g) · Ridges (0.5–0.8 g) · Zero-G central axis (h ≈ R)',
+  },
+  {
     id: 'oneill-banded-v1',
     name: "O'Neill Banded · Option B",
     geology: 'Three 60° sculpted land valleys alternating with three 60° glazed window strips.',

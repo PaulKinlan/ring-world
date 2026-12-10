@@ -227,6 +227,15 @@ const GENERATOR_TRANSIT_PROFILES: Readonly<Record<string, GeneratorTransitProfil
       advisoryNote:
         'Continuous under-hull maglev loops linking interior valleys with end-cap axial docks.',
     }),
+    'topopolis-v1': Object.freeze({
+      generatorId: 'topopolis-v1',
+      networkTier: 'cylinder-spine',
+      preferredStationKind: 'surface-hub',
+      nominalCruiseKph: 520,
+      corridorName: 'Closed-Cylinder Hull Ring',
+      advisoryNote:
+        'Continuous under-hull maglev loops linking interior valleys with end-cap axial docks.',
+    }),
     'salt-flats-v1': Object.freeze({
       generatorId: 'salt-flats-v1',
       networkTier: 'maglev-tube',

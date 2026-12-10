@@ -74,6 +74,14 @@ export const GENERATOR_OVERVIEW_PROFILES: Readonly<
     0.85,
     1.15,
   ),
+  'topopolis-v1': profile(
+    'topopolis-v1',
+    'Continuous Pastoral Cylinder',
+    'Meadow Greens & Axial River Ribbons',
+    false,
+    0.85,
+    1.15,
+  ),
   'oneill-banded-v1': profile(
     'oneill-banded-v1',
     'Banded Island Three (3L+3W)',

@@ -79,6 +79,15 @@ export const GENERATOR_SUBSURFACE_PROFILES: Readonly<
     0.65,
     false,
   ),
+  'topopolis-v1': profile(
+    'topopolis-v1',
+    'Engineered Pastoral Topsoil & Clay',
+    'Compacted Ballast Gravel & Structural Substrate',
+    'Cylindrical Pressure-Hull Titanium Deck',
+    0.85,
+    0.65,
+    false,
+  ),
   'oneill-banded-v1': profile(
     'oneill-banded-v1',
     'Banded Valley Loam & Retaining Sill Turf',

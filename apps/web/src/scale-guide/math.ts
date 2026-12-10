@@ -83,6 +83,7 @@ export const SCALE_GUIDE_GENERATOR_LABELS: Readonly<Record<string, string>> = Ob
   'cloud-forest-v1': 'Tepui Cloud Forest',
   'fist-of-god-v1': 'Fist of God',
   'oneill-habitat-v1': "O'Neill Habitat",
+  'topopolis-v1': 'Topopolis',
   'oneill-banded-v1': "O'Neill Banded 3+3",
   'badlands-hoodoos-v1': 'Badlands Hoodoos',
   'bioluminescent-fjords-v1': 'Bioluminescent Fjords',

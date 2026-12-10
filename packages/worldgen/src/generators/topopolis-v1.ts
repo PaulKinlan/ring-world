@@ -100,12 +100,14 @@ function evalTopopolisHeight(ctx: RingContext, sAbsM: number, uM: number, octave
     const ridges = ridged2(ctx.ridgedSeed, lx, ly, localOct) - 0.35;
     localH = (hills * 0.72 + ridges * 0.28) * amp * 0.4;
   }
-  h += localH;
 
-  // Rivers fade out under the end barriers so every channel ends against the mountains.
+  // Rivers fade out under the end barriers so every channel ends against the mountains. Local
+  // relief is damped inside the channel so a bank falls to the bed in one step and a river never
+  // breaks into separate pools.
   const barrierT = smoothstep(BARRIER_START, 1.0, absU);
   const riverD = nearestRiverDistance(ctx, sNorm, uM);
   const channel = 1 - smoothstep(RIVER_HALF_WIDTH, RIVER_HALF_WIDTH + RIVER_BANK, riverD);
+  h += localH * (1 - channel);
   h -= channel * (1 - barrierT) * RIVER_DEPTH_AMPS * amp;
 
   // Mountain barriers closing both ends.

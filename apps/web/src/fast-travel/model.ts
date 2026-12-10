@@ -57,6 +57,7 @@ export interface FastTravelGeneratorMeta {
 export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] = Object.freeze([
   { id: 'ring-v1', name: 'Classic Ringworld', category: 'habitats' },
   { id: 'oneill-habitat-v1', name: "O'Neill Cylinder", category: 'habitats' },
+  { id: 'topopolis-v1', name: 'Topopolis', category: 'habitats' },
   { id: 'oneill-banded-v1', name: "O'Neill 3+3 Banded", category: 'habitats' },
   { id: 'archipelago-v1', name: 'Archipelago Sea', category: 'oceans-ice' },
   { id: 'alpine-fjord-v1', name: 'Alpine Fjords', category: 'oceans-ice' },
@@ -1185,6 +1186,37 @@ export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly Generator
       },
     ],
     'oneill-habitat-v1': [
+      {
+        id: 'habitat-parkland',
+        label: 'Cylindrical Valley Parkland',
+        tagline: 'Lush interior river valley curving gently overhead',
+        sFrac: 0.12,
+        uFrac: 0.08,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [Math.PI * 0.5, 0.04],
+      },
+      {
+        id: 'habitat-endcap-overlook',
+        label: 'End-Cap Horizon Ridge',
+        tagline: 'Elevated ridge looking toward the axial docking hemisphere',
+        sFrac: 0.44,
+        uFrac: 0.42,
+        preferredAglM: 220,
+        look: [Math.PI * 0.5, -0.05],
+        preferFly: true,
+      },
+      {
+        id: 'habitat-lowg-axis',
+        label: 'Low-G Axial Promenade',
+        tagline: 'High-altitude glide beneath the central spin axis',
+        sFrac: 0.76,
+        uFrac: -0.14,
+        preferredAglM: 1_200,
+        look: [0, -0.12],
+        preferFly: true,
+      },
+    ],
+    'topopolis-v1': [
       {
         id: 'habitat-parkland',
         label: 'Cylindrical Valley Parkland',

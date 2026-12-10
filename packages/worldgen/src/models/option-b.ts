@@ -41,6 +41,12 @@ const GENERATOR_MODEL_SITE_PROFILES: Readonly<Record<string, GeneratorModelSiteP
     stationBias: 1.3,
     flavor: 'Closed-Cylinder Habitat Terraces & Engineering Stations',
   },
+  'topopolis-v1': {
+    generatorId: 'topopolis-v1',
+    densityScale: 1.24,
+    stationBias: 1.3,
+    flavor: 'Closed-Cylinder Habitat Terraces & Engineering Stations',
+  },
   'terraced-garden-v1': {
     generatorId: 'terraced-garden-v1',
     densityScale: 1.32,
