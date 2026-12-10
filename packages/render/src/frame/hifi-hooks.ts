@@ -292,7 +292,48 @@ export function clampInternalScale(quality: QualityLevel, rawScale: number): num
   return Math.min(tier.internalScaleMax, Math.max(tier.internalScaleMin, rawScale));
 }
 
-/** Writes internal `(width, height)` clamped to `[1, maxDim]` into `out2` without allocating. */
+/**
+ * Lowest internal scale the pixel budget may push a tier to, per axis: a quarter of the
+ * output's pixels. Below this the temporal upscale has too little to work from.
+ */
+export const INTERNAL_SCALE_FLOOR = 0.5;
+
+/** `?flags=no-internal-pixel-cap` turns the pixel budget off (comparisons, screenshots). */
+export const NO_INTERNAL_PIXEL_CAP_FLAG = 'no-internal-pixel-cap';
+
+/**
+ * The most pixels a tier draws internally: its designed 16:9 output at its highest internal
+ * scale (hero 2560x1440 = 3.69 MP, laptop 1440x810 = 1.17 MP). The tier's GPU budgets in 34
+ * are for at most this much (issue #4572, decision 2026-12-10-internal-pixel-budget).
+ */
+export function internalPixelBudget(quality: QualityLevel): number {
+  const tier = QUALITY_TIERS[quality];
+  const h = tier.outputHeightPx * tier.internalScaleMax;
+  return Math.round((h * 16) / 9) * h;
+}
+
+/**
+ * What a big screen multiplies the internal scale by, per axis, so that the tier's highest
+ * scale lands on its pixel budget: 1 at the designed output or smaller, below 1 on Retina,
+ * 4K and 5K outputs. The output itself stays native; the temporal resolve upscales further.
+ */
+export function pixelBudgetFactor(
+  quality: QualityLevel,
+  outputWidth: number,
+  outputHeight: number,
+): number {
+  const max = QUALITY_TIERS[quality].internalScaleMax;
+  const atMax = outputWidth * max * (outputHeight * max);
+  if (!Number.isFinite(atMax) || atMax <= 0) return 1;
+  return Math.min(1, Math.sqrt(internalPixelBudget(quality) / atMax));
+}
+
+/**
+ * Writes internal `(width, height)` clamped to `[1, maxDim]` into `out2` without allocating.
+ * With hooks, the scale is the tier-clamped dynamic resolution scale times the pixel budget
+ * factor (never under `INTERNAL_SCALE_FLOOR` unless the tier's own scale already is), so
+ * dynamic resolution keeps its range below the budget. `capPixels: false` leaves the budget out.
+ */
 export function resolveInternalSize(
   outputWidth: number,
   outputHeight: number,
@@ -301,6 +342,7 @@ export function resolveInternalSize(
   rafDeltaMs: number,
   maxDim: number,
   out2: Int32Array,
+  capPixels = true,
 ): void {
   const safeMax = Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 8192;
   const rawW = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
@@ -312,7 +354,11 @@ export function resolveInternalSize(
     out2[1] = oh;
     return;
   }
-  const scale = clampInternalScale(quality, hooks.internalScale(quality, rafDeltaMs));
+  let scale = clampInternalScale(quality, hooks.internalScale(quality, rafDeltaMs));
+  if (capPixels) {
+    const budgeted = scale * pixelBudgetFactor(quality, ow, oh);
+    scale = Math.min(scale, Math.max(INTERNAL_SCALE_FLOOR, budgeted));
+  }
   out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));
   out2[1] = Math.max(1, Math.min(safeMax, renderTargetExtent(oh, scale)));
 }

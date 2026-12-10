@@ -56,6 +56,7 @@ import {
   type FrameHooks,
   findFrameHooks,
   type HifiFrameContext,
+  NO_INTERNAL_PIXEL_CAP_FLAG,
   needsHifiTargets,
   resolveInternalSize,
   sortPassesInOrder,
@@ -200,6 +201,7 @@ export class Renderer {
   #explicitFrameHooks: FrameHooks | null = null;
   #passFrameHooks: FrameHooks | null = null;
   #hifiActive = false;
+  readonly #capInternalPixels: boolean;
   #hasResolvePass = false;
   #postPassIndex = -1;
   #pendingHistoryReset = false;
@@ -239,6 +241,7 @@ export class Renderer {
     this.#height = opts.canvas ? 0 : Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 360;
     this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
     this.#hifiActive = opts.flags.has('render-hifi');
+    this.#capInternalPixels = !opts.flags.has(NO_INTERNAL_PIXEL_CAP_FLAG);
     if (opts.artDials) this.setArtDials(opts.artDials);
     this.#hist = {
       read: obs.hist(renderPhaseMetric('read')),
@@ -570,6 +573,7 @@ export class Renderer {
       rafDeltaMs,
       maxDim,
       this.#internalSize,
+      this.#capInternalPixels,
     );
     const width = this.#internalSize[0] as number;
     const height = this.#internalSize[1] as number;
