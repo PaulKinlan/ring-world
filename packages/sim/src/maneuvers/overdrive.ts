@@ -2,7 +2,7 @@
 // aerobatic maneuvers (barrel-roll evade, high-G split-S, thermal slingshot), and
 // boost-gate / canyon-skim chain combo physics.
 // Zero Math.random, zero Date.now, zero wall-clock reads, zero per-tick allocations in `*Into`.
-import { deltaPosS, type RingPos } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   type ActiveManeuverKind,
   type BoostGatePassCheck,
@@ -46,6 +46,97 @@ const VACUUM_BOOST_DRAIN_SCALE = 0.65;
 const GATE_RETRIGGER_LOCKOUT_S = 1.5;
 const GATE_MAX_SEGMENT_M = 2_500;
 const BARREL_ROLL_MIN_COMBO_SPEED_MPS = 20;
+
+/** Retaining-wall seam margin on either edge of an Option B land strip. */
+export const MANEUVER_OPTION_B_WINDOW_MARGIN = 0.04;
+
+/**
+ * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
+ * or defaulted `ends === 'caps'` + `generator === 'oneill-banded-v1'` with omitted/non-finite
+ * `bands`), returning `0` on open Ringworlds and explicit Option A (`bands < 2`) cylinders.
+ */
+export function resolveManeuverOptionBBandPairs(
+  ring: Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>> | null | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const raw = ring.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Computes overflow-safe circumferential distance `absS` wrapped into `[0, circumferenceM)`.
+ */
+export function wrapManeuverAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : pos.ts0;
+  const wrappedS = floorMod(pos.s, circumferenceM);
+  const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  return Number.isFinite(wrapped) ? wrapped : 0;
+}
+
+/**
+ * Overflow-safe shortest signed circumferential delta from `a` to `b` in `[-C/2, C/2)`.
+ */
+export function wrapManeuverDeltaS(
+  a: Readonly<RingPos>,
+  b: Readonly<RingPos>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return Number.NaN;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const rawDTs0 = b.ts0 - a.ts0;
+  const dTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(rawDTs0, tilesPerRing) : rawDTs0;
+  const dS = floorMod(b.s - a.s, circumferenceM);
+  const half = circumferenceM * 0.5;
+  return floorMod(dTs0 * TILE_BASE_M + dS + half, circumferenceM) - half;
+}
+
+/**
+ * True when `pos` sits inside an O'Neill Option B transparent window strip (`p >= 0.5 - margin`
+ * or `p < margin` when `margin > 0`). Defaults to `margin = 0` for exact glass-bay gate checks.
+ */
+export function isManeuverPosOnOptionBWindow(
+  ring:
+    | (Pick<RingSpec, 'circumferenceM'> & Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>)
+    | null
+    | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+  margin = 0,
+): boolean {
+  if (!ring || !pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const pairs = resolveManeuverOptionBBandPairs(ring);
+  const C = ring.circumferenceM;
+  if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.24, margin)) : 0;
+  const wrappedAbsS = wrapManeuverAbsS(pos, C);
+  const p = floorMod((wrappedAbsS / C) * pairs, 1);
+  return p >= 0.5 - safeMargin || (safeMargin > 0 && p < safeMargin);
+}
+
+function isValidManeuverState(
+  state: CraftManeuverState | null | undefined,
+): state is CraftManeuverState {
+  return Boolean(
+    state &&
+      typeof state === 'object' &&
+      state.overdrive &&
+      state.aerobatic &&
+      state.combo &&
+      state.sonic,
+  );
+}
 
 function cleanZero(value: number): number {
   return value === 0 ? 0 : value;
@@ -181,20 +272,21 @@ export function computeCoolingRatePerS(
   airDensity: number,
   overheated: boolean,
 ): number {
+  const safeProfile = profile ?? CRAFT_MANEUVER_PROFILES.ship;
   const h = Math.max(0, safeFinite(altitudeM, 0));
   const rho = clamp(airDensity, 0, 2);
   const convectiveFactor = clamp(rho / 0.25, 0, 1);
   const coolAirFactor = clamp(h / 11_000, 0, 1);
   const ambient =
-    profile.vacuumRadiativeCoolRatePerS +
-    (profile.baseCoolRatePerS -
-      profile.vacuumRadiativeCoolRatePerS +
-      profile.highAltitudeCoolBonusPerS * coolAirFactor) *
+    safeProfile.vacuumRadiativeCoolRatePerS +
+    (safeProfile.baseCoolRatePerS -
+      safeProfile.vacuumRadiativeCoolRatePerS +
+      safeProfile.highAltitudeCoolBonusPerS * coolAirFactor) *
       convectiveFactor;
   if (!overheated) return cleanZero(ambient);
   return cleanZero(
-    Math.max(ambient, profile.overheatVentRatePerS) +
-      0.35 * profile.highAltitudeCoolBonusPerS * coolAirFactor * convectiveFactor,
+    Math.max(ambient, safeProfile.overheatVentRatePerS) +
+      0.35 * safeProfile.highAltitudeCoolBonusPerS * coolAirFactor * convectiveFactor,
   );
 }
 
@@ -250,6 +342,7 @@ export function computeSonicConeTelemetryInto(
   overdriveTier: OverdriveTier,
   out: SonicConeTelemetry,
 ): SonicConeTelemetry {
+  if (!out || typeof out !== 'object') return out;
   return fillSonicConeTelemetry(
     Math.max(0, safeFinite(speedMps, 0)),
     computeLocalSpeedOfSoundMps(altitudeM),
@@ -365,6 +458,7 @@ export function resetCraftManeuverState(
   state: CraftManeuverState,
   options?: ResetManeuverStateOptions,
 ): void {
+  if (!isValidManeuverState(state)) return;
   const preserveBest = options?.preserveBest !== false;
   const profile = getCraftManeuverProfile(state.tier);
   state.tier = profile.tier;
@@ -523,6 +617,7 @@ function awardComboEvent(
  * Returns `false` if overheated, cooling down, or insufficient capacitor energy.
  */
 export function triggerBoostPulse(state: CraftManeuverState): boolean {
+  if (!isValidManeuverState(state)) return false;
   const profile = getCraftManeuverProfile(state.tier);
   const od = state.overdrive;
   if (od.overheated || od.pulseCooldownS > 0) return false;
@@ -553,6 +648,7 @@ export function triggerBoostPulse(state: CraftManeuverState): boolean {
  * raised-cosine angular velocity, evade/invulnerability window, and crosswind shedding.
  */
 export function triggerBarrelRoll(state: CraftManeuverState, direction: -1 | 1 = 1): boolean {
+  if (!isValidManeuverState(state)) return false;
   const profile = getCraftManeuverProfile(state.tier);
   const ab = state.aerobatic;
   const od = state.overdrive;
@@ -587,6 +683,7 @@ export function triggerBarrelRoll(state: CraftManeuverState, direction: -1 | 1 =
  * `profile.splitSMinAglM` (if `options.altAglM` is provided), cooling down, or low on energy.
  */
 export function triggerSplitSTurn(state: CraftManeuverState, options?: SplitSTurnOptions): boolean {
+  if (!isValidManeuverState(state)) return false;
   const profile = getCraftManeuverProfile(state.tier);
   const ab = state.aerobatic;
   const od = state.overdrive;
@@ -631,8 +728,14 @@ export function checkBoostGatePass(
   currPos: Readonly<RingPos>,
   gate: BoostGateTarget,
   circumferenceM: number,
+  ring?:
+    | (Pick<RingSpec, 'circumferenceM'> & Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>)
+    | null,
 ): BoostGatePassCheck {
   if (
+    !prevPos ||
+    !currPos ||
+    !gate?.pos ||
     !Number.isFinite(circumferenceM) ||
     !(circumferenceM > 0) ||
     !Number.isFinite(gate.radiusM) ||
@@ -652,6 +755,9 @@ export function checkBoostGatePass(
   ) {
     return { passed: false, centerAccuracy: 0, radialErrorM: Number.POSITIVE_INFINITY };
   }
+  if (ring && isManeuverPosOnOptionBWindow(ring, gate.pos)) {
+    return { passed: false, centerAccuracy: 0, radialErrorM: Number.POSITIVE_INFINITY };
+  }
 
   let fwdS = safeFinite(gate.fwdS, 1);
   let fwdU = safeFinite(gate.fwdU, 0);
@@ -667,10 +773,10 @@ export function checkBoostGatePass(
   const rightS = -fwdU;
   const rightU = fwdS;
 
-  const pDs = deltaPosS(gate.pos, prevPos, circumferenceM);
+  const pDs = wrapManeuverDeltaS(gate.pos, prevPos, circumferenceM);
   const pDu = prevPos.u - gate.pos.u;
   const pDh = prevPos.h - gate.pos.h;
-  const cDs = deltaPosS(gate.pos, currPos, circumferenceM);
+  const cDs = wrapManeuverDeltaS(gate.pos, currPos, circumferenceM);
   const cDu = currPos.u - gate.pos.u;
   const cDh = currPos.h - gate.pos.h;
 
@@ -730,13 +836,19 @@ export function recordBoostGatePass(
   gateId: number,
   centerAccuracy = 0.5,
 ): boolean {
+  if (!isValidManeuverState(state)) return false;
   const profile = getCraftManeuverProfile(state.tier);
   const cb = state.combo;
   const safeGateId = Number.isFinite(gateId) ? Math.trunc(gateId) : -1;
+  const safeTime = safeFinite(state.totalTimeS, 0);
+  const lastPassTime = Number.isFinite(cb.lastGatePassTimeS)
+    ? cb.lastGatePassTimeS
+    : Number.NEGATIVE_INFINITY;
   if (
     safeGateId >= 0 &&
     cb.lastGateId === safeGateId &&
-    state.totalTimeS - cb.lastGatePassTimeS < GATE_RETRIGGER_LOCKOUT_S
+    safeTime >= lastPassTime &&
+    safeTime - lastPassTime < GATE_RETRIGGER_LOCKOUT_S
   ) {
     return false;
   }
@@ -762,7 +874,7 @@ export function recordBoostGatePass(
   state.sonic.shockPulse = Math.max(clamp(state.sonic.shockPulse, 0, 1), 0.8);
 
   cb.lastGateId = safeGateId;
-  cb.lastGatePassTimeS = state.totalTimeS;
+  cb.lastGatePassTimeS = safeTime;
   awardComboEvent(state, profile, 'boost-gate', clamp(centerAccuracy, 0, 1));
   return true;
 }
@@ -1410,12 +1522,17 @@ function unpackManeuverSlot(
  * canyon-skim/chain combos, and Mach sonic-cone telemetry in place into `out` (zero allocations).
  * Uses the zero-import WAT/WASM kernel when available and falls back transparently to pure TS.
  */
+const maneuverBatchValidIndices = new Int32Array(MANEUVER_MAX_BATCH);
+
 export function stepCraftManeuversInto(
   state: CraftManeuverState,
   input: CraftManeuverInput,
   dtS: number,
   out: CraftManeuverStepOutput,
 ): CraftManeuverStepOutput {
+  if (!isValidManeuverState(state) || !input || typeof input !== 'object' || !out) {
+    return out;
+  }
   const rt = getManeuversWasmRuntime();
   if (rt !== null) {
     packManeuverSlot(rt.f64, MANEUVER_SLOT_BASE_F64, state, input, dtS);
@@ -1435,39 +1552,53 @@ export function stepCraftManeuversBatch(
   dtS: number,
   outs: readonly CraftManeuverStepOutput[],
 ): void {
+  if (!Array.isArray(states) || !Array.isArray(inputs) || !Array.isArray(outs)) return;
   const count = Math.min(states.length, Math.min(inputs.length, outs.length));
   if (count <= 0) return;
   const rt = getManeuversWasmRuntime();
   if (rt === null) {
     for (let i = 0; i < count; i++) {
-      stepCraftManeuversIntoTs(
-        states[i] as CraftManeuverState,
-        inputs[i] as CraftManeuverInput,
-        dtS,
-        outs[i] as CraftManeuverStepOutput,
-      );
+      const st = states[i];
+      const inp = inputs[i];
+      const o = outs[i];
+      if (!isValidManeuverState(st) || !inp || typeof inp !== 'object' || !o) continue;
+      stepCraftManeuversIntoTs(st, inp, dtS, o);
     }
     return;
   }
   const f64 = rt.f64;
-  for (let offset = 0; offset < count; offset += MANEUVER_MAX_BATCH) {
-    const chunk = Math.min(MANEUVER_MAX_BATCH, count - offset);
-    for (let j = 0; j < chunk; j++) {
-      packManeuverSlot(
-        f64,
-        MANEUVER_SLOT_BASE_F64 + j * MANEUVER_SLOT_STRIDE_F64,
-        states[offset + j] as CraftManeuverState,
-        inputs[offset + j] as CraftManeuverInput,
-        dtS,
-      );
+  let packed = 0;
+  for (let i = 0; i < count; i++) {
+    const st = states[i];
+    const inp = inputs[i];
+    const o = outs[i];
+    if (!isValidManeuverState(st) || !inp || typeof inp !== 'object' || !o) continue;
+    packManeuverSlot(f64, MANEUVER_SLOT_BASE_F64 + packed * MANEUVER_SLOT_STRIDE_F64, st, inp, dtS);
+    maneuverBatchValidIndices[packed] = i;
+    packed++;
+    if (packed === MANEUVER_MAX_BATCH) {
+      rt.exports.stepBatch(packed);
+      for (let j = 0; j < packed; j++) {
+        const idx = maneuverBatchValidIndices[j] as number;
+        unpackManeuverSlot(
+          f64,
+          MANEUVER_SLOT_BASE_F64 + j * MANEUVER_SLOT_STRIDE_F64,
+          states[idx] as CraftManeuverState,
+          outs[idx] as CraftManeuverStepOutput,
+        );
+      }
+      packed = 0;
     }
-    rt.exports.stepBatch(chunk);
-    for (let j = 0; j < chunk; j++) {
+  }
+  if (packed > 0) {
+    rt.exports.stepBatch(packed);
+    for (let j = 0; j < packed; j++) {
+      const idx = maneuverBatchValidIndices[j] as number;
       unpackManeuverSlot(
         f64,
         MANEUVER_SLOT_BASE_F64 + j * MANEUVER_SLOT_STRIDE_F64,
-        states[offset + j] as CraftManeuverState,
-        outs[offset + j] as CraftManeuverStepOutput,
+        states[idx] as CraftManeuverState,
+        outs[idx] as CraftManeuverStepOutput,
       );
     }
   }
