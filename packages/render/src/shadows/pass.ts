@@ -131,7 +131,7 @@ export class ShadowsPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const resources = this.#resources;
-    if (!resources) return;
+    if (!resources || resources.destroyed || !ctx?.encoder || !ctx.view || !ctx.ring) return;
     const current = this.heightfield.terrainSource;
     if (current === null || current === this.#autoAdapter) {
       const tileSource = findTerrainTileSource((ctx as HifiFrameContext).passes);
