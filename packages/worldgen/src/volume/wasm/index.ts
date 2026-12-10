@@ -1,5 +1,6 @@
 // Re-exports for the sparse volume WebAssembly acceleration kernels (#1513).
 export {
+  acquireSyncedBaseEval,
   evalBaseFoundationWasm,
   evalBaseHeightFast,
   evalBaseHeightWasm,
@@ -18,7 +19,9 @@ export {
   MAX_PADDED_SIZE,
   MAX_SCAN_HEIGHT_SPAN,
   MAX_SLAB_SLOTS,
+  raycastBaseGroundWasm,
   SLAB_CHUNK_CELLS,
+  type SyncedBaseEvalFn,
   setForceVolumeTsFallback,
   type VolumeKernelExports,
   type VolumeKernelRuntime,

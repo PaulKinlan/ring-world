@@ -157,6 +157,9 @@ function getRuntime(): ClimateWasmRuntime | null {
   const mod = getClimateKernelWasmModule();
   if (!mod) return null;
   try {
+    // Prime @arcward/detmath live binding before instantiating so `env.dexp` binds directly
+    // to the raw WebAssembly function export instead of permanently trapping the lazy JS closure.
+    dexp(0);
     const inst = new WebAssembly.Instance(mod, { env: { dexp } });
     const exports = inst.exports as unknown as ClimateKernelExports;
     const { buffer } = exports.mem;

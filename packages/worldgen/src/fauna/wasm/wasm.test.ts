@@ -13,6 +13,8 @@ import { FAUNA_PLACE_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   acquireFaunaWasmRuntime,
   FAUNA_WASM_MAX_POINTS,
+  fillFaunaWasmCenter,
+  fillFaunaWasmSlopePair,
   fillFaunaWasmTriplet,
   isFaunaWasmActive,
   runFaunaWasmBaseBatch,
@@ -159,6 +161,16 @@ describe('fauna-place WAT/WASM kernel (#1412)', () => {
       ).toThrow(RangeError);
       expect(() =>
         fillFaunaWasmTriplet(rt, 0, ctxA, 0, 0, 0, 2, new Float64Array(2), normS),
+      ).toThrow(RangeError);
+      expect(() => fillFaunaWasmCenter(rt, -1, ctxA, 0, 0, 0, normTs0, normS)).toThrow(RangeError);
+      expect(() =>
+        fillFaunaWasmCenter(rt, FAUNA_WASM_MAX_POINTS, ctxA, 0, 0, 0, normTs0, normS),
+      ).toThrow(RangeError);
+      expect(() => fillFaunaWasmSlopePair(rt, -1, 0, ctxA, 0, 0, 0, 2, normTs0, normS)).toThrow(
+        RangeError,
+      );
+      expect(() =>
+        fillFaunaWasmSlopePair(rt, 0, FAUNA_WASM_MAX_POINTS - 1, ctxA, 0, 0, 0, 2, normTs0, normS),
       ).toThrow(RangeError);
 
       // Extreme finite coordinates wrap without producing NaN/Infinity.

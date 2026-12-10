@@ -20,7 +20,11 @@ const TWO_PI = Math.PI * 2;
 const FLAG_OVERHEAD_ARCH = 1;
 const FLAG_HAS_RALLY = 2;
 const FLAG_EXACT_POS = 4;
-const WASM_CLUSTER_THRESHOLD = 512;
+// Below 2048 unique sector groups, the JS string-key aggregation and sorting stages dominate
+// clusterPresenceBeacons (~97.5% of runtime), so copying 8-10 scratch TypedArrays across the
+// WASM boundary for a ~7 us projection slice is net slower (~0.82x). Above 2048 groups,
+// amortised WASM projection wins cleanly.
+const WASM_CLUSTER_THRESHOLD = 2048;
 const MAX_HEARTBEAT_COUNT = Number.MAX_SAFE_INTEGER;
 
 function computeViewerSNorm(viewerPos: RingPos, tiles: number): number {

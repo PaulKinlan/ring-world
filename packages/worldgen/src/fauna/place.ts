@@ -9,7 +9,14 @@ import type { RingContext } from '../context/ring-context.ts';
 import { ECOLOGY_ROLE_ID, type EcologyGrid, sampleEcologyInto } from '../ecology/index.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { groundAndWaterAt, heightAt } from '../terrain/layers.ts';
-import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
+import {
+  type CarveSet,
+  carveInSet,
+  carvePoint,
+  createCarveSet,
+  gatherRegion,
+  type WaterInfo,
+} from '../water/carve/valley.ts';
 import {
   isFaunaPosInOneillWindow,
   oneillFaunaBandPairCount,
@@ -24,8 +31,10 @@ import {
 } from './types.ts';
 import {
   acquireFaunaWasmRuntime,
+  compactFaunaWasmPoints,
   FAUNA_WASM_MAX_POINTS,
-  fillFaunaWasmTriplet,
+  fillFaunaWasmCenter,
+  fillFaunaWasmSlopePair,
   runFaunaWasmBaseBatch,
 } from './wasm/runtime.ts';
 
@@ -63,8 +72,13 @@ const candH2 = new Uint32Array(FAUNA_CELL_CAP);
 const candUOcc = new Float64Array(FAUNA_CELL_CAP);
 const candS = new Float64Array(FAUNA_CELL_CAP);
 const candU = new Float64Array(FAUNA_CELL_CAP);
+const candGroundH = new Float64Array(FAUNA_CELL_CAP);
+const candIsDeepSea = new Uint8Array(FAUNA_CELL_CAP);
+const candIsDryLand = new Uint8Array(FAUNA_CELL_CAP);
+const candSlopeSlot = new Int8Array(FAUNA_CELL_CAP);
 const batchNormTs0 = new Float64Array(FAUNA_WASM_MAX_POINTS);
 const batchNormS = new Float64Array(FAUNA_WASM_MAX_POINTS);
+const faunaCarveSet: CarveSet = createCarveSet();
 
 // Cache mapping `(EcologyGrid, FaunaCatalog)` -> species index lookup (`>=0` direct slot, `-1` role fallback, `-2` construct).
 const ecologySlotCache = new WeakMap<EcologyGrid, WeakMap<FaunaCatalog, Int16Array>>();
@@ -373,22 +387,90 @@ export function placeFaunaCell(
   const customGen = resolveNonDefaultGenerator(ctx.spec);
   let wasmRt =
     customGen === null && optBPairs === 0 && candCount > 0 ? acquireFaunaWasmRuntime(ctx) : null;
+  let useCellCarveSet = false;
+  let pass2Ready = false;
   if (wasmRt !== null) {
+    // Hoist water carving gatherRegion ONCE for the entire 512 m x 512 m cell instead of
+    // missing valley.ts's 64 m point cache up to 48 times per cell.
+    const sCell0 = ts0Base * 64;
+    if (sCell0 >= 0 && sCell0 + FAUNA_CELL_SIZE_M <= ctx.spec.circumferenceM) {
+      gatherRegion(
+        ctx,
+        sCell0 + FAUNA_CELL_SIZE_M * 0.5,
+        FAUNA_CELL_SIZE_M * 0.5,
+        cellOriginU,
+        cellOriginU + FAUNA_CELL_SIZE_M,
+        faunaCarveSet,
+      );
+      useCellCarveSet = true;
+    }
+
+    // Pass 1: evaluate ONLY the <= 16 candidate center points (never speculative ocean slopes).
     for (let c = 0; c < candCount; c++) {
-      fillFaunaWasmTriplet(
+      fillFaunaWasmCenter(
         wasmRt,
-        c * 3,
+        c,
         ctx,
         ts0Base,
         candS[c] as number,
         candU[c] as number,
-        SLIDE_PROBE_M,
         batchNormTs0,
         batchNormS,
       );
     }
-    if (!runFaunaWasmBaseBatch(wasmRt, ctx, candCount * 3)) {
+    if (!runFaunaWasmBaseBatch(wasmRt, ctx, candCount)) {
       wasmRt = null;
+    } else {
+      // Classify centers and stage slope-probe pairs ONLY for verified dry-land sites.
+      let slopePtCount = 0;
+      for (let c = 0; c < candCount; c++) {
+        const worldU = candU[c] as number;
+        const nTs0 = batchNormTs0[c] as number;
+        const nS = batchNormS[c] as number;
+        const baseH = wasmRt.outBaseH[c] as number;
+        const groundH = useCellCarveSet
+          ? carveInSet(faunaCarveSet, nTs0 * 64 + nS, worldU, baseH, true, scratchWater)
+          : carvePoint(ctx, nTs0, nS, worldU, baseH, true, scratchWater);
+        candGroundH[c] = groundH;
+        if (!Number.isFinite(groundH)) {
+          candIsDeepSea[c] = 0;
+          candIsDryLand[c] = 0;
+          candSlopeSlot[c] = -1;
+          continue;
+        }
+        const isDeepSea = groundH <= ctx.waterLevelM - MIN_SEA_DEPTH_M;
+        const isInlandWater =
+          groundH >= ctx.waterLevelM && scratchWater.kind > 0 && groundH < scratchWater.surfaceM;
+        const isDryLand = groundH >= ctx.waterLevelM && !isInlandWater;
+        candIsDeepSea[c] = isDeepSea ? 1 : 0;
+        candIsDryLand[c] = isDryLand ? 1 : 0;
+        if (isDryLand) {
+          candSlopeSlot[c] = slopePtCount;
+          fillFaunaWasmSlopePair(
+            wasmRt,
+            c,
+            candCount + slopePtCount,
+            ctx,
+            ts0Base,
+            candS[c] as number,
+            worldU,
+            SLIDE_PROBE_M,
+            batchNormTs0,
+            batchNormS,
+          );
+          slopePtCount += 2;
+        } else {
+          candSlopeSlot[c] = -1;
+        }
+      }
+
+      // Pass 2: batch-evaluate ONLY dry-land slope probes (0 work on ocean/water cells).
+      if (slopePtCount > 0) {
+        compactFaunaWasmPoints(wasmRt, candCount, slopePtCount, batchNormTs0, batchNormS);
+        pass2Ready = runFaunaWasmBaseBatch(wasmRt, ctx, slopePtCount);
+      } else {
+        pass2Ready = true;
+      }
     }
   }
 
@@ -403,61 +485,75 @@ export function placeFaunaCell(
     const worldU = candU[c] as number;
 
     let groundH: number;
+    let isDeepSea: boolean;
+    let isDryLand: boolean;
     if (wasmRt !== null) {
-      const p0 = c * 3;
-      const baseH = wasmRt.outBaseH[p0] as number;
-      groundH = carvePoint(
-        ctx,
-        batchNormTs0[p0] as number,
-        batchNormS[p0] as number,
-        worldU,
-        baseH,
-        true,
-        scratchWater,
-      );
+      groundH = candGroundH[c] as number;
+      if (!Number.isFinite(groundH)) continue;
+      isDeepSea = candIsDeepSea[c] === 1;
+      isDryLand = candIsDryLand[c] === 1;
     } else {
       groundH = groundAndWaterAt(ctx, ts0Base, localS, worldU, scratchWater);
+      if (!Number.isFinite(groundH)) continue;
+      const inOptBWindow = optBPairs > 0 && isFaunaPosInOneillWindow(ctx.spec, ts0Base, localS);
+      const isFoundation =
+        inOptBWindow ||
+        (customGen !== null &&
+          customGen.materialAt(ctx, ts0Base, localS, worldU, groundH) ===
+            ctx.materialIds.foundation);
+      isDeepSea = !isFoundation && groundH <= ctx.waterLevelM - MIN_SEA_DEPTH_M;
+      const isInlandWater =
+        !isFoundation &&
+        groundH >= ctx.waterLevelM &&
+        scratchWater.kind > 0 &&
+        groundH < scratchWater.surfaceM;
+      isDryLand = !isFoundation && groundH >= ctx.waterLevelM && !isInlandWater;
     }
-    if (!Number.isFinite(groundH)) continue;
-
-    const inOptBWindow = optBPairs > 0 && isFaunaPosInOneillWindow(ctx.spec, ts0Base, localS);
-    const isFoundation =
-      inOptBWindow ||
-      (customGen !== null &&
-        customGen.materialAt(ctx, ts0Base, localS, worldU, groundH) === ctx.materialIds.foundation);
-    const isDeepSea = !isFoundation && groundH <= ctx.waterLevelM - MIN_SEA_DEPTH_M;
-    const isInlandWater =
-      !isFoundation &&
-      groundH >= ctx.waterLevelM &&
-      scratchWater.kind > 0 &&
-      groundH < scratchWater.surfaceM;
-    const isDryLand = !isFoundation && groundH >= ctx.waterLevelM && !isInlandWater;
 
     let standable = false;
     if (isDryLand) {
       let hs: number;
       let hu: number;
-      if (wasmRt !== null) {
-        const p1 = c * 3 + 1;
-        const p2 = c * 3 + 2;
-        hs = carvePoint(
-          ctx,
-          batchNormTs0[p1] as number,
-          batchNormS[p1] as number,
-          worldU,
-          wasmRt.outBaseH[p1] as number,
-          true,
-          null,
-        );
-        hu = carvePoint(
-          ctx,
-          batchNormTs0[p2] as number,
-          batchNormS[p2] as number,
-          worldU + SLIDE_PROBE_M,
-          wasmRt.outBaseH[p2] as number,
-          true,
-          null,
-        );
+      const p1 = candSlopeSlot[c] as number;
+      if (wasmRt !== null && pass2Ready && p1 >= 0) {
+        const p2 = p1 + 1;
+        if (useCellCarveSet) {
+          hs = carveInSet(
+            faunaCarveSet,
+            (batchNormTs0[p1] as number) * 64 + (batchNormS[p1] as number),
+            worldU,
+            wasmRt.outBaseH[p1] as number,
+            true,
+            null,
+          );
+          hu = carveInSet(
+            faunaCarveSet,
+            (batchNormTs0[p2] as number) * 64 + (batchNormS[p2] as number),
+            worldU + SLIDE_PROBE_M,
+            wasmRt.outBaseH[p2] as number,
+            true,
+            null,
+          );
+        } else {
+          hs = carvePoint(
+            ctx,
+            batchNormTs0[p1] as number,
+            batchNormS[p1] as number,
+            worldU,
+            wasmRt.outBaseH[p1] as number,
+            true,
+            null,
+          );
+          hu = carvePoint(
+            ctx,
+            batchNormTs0[p2] as number,
+            batchNormS[p2] as number,
+            worldU + SLIDE_PROBE_M,
+            wasmRt.outBaseH[p2] as number,
+            true,
+            null,
+          );
+        }
       } else {
         hs = heightAt(ctx, ts0Base, localS + SLIDE_PROBE_M, worldU);
         hu = heightAt(ctx, ts0Base, localS, worldU + SLIDE_PROBE_M);

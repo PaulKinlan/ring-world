@@ -22,6 +22,7 @@ import {
   getVolumeKernelWasmBytes,
   getVolumeKernelWasmModule,
   isVolumeWasmActive,
+  raycastBaseGroundWasm,
   setForceVolumeTsFallback,
 } from './wasm/index.ts';
 
@@ -450,12 +451,39 @@ describe('volume WASM kernels (#1513)', () => {
       setForceVolumeTsFallback(false);
     }
 
+    // 6. Pure uncarved base-terrain rays via single-call raycastBaseGroundWasm (40 rays, 400 m)
+    const dirLen = Math.hypot(0.85, 0.25, -0.45);
+    const rds = 0.85 / dirLen;
+    const rdu = 0.25 / dirLen;
+    const rdh = -0.45 / dirLen;
+    const baseRayWasm = await measureBudget(
+      () => {
+        let sum = 0;
+        for (let i = 0; i < 40; i++) {
+          const t = raycastBaseGroundWasm(
+            ctx,
+            5 + (i % 6),
+            8 + i,
+            -400 + i * 18,
+            baseH + 140,
+            rds,
+            rdu,
+            rdh,
+            400,
+          );
+          if (t !== null && t >= 0) sum += t;
+        }
+        return sum;
+      },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
+    );
+
     console.log(
       `[volume-wasm] fill34x8: ts=${padTs.normalisedMs.toFixed(2)} ms -> wasm=${padWasm.normalisedMs.toFixed(2)} ms (${(padTs.normalisedMs / Math.max(1e-6, padWasm.normalisedMs)).toFixed(2)}x); ` +
         `height100: ts=${ghTs.normalisedMs.toFixed(2)} ms -> wasm=${ghWasm.normalisedMs.toFixed(2)} ms (${(ghTs.normalisedMs / Math.max(1e-6, ghWasm.normalisedMs)).toFixed(2)}x); ` +
         `ray60: ts=${rayTs.normalisedMs.toFixed(2)} ms -> wasm=${rayWasm.normalisedMs.toFixed(2)} ms (${(rayTs.normalisedMs / Math.max(1e-6, rayWasm.normalisedMs)).toFixed(2)}x); ` +
         `col8cold: ts=${colTs.normalisedMs.toFixed(2)} ms -> wasm=${colWasm.normalisedMs.toFixed(2)} ms (${(colTs.normalisedMs / Math.max(1e-6, colWasm.normalisedMs)).toFixed(2)}x); ` +
-        `rayUnt40: ts=${untTs.normalisedMs.toFixed(2)} ms -> wasm=${untWasm.normalisedMs.toFixed(2)} ms (${(untTs.normalisedMs / Math.max(1e-6, untWasm.normalisedMs)).toFixed(2)}x, runner=${untWasm.runnerFactor.toFixed(2)})`,
+        `rayUnt40: ts=${untTs.normalisedMs.toFixed(2)} ms -> wasm=${untWasm.normalisedMs.toFixed(2)} ms (${(untTs.normalisedMs / Math.max(1e-6, untWasm.normalisedMs)).toFixed(2)}x, baseRay40=${baseRayWasm.normalisedMs.toFixed(2)} ms, runner=${untWasm.runnerFactor.toFixed(2)})`,
     );
 
     // Real budgets: <= 3.0 ms (fill34x8), <= 2.0 ms (height100), <= 10 ms (ray60), <= 4.0 ms (col8cold), <= 15 ms (rayUnt40); Rule-9 CI guard 10x.
@@ -464,6 +492,7 @@ describe('volume WASM kernels (#1513)', () => {
     expect(rayWasm.normalisedMs).toBeLessThan(100);
     expect(colWasm.normalisedMs).toBeLessThan(40);
     expect(untWasm.normalisedMs).toBeLessThan(150);
+    expect(baseRayWasm.normalisedMs).toBeLessThan(50);
   });
 
   it('guards negative/fractional dims, NaN octaveEnd, nullish ctx/out, and ringKey aliasing in WASM bridges', () => {
@@ -485,6 +514,38 @@ describe('volume WASM kernels (#1513)', () => {
     expect(evalBaseHeightWasm(ctx, 0, 8, 0, 1.5)).toBeNull();
     expect(evalBaseHeightWasm(null as never, 0, 8, 0)).toBeNull();
     expect(evalBaseFoundationWasm(null as never, 0, 8, 0, 10)).toBeNull();
+    expect(raycastBaseGroundWasm(null as never, 0, 8, 0, 50, 0, 0, -1, 100)).toBeNull();
+    expect(raycastBaseGroundWasm(ctx, 0, 8, 0, 50, 0, 0, -1, 0)).toBeNull();
+    expect(raycastBaseGroundWasm(ctx, 0, 8, 0, 50, 0, 0, -1, Number.NaN)).toBeNull();
+    expect(raycastBaseGroundWasm(ctx, 0, 8, 0, 50, 0, 0, -1, 100, 1.5)).toBeNull();
+
+    // Direct raycastBaseGroundWasm parity against forced-TS fallback on uncarved sea/open rays.
+    const seaCtx = ringContext(ringSpecFromName('wasm-ray-sea', presets.small).spec);
+    const emptyStore = createVolumeStore(seaCtx);
+    for (let u = -seaCtx.halfWidthM * 0.6; u <= seaCtx.halfWidthM * 0.6; u += 400) {
+      const startH = evalBaseHeightNormalised(seaCtx, 0, 12, u, TERRAIN_OCTAVES) + 40;
+      const hitWasm = raycastVolume(
+        seaCtx,
+        emptyStore,
+        { ts0: 0, s: 12, u, h: startH },
+        [0.6, 0.2, -0.75],
+        250,
+      );
+      setForceVolumeTsFallback(true);
+      let hitTs: ReturnType<typeof raycastVolume>;
+      try {
+        hitTs = raycastVolume(
+          seaCtx,
+          emptyStore,
+          { ts0: 0, s: 12, u, h: startH },
+          [0.6, 0.2, -0.75],
+          250,
+        );
+      } finally {
+        setForceVolumeTsFallback(false);
+      }
+      expect(hitWasm).toEqual(hitTs);
+    }
 
     // Two distinct RingContext instances aliasing the same ringKey must not share stale WASM tables.
     const other = ringContext(ringSpecFromName('wasm-guard-other', presets.small).spec);
