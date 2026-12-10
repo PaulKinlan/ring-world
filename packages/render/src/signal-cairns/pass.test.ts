@@ -1,17 +1,21 @@
-import { PASS_ORDER, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import createSignalCairnsPass, {
+  buildSignalCairnsShaderWgsl,
   flag,
+  SIGNAL_CAIRNS_HDR_CAP,
   SIGNAL_CAIRNS_PASS_ORDER,
+  SIGNAL_CAIRNS_SHADER_F16_WGSL,
   SIGNAL_CAIRNS_SHADER_WGSL,
   type SignalCairnsPass,
 } from './pass.ts';
 import {
   createSignalCairnPackScratch,
+  isSignalCairnInOneillWindow,
   packSignalCairnsInto,
   SIGNAL_BEACON_MAX_DISTANCE_M,
   SIGNAL_CAIRN_MAX_DISTANCE_M,
@@ -568,5 +572,135 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     pass.encode(makeCtx(rpEncoder));
     expect(rpEncoder.setPipeline.mock.calls.at(-1)?.[0]).toMatchObject({ label: 'signal-cairns' });
     pass.destroy();
+  });
+
+  it('excludes O’Neill Option B glass strips (even 6 & odd 3), enforces WGSL hygiene, shader-f16, standalone viewport & waitForPendingPipelines()', async () => {
+    // 1. WGSL hygiene: zero pow(), zero derivatives, strictly ascending smoothstep(lo < hi).
+    expect(SIGNAL_CAIRNS_HDR_CAP).toBe(2.2);
+    expect(buildSignalCairnsShaderWgsl(true)).toBe(SIGNAL_CAIRNS_SHADER_F16_WGSL);
+    expect(SIGNAL_CAIRNS_SHADER_F16_WGSL).toContain('enable f16;');
+    for (const src of [SIGNAL_CAIRNS_SHADER_WGSL, SIGNAL_CAIRNS_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bpow\s*\(/);
+      expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+      for (const m of src.matchAll(
+        /smoothstep\s*\(\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+      expect(src).toContain('CAIRN_HDR_CAP');
+      expect(src).toContain('veinLine');
+    }
+
+    // 2. O'Neill Option B even 6 & odd 3 glass-strip exclusion (open rings & Option A unaffected).
+    const base = debugRing();
+    const circM = Math.round(2 * Math.PI * 3_200);
+    const optB6: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+    const optB3: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 3,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+    const optA: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 1,
+      circumferenceM: circM,
+      widthM: 32_000,
+    };
+
+    const landPos = { ts0: 0, s: circM * 0.08, u: 0, h: 0 };
+    const glassPos = { ts0: 0, s: circM * 0.25, u: 0, h: 0 };
+    expect(isSignalCairnInOneillWindow(base, glassPos)).toBe(false);
+    expect(isSignalCairnInOneillWindow(optA, glassPos)).toBe(false);
+    expect(isSignalCairnInOneillWindow(optB6, landPos)).toBe(false);
+    expect(isSignalCairnInOneillWindow(optB6, glassPos)).toBe(true);
+    expect(isSignalCairnInOneillWindow(optB3, landPos)).toBe(false);
+    expect(isSignalCairnInOneillWindow(optB3, glassPos)).toBe(true);
+
+    const uniforms = new Float32Array(SIGNAL_CAIRNS_UNIFORM_FLOATS);
+    const scratch = createSignalCairnPackScratch();
+    const out = { instanceCount: 0 };
+    packSignalCairnsInto(
+      uniforms,
+      scratch,
+      optB6,
+      { ts0: 0, s: circM * 0.08, u: 0, h: 2 },
+      0,
+      0,
+      99,
+      [0, 0, 1],
+      [1, 1, 1],
+      1,
+      true,
+      [
+        { kind: 'cairn', pos: { ts0: 0, s: circM * 0.08 + 20, u: 0, h: 0 } },
+        { kind: 'beacon', pos: glassPos },
+      ],
+      out,
+    );
+    expect(out.instanceCount).toBe(1);
+    expect(uniforms[3]).toBe(0); // reducedMotion locks timeS === 0
+
+    // 3. Hardware shader-f16, standalone applySharedColorViewport, and waitForPendingPipelines().
+    const releaseSpecs: Array<() => void> = [];
+    const rpStandalone = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({ label: desc.label })),
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        if (desc.label?.includes('k1-r0-c1')) {
+          await new Promise<void>((resolve) => {
+            releaseSpecs.push(resolve);
+          });
+        }
+        return { label: desc.label };
+      }),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = createSignalCairnsPass() as SignalCairnsPass;
+    await pass.init(device, base);
+    expect(pass.usingF16).toBe(true);
+    pass.setCairns([{ kind: 'cairn', pos: { ts0: 0, s: 40, u: 0, h: 0 }, charge: 0.8 }]);
+    pass.encode(makeCtx(rpStandalone, { width: 960, height: 540 }));
+    expect(rpStandalone.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(rpStandalone.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+
+    let settled = false;
+    const waiter = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    for (let k = 0; k < 6; k++) {
+      while (releaseSpecs.length > 0) releaseSpecs.shift()?.();
+      await Promise.resolve();
+    }
+    await waiter;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
   });
 });

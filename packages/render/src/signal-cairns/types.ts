@@ -1,6 +1,7 @@
 // Constants, toroidal ring seam wrapping, and zero-allocation GPU packing for
 // `SignalCairnsPass` (?flags=signal-cairns, docs/tasks/render-signal-cairns.md).
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { cylinderCamRelPos } from '../wgsl/index.ts';
 
 /** Canonical URL flag gating stacked signal cairns & beacons (`?flags=signal-cairns`). */
@@ -18,6 +19,34 @@ export const SIGNAL_CAIRN_MAX_INSTANCES = 64;
 
 /** Strict WCAG 2.2 SC 2.3.1 pulse rate ceiling (<= 0.25 Hz << 3 Hz). */
 export const SIGNAL_CAIRN_WCAG_PULSE_HZ = 0.25;
+
+/** Hue-preserving HDR luminance ceiling so beacons bloom richly without clipping hues. */
+export const SIGNAL_CAIRNS_HDR_CAP = 2.2;
+
+const ONEILL_WINDOW_STRIP_MARGIN = 0.015;
+
+/**
+ * Returns `true` when `pos` falls inside (or within a 1.5% seam margin of) a translucent glass
+ * Window Strip on an O'Neill Option B cylinder (normalizing even `6` & odd `3` bands via
+ * `windowBandPairCount`). Always `false` on open Ringworlds and Option A solid cylinders.
+ */
+export function isSignalCairnInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos || !isCappedCylinder(ring)) return false;
+  if (windowBandPairCount(ring) <= 0) return false;
+  const circM = ring.circumferenceM;
+  if (!Number.isFinite(circM) || circM <= 0) return false;
+  const rawS = absS(pos);
+  if (!Number.isFinite(rawS)) return false;
+  const sNorm = floorMod(rawS, circM) / circM;
+  return (
+    isOneillWindowStrip(ring, sNorm) ||
+    isOneillWindowStrip(ring, sNorm - ONEILL_WINDOW_STRIP_MARGIN) ||
+    isOneillWindowStrip(ring, sNorm + ONEILL_WINDOW_STRIP_MARGIN)
+  );
+}
 
 export const SIGNAL_CAIRNS_HEADER_VEC4S = 4;
 export const SIGNAL_CAIRNS_ITEM_VEC4S = 2;
@@ -122,7 +151,7 @@ export function packSignalCairnsInto(
 ): PackedSignalCairnsResult {
   const safeYaw = Number.isFinite(yaw) ? yaw : 0;
   const safePitch = Number.isFinite(pitch) ? pitch : 0;
-  const safeTime = Number.isFinite(timeS) ? timeS : 0;
+  const safeTime = reducedMotion ? 0 : Number.isFinite(timeS) ? timeS : 0;
   const safeSky = clampFinite(skyLight, 0, 1, 0.5);
   if (!ring || !camPos || !Array.isArray(items) || items.length === 0) {
     outResult.instanceCount = 0;
@@ -137,6 +166,7 @@ export function packSignalCairnsInto(
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item?.pos) continue;
+    if (isSignalCairnInOneillWindow(ring, item.pos)) continue;
     const isBeacon = item.kind === 'beacon';
     const maxDist = isBeacon ? SIGNAL_BEACON_MAX_DISTANCE_M : SIGNAL_CAIRN_MAX_DISTANCE_M;
 
