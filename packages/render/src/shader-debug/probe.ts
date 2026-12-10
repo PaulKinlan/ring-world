@@ -9,6 +9,53 @@ export const SHADER_DEBUG_PROBE_WGSL = `${FRAME_UNIFORMS_WGSL}\n${commonWgsl}\n$
 
 const PROBE_BYTES = 32; // vec4 posDepth + vec4 normalValid
 
+// Spec-defined WebGPU bitflag fallbacks for headless Node runtimes without browser globals.
+const GPU_SHADER_STAGE_COMPUTE = 0x4;
+const GPU_BUFFER_USAGE_MAP_READ = 0x1;
+const GPU_BUFFER_USAGE_COPY_SRC = 0x4;
+const GPU_BUFFER_USAGE_COPY_DST = 0x8;
+const GPU_BUFFER_USAGE_UNIFORM = 0x40;
+const GPU_BUFFER_USAGE_STORAGE = 0x80;
+const GPU_MAP_MODE_READ = 0x1;
+
+function gpuShaderStageCompute(): number {
+  return (
+    (globalThis as { GPUShaderStage?: { COMPUTE?: number } }).GPUShaderStage?.COMPUTE ??
+    GPU_SHADER_STAGE_COMPUTE
+  );
+}
+
+function gpuBufferUsageBits(): {
+  UNIFORM: number;
+  COPY_DST: number;
+  STORAGE: number;
+  COPY_SRC: number;
+  MAP_READ: number;
+} {
+  const u = (
+    globalThis as {
+      GPUBufferUsage?: {
+        UNIFORM?: number;
+        COPY_DST?: number;
+        STORAGE?: number;
+        COPY_SRC?: number;
+        MAP_READ?: number;
+      };
+    }
+  ).GPUBufferUsage;
+  return {
+    UNIFORM: u?.UNIFORM ?? GPU_BUFFER_USAGE_UNIFORM,
+    COPY_DST: u?.COPY_DST ?? GPU_BUFFER_USAGE_COPY_DST,
+    STORAGE: u?.STORAGE ?? GPU_BUFFER_USAGE_STORAGE,
+    COPY_SRC: u?.COPY_SRC ?? GPU_BUFFER_USAGE_COPY_SRC,
+    MAP_READ: u?.MAP_READ ?? GPU_BUFFER_USAGE_MAP_READ,
+  };
+}
+
+function gpuMapModeRead(): number {
+  return (globalThis as { GPUMapMode?: { READ?: number } }).GPUMapMode?.READ ?? GPU_MAP_MODE_READ;
+}
+
 interface PendingProbe {
   readonly normX: number;
   readonly normY: number;
@@ -18,7 +65,8 @@ interface PendingProbe {
 /** Clamps a normalized viewport coordinate into `[0, 1]`, defaulting non-finite values to center. */
 export function clampProbeCoord(value: number): number {
   if (!Number.isFinite(value)) return 0.5;
-  return Math.max(0, Math.min(1, value));
+  const clamped = Math.max(0, Math.min(1, value));
+  return clamped === 0 ? 0 : clamped;
 }
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
@@ -126,6 +174,10 @@ export class ShaderDebugProbeSampler {
     depthView: GPUTextureView,
   ): void {
     if (this.#destroyed || this.#reading || !this.#pending) return;
+    if (!device || !encoder || !frameUniforms || !depthView) {
+      this.#failPendingProbes();
+      return;
+    }
     if (this.#device !== device) {
       this.#gen++;
       this.#releaseGpuResources();
@@ -235,7 +287,7 @@ export class ShaderDebugProbeSampler {
       void workDone
         .then(() => {
           if (this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) return false;
-          return Promise.resolve(readBuf.mapAsync(GPUMapMode.READ)).then(() => true);
+          return Promise.resolve(readBuf.mapAsync(gpuMapModeRead())).then(() => true);
         })
         .then((mapped) => {
           if (!mapped || this.#destroyed || gen !== this.#gen || this.#readBuf !== readBuf) {
@@ -296,13 +348,15 @@ export class ShaderDebugProbeSampler {
 
   #initGpuResources(device: GPUDevice): void {
     try {
+      const computeStage = gpuShaderStageCompute();
+      const usage = gpuBufferUsageBits();
       const layout = device.createBindGroupLayout({
         label: 'shader-debug probe',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: computeStage, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: computeStage, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: computeStage, texture: { sampleType: 'depth' } },
+          { binding: 3, visibility: computeStage, buffer: { type: 'storage' } },
         ],
       });
       const module = device.createShaderModule({
@@ -317,17 +371,17 @@ export class ShaderDebugProbeSampler {
       this.#reqBuf = device.createBuffer({
         label: 'shader-debug probe req',
         size: 16,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: usage.UNIFORM | usage.COPY_DST,
       });
       this.#outBuf = device.createBuffer({
         label: 'shader-debug probe out',
         size: PROBE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+        usage: usage.STORAGE | usage.COPY_SRC,
       });
       this.#readBuf = device.createBuffer({
         label: 'shader-debug probe read',
         size: PROBE_BYTES,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        usage: usage.MAP_READ | usage.COPY_DST,
       });
       this.#layout = layout;
       this.#pipeline = pipeline;

@@ -26,14 +26,14 @@ fn probe() {
     probeOut.normalValid = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return;
   }
-  let nx = clamp(req.uv.x, 0.0, 0.999999);
-  let ny = clamp(req.uv.y, 0.0, 0.999999);
+  let nx = select(0.5, clamp(req.uv.x, 0.0, 0.999999), (req.uv.x >= -1e6) && (req.uv.x <= 1e6));
+  let ny = select(0.5, clamp(req.uv.y, 0.0, 0.999999), (req.uv.y >= -1e6) && (req.uv.y <= 1e6));
   let px = vec2<i32>(
     clamp(i32(nx * f32(dims.x)), 0, dims.x - 1),
     clamp(i32(ny * f32(dims.y)), 0, dims.y - 1),
   );
   let depthC = loadDepthChecked(px, dims);
-  if (depthC <= 0.0) {
+  if (!(depthC > 0.0) || !(depthC <= 1.0)) {
     probeOut.posDepth = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     probeOut.normalValid = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return;

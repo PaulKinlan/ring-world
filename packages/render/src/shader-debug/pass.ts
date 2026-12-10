@@ -96,6 +96,27 @@ export function evalDepthColor(
   return evalDepthHeatmap(t);
 }
 
+// Spec-defined WebGPU bitflag fallbacks so ShaderDebugPass works in headless Node runtimes
+// where browser WebGPU globals are absent.
+const GPU_SHADER_STAGE_FRAGMENT = 0x2;
+const GPU_BUFFER_USAGE_COPY_DST = 0x8;
+const GPU_BUFFER_USAGE_UNIFORM = 0x40;
+
+function gpuShaderStageFragment(): number {
+  return (
+    (globalThis as { GPUShaderStage?: { FRAGMENT?: number } }).GPUShaderStage?.FRAGMENT ??
+    GPU_SHADER_STAGE_FRAGMENT
+  );
+}
+
+function gpuUniformCopyDstUsage(): number {
+  const usage = (globalThis as { GPUBufferUsage?: { UNIFORM?: number; COPY_DST?: number } })
+    .GPUBufferUsage;
+  return (
+    (usage?.UNIFORM ?? GPU_BUFFER_USAGE_UNIFORM) | (usage?.COPY_DST ?? GPU_BUFFER_USAGE_COPY_DST)
+  );
+}
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -114,6 +135,7 @@ export class ShaderDebugPass implements RenderPass {
   #dirty = true;
   #destroyed = false;
   #initToken = 0;
+  #lastUploadedBytes = 0;
 
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -136,19 +158,36 @@ export class ShaderDebugPass implements RenderPass {
   };
 
   constructor(opts: ShaderDebugOptions = {}) {
-    const safeOpts = opts && typeof opts === 'object' ? opts : {};
-    this.#mode = isShaderDebugMode(safeOpts.mode) ? safeOpts.mode : 'split';
+    const safeOpts =
+      opts && typeof opts === 'object' && !Array.isArray(opts)
+        ? (opts as Record<string, unknown>)
+        : {};
+    const ownMode = Object.hasOwn(safeOpts, 'mode') ? safeOpts.mode : undefined;
+    const ownName = Object.hasOwn(safeOpts, 'name') ? safeOpts.name : undefined;
+    const ownSplit = Object.hasOwn(safeOpts, 'splitX') ? safeOpts.splitX : undefined;
+    const ownRange = Object.hasOwn(safeOpts, 'maxLogRange') ? safeOpts.maxLogRange : undefined;
+
+    this.#mode = isShaderDebugMode(ownMode) ? ownMode : 'split';
     this.name =
-      safeOpts.name ?? (this.#mode === 'split' ? 'shader-debug' : `shader-debug-${this.#mode}`);
+      typeof ownName === 'string' && ownName.length > 0
+        ? ownName
+        : this.#mode === 'split'
+          ? 'shader-debug'
+          : `shader-debug-${this.#mode}`;
     this.order = SHADER_DEBUG_ORDER + MODE_INDEX[this.#mode];
-    const rawSplit = safeOpts.splitX ?? 0.5;
+    const rawSplit = typeof ownSplit === 'number' ? ownSplit : 0.5;
     this.#splitX = Number.isFinite(rawSplit) ? Math.max(0, Math.min(1, rawSplit)) : 0.5;
-    const rawRange = safeOpts.maxLogRange ?? 5;
+    const rawRange = typeof ownRange === 'number' ? ownRange : 5;
     this.#maxLogRange = Number.isFinite(rawRange) ? Math.max(1, rawRange) : 5;
   }
 
   get mode(): ShaderDebugMode {
     return this.#mode;
+  }
+
+  /** Bytes uploaded to the uniform buffer on the most recent encode() call (0 on steady-state frames). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
   }
 
   setMode(mode: ShaderDebugMode): void {
@@ -178,6 +217,7 @@ export class ShaderDebugPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundUniforms = null;
     this.#boundDepthView = null;
+    this.#lastUploadedBytes = 0;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     safeDestroy(paramsBuffer);
@@ -189,12 +229,13 @@ export class ShaderDebugPass implements RenderPass {
     this.#probe.reset();
     this.#releaseGpuResources();
 
+    const fragmentStage = gpuShaderStageFragment();
     const layout = device.createBindGroupLayout({
       label: 'shader-debug',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 0, visibility: fragmentStage, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: fragmentStage, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: fragmentStage, texture: { sampleType: 'depth' } },
       ],
     });
     const module = device.createShaderModule({ label: 'shader-debug', code: SHADER_DEBUG_WGSL });
@@ -221,7 +262,7 @@ export class ShaderDebugPass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'shader-debug params',
         size: 16,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: gpuUniformCopyDstUsage(),
       });
     } catch (err) {
       this.#releaseGpuResources();
@@ -237,11 +278,13 @@ export class ShaderDebugPass implements RenderPass {
   setRing(_ring: RingSpec): void {}
 
   encode(ctx: FrameContext): void {
+    this.#lastUploadedBytes = 0;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     if (!device || !pipeline || !layout || !paramsBuffer) return;
+    if (!ctx?.encoder || !ctx.frameUniforms || !ctx.colorView || !ctx.depthView) return;
 
     if (this.#dirty) {
       this.#paramsData[0] = MODE_INDEX[this.#mode];
@@ -250,6 +293,7 @@ export class ShaderDebugPass implements RenderPass {
       this.#paramsData[3] = this.#maxLogRange;
       device.queue.writeBuffer(paramsBuffer, 0, this.#paramsData);
       this.#dirty = false;
+      this.#lastUploadedBytes = this.#paramsData.byteLength;
     }
 
     if (
