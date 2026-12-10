@@ -259,9 +259,17 @@ export function resolveWebMcpGeneratorProfile(
   };
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function safeStr(v: unknown, maxLen = 128): string | null {
   if (typeof v !== 'string') return null;
-  const trimmed = v.trim();
+  const trimmed = v
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL control bytes from hosted health metadata.
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   return trimmed.length > 0 ? trimmed.slice(0, maxLen) : null;
 }
 
@@ -272,30 +280,31 @@ function safeStr(v: unknown, maxLen = 128): string | null {
 export function parseHostedHealthResponse(payload: unknown): WebMcpHostedHealthMetadata | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const rec = payload as Record<string, unknown>;
-  if (typeof rec.ok !== 'boolean') return null;
-  const status = safeStr(rec.status, 32);
+  const rawOk = own(rec, 'ok');
+  if (typeof rawOk !== 'boolean') return null;
+  const status = safeStr(own(rec, 'status'), 32);
   if (status !== 'ok' && status !== 'degraded') return null;
-  const rawCommit = safeStr(rec.commit, 64);
+  const rawCommit = safeStr(own(rec, 'commit'), 64);
   const commit = rawCommit && COMMIT_SHA_RE.test(rawCommit) ? rawCommit.toLowerCase() : null;
-  const rawShort = safeStr(rec.shortCommit, 16);
+  const rawShort = safeStr(own(rec, 'shortCommit'), 16);
   const shortCommit =
     rawShort && COMMIT_SHA_RE.test(rawShort)
       ? rawShort.toLowerCase()
       : commit
         ? commit.slice(0, 8)
         : null;
-  const rawUrl = safeStr(rec.commitUrl, 200);
+  const rawUrl = safeStr(own(rec, 'commitUrl'), 200);
   const commitUrl = rawUrl && SAFE_GITHUB_COMMIT_URL_RE.test(rawUrl) ? rawUrl : null;
   return {
-    ok: rec.ok,
+    ok: rawOk,
     status,
-    env: safeStr(rec.env, 32),
-    isolation: safeStr(rec.isolation, 32),
+    env: safeStr(own(rec, 'env'), 32),
+    isolation: safeStr(own(rec, 'isolation'), 32),
     commit,
     shortCommit,
     commitUrl,
-    branch: safeStr(rec.branch, 96),
-    builtAt: safeStr(rec.builtAt, 64),
+    branch: safeStr(own(rec, 'branch'), 96),
+    builtAt: safeStr(own(rec, 'builtAt'), 64),
   };
 }
 
@@ -325,9 +334,10 @@ export async function fetchHostedHealth(
   if (typeof opts.origin === 'string' && opts.origin.trim().length > 0) {
     try {
       const parsed = new URL(opts.origin.trim());
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        url = `${parsed.origin}/health`;
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { available: false, health: null, reason: 'invalid-origin' };
       }
+      url = `${parsed.origin}/health`;
     } catch {
       return { available: false, health: null, reason: 'invalid-origin' };
     }
@@ -368,12 +378,14 @@ function parseFlagsFromSearch(search: string | null | undefined): readonly strin
   if (typeof search !== 'string' || search.length === 0) return [];
   try {
     const params = new URLSearchParams(search);
-    const raw = params.get('flags');
-    if (!raw) return [];
+    const values = params.getAll('flags');
+    if (values.length === 0) return [];
     const seen = new Set<string>();
-    for (const part of raw.split(',')) {
-      const flag = part.trim().toLowerCase();
-      if (flag.length > 0 && flag.length <= 48) seen.add(flag);
+    for (const raw of values) {
+      for (const part of raw.split(',')) {
+        const flag = part.trim().toLowerCase();
+        if (flag.length > 0 && flag.length <= 48) seen.add(flag);
+      }
     }
     return [...seen].sort();
   } catch {
@@ -473,7 +485,19 @@ export async function inspectWebMcpSessionCapabilities(
   opts: InspectWebMcpCapabilitiesOptions,
 ): Promise<WebMcpSessionCapabilitiesResponse> {
   const spec: RingSpec | null = opts.app?.spec ?? null;
-  const view = opts.app?.readLiveView?.() ?? opts.app?.readCurrentView?.() ?? null;
+  let view: { readonly pos?: RingPos } | null = null;
+  try {
+    view = opts.app?.readLiveView?.() ?? null;
+  } catch {
+    view = null;
+  }
+  if (!view) {
+    try {
+      view = opts.app?.readCurrentView?.() ?? null;
+    } catch {
+      view = null;
+    }
+  }
   const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
 
   const registered = listWorldGenerators();

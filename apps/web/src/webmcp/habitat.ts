@@ -52,8 +52,9 @@ export function resolveWebMcpOptionBBands(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   const ends: RingEnds = spec?.ends ?? DEFAULT_RING_ENDS;
-  if (typeof spec?.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1) {
-    return Math.max(1, Math.min(12, Math.floor(spec.bands)));
+  if (typeof spec?.bands === 'number' && Number.isFinite(spec.bands)) {
+    if (spec.bands < 2) return DEFAULT_RING_BANDS;
+    return Math.min(12, Math.floor(spec.bands));
   }
   if (ends === 'caps') {
     const gen = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
@@ -79,8 +80,11 @@ export function classifyWebMcpHabitatStrip(
   const stripCount = rawBands % 2 === 0 ? rawBands : rawBands * 2;
   const windowPairCount = stripCount / 2;
   const absS = safeWebMcpAbsS(pos, spec.circumferenceM);
-  const f = spec.circumferenceM > 0 ? absS / spec.circumferenceM : 0;
-  const stripIndex = Math.floor(f * stripCount) % stripCount;
+  const f =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+      ? absS / spec.circumferenceM
+      : 0;
+  const stripIndex = floorMod(Math.floor(f * stripCount), stripCount);
   return {
     stripStatus: stripIndex % 2 === 0 ? 'land' : 'window',
     stripIndex,
@@ -145,7 +149,7 @@ function presetSummaryFromSpec(
     label,
     ringClass: spec.ringClass,
     ends: spec.ends ?? DEFAULT_RING_ENDS,
-    bands: spec.bands ?? DEFAULT_RING_BANDS,
+    bands: resolveWebMcpOptionBBands(spec),
     generator: spec.generator ?? DEFAULT_WORLD_GENERATOR,
     radiusM: round1(spec.radiusM),
     interiorDiameterM: round1(spec.radiusM * 2),
