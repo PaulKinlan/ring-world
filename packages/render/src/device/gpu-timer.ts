@@ -1,6 +1,6 @@
 // GPU time per pass from timestamp queries, into obs.hist(gpuPassMetric(pass)) (core
-// metric-names.ts). There is no whole-frame GPU histogram: `gpu.frame` is reserved, and
-// the HUD adds the passes up.
+// metric-names.ts), plus whole-frame GPU pass-sum (`gpu.frame`) and GPU wall-clock span
+// (`render.gpu_span`, maxEnd - minBegin across timed passes to expose inter-pass bubbles/stalls).
 //
 // On timed frames, GpuTimer wraps the GPUCommandEncoder passed to each RenderPass and
 // ToneMap so every actual beginRenderPass / beginComputePass attaches `timestampWrites`
@@ -16,7 +16,7 @@
 // histograms. Browsers may round timestamps (100 us in Chrome without the WebGPU
 // developer features flag), so single small passes read as 0 or 0.1 ms; the histograms
 // are still right on average over many frames.
-import { gpuPassMetric } from '@arcward/core';
+import { GPU_FRAME_METRIC, GPU_SPAN_METRIC, gpuPassMetric } from '@arcward/core';
 import { type Hist, obs } from '@arcward/obs';
 
 /**
@@ -68,6 +68,8 @@ export class GpuTimer {
   #frame = 0;
   #names: string[] = [];
   #hists: (Hist | undefined)[] = [];
+  #frameHist: Hist | null = null;
+  #spanHist: Hist | null = null;
   #onFrameTotal: ((totalMs: number) => void) | null = null;
   #destroyed = false;
 
@@ -179,6 +181,8 @@ export class GpuTimer {
         };
         this.#ring.push(rb);
       }
+      this.#frameHist = obs.hist(GPU_FRAME_METRIC);
+      this.#spanHist = obs.hist(GPU_SPAN_METRIC);
     } catch (err) {
       this.destroy();
       throw err;
@@ -187,8 +191,8 @@ export class GpuTimer {
 
   /**
    * Registers a callback invoked with the exact summed GPU duration (ms) across all timed
-   * segments whenever a timestamp readback completes (for dynamic resolution scaling). Does not
-   * emit the reserved `gpu.frame` histogram metric. Pass `null` to clear.
+   * segments whenever a timestamp readback completes (for dynamic resolution scaling). Pass
+   * `null` to clear.
    */
   setOnFrameTotal(cb: ((totalMs: number) => void) | null): void {
     this.#onFrameTotal = cb;
@@ -199,6 +203,10 @@ export class GpuTimer {
     const n = Math.min(names.length, MAX_SEGMENTS);
     this.#names = names.slice(0, n);
     this.#hists = this.#names.map(passHist);
+    if (this.enabled && !this.#destroyed) {
+      this.#frameHist = obs.hist(GPU_FRAME_METRIC);
+      this.#spanHist = obs.hist(GPU_SPAN_METRIC);
+    }
   }
 
   /**
@@ -285,19 +293,52 @@ export class GpuTimer {
       // even when the monotonic GPU counter exceeds 2^53 ns (~104 days).
       const words = new Uint32Array(rb.buffer.getMappedRange(0, rb.writeCount * 16));
       rb.totals.fill(0, 0, rb.segmentCount);
+      let hasSpan = false;
+      let minBeginHi = 0;
+      let minBeginLo = 0;
+      let maxEndHi = 0;
+      let maxEndLo = 0;
       for (let k = 0; k < rb.writeCount; k++) {
         const base = k * 4;
-        const dHi = (words[base + 3] ?? 0) - (words[base + 1] ?? 0);
-        const dLo = (words[base + 2] ?? 0) - (words[base] ?? 0);
+        const bLo = words[base] ?? 0;
+        const bHi = words[base + 1] ?? 0;
+        const eLo = words[base + 2] ?? 0;
+        const eHi = words[base + 3] ?? 0;
+        const dHi = eHi - bHi;
+        const dLo = eLo - bLo;
         const ms = Math.max(0, dHi * 4294967296 + dLo) / 1e6;
         const seg = rb.segmentIds[k] ?? 0;
         if (seg < rb.segmentCount) rb.totals[seg] = (rb.totals[seg] ?? 0) + ms;
+        if (bLo !== 0 || bHi !== 0 || eLo !== 0 || eHi !== 0) {
+          if (!hasSpan) {
+            hasSpan = true;
+            minBeginHi = bHi;
+            minBeginLo = bLo;
+            maxEndHi = eHi;
+            maxEndLo = eLo;
+          } else {
+            if (bHi < minBeginHi || (bHi === minBeginHi && bLo < minBeginLo)) {
+              minBeginHi = bHi;
+              minBeginLo = bLo;
+            }
+            if (eHi > maxEndHi || (eHi === maxEndHi && eLo > maxEndLo)) {
+              maxEndHi = eHi;
+              maxEndLo = eLo;
+            }
+          }
+        }
       }
       for (let s = 0; s < rb.segmentCount; s++) {
         const segMs = rb.totals[s] ?? 0;
         rb.hists[s]?.add(segMs);
         frameTotalMs += segMs;
       }
+      const frameWallMs = hasSpan
+        ? Math.max(0, (maxEndHi - minBeginHi) * 4294967296 + (maxEndLo - minBeginLo)) / 1e6
+        : 0;
+      this.#frameHist?.add(frameTotalMs);
+      this.#spanHist?.add(frameWallMs);
+      obs.gauge('render.gpu_passes', rb.writeCount);
       ok = true;
     } catch {
       // Device loss or unmapped buffer after mapAsync settled: drop this sample and free the slot.
@@ -322,6 +363,8 @@ export class GpuTimer {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#onFrameTotal = null;
+    this.#frameHist = null;
+    this.#spanHist = null;
     this.#current = null;
     this.#encoder = null;
     this.#activeSegment = -1;

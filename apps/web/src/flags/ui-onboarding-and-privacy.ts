@@ -14,6 +14,7 @@ import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { buildPerfDeviceInfo } from '../perf-profiler/device.ts';
 import { FrameProfilerRing, formatPerfSnapshotJson } from '../perf-profiler/model.ts';
+import { attachPerfProfilerColdHotkey, setPerfProfilerSource } from '../perf-profiler/toggle.ts';
 import { parseQualityParam } from '../quality.ts';
 import { createShareActionsUiApi } from '../share/api.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -186,6 +187,8 @@ const flag: FeatureFlag = {
               cancelAnimationFrame(perfRafId);
             }
           });
+          cleanups.push(attachPerfProfilerColdHotkey(app));
+          cleanups.push(() => setPerfProfilerSource(app, 'option', false));
           const ui = uiPkg.mountUi(root, {
             // Live 1-9 / Keep view ring preset hot-swap, when ?flags=instant-class-switch (#179).
             ...instantClassSwitchUiApi(app),
@@ -326,6 +329,9 @@ const flag: FeatureFlag = {
                   device: buildPerfDeviceInfo(app, perfRing.deviceOverrides()),
                 }),
               );
+            },
+            setPerfHud(enabled) {
+              if (!stopped) setPerfProfilerSource(app, 'option', enabled);
             },
           });
           cleanups.push(() => ui.destroy());
