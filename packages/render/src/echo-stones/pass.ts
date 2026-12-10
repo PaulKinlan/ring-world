@@ -38,8 +38,10 @@ import {
 export const flag = ECHO_STONES_FLAG;
 export { ECHO_STONES_HDR_CAP };
 
-const ES_F32_ALIASES = 'alias es_f = f32;\nalias es_v3 = vec3<f32>;';
-const ES_F16_ALIASES = 'enable f16;\nalias es_f = f16;\nalias es_v3 = vec3<f16>;';
+const ES_F32_ALIASES =
+  'alias es_f = f32;\nalias es_v2 = vec2<f32>;\nalias es_v3 = vec3<f32>;\nalias es_v4 = vec4<f32>;';
+const ES_F16_ALIASES =
+  'enable f16;\nalias es_f = f16;\nalias es_v2 = vec2<f16>;\nalias es_v3 = vec3<f16>;\nalias es_v4 = vec4<f16>;';
 
 /** Composes `EchoStonesPass` WGSL with optional hardware `shader-f16` fragment ALU. */
 export function buildEchoStonesShaderWgsl(useF16 = false): string {
