@@ -32,6 +32,10 @@
   - Measured 128-frame AudioWorklet CPU speedup (`measureBudget`, `48 kHz`, active hum + draft + drips + rumble, `runner = 1.00x`):
     - **WASM `0.00692–0.00715 ms/block` (`norm = 0.00692–0.00715 ms`)** vs **TS `0.02965–0.03117 ms/block`** -> **`4.22x–4.42x` speedup**, ~7× under the `0.05 ms` real AudioWorklet budget (`0.50 ms` Rule-9 `10x` cap).
     - `cave-drip.test.ts` steady 128-frame block: **`raw = 0.0035–0.0043 ms`**.
-  - `biome check`, `@arcward/audio:typecheck`, `@arcward/audio:lint`, `@arcward/audio:test:node`, `node tools/check/src/cli.ts`, and `pnpm check --browser=none --no-shared-browser`: executed on final committed SHA.
-- **Chromium Browser & Full `pnpm check` (`[gpu-lock]`):**
-  - Pending `[gpu-lock]` turn (`origin/main` merge + `pnpm install --frozen-lockfile --prefer-offline && pnpm check`).
+  - `biome check` (`10` files clean), `--repeats 10` on `cave-drip.test.ts` + `wasm.test.ts` (`2/2` files PASS), `HYGIENE_CLEAN=0`, `IP_CLEAN=0`.
+  - `pnpm check --browser=none --no-shared-browser`: `pnpm check passed on d066a9fd1 in 12 s` (`@arcward/audio:test:node` `94/94` files / `544/544` tests). A first run on the same SHA failed with `8` unrelated `@arcward/audio` WASM tests + `1` `@arcward/web` test timing out at ~160 s each under heavy host contention (other agents' checks running in parallel); the clean re-run with no code changes passed in `12 s`.
+- **Full `pnpm check` (`[gpu-lock]`, `pnpm install --frozen-lockfile --prefer-offline`):**
+  - Merged `origin/main` (`f2fb2d3a7`, incl. `#4725` hotfix, `#4714` `redwood-canopy`, `#4715` `aurora-choir`); `0` edits to `packages/audio/src/cave-drip/` vs Part-1 PASS `d066a9fd1`.
+  - `build.ts --check`: `OK: cave-drip-kernel.wasm (2239 B <= 4096 B) and bytes.ts match cave-drip-kernel.wat`.
+  - Uncached **`pnpm check passed on d382bde31 in 27 s`**: `17/17` repo checks (`2.9 s`); `7/7` affected tasks (`16.0 s`): `@arcward/audio:test:node` **`96/96` files / `554/554` tests**, `@arcward/web:test:node` **`268/268` / `1,527/1,527`**, `@arcward/web:build` pass; `@arcward/audio:test:browser` **`14/14` files / `32/32` tests** in `6.5 s`.
+  - In this run: `maxAbsDiff = 0.000e+0`; 128-frame block WASM `raw = 0.00748 ms` (`norm = 0.00720 ms`) vs TS `0.03318 ms` (`4.43x`, `runner = 1.78x`).
