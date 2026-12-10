@@ -77,7 +77,7 @@ export const GARAGE_RINGS: Record<GarageRingId, RingPresetData> = {
 export const GARAGE_CRAFTS: Record<GarageCraftId, CraftPresetData> = {
   flycycle: {
     id: 'flycycle',
-    label: 'Kzinti Flycycle',
+    label: 'Arcward Flycycle',
     massKg: 420,
     baseTwr: 2.15,
     cruiseMps: 90,
@@ -163,7 +163,7 @@ function resolveCraftPreset(rawId: unknown): CraftPresetData {
 
 /**
  * Evaluates full flight, aerodynamic drag, Coriolis effective gravity, and
- * boost-burn thermal cadence for Kzinti Flycycle / Shuttle / Skiff envelopes.
+ * boost-burn thermal cadence for Arcward Flycycle / Shuttle / Skiff envelopes.
  */
 export function evaluateCraftEnvelope(input: GarageInput): GarageEvaluation {
   const safeInput = isPlainRecord(input) ? input : {};
@@ -223,7 +223,7 @@ export function evaluateCraftEnvelope(input: GarageInput): GarageEvaluation {
   const maxBoostBurnS = normZero(100 / Math.max(1, heatRate));
   const cooldownS = normZero(100 / Math.max(1, craft.coolRatePctPerS));
 
-  // Crisp NMS-style cadence: burst to 65% heat cap, bleed back over cooldown
+  // Crisp pulse-boost cadence: burst to 65% heat cap, bleed back over cooldown
   const recommendedPulseS = normZero(maxBoostBurnS * 0.65);
   const recommendedRestS = normZero((65 / craft.coolRatePctPerS));
 
