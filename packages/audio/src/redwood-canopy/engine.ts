@@ -21,6 +21,11 @@ import {
   type RedwoodCanopyStats,
   type RedwoodCanopyTargets,
 } from './types.ts';
+import {
+  getRedwoodCanopyWasmKernel,
+  REDWOOD_CANOPY_WASM_MAX_FRAMES,
+  type RedwoodCanopyWasmKernel,
+} from './wasm/index.ts';
 
 function softClip(x: number): number {
   const a = x < 0 ? -x : x;
@@ -31,6 +36,11 @@ function softClip(x: number): number {
 export class RedwoodCanopyEngine {
   readonly #sr: number;
   readonly #invSr: number;
+  readonly #smooth: number;
+  readonly #dripSweep: number;
+  readonly #dripDecay: number;
+  readonly #callSweep: number;
+  readonly #callDecay: number;
   readonly #sample: RedwoodCanopySample;
   #targets: RedwoodCanopyTargets;
   #rng: XorShift32;
@@ -73,6 +83,11 @@ export class RedwoodCanopyEngine {
   constructor(sampleRate = 48_000, initialSample?: Readonly<RedwoodCanopySampleInput>) {
     this.#sr = Number.isFinite(sampleRate) && sampleRate >= 8_000 ? sampleRate : 48_000;
     this.#invSr = 1 / this.#sr;
+    this.#smooth = 1 - Math.exp(-1 / (0.05 * this.#sr));
+    this.#dripSweep = Math.exp(Math.log(1.38) / (0.028 * this.#sr));
+    this.#dripDecay = Math.exp(-1 / (0.024 * this.#sr));
+    this.#callSweep = Math.exp(Math.log(0.9) / (0.3 * this.#sr));
+    this.#callDecay = Math.exp(-1 / (0.19 * this.#sr));
     this.#sample = mergeRedwoodCanopySample(emptyRedwoodCanopySample(), initialSample);
     this.#targets = computeRedwoodCanopyTargets(this.#sample);
     this.#rng = new XorShift32(this.#sample.seed || 0x3b6d_8a27);
@@ -187,7 +202,7 @@ export class RedwoodCanopyEngine {
   }
 
   process(outL: Float32Array, outR: Float32Array): void {
-    const frames = outL.length;
+    const frames = outR === outL ? outL.length : Math.min(outL.length, outR.length);
     this.#blocks += 1;
     const t = this.#targets;
 
@@ -225,10 +240,19 @@ export class RedwoodCanopyEngine {
       return;
     }
 
+    if (frames <= 0) return;
+
     const mono = this.#sample.monoAudio || outR === outL;
-    const smooth = 1 - Math.exp(-1 / (0.05 * this.#sr));
+    const smooth = this.#smooth;
     const lfoInc = TWO_PI * 0.09 * this.#invSr;
     const lfoDepth = t.swayLfoDepth;
+
+    const wasmKernel = getRedwoodCanopyWasmKernel();
+    if (wasmKernel !== null) {
+      this.#processWasm(wasmKernel, outL, outR, frames, mono, smooth, lfoInc, lfoDepth);
+      return;
+    }
+
     let peak = this.#peakAbs;
 
     for (let n = 0; n < frames; n++) {
@@ -333,6 +357,140 @@ export class RedwoodCanopyEngine {
     this.#trunkEnv = flushDenormal(this.#trunkEnv);
     this.#masterGain = flushDenormal(this.#masterGain);
     this.#peakAbs = peak;
+  }
+
+  #processWasm(
+    kernel: RedwoodCanopyWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    mono: boolean,
+    smooth: number,
+    lfoInc: number,
+    lfoDepth: number,
+  ): void {
+    const t = this.#targets;
+    const profile = REDWOOD_CANOPY_MODE_PROFILES[this.#sample.mode];
+    const S = kernel.stateF64;
+    const I = kernel.stateI32;
+
+    S[0] = t.needleLevel;
+    S[1] = t.trunkLevel;
+    S[2] = t.masterGain;
+    S[3] = t.dripRateHz;
+    S[4] = t.callRateHz;
+    S[5] = lfoDepth;
+    S[6] = smooth;
+    S[7] = lfoInc;
+
+    S[8] = this.#sr;
+    S[9] = this.#invSr;
+    S[10] = profile.dripBaseHz;
+    S[11] = this.#dripSweep;
+    S[12] = this.#dripDecay;
+    S[13] = profile.callBaseHz * (1 - 0.24 * this.#sample.duskFactor);
+    S[14] = this.#callSweep;
+    S[15] = this.#callDecay;
+    S[16] = this.#sample.reducedMotion ? 0 : 7.5;
+
+    S[17] = this.#needleEnv;
+    S[18] = this.#trunkEnv;
+    S[19] = this.#masterGain;
+    S[20] = this.#swayLfoPhase;
+    S[21] = this.#peakAbs;
+
+    S[22] = this.#needleSvfL.ic1;
+    S[23] = this.#needleSvfL.ic2;
+    S[24] = this.#needleSvfL.a1;
+    S[25] = this.#needleSvfL.a2;
+    S[26] = this.#needleSvfL.a3;
+
+    S[27] = this.#needleSvfR.ic1;
+    S[28] = this.#needleSvfR.ic2;
+    S[29] = this.#needleSvfR.a1;
+    S[30] = this.#needleSvfR.a2;
+    S[31] = this.#needleSvfR.a3;
+
+    S[32] = this.#trunkSvfL.ic1;
+    S[33] = this.#trunkSvfL.ic2;
+    S[34] = this.#trunkSvfL.a1;
+    S[35] = this.#trunkSvfL.a2;
+    S[36] = this.#trunkSvfL.a3;
+
+    S[37] = this.#trunkSvfR.ic1;
+    S[38] = this.#trunkSvfR.ic2;
+    S[39] = this.#trunkSvfR.a1;
+    S[40] = this.#trunkSvfR.a2;
+    S[41] = this.#trunkSvfR.a3;
+
+    I[0] = this.#rng.rng | 0;
+    I[1] = t.active ? 1 : 0;
+    I[2] = mono ? 1 : 0;
+    I[3] = this.#sample.monoAudio ? 1 : 0;
+    I[4] = this.#samplesUntilDrip | 0;
+    I[5] = this.#samplesUntilCall | 0;
+    I[6] = this.#nextVoice | 0;
+    I[7] = this.#dripCount | 0;
+    I[8] = this.#callCount | 0;
+
+    for (let v = 0; v < REDWOOD_CANOPY_MAX_VOICES; v++) {
+      kernel.vActive[v] = this.#vActive[v] ?? 0;
+      kernel.vKind[v] = this.#vKind[v] ?? 0;
+      kernel.vPhase[v] = this.#vPhase[v] ?? 0;
+      kernel.vFreq[v] = this.#vFreq[v] ?? 0;
+      kernel.vSweep[v] = this.#vSweep[v] ?? 1;
+      kernel.vEnv[v] = this.#vEnv[v] ?? 0;
+      kernel.vDecay[v] = this.#vDecay[v] ?? 0.999;
+      kernel.vGainL[v] = this.#vGainL[v] ?? Math.SQRT1_2;
+      kernel.vGainR[v] = this.#vGainR[v] ?? Math.SQRT1_2;
+      kernel.vModPhase[v] = this.#vModPhase[v] ?? 0;
+      kernel.vModRate[v] = this.#vModRate[v] ?? 0;
+    }
+
+    let offset = 0;
+    while (offset < frames) {
+      const chunk = Math.min(REDWOOD_CANOPY_WASM_MAX_FRAMES, frames - offset);
+      const isLast = offset + chunk >= frames ? 1 : 0;
+      kernel.renderBlock(chunk, isLast);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+      offset += chunk;
+    }
+
+    this.#needleEnv = S[17] ?? 0;
+    this.#trunkEnv = S[18] ?? 0;
+    this.#masterGain = S[19] ?? 0;
+    this.#swayLfoPhase = S[20] ?? 0;
+    this.#peakAbs = S[21] ?? 0;
+
+    this.#needleSvfL.ic1 = S[22] ?? 0;
+    this.#needleSvfL.ic2 = S[23] ?? 0;
+    this.#needleSvfR.ic1 = S[27] ?? 0;
+    this.#needleSvfR.ic2 = S[28] ?? 0;
+    this.#trunkSvfL.ic1 = S[32] ?? 0;
+    this.#trunkSvfL.ic2 = S[33] ?? 0;
+    this.#trunkSvfR.ic1 = S[37] ?? 0;
+    this.#trunkSvfR.ic2 = S[38] ?? 0;
+
+    this.#rng.rng = (I[0] ?? 1) >>> 0;
+    this.#samplesUntilDrip = I[4] ?? 0;
+    this.#samplesUntilCall = I[5] ?? 0;
+    this.#nextVoice = I[6] ?? 0;
+    this.#dripCount = I[7] ?? 0;
+    this.#callCount = I[8] ?? 0;
+
+    for (let v = 0; v < REDWOOD_CANOPY_MAX_VOICES; v++) {
+      this.#vActive[v] = kernel.vActive[v] ?? 0;
+      this.#vKind[v] = kernel.vKind[v] ?? 0;
+      this.#vPhase[v] = kernel.vPhase[v] ?? 0;
+      this.#vFreq[v] = kernel.vFreq[v] ?? 0;
+      this.#vSweep[v] = kernel.vSweep[v] ?? 1;
+      this.#vEnv[v] = kernel.vEnv[v] ?? 0;
+      this.#vDecay[v] = kernel.vDecay[v] ?? 0.999;
+      this.#vGainL[v] = kernel.vGainL[v] ?? Math.SQRT1_2;
+      this.#vGainR[v] = kernel.vGainR[v] ?? Math.SQRT1_2;
+      this.#vModPhase[v] = kernel.vModPhase[v] ?? 0;
+      this.#vModRate[v] = kernel.vModRate[v] ?? 0;
+    }
   }
 
   #updateFilters(): void {
