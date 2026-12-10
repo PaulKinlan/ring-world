@@ -13,6 +13,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
+import { listWorldGenerators } from '../../generators/registry.ts';
 import { heightAt, materialAt } from '../../terrain/layers.ts';
 import { PLANT_TILE_EDGE_M, plantCover, speciesDensity } from './density.ts';
 import { placePlants } from './place.ts';
@@ -20,9 +21,11 @@ import {
   getGeneratorCanopyProfile,
   isOptionBPhaseInWindow,
   isPlantInOneillOptionBWindow,
+  isPlantPosInOneillOptionBWindow,
   isPlantTileEntirelyInOptionBWindow,
   listGeneratorCanopyProfiles,
   PLANT_ONEILL_SEAM_MARGIN_PHASE,
+  resolveGeneratorCanopyProfileForSpec,
   resolvePlantOptionBBandPairs,
 } from './profiles.ts';
 
@@ -47,6 +50,42 @@ describe("O'Neill Option B flora glass-strip & seam-margin exclusion", () => {
 
     const optBDefaultGen = { ...optBEven, bands: undefined, generator: 'oneill-banded-v1' };
     expect(resolvePlantOptionBBandPairs(optBDefaultGen)).toBe(3);
+
+    // Multi-tile absS(pos) checks across even 6, odd 3, and defaulted oneill-banded-v1 + wrap at +C.
+    expect(resolveGeneratorCanopyProfileForSpec(openRing)).toBeNull();
+    expect(resolveGeneratorCanopyProfileForSpec({ ...optA, generator: undefined })?.id).toBe(
+      'oneill-habitat-v1',
+    );
+    expect(resolveGeneratorCanopyProfileForSpec({ ...optBEven, generator: undefined })?.id).toBe(
+      'oneill-banded-v1',
+    );
+    for (const optB of [optBEven, optBOdd, optBDefaultGen]) {
+      const C = optB.circumferenceM;
+      const landAbsS = C / 12;
+      const winAbsS = (3 * C) / 12;
+      const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+      const winTs0 = Math.floor(winAbsS / TILE_BASE_M);
+      expect(
+        isPlantPosInOneillOptionBWindow(optB, {
+          ts0: landTs0,
+          s: landAbsS - landTs0 * TILE_BASE_M,
+        }),
+      ).toBe(false);
+      expect(
+        isPlantPosInOneillOptionBWindow(optB, {
+          ts0: winTs0,
+          s: winAbsS - winTs0 * TILE_BASE_M,
+        }),
+      ).toBe(true);
+      expect(
+        isPlantPosInOneillOptionBWindow(optB, {
+          ts0: winTs0 + Math.round(C / TILE_BASE_M),
+          s: winAbsS - winTs0 * TILE_BASE_M,
+        }),
+      ).toBe(true);
+    }
+    expect(isPlantPosInOneillOptionBWindow(undefined, { ts0: 0, s: 0 })).toBe(false);
+    expect(isPlantPosInOneillOptionBWindow(optBEven, { ts0: Number.NaN, s: 0 })).toBe(false);
 
     // Strip pair 0: land interior [0.025/3, 0.475/3), glass+mullions outside.
     for (let k = 0; k < 3; k++) {
@@ -82,42 +121,53 @@ describe("O'Neill Option B flora glass-strip & seam-margin exclusion", () => {
     const allSp = plantSpecies();
     const treeIdxs = allSp.map((s, i) => (s.kind === 'tree' ? i : -1)).filter((i) => i >= 0);
 
-    for (const [label, overrides] of [
-      ['oneill-banded-v1 (even 6)', cylinderPresets.islandThreeBanded],
-      ['oneill-banded-v1 (odd 3)', { ...cylinderPresets.islandThreeBanded, bands: 3 }],
+    for (const [label, overrides, forcedBands] of [
+      ['oneill-banded-v1 (even 6)', cylinderPresets.islandThreeBanded, undefined],
+      ['oneill-banded-v1 (odd 3)', cylinderPresets.islandThreeBanded, 3],
+      ['oneill-banded-v1 (omitted bands)', cylinderPresets.islandThreeBanded, null],
       [
         'ring-v1 on Option B (even 6)',
         { ...cylinderPresets.islandThreeBanded, generator: 'ring-v1' },
+        undefined,
       ],
       [
         'limestone-cenotes-v1 on Option B (odd 3)',
-        { ...cylinderPresets.islandThreeBanded, bands: 3, generator: 'limestone-cenotes-v1' },
+        { ...cylinderPresets.islandThreeBanded, generator: 'limestone-cenotes-v1' },
+        3,
       ],
     ] as const) {
-      const spec = ringSpecFromName(`optb-flora-${label}`, overrides).spec;
+      const baseSpec = ringSpecFromName(`optb-flora-${label}`, overrides).spec;
+      const spec =
+        forcedBands === undefined
+          ? baseSpec
+          : { ...baseSpec, bands: forcedBands === null ? undefined : forcedBands };
+      const pairs = resolvePlantOptionBBandPairs(spec);
+      expect(pairs, `${label} should resolve to 3 Option B band pairs`).toBe(3);
       const ctx = ringContext(spec);
       const count2 = tilesAround(PLANT_TILE_LEVEL, spec.circumferenceM);
 
       let landTrees = 0;
-      for (let ts = 0; ts < count2; ts++) {
-        const tile = placePlants(ctx, { level: PLANT_TILE_LEVEL, ts, tu: 0 });
-        const baseTs0 = ts * 4;
-        for (let i = 0; i < tile.count; i++) {
-          const off = i * PLANT_INSTANCE_FLOATS;
-          const ds = tile.instances[off + PLANT_FIELD.ds] as number;
-          const sNorm = (baseTs0 + ds / TILE_BASE_M) * ctx.invTilesAround0;
-          expect(
-            isPlantInOneillOptionBWindow(spec, sNorm, PLANT_ONEILL_SEAM_MARGIN_PHASE),
-            `${label} tile ${ts} inst ${i} sNorm=${sNorm.toFixed(4)} must not lie in Option B window or seam`,
-          ).toBe(false);
-          landTrees++;
+      for (const tu of [0, 1]) {
+        for (let ts = 0; ts < count2; ts++) {
+          const tile = placePlants(ctx, { level: PLANT_TILE_LEVEL, ts, tu });
+          const baseTs0 = ts * 4;
+          for (let i = 0; i < tile.count; i++) {
+            const off = i * PLANT_INSTANCE_FLOATS;
+            const ds = tile.instances[off + PLANT_FIELD.ds] as number;
+            const sNorm = (baseTs0 + ds / TILE_BASE_M) * ctx.invTilesAround0;
+            expect(
+              isPlantInOneillOptionBWindow(spec, sNorm, PLANT_ONEILL_SEAM_MARGIN_PHASE),
+              `${label} tile (${ts},${tu}) inst ${i} sNorm=${sNorm.toFixed(4)} must not lie in Option B window or seam`,
+            ).toBe(false);
+            landTrees++;
+          }
         }
       }
       expect(landTrees, `${label} should still place trees on land strips`).toBeGreaterThan(20);
 
       // Pointwise cover & speciesDensity must be strictly 0 across window centers and seam margins.
       for (const phaseProbe of [0.01, 0.485, 0.55, 0.75, 0.98]) {
-        const sNorm = phaseProbe / 3;
+        const sNorm = phaseProbe / pairs;
         const ts0 = Math.floor(sNorm * ctx.tilesAround0);
         const s = (sNorm * ctx.tilesAround0 - ts0) * TILE_BASE_M;
         expect(plantCover(ctx, ts0, s, 0), `${label} phase=${phaseProbe}`).toBe(0);
@@ -142,16 +192,14 @@ describe('tailored non-ring-v1 generator canopy & biome-flora profiles', () => {
         .map((sp) => sp.id),
     );
     const profiles = listGeneratorCanopyProfiles();
-    expect(profiles.length).toBeGreaterThanOrEqual(12);
+    expect(profiles.length).toBeGreaterThanOrEqual(25);
 
-    for (const requiredId of [
-      'badlands-hoodoos-v1',
-      'glacial-lagoons-v1',
-      'sea-stacks-v1',
-      'limestone-cenotes-v1',
-      'mangrove-deltas-v1',
-      'obsidian-steppes-v1',
-    ]) {
+    const liveIds = listWorldGenerators()
+      .map((g) => g.id)
+      .filter((id) => id !== 'ring-v1');
+    expect(liveIds.length).toBeGreaterThanOrEqual(23);
+
+    for (const requiredId of [...liveIds, 'bioluminescent-fjords-v1', 'redwood-calderas-v1']) {
       const profile = getGeneratorCanopyProfile(requiredId);
       expect(profile, `missing canopy profile for ${requiredId}`).not.toBeNull();
       if (!profile) continue;
@@ -171,14 +219,18 @@ describe('tailored non-ring-v1 generator canopy & biome-flora profiles', () => {
       }
     }
 
-    // Botanical polarity sanity: mangrove/cenotes are lush & humid, badlands/obsidian are sparse & dry.
+    // Botanical polarity sanity: mangrove/cenotes/redwood are lush & humid, badlands/obsidian are sparse & dry.
     const mangrove = getGeneratorCanopyProfile('mangrove-deltas-v1');
     const cenotes = getGeneratorCanopyProfile('limestone-cenotes-v1');
     const badlands = getGeneratorCanopyProfile('badlands-hoodoos-v1');
     const obsidian = getGeneratorCanopyProfile('obsidian-steppes-v1');
+    const fjords = getGeneratorCanopyProfile('bioluminescent-fjords-v1');
+    const redwood = getGeneratorCanopyProfile('redwood-calderas-v1');
     expect(mangrove?.canopyCoverScale).toBeGreaterThan(obsidian?.canopyCoverScale ?? 99);
     expect(cenotes?.canopyCoverScale).toBeGreaterThan(badlands?.canopyCoverScale ?? 99);
+    expect(redwood?.canopyCoverScale).toBeGreaterThan(fjords?.canopyCoverScale ?? 99);
     expect(mangrove?.moistureBias).toBeGreaterThan(0.5);
+    expect(redwood?.moistureBias).toBeGreaterThan(0.5);
     expect(badlands?.moistureBias).toBeLessThan(-0.4);
   });
 
@@ -220,6 +272,8 @@ describe('tailored non-ring-v1 generator canopy & biome-flora profiles', () => {
       'glacial-lagoons-v1',
       'sea-stacks-v1',
       'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
     ]) {
       const spec = ringSpecFromName('canopy-ground', {
         ...presets.small,
