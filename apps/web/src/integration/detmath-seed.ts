@@ -26,7 +26,14 @@ export interface BootstrapWorkerScope {
   start?(): void;
 }
 
+export const MAX_SEED_BUFFERED_MESSAGES = 256;
+
 let cachedModules: DetmathWasmModules | null = null;
+
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
 
 function isWasmModule(value: unknown): value is WebAssembly.Module {
   return typeof WebAssembly !== 'undefined' && value instanceof WebAssembly.Module;
@@ -34,14 +41,15 @@ function isWasmModule(value: unknown): value is WebAssembly.Module {
 
 /** Type guard for the private pre-init @arcward/detmath module seed message. */
 export function isDetmathSeedMessage(value: unknown): value is DetmathSeedMessage {
-  if (typeof value !== 'object' || value === null) return false;
-  const rec = value as Record<string, unknown>;
-  if (rec.__arcwardDetmathSeed !== true) return false;
-  const mods = rec.modules;
-  if (typeof mods !== 'object' || mods === null) return false;
-  const m = mods as Record<string, unknown>;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (ownProp(value, '__arcwardDetmathSeed') !== true) return false;
+  const mods = ownProp(value, 'modules');
+  if (typeof mods !== 'object' || mods === null || Array.isArray(mods)) return false;
   return (
-    isWasmModule(m.elem) && isWasmModule(m.pow) && isWasmModule(m.rempio2) && isWasmModule(m.trig)
+    isWasmModule(ownProp(mods, 'elem')) &&
+    isWasmModule(ownProp(mods, 'pow')) &&
+    isWasmModule(ownProp(mods, 'rempio2')) &&
+    isWasmModule(ownProp(mods, 'trig'))
   );
 }
 
@@ -130,8 +138,17 @@ export function bootstrapSeededWorker(
     }
   };
 
+  const enqueue = (ev: SeedListenerEvent) => {
+    const ports = Array.isArray(ev.ports) ? [...ev.ports] : [];
+    if (buffered.length >= MAX_SEED_BUFFERED_MESSAGES) {
+      const dropped = buffered.shift();
+      if (dropped) closePorts(dropped.ports);
+    }
+    buffered.push({ data: ev.data, ports });
+  };
+
   const onEarlyMessage = (ev: SeedListenerEvent) => {
-    if (disposed) return;
+    if (disposed || !ev) return;
     ev.stopImmediatePropagation?.();
     if (!started) {
       started = true;
@@ -144,12 +161,12 @@ export function bootstrapSeededWorker(
         void runStart();
         return;
       }
-      buffered.push({ data: ev.data, ports: ev.ports ? [...ev.ports] : [] });
+      enqueue(ev);
       void runStart();
       return;
     }
     if (isDetmathSeedMessage(ev.data)) return;
-    buffered.push({ data: ev.data, ports: ev.ports ? [...ev.ports] : [] });
+    enqueue(ev);
   };
 
   scope.addEventListener('message', onEarlyMessage);
@@ -157,6 +174,10 @@ export function bootstrapSeededWorker(
   return () => {
     disposed = true;
     closeBufferedPorts();
-    scope.removeEventListener('message', onEarlyMessage);
+    try {
+      scope.removeEventListener('message', onEarlyMessage);
+    } catch {
+      // Isolate teardown listener errors.
+    }
   };
 }

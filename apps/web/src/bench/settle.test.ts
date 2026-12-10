@@ -118,4 +118,23 @@ describe('createShotSettleTracker (#858)', () => {
     expect(resolveShotFirstFrameTimeoutMs('NaN')).toBe(SHOT_FIRST_FRAME_BASE_MS);
     expect(resolveShotFirstFrameTimeoutMs('-5000')).toBe(SHOT_FIRST_FRAME_BASE_MS);
   });
+
+  it('guards array opts, non-array/NaN ingest records, and returns defensive snapshot errors', () => {
+    const tracker = createShotSettleTracker([] as never);
+    expect(tracker.ingest(null as never, 0)).toBe(false);
+    expect(
+      tracker.ingest(
+        [
+          { k: 'count', th: 'render', t: 1, n: 'tiles.resident', v: 10 },
+          { k: 'count', th: 'render', t: 1, n: 'tiles.uploaded', v: Number.NaN },
+        ] as never,
+        100,
+      ),
+    ).toBe(true);
+    expect(Number.isFinite(tracker.snapshot().totalUploaded)).toBe(true);
+    const snap1 = tracker.snapshot();
+    (snap1.errors as string[]).push('mutated');
+    expect(tracker.snapshot().errors).toHaveLength(0);
+    expect(tracker.evaluateTimeout(Number.NaN, Number.NaN).timedOut).toBe(true);
+  });
 });

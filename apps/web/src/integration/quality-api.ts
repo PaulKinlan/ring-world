@@ -9,9 +9,9 @@ export function qualityUiApi(
   app: Pick<App, 'backingSize' | 'setQuality' | 'onQualityChange'>,
 ): QualityApi {
   return {
-    getQualityInfo: () => app.backingSize,
+    getQualityInfo: () => app?.backingSize,
     subscribeQuality: (fn) => {
-      if (typeof fn !== 'function' || typeof app.onQualityChange !== 'function') return () => {};
+      if (typeof fn !== 'function' || typeof app?.onQualityChange !== 'function') return () => {};
       try {
         return app.onQualityChange(fn) ?? (() => {});
       } catch {
@@ -20,7 +20,11 @@ export function qualityUiApi(
     },
     setQuality: (quality) => {
       if (quality !== 'low' && quality !== 'high') return;
-      app.setQuality(quality);
+      try {
+        app?.setQuality?.(quality);
+      } catch {
+        // Isolate quality switch failures.
+      }
     },
   };
 }

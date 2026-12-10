@@ -9,11 +9,25 @@ import type { BenchAdapterInfo, BenchHistSummary, BenchResult } from './types.ts
 
 const SOFTWARE_ADAPTER_RE =
   /swiftshader|llvmpipe|lavapipe|microsoft basic render|software|subzero|cpu/i;
+export const MAX_BENCH_ERRORS = 512;
+
+function normZero(n: number): number {
+  return !Number.isFinite(n) || n === 0 ? 0 : n;
+}
+
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
 
 /** True when the reported adapter is a software/CPU rasteriser or unknown. */
 export function isSoftwareAdapterInfo(adapter: BenchAdapterInfo): boolean {
-  const text =
-    `${adapter.vendor} ${adapter.architecture} ${adapter.description} ${adapter.device ?? ''}`.trim();
+  if (!adapter || typeof adapter !== 'object' || Array.isArray(adapter)) return true;
+  const vendor = typeof adapter.vendor === 'string' ? adapter.vendor : '';
+  const arch = typeof adapter.architecture === 'string' ? adapter.architecture : '';
+  const desc = typeof adapter.description === 'string' ? adapter.description : '';
+  const device = typeof adapter.device === 'string' ? adapter.device : '';
+  const text = `${vendor} ${arch} ${desc} ${device}`.trim();
   if (!text || text === 'unknown') return true;
   return SOFTWARE_ADAPTER_RE.test(text);
 }
@@ -33,7 +47,8 @@ interface HistBucket {
 }
 
 function round3(n: number): number {
-  return Math.round(n * 1000) / 1000;
+  if (!Number.isFinite(n)) return 0;
+  return normZero(Math.round(n * 1000) / 1000);
 }
 
 function percentile(sorted: readonly number[], p: number): number {
@@ -83,7 +98,9 @@ function mergeHistWindows(windows: readonly HistWindow[]): BenchHistSummary {
 }
 
 function summaryFromSamples(samples: readonly number[]): BenchHistSummary {
-  const sorted = [...samples].sort((a, b) => a - b);
+  const sorted = samples
+    .filter((v) => typeof v === 'number' && Number.isFinite(v))
+    .sort((a, b) => a - b);
   return {
     count: sorted.length,
     p50: round3(percentile(sorted, 0.5)),
@@ -144,13 +161,18 @@ export class BenchCollector implements Sink {
   }
 
   recordAdapter(info: Record<string, string>, features: readonly string[] = []): void {
+    const safeInfo = info && typeof info === 'object' && !Array.isArray(info) ? info : {};
+    const vendor = ownProp(safeInfo, 'vendor');
+    const architecture = ownProp(safeInfo, 'architecture');
+    const description = ownProp(safeInfo, 'description');
+    const device = ownProp(safeInfo, 'device');
     this.#adapter = {
-      vendor: info.vendor ?? '',
-      architecture: info.architecture ?? '',
-      description: info.description ?? '',
-      ...(info.device ? { device: info.device } : {}),
+      vendor: typeof vendor === 'string' ? vendor : '',
+      architecture: typeof architecture === 'string' ? architecture : '',
+      description: typeof description === 'string' ? description : '',
+      ...(typeof device === 'string' && device.length > 0 ? { device } : {}),
     };
-    if (features.includes('timestamp-query')) this.#timestamps = true;
+    if (Array.isArray(features) && features.includes('timestamp-query')) this.#timestamps = true;
   }
 
   recordFirstFrame(ms: number): void {
@@ -160,14 +182,18 @@ export class BenchCollector implements Sink {
   }
 
   recordError(message: string): void {
+    if (typeof message !== 'string' || this.#errors.length >= MAX_BENCH_ERRORS) return;
     this.#errors.push(message);
   }
 
   write(records: ObsRecord[], _ctx: ObsContext): void {
+    if (!Array.isArray(records)) return;
     for (const r of records) {
+      if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.th !== 'string') continue;
       if (r.th !== 'main') this.#workerThreads.add(r.th);
       if (r.k === 'hist') {
         if (
+          typeof r.n !== 'string' ||
           !Number.isFinite(r.count) ||
           r.count <= 0 ||
           !Number.isFinite(r.p50) ||
@@ -191,9 +217,15 @@ export class BenchCollector implements Sink {
         } else {
           this.#hists.set(key, { thread: r.th, name: r.n, windows: [win] });
         }
-        for (const fn of this.#histListeners) fn(r.th);
+        for (const fn of [...this.#histListeners]) {
+          try {
+            fn(r.th);
+          } catch {
+            // Isolate listener errors.
+          }
+        }
       } else if (r.k === 'span') {
-        if (!Number.isFinite(r.d)) continue;
+        if (typeof r.n !== 'string' || !Number.isFinite(r.d)) continue;
         const key = `${r.th}:${r.n}`;
         let bucket = this.#spans.get(key);
         if (!bucket) {
@@ -202,27 +234,31 @@ export class BenchCollector implements Sink {
         }
         bucket.values.push(r.d);
       } else if (r.k === 'count') {
-        if (!Number.isFinite(r.v)) continue;
+        if (typeof r.n !== 'string' || !Number.isFinite(r.v)) continue;
         const key = `${r.th}:${r.n}`;
         this.#counts.set(key, (this.#counts.get(key) ?? 0) + r.v);
       } else if (r.k === 'error') {
-        this.#errors.push(`[${r.th}] ${r.msg}`);
+        this.recordError(`[${r.th}] ${String(r.msg ?? '')}`);
       } else if (r.k === 'event') {
-        if (r.n === 'first-frame' && typeof r.d?.ms === 'number') {
-          this.recordFirstFrame(r.d.ms);
-        } else if (r.n === 'gpu' && r.d) {
-          const d = r.d;
+        const ms = dField(r.d, 'ms');
+        if (r.n === 'first-frame' && typeof ms === 'number') {
+          this.recordFirstFrame(ms);
+        } else if (r.n === 'gpu' && r.d && typeof r.d === 'object' && !Array.isArray(r.d)) {
+          const vendor = dField(r.d, 'vendor');
+          const architecture = dField(r.d, 'architecture');
+          const description = dField(r.d, 'description');
+          const device = dField(r.d, 'device');
+          const timestamps = dField(r.d, 'timestamps');
           this.#adapter = {
-            vendor: typeof d.vendor === 'string' ? d.vendor : this.#adapter.vendor,
+            vendor: typeof vendor === 'string' ? vendor : this.#adapter.vendor,
             architecture:
-              typeof d.architecture === 'string' ? d.architecture : this.#adapter.architecture,
-            description:
-              typeof d.description === 'string' ? d.description : this.#adapter.description,
-            ...(typeof d.device === 'string' && d.device ? { device: d.device } : {}),
+              typeof architecture === 'string' ? architecture : this.#adapter.architecture,
+            description: typeof description === 'string' ? description : this.#adapter.description,
+            ...(typeof device === 'string' && device ? { device } : {}),
           };
-          if (d.timestamps === true) this.#timestamps = true;
+          if (timestamps === true) this.#timestamps = true;
         } else if (r.n === 'render.fatal') {
-          this.#errors.push(`[render] fatal: ${String(dField(r.d, 'reason'))}`);
+          this.recordError(`[render] fatal: ${String(dField(r.d, 'reason'))}`);
         }
       }
     }
@@ -293,7 +329,7 @@ export class BenchCollector implements Sink {
 }
 
 function dField(d: Record<string, unknown> | undefined, key: string): unknown {
-  return d ? d[key] : undefined;
+  return ownProp(d, key);
 }
 
 function sortRecord<T>(rec: Record<string, T>): Record<string, T> {

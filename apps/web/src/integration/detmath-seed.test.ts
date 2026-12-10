@@ -292,4 +292,10 @@ describe('detmath worker module seeding (#342)', () => {
       mc2.port2.close();
     }
   });
+
+  it('rejects prototype-inherited or array seed messages cleanly', () => {
+    const protoMsg = Object.create({ __arcwardDetmathSeed: true, modules: {} });
+    expect(isDetmathSeedMessage(protoMsg)).toBe(false);
+    expect(isDetmathSeedMessage([] as never)).toBe(false);
+  });
 });
