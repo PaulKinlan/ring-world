@@ -54,13 +54,13 @@ const TICK_INTERVAL_MS = 67; // ~15 Hz ceiling matching craft cadence
 export const LIVE_PRESENCE_CSS = `
 .aw-live-presence {
   position: fixed;
-  right: 12px;
-  top: 64px;
+  right: 176px;
+  top: 12px;
   z-index: 16;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
+  gap: 5px;
+  padding: 4px 8px;
   border-radius: 999px;
   border: 1px solid rgba(190, 214, 245, 0.38);
   background: #0b111d;
@@ -69,7 +69,14 @@ export const LIVE_PRESENCE_CSS = `
   font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
 }
+:where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-live-presence {
+  right: 312px;
+}
 @media (max-width: 980px) {
+  .aw-live-presence {
+    top: 64px;
+    right: 12px;
+  }
   :where(body:has(.aw-oneill-pill:not([hidden]))) .aw-live-presence,
   :where(body:has(.aw-first-light:not([hidden]))) .aw-live-presence {
     top: 108px;
@@ -160,10 +167,11 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   outline-offset: 2px;
 }
 .aw-live-presence__drawer {
+  box-sizing: border-box;
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  width: min(336px, calc(100vw - 24px));
+  width: min(296px, calc(100vw - 24px));
   max-height: calc(100vh - 180px);
   overflow-y: auto;
   padding: 10px 12px;
@@ -173,6 +181,9 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   background-color: #0d1422;
   color: #f3f7ff;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
+}
+:where(body:has(.aw-p-perf-hud:not([hidden]))) .aw-live-presence__drawer {
+  right: 118px;
 }
 .aw-live-presence__drawer[hidden] {
   display: none;
@@ -285,11 +296,6 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   .aw-live-presence,
   .aw-live-presence__drawer,
   .aw-live-presence__row,
-  .aw-live-presence__btn,
-  .aw-live-presence__btn:hover,
-  .aw-live-presence__btn[aria-pressed="true"],
-  .aw-live-presence__btn--primary,
-  .aw-live-presence__btn--primary:hover,
   .aw-live-presence__badge,
   .aw-live-presence__badge--agent,
   .aw-live-presence__badge--human {
@@ -299,13 +305,22 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
     background-color: Canvas;
     color: CanvasText;
   }
+  .aw-live-presence__btn,
+  .aw-live-presence__btn:hover {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    background-color: ButtonFace;
+    color: ButtonText;
+  }
   .aw-live-presence__btn[aria-pressed="true"],
   .aw-live-presence__btn--primary,
   .aw-live-presence__btn--primary:hover {
+    forced-color-adjust: auto;
+    border: 1px solid Highlight;
     background: Highlight;
     background-color: Highlight;
     color: HighlightText;
-    border-color: Highlight;
   }
   .aw-live-presence__health {
     border-left-color: ButtonText;
@@ -900,14 +915,45 @@ export function attachLivePresence(
     renderPill(client.status());
   }
 
+  const isCleanViewActive = (): boolean => {
+    if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+    try {
+      if (doc?.querySelector?.('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      // Ignore stub doc errors.
+    }
+    return false;
+  };
+
   const onCaptureKeyDown = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !rosterOpen) return;
     const ke = ev as KeyboardEvent;
-    if (rosterOpen && (ke.code === 'Escape' || ke.key === 'Escape')) {
-      ke.preventDefault?.();
-      ke.stopPropagation?.();
-      rosterOpen = false;
-      renderDrawer(client.status());
+    if (
+      ke.defaultPrevented ||
+      ke.repeat ||
+      ke.isComposing ||
+      ke.keyCode === 229 ||
+      ke.altKey ||
+      ke.shiftKey ||
+      ke.ctrlKey ||
+      ke.metaKey
+    ) {
+      return;
+    }
+    if (ke.code !== 'Escape' && ke.key !== 'Escape') return;
+    if (hasOpenModalDialog(doc)) return;
+    try {
+      if (doc?.querySelector?.('dialog[open], [aria-modal="true"]:not([hidden])') != null) {
+        return;
+      }
+    } catch {
+      // Ignore stub doc errors.
+    }
+    ke.preventDefault?.();
+    ke.stopPropagation?.();
+    rosterOpen = false;
+    renderDrawer(client.status());
+    if (!isCleanViewActive()) {
       rosterBtn?.focus?.();
     }
   };

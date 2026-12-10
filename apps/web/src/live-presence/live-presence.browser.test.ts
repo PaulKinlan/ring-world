@@ -82,7 +82,22 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     const navigated: string[] = [];
     const now = 50_000;
 
-    // Mount surrounding top-center & bottom HUD landmarks to prove 0 px overlap at 1440x900.
+    // Mount surrounding top-right (`Share | Saved` + `PERFORMANCE` `.aw-p-perf-hud`),
+    // top-center (`.aw-oneill-pill`), and bottom (`.aw-p-audio-captions`) landmarks to prove
+    // 0 px overlap for BOTH collapsed pill and expanded drawer at 1440x900 (`#4530`).
+    const shareSaved = document.createElement('div');
+    shareSaved.className = 'aw-share-saved-stub';
+    shareSaved.style.cssText = 'position:fixed;top:12px;right:12px;width:152px;height:32px;';
+    document.body.appendChild(shareSaved);
+    extras.push(shareSaved);
+
+    const perfHud = document.createElement('section');
+    perfHud.className = 'aw-panel aw-p-perf-hud';
+    perfHud.style.cssText = 'position:fixed;top:56px;right:12px;width:270px;height:220px;';
+    perfHud.textContent = 'PERFORMANCE';
+    document.body.appendChild(perfHud);
+    extras.push(perfHud);
+
     const oneillPill = document.createElement('div');
     oneillPill.className = 'aw-oneill-pill';
     oneillPill.style.cssText =
@@ -204,8 +219,18 @@ describe('live-presence M4 Chromium (1440x900)', () => {
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     }
 
-    // 0 px overlap between pill/drawer and top-center / bottom HUD landmarks at 1440x900.
+    // 0 px overlap between pill/drawer and Share|Saved, PERFORMANCE (.aw-p-perf-hud),
+    // top-center .aw-oneill-pill, and bottom .aw-p-audio-captions at 1440x900 (#4530).
     if (pill && drawer) {
+      expect(rectsOverlap(pill.getBoundingClientRect(), shareSaved.getBoundingClientRect())).toBe(
+        false,
+      );
+      expect(rectsOverlap(pill.getBoundingClientRect(), perfHud.getBoundingClientRect())).toBe(
+        false,
+      );
+      expect(rectsOverlap(drawer.getBoundingClientRect(), perfHud.getBoundingClientRect())).toBe(
+        false,
+      );
       expect(rectsOverlap(pill.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(
         false,
       );
@@ -236,7 +261,23 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     expect(navigated[0]).toMatch(/^\/r\/amber-hollow\?/);
     expect(navigated[0]).toContain('gen=volcanic-caldera-v1');
 
-    // Capture-phase Escape closes roster drawer cleanly.
+    // Capture-phase Escape yields when another modal `<dialog open>` is above the drawer (#4534).
+    const modal = document.createElement('dialog');
+    modal.setAttribute('open', '');
+    document.body.appendChild(modal);
+    extras.push(modal);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(drawer?.hidden).toBe(false);
+    modal.remove();
+
+    // Capture-phase Escape closes roster drawer cleanly once no modal is open.
     window.dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'Escape',
