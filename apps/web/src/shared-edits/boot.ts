@@ -15,17 +15,21 @@ import {
   classifySharedEditAuthor,
   classifySharedEditCategory,
   filterSharedEditEntries,
+  formatSharedWorldSyncLine,
   isSharedEditsCleanViewActive,
   isSharedWorldPathname,
+  parseSharedWorldSyncFeedback,
   SHARED_EDITS_DELTA_EVENT,
   SHARED_EDITS_OP_EVENT,
   SHARED_EDITS_STATUS_EVENT,
   SHARED_EDITS_TOGGLE_KEY,
+  SHARED_WORLD_SYNC_EVENT_NAME,
   type SharedEditActivityFilter,
   type SharedEditCategoryFilter,
   type SharedEditDeltaEventDetail,
   type SharedEditOpInput,
   type SharedEditsStatus,
+  type SharedWorldSyncFeedback,
   shouldHandleSharedEditsEscape,
   shouldToggleSharedEditsHud,
 } from './types.ts';
@@ -68,6 +72,7 @@ export const SHARED_EDITS_HUD_CSS = `
   top: 196px;
 }
 .aw-clean .aw-se-root,
+body.aw-clean .aw-se-root,
 body:has(.aw-ui.aw-clean) .aw-se-root {
   display: none;
 }
@@ -87,7 +92,7 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   align-items: center;
   gap: 6px;
 }
-.aw-se-pill:hover {
+.aw-se-pill:hover:not(:disabled) {
   background: rgba(20, 30, 44, 0.96);
   border-color: rgba(186, 230, 253, 0.65);
 }
@@ -136,6 +141,23 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   color: #e2e8f0;
   font-variant-numeric: tabular-nums;
 }
+.aw-se-sync-status {
+  font-size: 11px;
+  color: #e2e8f0;
+  background: #0b1424;
+  border: 1px solid rgba(125, 211, 252, 0.35);
+  border-radius: 7px;
+  padding: 5px 8px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.aw-se-sync-status[data-sync-alert="1"] {
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+}
+.aw-se-sync-status[hidden] {
+  display: none;
+}
 .aw-se-notice {
   font-size: 12px;
   color: #fde68a;
@@ -159,7 +181,7 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   cursor: pointer;
   min-height: 30px;
 }
-.aw-se-btn:hover {
+.aw-se-btn:hover:not(:disabled) {
   background: rgba(51, 65, 85, 0.95);
 }
 .aw-se-btn[aria-pressed="true"] {
@@ -171,9 +193,16 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   border-color: #7dd3fc;
   color: #f8fafc;
 }
-.aw-se-copy-btn:hover {
+.aw-se-copy-btn:hover:not(:disabled) {
   background: #0369a1;
   border-color: #bae6fd;
+}
+.aw-se-pill:disabled,
+.aw-se-btn:disabled,
+.aw-se-copy-btn:disabled,
+.aw-se-filter-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .aw-se-copy-status {
   font-size: 11px;
@@ -231,6 +260,10 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   font-weight: 600;
   cursor: pointer;
   min-height: 26px;
+}
+.aw-se-filter-btn:hover:not(:disabled) {
+  background: #1e293b;
+  border-color: rgba(186, 230, 253, 0.65);
 }
 .aw-se-filter-btn:focus-visible {
   outline: 2px solid #38bdf8;
@@ -303,6 +336,8 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
 }
 @media (forced-colors: active) {
   .aw-se-drawer,
+  .aw-se-sync-status,
+  .aw-se-sync-status[data-sync-alert="1"],
   .aw-se-author-badge,
   .aw-se-author-badge--agent,
   .aw-se-author-badge--human {
@@ -320,21 +355,31 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
     color: CanvasText;
   }
   .aw-se-pill,
-  .aw-se-pill:hover,
+  .aw-se-pill:hover:not(:disabled),
   .aw-se-pill:focus-visible,
   .aw-se-btn,
-  .aw-se-btn:hover,
+  .aw-se-btn:hover:not(:disabled),
   .aw-se-btn:focus-visible,
   .aw-se-copy-btn,
-  .aw-se-copy-btn:hover,
+  .aw-se-copy-btn:hover:not(:disabled),
   .aw-se-copy-btn:focus-visible,
   .aw-se-filter-btn,
-  .aw-se-filter-btn:hover,
+  .aw-se-filter-btn:hover:not(:disabled),
   .aw-se-filter-btn:focus-visible {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
+  }
+  .aw-se-pill:disabled,
+  .aw-se-btn:disabled,
+  .aw-se-copy-btn:disabled,
+  .aw-se-filter-btn:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border: 1px solid GrayText;
+    opacity: 1;
   }
   .aw-se-search,
   .aw-se-search:focus-visible {
@@ -348,9 +393,9 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
     opacity: 1;
   }
   .aw-se-btn[aria-pressed="true"],
-  .aw-se-btn[aria-pressed="true"]:hover,
+  .aw-se-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-se-filter-btn[aria-pressed="true"],
-  .aw-se-filter-btn[aria-pressed="true"]:hover {
+  .aw-se-filter-btn[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -428,6 +473,7 @@ export interface SharedEditsController {
   setSearchQuery(query: string): void;
   getSummaryText(): string;
   copySummary(): Promise<boolean>;
+  getSyncFeedback(): SharedWorldSyncFeedback | null;
   submitEdit(input: SharedEditOpInput): SubmitEditClientResult;
   status(): SharedEditsStatus;
   stop(): void;
@@ -469,11 +515,17 @@ export function attachSharedEdits(
   let activeFilter: SharedEditActivityFilter = 'all';
   let activeCategory: SharedEditCategoryFilter = 'all';
   let searchQuery = '';
+  let syncFeedback: SharedWorldSyncFeedback | null = null;
+  let syncNoticeText: string | null = null;
+  let lastHandoffCount = 0;
+  let lastSyncRollbackCount = 0;
+  const seenSyncEvents = new WeakSet<Event>();
 
   let pillBtn: HTMLButtonElement | null = null;
   let drawerEl: HTMLDivElement | null = null;
   let modeMetaEl: HTMLDivElement | null = null;
   let countsEl: HTMLDivElement | null = null;
+  let syncStatusEl: HTMLDivElement | null = null;
   let noticeEl: HTMLDivElement | null = null;
   let copyStatusEl: HTMLDivElement | null = null;
   let searchInputEl: HTMLInputElement | null = null;
@@ -575,6 +627,27 @@ export function attachSharedEdits(
     }
   };
 
+  const renderSyncFeedback = (): void => {
+    if (stopped || !syncStatusEl) return;
+    if (!syncFeedback) {
+      syncStatusEl.hidden = true;
+      syncStatusEl.textContent = '';
+      syncStatusEl.removeAttribute?.('data-sync-alert');
+      return;
+    }
+    syncStatusEl.hidden = false;
+    syncStatusEl.textContent = formatSharedWorldSyncLine(syncFeedback);
+    const hasAlert =
+      Math.max(syncFeedback.rejectedCount, syncFeedback.evictedCount) > 0 ||
+      !syncFeedback.online ||
+      syncFeedback.lastError !== null;
+    if (hasAlert) {
+      syncStatusEl.setAttribute('data-sync-alert', '1');
+    } else {
+      syncStatusEl.removeAttribute?.('data-sync-alert');
+    }
+  };
+
   const renderHud = (st: SharedEditsStatus): void => {
     if (stopped || !pillBtn || !modeMetaEl || !countsEl || !noticeEl || !hideAgentsBtn) return;
     const badge = !st.sharedMode
@@ -591,7 +664,8 @@ export function attachSharedEdits(
       ? `Shared /w/ sync (${st.online ? 'online' : 'offline'}) · ${chunkLabel}`
       : `Untouched /r/ (zero network) · ${chunkLabel}`;
     countsEl.textContent = `Pending: ${st.pendingCount} · Synced: ${st.syncedCount} · Rolled back: ${st.rolledBackCount}`;
-    noticeEl.textContent = st.lastNotice ?? '';
+    renderSyncFeedback();
+    noticeEl.textContent = st.lastNotice ?? syncNoticeText ?? '';
     hideAgentsBtn.setAttribute('aria-pressed', String(st.hideAgents));
     hideAgentsBtn.textContent = st.hideAgents ? 'AI Edits: Hidden' : 'Hide AI Edits';
     renderActivityFeed();
@@ -603,6 +677,7 @@ export function attachSharedEdits(
     circumferenceM: app.spec?.circumferenceM ?? 262_144,
     ends: app.spec?.ends,
     bands: app.spec?.bands,
+    generator: app.spec?.generator,
     authorId: opts.authorId,
     sharedMode,
     fetchFn: opts.fetchFn,
@@ -777,6 +852,13 @@ export function attachSharedEdits(
     countsEl = doc.createElement('div');
     countsEl.className = 'aw-se-counts';
 
+    syncStatusEl = doc.createElement('div');
+    syncStatusEl.className = 'aw-se-sync-status';
+    syncStatusEl.setAttribute('role', 'status');
+    syncStatusEl.setAttribute('aria-live', 'polite');
+    syncStatusEl.setAttribute('data-se-sync-status', '1');
+    syncStatusEl.hidden = true;
+
     noticeEl = doc.createElement('div');
     noticeEl.className = 'aw-se-notice';
     noticeEl.setAttribute('aria-live', 'polite');
@@ -922,6 +1004,7 @@ export function attachSharedEdits(
     drawerEl.appendChild(head);
     drawerEl.appendChild(modeMetaEl);
     drawerEl.appendChild(countsEl);
+    drawerEl.appendChild(syncStatusEl);
     drawerEl.appendChild(noticeEl);
     drawerEl.appendChild(actions);
     drawerEl.appendChild(copyStatusEl);
@@ -977,6 +1060,41 @@ export function attachSharedEdits(
   };
   doc?.addEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent);
 
+  const onSharedWorldSync = (ev: Event): void => {
+    if (stopped || !ev || seenSyncEvents.has(ev)) return;
+    seenSyncEvents.add(ev);
+    const detail = (ev as CustomEvent<unknown> | undefined)?.detail;
+    const parsed = parseSharedWorldSyncFeedback(detail);
+    if (!parsed) return;
+    const prevHandoffs = lastHandoffCount;
+    const prevRollbacks = lastSyncRollbackCount;
+    // Queue evictions increment both `evictedCount` and `rejectedCount` on the shared-world client.
+    const nextRollbacks = Math.max(parsed.rejectedCount, parsed.evictedCount);
+    syncFeedback = parsed;
+    lastHandoffCount = parsed.handoffCount;
+    lastSyncRollbackCount = nextRollbacks;
+    if (nextRollbacks > prevRollbacks) {
+      const delta = nextRollbacks - prevRollbacks;
+      syncNoticeText =
+        parsed.lastError ??
+        `Sync rolled back ${delta} optimistic ${delta === 1 ? 'edit' : 'edits'} (rejected: ${parsed.rejectedCount}, evicted: ${parsed.evictedCount}).`;
+    } else if (parsed.handoffCount > prevHandoffs) {
+      const rLabel = parsed.region
+        ? `region (${parsed.region.rs}, ${parsed.region.ru})`
+        : 'next region';
+      syncNoticeText = `Region handoff #${parsed.handoffCount} -> ${rLabel} (${parsed.activeRegions} active).`;
+    } else if (!parsed.online) {
+      syncNoticeText = 'Shared world offline — edits will retry when reconnected.';
+    }
+    renderSyncFeedback();
+    if (noticeEl && !client.status().lastNotice && syncNoticeText) {
+      noticeEl.textContent = syncNoticeText;
+    }
+  };
+  // Passive doc -> win listener deduplicated by WeakSet<Event> so bubbled events never double-apply.
+  doc?.addEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync, { passive: true });
+  win?.addEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync, { passive: true });
+
   const offRing = app.onRingChange?.((next) => {
     if (stopped) return;
     const nextPath =
@@ -985,12 +1103,20 @@ export function attachSharedEdits(
         : typeof win?.location?.pathname === 'string'
           ? win.location.pathname
           : '/r/';
+    syncFeedback = null;
+    syncNoticeText = null;
+    lastHandoffCount = 0;
+    lastSyncRollbackCount = 0;
     client.setRing(
       next.spec?.name ?? '',
       next.spec?.circumferenceM ?? 262_144,
       isSharedWorldPathname(nextPath),
-      { ends: next.spec?.ends, bands: next.spec?.bands },
+      { ends: next.spec?.ends, bands: next.spec?.bands, generator: next.spec?.generator },
     );
+    renderSyncFeedback();
+    if (noticeEl && !client.status().lastNotice) {
+      noticeEl.textContent = '';
+    }
     if (next.spawn) client.setPosition(next.spawn);
   });
 
@@ -1011,6 +1137,7 @@ export function attachSharedEdits(
     setSearchQuery,
     getSummaryText,
     copySummary,
+    getSyncFeedback: () => syncFeedback,
     submitEdit: (input) => client.submitEdit(input),
     status: () => client.status(),
     stop(): void {
@@ -1019,9 +1146,15 @@ export function attachSharedEdits(
       drawerOpen = false;
       activeCategory = 'all';
       searchQuery = '';
+      syncFeedback = null;
+      syncNoticeText = null;
+      lastHandoffCount = 0;
+      lastSyncRollbackCount = 0;
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent));
+      safeCall(() => doc?.removeEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync));
+      safeCall(() => win?.removeEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync));
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());
       rootEl = null;
@@ -1029,6 +1162,7 @@ export function attachSharedEdits(
       drawerEl = null;
       modeMetaEl = null;
       countsEl = null;
+      syncStatusEl = null;
       noticeEl = null;
       copyStatusEl = null;
       searchInputEl = null;

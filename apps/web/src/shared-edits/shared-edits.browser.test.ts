@@ -342,7 +342,75 @@ describe('shared-edits HUD (browser)', () => {
     });
     expect(copyText.mock.calls[0]?.[0]).toContain('1 Pins · 1 Notes · 1 Routes');
 
-    // Forced Colors Mode CSSOM covers (0,2,0) :hover/:focus-visible, ButtonFace/Highlight/GrayText.
+    // Live /w/ region-handoff & rollback telemetry surfaces cleanly inside .aw-se-drawer with WCAG 2.2 AA contrast
+    const syncStatusEl = drawer?.querySelector<HTMLElement>('[data-se-sync-status="1"]');
+    expect(syncStatusEl?.hidden).toBe(true);
+    document.dispatchEvent(
+      new CustomEvent('arcward:shared-world-sync', {
+        bubbles: true,
+        detail: {
+          active: true,
+          sharedMode: true,
+          ringKey: 'amber-hollow',
+          region: { rs: 3, ru: -1 },
+          activeRegions: [
+            { rs: 2, ru: -1 },
+            { rs: 3, ru: -1 },
+          ],
+          handoffCount: 1,
+          retryCount: 0,
+          rejectedCount: 0,
+          evictedCount: 0,
+          online: true,
+          lastError: null,
+        },
+      }),
+    );
+    expect(syncStatusEl?.hidden).toBe(false);
+    expect(syncStatusEl?.textContent).toContain('Region (3, -1)');
+    expect(syncStatusEl?.textContent).toContain('2 active');
+    expect(syncStatusEl?.textContent).toContain('1 handoff');
+    expect(drawer?.querySelector('.aw-se-notice')?.textContent).toContain(
+      'Region handoff #1 -> region (3, -1)',
+    );
+    if (syncStatusEl) {
+      const syncSt = getComputedStyle(syncStatusEl);
+      expect(contrastRatio(syncSt.color, syncSt.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    document.dispatchEvent(
+      new CustomEvent('arcward:shared-world-sync', {
+        bubbles: true,
+        detail: {
+          active: true,
+          sharedMode: true,
+          ringKey: 'amber-hollow',
+          region: { rs: 3, ru: -1 },
+          activeRegions: [
+            { rs: 2, ru: -1 },
+            { rs: 3, ru: -1 },
+          ],
+          handoffCount: 1,
+          retryCount: 1,
+          rejectedCount: 1,
+          evictedCount: 1,
+          online: true,
+          lastError: null,
+        },
+      }),
+    );
+    expect(syncStatusEl?.getAttribute('data-sync-alert')).toBe('1');
+    expect(syncStatusEl?.textContent).toContain('1 rollback');
+    expect(syncStatusEl?.textContent).not.toContain('2 rollbacks');
+    expect(drawer?.querySelector('.aw-se-notice')?.textContent).toContain(
+      'Sync rolled back 1 optimistic edit',
+    );
+    if (syncStatusEl) {
+      const alertSt = getComputedStyle(syncStatusEl);
+      expect(contrastRatio(alertSt.color, alertSt.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Forced Colors Mode CSSOM covers (0,2,0) :hover:not(:disabled)/:disabled/:focus-visible, ButtonFace/Highlight/GrayText.
     const seStyle = document.querySelector<HTMLStyleElement>('style[data-aw-shared-edits-style]');
     expect(seStyle?.sheet).not.toBeNull();
     const fcRule = Array.from(seStyle?.sheet?.cssRules ?? []).find(
@@ -355,21 +423,23 @@ describe('shared-edits HUD (browser)', () => {
     expect(fcCss).toContain('.aw-se-btn:hover');
     expect(fcCss).toContain('.aw-se-copy-btn:hover');
     expect(fcCss).toContain('.aw-se-filter-btn:hover');
+    expect(fcCss).toContain('.aw-se-btn:disabled');
     expect(fcCss).toContain(':focus-visible');
     expect(fcCss).toContain('buttonface');
     expect(fcCss).toContain('buttontext');
     expect(fcCss).toContain('highlight');
     expect(fcCss).toContain('graytext');
+    expect(fcCss).not.toContain('!important');
 
     // Clean teardown removes root & ref-counted <style>
     ctrl.stop();
     expect(document.querySelector('[data-panel="shared-edits"]')).toBeNull();
     expect(document.querySelector('style[data-aw-shared-edits-style]')).toBeNull();
 
-    // O'Neill Option B cylinder blocks placement on glass Window Strip and announces via aria-live
+    // O'Neill Option B cylinder blocks placement on glass Window Strip (even 6 & odd 3) and announces via aria-live
     const cylApp = makeFakeApp();
     (cylApp.spec as { ends?: 'caps'; bands?: number; circumferenceM: number }).ends = 'caps';
-    (cylApp.spec as { ends?: 'caps'; bands?: number; circumferenceM: number }).bands = 6;
+    (cylApp.spec as { ends?: 'caps'; bands?: number; circumferenceM: number }).bands = 3;
     (cylApp.spec as { ends?: 'caps'; bands?: number; circumferenceM: number }).circumferenceM =
       20_480;
     const cylCtrl = attachSharedEdits(cylApp, {
