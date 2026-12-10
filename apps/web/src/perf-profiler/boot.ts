@@ -4,7 +4,12 @@
 import type { ObsRecord } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import {
   buildSparklinePoints,
   FrameProfilerRing,
@@ -153,12 +158,46 @@ body:has(.aw-ui.aw-clean) .aw-pp-root,
   min-height: 14px;
 }
 @media (forced-colors: active) {
-  .aw-pp-pill,
   .aw-pp-card,
-  .aw-pp-btn {
-    border-color: ButtonText;
+  .aw-pp-spark,
+  .aw-pp-bar-track {
+    border-color: CanvasText;
     background: Canvas;
     color: CanvasText;
+    box-shadow: none;
+  }
+  .aw-pp-title,
+  .aw-pp-stats,
+  .aw-pp-pass-row,
+  .aw-pp-status {
+    color: CanvasText;
+  }
+  .aw-pp-pill,
+  .aw-pp-pill:hover,
+  .aw-pp-pill:focus-visible,
+  .aw-pp-btn,
+  .aw-pp-btn:hover,
+  .aw-pp-btn:focus-visible {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-pp-pill[aria-expanded="true"],
+  .aw-pp-pill[aria-expanded="true"]:hover,
+  .aw-pp-pill[aria-expanded="true"]:focus-visible {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-pp-pill:focus-visible,
+  .aw-pp-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .aw-pp-bar-fill,
+  .aw-pp-bar-fill[data-warn="true"] {
+    background: Highlight;
+    forced-color-adjust: none;
   }
 }
 `;
@@ -185,20 +224,12 @@ function acquireStyle(doc: Document): () => void {
   };
 }
 
-function isCleanViewActive(doc: Document): boolean {
-  try {
-    return doc.querySelector('.aw-ui.aw-clean') !== null;
-  } catch {
-    return false;
-  }
-}
-
-/** Guards `Alt+Shift+O` against IME, repeats, wrong modifiers, editable targets, modals, and Clean View. */
+/** Guards `Alt+Shift+O` against IME (`isComposing`/`keyCode === 229`), repeats, wrong modifiers, editable targets/composedPath/activeElement, open modals (`dialog[open]`/`[aria-modal="true"]:not([hidden])`), and Clean View (`html.aw-clean`/`.aw-ui.aw-clean`). */
 export function shouldIgnorePerfProfilerHotkey(ev: KeyboardEvent, doc: Document): boolean {
-  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing) return true;
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return true;
   if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return true;
   if (ev.code !== PERF_PROFILER_HOTKEY_CODE) return true;
-  if (hasOpenModalDialog(doc) || isEditableKeyTarget(ev.target)) return true;
+  if (hasOpenModalDialog(doc) || isEditableKeyTarget(ev, doc)) return true;
   if (isCleanViewActive(doc)) return true;
   return false;
 }
@@ -431,7 +462,10 @@ export function attachPerfProfiler(
   };
 
   pill.addEventListener('click', () => setOpen(!open));
-  closeBtn.addEventListener('click', () => setOpen(false));
+  closeBtn.addEventListener('click', () => {
+    setOpen(false);
+    if (!isCleanViewActive(doc)) pill.focus?.();
+  });
   resetBtn.addEventListener('click', () => {
     ring.reset();
     statusLine.textContent = 'Profiler ring cleared.';
@@ -454,6 +488,7 @@ export function attachPerfProfiler(
   const onRootKeyDown = (ev: Event) => {
     const ke = ev as KeyboardEvent;
     if (
+      ke.key === 'Escape' ||
       ke.code === 'Escape' ||
       (ke.altKey && ke.shiftKey && ke.code === PERF_PROFILER_HOTKEY_CODE)
     ) {
@@ -463,14 +498,15 @@ export function attachPerfProfiler(
   };
   root.addEventListener('keydown', onRootKeyDown);
 
-  // Capture-phase keydown handler so Escape closes cleanly even if input capture calls preventDefault().
+  // Capture-phase keydown handler so Escape closes cleanly without stealing from modals/IME/editable fields.
   const onWinKeyDown = (ev: Event) => {
     if (stopped) return;
     const ke = ev as KeyboardEvent;
-    if (ke.code === 'Escape' && open) {
+    if (open && shouldHandlePanelEscape(ke, doc)) {
       ke.preventDefault?.();
+      ke.stopPropagation?.();
       setOpen(false);
-      pill.focus?.();
+      if (!isCleanViewActive(doc)) pill.focus?.();
       return;
     }
     if (shouldIgnorePerfProfilerHotkey(ke, doc)) return;
