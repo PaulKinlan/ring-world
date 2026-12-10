@@ -4,6 +4,9 @@
 // eclipse modulation, `a11y-settings` mono/gain mix, WCAG 2.2 AA directional captions, and
 // a lightweight status/mute hook (`window.__arcwardAudioDirector` + `Alt+Shift+D`).
 import {
+  type AlpineGlacierHandle,
+  type AlpineGlacierSample,
+  type AlpineGlacierTargets,
   type AmbientMusicController,
   type AudioDirector,
   type BeaconChimeParams,
@@ -15,6 +18,9 @@ import {
   type CylinderResonanceSample,
   type CylinderResonanceTargets,
   createAmbientMusicController,
+  type DesertCanyonHandle,
+  type DesertCanyonSample,
+  type DesertCanyonTargets,
   getSharedAudioDirector,
   type HabitatAcousticProfile,
   type HabitatAcousticsHandle,
@@ -23,18 +29,22 @@ import {
   type MusicBloomKind,
   type MusicCaptionEvent,
   type PrecipitationKind,
+  type StartAlpineGlacierOptions,
   type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
   type StartCylinderResonanceOptions,
+  type StartDesertCanyonOptions,
   type StartHabitatAcousticsOptions,
   type StartStormFrontAudioOptions,
   type StartTraversalAudioOptions,
   type StartVolcanicGeothermalOptions,
   type StartWaterAcousticsOptions,
   type StormFrontAudioHandle,
+  startAlpineGlacier,
   startBeaconChimes,
   startBiomeAmbience,
   startCylinderResonance,
+  startDesertCanyon,
   startHabitatAcoustics,
   startStormFrontAudio,
   startTraversalAudio,
@@ -73,6 +83,8 @@ import {
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
+  AUDIO_DIRECTOR_DESERT_BASE_GAIN,
+  AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
@@ -87,9 +99,11 @@ import {
   type AudioDirectorStatus,
   acousticCueToCaptionDetail,
   type BeaconLandmarkCandidate,
+  buildAlpineGlacierSample,
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
   buildCylinderResonanceSample,
+  buildDesertCanyonSample,
   buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
   clamp01,
@@ -102,6 +116,8 @@ import {
   resolveAudioDirectorBeaconStatus,
   resolveAudioDirectorBiomeStatus,
   resolveAudioDirectorCylinderStatus,
+  resolveAudioDirectorDesertStatus,
+  resolveAudioDirectorGlacierStatus,
   resolveAudioDirectorVolcanicStatus,
   resolveAudioDirectorWaterStatus,
   resolveTraversalSurfaceForPose,
@@ -233,6 +249,22 @@ export interface AttachAudioDirectorOptions {
         destination: AudioNode | null,
         options: StartVolcanicGeothermalOptions,
       ) => VolcanicGeothermalHandle)
+    | null;
+  /** Optional injected `startAlpineGlacier` factory (defaults to `@arcward/audio` `startAlpineGlacier`). */
+  readonly startGlacier?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartAlpineGlacierOptions,
+      ) => AlpineGlacierHandle)
+    | null;
+  /** Optional injected `startDesertCanyon` factory (defaults to `@arcward/audio` `startDesertCanyon`). */
+  readonly startDesert?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartDesertCanyonOptions,
+      ) => DesertCanyonHandle)
     | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
@@ -371,6 +403,12 @@ export function attachAudioDirector(
   let volcanicHandle: VolcanicGeothermalHandle | null = null;
   let volcanicActive = false;
   let lastVolcanicTargets: VolcanicGeothermalTargets | null = null;
+  let glacierHandle: AlpineGlacierHandle | null = null;
+  let glacierActive = false;
+  let lastGlacierTargets: AlpineGlacierTargets | null = null;
+  let desertHandle: DesertCanyonHandle | null = null;
+  let desertActive = false;
+  let lastDesertTargets: DesertCanyonTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -1154,6 +1192,170 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentGlacierSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): AlpineGlacierSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_GLACIER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    const effectiveWindMps =
+      stormWindMps > 0 ? stormWindMps : windIntensity * WIND_INTENSITY_FULL_MPS;
+    return buildAlpineGlacierSample({
+      spec: app.spec,
+      pos: lastPos,
+      altitudeM: lastHeightM,
+      groundH: lastGroundH,
+      windSpeedMps: effectiveWindMps,
+      daylight,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncGlacierParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !glacierHandle) return;
+    const sample = computeCurrentGlacierSample(prefs);
+    try {
+      lastGlacierTargets = glacierHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureGlacierStarted = (): void => {
+    if (disposed || glacierHandle || opts.startGlacier === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startGlacier === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startGlacier ?? startAlpineGlacier;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentGlacierSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      glacierHandle = created;
+      glacierActive = true;
+      lastGlacierTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (glacierHandle === created) {
+            glacierActive = true;
+            syncGlacierParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (glacierHandle === created) {
+            glacierHandle = null;
+            glacierActive = false;
+            lastGlacierTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      glacierHandle = null;
+      glacierActive = false;
+      lastGlacierTargets = null;
+    }
+  };
+
+  const computeCurrentDesertSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): DesertCanyonSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_DESERT_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    const effectiveWindMps =
+      stormWindMps > 0 ? stormWindMps : windIntensity * WIND_INTENSITY_FULL_MPS;
+    return buildDesertCanyonSample({
+      spec: app.spec,
+      pos: lastPos,
+      altitudeM: lastHeightM,
+      groundH: lastGroundH,
+      windSpeedMps: effectiveWindMps,
+      daylight,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncDesertParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !desertHandle) return;
+    const sample = computeCurrentDesertSample(prefs);
+    try {
+      lastDesertTargets = desertHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureDesertStarted = (): void => {
+    if (disposed || desertHandle || opts.startDesert === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startDesert === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startDesert ?? startDesertCanyon;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentDesertSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      desertHandle = created;
+      desertActive = true;
+      lastDesertTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (desertHandle === created) {
+            desertActive = true;
+            syncDesertParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (desertHandle === created) {
+            desertHandle = null;
+            desertActive = false;
+            lastDesertTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      desertHandle = null;
+      desertActive = false;
+      lastDesertTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -1177,6 +1379,8 @@ export function attachAudioDirector(
     syncWaterParams(prefs);
     syncCylinderParams(prefs);
     syncVolcanicParams(prefs);
+    syncGlacierParams(prefs);
+    syncDesertParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -1241,6 +1445,16 @@ export function attachAudioDirector(
         computeCurrentVolcanicSample(),
         lastVolcanicTargets,
       ),
+      glacier: resolveAudioDirectorGlacierStatus(
+        glacierActive && !disposed,
+        computeCurrentGlacierSample(),
+        lastGlacierTargets,
+      ),
+      desert: resolveAudioDirectorDesertStatus(
+        desertActive && !disposed,
+        computeCurrentDesertSample(),
+        lastDesertTargets,
+      ),
     };
   };
 
@@ -1284,6 +1498,8 @@ export function attachAudioDirector(
     ensureWaterStarted();
     ensureCylinderStarted();
     ensureVolcanicStarted();
+    ensureGlacierStarted();
+    ensureDesertStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -1415,6 +1631,8 @@ export function attachAudioDirector(
       syncBiomeParams();
       syncWaterParams();
       syncVolcanicParams();
+      syncGlacierParams();
+      syncDesertParams();
     }
   };
 
@@ -1463,6 +1681,8 @@ export function attachAudioDirector(
       syncWaterParams();
       syncCylinderParams();
       syncVolcanicParams();
+      syncGlacierParams();
+      syncDesertParams();
       emitStatus();
     }
   };
@@ -1487,6 +1707,8 @@ export function attachAudioDirector(
       syncWaterParams();
       syncCylinderParams();
       syncVolcanicParams();
+      syncGlacierParams();
+      syncDesertParams();
       emitStatus();
     }
   };
@@ -1582,6 +1804,8 @@ export function attachAudioDirector(
         syncWaterParams();
         syncCylinderParams();
         syncVolcanicParams();
+        syncGlacierParams();
+        syncDesertParams();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
@@ -1589,10 +1813,14 @@ export function attachAudioDirector(
         syncWaterParams();
         syncCylinderParams();
         syncVolcanicParams();
+        syncGlacierParams();
+        syncDesertParams();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
         syncWaterParams();
         syncCylinderParams();
         syncVolcanicParams();
+        syncGlacierParams();
+        syncDesertParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -1825,6 +2053,24 @@ export function attachAudioDirector(
       }
       syncVolcanicParams();
     }
+    if (glacierHandle) {
+      lastGlacierTargets = null;
+      try {
+        glacierHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncGlacierParams();
+    }
+    if (desertHandle) {
+      lastDesertTargets = null;
+      try {
+        desertHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncDesertParams();
+    }
     emitStatus();
   });
 
@@ -1887,6 +2133,8 @@ export function attachAudioDirector(
     syncWaterParams();
     syncCylinderParams();
     syncVolcanicParams();
+    syncGlacierParams();
+    syncDesertParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -1964,6 +2212,12 @@ export function attachAudioDirector(
     },
     get volcanic(): VolcanicGeothermalHandle | null {
       return disposed ? null : volcanicHandle;
+    },
+    get glacier(): AlpineGlacierHandle | null {
+      return disposed ? null : glacierHandle;
+    },
+    get desert(): DesertCanyonHandle | null {
+      return disposed ? null : desertHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -2052,6 +2306,20 @@ export function attachAudioDirector(
         volcanicHandle = null;
         volcanicActive = false;
         lastVolcanicTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (glacierHandle) {
+        const toStop = glacierHandle;
+        glacierHandle = null;
+        glacierActive = false;
+        lastGlacierTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (desertHandle) {
+        const toStop = desertHandle;
+        desertHandle = null;
+        desertActive = false;
+        lastDesertTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
