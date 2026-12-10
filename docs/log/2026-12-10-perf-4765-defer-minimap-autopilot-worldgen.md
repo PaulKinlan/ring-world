@@ -46,4 +46,6 @@
 
 - `pnpm exec biome check --write` on all 15 touched/added files: clean (`38ms`).
 - `pnpm --filter @arcward/web typecheck` & targeted `--repeats 10` (`7/7` files, `17/17` tests x10, incl. `bundle-diet.test.ts` & `clean-view-coverage.test.ts`): passed.
-- Off-GPU `pnpm check --browser=none` and full `[chromium-slot]` `pnpm check`: recorded on PR.
+- Off-GPU `pnpm check --browser=none` (`abc7a4a37`, merged `ab51df7e8`): `19/19` repo checks + `@arcward/web` `typecheck`, `lint` (`984` files), `build`, `test:node` (`275/275` files / `1,554/1554` tests) passed in `82 s`.
+- Uncached full `[chromium-slot]` `pnpm check` (`87af93ead`, merged `ded72393c`): `19/19` repo checks (`19.4 s`), `@arcward/web:test:node` (`275/275` files / `1,557/1,557` tests), `@arcward/web:test:browser` (`chromium-isolated` `96/96` files / `257/257` tests in `130.03 s` + `vitest.copy.config.ts` `22/23` files / `72/74` tests with pre-existing `skeleton-shared.browser.test.ts` skip in `16.79 s`) — `pnpm check passed on 87af93ead in 192 s`.
+- Merged `origin/main` `9673b46ee` (`PR #4773` `@arcward/ui` lazy panels) and confirmed all 5 `stub-*.js` chunks remain `inHtml=false` (`15,656 B` raw / `7,500 B` gz combined; `bundle-diet.test.ts` `3/3` pass); final SHA `pnpm check` posted on PR.
