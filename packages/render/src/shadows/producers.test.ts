@@ -182,7 +182,7 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     expect(contactBodyWgsl).toContain('let s1 = s0 + sd;');
     expect(contactBodyWgsl).toContain('let bothInBounds =');
     expect(contactBodyWgsl).toContain('fn octUnnormContact(e: vec2<f32>) -> vec3<f32>');
-    expect(contactBodyWgsl).toContain('if (len2 > 1e-8 && dot(rawN, frame.sunDir.xyz) <= 0.0)');
+    expect(contactBodyWgsl).toContain('if (len2 > 1e-8 && !(dot(rawN, frame.sunDir.xyz) > 0.0))');
 
     // Convexity check: when s0 and s1 have positive w inside (0, w)^2, all t in [0.02, 1] stay in (0, 1)^2.
     let seed = 137;
@@ -309,7 +309,7 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     expect(f16Code).toContain('override CS_HAS_NR: bool = true;');
     expect(f16Code).toContain('override CS_SAME_DIMS: bool = false;');
     // Normal decode, terminator cull, depth reconstruction, and ray clip math stay strictly f32.
-    expect(f16Code).toContain('if (len2 > 1e-8 && dot(rawN, frame.sunDir.xyz) <= 0.0)');
+    expect(f16Code).toContain('if (len2 > 1e-8 && !(dot(rawN, frame.sunDir.xyz) > 0.0))');
     expect(f16Code).toContain('let clipStart = frame.viewProj * vec4<f32>(start, 1.0);');
 
     const modules: string[] = [];
