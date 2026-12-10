@@ -11,7 +11,7 @@ import {
 import { FOUNDATION_SHELL_MARGIN_M } from '../volume/foundation.ts';
 import { VOLUME_BAND_M } from '../volume/types.ts';
 import { type EntranceHit, sampleEntranceCylinderAt } from './entrances.ts';
-import { isOneillOptionBCaveWindow } from './profiles.ts';
+import { isCavePosInOneillWindow } from './profiles.ts';
 import {
   CAVE_MOD_CELL_M,
   CAVERN_CELL_M,
@@ -335,9 +335,7 @@ function resolveColumnState(ctx: RingContext, ts0: number, s: number, u: number)
   const nS = scratchTS[1];
 
   if (lastColCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
-    let sNormCol = (nTs0 + nS * INV_TILE_BASE) * ctx.invTilesAround0;
-    if (sNormCol >= 1) sNormCol = 0;
-    const inGlass = isOneillOptionBCaveWindow(ctx.spec, sNormCol);
+    const inGlass = isCavePosInOneillWindow(ctx.spec, nTs0, nS);
     const ent = inGlass ? null : sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
     lastColCtx = ctx;
     lastColCctx = cctx;

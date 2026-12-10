@@ -7,8 +7,11 @@ export {
 } from './entrances.ts';
 export {
   type GeneratorCaveProfile,
+  isCavePosInOneillWindow,
   isOneillOptionBCaveWindow,
+  ONEILL_CAVE_WINDOW_MARGIN_FRAC,
   optionBCaveWindowPairCount,
+  resolveCaveProfileForSpec,
   resolveGeneratorCaveProfile,
 } from './profiles.ts';
 export { applyCavesToDensity, caveSampleInto } from './sdf.ts';
