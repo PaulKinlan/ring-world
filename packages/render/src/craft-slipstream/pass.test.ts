@@ -5,17 +5,21 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import createCraftSlipstreamPass, {
+  buildCraftSlipstreamShaderWgsl,
   CRAFT_SLIPSTREAM_PASS_ORDER,
+  CRAFT_SLIPSTREAM_SHADER_F16_WGSL,
   CRAFT_SLIPSTREAM_SHADER_WGSL,
   type CraftSlipstreamPass,
   flag,
 } from './pass.ts';
 import {
+  CRAFT_SLIPSTREAM_MAX_HDR,
   CRAFT_SLIPSTREAM_STORAGE_FLOATS,
   CRAFT_SLIPSTREAM_UNIFORM_FLOATS,
   MAX_SLIPSTREAM_NODES,
   packCraftSlipstreamInto,
   SLIPSTREAM_ELEMENTS_PER_NODE,
+  safeSlipstreamDeltaS,
 } from './slipstream.ts';
 
 describe('CraftSlipstreamPass (Node unit)', () => {
@@ -99,8 +103,34 @@ describe('CraftSlipstreamPass (Node unit)', () => {
     );
     expect(seamRes).toEqual({ instances: SLIPSTREAM_ELEMENTS_PER_NODE, reason: 'ok' });
     expect(storage[0]).toBeCloseTo(35, 2);
+    expect(uniforms[1]).toBe(0); // reducedMotion freezes animTimeS to 0 for 0-byte upload dedup
     expect(uniforms[2]).toBe(1);
     expect(uniforms[3]).toBe(0);
+
+    // Non-quantised circumference & extreme ts0 never throw in safeSlipstreamDeltaS.
+    const nonQuantRing = { ...ring, circumferenceM: 20_106, radiusM: 3_200 };
+    expect(
+      safeSlipstreamDeltaS(
+        { ts0: 1e15, s: 20_096, u: 0, h: 55 },
+        { ts0: 1e15, s: 10, u: 0, h: 55 },
+        nonQuantRing.circumferenceM,
+      ),
+    ).toBeCloseTo(20, 3);
+    const outScratch = { instances: 0, reason: 'empty' as const };
+    const nonQuantRes = packCraftSlipstreamInto(
+      uniforms,
+      storage,
+      nodes,
+      nonQuantRing,
+      { ts0: 0, s: 20_096, u: 0, h: 55 },
+      { tier: 'ship', speedMps: 420, boostActive: true },
+      43_200,
+      true,
+      outScratch,
+    );
+    expect(nonQuantRes).toBe(outScratch);
+    expect(nonQuantRes.reason).toBe('ok');
+    expect(uniforms[1]).toBe(0);
 
     const many = Array.from({ length: MAX_SLIPSTREAM_NODES + 4 }, (_, i) => ({
       pos: { ts0: 0, s: i * 15, u: 0, h: 60 },
@@ -130,11 +160,19 @@ describe('CraftSlipstreamPass (Node unit)', () => {
 
   it('guards lifecycle, mid-init destroy cancellation, and WGSL cylinderCamRelPos + depthTex bindings', async () => {
     const pass = createCraftSlipstreamPass() as CraftSlipstreamPass;
-    expect(CRAFT_SLIPSTREAM_SHADER_WGSL).toContain('override CS_HW_DEPTH: bool = false;');
-    expect(CRAFT_SLIPSTREAM_SHADER_WGSL).toContain('cylinderCamRelPos(');
-    expect(CRAFT_SLIPSTREAM_SHADER_WGSL).toContain('textureLoad(depthTex');
-    expect(CRAFT_SLIPSTREAM_SHADER_WGSL).toContain('fn fs(');
-    expect(CRAFT_SLIPSTREAM_SHADER_WGSL).not.toContain('discard;');
+    expect(CRAFT_SLIPSTREAM_MAX_HDR).toBe(2.5);
+    expect(buildCraftSlipstreamShaderWgsl(false)).toBe(CRAFT_SLIPSTREAM_SHADER_WGSL);
+    expect(buildCraftSlipstreamShaderWgsl(true)).toBe(CRAFT_SLIPSTREAM_SHADER_F16_WGSL);
+    expect(CRAFT_SLIPSTREAM_SHADER_WGSL).not.toContain('enable f16;');
+    expect(CRAFT_SLIPSTREAM_SHADER_F16_WGSL).toContain('enable f16;');
+    for (const src of [CRAFT_SLIPSTREAM_SHADER_WGSL, CRAFT_SLIPSTREAM_SHADER_F16_WGSL]) {
+      expect(src).toContain('override CS_HW_DEPTH: bool = false;');
+      expect(src).toContain('fn clampCraftSlipstreamHdr(');
+      expect(src).toContain('cylinderCamRelPos(');
+      expect(src).toContain('textureLoad(depthTex');
+      expect(src).toContain('fn fs(');
+      expect(src).not.toContain('discard;');
+    }
 
     pass.encode({} as never);
     expect(pass.lastInstanceCount).toBe(0);
@@ -332,6 +370,64 @@ describe('CraftSlipstreamPass (Node unit)', () => {
     pass.encode({ ...baseCtx, colorView: {} as GPUTextureView, encoder: {} } as never);
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(writeMock).not.toHaveBeenCalled();
+
+    // Coalesced sharedColorPass works even when standalone ctx.encoder is undefined,
+    // and steady-state reducedMotion deduplicates BOTH uniform & storage uploads -> 0 bytes!
+    const sharedDraw = vi.fn();
+    const coalCtx = {
+      ...baseCtx,
+      encoder: undefined,
+      colorView: undefined,
+      sharedColorPass: {
+        encoder: {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: sharedDraw,
+        },
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    };
+    pass.setReducedMotion(true);
+    pass.encode(coalCtx as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = writeMock.mock.calls.length;
+    pass.encode({ ...coalCtx, timeS: 999.5 } as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeMock).toHaveBeenCalledTimes(writesAfterFirst);
     pass.destroy();
+
+    // shader-f16 pipeline compile failure falls back cleanly to f32 without leaking buffers.
+    let fbCode = '';
+    let fbDestroyed = 0;
+    const fbDevice = {
+      ...device,
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: (d: { code: string }) => {
+        fbCode = d.code;
+        return {};
+      },
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        if (fbCode.includes('enable f16;')) {
+          throw new Error('simulated f16 failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({
+        destroy: () => {
+          fbDestroyed++;
+        },
+      }),
+    } as unknown as GPUDevice;
+    const fbPass = createCraftSlipstreamPass() as CraftSlipstreamPass;
+    await fbPass.init(fbDevice, ring);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    fbPass.destroy();
+    expect(fbDestroyed).toBe(2);
   });
 });

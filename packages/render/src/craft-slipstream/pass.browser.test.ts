@@ -132,11 +132,17 @@ describe('CraftSlipstreamPass (WebGPU, ?flags=craft-slipstream)', () => {
     expect(pass.lastSkipReason).toBe('ok');
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(80);
 
-    // 4. Reduced motion freezes shimmer cleanly while keeping steady trails.
+    // 4. Reduced motion freezes shimmer cleanly while keeping steady trails & 0-byte upload dedup.
     pass.setReducedMotion(true);
     const reducedFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2 * SLIPSTREAM_ELEMENTS_PER_NODE);
     expect(sumRgb(reducedFrame.rgba)).toBeGreaterThan(80);
+    view.set({ timeS: 120.5 }, true);
+    const reducedFrame2 = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
+    expect(sumRgb(reducedFrame2.rgba)).toBe(sumRgb(reducedFrame.rgba));
+    view.set({ timeS: 6.2 }, true);
 
     // 5. Reversed-Z near occluder (depth = 0.99) occludes every slipstream ribbon cleanly.
     const occPass = createCraftSlipstreamPass() as CraftSlipstreamPass;

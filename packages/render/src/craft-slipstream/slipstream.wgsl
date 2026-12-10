@@ -7,6 +7,19 @@
 override CS_HW_DEPTH: bool = false;
 
 const CS_TWO_PI: f32 = 6.283185307179586;
+const CS_MAX_HDR: f32 = 2.5;
+
+// Metal-3-fast-math-safe ordered-comparison f32 hue-preserving HDR cap (maps NaN/neg -> 0, +Inf -> cap).
+fn clampCraftSlipstreamHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(CS_MAX_HDR, maxHdr, maxHdr >= 0.0 && maxHdr <= 64.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 65504.0), rgb.r >= 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 65504.0), rgb.g >= 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 65504.0), rgb.b >= 0.0);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
 
 struct SlipstreamUniforms {
   // x: active node count, y: timeS, z: reducedMotion (0 or 1), w: shimmerHz (<= 0.30 Hz)
@@ -190,13 +203,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
+  let colR = select(0.0, min(in.color.r, 64.0), in.color.r >= 0.0);
+  let colG = select(0.0, min(in.color.g, 64.0), in.color.g >= 0.0);
+  let colB = select(0.0, min(in.color.b, 64.0), in.color.b >= 0.0);
+  let safeCol = cs_vec3(cs_f(colR), cs_f(colG), cs_f(colB));
+
   if (in.mode > 0.5) {
     let r2 = dot(in.uv, in.uv);
     if (r2 >= 1.0 || r2 <= 0.16) {
       return vec4<f32>(0.0);
     }
-    let band = clamp(1.0 - abs(sqrt(r2) - 0.72) * 3.8, 0.0, 1.0);
-    return vec4<f32>(in.color * (band * band * band), 0.0);
+    let band = cs_f(clamp(1.0 - abs(sqrt(r2) - 0.72) * 3.8, 0.0, 1.0));
+    let rgb = clampCraftSlipstreamHdr(vec3<f32>(safeCol * (band * band * band)), CS_MAX_HDR);
+    return vec4<f32>(rgb, 0.0);
   }
 
   let u2 = in.uv.x * in.uv.x;
@@ -204,11 +223,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
   let v = in.uv.y;
-  let crossFall = (1.0 - u2) * (1.0 - u2);
+  let crossFall = cs_f((1.0 - u2) * (1.0 - u2));
   // Pre-inverted reciprocal smoothstep intervals avoiding per-fragment divisions on `0.08` and `0.75`.
   let t0 = clamp(v * 12.5, 0.0, 1.0);
-  let s0 = t0 * t0 * (3.0 - 2.0 * t0);
+  let s0 = cs_f(t0 * t0 * (3.0 - 2.0 * t0));
   let t1 = clamp((v - 0.25) * 1.3333334, 0.0, 1.0);
-  let s1 = 1.0 - t1 * t1 * (3.0 - 2.0 * t1);
-  return vec4<f32>(in.color * (crossFall * s0 * s1), 0.0);
+  let s1 = cs_f(1.0 - t1 * t1 * (3.0 - 2.0 * t1));
+  let rgb = clampCraftSlipstreamHdr(vec3<f32>(safeCol * (crossFall * s0 * s1)), CS_MAX_HDR);
+  return vec4<f32>(rgb, 0.0);
 }
