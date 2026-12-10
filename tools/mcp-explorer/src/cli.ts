@@ -55,6 +55,17 @@ import {
   type ScenicCircuitEnds,
   type ScenicCircuitMode,
 } from './v7.ts';
+import {
+  fetchLandmarkVista,
+  fetchTerrainProfile,
+  formatLandmarkVista,
+  formatTerrainProfile,
+  type LandmarkVistaEnds,
+  type LandmarkVistaFeature,
+  MAX_VISTA_COUNT,
+  MIN_VISTA_COUNT,
+  VISTA_FEATURES,
+} from './v8.ts';
 
 export type CliCommand =
   | 'explore'
@@ -68,7 +79,9 @@ export type CliCommand =
   | 'brief'
   | 'compare-live'
   | 'circuit'
-  | 'party';
+  | 'party'
+  | 'vista'
+  | 'profile';
 
 export interface CliConfig {
   readonly command: CliCommand;
@@ -87,10 +100,14 @@ export interface CliConfig {
   readonly stops?: number;
   readonly loop: boolean;
   readonly partySize?: number;
+  readonly vistaFeature?: LandmarkVistaFeature;
+  readonly vistaCount?: number;
+  readonly jumpRank?: number;
   readonly worldMode: 'private' | 'shared';
   readonly explicitWorldMode: boolean;
   readonly ends?: 'rim' | 'caps';
   readonly circuitEnds?: ScenicCircuitEnds;
+  readonly vistaEnds?: LandmarkVistaEnds;
   readonly bands?: number;
   readonly generator?: string;
   readonly generators?: readonly string[];
@@ -110,6 +127,7 @@ export interface CliConfig {
 
 const VALID_MODES = new Set(['walk', 'glide', 'flycycle', 'ship']);
 const VALID_CIRCUIT_MODES = new Set(['fly', 'soar', 'walk']);
+const VALID_VISTA_FEATURES = new Set<string>(VISTA_FEATURES);
 const VALID_FORMATS = new Set(['text', 'md', 'json']);
 const VALID_AUTHORS = new Set(['all', 'agent', 'human']);
 const SHORT_AGENT_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
@@ -129,6 +147,8 @@ Usage:
   node tools/mcp-explorer/src/cli.ts compare-live --url <endpoint> [--generators a,b,c] [--ring <name>] [--ends rim|caps] [--bands <n>] [--json]
   node tools/mcp-explorer/src/cli.ts circuit --url <endpoint> [--ring <name>] [--generator <id>] [--stops 3..6] [--mode fly|soar|walk] [--loop|--no-loop] [--ends open|rim|caps] [--bands <n>] [--json]
   node tools/mcp-explorer/src/cli.ts party --url <endpoint> [--ring <name>] [--party-size 1..8] [--goal <text>] [--json]
+  node tools/mcp-explorer/src/cli.ts vista --url <endpoint> [--ring <name>] [--generator <id>] [--feature peak|shoreline|valley|ridge|option-b-seam] [--count 1..5] [--ends open|rim|caps] [--bands <n>] [--jump [1..5]] [--json]
+  node tools/mcp-explorer/src/cli.ts profile --url <endpoint> --ring <name> [--json]
   node tools/mcp-explorer/src/cli.ts [explore options]
 
 Commands:
@@ -144,6 +164,8 @@ Commands:
   compare-live          Compare up to 6 world generators in 1 round-trip via compare_world_generators
   circuit               Plan a wrap-safe multi-waypoint scenic circuit via plan_scenic_circuit
   party                 Bootstrap a shared multi-agent party expedition (activity + plan_multi_agent_expedition)
+  vista                 Discover top scenic landmark vistas via find_landmark_vista (optional --jump)
+  profile               Fetch compact 12-slice elevation & Option B strip digest (arcward://world/<ring>/terrain-profile)
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
@@ -159,6 +181,9 @@ Options:
   --stops <n>           Number of scenic circuit stops (3..6, default: 4)
   --loop / --no-loop    Close scenic circuit back to Stop 1 (default: --loop)
   --party-size <n>      Number of explorers for party command (1..8, default: 2)
+  --feature <kind>      Vista feature for vista command: peak | shoreline | valley | ridge | option-b-seam
+  --count <n>           Number of scenic vistas to return (1..5, default: 3)
+  --jump [rank]         Jump/observe at chosen vista rank (1..5, default: 1) for vista command
   --agent <id|name>     Agent ID (agent:<provider>:<slug>) or short slug (default: ${DEFAULT_AGENT_ID})
   --token <bearer>      Optional MCP Bearer token (or env ARCWARD_MCP_TOKEN)
   --steps <n>           Autopilot move_to steps to run (0..20, default: 3)
@@ -207,7 +232,9 @@ export function parseCliArgs(
     argv[0] === 'brief' ||
     argv[0] === 'compare-live' ||
     argv[0] === 'circuit' ||
-    argv[0] === 'party'
+    argv[0] === 'party' ||
+    argv[0] === 'vista' ||
+    argv[0] === 'profile'
   ) {
     command = argv[0];
     startIdx = 1;
@@ -228,10 +255,14 @@ export function parseCliArgs(
   let stops: number | undefined;
   let loop = true;
   let partySize: number | undefined;
+  let vistaFeature: LandmarkVistaFeature | undefined;
+  let vistaCount: number | undefined;
+  let jumpRank: number | undefined;
   let worldMode: CliConfig['worldMode'] = 'private';
   let explicitWorldMode = false;
   let ends: 'rim' | 'caps' | undefined;
   let circuitEnds: ScenicCircuitEnds | undefined;
+  let vistaEnds: LandmarkVistaEnds | undefined;
   let bands: number | undefined;
   let generator: string | undefined;
   let generators: string[] | undefined;
@@ -379,6 +410,42 @@ export function parseCliArgs(
         i += 1;
         break;
       }
+      case '--feature': {
+        const v = takeValue(arg, i);
+        if (!VALID_VISTA_FEATURES.has(v)) {
+          throw new RangeError(`--feature must be one of ${VISTA_FEATURES.join(', ')}`);
+        }
+        vistaFeature = v as LandmarkVistaFeature;
+        i += 1;
+        break;
+      }
+      case '--count': {
+        const n = Number(takeValue(arg, i));
+        if (!Number.isSafeInteger(n) || n < MIN_VISTA_COUNT || n > MAX_VISTA_COUNT) {
+          throw new RangeError(
+            `--count must be an integer between ${MIN_VISTA_COUNT} and ${MAX_VISTA_COUNT}`,
+          );
+        }
+        vistaCount = n;
+        i += 1;
+        break;
+      }
+      case '--jump': {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          const n = Number(next);
+          if (!Number.isSafeInteger(n) || n < MIN_VISTA_COUNT || n > MAX_VISTA_COUNT) {
+            throw new RangeError(
+              `--jump must be an integer between ${MIN_VISTA_COUNT} and ${MAX_VISTA_COUNT}`,
+            );
+          }
+          jumpRank = n;
+          i += 1;
+        } else {
+          jumpRank = 1;
+        }
+        break;
+      }
       case '--world-mode': {
         const v = takeValue(arg, i);
         if (v !== 'private' && v !== 'shared') {
@@ -399,14 +466,16 @@ export function parseCliArgs(
         break;
       case '--ends': {
         const v = takeValue(arg, i);
-        if (command === 'circuit' && v === 'open') {
+        if ((command === 'circuit' || command === 'vista') && v === 'open') {
           circuitEnds = 'open';
+          vistaEnds = 'open';
           ends = 'rim';
         } else if (v === 'rim' || v === 'caps') {
           ends = v;
           circuitEnds = v;
+          vistaEnds = v;
         } else {
-          throw new RangeError('--ends must be rim or caps (or open for circuit)');
+          throw new RangeError('--ends must be rim or caps (or open for circuit/vista)');
         }
         i += 1;
         break;
@@ -466,6 +535,10 @@ export function parseCliArgs(
     throw new RangeError('preview-generator requires --generator <id>');
   }
 
+  if (jumpRank !== undefined && vistaCount !== undefined && jumpRank > vistaCount) {
+    throw new RangeError('--jump rank cannot exceed --count');
+  }
+
   return {
     command,
     url,
@@ -483,10 +556,14 @@ export function parseCliArgs(
     ...(stops !== undefined ? { stops } : {}),
     loop,
     ...(partySize !== undefined ? { partySize } : {}),
+    ...(vistaFeature ? { vistaFeature } : {}),
+    ...(vistaCount !== undefined ? { vistaCount } : {}),
+    ...(jumpRank !== undefined ? { jumpRank } : {}),
     worldMode,
     explicitWorldMode,
     ...(ends ? { ends } : {}),
     ...(circuitEnds ? { circuitEnds } : {}),
+    ...(vistaEnds ? { vistaEnds } : {}),
     ...(bands !== undefined ? { bands } : {}),
     ...(generator ? { generator } : {}),
     ...(generators ? { generators } : {}),
@@ -671,6 +748,25 @@ export async function executeCli(
       ...(cfg.goal ? { goal: cfg.goal } : {}),
     });
     return { output: `${formatPartyExpedition(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'vista') {
+    const report = await fetchLandmarkVista(client, {
+      ...(cfg.explicitRing ? { ringKey: cfg.ringKey } : {}),
+      ...(cfg.generator ? { generatorId: cfg.generator } : {}),
+      ...(cfg.vistaFeature ? { feature: cfg.vistaFeature } : {}),
+      ...(cfg.vistaCount !== undefined ? { count: cfg.vistaCount } : {}),
+      ...(cfg.vistaEnds ? { ends: cfg.vistaEnds } : {}),
+      ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+      ...(cfg.jumpRank !== undefined ? { jumpRank: cfg.jumpRank } : {}),
+      worldMode: cfg.worldMode,
+    });
+    return { output: `${formatLandmarkVista(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'profile') {
+    const report = await fetchTerrainProfile(client, cfg.ringKey);
+    return { output: `${formatTerrainProfile(report, cfg.jsonOutput)}\n` };
   }
 
   const journal = await runAutonomousExpedition(client, {

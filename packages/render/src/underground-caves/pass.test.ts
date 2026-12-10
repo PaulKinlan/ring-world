@@ -1,5 +1,5 @@
 import type { FrameContext, RingSpec } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
@@ -452,6 +452,88 @@ describe('UndergroundCavesPass lifecycle (Node)', () => {
       } as unknown as HifiFrameContext);
       expect(guardPass.lastInstanceCount).toBeGreaterThan(0);
       guardPass.destroy();
+    } finally {
+      g.GPUShaderStage = prevStage;
+      g.GPUBufferUsage = prevUsage;
+    }
+  });
+
+  it('enables shader-f16, freezes uniforms 0-byte under reducedMotion, and applies standalone viewport', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevUsage = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 };
+    g.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+    try {
+      const shaderCodes: string[] = [];
+      const writes: Float32Array[] = [];
+      const setViewport = vi.fn();
+      const setScissorRect = vi.fn();
+      const rp = {
+        setViewport,
+        setScissorRect,
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+        end: vi.fn(),
+      };
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: vi.fn((desc: { code: string }) => {
+          shaderCodes.push(desc.code);
+          return {};
+        }),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createRenderPipelineAsync: vi.fn(async () => ({})),
+        createBindGroup: vi.fn(() => ({})),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+        queue: {
+          writeBuffer: vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+            writes.push(new Float32Array(data));
+          }),
+        },
+      } as unknown as GPUDevice;
+
+      const ring = debugRing(17);
+      const pass = new UndergroundCavesPass({ reducedMotion: true });
+      expect(pass.reducedMotion).toBe(true);
+      await pass.init(device, ring);
+      expect(pass.usingF16).toBe(true);
+      expect(shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+      expect(shaderCodes[0]).toContain('diamond');
+
+      pass.setCaveContext(30, 0.9);
+      const makeCtx = (timeS: number) =>
+        ({
+          device,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          ring,
+          origin: { absS: 0, u: 0, h: -20 },
+          quality: 'high',
+          width: 1920,
+          height: 1080,
+          targets: { internalWidth: 960, internalHeight: 540 },
+          timeS,
+          view: { ts0: 0, s: 0, u: 0, h: -20, yaw: 0, pitch: 0 },
+          encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+        }) as unknown as HifiFrameContext;
+
+      pass.encode(makeCtx(12));
+      pass.encode(makeCtx(612));
+      expect(writes).toHaveLength(2);
+      expect(Array.from(writes[0] ?? [])).toEqual(Array.from(writes[1] ?? []));
+      expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+      expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+
+      pass.setReducedMotion(false);
+      pass.encode(makeCtx(12));
+      pass.encode(makeCtx(25));
+      expect(Array.from(writes[2] ?? [])).not.toEqual(Array.from(writes[3] ?? []));
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
     } finally {
       g.GPUShaderStage = prevStage;
       g.GPUBufferUsage = prevUsage;
