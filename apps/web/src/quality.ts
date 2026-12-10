@@ -205,3 +205,94 @@ export function nextQualityUrlParam(
   if (isQuality(initialUrlParam)) return safeNext;
   return safeNext === safeDefault ? undefined : safeNext;
 }
+
+/** Whole-frame summed GPU pass duration histogram recorded by `GpuTimer` (#4573). */
+export const GPU_FRAME_METRIC = 'gpu.frame';
+/** Render-worker event emitted when `DynamicResolution` steps internal scale (#4573). */
+export const RENDER_DYNRES_EVENT = 'render.dynres';
+/**
+ * Render-worker event emitted when `DynamicResolution` reaches its `min` scale floor and remains
+ * over budget across consecutive decisions (#4573).
+ */
+export const RENDER_TIER_HEAVY_EVENT = 'render.tier-heavy';
+
+export interface TierHeavySignal {
+  readonly tier: string;
+  readonly scale: number;
+  readonly gpuMs: number;
+  readonly statMs: number;
+  readonly budgetMs: number;
+  readonly usesGpuTime: boolean;
+  readonly streak: number;
+}
+
+function ownRecordField(obj: object, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+/**
+ * Validates and extracts a `render.tier-heavy` event from an incoming `ObsRecord` emitted by the
+ * render worker. Returns `undefined` for unrelated or malformed records.
+ */
+export function parseTierHeavyRecord(record: unknown): TierHeavySignal | undefined {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return undefined;
+  if (
+    ownRecordField(record, 'k') !== 'event' ||
+    ownRecordField(record, 'n') !== RENDER_TIER_HEAVY_EVENT ||
+    ownRecordField(record, 'th') !== 'render'
+  ) {
+    return undefined;
+  }
+  const d = ownRecordField(record, 'd');
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return undefined;
+  const tier = ownRecordField(d, 'tier');
+  const scale = ownRecordField(d, 'scale');
+  const gpuMs = ownRecordField(d, 'gpuMs');
+  const statMs = ownRecordField(d, 'statMs');
+  const budgetMs = ownRecordField(d, 'budgetMs');
+  const usesGpuTime = ownRecordField(d, 'usesGpuTime');
+  const streak = ownRecordField(d, 'streak');
+  if (
+    typeof tier !== 'string' ||
+    tier.length === 0 ||
+    typeof scale !== 'number' ||
+    !Number.isFinite(scale) ||
+    !(scale > 0) ||
+    typeof gpuMs !== 'number' ||
+    !Number.isFinite(gpuMs) ||
+    gpuMs < 0 ||
+    typeof statMs !== 'number' ||
+    !Number.isFinite(statMs) ||
+    statMs < 0 ||
+    typeof budgetMs !== 'number' ||
+    !Number.isFinite(budgetMs) ||
+    !(budgetMs > 0) ||
+    typeof usesGpuTime !== 'boolean' ||
+    typeof streak !== 'number' ||
+    !Number.isFinite(streak) ||
+    streak < 1
+  ) {
+    return undefined;
+  }
+  return {
+    tier,
+    scale,
+    gpuMs,
+    statMs,
+    budgetMs,
+    usesGpuTime,
+    streak: Math.round(streak),
+  };
+}
+
+/**
+ * True when a device running on `low` quality has exhausted `DynamicResolution` at the `low` /
+ * `laptop` floor and should engage the backing DPR resolution governor (#4573).
+ */
+export function shouldEngageLowTierGovernor(
+  quality: Quality,
+  signal: TierHeavySignal | undefined,
+): boolean {
+  if (quality !== 'low' || !signal) return false;
+  return signal.tier === 'low' || signal.tier === 'laptop';
+}

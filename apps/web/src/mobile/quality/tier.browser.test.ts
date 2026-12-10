@@ -6,7 +6,13 @@ import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { App, AppOptions } from '../../app.ts';
 import { type Skeleton, startSkeleton } from '../../skeleton/wire.ts';
-import { applyTier, configureTier, refreshFromIntervals, type TierEnv } from './tier.ts';
+import {
+  applyLowTierDesktopGovernor,
+  applyTier,
+  configureTier,
+  refreshFromIntervals,
+  type TierEnv,
+} from './tier.ts';
 import { browserInfo, classifyFatal, UNSUPPORTED_ID } from './unsupported.ts';
 
 const ANDROID_CHROME =
@@ -310,6 +316,76 @@ describe('applyTier', () => {
     off?.();
     state.dispose();
     state.dispose();
+    expect(sinks).toHaveLength(0);
+  });
+
+  it('engages resolution governor on desktop only when on low quality and render.tier-heavy confirms low/laptop floor (#4573)', () => {
+    let now = 0;
+    const boot = bootOpts();
+    const { app, sinks, sent } = fakeApp();
+    (app as { quality: string }).quality = 'high';
+    const desktopEnv = env({ coarsePointer: false, forced: false, now: () => now });
+    expect(configureTier(boot, desktopEnv)).toBeUndefined();
+
+    const off = applyLowTierDesktopGovernor(app, boot, desktopEnv);
+    expect(sinks).toHaveLength(1);
+    const sink = sinks[0] as Sink;
+
+    // While on high, slow intervals and hero heavy events do not engage the low-tier governor.
+    sink.write(
+      [
+        {
+          k: 'event',
+          n: 'render.tier-heavy',
+          th: 'render',
+          t: 0,
+          d: {
+            tier: 'hero',
+            scale: 0.75,
+            gpuMs: 20,
+            statMs: 20,
+            budgetMs: 12,
+            usesGpuTime: true,
+            streak: 2,
+          },
+        },
+        hist(0, 33.3),
+      ],
+      {} as never,
+    );
+    now = 5000;
+    sink.write([hist(now, 33.3)], {} as never);
+    expect(sent).toHaveLength(0);
+
+    // Switch to low and send render.tier-heavy for low tier -> governor engages and steps DPR down.
+    (app as { quality: string }).quality = 'low';
+    sink.write(
+      [
+        {
+          k: 'event',
+          n: 'render.tier-heavy',
+          th: 'render',
+          t: 5500,
+          d: {
+            tier: 'low',
+            scale: 0.6,
+            gpuMs: 11,
+            statMs: 11,
+            budgetMs: 8,
+            usesGpuTime: true,
+            streak: 2,
+          },
+        },
+      ],
+      {} as never,
+    );
+    sink.write([hist(6000, 33.3)], {} as never);
+    now = 11000;
+    sink.write([hist(now, 33.3)], {} as never);
+    expect(sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr)).toEqual([
+      1.4,
+    ]);
+    off?.();
     expect(sinks).toHaveLength(0);
   });
 });

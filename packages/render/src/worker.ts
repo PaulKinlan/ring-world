@@ -16,7 +16,7 @@ import {
   VIEW_SNAPSHOT_BYTES,
   type WorkerScope,
 } from '@arcward/core';
-import { initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
+import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
 import { FRAME_INTERVAL_METRIC, FrameIntervalMeter } from './frame/interval.ts';
 import { Renderer } from './frame/renderer.ts';
@@ -88,6 +88,31 @@ export function wireTerrainGroundSamplers(passes: readonly RenderPass[]): void {
       heroLandmarks.setGroundSampler((_ring, ts0, sOffsetM, uM) =>
         source.sampleResidentHeight(ts0, sOffsetM, uM),
       );
+    } catch {
+      // Ignore faulty pass hooks during pass wiring.
+    }
+  }
+}
+
+/**
+ * Connects `ResolvePass.setOnTierHeavy` so persistent floor overload (`render.tier-heavy`)
+ * flushes telemetry over the worker's `obs` port immediately instead of waiting up to 1 s (#4573).
+ */
+export function wireResolveTierTelemetry(passes: readonly RenderPass[], onHeavy: () => void): void {
+  if (!Array.isArray(passes) || typeof onHeavy !== 'function') return;
+  for (let i = 0; i < passes.length; i++) {
+    const pass = passes[i];
+    if (pass?.name !== 'resolve') continue;
+    const target = pass as { setOnTierHeavy?: unknown };
+    if (typeof target.setOnTierHeavy !== 'function') continue;
+    try {
+      (target as { setOnTierHeavy(cb: (() => void) | null): void }).setOnTierHeavy(() => {
+        try {
+          onHeavy();
+        } catch {
+          // Isolate telemetry flush failures from the frame loop.
+        }
+      });
     } catch {
       // Ignore faulty pass hooks during pass wiring.
     }
@@ -292,6 +317,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setQuality':
           r.setQuality(m.quality);
+          interval = null;
           break;
         case 'captureFrame':
           void Promise.resolve(
@@ -413,6 +439,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
         onPasses: (passes, ring) => {
           wireTerrainGroundSamplers(passes);
+          wireResolveTierTelemetry(passes, () => flushObs());
           try {
             onPassesHook?.(passes, ring);
           } catch (e) {

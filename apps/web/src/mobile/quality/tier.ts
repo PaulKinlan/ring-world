@@ -6,7 +6,13 @@ import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcwa
 import { obs, type Sink } from '@arcward/obs';
 import type { App, AppOptions, WorkerFactory } from '../../app.ts';
 import { defaultWorkers } from '../../app.ts';
-import { effectiveDpr, normaliseDpr, startQuality } from '../../quality.ts';
+import {
+  effectiveDpr,
+  normaliseDpr,
+  parseTierHeavyRecord,
+  shouldEngageLowTierGovernor,
+  startQuality,
+} from '../../quality.ts';
 import { createResolutionGovernor, type ResolutionGovernor } from './governor.ts';
 import {
   browserInfo,
@@ -201,11 +207,33 @@ export function refreshFromIntervals(intervals: readonly number[]): number | und
  * `render.interval` summaries. Returns a function that switches it off.
  */
 export function applyTier(app: App, state: TierState): (() => void) | undefined {
+  return runResolutionGovernor(app, state, false);
+}
+
+/**
+ * Engages the backing DPR resolution governor on fine-pointer desktops/laptops once running on
+ * `low` quality *and* `render.tier-heavy` confirms `DynamicResolution` has hit its `low`/`laptop`
+ * floor (#4573). Returns `undefined` under `?scale=fixed` or when the session is unsupported.
+ */
+export function applyLowTierDesktopGovernor(
+  app: App,
+  boot: AppOptions,
+  env: TierEnv,
+): (() => void) | undefined {
+  return runResolutionGovernor(app, { env, boot }, true);
+}
+
+function runResolutionGovernor(
+  app: App,
+  state: Pick<TierState, 'env' | 'boot' | 'unsupported'>,
+  waitForLowFloor: boolean,
+): (() => void) | undefined {
   const { env, boot } = state;
   if (env.fixedScale || state.unsupported) return undefined;
   const ceiling = (): number => effectiveDpr(env.dpr(), app.quality);
   let lastT: number | undefined;
   let stopped = false;
+  let engaged = !waitForLowFloor;
 
   const governor: ResolutionGovernor = createResolutionGovernor({
     maxScale: ceiling(),
@@ -244,11 +272,42 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
     },
   });
 
+  let offQuality: (() => void) | undefined;
+  if (waitForLowFloor && typeof app.onQualityChange === 'function') {
+    try {
+      offQuality = app.onQualityChange((info) => {
+        if (stopped) return;
+        if (info.quality !== 'low') {
+          engaged = false;
+          lastT = undefined;
+          governor.reset();
+        }
+      });
+    } catch {
+      offQuality = undefined;
+    }
+  }
+
   const sink: Sink = {
-    name: 'mobile-quality-tier',
+    name: waitForLowFloor ? 'desktop-low-tier-governor' : 'mobile-quality-tier',
     write(records: readonly ObsRecord[]) {
       if (stopped || state.unsupported || !Array.isArray(records)) return;
       for (const r of records) {
+        if (waitForLowFloor) {
+          if (app.quality !== 'low') {
+            engaged = false;
+            lastT = undefined;
+            continue;
+          }
+          const heavy = parseTierHeavyRecord(r);
+          if (heavy && shouldEngageLowTierGovernor(app.quality, heavy) && !engaged) {
+            engaged = true;
+            lastT = undefined;
+            governor.setMaxScale(ceiling());
+            governor.reset();
+          }
+          if (!engaged) continue;
+        }
         if (
           !r ||
           typeof r !== 'object' ||
@@ -347,6 +406,11 @@ export function applyTier(app: App, state: TierState): (() => void) | undefined 
       app.hub.removeSink(sink);
     } catch {
       // Isolate hub sink removal failures on teardown.
+    }
+    try {
+      offQuality?.();
+    } catch {
+      // Isolate quality listener cleanup errors on teardown.
     }
     try {
       env.doc.removeEventListener('visibilitychange', onVisibility);

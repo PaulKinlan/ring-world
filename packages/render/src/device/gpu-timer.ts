@@ -1,6 +1,6 @@
 // GPU time per pass from timestamp queries, into obs.hist(gpuPassMetric(pass)) (core
-// metric-names.ts). There is no whole-frame GPU histogram: `gpu.frame` is reserved, and
-// the HUD adds the passes up.
+// metric-names.ts), plus whole-frame GPU time into obs.hist(GPU_FRAME_METRIC) ('gpu.frame',
+// issue #4573). Individual passes may still never name themselves `'frame'` or `'tick'`.
 //
 // On timed frames, GpuTimer wraps the GPUCommandEncoder passed to each RenderPass and
 // ToneMap so every actual beginRenderPass / beginComputePass attaches `timestampWrites`
@@ -18,6 +18,17 @@
 // are still right on average over many frames.
 import { gpuPassMetric } from '@arcward/core';
 import { type Hist, obs } from '@arcward/obs';
+
+/** Whole-frame summed GPU pass duration histogram metric name (#4573). */
+export const GPU_FRAME_METRIC = 'gpu.frame';
+
+function safeFrameHist(): Hist | undefined {
+  try {
+    return obs.hist(GPU_FRAME_METRIC);
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The histogram for a pass, or undefined for a reserved name (`frame`, `tick`): such a
@@ -68,6 +79,7 @@ export class GpuTimer {
   #frame = 0;
   #names: string[] = [];
   #hists: (Hist | undefined)[] = [];
+  #frameHist: Hist | undefined;
   #onFrameTotal: ((totalMs: number) => void) | null = null;
   #destroyed = false;
 
@@ -310,6 +322,8 @@ export class GpuTimer {
       rb.state = 0;
     }
     if (ok && !this.#destroyed) {
+      if (!this.#frameHist) this.#frameHist = safeFrameHist();
+      this.#frameHist?.add(frameTotalMs);
       try {
         this.#onFrameTotal?.(frameTotalMs);
       } catch {
@@ -322,6 +336,7 @@ export class GpuTimer {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#onFrameTotal = null;
+    this.#frameHist = undefined;
     this.#current = null;
     this.#encoder = null;
     this.#activeSegment = -1;

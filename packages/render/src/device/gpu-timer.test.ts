@@ -1,7 +1,13 @@
 import type { ObsPortMessage, ObsRecord } from '@arcward/core';
 import { flushAll, initObs, stopObs } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { GpuTimer, MAX_PASS_WRITES, MAX_SEGMENTS, TIME_EVERY } from './gpu-timer.ts';
+import {
+  GPU_FRAME_METRIC,
+  GpuTimer,
+  MAX_PASS_WRITES,
+  MAX_SEGMENTS,
+  TIME_EVERY,
+} from './gpu-timer.ts';
 
 // Minimal WebGPU constants so the unit suite runs in Node without a browser.
 const g = globalThis as unknown as {
@@ -410,7 +416,7 @@ describe('GpuTimer', () => {
     timer.destroy();
   });
 
-  it('invokes onFrameTotal with the exact summed segment ms without emitting gpu.frame (#389)', async () => {
+  it('invokes onFrameTotal with the exact summed segment ms and records gpu.frame whole-frame histogram (#389, #4573)', async () => {
     const gpu = createFakeGpu();
     const totals: number[] = [];
     const timer = new GpuTimer(gpu.device, true, (ms) => totals.push(ms));
@@ -443,7 +449,12 @@ describe('GpuTimer', () => {
     expect(totals).toHaveLength(1);
     expect(totals[0]).toBeCloseTo(2.0, 6);
     expect(records.find((r) => 'n' in r && r.n === 'gpu.prepass')).toBeDefined();
-    expect(records.find((r) => 'n' in r && r.n === 'gpu.frame')).toBeUndefined();
+    expect(records.find((r) => 'n' in r && r.n === GPU_FRAME_METRIC)).toMatchObject({
+      k: 'hist',
+      n: 'gpu.frame',
+      count: 1,
+      max: 2.0,
+    });
     expect(gpu.buffers.every((b) => !b.mapped)).toBe(true);
 
     // Replacing and clearing via setOnFrameTotal takes effect on subsequent readbacks.
@@ -458,6 +469,13 @@ describe('GpuTimer', () => {
     await drain();
     expect(totals).toHaveLength(1);
     expect(nextTotals).toEqual([1.5]);
+    const latestGpuFrame = records.filter((r) => 'n' in r && r.n === GPU_FRAME_METRIC).at(-1);
+    expect(latestGpuFrame).toMatchObject({
+      k: 'hist',
+      n: 'gpu.frame',
+      count: 1,
+      max: 1.5,
+    });
 
     timer.setOnFrameTotal(null);
     runTimed([

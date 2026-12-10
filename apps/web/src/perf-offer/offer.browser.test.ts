@@ -257,4 +257,87 @@ describe('applyOffer', () => {
     window.removeEventListener('pointerdown', count);
     expect(leaked).toBe(0);
   });
+
+  it('triggers immediately on render.tier-heavy hero signal (~3s dynres floor), ignoring stale low-tier events and opted-out links (#4573)', () => {
+    const f = fakeApp('high');
+    const storage = memStore();
+    stop = applyOffer(f.app, configureOffer(bootOpts(), env({ storage })));
+    const sink = f.sinks[0] as Sink;
+
+    // Stale low-tier heavy event while on high must NOT trigger the offer.
+    sink.write(
+      [
+        {
+          k: 'event',
+          n: 'render.tier-heavy',
+          th: 'render',
+          t: 500,
+          d: {
+            tier: 'low',
+            scale: 0.6,
+            gpuMs: 11,
+            statMs: 11,
+            budgetMs: 8,
+            usesGpuTime: true,
+            streak: 2,
+          },
+        },
+      ],
+      {} as Parameters<Sink['write']>[1],
+    );
+    expect(card()).toBeNull();
+
+    // Real hero dynres-floor heavy signal triggers immediately without waiting for 3 slow 5s windows.
+    sink.write(
+      [
+        {
+          k: 'event',
+          n: 'render.tier-heavy',
+          th: 'render',
+          t: 3200,
+          d: {
+            tier: 'hero',
+            scale: 0.75,
+            gpuMs: 18.5,
+            statMs: 18.5,
+            budgetMs: 12,
+            usesGpuTime: true,
+            streak: 2,
+          },
+        },
+      ],
+      {} as Parameters<Sink['write']>[1],
+    );
+    expect(card()?.textContent).toContain(OFFER_TEXT.title);
+    click('accept');
+    expect(f.raw.quality).toBe('low');
+    expect(card()).toBeNull();
+    stop();
+
+    // Respects ?q=high opt-out even on render.tier-heavy.
+    const optedOut = fakeApp('high');
+    stop = applyOffer(optedOut.app, configureOffer(bootOpts(), env({ search: '?q=high' })));
+    expect(optedOut.sinks).toHaveLength(1);
+    (optedOut.sinks[0] as Sink).write(
+      [
+        {
+          k: 'event',
+          n: 'render.tier-heavy',
+          th: 'render',
+          t: 3200,
+          d: {
+            tier: 'hero',
+            scale: 0.75,
+            gpuMs: 22,
+            statMs: 22,
+            budgetMs: 12,
+            usesGpuTime: true,
+            streak: 2,
+          },
+        },
+      ],
+      {} as Parameters<Sink['write']>[1],
+    );
+    expect(card()).toBeNull();
+  });
 });
