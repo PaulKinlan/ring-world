@@ -14,12 +14,13 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
 import {
   createTerminatorVisualState,
   evaluateTerminatorVisualInto,
+  isTerminatorWeatherOnOneillWindow,
   packTerminatorVisualUniforms,
   seedToUnit,
   TERMINATOR_WEATHER_FLAG,
@@ -29,18 +30,47 @@ import {
 } from './config.ts';
 import terminatorWeatherBodyWgsl from './weather-terminator.wgsl?raw';
 
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_BUF_COPY_DST = 0x8;
+const GPU_BUF_UNIFORM = 0x40;
+
+function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has?.('shader-f16'));
+  } catch {
+    return false;
+  }
+}
+
 /** Feature flag gating this pass (`?flags=terminator-weather`). */
 export const flag = TERMINATOR_WEATHER_FLAG;
 
 /** Runs after `clouds` (310) / `micro-life` (320) and strictly before `resolve` (800). */
 export const TERMINATOR_WEATHER_PASS_ORDER = PASS_ORDER.clouds + 15;
 
-/** Full composed WGSL source for the terminator microclimate pass. */
-export const TERMINATOR_WEATHER_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  terminatorWeatherBodyWgsl,
-);
+/** Builds the composed WGSL source for `TerminatorWeatherPass` with optional hardware `shader-f16`. */
+export function buildTerminatorWeatherShaderWgsl(useF16: boolean): string {
+  const header = useF16
+    ? 'enable f16;\nalias twf16 = f16;\nalias twvec3 = vec3<f16>;'
+    : 'alias twf16 = f32;\nalias twvec3 = vec3<f32>;';
+  return composeWgsl(
+    header,
+    FRAME_UNIFORMS_WGSL,
+    DEPTH_RECONSTRUCT_WGSL,
+    terminatorWeatherBodyWgsl,
+  );
+}
+
+/** Full composed WGSL source for the terminator microclimate pass (`f32` fallback). */
+export const TERMINATOR_WEATHER_SHADER_WGSL = buildTerminatorWeatherShaderWgsl(false);
+
+/** Full composed WGSL source for the terminator microclimate pass (`shader-f16` color shading). */
+export const TERMINATOR_WEATHER_SHADER_F16_WGSL = buildTerminatorWeatherShaderWgsl(true);
+
+export interface TerminatorWeatherOptions {
+  /** Freezes wind-mist drift to exact 0-byte frames. */
+  readonly reducedMotion?: boolean;
+}
 
 export class TerminatorWeatherPass implements RenderPass {
   readonly name = 'weather-terminator';
@@ -58,6 +88,8 @@ export class TerminatorWeatherPass implements RenderPass {
   #seedUnit = 0.375;
   #repairedMask = 0;
   #override: TerminatorWeatherVisualOverride | null = null;
+  #reducedMotion = false;
+  #usingF16 = false;
 
   // Pre-allocated scratch buffers (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(TERMINATOR_WEATHER_UNIFORM_FLOATS);
@@ -75,11 +107,30 @@ export class TerminatorWeatherPass implements RenderPass {
   /** True when the last frame coalesced into `ctx.sharedColorPass` instead of opening a pass. */
   lastCoalesced = false;
 
-  constructor() {
+  /** True when the last drawn frame ran on the hardware `shader-f16` pipeline. */
+  lastUsedF16 = false;
+
+  constructor(opts: TerminatorWeatherOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#passDesc = {
       label: 'weather-terminator',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when mist advection is frozen to exact 0-byte frames. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables WCAG reduced-motion freeze. */
+  setReducedMotion(enabled: boolean): void {
+    this.#reducedMotion = Boolean(enabled);
   }
 
   /** Sets optional test/workbench visual overrides (`null` clears). */
@@ -100,20 +151,21 @@ export class TerminatorWeatherPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
+      const useF16 = deviceHasShaderF16(device);
       const module = device.createShaderModule({
-        label: 'weather-terminator',
-        code: TERMINATOR_WEATHER_SHADER_WGSL,
+        label: useF16 ? 'weather-terminator-f16' : 'weather-terminator',
+        code: useF16 ? TERMINATOR_WEATHER_SHADER_F16_WGSL : TERMINATOR_WEATHER_SHADER_WGSL,
       });
       const layout = device.createBindGroupLayout({
         label: 'weather-terminator',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+          { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
         ],
       });
       const desc: GPURenderPipelineDescriptor = {
-        label: 'weather-terminator',
+        label: useF16 ? 'weather-terminator-f16' : 'weather-terminator',
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
         vertex: { module, entryPoint: 'vs' },
         fragment: {
@@ -145,7 +197,7 @@ export class TerminatorWeatherPass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'weather-terminator-uniforms',
         size: TERMINATOR_WEATHER_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
 
       if (this.#initToken !== token) {
@@ -157,6 +209,7 @@ export class TerminatorWeatherPass implements RenderPass {
       this.#layout = layout;
       this.#paramsBuffer = paramsBuffer;
       this.#pipeline = pipeline;
+      this.#usingF16 = useF16;
     } catch (err) {
       try {
         paramsBuffer?.destroy();
@@ -173,11 +226,16 @@ export class TerminatorWeatherPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawn = false;
     this.lastCoalesced = false;
+    this.lastUsedF16 = false;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
     if (!device || !pipeline || !paramsBuffer || !ring) return;
+
+    if (isTerminatorWeatherOnOneillWindow(ring, ctx.view)) {
+      return;
+    }
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
@@ -207,7 +265,14 @@ export class TerminatorWeatherPass implements RenderPass {
       return;
     }
 
-    packTerminatorVisualUniforms(this.#uniforms, this.#visual, camH, safeTimeS, this.#seedUnit);
+    packTerminatorVisualUniforms(
+      this.#uniforms,
+      this.#visual,
+      camH,
+      safeTimeS,
+      this.#seedUnit,
+      this.#reducedMotion,
+    );
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
 
     if (
@@ -233,25 +298,19 @@ export class TerminatorWeatherPass implements RenderPass {
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const tW = hifiCtx.targets?.internalWidth;
-      const tH = hifiCtx.targets?.internalHeight;
-      const rawW = tW !== undefined && Number.isFinite(tW) && tW >= 1 ? tW : ctx.width;
-      const rawH = tH !== undefined && Number.isFinite(tH) && tH >= 1 ? tH : ctx.height;
-      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (w > 0 && h > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, w, h);
-        }
-      }
+      applySharedColorViewport(
+        shared.encoder,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3, 1);
       this.lastDrawn = true;
       this.lastCoalesced = true;
+      this.lastUsedF16 = this.#usingF16;
       return;
     }
 
@@ -259,14 +318,25 @@ export class TerminatorWeatherPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastDrawn = true;
+    this.lastUsedF16 = this.#usingF16;
   }
 
   destroy(): void {
@@ -281,9 +351,19 @@ export class TerminatorWeatherPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#usingF16 = false;
+    this.lastDrawn = false;
+    this.lastCoalesced = false;
+    this.lastUsedF16 = false;
     this.#device = null;
   }
 }
 
-const createTerminatorWeatherPass: RenderPassFactory = () => new TerminatorWeatherPass();
-export default createTerminatorWeatherPass;
+export function createTerminatorWeatherPass(
+  opts: TerminatorWeatherOptions = {},
+): TerminatorWeatherPass {
+  return new TerminatorWeatherPass(opts);
+}
+
+const createTerminatorWeatherPassFactory: RenderPassFactory = () => createTerminatorWeatherPass();
+export default createTerminatorWeatherPassFactory;
