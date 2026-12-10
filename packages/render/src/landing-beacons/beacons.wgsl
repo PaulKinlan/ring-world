@@ -29,11 +29,11 @@ struct BeaconsUniforms {
 
 struct BeaconVOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
+  @location(0) uv: lb_vec2,
   @location(1) @interpolate(flat) tintHdr: lb_vec3,
-  @location(2) @interpolate(flat) isPillar: f32,
+  @location(2) @interpolate(flat) isPillar: lb_f,
   @location(3) @interpolate(flat) alphaScale: lb_f,
-  @location(4) @interpolate(flat) phase: f32,
+  @location(4) @interpolate(flat) phase: lb_f,
 };
 
 fn safeBeaconNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -45,7 +45,8 @@ fn safeBeaconNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 }
 
 fn clampBeaconHdr(rgb: vec3<f32>) -> vec3<f32> {
-  let clean = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let finite = select(vec3<f32>(0.0), rgb, (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)));
+  let clean = select(finite, vec3<f32>(LANDING_BEACON_HDR_CAP), rgb > vec3<f32>(1e20));
   let peak = max(clean.x, max(clean.y, clean.z));
   if (peak > LANDING_BEACON_HDR_CAP) {
     return clean * (LANDING_BEACON_HDR_CAP / peak);
@@ -63,11 +64,11 @@ fn beaconQuadUv(vid: u32) -> vec2<f32> {
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> BeaconVOut {
   var vres: BeaconVOut;
   vres.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
-  vres.uv = vec2<f32>(0.0);
+  vres.uv = lb_vec2(lb_f(0.0));
   vres.tintHdr = lb_vec3(lb_f(0.0));
-  vres.isPillar = 0.0;
+  vres.isPillar = lb_f(0.0);
   vres.alphaScale = lb_f(0.0);
-  vres.phase = 0.0;
+  vres.phase = lb_f(0.0);
 
   let beaconIdx = iid >> 1u;
   if (beaconIdx >= 16u) {
@@ -106,7 +107,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Bea
 
   let reduced = beacons.camUp.w > 0.5;
   let pulseHz = clamp(beacons.cfg.x, 0.0, 0.45);
-  let phase = select(beacons.camRight.w * pulseHz * BEACON_TWO_PI, 0.0, reduced);
+  let rawPhase = select(beacons.camRight.w * pulseHz * BEACON_TWO_PI, 0.0, reduced);
+  let phase = fract(rawPhase * (1.0 / BEACON_TWO_PI)) * BEACON_TWO_PI;
 
   var clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
   if (LB_HW_DEPTH) {
@@ -140,18 +142,18 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Bea
   let safeAlpha = clamp(select(0.0, baseAlpha, baseAlpha >= 0.0), 0.0, 64.0);
 
   vres.pos = clip;
-  vres.uv = q;
+  vres.uv = lb_vec2(q);
   vres.tintHdr = lb_vec3(cappedTint);
-  vres.isPillar = select(0.0, 1.0, isPillar);
+  vres.isPillar = select(lb_f(0.0), lb_f(1.0), isPillar);
   vres.alphaScale = lb_f(safeAlpha);
-  vres.phase = phase;
+  vres.phase = lb_f(phase);
   return vres;
 }
 
 @fragment
 fn fs(frag: BeaconVOut) -> @location(0) vec4<f32> {
-  let alphaScale = f32(frag.alphaScale);
-  if (alphaScale <= 0.002) {
+  let alphaScaleH = frag.alphaScale;
+  if (!(alphaScaleH > lb_f(0.002))) {
     return vec4<f32>(0.0);
   }
 
@@ -167,28 +169,37 @@ fn fs(frag: BeaconVOut) -> @location(0) vec4<f32> {
     }
   }
 
-  var alpha: f32 = 0.0;
-  if (frag.isPillar > 0.5) {
-    let y01 = frag.uv.y * 0.5 + 0.5;
-    let coreX = 1.0 - smoothstep(0.08, 0.72, abs(frag.uv.x));
-    let vertFade = smoothstep(0.0, 0.12, y01) * (1.0 - smoothstep(0.45, 1.0, y01));
-    let chevronWave = 0.65 + 0.35 * cos(y01 * 18.0 + frag.phase);
-    alpha = clamp(coreX * vertFade * chevronWave * alphaScale, 0.0, 0.78);
+  var alphaH: lb_f = lb_f(0.0);
+  if (frag.isPillar > lb_f(0.5)) {
+    let y01 = frag.uv.y * lb_f(0.5) + lb_f(0.5);
+    let coreX = lb_f(1.0) - smoothstep(lb_f(0.08), lb_f(0.72), abs(frag.uv.x));
+    let vertFade = smoothstep(lb_f(0.0), lb_f(0.12), y01) * (lb_f(1.0) - smoothstep(lb_f(0.45), lb_f(1.0), y01));
+    let chevronWave = lb_f(0.65) + lb_f(0.35) * cos(y01 * lb_f(18.0) + frag.phase);
+    alphaH = clamp(coreX * vertFade * chevronWave * alphaScaleH, lb_f(0.0), lb_f(0.78));
   } else {
     let r = length(frag.uv);
-    if (r > 1.0) {
+    if (!(r <= lb_f(1.0))) {
       return vec4<f32>(0.0);
     }
-    let outerRing = (1.0 - smoothstep(0.90, 0.97, r)) * smoothstep(0.74, 0.80, r);
+    let outerRing =
+      (lb_f(1.0) - smoothstep(lb_f(0.90), lb_f(0.97), r)) * smoothstep(lb_f(0.74), lb_f(0.80), r);
+    let ax = abs(frag.uv.x);
+    let ay = abs(frag.uv.y);
     let innerCross =
-      (1.0 - smoothstep(0.05, 0.10, abs(frag.uv.x))) * (1.0 - smoothstep(0.32, 0.42, abs(frag.uv.y))) +
-      (1.0 - smoothstep(0.05, 0.10, abs(frag.uv.y))) * (1.0 - smoothstep(0.32, 0.42, abs(frag.uv.x)));
-    alpha = clamp((outerRing * 0.88 + min(innerCross, 1.0) * 0.48) * alphaScale, 0.0, 0.92);
+      (lb_f(1.0) - smoothstep(lb_f(0.05), lb_f(0.10), ax)) *
+        (lb_f(1.0) - smoothstep(lb_f(0.32), lb_f(0.42), ay)) +
+      (lb_f(1.0) - smoothstep(lb_f(0.05), lb_f(0.10), ay)) *
+        (lb_f(1.0) - smoothstep(lb_f(0.32), lb_f(0.42), ax));
+    alphaH = clamp(
+      (outerRing * lb_f(0.88) + min(innerCross, lb_f(1.0)) * lb_f(0.48)) * alphaScaleH,
+      lb_f(0.0),
+      lb_f(0.92),
+    );
   }
 
-  if (alpha <= 0.002) {
+  if (!(alphaH > lb_f(0.002))) {
     return vec4<f32>(0.0);
   }
-  let outRgb = clampBeaconHdr(vec3<f32>(frag.tintHdr) * alpha);
-  return vec4<f32>(outRgb, alpha);
+  let outRgb = clampBeaconHdr(vec3<f32>(frag.tintHdr * alphaH));
+  return vec4<f32>(outRgb, f32(alphaH));
 }

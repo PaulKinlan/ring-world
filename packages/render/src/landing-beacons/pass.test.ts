@@ -14,6 +14,7 @@ import {
 } from './beacons.ts';
 import * as localPassModule from './pass.ts';
 import createLandingBeaconsPassDefault, {
+  buildLandingBeaconsShaderWgsl,
   createLandingBeaconsPass,
   flag,
   LANDING_BEACONS_HDR_CAP,
@@ -502,5 +503,60 @@ describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
     pass.destroy();
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
+  });
+
+  it('packs BeaconVOut varyings & fragment pillar/ring ALU into shader-f16 with f16->f32 compile fallback and zero h-suffix literals (#736)', async () => {
+    expect(LANDING_BEACONS_SHADER_WGSL).toBe(buildLandingBeaconsShaderWgsl(false));
+    expect(LANDING_BEACONS_SHADER_F16_WGSL).toBe(buildLandingBeaconsShaderWgsl(true));
+    expect(LANDING_BEACONS_SHADER_WGSL).not.toContain('enable f16;');
+    expect(LANDING_BEACONS_SHADER_WGSL).toContain('alias lb_vec2 = vec2<f32>;');
+    expect(LANDING_BEACONS_SHADER_WGSL).toContain('alias lb_vec4 = vec4<f32>;');
+    expect(LANDING_BEACONS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(LANDING_BEACONS_SHADER_F16_WGSL).toContain('alias lb_vec2 = vec2<f16>;');
+    expect(LANDING_BEACONS_SHADER_F16_WGSL).toContain('alias lb_vec4 = vec4<f16>;');
+
+    for (const src of [LANDING_BEACONS_SHADER_WGSL, LANDING_BEACONS_SHADER_F16_WGSL]) {
+      const noComments = src.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).toContain('@location(0) uv: lb_vec2,');
+      expect(noComments).toContain('@location(2) @interpolate(flat) isPillar: lb_f,');
+      expect(noComments).toContain('@location(4) @interpolate(flat) phase: lb_f,');
+      expect(noComments).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
+      expect(noComments).not.toMatch(/\b([A-Za-z_]\w*(?:\.\w+)?)\s*==\s*\1\b/);
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    // Token-fenced f16 -> f32 compile fallback.
+    let attempts = 0;
+    const shaderCodes: string[] = [];
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: vi.fn((desc: { code: string }) => {
+        shaderCodes.push(desc.code);
+        return { isF16: desc.code.includes('enable f16;') };
+      }),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(
+        async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+          attempts++;
+          if (desc.vertex?.module?.isF16) {
+            throw new Error('simulated landing-beacons f16 compile rejection');
+          }
+          return { label: 'f32-fallback' };
+        },
+      ),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = createLandingBeaconsPass();
+    await pass.init(fallbackDevice, debugRing());
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(attempts).toBe(3);
+    expect(shaderCodes[0]).toContain('enable f16;');
+    expect(shaderCodes[1]).not.toContain('enable f16;');
+    pass.destroy();
   });
 });

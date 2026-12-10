@@ -51,8 +51,10 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 export const flag = CRAFT_SLIPSTREAM_FLAG;
 export { CRAFT_SLIPSTREAM_PASS_ORDER };
 
-const CS_F32_ALIASES = 'alias cs_f = f32;\nalias cs_vec3 = vec3<f32>;';
-const CS_F16_ALIASES = 'enable f16;\nalias cs_f = f16;\nalias cs_vec3 = vec3<f16>;';
+const CS_F32_ALIASES =
+  'alias cs_f = f32;\nalias cs_vec2 = vec2<f32>;\nalias cs_vec3 = vec3<f32>;\nalias cs_vec4 = vec4<f32>;';
+const CS_F16_ALIASES =
+  'enable f16;\nalias cs_f = f16;\nalias cs_vec2 = vec2<f16>;\nalias cs_vec3 = vec3<f16>;\nalias cs_vec4 = vec4<f16>;';
 
 /** Composes `shader-f16` or `f32` WGSL source for `CraftSlipstreamPass`. */
 export function buildCraftSlipstreamShaderWgsl(useF16 = false): string {

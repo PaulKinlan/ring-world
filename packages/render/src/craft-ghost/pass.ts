@@ -38,8 +38,10 @@ const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 
-const GG_F32_HEADER = 'alias gg_f = f32;\nalias gg_vec3 = vec3<f32>;';
-const GG_F16_HEADER = 'enable f16;\nalias gg_f = f16;\nalias gg_vec3 = vec3<f16>;';
+const GG_F32_HEADER =
+  'alias gg_f = f32;\nalias gg_vec2 = vec2<f32>;\nalias gg_vec3 = vec3<f32>;\nalias gg_vec4 = vec4<f32>;';
+const GG_F16_HEADER =
+  'enable f16;\nalias gg_f = f16;\nalias gg_vec2 = vec2<f16>;\nalias gg_vec3 = vec3<f16>;\nalias gg_vec4 = vec4<f16>;';
 
 /** Composes `f32` or `shader-f16` WGSL source for `CraftGhostPass`. */
 export function buildCraftGhostShaderWgsl(useF16 = false): string {

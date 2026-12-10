@@ -431,4 +431,24 @@ describe('CraftSlipstreamPass (Node unit)', () => {
     fbPass.destroy();
     expect(fbDestroyed).toBe(2);
   });
+
+  it('packs slipstream VOut varyings & Mach-ring/ribbon ALU into shader-f16 with hue-preserving tint clamp and zero h-suffix literals (#736)', () => {
+    expect(CRAFT_SLIPSTREAM_SHADER_WGSL).toContain('alias cs_vec2 = vec2<f32>;');
+    expect(CRAFT_SLIPSTREAM_SHADER_WGSL).toContain('alias cs_vec4 = vec4<f32>;');
+    expect(CRAFT_SLIPSTREAM_SHADER_F16_WGSL).toContain('alias cs_vec2 = vec2<f16>;');
+    expect(CRAFT_SLIPSTREAM_SHADER_F16_WGSL).toContain('alias cs_vec4 = vec4<f16>;');
+
+    for (const src of [CRAFT_SLIPSTREAM_SHADER_WGSL, CRAFT_SLIPSTREAM_SHADER_F16_WGSL]) {
+      const noComments = src.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).toContain('@location(0) uv: cs_vec2,');
+      expect(noComments).toContain('@location(1) color: cs_vec3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat) mode: cs_f,');
+      expect(noComments).toContain('fn csSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> cs_vec3');
+      expect(noComments).toContain(
+        'fn csPalette(tierId: f32, isBoostRing: bool, axialFrac: cs_f) -> cs_vec3',
+      );
+      expect(noComments).not.toMatch(/\b([A-Za-z_]\w*(?:\.\w+)?)\s*==\s*\1\b/);
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+  });
 });

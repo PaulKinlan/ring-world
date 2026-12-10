@@ -46,22 +46,25 @@ export interface LandingBeaconsPassOptions {
   readonly reducedMotion?: boolean;
 }
 
-const F32_ALIAS_WGSL = 'alias lb_f = f32;\nalias lb_vec3 = vec3<f32>;';
-const F16_ALIAS_WGSL = 'enable f16;\nalias lb_f = f16;\nalias lb_vec3 = vec3<f16>;';
+const F32_ALIAS_WGSL =
+  'alias lb_f = f32;\nalias lb_vec2 = vec2<f32>;\nalias lb_vec3 = vec3<f32>;\nalias lb_vec4 = vec4<f32>;';
+const F16_ALIAS_WGSL =
+  'enable f16;\nalias lb_f = f16;\nalias lb_vec2 = vec2<f16>;\nalias lb_vec3 = vec3<f16>;\nalias lb_vec4 = vec4<f16>;';
+
+/** Builds composed `LandingBeaconsPass` WGSL with optional hardware `shader-f16`. */
+export function buildLandingBeaconsShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? F16_ALIAS_WGSL : F32_ALIAS_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    beaconsBodyWgsl,
+  );
+}
 
 /** Composed pure-`f32` WGSL source exported for inspection & non-f16 fallback. */
-export const LANDING_BEACONS_SHADER_WGSL = composeWgsl(
-  F32_ALIAS_WGSL,
-  FRAME_UNIFORMS_WGSL,
-  beaconsBodyWgsl,
-);
+export const LANDING_BEACONS_SHADER_WGSL = buildLandingBeaconsShaderWgsl(false);
 
 /** Composed `shader-f16` WGSL source for `LandingBeaconsPass`. */
-export const LANDING_BEACONS_SHADER_F16_WGSL = composeWgsl(
-  F16_ALIAS_WGSL,
-  FRAME_UNIFORMS_WGSL,
-  beaconsBodyWgsl,
-);
+export const LANDING_BEACONS_SHADER_F16_WGSL = buildLandingBeaconsShaderWgsl(true);
 
 async function createRenderPipelineCompat(
   device: GPUDevice,
@@ -173,11 +176,6 @@ export class LandingBeaconsPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'landing-beacons-f16' : 'landing-beacons',
-        code: hasF16 ? LANDING_BEACONS_SHADER_F16_WGSL : LANDING_BEACONS_SHADER_WGSL,
-      });
       const layout = device.createBindGroupLayout({
         label: 'landing-beacons',
         entries: [
@@ -206,28 +204,49 @@ export class LandingBeaconsPass implements RenderPass {
       ];
       const primitive: GPUPrimitiveState = { topology: 'triangle-strip', cullMode: 'none' };
 
-      const depthless = await createRenderPipelineCompat(device, {
-        label: 'landing-beacons',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { LB_HW_DEPTH: 0 } },
-        fragment: { module, entryPoint: 'fs', constants: { LB_HW_DEPTH: 0 }, targets },
-        primitive,
-      });
-      if (this.#initToken !== token) return;
+      const compilePair = async (
+        tryF16: boolean,
+      ): Promise<[GPURenderPipeline, GPURenderPipeline] | null> => {
+        const module = device.createShaderModule({
+          label: tryF16 ? 'landing-beacons-f16' : 'landing-beacons',
+          code: tryF16 ? LANDING_BEACONS_SHADER_F16_WGSL : LANDING_BEACONS_SHADER_WGSL,
+        });
+        const depthlessPipe = await createRenderPipelineCompat(device, {
+          label: 'landing-beacons',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { LB_HW_DEPTH: 0 } },
+          fragment: { module, entryPoint: 'fs', constants: { LB_HW_DEPTH: 0 }, targets },
+          primitive,
+        });
+        if (this.#initToken !== token) return null;
 
-      const readOnlyDepth = await createRenderPipelineCompat(device, {
-        label: 'landing-beacons (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { LB_HW_DEPTH: 1 } },
-        fragment: { module, entryPoint: 'fs', constants: { LB_HW_DEPTH: 1 }, targets },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#initToken !== token) return;
+        const roPipe = await createRenderPipelineCompat(device, {
+          label: 'landing-beacons (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { LB_HW_DEPTH: 1 } },
+          fragment: { module, entryPoint: 'fs', constants: { LB_HW_DEPTH: 1 }, targets },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#initToken !== token) return null;
+        return [depthlessPipe, roPipe];
+      };
+
+      let useF16 = device.features?.has('shader-f16') === true;
+      let pair: [GPURenderPipeline, GPURenderPipeline] | null;
+      try {
+        pair = await compilePair(useF16);
+      } catch (err) {
+        if (!useF16 || this.#initToken !== token) throw err;
+        useF16 = false;
+        pair = await compilePair(false);
+      }
+      if (!pair || this.#initToken !== token) return;
+      const [depthless, readOnlyDepth] = pair;
 
       paramsBuffer = device.createBuffer({
         label: 'landing-beacons-uniforms',
@@ -240,8 +259,8 @@ export class LandingBeaconsPass implements RenderPass {
       this.#paramsBuffer = paramsBuffer;
       this.#pipeline = depthless;
       this.#readOnlyDepthPipeline = readOnlyDepth;
-      this.#usingF16 = hasF16;
-      this.lastUsedF16 = hasF16;
+      this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
       this.#lastUploadedFloats = 0;
     } catch (err) {
       try {

@@ -8,11 +8,8 @@ const GG_MAX_HDR: f32 = 2.6;
 
 // Metal 3 -ffast-math-safe hue-preserving HDR cap using ordered comparisons (no self-equality).
 fn clampGhostHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
-  let safe = vec3<f32>(
-    select(0.0, min(rgb.r, 65504.0), rgb.r >= 0.0),
-    select(0.0, min(rgb.g, 65504.0), rgb.g >= 0.0),
-    select(0.0, min(rgb.b, 65504.0), rgb.b >= 0.0),
-  );
+  let finite = select(vec3<f32>(0.0), rgb, (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)));
+  let safe = select(finite, vec3<f32>(maxHdr), rgb > vec3<f32>(1e20));
   let peak = max(safe.r, max(safe.g, safe.b));
   let scale = select(1.0, maxHdr / max(peak, 1e-5), peak > maxHdr);
   return safe * scale;
@@ -43,11 +40,11 @@ struct GhostUniforms {
 
 struct GhostVOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-  @location(1) @interpolate(flat) kind: f32,
-  @location(2) @interpolate(flat) ageBoost: f32,
-  @location(3) @interpolate(flat) mode: f32,
-  @location(4) @interpolate(flat) distFade: f32,
+  @location(0) uv: gg_vec2,
+  @location(1) @interpolate(flat) kind: gg_f,
+  @location(2) @interpolate(flat) ageBoost: gg_f,
+  @location(3) @interpolate(flat) mode: gg_f,
+  @location(4) @interpolate(flat) distFade: gg_f,
 };
 
 fn safeGhostNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -68,11 +65,11 @@ fn ghostQuadUv(vid: u32) -> vec2<f32> {
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> GhostVOut {
   var vres: GhostVOut;
   vres.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
-  vres.uv = vec2<f32>(0.0);
-  vres.kind = 0.0;
-  vres.ageBoost = 0.0;
-  vres.mode = 0.0;
-  vres.distFade = 0.0;
+  vres.uv = gg_vec2(gg_f(0.0));
+  vres.kind = gg_f(0.0);
+  vres.ageBoost = gg_f(0.0);
+  vres.mode = gg_f(0.0);
+  vres.distFade = gg_f(0.0);
 
   if (iid >= 33u) {
     return vres;
@@ -121,19 +118,18 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Gho
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
   let outClipZ = select(clip.z, min(clip.z + 0.00015 * max(clip.w, 0.0), clip.w), GG_HW_DEPTH);
   vres.pos = vec4<f32>(clip.x, clip.y, outClipZ, clip.w);
-  vres.uv = q;
-  vres.kind = kind;
-  vres.ageBoost = inst.attrs.z;
-  vres.mode = ghost.cfg.x;
-  vres.distFade = distFade;
+  vres.uv = gg_vec2(q);
+  vres.kind = select(gg_f(0.0), gg_f(1.0), isCraft);
+  vres.ageBoost = gg_f(clamp(select(0.0, inst.attrs.z, inst.attrs.z >= 0.0), 0.0, 4.0));
+  vres.mode = select(gg_f(0.0), gg_f(1.0), ghost.cfg.x > 0.5);
+  vres.distFade = gg_f(clamp(distFade, 0.0, 1.0));
   return vres;
 }
 
 @fragment
 fn fs(frag: GhostVOut) -> @location(0) vec4<f32> {
-  let rawDistFade = frag.distFade;
-  let distFade = select(0.0, clamp(rawDistFade, 0.0, 1.0), rawDistFade >= 0.0);
-  if (distFade <= 0.002) {
+  let distFade = frag.distFade;
+  if (!(distFade > gg_f(0.002))) {
     return vec4<f32>(0.0);
   }
 
@@ -149,40 +145,41 @@ fn fs(frag: GhostVOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let pbColor = gg_vec3(0.22, 0.96, 0.78);
-  let champColor = gg_vec3(1.05, 0.78, 0.24);
-  let tint = select(pbColor, champColor, frag.mode > 0.5);
+  let pbColor = gg_vec3(gg_f(0.22), gg_f(0.96), gg_f(0.78));
+  let champColor = gg_vec3(gg_f(1.05), gg_f(0.78), gg_f(0.24));
+  let tint = select(pbColor, champColor, frag.mode > gg_f(0.5));
 
-  let isCraft = frag.kind > 0.5;
+  let isCraft = frag.kind > gg_f(0.5);
   var alpha: gg_f = gg_f(0.0);
   var hdrScale: gg_f = gg_f(1.0);
 
   if (isCraft) {
     // Sleek holographic diamond wing at bottom + rising vertical beacon spire.
-    let p = vec2<f32>(frag.uv.x, frag.uv.y * 0.5 + 0.5);
-    let craftCenter = vec2<f32>(p.x, (p.y - 0.14) * 5.2);
-    let dCraft = abs(craftCenter.x) * 0.85 + abs(craftCenter.y);
-    let craftBody = 1.0 - smoothstep(0.55, 0.82, dCraft);
-    let spireCore = (1.0 - smoothstep(0.03, 0.22, abs(p.x))) * smoothstep(0.14, 0.28, p.y) * (1.0 - smoothstep(0.55, 1.0, p.y));
-    let boostMult = select(gg_f(1.0), gg_f(1.35), frag.ageBoost > 0.5);
-    let calmMult = select(1.0, 0.85, ghost.camUp.w > 0.5);
-    alpha = gg_f(clamp((craftBody * 0.78 + spireCore * 0.42) * distFade * calmMult, 0.0, 0.92));
-    hdrScale = gg_f(1.25 + craftBody * 0.5) * boostMult;
+    let p = gg_vec2(frag.uv.x, frag.uv.y * gg_f(0.5) + gg_f(0.5));
+    let craftCenter = gg_vec2(p.x, (p.y - gg_f(0.14)) * gg_f(5.2));
+    let dCraft = abs(craftCenter.x) * gg_f(0.85) + abs(craftCenter.y);
+    let craftBody = gg_f(1.0) - smoothstep(gg_f(0.55), gg_f(0.82), dCraft);
+    let spireCore =
+      (gg_f(1.0) - smoothstep(gg_f(0.03), gg_f(0.22), abs(p.x))) *
+      smoothstep(gg_f(0.14), gg_f(0.28), p.y) *
+      (gg_f(1.0) - smoothstep(gg_f(0.55), gg_f(1.0), p.y));
+    let boostMult = select(gg_f(1.0), gg_f(1.35), frag.ageBoost > gg_f(0.5));
+    let calmMult = select(gg_f(1.0), gg_f(0.85), ghost.camUp.w > 0.5);
+    alpha = clamp((craftBody * gg_f(0.78) + spireCore * gg_f(0.42)) * distFade * calmMult, gg_f(0.0), gg_f(0.92));
+    hdrScale = (gg_f(1.25) + craftBody * gg_f(0.5)) * boostMult;
   } else {
     // Trail chevron wake fading cleanly by age01.
-    let rawAge = frag.ageBoost;
-    let age01 = select(0.0, clamp(rawAge, 0.0, 1.0), rawAge >= 0.0);
-    let diamond = abs(frag.uv.x) + abs(frag.uv.y) * 0.65;
-    let body = 1.0 - smoothstep(0.45, 0.92, diamond);
-    let ageFade = (1.0 - age01) * (1.0 - age01 * 0.35);
-    alpha = gg_f(clamp(body * ageFade * 0.56 * distFade, 0.0, 0.72));
+    let age01 = clamp(frag.ageBoost, gg_f(0.0), gg_f(1.0));
+    let diamond = abs(frag.uv.x) + abs(frag.uv.y) * gg_f(0.65);
+    let body = gg_f(1.0) - smoothstep(gg_f(0.45), gg_f(0.92), diamond);
+    let ageFade = (gg_f(1.0) - age01) * (gg_f(1.0) - age01 * gg_f(0.35));
+    alpha = clamp(body * ageFade * gg_f(0.56) * distFade, gg_f(0.0), gg_f(0.72));
     hdrScale = gg_f(1.1);
   }
 
-  let alphaF32 = f32(alpha);
-  if (alphaF32 <= 0.002) {
+  if (!(alpha > gg_f(0.002))) {
     return vec4<f32>(0.0);
   }
   let hdrRgb = clampGhostHdr(vec3<f32>(tint * (hdrScale * alpha)), GG_MAX_HDR);
-  return vec4<f32>(hdrRgb, alphaF32);
+  return vec4<f32>(hdrRgb, f32(alpha));
 }
