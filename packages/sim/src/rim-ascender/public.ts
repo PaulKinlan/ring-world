@@ -55,3 +55,8 @@ export {
   type RimWallSide,
   type SkyTrackDirection,
 } from './types.ts';
+export {
+  isRimAscenderWasmAvailable,
+  isRimAscenderWasmEnabled,
+  setRimAscenderWasmEnabled,
+} from './wasm/runtime.ts';
