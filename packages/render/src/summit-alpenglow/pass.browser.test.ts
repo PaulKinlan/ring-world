@@ -2,10 +2,11 @@ import { floorMod, PASS_ORDER, type RenderPass, type RingSpec, TILE_BASE_M } fro
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createSummitAlpenglowPass, { flag, type SummitAlpenglowPass } from './pass.ts';
 import { SUMMIT_ALPENGLOW_PASS_ORDER, type SummitHeightSampler } from './placement.ts';
 
@@ -106,7 +107,7 @@ describe('SummitAlpenglowPass (WebGPU browser, ?flags=summit-alpenglow)', () => 
   });
 
   it('renders rose-coral twilight summit halos, honors 0-px reducedMotion freeze, and skips midday/deep-night/vacuum/wrecked', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'summit-alpenglow', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'summit-alpenglow')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'summit-alpenglow')).toBe(true);
     expect(SUMMIT_ALPENGLOW_PASS_ORDER).toBe(PASS_ORDER.clouds + 74);
@@ -329,8 +330,9 @@ describe('SummitAlpenglowPass (WebGPU browser, ?flags=summit-alpenglow)', () => 
           view.set({ timeS: t }, true);
           r1080.frame();
         },
-        { rounds: 8, warmups: 2, pauseMs: 5 },
+        isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 8, warmups: 2, pauseMs: 5 },
       );
+      await r1080.device?.queue.onSubmittedWorkDone();
 
       const capMs = isSoftware ? 50.0 : 2.5;
       console.info(

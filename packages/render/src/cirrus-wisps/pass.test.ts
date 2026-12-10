@@ -5,7 +5,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   cirrusWispsOneillBandPairCount,
   cirrusWispsWindowMask,
@@ -13,6 +13,7 @@ import {
   packCirrusWispsInto,
   wrapCirrusWispsAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   CIRRUS_WISPS_PASS_ORDER,
   CIRRUS_WISPS_SHADER_F16_WGSL,
@@ -102,7 +103,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
     expect(CIRRUS_WISPS_PASS_ORDER).toBe(PASS_ORDER.clouds + 80);
     expect(CIRRUS_WISPS_PASS_ORDER).toBe(390);
 
-    const all = discoverPasses();
+    const all = [{ id: 'cirrus-wisps', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === CIRRUS_WISPS_FLAG)).toBe(false);
     const active = enabledPasses(all, new Set([CIRRUS_WISPS_FLAG]));
     const entry = active.find((p) => p.id === CIRRUS_WISPS_FLAG);

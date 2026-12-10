@@ -6,7 +6,13 @@ import type { RingKey, RingPos, RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import type { NetWorkerOutMessage } from '../live-presence/net-protocol.ts';
+import {
+  acquireSharedNetWorkerHost,
+  type NetWorkerHost,
+} from '../live-presence/net-worker-host.ts';
 import { WebAvatarInterpolator } from './interpolator.ts';
+import { canUseAvatarSab } from './packed.ts';
 import {
   type AvatarBridgeItem,
   createExplorerAvatarsSender,
@@ -74,6 +80,10 @@ export interface AttachExplorerAvatarsOptions {
   readonly tickMs?: number;
   readonly hideAgents?: boolean;
   readonly nowS?: () => number;
+  /** Route remote avatar interpolation & Render Worker feed through the dedicated `net` Web Worker. Default `true` when `renderPort` is supplied. */
+  readonly useNetWorker?: boolean;
+  /** Optional `NetWorkerHost` injection for deterministic worker-pipeline tests. */
+  readonly netHost?: NetWorkerHost | null;
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
@@ -174,9 +184,32 @@ export function attachExplorerAvatars(
     : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const sender: ExplorerAvatarsSender | null =
-    safeOpts.renderSender ??
-    (safeOpts.renderPort ? createExplorerAvatarsSender(safeOpts.renderPort) : null);
+  const rawTickMs = safeOpts.tickMs;
+  const tickMs =
+    typeof rawTickMs === 'number' && Number.isFinite(rawTickMs)
+      ? Math.max(MIN_AVATARS_TICK_MS, Math.min(MAX_AVATARS_TICK_MS, Math.floor(rawTickMs)))
+      : EXPLORER_AVATARS_TICK_MS;
+
+  const canDelegateToNetWorker =
+    !safeOpts.renderSender &&
+    Boolean(safeOpts.renderPort) &&
+    typeof safeOpts.nowS !== 'function' &&
+    safeOpts.useNetWorker !== false;
+
+  let netHost: NetWorkerHost | null = null;
+  if (canDelegateToNetWorker) {
+    if (safeOpts.netHost) {
+      safeOpts.netHost.retain();
+      netHost = safeOpts.netHost;
+    } else {
+      netHost = acquireSharedNetWorkerHost();
+    }
+  }
+
+  const sender: ExplorerAvatarsSender | null = netHost
+    ? null
+    : (safeOpts.renderSender ??
+      (safeOpts.renderPort ? createExplorerAvatarsSender(safeOpts.renderPort) : null));
   const nowFn = typeof safeOpts.nowS === 'function' ? safeOpts.nowS : () => Date.now() / 1000;
   const safeNowS = (): number => {
     try {
@@ -195,8 +228,10 @@ export function attachExplorerAvatars(
   let activeKey: RingKey | null = activeSpec ? safeRingKey(activeSpec) : null;
   let reducedMotion = readReducedMotion(win);
   let lastWasEmpty = true;
+  let workerTrackedCount = 0;
+  const workerClientId = netHost ? netHost.nextClientId() : 0;
 
-  const emitStatus = (renderedCount: number): void => {
+  const emitStatus = (renderedCount: number, trackedCount = interpolator.size): void => {
     if (!doc || typeof CustomEvent !== 'function') return;
     try {
       doc.dispatchEvent(
@@ -204,7 +239,7 @@ export function attachExplorerAvatars(
           detail: {
             visible,
             hideAgents,
-            trackedCount: interpolator.size,
+            trackedCount,
             renderedCount,
           },
         }),
@@ -214,8 +249,44 @@ export function attachExplorerAvatars(
     }
   };
 
+  let unsubNetHost: (() => void) | null = null;
+  if (netHost && safeOpts.renderPort) {
+    netHost.setAvatarsDirectAttached(true);
+    unsubNetHost = netHost.subscribe((msg: NetWorkerOutMessage) => {
+      if (stopped || msg.type !== 'av:status' || msg.id !== workerClientId) return;
+      workerTrackedCount = msg.trackedCount;
+      hideAgents = msg.hideAgents;
+      visible = msg.visible;
+      emitStatus(msg.renderedCount, msg.trackedCount);
+    });
+    netHost.post(
+      {
+        type: 'av:attach',
+        id: workerClientId,
+        port: safeOpts.renderPort,
+        ringKey: activeKey ?? '',
+        circumferenceM: activeSpec?.circumferenceM ?? 0,
+        visible,
+        hideAgents,
+        reducedMotion,
+        tickMs,
+        useSab: canUseAvatarSab(),
+      },
+      [safeOpts.renderPort],
+    );
+  }
+
   const flush = (tS?: number): void => {
-    if (stopped || !sender || !activeSpec || !activeKey) return;
+    if (stopped) return;
+    if (netHost) {
+      netHost.post({
+        type: 'av:flush',
+        id: workerClientId,
+        ...(typeof tS === 'number' && Number.isFinite(tS) ? { nowS: tS } : {}),
+      });
+      return;
+    }
+    if (!sender || !activeSpec || !activeKey) return;
     const t = typeof tS === 'number' && Number.isFinite(tS) ? tS : safeNowS();
     const sampled = interpolator.sample(t, activeSpec, { hideAgents });
     if (sampled.length === 0) {
@@ -237,6 +308,15 @@ export function attachExplorerAvatars(
 
   const ingest = (avatars: readonly AvatarBridgeItem[], tS?: number): void => {
     if (stopped || !activeSpec) return;
+    if (netHost) {
+      netHost.post({
+        type: 'av:ingest',
+        id: workerClientId,
+        avatars: sanitizeAvatarBridgeList(avatars),
+        ...(typeof tS === 'number' && Number.isFinite(tS) ? { nowS: tS } : {}),
+      });
+      return;
+    }
     const t = typeof tS === 'number' && Number.isFinite(tS) ? tS : safeNowS();
     interpolator.ingest(avatars, t, activeSpec);
     flush(t);
@@ -249,13 +329,22 @@ export function attachExplorerAvatars(
     const rawHide = own(detail, 'hideAgents');
     if (typeof rawHide === 'boolean' && rawHide !== hideAgents) {
       hideAgents = rawHide;
-      sender?.setHideAgents(hideAgents);
+      if (netHost) {
+        netHost.post({ type: 'av:setState', id: workerClientId, hideAgents });
+      } else {
+        sender?.setHideAgents(hideAgents);
+      }
     }
     if (own(detail, 'clear') === true) {
-      interpolator.clear();
-      lastWasEmpty = true;
-      sender?.clear(activeKey ?? undefined);
-      emitStatus(0);
+      if (netHost) {
+        workerTrackedCount = 0;
+        netHost.post({ type: 'av:clear', id: workerClientId });
+      } else {
+        interpolator.clear();
+        lastWasEmpty = true;
+        sender?.clear(activeKey ?? undefined);
+        emitStatus(0);
+      }
       return;
     }
     const rawAvatars = own(detail, 'avatars');
@@ -281,13 +370,22 @@ export function attachExplorerAvatars(
     if (shouldIgnoreExplorerAvatarsKeyEvent(e, doc)) return;
     e.preventDefault?.();
     hideAgents = !hideAgents;
-    sender?.setHideAgents(hideAgents);
-    flush();
+    if (netHost) {
+      netHost.post({ type: 'av:setState', id: workerClientId, hideAgents });
+    } else {
+      sender?.setHideAgents(hideAgents);
+      flush();
+    }
   };
 
   const onVisibilityChange = (): void => {
     if (stopped) return;
-    if (doc?.visibilityState !== 'hidden' && interpolator.size > 0) {
+    const hidden = doc?.visibilityState === 'hidden';
+    if (netHost) {
+      netHost.post({ type: 'av:visibility', id: workerClientId, hidden });
+      return;
+    }
+    if (!hidden && interpolator.size > 0) {
       flush();
     }
   };
@@ -298,10 +396,20 @@ export function attachExplorerAvatars(
       if (stopped) return;
       activeSpec = update?.spec ?? null;
       activeKey = activeSpec ? safeRingKey(activeSpec) : null;
-      interpolator.clear();
-      lastWasEmpty = true;
-      sender?.clear();
-      emitStatus(0);
+      if (netHost) {
+        workerTrackedCount = 0;
+        netHost.post({
+          type: 'av:setRing',
+          id: workerClientId,
+          ringKey: activeKey,
+          circumferenceM: activeSpec?.circumferenceM ?? 0,
+        });
+      } else {
+        interpolator.clear();
+        lastWasEmpty = true;
+        sender?.clear();
+        emitStatus(0);
+      }
     });
   } catch {
     unsubRing = undefined;
@@ -316,20 +424,20 @@ export function attachExplorerAvatars(
   const onMotionChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
     reducedMotion = Boolean(ev?.matches);
-    sender?.setReducedMotion(reducedMotion);
+    if (netHost) {
+      netHost.post({ type: 'av:setState', id: workerClientId, reducedMotion });
+    } else {
+      sender?.setReducedMotion(reducedMotion);
+    }
   };
   safeCall(() => mediaQuery?.addEventListener?.('change', onMotionChange));
   safeCall(() => doc?.addEventListener?.(EXPLORER_AVATARS_EVENT, onAvatarsEvent));
   safeCall(() => doc?.addEventListener?.('visibilitychange', onVisibilityChange));
   safeCall(() => win?.addEventListener?.('keydown', onKeyDown));
 
-  const rawTickMs = safeOpts.tickMs;
-  const tickMs =
-    typeof rawTickMs === 'number' && Number.isFinite(rawTickMs)
-      ? Math.max(MIN_AVATARS_TICK_MS, Math.min(MAX_AVATARS_TICK_MS, Math.floor(rawTickMs)))
-      : EXPLORER_AVATARS_TICK_MS;
+  // Main-thread 60 ms interpolation timer is completely skipped when the net Web Worker owns the feed.
   const timer =
-    typeof setInterval === 'function'
+    !netHost && typeof setInterval === 'function'
       ? setInterval(() => {
           if (stopped || doc?.visibilityState === 'hidden') return;
           if (interpolator.size > 0) flush();
@@ -344,28 +452,41 @@ export function attachExplorerAvatars(
       return hideAgents;
     },
     get trackedCount() {
-      return interpolator.size;
+      return netHost ? workerTrackedCount : interpolator.size;
     },
     setVisible(next: boolean) {
       if (stopped) return;
       visible = Boolean(next);
-      sender?.setActive(visible);
-      flush();
+      if (netHost) {
+        netHost.post({ type: 'av:setState', id: workerClientId, visible });
+      } else {
+        sender?.setActive(visible);
+        flush();
+      }
     },
     setHideAgents(next: boolean) {
       if (stopped) return;
       hideAgents = Boolean(next);
-      sender?.setHideAgents(hideAgents);
-      flush();
+      if (netHost) {
+        netHost.post({ type: 'av:setState', id: workerClientId, hideAgents });
+      } else {
+        sender?.setHideAgents(hideAgents);
+        flush();
+      }
     },
     ingest,
     flush,
     clear() {
       if (stopped) return;
-      interpolator.clear();
-      lastWasEmpty = true;
-      sender?.clear(activeKey ?? undefined);
-      emitStatus(0);
+      if (netHost) {
+        workerTrackedCount = 0;
+        netHost.post({ type: 'av:clear', id: workerClientId });
+      } else {
+        interpolator.clear();
+        lastWasEmpty = true;
+        sender?.clear(activeKey ?? undefined);
+        emitStatus(0);
+      }
     },
     stop() {
       if (stopped) return;
@@ -376,9 +497,18 @@ export function attachExplorerAvatars(
       safeCall(() => doc?.removeEventListener?.(EXPLORER_AVATARS_EVENT, onAvatarsEvent));
       safeCall(() => doc?.removeEventListener?.('visibilitychange', onVisibilityChange));
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
-      interpolator.clear();
-      safeCall(() => sender?.clear(activeKey ?? undefined));
-      safeCall(() => sender?.close());
+      if (netHost) {
+        safeCall(unsubNetHost);
+        unsubNetHost = null;
+        netHost.setAvatarsDirectAttached(false);
+        netHost.post({ type: 'av:detach', id: workerClientId });
+        netHost.release();
+        netHost = null;
+      } else {
+        interpolator.clear();
+        safeCall(() => sender?.clear(activeKey ?? undefined));
+        safeCall(() => sender?.close());
+      }
     },
   };
 }

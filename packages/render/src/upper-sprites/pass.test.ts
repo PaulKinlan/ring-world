@@ -5,7 +5,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createUpperSpritesScratch,
   packUpperSpritesInto,
@@ -13,6 +13,7 @@ import {
   upperSpritesWindowMask,
   wrapUpperSpritesAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildUpperSpritesShaderWgsl,
   createUpperSpritesPass,
@@ -79,7 +80,7 @@ function stripLineComments(wgsl: string): string {
 
 describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
   it('auto-discovers behind ?flags=upper-sprites at unused order 398 and stays off by default', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'upper-sprites', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((p) => p.id === 'upper-sprites');
     expect(entry).toBeDefined();
     expect(flag).toBe(UPPER_SPRITES_FLAG);

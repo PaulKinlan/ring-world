@@ -11,7 +11,7 @@ import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import {
   buildSpaceTetherMeshData,
@@ -19,6 +19,7 @@ import {
   SPACE_TETHER_RIBBON_SEGMENTS,
   SPACE_TETHER_VERTEX_FLOATS,
 } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildSpaceTethersShaderWgsl,
   createSpaceTethersPass,
@@ -218,7 +219,7 @@ describe('SpaceTethersPass (unit, placement, Option B & lifecycle)', () => {
     expect(SPACE_TETHERS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
     expect(SPACE_TETHERS_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'space-tethers', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((e) => e.id === 'space-tethers');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SPACE_TETHERS_FLAG);

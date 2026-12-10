@@ -6,6 +6,8 @@ export const WEATHER_PROCESSOR = 'arcward-weather';
 export interface WeatherWorkletOptions {
   readonly initialParams: WeatherParams;
   readonly seed: number;
+  /** Lock-free seqlock parameter buffer when cross-origin isolated, else `null`. */
+  readonly paramsBuffer?: SharedArrayBuffer | null;
 }
 
 export type WeatherIn =
@@ -20,6 +22,7 @@ export interface WeatherWorkletStats {
   pendingThunder: number;
   activeThunder: number;
   totalThunderArrived: number;
+  sharedParams?: boolean;
 }
 
 export type WeatherOut =

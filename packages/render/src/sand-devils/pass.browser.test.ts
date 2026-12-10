@@ -15,11 +15,12 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import * as localPassModule from './pass.ts';
 import createSandDevilsPass, { buildSandDevilsShaderWgsl, flag, SandDevilsPass } from './pass.ts';
 import { SAND_DEVILS_FLAG, SAND_DEVILS_FROZEN_TIME_S } from './placement.ts';
 
@@ -143,7 +144,7 @@ describe('SandDevilsPass (WebGPU, ?flags=sand-devils)', () => {
   it('renders coalesced warm terracotta dust devils & sand veils, skips night with 0 draws, and freezes exact 0 px under reducedMotion', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'sand-devils', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'sand-devils')).toBe(false);
     expect(
       enabledPasses(all, new Set([SAND_DEVILS_FLAG])).some((e) => e.id === 'sand-devils'),

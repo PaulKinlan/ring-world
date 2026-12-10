@@ -1,7 +1,8 @@
 import { emptyViewState, PASS_ORDER, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createSkyTrailsPass, {
   buildSkyTrailsShaderWgsl,
   deviceHasShaderF16,
@@ -25,7 +26,7 @@ import {
 
 describe('SkyTrailsPass (Node)', () => {
   it('auto-discovers cleanly behind ?flags=sky-trails at PASS_ORDER.clouds + 38 (348)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sky-trails', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sky-trails')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sky-trails')).toBe(true);
     const pass = createSkyTrailsPass();

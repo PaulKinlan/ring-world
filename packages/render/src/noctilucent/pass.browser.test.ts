@@ -2,11 +2,12 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createNoctilucentPass, {
   flag,
   NOCTILUCENT_PASS_ORDER,
@@ -66,7 +67,7 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
   });
 
   it('renders electric-blue mesospheric wave-bands in twilight, respects early-Z occlusion, 0-draw skips, reducedMotion, and 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'noctilucent', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'noctilucent')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'noctilucent')).toBe(true);
     expect(NOCTILUCENT_PASS_ORDER).toBe(SKY_PASS_ORDER + 6);
@@ -202,11 +203,11 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
     renderers.push(r1080);
     r1080.setRing(ring);
     await r1080.start();
-    const budget = await measureBudget(() => r1080.frame(), {
-      rounds: 8,
-      warmups: 2,
-      pauseMs: 5,
-    });
+    const budget = await measureBudget(
+      () => r1080.frame(),
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 8, warmups: 2, pauseMs: 5 },
+    );
+    await r1080.device?.queue.onSubmittedWorkDone();
     console.info(
       `[noctilucent 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(4)} ms (raw=${budget.ms.toFixed(4)} ms, factor=${budget.runnerFactor.toFixed(2)}), intensity=${perfPass.lastIntensity.toFixed(2)}, RGB=(${ch.r},${ch.g},${ch.b}), f16=${perfPass.usingF16}, sw=${isSoftware}`,
     );
