@@ -38,5 +38,7 @@
 - `pnpm --filter @arcward/audio exec vitest run --project node --repeats 10 src/redwood-canopy/redwood-canopy.test.ts src/redwood-canopy/wasm.test.ts` — `2/2` files, `12/12` tests × 10 passed
 - `pnpm check --browser=none --no-shared-browser` — passed (`17/17` repo checks including `wasm-budget`, `test-hygiene`, `exports`)
 
-### Pending `[gpu-lock]` check
-- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (with `@arcward/audio:test:browser`) on latest `origin/main` during `[gpu-lock]` slot.
+### Full `[gpu-lock]` verification (passed)
+- Merged latest `origin/main` (`dc09643e8`), `0` edits in `packages/audio/src/redwood-canopy/` beyond Part-1 PASS `2ec8ca5d0`.
+- `node --experimental-strip-types packages/audio/src/redwood-canopy/wasm/build.ts --check` — `OK: redwood-canopy-kernel.wasm (2881 B <= 4096 B) and bytes.ts match redwood-canopy-kernel.wat`.
+- `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (uncached on merge commit `625b51191`, identical code to final pushed commit): **`pnpm check passed on 625b51191 in 24 s`** (`17/17` repo checks `3.0 s`, affected lint/typecheck/node/build across `@arcward/audio` & `@arcward/web`, plus uncached `@arcward/audio:test:browser` **`14 passed (14)` files / `32 passed (32)` tests in `5.58 s`**).
