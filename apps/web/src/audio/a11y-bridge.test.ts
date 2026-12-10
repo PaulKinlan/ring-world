@@ -19,6 +19,7 @@ import {
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
   DEFAULT_AUDIO_A11Y_PREFERENCES,
+  MAX_AUDIO_A11Y_PREFS_BYTES,
   normalizeAudioA11yPreferences,
   readStoredAudioA11yPreferences,
   readStoredAudioMuted,
@@ -259,5 +260,28 @@ describe('audio a11y-bridge (#1537)', () => {
     expect(doc.listenerCount(AUDIO_MUTE_CHANGE_EVENT)).toBe(0);
     doc.dispatch(AUDIO_MUTE_CHANGE_EVENT, { muted: true });
     expect(onMute).toHaveBeenCalledTimes(2);
+  });
+
+  it('caps oversized localStorage JSON payloads and ignores inherited prototype keys', () => {
+    const oversized = {
+      getItem: () => `{"monoAudio":true,"pad":"${'x'.repeat(MAX_AUDIO_A11Y_PREFS_BYTES + 16)}"}`,
+    };
+    expect(readStoredAudioA11yPreferences(oversized)).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
+
+    const inherited = Object.create({
+      monoAudio: true,
+      ambienceGain: 0.1,
+      effectsGain: 0.2,
+      uiGain: 0.3,
+    });
+    expect(normalizeAudioA11yPreferences(inherited)).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
+
+    const doc = fakeDoc();
+    const onMute = vi.fn();
+    const sub = subscribeAudioMutePreference(onMute, { doc, storage: null });
+    doc.dispatch(AUDIO_MUTE_CHANGE_EVENT, Object.create({ muted: true }));
+    expect(onMute).not.toHaveBeenCalled();
+    expect(sub.get()).toBe(false);
+    sub.stop();
   });
 });

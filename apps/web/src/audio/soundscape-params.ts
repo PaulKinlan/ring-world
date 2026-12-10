@@ -4,7 +4,7 @@
 import type { SoundscapeParams } from '@arcward/audio';
 import type { CraftTelemetry, LightSample, RingPos, RingSpec } from '@arcward/core';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
-import type { WorldAcousticProbe } from './world-probe.ts';
+import { isOneillOptionBWindowStrip, safeSNorm, type WorldAcousticProbe } from './world-probe.ts';
 
 const SHORE_RANGE_M = 18;
 const SUBMERGE_DEPTH_M = 2;
@@ -47,12 +47,30 @@ export function computeSoundscapeSnapshotParams(
   math: SoundscapeAudioMath,
 ): Partial<SoundscapeParams> {
   const { spec, pos, yawRad, speedMps, airThicknessM, light, groundH, probe, craft } = input;
-  const density = Number.isFinite(spec.atmosphere.density)
-    ? Math.max(0, spec.atmosphere.density)
-    : 0;
-  const h = Number.isFinite(pos.h) ? pos.h : 0;
+  const wrecked = spec?.condition === 'wrecked';
+  const rawDensity = spec?.atmosphere?.density;
+  const density =
+    wrecked || typeof rawDensity !== 'number' || !Number.isFinite(rawDensity)
+      ? 0
+      : Math.max(0, rawDensity);
+  const safeAirThicknessM =
+    Number.isFinite(airThicknessM) && airThicknessM >= 0 ? airThicknessM : 0;
+  const safeYawRad = Number.isFinite(yawRad) ? yawRad : 0;
+  const safeSpeedMps = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
+  const h = Number.isFinite(pos?.h) ? pos.h : 0;
+  const u = Number.isFinite(pos?.u) ? pos.u : 0;
+  const ts0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos?.s) ? pos.s : 0;
+  const circM =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 1;
+  const onOptionBWindow = isOneillOptionBWindowStrip(spec, safeSNorm(ts0, s, circM));
+  const vacuumSilent = wrecked || density <= 0.005;
 
-  const hasOcean = (spec.oceanFraction ?? 0) > 0;
+  const hasOcean = (spec?.oceanFraction ?? 0) > 0;
   const effectiveGroundH = probe ? probe.groundH : groundH;
 
   let submerged: number;
@@ -66,7 +84,12 @@ export function computeSoundscapeSnapshotParams(
   let foliageRustle = 0;
   let biomeChorus = 0;
 
-  if (probe) {
+  if (vacuumSilent || onOptionBWindow) {
+    submerged = 0;
+    waterProximity = 0;
+    waterFlow = 0.25;
+    waterPan = 0;
+  } else if (probe) {
     submerged = probe.submerged;
     waterProximity = probe.waterProximity;
     waterFlow = probe.waterFlow;
@@ -85,38 +108,55 @@ export function computeSoundscapeSnapshotParams(
     waterPan = 0;
   }
 
-  const rimProximity = math.computeRimWallProximity(pos.u, spec.widthM);
-  const rimPan = math.computeRimWallPan(pos.u, yawRad);
-  const highAltitude = math.computeHighAltitudeFactor(h, airThicknessM, density);
+  const widthM =
+    typeof spec?.widthM === 'number' && Number.isFinite(spec.widthM) && spec.widthM > 0
+      ? spec.widthM
+      : 1;
+  const rimProximity = math.computeRimWallProximity(u, widthM);
+  const rimPan = math.computeRimWallPan(u, safeYawRad);
+  const highAltitude = math.computeHighAltitudeFactor(h, safeAirThicknessM, density);
   const craftResolved = resolveCraftSoundscape({
     craft,
-    poseSpeedMps: speedMps,
+    poseSpeedMps: safeSpeedMps,
     surfaceAirDensity: density,
-    airThicknessM,
+    airThicknessM: safeAirThicknessM,
     heightM: h,
     computeCraftAirspeedFactor: math.computeCraftAirspeedFactor,
   });
-  const craftAirspeed = craftResolved.craftAirspeed;
-  if (craftResolved.waterSkimProximity > waterProximity) {
-    waterProximity = craftResolved.waterSkimProximity;
-  }
-  if (craftResolved.waterSkimFlow > waterFlow) {
-    waterFlow = craftResolved.waterSkimFlow;
+  const craftAirspeed = vacuumSilent ? 0 : craftResolved.craftAirspeed;
+  if (!vacuumSilent && !onOptionBWindow) {
+    if (craftResolved.waterSkimProximity > waterProximity) {
+      waterProximity = craftResolved.waterSkimProximity;
+    }
+    if (craftResolved.waterSkimFlow > waterFlow) {
+      waterFlow = craftResolved.waterSkimFlow;
+    }
   }
 
-  const sunVis = Number.isFinite(light.sunVisible) ? clamp01(light.sunVisible) : 1;
-  const skyLit = Number.isFinite(light.skyLight) ? clamp01(light.skyLight) : 1;
+  const sunVis =
+    typeof light?.sunVisible === 'number' && Number.isFinite(light.sunVisible)
+      ? clamp01(light.sunVisible)
+      : 1;
+  const skyLit =
+    typeof light?.skyLight === 'number' && Number.isFinite(light.skyLight)
+      ? clamp01(light.skyLight)
+      : 1;
   const daylight = clamp01(0.75 * sunVis + 0.25 * skyLit);
 
   let enclosure = 0;
   let caveDepth = 0;
   let dripActivity = 0;
-  if (effectiveGroundH !== undefined && Number.isFinite(effectiveGroundH)) {
+  if (
+    !vacuumSilent &&
+    !onOptionBWindow &&
+    effectiveGroundH !== undefined &&
+    Number.isFinite(effectiveGroundH)
+  ) {
     const depthBelowM = effectiveGroundH - h;
-    if (depthBelowM > 1.2) {
+    if (Number.isFinite(depthBelowM) && depthBelowM > 1.2) {
       enclosure = clamp01((depthBelowM - 1.2) / 14);
       caveDepth = clamp01((depthBelowM - 2) / 45);
-      const localWetness = probe ? probe.wetness : clamp01(spec.oceanFraction ?? 0);
+      const localWetness = probe ? probe.wetness : clamp01(spec?.oceanFraction ?? 0);
       dripActivity =
         hasOcean || depthBelowM > 4 || localWetness > 0.2
           ? clamp01(0.2 + 0.55 * localWetness + 0.25 * caveDepth)
@@ -125,13 +165,13 @@ export function computeSoundscapeSnapshotParams(
   }
 
   const hallResonance =
-    density <= 0.005 || highAltitude >= 0.995 || (airThicknessM > 0 && h >= airThicknessM)
+    vacuumSilent || highAltitude >= 0.995 || (safeAirThicknessM > 0 && h >= safeAirThicknessM)
       ? 0
       : clamp01(input.hallResonance ?? 0);
 
   return {
     airDensity: density,
-    airThicknessM,
+    airThicknessM: safeAirThicknessM,
     shelter,
     submerged,
     waterProximity,

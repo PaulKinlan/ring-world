@@ -48,7 +48,9 @@ export function resolveOneillOptionBWindowPairs(
 ): number {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
-  const isBandedGen = spec.generator === 'oneill-banded-v1';
+  const isBandedGen =
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const n = Math.floor(raw);
     if (n <= 1) return isBandedGen ? DEFAULT_ONEILL_BANDED_PAIRS : 0;
@@ -489,17 +491,19 @@ export function probeWorldAcoustics(
     biomeChorus = clamp01(cover * wetness * warmth * 1.45) * canopyFade;
   }
 
-  // Surface footstep material: shallow wading water overrides ground when feet are near a wet
-  // bed (pos.h is eye height ~1.65-1.75 m above groundH); O'Neill Option B glass strips resolve
-  // to resonant structural `'foundation'` footsteps; otherwise query materialAt strictly while
-  // near ground (AGL <= 4 m) to keep high-altitude flight probes zero-overhead (#1172).
+  // Surface footstep material: O'Neill Option B structural glass strips carry no standing water,
+  // coastal surf, waterfalls, canyon walls, or foliage — footsteps resolve to resonant `'foundation'`
+  // near ground; otherwise shallow wading water overrides ground, and materialAt runs only when near
+  // ground (AGL <= 4 m) to keep high-altitude flight probes zero-overhead (#1172).
   let surfaceMaterial: FootstepMaterial = 'grass';
   const hasStandingWater =
-    centerWet && (centerWater.surfaceM > groundH + 0.02 || centerWater.depthM > 0.02);
-  if (hasStandingWater && agl <= 2.6 && h <= centerWater.surfaceM + 2.6) {
+    !onOptionBWindow &&
+    centerWet &&
+    (centerWater.surfaceM > groundH + 0.02 || centerWater.depthM > 0.02);
+  if (onOptionBWindow) {
+    surfaceMaterial = agl <= 4 ? 'foundation' : 'grass';
+  } else if (hasStandingWater && agl <= 2.6 && h <= centerWater.surfaceM + 2.6) {
     surfaceMaterial = 'water';
-  } else if (onOptionBWindow && agl <= 4) {
-    surfaceMaterial = 'foundation';
   } else if (agl <= 4 && queries.materialAt) {
     try {
       const mat = queries.materialAt(ts0, s, u);
@@ -511,14 +515,14 @@ export function probeWorldAcoustics(
 
   return {
     groundH,
-    submerged,
-    waterProximity: clamp01(waterProx),
-    waterFlow,
-    waterPan,
-    waterfallProximity: clamp01(wfProx),
-    waterfallPan,
-    shelter,
-    cliffEcho,
+    submerged: onOptionBWindow ? 0 : submerged,
+    waterProximity: onOptionBWindow ? 0 : clamp01(waterProx),
+    waterFlow: onOptionBWindow ? 0.25 : waterFlow,
+    waterPan: onOptionBWindow ? 0 : waterPan,
+    waterfallProximity: onOptionBWindow ? 0 : clamp01(wfProx),
+    waterfallPan: onOptionBWindow ? 0 : waterfallPan,
+    shelter: onOptionBWindow ? 0 : shelter,
+    cliffEcho: onOptionBWindow ? 0 : cliffEcho,
     foliageRustle,
     biomeChorus,
     wetness,
