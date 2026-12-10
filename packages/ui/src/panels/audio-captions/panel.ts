@@ -5,7 +5,10 @@ import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import {
   AUDIO_CAPTIONS_STORAGE_KEY,
+  AUDIO_MUTE_CHANGE_EVENT,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
   type AudioCaptionCue,
   CAPTION_BUILDING_ENCLOSURE_EVENT,
   CAPTION_CRAFT_ENVELOPE_EVENT,
@@ -17,8 +20,10 @@ import {
   evaluateCrossFeatureCaption,
   MAX_CAPTIONS,
   pruneCaptions,
+  readStoredAudioMuted,
   resetCrossFeatureCaptionTracker,
   upsertCaption,
+  writeStoredAudioMuted,
 } from './captions.ts';
 
 const CSS = `
@@ -83,8 +88,18 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-label {
   color: var(--aw-text, #f3f6fb);
 }
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-controls {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.4em;
+  pointer-events: auto;
+}
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
-.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute,
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"] {
   pointer-events: auto;
   min-width: 24px;
   min-height: 24px;
@@ -99,20 +114,45 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
   font-weight: 600;
   cursor: pointer;
 }
-.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"] {
   border-color: var(--aw-accent, #ffc872);
 }
-.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:hover {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:hover,
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute:hover {
   border-color: var(--aw-accent, #ffc872);
   background-color: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
 }
-.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:focus-visible {
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:focus-visible,
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute:focus-visible {
   outline: 2px solid var(--aw-accent, #ffc872);
   outline-offset: 2px;
 }
+.aw-ui.aw-phone .aw-panel.aw-p-audio-captions {
+  bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  width: fit-content;
+  max-width: calc(100dvw / 3 - 16px);
+  box-sizing: border-box;
+}
+.aw-ui.aw-phone .aw-panel.aw-p-audio-captions .aw-cap-list {
+  max-width: 100%;
+}
+.aw-ui.aw-phone .aw-panel.aw-p-audio-captions .aw-cap-pill,
+.aw-ui.aw-phone .aw-panel.aw-p-audio-captions .aw-cap-toggle,
+.aw-ui.aw-phone .aw-panel.aw-p-audio-captions .aw-cap-mute {
+  max-width: 100%;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  justify-content: center;
+  text-align: center;
+}
+.aw-ui.aw-phone .aw-panel.aw-p-audio-captions .aw-cap-label {
+  overflow-wrap: anywhere;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill,
-  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute {
     transition: none;
     transform: none;
     animation: none;
@@ -128,17 +168,24 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:hover,
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
-  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"]:hover {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"]:hover,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute:hover,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"],
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"]:hover {
     background: ButtonFace;
     background-color: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
-  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"]:hover {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"]:hover,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"],
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute[aria-pressed="true"]:hover {
     border-color: Highlight;
   }
-  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:focus-visible {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:focus-visible,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
     border-color: Highlight;
@@ -208,6 +255,13 @@ const panel: Panel = {
       list.append(li);
     }
 
+    const muteBtn = h('button', {
+      type: 'button',
+      class: 'aw-cap-mute',
+      'aria-pressed': 'false',
+      'aria-label': 'Sound: mute or unmute audio',
+    });
+
     const toggle = h('button', {
       type: 'button',
       class: 'aw-cap-toggle',
@@ -215,9 +269,13 @@ const panel: Panel = {
       'aria-label': 'Toggle directional audio captions',
     });
 
+    const controls = h('div', { class: 'aw-cap-controls' }, muteBtn, toggle);
+
     let mountedDom = false;
     let activatedByEvent = false;
+    let activatedByStateEvent = false;
     let destroyed = false;
+    let muted = readStoredAudioMuted(store);
     let enabled = store.getItem(AUDIO_CAPTIONS_STORAGE_KEY) !== 'off';
     let slots: CaptionSlot[] = [];
     let expireTimer: ReturnType<typeof setTimeout> | undefined;
@@ -231,6 +289,11 @@ const panel: Panel = {
         clearTimeout(expireTimer);
         expireTimer = undefined;
       }
+    };
+
+    const syncMute = () => {
+      setAttr(muteBtn, 'aria-pressed', String(muted));
+      setText(muteBtn, muted ? 'Sound: Muted' : 'Sound: On');
     };
 
     const syncToggle = () => {
@@ -275,13 +338,26 @@ const panel: Panel = {
     const ensureDom = () => {
       if (mountedDom) return;
       mountedDom = true;
+      syncMute();
       syncToggle();
       syncSlots();
-      el.append(styleEl, list, toggle);
+      el.append(styleEl, list, controls);
     };
 
     const shouldActivate = () =>
-      activatedByEvent || state.address.flags.includes('audio-soundscape');
+      activatedByEvent ||
+      activatedByStateEvent ||
+      state.address.flags.includes('audio-soundscape') ||
+      doc.documentElement?.getAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR) === 'on';
+
+    muteBtn.addEventListener('click', () => {
+      muted = !muted;
+      writeStoredAudioMuted(muted, store);
+      syncMute();
+      doc.dispatchEvent(new CustomEvent(AUDIO_MUTE_CHANGE_EVENT, { detail: { muted } }));
+      // Return keyboard focus off the button immediately so Space/flight controls keep working.
+      muteBtn.blur();
+    });
 
     toggle.addEventListener('click', () => {
       enabled = !enabled;
@@ -325,7 +401,29 @@ const panel: Panel = {
       if (cue) pushCue(cue);
     };
 
+    const onSoundscapeState = (e: Event) => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<{ active?: unknown }> | undefined)?.detail;
+      if (detail?.active === true) {
+        activatedByStateEvent = true;
+        ensureDom();
+      } else if (detail?.active === false) {
+        activatedByStateEvent = false;
+      }
+    };
+
+    const onMuteChange = (e: Event) => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<{ muted?: unknown }> | undefined)?.detail;
+      if (!detail || typeof detail !== 'object' || typeof detail.muted !== 'boolean') return;
+      if (detail.muted === muted) return;
+      muted = detail.muted;
+      syncMute();
+    };
+
     doc.addEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
+    doc.addEventListener(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
+    doc.addEventListener(AUDIO_MUTE_CHANGE_EVENT, onMuteChange);
     for (const evName of CROSS_FEATURE_EVENTS) {
       doc.addEventListener(evName, onCrossFeature);
       if (win && (win as unknown) !== (doc as unknown)) {
@@ -347,6 +445,8 @@ const panel: Panel = {
         clearExpire();
         resetCrossFeatureCaptionTracker(crossTracker);
         doc.removeEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
+        doc.removeEventListener(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
+        doc.removeEventListener(AUDIO_MUTE_CHANGE_EVENT, onMuteChange);
         for (const evName of CROSS_FEATURE_EVENTS) {
           doc.removeEventListener(evName, onCrossFeature);
           if (win && (win as unknown) !== (doc as unknown)) {

@@ -3,6 +3,10 @@ import {
   A11Y_SETTINGS_EVENT,
   A11Y_SETTINGS_STORAGE_KEY,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
+  AUDIO_MUTE_CHANGE_EVENT as UI_AUDIO_MUTE_CHANGE_EVENT,
+  AUDIO_MUTE_STORAGE_KEY as UI_AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR as UI_AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_STATE_EVENT as UI_AUDIO_SOUNDSCAPE_STATE_EVENT,
 } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -10,10 +14,17 @@ import {
   AUDIO_A11Y_SETTINGS_EVENT,
   AUDIO_A11Y_STORAGE_KEY,
   AUDIO_CAPTIONS_CUE_EVENT,
+  AUDIO_MUTE_CHANGE_EVENT,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
   DEFAULT_AUDIO_A11Y_PREFERENCES,
   normalizeAudioA11yPreferences,
   readStoredAudioA11yPreferences,
+  readStoredAudioMuted,
   subscribeAudioA11yPreferences,
+  subscribeAudioMutePreference,
+  writeStoredAudioMuted,
 } from './a11y-bridge.ts';
 
 function fakeDoc() {
@@ -46,6 +57,10 @@ describe('audio a11y-bridge (#1537)', () => {
     expect(AUDIO_A11Y_SETTINGS_EVENT).toBe(A11Y_SETTINGS_EVENT);
     expect(AUDIO_A11Y_CHANGE_EVENT).toBe(A11Y_SETTINGS_CHANGE_EVENT);
     expect(AUDIO_CAPTIONS_CUE_EVENT).toBe(AUDIO_SOUNDSCAPE_CUE_EVENT);
+    expect(AUDIO_MUTE_STORAGE_KEY).toBe(UI_AUDIO_MUTE_STORAGE_KEY);
+    expect(AUDIO_MUTE_CHANGE_EVENT).toBe(UI_AUDIO_MUTE_CHANGE_EVENT);
+    expect(AUDIO_SOUNDSCAPE_STATE_EVENT).toBe(UI_AUDIO_SOUNDSCAPE_STATE_EVENT);
+    expect(AUDIO_SOUNDSCAPE_ACTIVE_ATTR).toBe(UI_AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
   });
 
   it('normalizes untrusted, out-of-range, and non-finite inputs safely', () => {
@@ -194,5 +209,55 @@ describe('audio a11y-bridge (#1537)', () => {
     expect(sub3.get()).toEqual(DEFAULT_AUDIO_A11Y_PREFERENCES);
     sub2.stop();
     sub3.stop();
+  });
+
+  it('persists audio mute preference safely and reacts to live mute events (#10443)', () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    expect(readStoredAudioMuted(storage)).toBe(false);
+    expect(writeStoredAudioMuted(true, storage)).toBe(true);
+    expect(map.get(AUDIO_MUTE_STORAGE_KEY)).toBe('muted');
+    expect(readStoredAudioMuted(storage)).toBe(true);
+    expect(writeStoredAudioMuted(false, storage)).toBe(true);
+    expect(readStoredAudioMuted(storage)).toBe(false);
+
+    const throwing = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('blocked');
+      },
+    };
+    expect(readStoredAudioMuted(throwing)).toBe(false);
+    expect(writeStoredAudioMuted(true, throwing)).toBe(false);
+
+    const doc = fakeDoc();
+    const onMute = vi.fn();
+    const sub = subscribeAudioMutePreference(onMute, { doc, storage });
+    expect(sub.get()).toBe(false);
+    expect(doc.listenerCount(AUDIO_MUTE_CHANGE_EVENT)).toBe(1);
+
+    doc.dispatch(AUDIO_MUTE_CHANGE_EVENT, { muted: true });
+    doc.dispatch(AUDIO_MUTE_CHANGE_EVENT, { muted: true });
+    doc.dispatch(AUDIO_MUTE_CHANGE_EVENT, { muted: 'invalid' });
+    expect(onMute).toHaveBeenCalledTimes(1);
+    expect(onMute).toHaveBeenLastCalledWith(true);
+    expect(sub.get()).toBe(true);
+
+    doc.dispatch(AUDIO_MUTE_CHANGE_EVENT, { muted: false });
+    expect(onMute).toHaveBeenCalledTimes(2);
+    expect(sub.get()).toBe(false);
+
+    sub.stop();
+    sub.stop();
+    expect(doc.listenerCount(AUDIO_MUTE_CHANGE_EVENT)).toBe(0);
+    doc.dispatch(AUDIO_MUTE_CHANGE_EVENT, { muted: true });
+    expect(onMute).toHaveBeenCalledTimes(2);
   });
 });

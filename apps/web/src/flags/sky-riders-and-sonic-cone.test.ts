@@ -164,7 +164,10 @@ describe('?flags=sky-riders and ?flags=craft-sonic-cone flag registration & bare
     expect(byName.get(CRAFT_SONIC_CONE_FLAG)).toBe(craftSonicConeFlag);
 
     const activated = flagsOn(parsedBoth, registered);
-    expect(activated.map((f) => f.name)).toEqual([CRAFT_SONIC_CONE_FLAG, SKY_RIDERS_FLAG]);
+    expect(activated.filter((f) => !f.defaultEnabled).map((f) => f.name)).toEqual([
+      CRAFT_SONIC_CONE_FLAG,
+      SKY_RIDERS_FLAG,
+    ]);
 
     // Strictly OFF by default on bare `/` (0 extra cold-boot JS or GPU cost).
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(SKY_RIDERS_FLAG);
