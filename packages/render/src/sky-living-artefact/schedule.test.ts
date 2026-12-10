@@ -5,6 +5,7 @@ import { debugRing } from '../debug/ring.ts';
 import {
   createSignalPools,
   evaluateSignalsInto,
+  isSkyLivingArtefactSNormInOneillWindow,
   MAX_BEACON_SLOTS,
   MAX_ENVELOPE_HZ,
   MAX_FAULT_SLOTS,
@@ -12,6 +13,7 @@ import {
   MAX_THRUSTER_SLOTS,
   MAX_VENT_SLOTS,
   seedToU32,
+  skyLivingArtefactOneillBandPairCount,
 } from './schedule.ts';
 
 function makeTestRing(
@@ -336,5 +338,31 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
     expect(() => evaluateSignalsInto(partialRing, 0, 0, 0, 10, 5, pools)).not.toThrow();
     expect(pools.thrusterCount).toBe(0);
     expect(pools.ventCount).toBe(0);
+  });
+
+  it("keeps arch beacons off O'Neill Option B 3L+3W glass window bays while leaving Option A and open rings untouched", () => {
+    const base = makeTestRing({ condition: 'wrecked', lightKind: 'orbital' });
+    expect(skyLivingArtefactOneillBandPairCount(base)).toBe(0);
+
+    const optionA: RingSpec = { ...base, ends: 'caps', bands: 1 };
+    expect(skyLivingArtefactOneillBandPairCount(optionA)).toBe(0);
+
+    const optionBVariants: RingSpec[] = [
+      { ...base, ends: 'caps', bands: 6 },
+      { ...base, ends: 'caps', bands: 3 },
+      { ...base, ends: 'caps', bands: undefined, generator: 'oneill-banded-v1' },
+    ];
+    const pools = createSignalPools();
+    for (const ring of optionBVariants) {
+      expect(skyLivingArtefactOneillBandPairCount(ring)).toBe(3);
+      evaluateSignalsInto(ring, 0, 0, 0, 20, 7.25, pools);
+      expect(pools.beaconCount).toBeGreaterThan(0);
+      for (let i = 0; i < pools.beaconCount; i++) {
+        const b = pools.beacons[i];
+        expect(b).toBeDefined();
+        if (!b) continue;
+        expect(isSkyLivingArtefactSNormInOneillWindow(ring, b.sNorm)).toBe(false);
+      }
+    }
   });
 });

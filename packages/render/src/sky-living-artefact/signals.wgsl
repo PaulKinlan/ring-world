@@ -10,8 +10,26 @@ const SIGNAL_KIND_THRUSTER: u32 = 0u;
 const SIGNAL_KIND_VENT: u32 = 1u;
 const SIGNAL_KIND_BEACON: u32 = 2u;
 const SIGNAL_KIND_FAULT: u32 = 3u;
+const SKY_LIVING_ARTEFACT_HDR_CAP: f32 = 6.0;
 
 override SIG_KIND_MASK: u32 = 15u;
+
+// Hue-preserving finite HDR clamp at the single additive fragment exit.
+fn clampSignalHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let finite = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak <= SKY_LIVING_ARTEFACT_HDR_CAP) {
+    return finite;
+  }
+  return finite * (SKY_LIVING_ARTEFACT_HDR_CAP / peak);
+}
+
+// Bounded f16/f32 color scaling keeping angular/ray math in f32 while shading in f16 when available.
+fn scaleSignalColor(col: vec3<f32>, gain: f32) -> vec3<f32> {
+  let safeCol = sigvec3(clamp(col, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let safeGain = sigf16(clamp(gain, 0.0, 16.0));
+  return vec3<f32>(safeCol * safeGain);
+}
 
 struct SignalQuad {
   // xy: ndcMin, zw: ndcMax
@@ -161,7 +179,7 @@ fn evalThrusterQuad(dir: vec3<f32>, q: SignalQuad, perp: vec3<f32>, pixAng: f32)
   let plumeArg = (vAcross * vAcross) / max(jetW * jetW, 1e-9);
   let plume = select(0.0, exp(-plumeArg) * jetMask * 0.85, plumeArg < 16.0 && jetMask > 1e-5);
 
-  return col * (core + plume);
+  return scaleSignalColor(col, core + plume);
 }
 
 // Rim-wall breach atmospheric venting fan plume expanding above rim crest into vacuum.
@@ -196,7 +214,7 @@ fn evalVentQuad(dir: vec3<f32>, q: SignalQuad, perp: vec3<f32>, pixAng: f32) -> 
   let nozzleArg = dot(nozzleOff, nozzleOff) / max(rad * rad * 0.06, 1e-9);
   let nozzleGlow = select(0.0, exp(-nozzleArg) * 0.45, nozzleArg < 16.0);
 
-  return col * (crossProfile * originFade * tailFade + nozzleGlow);
+  return scaleSignalColor(col, crossProfile * originFade * tailFade + nozzleGlow);
 }
 
 // Far-arch telemetry & transit beacon clipped cleanly to `archCoverage > 0.05`.
@@ -234,7 +252,7 @@ fn evalBeaconQuad(dir: vec3<f32>, q: SignalQuad, perp: vec3<f32>, pixAng: f32) -
 
   let core = select(0.0, exp(-coreArg) * 1.8, coreArg < 16.0);
   let streak = select(0.0, exp(-streakArg) * 0.52, streakArg < 16.0);
-  return col * ((core + streak) * archCov);
+  return scaleSignalColor(col, (core + streak) * archCov);
 }
 
 // Artificial dead/dim-segment fault discharge wisp along inner light rail.
@@ -267,7 +285,7 @@ fn evalFaultQuad(dir: vec3<f32>, q: SignalQuad, perp: vec3<f32>, pixAng: f32) ->
 
   let arcStreak = select(0.0, exp(-arcArg), arcArg < 16.0);
   let nodeGlow = select(0.0, exp(-nodeArg) * 1.25, nodeArg < 16.0);
-  return col * (arcStreak * 0.75 + nodeGlow);
+  return scaleSignalColor(col, arcStreak * 0.75 + nodeGlow);
 }
 
 @fragment
@@ -277,31 +295,26 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let pixAng = in.pixAng;
 
   let q = u.quads[min(in.quadIdx, 15u)];
+  var rgb = vec3<f32>(0.0);
   if (SIG_KIND_MASK == 1u) {
-    return vec4<f32>(evalThrusterQuad(dir, q, in.perp, pixAng), 0.0);
+    rgb = evalThrusterQuad(dir, q, in.perp, pixAng);
+  } else if (SIG_KIND_MASK == 2u) {
+    rgb = evalVentQuad(dir, q, in.perp, pixAng);
+  } else if (SIG_KIND_MASK == 4u) {
+    rgb = evalBeaconQuad(dir, q, in.perp, pixAng);
+  } else if (SIG_KIND_MASK == 8u) {
+    rgb = evalFaultQuad(dir, q, in.perp, pixAng);
+  } else {
+    let kind = u32(max(q.d.x + 0.5, 0.0));
+    if ((SIG_KIND_MASK & 1u) != 0u && kind == SIGNAL_KIND_THRUSTER) {
+      rgb = evalThrusterQuad(dir, q, in.perp, pixAng);
+    } else if ((SIG_KIND_MASK & 2u) != 0u && kind == SIGNAL_KIND_VENT) {
+      rgb = evalVentQuad(dir, q, in.perp, pixAng);
+    } else if ((SIG_KIND_MASK & 4u) != 0u && kind == SIGNAL_KIND_BEACON) {
+      rgb = evalBeaconQuad(dir, q, in.perp, pixAng);
+    } else if ((SIG_KIND_MASK & 8u) != 0u) {
+      rgb = evalFaultQuad(dir, q, in.perp, pixAng);
+    }
   }
-  if (SIG_KIND_MASK == 2u) {
-    return vec4<f32>(evalVentQuad(dir, q, in.perp, pixAng), 0.0);
-  }
-  if (SIG_KIND_MASK == 4u) {
-    return vec4<f32>(evalBeaconQuad(dir, q, in.perp, pixAng), 0.0);
-  }
-  if (SIG_KIND_MASK == 8u) {
-    return vec4<f32>(evalFaultQuad(dir, q, in.perp, pixAng), 0.0);
-  }
-
-  let kind = u32(max(q.d.x + 0.5, 0.0));
-  if ((SIG_KIND_MASK & 1u) != 0u && kind == SIGNAL_KIND_THRUSTER) {
-    return vec4<f32>(evalThrusterQuad(dir, q, in.perp, pixAng), 0.0);
-  }
-  if ((SIG_KIND_MASK & 2u) != 0u && kind == SIGNAL_KIND_VENT) {
-    return vec4<f32>(evalVentQuad(dir, q, in.perp, pixAng), 0.0);
-  }
-  if ((SIG_KIND_MASK & 4u) != 0u && kind == SIGNAL_KIND_BEACON) {
-    return vec4<f32>(evalBeaconQuad(dir, q, in.perp, pixAng), 0.0);
-  }
-  if ((SIG_KIND_MASK & 8u) != 0u) {
-    return vec4<f32>(evalFaultQuad(dir, q, in.perp, pixAng), 0.0);
-  }
-  return vec4<f32>(0.0);
+  return vec4<f32>(clampSignalHdr(rgb), 0.0);
 }

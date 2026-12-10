@@ -2,7 +2,14 @@ import type { Condition, RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SKY_LIVING_ARTEFACT_SHADER_WGSL, SkyLivingArtefactPass } from './pass.ts';
+import {
+  composeSkyLivingArtefactWgsl,
+  createSkyLivingArtefactPass,
+  SKY_LIVING_ARTEFACT_HDR_CAP,
+  SKY_LIVING_ARTEFACT_SHADER_F16_WGSL,
+  SKY_LIVING_ARTEFACT_SHADER_WGSL,
+  SkyLivingArtefactPass,
+} from './pass.ts';
 
 const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
@@ -509,5 +516,87 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
       'sync:sky-living-artefact-spec-4',
     );
     pass.destroy();
+  });
+
+  it('supports shader-f16 selection, HDR clamp WGSL invariants, standalone dynres viewport, reducedMotion freeze, and waitForPendingPipelines', async () => {
+    expect(SKY_LIVING_ARTEFACT_HDR_CAP).toBe(6);
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('alias sigf16 = f32;');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('fn clampSignalHdr(');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).not.toContain('enable f16;');
+    expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).not.toMatch(/\b(pow|dpdx|dpdy)\s*\(/);
+    expect(SKY_LIVING_ARTEFACT_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(SKY_LIVING_ARTEFACT_SHADER_F16_WGSL).toContain('alias sigf16 = f16;');
+    expect(SKY_LIVING_ARTEFACT_SHADER_F16_WGSL).toContain('alias sigvec3 = vec3<f16>;');
+    expect(composeSkyLivingArtefactWgsl(true)).toBe(SKY_LIVING_ARTEFACT_SHADER_F16_WGSL);
+    expect(composeSkyLivingArtefactWgsl(false)).toBe(SKY_LIVING_ARTEFACT_SHADER_WGSL);
+
+    // 1. Works without stubbed GPUShaderStage / GPUBufferUsage globals and detects shader-f16.
+    vi.unstubAllGlobals();
+    const gpuF16 = makeMockGpu();
+    (gpuF16.device as unknown as { features: ReadonlySet<string> }).features = new Set([
+      'shader-f16',
+    ]);
+    const shaderCodes: string[] = [];
+    (gpuF16.device.createShaderModule as ReturnType<typeof vi.fn>).mockImplementation(
+      (desc: { code: string }) => {
+        shaderCodes.push(desc.code);
+        return {} as GPUShaderModule;
+      },
+    );
+    const passF16 = createSkyLivingArtefactPass({ reducedMotion: true });
+    expect(passF16.reducedMotion).toBe(true);
+    expect(passF16.usingF16).toBe(false);
+    const initF16 = passF16.init(gpuF16.device, makeSquaresRing('wrecked'));
+    gpuF16.finishAsyncPipeline();
+    await initF16;
+    expect(passF16.usingF16).toBe(true);
+    expect(shaderCodes[0]).toContain('enable f16;');
+
+    // 2. Standalone HiFi-TAA dynres applies 5-arg applySharedColorViewport onto internal sub-rect.
+    const cDynStandalone = gpuF16.makeCtx({
+      ring: makeSquaresRing('wrecked'),
+      pitch: 0.45,
+      width: 1920,
+      height: 1080,
+      internalWidth: 960,
+      internalHeight: 540,
+      useShared: false,
+    });
+    passF16.encode(cDynStandalone.ctx);
+    expect(passF16.lastDrawCalls).toBe(1);
+    expect(gpuF16.viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+
+    // 3. reducedMotion freezes uniform buffer uploads bit-exact across +60 s.
+    const writes: Uint8Array[] = [];
+    (gpuF16.device.queue.writeBuffer as ReturnType<typeof vi.fn>).mockImplementation(
+      (_buf: unknown, _off: number, data: ArrayBuffer, byteOffset: number, byteLen: number) => {
+        writes.push(new Uint8Array(data.slice(byteOffset, byteOffset + byteLen)));
+      },
+    );
+    const cT0 = gpuF16.makeCtx({ ring: makeSquaresRing('wrecked'), pitch: 0.45 });
+    cT0.ctx.timeS = 10;
+    cT0.ctx.view.timeS = 10;
+    passF16.encode(cT0.ctx);
+    const cT60 = gpuF16.makeCtx({ ring: makeSquaresRing('wrecked'), pitch: 0.45 });
+    cT60.ctx.timeS = 70;
+    cT60.ctx.view.timeS = 70;
+    passF16.encode(cT60.ctx);
+    expect(writes.length).toBe(2);
+    expect(writes[0]).toEqual(writes[1]);
+
+    // Toggling reducedMotion off resumes temporal evolution cleanly.
+    passF16.setReducedMotion(false);
+    expect(passF16.reducedMotion).toBe(false);
+    passF16.encode(cT60.ctx);
+    expect(writes.length).toBe(3);
+    expect(writes[2]).not.toEqual(writes[0]);
+
+    // 4. destroy() resets usingF16 and unblocks waitForPendingPipelines() immediately.
+    expect(passF16.pendingSpecializedPipelineCount).toBeGreaterThanOrEqual(0);
+    const waitP = passF16.waitForPendingPipelines();
+    passF16.destroy();
+    await waitP;
+    expect(passF16.usingF16).toBe(false);
+    expect(passF16.pendingSpecializedPipelineCount).toBe(0);
   });
 });

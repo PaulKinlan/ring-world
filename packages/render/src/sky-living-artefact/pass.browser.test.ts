@@ -4,7 +4,14 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import createSignals, { flag, type SkyLivingArtefactPass } from './pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import createSignals, {
+  createSkyLivingArtefactPass,
+  flag,
+  SKY_LIVING_ARTEFACT_SHADER_F16_WGSL,
+  SKY_LIVING_ARTEFACT_SHADER_WGSL,
+  type SkyLivingArtefactPass,
+} from './pass.ts';
 import { createSignalPools, evaluateSignalsInto } from './schedule.ts';
 
 function makeRing(condition: Condition, lightKind: 'squares' | 'artificial' = 'squares'): RingSpec {
@@ -189,5 +196,77 @@ describe('SkyLivingArtefactPass (WebGPU, #180)', () => {
     await rOcc.start();
     const occFrame = await captureFrame(rOcc);
     expect(sumRgb(occFrame.rgba)).toBe(0);
+  });
+
+  it('compiles F16/F32 WGSL with 0 GPU validation errors, drains waitForPendingPipelines, and freezes reducedMotion bit-exact across +60 s', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    expect(adapter).not.toBeNull();
+    if (!adapter) return;
+    const sw = isSoftwareWebGpuAdapter(adapter);
+    const supportsF16 = adapter.features.has('shader-f16');
+
+    const device = await adapter.requestDevice(
+      supportsF16 ? { requiredFeatures: ['shader-f16'] } : undefined,
+    );
+    try {
+      device.pushErrorScope('validation');
+      device.createShaderModule({
+        label: 'sky-living-artefact-f32-check',
+        code: SKY_LIVING_ARTEFACT_SHADER_WGSL,
+      });
+      if (supportsF16) {
+        device.createShaderModule({
+          label: 'sky-living-artefact-f16-check',
+          code: SKY_LIVING_ARTEFACT_SHADER_F16_WGSL,
+        });
+      }
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+    } finally {
+      device.destroy();
+    }
+
+    const wreckedSq = makeRing('wrecked', 'squares');
+    const pools = createSignalPools();
+    evaluateSignalsInto(wreckedSq, 0, 0, 0, 20, 0, pools);
+    const target = pools.beacons[0] ?? pools.vents[0] ?? pools.thrusters[0];
+    expect(target).toBeDefined();
+    const yaw = target ? Math.atan2(target.dirY, target.dirX) : 0;
+    const pitch = target ? Math.asin(Math.min(0.95, Math.max(-0.95, target.dirZ))) : 0.45;
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 20, yaw, pitch, fovRad: 1.15, timeS: 3.5 }, true);
+
+    const pass = createSkyLivingArtefactPass({ reducedMotion: true });
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'sky-living-artefact', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(wreckedSq);
+    await r.start();
+    expect(pass.usingF16).toBe(supportsF16);
+
+    const f0 = await captureFrame(r);
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(sumRgb(f0.rgba)).toBeGreaterThan(20);
+
+    // Advance +60 s with reducedMotion enabled -> bit-exact 0-byte frame diff.
+    view.set({ ts0: 0, s: 0, u: 0, h: 20, yaw, pitch, fovRad: 1.15, timeS: 63.5 }, true);
+    const f60 = await captureFrame(r);
+    let frozenDiffBytes = 0;
+    for (let i = 0; i < f0.rgba.length; i++) {
+      if (f0.rgba[i] !== f60.rgba[i]) frozenDiffBytes++;
+    }
+    expect(frozenDiffBytes).toBe(0);
+
+    console.info(
+      `sky-living-artefact real-gpu: f16=${pass.usingF16} sw=${sw} draws=${pass.lastDrawCalls} frozenDiffBytes=${frozenDiffBytes}`,
+    );
   });
 });
