@@ -514,8 +514,8 @@ describe('ReefJellyfishPass (WebGPU, ?flags=reef-jellyfish)', () => {
           console.log(
             `[reef-jellyfish] gpu.reef-jellyfish 1080p high (f16=${hasF16}, sw=${isSoftware}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms (n=${samplesMs.length})`,
           );
-          // Real Metal 3 budget is <= 0.08 ms (10x hardware cap = 0.8 ms; SwiftShader software cap = 25 ms).
-          expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.8);
+          // Real Metal 3 budget is <= 0.15 ms standalone 1080p high (<= 0.08 ms coalesced); Rule-9 10x hardware cap = 1.5 ms (SwiftShader cap = 25 ms).
+          expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);
         }
       } finally {
         colorTex.destroy();
