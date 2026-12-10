@@ -214,8 +214,8 @@ export function batchOffsetsAndChordsWasm(
 
   try {
     ensureBytes(rt, totalBytes);
-    rt.f64.set(sNorms.subarray(0, n), sNormPtr >>> 3);
-    rt.f64.set(uNorms.subarray(0, n), uNormPtr >>> 3);
+    rt.f64.set(n === sNorms.length ? sNorms : sNorms.subarray(0, n), sNormPtr >>> 3);
+    rt.f64.set(n === uNorms.length ? uNorms : uNorms.subarray(0, n), uNormPtr >>> 3);
 
     rt.exports.batchOffsetsAndChords(
       n,
@@ -385,12 +385,21 @@ export function projectAndPartitionGroupsWasm(
 
   try {
     ensureBytes(rt, totalBytes);
-    rt.f64.set(sNorms.subarray(0, groupCount), sNormPtr >>> 3);
-    rt.f64.set(uNorms.subarray(0, groupCount), uNormPtr >>> 3);
-    rt.u8.set(flags.subarray(0, groupCount), flagsPtr);
+    rt.f64.set(
+      groupCount === sNorms.length ? sNorms : sNorms.subarray(0, groupCount),
+      sNormPtr >>> 3,
+    );
+    rt.f64.set(
+      groupCount === uNorms.length ? uNorms : uNorms.subarray(0, groupCount),
+      uNormPtr >>> 3,
+    );
+    rt.u8.set(groupCount === flags.length ? flags : flags.subarray(0, groupCount), flagsPtr);
     if (hasExactPos) {
-      rt.f64.set(phis.subarray(0, groupCount), phiPtr >>> 3);
-      rt.f64.set(chords.subarray(0, groupCount), chordPtr >>> 3);
+      rt.f64.set(groupCount === phis.length ? phis : phis.subarray(0, groupCount), phiPtr >>> 3);
+      rt.f64.set(
+        groupCount === chords.length ? chords : chords.subarray(0, groupCount),
+        chordPtr >>> 3,
+      );
     }
 
     rt.exports.projectAndPartitionGroups(

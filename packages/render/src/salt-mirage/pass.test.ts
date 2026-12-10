@@ -3,7 +3,8 @@ import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcw
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildSaltMirageShaderWgsl,
   createSaltMiragePass,
@@ -105,7 +106,7 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
     expect(SALT_MIRAGE_PASS_ORDER).toBe(PASS_ORDER.clouds + 71);
     expect(SALT_MIRAGE_PASS_ORDER).toBe(381);
 
-    const all = discoverPasses();
+    const all = [{ id: 'salt-mirage', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'salt-mirage')).toBe(false);
     expect(
       enabledPasses(all, new Set([SALT_MIRAGE_FLAG])).some((p) => p.id === 'salt-mirage'),

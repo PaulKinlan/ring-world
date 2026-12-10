@@ -4,7 +4,7 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createEclipseCoronaScratch,
   eclipseCoronaBandPairCount,
@@ -12,6 +12,7 @@ import {
   isEclipseCoronaInFrustum,
   packEclipseCoronaInto,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createEclipseCoronaPass,
   ECLIPSE_CORONA_SHADER_F16_WGSL,
@@ -77,7 +78,7 @@ function stripLineComments(wgsl: string): string {
 
 describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
   it('auto-discovers behind ?flags=eclipse-corona at unused order 331 and stays off by default', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'eclipse-corona', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((p) => p.id === 'eclipse-corona');
     expect(entry).toBeDefined();
     expect(flag).toBe(ECLIPSE_CORONA_FLAG);

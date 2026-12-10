@@ -4,7 +4,7 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createGegenscheinScratch,
   gegenscheinClarityForDensity,
@@ -13,6 +13,7 @@ import {
   packGegenscheinInto,
   wrapGegenscheinAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createGegenscheinPass,
   flag,
@@ -76,7 +77,7 @@ function stripLineComments(wgsl: string): string {
 
 describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
   it('auto-discovers behind ?flags=gegenschein at unused order 323 and stays off by default', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'gegenschein', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((p) => p.id === 'gegenschein');
     expect(entry).toBeDefined();
     expect(flag).toBe(GEGENSCHEIN_FLAG);

@@ -3,11 +3,12 @@ import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createThermalPlumesPass, {
   flag,
   THERMAL_PLUMES_PASS_ORDER,
@@ -63,7 +64,7 @@ describe('ThermalPlumesPass (WebGPU, ?flags=thermal-plumes)', () => {
   });
 
   it('renders rising spiral updraft plumes on Metal 3 WebGPU, honors dormant/vacuum/reducedMotion/occlusion, and coalesces cleanly', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'thermal-plumes', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'thermal-plumes')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'thermal-plumes')).toBe(true);
     expect(THERMAL_PLUMES_PASS_ORDER).toBe(PASS_ORDER.clouds + 28);

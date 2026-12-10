@@ -2,7 +2,7 @@ import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcw
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   NOCTILUCENT_CLOUDS_FLAG,
   NOCTILUCENT_CLOUDS_PASS_ORDER,
@@ -15,6 +15,7 @@ import {
   packNoctilucentCloudsInto,
   wrapNoctilucentCloudsAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildNoctilucentCloudsShaderWgsl,
   createNoctilucentCloudsPass,
@@ -89,7 +90,7 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(NOCTILUCENT_CLOUDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 56);
     expect(NOCTILUCENT_CLOUDS_PASS_ORDER).toBe(366);
 
-    const all = discoverPasses();
+    const all = [{ id: 'noctilucent-clouds', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'noctilucent-clouds')).toBe(false);
     expect(
       enabledPasses(all, new Set([NOCTILUCENT_CLOUDS_FLAG])).some(

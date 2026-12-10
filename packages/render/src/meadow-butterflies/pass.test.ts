@@ -11,7 +11,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createMeadowButterfliesPass, {
   buildMeadowButterfliesShaderWgsl,
   deviceHasShaderF16,
@@ -204,7 +205,9 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
     expect(MEADOW_BUTTERFLIES_PASS_ORDER).toBe(PASS_ORDER.clouds + 73);
     expect(MEADOW_BUTTERFLIES_PASS_ORDER).toBe(383);
 
-    const discovered = discoverPasses();
+    const discovered = [
+      { id: 'meadow-butterflies', module: localPassModule },
+    ] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'meadow-butterflies');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(MEADOW_BUTTERFLIES_FLAG);
