@@ -1,6 +1,8 @@
 // Constants and zero-allocation typed SoA buffer shapes for `sim-fauna` (docs/tasks/sim-fauna.md).
-import type { RingKey } from '@arcward/core';
+import type { RingKey, RingPos } from '@arcward/core';
 import type { FaunaBodyPlan, FaunaCatalog, FaunaSurface } from '@arcward/worldgen';
+import type { World } from '../core/types.ts';
+import type { TerminatorWeatherPhase } from '../weather-terminator/types.ts';
 
 /** Runtime URL flag enabling local fauna simulation behind `?flags=fauna`. */
 export const SIM_FAUNA_FLAG = 'fauna';
@@ -127,6 +129,29 @@ export interface NearbyFaunaHerd {
   readonly beckoned: boolean;
 }
 
+/** Mutable scratch microclimate/weather sample consumed by local fauna migration and roosting logic. */
+export interface FaunaWeatherSample {
+  tempC?: number;
+  wetness?: number;
+  rainIntensity?: number;
+  stormIntensity?: number;
+  windS?: number;
+  windU?: number;
+  terminatorPhase?: TerminatorWeatherPhase;
+  penumbra?: number;
+  mistDensity?: number;
+  gustS?: number;
+  gustU?: number;
+  gustMps?: number;
+}
+
+/** Optional custom local weather provider injected via `setFaunaWeatherProvider`. */
+export type FaunaWeatherProvider = (
+  world: World,
+  pos: Readonly<RingPos>,
+  out: FaunaWeatherSample,
+) => void;
+
 /** Read-only snapshot exposing active local fauna state for diagnostics, HUD, or render wiring. */
 export interface FaunaStateSnapshot {
   readonly active: boolean;
@@ -141,6 +166,9 @@ export interface FaunaStateSnapshot {
   readonly seasonPhase: number;
   readonly seasonQuarter: FaunaSeasonQuarter;
   readonly ecologyLinked: boolean;
+  readonly weatherLinked: boolean;
+  readonly terminatorPhase: TerminatorWeatherPhase;
+  readonly migrationBiasRad: number;
   readonly sunDotUp: number;
   readonly catalog: FaunaCatalog | null;
   readonly creatures: Readonly<FaunaCreatureBuffer>;

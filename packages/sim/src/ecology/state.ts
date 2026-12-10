@@ -204,6 +204,37 @@ function resolveNormU(ring: RingSpec, pos: RingPos): number {
     : 0;
 }
 
+function hashSeedU32(seed: unknown): number {
+  if (typeof seed === 'bigint') {
+    const lo = Number(seed & 0xffff_ffffn);
+    const hi = Number((seed >> 32n) & 0xffff_ffffn);
+    let h = (Math.imul(lo ^ hi ^ 0x9e37_79b9, 1_597_334_677) + 1) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0 || 1;
+  }
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    let h = (Math.imul((seed >>> 0) ^ 0x9e37_79b9, 1_597_334_677) + 1) >>> 0;
+    h = Math.imul(h ^ (h >>> 15), 2_246_822_519) >>> 0;
+    return (h ^ (h >>> 13)) >>> 0 || 1;
+  }
+  return 1;
+}
+
+function cellHealthScore(grid: EcologyGrid, col: number, row: number): number {
+  const { cols, rows, speciesCount } = grid.layout;
+  if (cols <= 0 || rows <= 0 || speciesCount <= 0) return 0;
+  const c = floorMod(col, cols);
+  const r = Math.max(0, Math.min(rows - 1, row));
+  const cell = c * rows + r;
+  const base = cell * speciesCount;
+  let bio = 0;
+  for (let s = 0; s < speciesCount; s++) {
+    bio += (grid.current[base + s] ?? 0) / ECOLOGY_Q_MAX;
+  }
+  const dmg = (grid.damageQ16[cell] ?? 0) * DAMAGE_INV;
+  return bio * (1 - 0.75 * dmg);
+}
+
 function populateLocalSample(
   grid: EcologyGrid,
   ring: RingSpec,
@@ -222,9 +253,16 @@ function populateLocalSample(
   out.growthScale = season.growthScaleQ16 * Q16_INV;
   out.speciesCount = speciesCount;
 
+  const col = Math.max(0, Math.min(cols - 1, Math.floor(sNorm * cols)));
+  const row = Math.max(0, Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows)));
+  const cell = col * rows + row;
+  const rawBiomeTempC = (grid.baseTempC[cell] ?? 140) * 0.1 + out.tempDeltaC;
+  const rawBiomeWetness = (grid.baseWetnessQ16[cell] ?? 29_491) * DAMAGE_INV * out.wetnessScale;
+  const sterile = isEcologyRingSterile(ring);
+
   // Enforce zero surface biomass on airless vacuum rings, wrecked hulks, and O'Neill Option B
   // transparent glass window strips (preventing bilinear bleed from adjacent Land Strips).
-  if (isEcologyRingSterile(ring) || isEcologyNormSInOptionBWindow(ring, sNorm)) {
+  if (sterile || isEcologyNormSInOptionBWindow(ring, sNorm)) {
     out.densities.fill(0);
     out.totalProducer = 0;
     out.totalConsumer = 0;
@@ -233,6 +271,12 @@ function populateLocalSample(
     out.dominantSpeciesId = null;
     out.dominantRole = null;
     out.dominantDensity = 0;
+    out.migrationGradS = 0;
+    out.migrationGradU = 0;
+    out.seedMigrationBiasRad = 0;
+    out.biomeTempC = Number.isFinite(rawBiomeTempC) ? rawBiomeTempC : 14;
+    out.biomeWetness =
+      sterile || !Number.isFinite(rawBiomeWetness) ? 0 : Math.max(0, Math.min(1, rawBiomeWetness));
     return out;
   }
 
@@ -241,9 +285,6 @@ function populateLocalSample(
     out.densities.fill(0, speciesCount);
   }
 
-  const col = Math.max(0, Math.min(cols - 1, Math.floor(sNorm * cols)));
-  const row = Math.max(0, Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows)));
-  const cell = col * rows + row;
   const dmgQ16 = grid.damageQ16[cell] ?? 0;
 
   let totalProducer = 0;
@@ -266,6 +307,20 @@ function populateLocalSample(
     }
   }
 
+  const rawGradS =
+    cols > 1 ? cellHealthScore(grid, col + 1, row) - cellHealthScore(grid, col - 1, row) : 0;
+  const rPlus = Math.min(rows - 1, row + 1);
+  const rMinus = Math.max(0, row - 1);
+  const spanU = rPlus - rMinus;
+  const rawGradU =
+    rows > 1 && spanU > 0
+      ? (cellHealthScore(grid, col, rPlus) - cellHealthScore(grid, col, rMinus)) * (2 / spanU)
+      : 0;
+  const seedU32 = hashSeedU32(grid.seed);
+  const baseUnit = (seedU32 & 0xffff) / 65_535;
+  const phaseUnit = ((seedU32 >>> 16) & 0xffff) / 65_535;
+  const phaseRad = ((season.phaseQ16 & 0xffff) / 65_536) * 2 * Math.PI;
+
   out.totalProducer = totalProducer;
   out.totalConsumer = totalConsumer;
   out.totalBiomass = totalProducer + totalConsumer;
@@ -273,6 +328,14 @@ function populateLocalSample(
   out.dominantSpeciesId = domId;
   out.dominantRole = domRole;
   out.dominantDensity = domDensity;
+  out.migrationGradS = Math.max(-1, Math.min(1, rawGradS));
+  out.migrationGradU = Math.max(-1, Math.min(1, rawGradU));
+  out.seedMigrationBiasRad =
+    (baseUnit * 2 - 1) * 0.42 + Math.sin(phaseRad + phaseUnit * 2 * Math.PI) * 0.13;
+  out.biomeTempC = Number.isFinite(rawBiomeTempC) ? rawBiomeTempC : 14;
+  out.biomeWetness = Number.isFinite(rawBiomeWetness)
+    ? Math.max(0, Math.min(1, rawBiomeWetness))
+    : 0.45;
   return out;
 }
 
