@@ -332,4 +332,17 @@ describe('createModelStore (#1100)', () => {
     expect(await pendingB).toBeUndefined();
     expect(buffers.length).toBe(countBefore);
   });
+
+  it('uploads vertex and index buffers cleanly without global GPUBufferUsage stubs', async () => {
+    vi.unstubAllGlobals();
+    const { device, buffers } = makeFakeDevice();
+    const manifest = makeManifest(['noglobal']);
+    const store = createModelStore(device, manifest, async () => makeTestGlb(4, 2));
+    const buf = await store.request('noglobal', 0);
+    expect(buf).toBeDefined();
+    expect(buffers.length).toBe(2);
+    expect(buffers[0]?.usage).toBe(0x0020 | 0x0008);
+    expect(buffers[1]?.usage).toBe(0x0010 | 0x0008);
+    store.destroy();
+  });
 });
