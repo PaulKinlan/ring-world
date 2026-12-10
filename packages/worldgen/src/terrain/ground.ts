@@ -336,10 +336,14 @@ function sampleSurface(
     }
   }
 
-  // When outer cardinal samples straddle a local ridge crest, valley crease, or bump,
+  // When horizontal sweeps cross a local ridge crest, valley crease, or bump,
   // the wide +-rOuter gradient can cancel out or invert sign. Probe a tight local gradient
   // at +-MIN_GRAD_EPS_M so the true local facet tangent contact is always found.
-  if (rOuter > MIN_GRAD_EPS_M * 1.5 && (curvS > CURVATURE_REFINE_M || curvU > CURVATURE_REFINE_M)) {
+  if (
+    (fwdS !== 0 || fwdU !== 0) &&
+    rOuter > MIN_GRAD_EPS_M * 1.5 &&
+    (curvS > CURVATURE_REFINE_M || curvU > CURVATURE_REFINE_M)
+  ) {
     const fEps = MIN_GRAD_EPS_M;
     const fPS = sampleWrappedHeight(ts0, s + fEps, u);
     const fMS = sampleWrappedHeight(ts0, s - fEps, u);

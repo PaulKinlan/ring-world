@@ -56,7 +56,11 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     expect(spec).not.toBeNull();
     if (!spec) throw new Error('spec missing');
 
-    const v0 = active.app.readCurrentView();
+    const readView = active.app.readCurrentView;
+    expect(readView).toBeDefined();
+    if (!readView) throw new Error('readCurrentView missing');
+
+    const v0 = readView();
     expect(v0).not.toBeNull();
     if (!v0) throw new Error('view missing');
     expect(v0.mode).toBe('walk');
@@ -70,7 +74,7 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
         await waitMs(100);
         keyEvt('keydown', 'KeyW', 'w', true);
       }
-      const cur = active.app.readCurrentView();
+      const cur = readView();
       expect(cur).not.toBeNull();
       if (!cur) throw new Error('view missing');
       const stepM = Math.hypot(deltaPosS(prev, cur.pos, spec.circumferenceM), cur.pos.u - prev.u);
@@ -81,13 +85,13 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
     expect(totalWalkM).toBeGreaterThan(3.5);
 
     // 2. Engage Shift sprint while holding KeyW for 600 ms: speed must exceed walk pace.
-    const preSprint = active.app.readCurrentView()?.pos ?? prev;
+    const preSprint = readView()?.pos ?? prev;
     keyEvt('keydown', 'ShiftLeft', 'Shift', false);
     for (let r = 0; r < 6; r++) {
       await waitMs(100);
       keyEvt('keydown', 'KeyW', 'w', true);
     }
-    const postSprint = active.app.readCurrentView()?.pos ?? prev;
+    const postSprint = readView()?.pos ?? prev;
     const sprintM = Math.hypot(
       deltaPosS(preSprint, postSprint, spec.circumferenceM),
       postSprint.u - preSprint.u,
@@ -98,36 +102,36 @@ describe('walking mechanics end-to-end on real ring terrain (#4785)', () => {
 
     // 3. Strafe right (KeyD) and walk backward (KeyS) both produce clean movement.
     await waitMs(120);
-    const preStrafe = active.app.readCurrentView()?.pos ?? postSprint;
+    const preStrafe = readView()?.pos ?? postSprint;
     keyEvt('keydown', 'KeyD', 'd', false);
     await waitMs(400);
     keyEvt('keyup', 'KeyD', 'd', false);
-    const postStrafe = active.app.readCurrentView()?.pos ?? preStrafe;
+    const postStrafe = readView()?.pos ?? preStrafe;
     expect(
       Math.hypot(deltaPosS(preStrafe, postStrafe, spec.circumferenceM), postStrafe.u - preStrafe.u),
     ).toBeGreaterThan(0.5);
 
-    const preBack = active.app.readCurrentView()?.pos ?? postStrafe;
+    const preBack = readView()?.pos ?? postStrafe;
     keyEvt('keydown', 'KeyS', 's', false);
     await waitMs(400);
     keyEvt('keyup', 'KeyS', 's', false);
-    const postBack = active.app.readCurrentView()?.pos ?? preBack;
+    const postBack = readView()?.pos ?? preBack;
     expect(
       Math.hypot(deltaPosS(preBack, postBack, spec.circumferenceM), postBack.u - preBack.u),
     ).toBeGreaterThan(0.5);
 
     // 4. Jump (Space) lifts vertically and lands back in walk mode.
     await waitMs(150);
-    const preJumpH = active.app.readCurrentView()?.pos.h ?? postBack.h;
+    const preJumpH = readView()?.pos.h ?? postBack.h;
     keyEvt('keydown', 'Space', ' ', false);
     let maxH = preJumpH;
     for (let i = 0; i < 12; i++) {
       await waitMs(40);
-      const h = active.app.readCurrentView()?.pos.h ?? preJumpH;
+      const h = readView()?.pos.h ?? preJumpH;
       if (h > maxH) maxH = h;
       if (i === 4) keyEvt('keyup', 'Space', ' ', false);
     }
     expect(maxH - preJumpH).toBeGreaterThan(0.4);
-    expect(active.app.readCurrentView()?.mode).toBe('walk');
+    expect(readView()?.mode).toBe('walk');
   }, 30_000);
 });
