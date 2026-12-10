@@ -447,6 +447,8 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     expect(byId.get('m3-living-ring-showcase')?.flags).toEqual([
       'ecology',
       'fauna',
+      'migration-flocks',
+      'cloud-glories',
       'underground-caves',
       'caves-lighting',
       'starwell-beams',
@@ -456,6 +458,8 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       'shared-edits',
       'live-presence',
       'transit',
+      'orbital-relays',
+      'physical-artifacts',
       'webmcp',
       'agent-explorer',
     ]);
@@ -468,9 +472,36 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     ]);
     expect(byId.get('m6-beyond-ring-showcase')?.flags).toEqual([
       'system-space',
+      'builders-gate',
+      'rim-launch-plumes',
+      'rim-wall-plumes',
       'ringworld-flight',
       'soaring-hud',
       'ring-minimap',
     ]);
+
+    // v3: all 7 newly live M3/M4/M6 render flags are curated under their proper milestones and searchable.
+    const entryMap = new Map(liveEntries.map((e) => [e.id, e]));
+    for (const [id, milestone] of [
+      ['builders-gate', 'm6-beyond-ring'],
+      ['rim-launch-plumes', 'm6-beyond-ring'],
+      ['rim-wall-plumes', 'm6-beyond-ring'],
+      ['orbital-relays', 'm4-transit-lore-building'],
+      ['physical-artifacts', 'm4-transit-lore-building'],
+      ['migration-flocks', 'm3-living-ring'],
+      ['cloud-glories', 'm3-living-ring'],
+    ] as const) {
+      expect(entryMap.get(id)?.milestone).toBe(milestone);
+      expect(entryMap.get(id)?.description.length).toBeGreaterThan(20);
+      expect(filterFlagHubEntries(liveEntries, id).some((e) => e.id === id)).toBe(true);
+    }
+
+    // v3: 4-selector Clean View + forced-colors hover/disabled parity with zero !important.
+    expect(FLAG_HUB_SEARCH_CSS).toContain('body.aw-clean dialog.aw-flaghub-dialog');
+    expect(FLAG_HUB_SEARCH_CSS).toContain('forced-color-adjust: auto');
+    expect(FLAG_HUB_SEARCH_CSS).toContain(':hover:not(:disabled)');
+    expect(FLAG_HUB_SEARCH_CSS).toContain('color: GrayText;');
+    expect(FLAG_HUB_SEARCH_CSS).toContain('opacity: 1;');
+    expect(FLAG_HUB_SEARCH_CSS).not.toContain('!important');
   });
 });
