@@ -49,6 +49,8 @@ interface CraftLiveWasmExports {
 }
 
 const MAX_VEL = 1e7;
+const CRAFT_LIVE_SWEEP_STEP_M = 2.0;
+const MAX_CRAFT_LIVE_SWEEP_SAMPLES = 8;
 
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const B64_LUT = new Int16Array(128).fill(-1);
@@ -123,11 +125,59 @@ const scratchPos0: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchAhead: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchMid: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchFinal: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchSweep: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchSup0: LiveSupportSample = { groundH: 0, supportH: 0, overWater: false };
 const scratchSup1: LiveSupportSample = { groundH: 0, supportH: 0, overWater: false };
 const scratchSupMid: LiveSupportSample = { groundH: 0, supportH: 0, overWater: false };
 const scratchSup2: LiveSupportSample = { groundH: 0, supportH: 0, overWater: false };
 const scratchSupEnd: LiveSupportSample = { groundH: 0, supportH: 0, overWater: false };
+
+/**
+ * Checks whether the linear trajectory from `pos0` to `pos1` intersects any intermediate
+ * terrain/water peak taller than `endH`. When true, callers bail out to `stepCraftTs` so
+ * substep swept anti-tunneling matches TypeScript bit-for-bit without changing the WASM ABI.
+ */
+function hasSweptSupportCollision(
+  pos0: Readonly<RingPos>,
+  pos1: Readonly<RingPos>,
+  endH: number,
+  minClearanceM: number,
+  C: number,
+  ground: Ground | null,
+  water: Water | null,
+  sampleSupport: SupportSampler,
+): boolean {
+  let dS = (pos1.ts0 - pos0.ts0) * TILE_BASE_M + (pos1.s - pos0.s);
+  const halfC = C * 0.5;
+  if (dS > halfC) dS -= C;
+  else if (dS < -halfC) dS += C;
+  const dU = pos1.u - pos0.u;
+  const horiz = Math.hypot(dS, dU);
+  if (!Number.isFinite(horiz) || horiz <= CRAFT_LIVE_SWEEP_STEP_M) return false;
+  const samples = Math.min(
+    MAX_CRAFT_LIVE_SWEEP_SAMPLES,
+    Math.ceil(horiz / CRAFT_LIVE_SWEEP_STEP_M),
+  );
+  const h0 = pos0.h;
+  const h1 = pos1.h;
+  for (let k = 1; k < samples; k++) {
+    const frac = k / samples;
+    const pS = pos0.s + dS * frac;
+    const pU = pos0.u + dU * frac;
+    const lineH = h0 + (h1 - h0) * frac;
+    if (!Number.isFinite(pS) || !Number.isFinite(pU) || !Number.isFinite(lineH)) continue;
+    scratchSweep.ts0 = pos0.ts0;
+    scratchSweep.s = pS;
+    scratchSweep.u = pU;
+    scratchSweep.h = lineH;
+    if (!(pS >= 0 && pS < TILE_BASE_M)) wrapPos(scratchSweep, C);
+    const midSup = sampleSupport(scratchSweep, ground, water, scratchSup2).supportH;
+    if (lineH < midSup + minClearanceM && midSup > endH) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function ensureLiveKernel(): boolean {
   if (forceFallback || wasmUnavailable) return false;
@@ -577,6 +627,20 @@ export function runCraftLiveStepWasm(
     scratchFinal.h = f64[53] as number;
     const endSup = sampleSupport(scratchFinal, ground, water, scratchSupEnd);
     const endH = endSup.supportH;
+    if (
+      hasSweptSupportCollision(
+        scratchPos0,
+        scratchFinal,
+        endH,
+        params.minClearanceM,
+        C,
+        ground,
+        water,
+        sampleSupport,
+      )
+    ) {
+      return false;
+    }
     if (stepsEst === 1 && endH < 0 && scratchFinal.h <= params.minClearanceM + 1e-6) {
       return false;
     }
@@ -637,6 +701,21 @@ export function runCraftLiveStepWasm(
     scratchFinal.h = f64[53] as number;
     const endSup = sampleSupport(scratchFinal, ground, water, scratchSupEnd);
     let constantValid = endSup.supportH === sup0H;
+    if (
+      constantValid &&
+      hasSweptSupportCollision(
+        scratchPos0,
+        scratchFinal,
+        endSup.supportH,
+        params.minClearanceM,
+        C,
+        ground,
+        water,
+        sampleSupport,
+      )
+    ) {
+      return false;
+    }
     if (constantValid) {
       const finVS = f64[54] as number;
       const finVU = f64[55] as number;
@@ -714,6 +793,20 @@ export function runCraftLiveStepWasm(
   scratchFinal.u = f64[52] as number;
   scratchFinal.h = f64[53] as number;
   const endSup = sampleSupport(scratchFinal, ground, water, scratchSupEnd);
+  if (
+    hasSweptSupportCollision(
+      scratchPos0,
+      scratchFinal,
+      endSup.supportH,
+      params.minClearanceM,
+      C,
+      ground,
+      water,
+      sampleSupport,
+    )
+  ) {
+    return false;
+  }
   exp.finalizeLive(endSup.supportH);
   commitToState(f64, state, aux, endSup.overWater, yaw, ascend, str, dtS);
   return true;

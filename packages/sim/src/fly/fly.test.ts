@@ -1,10 +1,14 @@
-import { deltaPosS, INPUT_BUTTONS } from '@arcward/core';
+import { deltaPosS, type Ground, INPUT_BUTTONS, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing } from '../core/world.ts';
+import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from '../player/capsule.ts';
+import { setPlayerGround } from '../player/system.ts';
 import {
   applyWheel,
+  FLY_GROUND_CLEARANCE_M,
+  FLY_SLOPE_HALO_CLEARANCE_M,
   flySpeed,
   flyStep,
   flyStepSmooth,
@@ -12,6 +16,7 @@ import {
   NOTCHES_PER_DECADE,
   RUN_FACTOR,
   resetFlyDampedVelocity,
+  sampleFlyFloorH,
   setFlySpeed,
   WHEEL_PX_PER_NOTCH,
 } from './fly.ts';
@@ -221,5 +226,107 @@ describe('fly camera', () => {
     stepWorld(wFeel, [fly], input(), c);
     expect(Number.isFinite(wFeel.view.fovRad)).toBe(true);
     expect(Number.isFinite(wFeel.view.pos.s)).toBe(true);
+  });
+
+  it('prevents flying through ground when diving straight down or crouching, and slides smoothly without trapping', () => {
+    for (const flags of [['fly'], ['fly', 'traversal-feel']]) {
+      const w = createWorld(flags);
+      setRing(w, ring, { ts0: 10, s: 5, u: 0, h: 12 }, [0, -1.4]); // pitched ~-80 deg straight down
+      setPlayerGround(w, createFlatGround(C, 10));
+      setFlySpeed(w.fly, 2); // 100 m/s
+      const c = { x: 0, y: 0 };
+
+      // Dive steeply forward + crouch for 1 s: never dips below 10 + FLY_GROUND_CLEARANCE_M,
+      // and horizontal forward progress continues smoothly without snagging or trapping.
+      const startPos = { ...w.view.pos };
+      for (let i = 0; i < 60; i++) {
+        stepWorld(w, [fly], input({ moveY: 1, buttons: INPUT_BUTTONS.crouch }), c);
+        expect(w.view.pos.h).toBeGreaterThanOrEqual(10 + FLY_GROUND_CLEARANCE_M - 1e-9);
+      }
+      expect(w.view.pos.h).toBeCloseTo(10 + FLY_GROUND_CLEARANCE_M, 6);
+      expect(deltaPosS(startPos, w.view.pos, C)).toBeGreaterThan(5);
+
+      // Releasing dive and pressing jump immediately climbs off the ground without fighting stale downward velocity.
+      w.view.pitch = 0;
+      const beforeClimb = w.view.pos.h;
+      stepWorld(w, [fly], input({ buttons: INPUT_BUTTONS.jump }), c);
+      expect(w.view.pos.h).toBeGreaterThan(beforeClimb);
+    }
+  });
+
+  it('sweeps high-speed flight (100 m/s - 1,000 m/s) over narrow hills and across the s = 0 seam without tunneling', () => {
+    // Narrow 60 m ridge centered at s = 18 m (width 6 m) flanked by 0 m valleys.
+    const ridgeGround = createHeightFieldGround((ts0, s) => {
+      const absS = ts0 * TILE_BASE_M + s;
+      return absS >= 15 && absS <= 21 ? 60 : 0;
+    }, C);
+
+    for (const flags of [['fly'], ['fly', 'traversal-feel']]) {
+      const w = createWorld(flags);
+      setRing(w, ring, { ts0: 0, s: 10, u: 0, h: 15 }, [0, 0]);
+      setPlayerGround(w, ridgeGround);
+      setFlySpeed(w.fly, 3); // 1,000 m/s (~16.67 m/tick -> steps straight from s=10 to s=26.67 over the 15..21 ridge!)
+      const c = { x: 0, y: 0 };
+
+      let clearedRidge = false;
+      for (let i = 0; i < 10; i++) {
+        stepWorld(w, [fly], input({ moveY: 1 }), c);
+        const gh = ridgeGround.heightAt(w.view.pos.ts0, w.view.pos.s, w.view.pos.u);
+        expect(w.view.pos.h).toBeGreaterThanOrEqual(gh + FLY_GROUND_CLEARANCE_M - 1e-9);
+        if (w.view.pos.h >= 60 + FLY_GROUND_CLEARANCE_M - 1e-6) clearedRidge = true;
+      }
+      expect(clearedRidge).toBe(true);
+    }
+
+    // Ridge sitting right across the s = 0 ring wrap seam!
+    const tilesPerRing = C / TILE_BASE_M;
+    const seamRidge = createHeightFieldGround((ts0, s) => {
+      const atSeam = (ts0 === tilesPerRing - 1 && s >= 61) || (ts0 === 0 && s <= 3);
+      return atSeam ? 45 : 0;
+    }, C);
+    const wSeam = createWorld(['fly']);
+    setRing(wSeam, ring, { ts0: tilesPerRing - 1, s: 56, u: 0, h: 10 }, [0, 0]);
+    setPlayerGround(wSeam, seamRidge);
+    setFlySpeed(wSeam.fly, 3); // 1,000 m/s -> 16.67 m/tick crosses s = 0 in a single tick
+    stepWorld(wSeam, [fly], input({ moveY: 1 }), { x: 0, y: 0 });
+    expect(wSeam.view.pos.h).toBeGreaterThanOrEqual(45 + FLY_GROUND_CLEARANCE_M - 1e-9);
+  });
+
+  it('maintains slope-halo camera near-plane clearance over steep cliffs while keeping walkable slopes zero-pop', () => {
+    // 45 deg walkable slope: standing at EYE_HEIGHT_M (1.65 m) must NOT pop upward when entering fly.
+    const slope45 = createHeightFieldGround((ts0, s) => ts0 * TILE_BASE_M + s, C);
+    const floor45 = sampleFlyFloorH(slope45, { ts0: 0, s: 10, u: 0, h: 10 + EYE_HEIGHT_M }, C);
+    expect(floor45).toBeLessThanOrEqual(10 + EYE_HEIGHT_M + 1e-9);
+    expect(floor45).toBeCloseTo(10 + FLY_GROUND_CLEARANCE_M, 6);
+
+    // Sheer cliff rising +8 m just 0.4 m ahead of camera: halo lifts camera >= cliff + FLY_SLOPE_HALO_CLEARANCE_M
+    // so camera near-plane (NEAR_M = 0.05 m) never clips into the cliff face.
+    const cliff = createHeightFieldGround((ts0, s) => (ts0 * TILE_BASE_M + s >= 10.4 ? 18 : 10), C);
+    const floorCliff = sampleFlyFloorH(cliff, { ts0: 0, s: 10, u: 0, h: 12 }, C);
+    expect(floorCliff).toBeGreaterThanOrEqual(18 + FLY_SLOPE_HALO_CLEARANCE_M - 1e-9);
+
+    // Over submerged ocean seabed (bed = -20 m), diving below sea level stays cleanly above the seabed.
+    const wSea = createWorld(['fly']);
+    setRing(wSea, ring, { ts0: 0, s: 10, u: 0, h: -5 }, [0, -1.2]);
+    setPlayerGround(wSea, createFlatGround(C, -20));
+    setFlySpeed(wSea.fly, 2);
+    const c = { x: 0, y: 0 };
+    for (let i = 0; i < 60; i++) {
+      stepWorld(wSea, [fly], input({ buttons: INPUT_BUTTONS.crouch }), c);
+    }
+    expect(wSea.view.pos.h).toBeCloseTo(-20 + FLY_GROUND_CLEARANCE_M, 6);
+
+    // Throwing or NaN ground.heightAt never crashes or poisons view.pos.
+    const badGround: Ground = {
+      heightAt: () => {
+        throw new Error('boom');
+      },
+      sweepCapsule: (_f, to) => ({ pos: to }),
+    };
+    const wBad = createWorld(['fly']);
+    setRing(wBad, ring, { ts0: 0, s: 10, u: 0, h: 10 }, [0, 0]);
+    setPlayerGround(wBad, badGround);
+    expect(() => stepWorld(wBad, [fly], input({ moveY: 1 }), { x: 0, y: 0 })).not.toThrow();
+    expect(Number.isFinite(wBad.view.pos.h)).toBe(true);
   });
 });

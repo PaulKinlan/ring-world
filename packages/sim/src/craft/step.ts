@@ -230,8 +230,12 @@ interface SupportSample {
   overWater: boolean;
 }
 
+const CRAFT_SWEEP_STEP_M = 2.0;
+const MAX_CRAFT_SWEEP_SAMPLES = 8;
+
 const scratchSupport: SupportSample = { groundH: 0, supportH: 0, overWater: false };
 const scratchAheadSupport: SupportSample = { groundH: 0, supportH: 0, overWater: false };
+const scratchSweptPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
 const scratchA1: CraftAccel = { aS: 0, aU: 0, aH: 0 };
 const scratchA2: CraftAccel = { aS: 0, aU: 0, aH: 0 };
@@ -860,8 +864,13 @@ export function stepCraftTs(
     evalAccel(scratchMidPos, midVS, midVU, midVH, midSupH, scratchA2);
 
     const rEffMid = Math.max(MIN_AXIS_CLEARANCE_M, R - scratchMidPos.h);
-    state.pos.s += (R / rEffMid) * midVS * hDt;
-    state.pos.u += midVU * hDt;
+    const subStartTs0 = state.pos.ts0;
+    const subStartS = state.pos.s;
+    const subStartU = state.pos.u;
+    const stepDS = (R / rEffMid) * midVS * hDt;
+    const stepDU = midVU * hDt;
+    state.pos.s += stepDS;
+    state.pos.u += stepDU;
     state.pos.h += midVH * hDt;
     sanitisePos(state.pos, h0);
     wrapPos(state.pos, C);
@@ -871,10 +880,38 @@ export function stepCraftTs(
     state.velH = clampVel(vH0 + scratchA2.aH * hDt);
 
     const endSup = sampleCraftSupport(state.pos, ground, water, scratchSupport);
+    let floorSupportH = endSup.supportH;
+    // High-speed swept anti-tunneling: prevent fast ship/flycycle steps from cutting through hills/ridges.
+    if (ground !== null || water !== null) {
+      const horizStep = Math.hypot(stepDS, stepDU);
+      if (Number.isFinite(horizStep) && horizStep > CRAFT_SWEEP_STEP_M) {
+        const sweepSamples = Math.min(
+          MAX_CRAFT_SWEEP_SAMPLES,
+          Math.ceil(horizStep / CRAFT_SWEEP_STEP_M),
+        );
+        const endH = state.pos.h;
+        for (let k = 1; k < sweepSamples; k++) {
+          const frac = k / sweepSamples;
+          const pS = subStartS + stepDS * frac;
+          const pU = subStartU + stepDU * frac;
+          const lineH = h0 + (endH - h0) * frac;
+          if (!Number.isFinite(pS) || !Number.isFinite(pU) || !Number.isFinite(lineH)) continue;
+          scratchSweptPos.ts0 = subStartTs0;
+          scratchSweptPos.s = pS;
+          scratchSweptPos.u = pU;
+          scratchSweptPos.h = lineH;
+          wrapPos(scratchSweptPos, C);
+          const midSup = sampleCraftSupport(scratchSweptPos, ground, water, scratchAheadSupport);
+          if (lineH < midSup.supportH + params.minClearanceM && midSup.supportH > floorSupportH) {
+            floorSupportH = midSup.supportH;
+          }
+        }
+      }
+    }
     enforceEnvelopes(
       state.pos,
       state,
-      endSup.supportH,
+      floorSupportH,
       params.minClearanceM,
       maxH,
       maxU,

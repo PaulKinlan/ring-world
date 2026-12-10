@@ -30,7 +30,12 @@ import { isGliderControllingView } from '../craft/control.ts';
 import { craftAirThicknessM, ringOmegaRadS, rotatingFrameAccel } from '../craft/physics.ts';
 import { setCraftTier } from '../craft/state.ts';
 import { CRAFT_FLAG } from '../craft/types.ts';
-import { createFlatGround, EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
+import {
+  createFlatGround,
+  createHeightFieldGround,
+  EYE_HEIGHT_M,
+  STANDARD_GRAVITY_MPS2,
+} from '../player/capsule.ts';
 import { getPlayerState, setPlayerGround } from '../player/system.ts';
 import { TRAVERSAL_FEEL_FLAG } from '../player/traversal-feel.ts';
 import { setWorldWater } from '../water/state.ts';
@@ -1699,5 +1704,44 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     expect(resolveThermalOptionBLandNudgeDir(oneillMixed, [] as never)).toBe(0);
     expect(Number.isNaN(wrapThermalAbsS([] as never, C))).toBe(true);
     expect(Number.isNaN(wrapThermalDeltaS(null, hugeGlassPos, C))).toBe(true);
+  });
+
+  it('prevents an ascending glider (velH > 0) from clipping underground into a rising hillside', () => {
+    const spec = ringSpecFromName('glider-slope-clip', presets.small).spec;
+    const steepHill = createHeightFieldGround(
+      (ts0, s) => Math.max(0, (ts0 * 64 + s - 10) * 6),
+      spec.circumferenceM,
+    );
+    const glider = createGliderState({ ts0: 0, s: 10, u: 0, h: 1 }, spec.circumferenceM);
+    glider.active = true;
+    glider.velS = 20;
+    glider.velU = 0;
+    glider.velH = 1.5; // climbing slowly while hillside rises 6 m per m horizontally!
+
+    const thermal = createThermalSample();
+    thermal.liftMps = 4;
+    thermal.airDensity = 1;
+
+    for (let i = 0; i < 30; i++) {
+      stepThermalGlide(
+        glider,
+        spec,
+        steepHill,
+        null,
+        thermal,
+        {
+          forward: 1,
+          strafe: 0,
+          flare: false,
+          dive: false,
+          yaw: 0,
+          pitch: 0,
+          reducedMotion: false,
+        },
+        TICK_S,
+      );
+      const gh = steepHill.heightAt(glider.pos.ts0, glider.pos.s, glider.pos.u);
+      expect(glider.pos.h).toBeGreaterThanOrEqual(gh - 1e-6);
+    }
   });
 });

@@ -85,22 +85,23 @@ export function isFullRingSpec(ring: RingSpec | null | undefined): boolean {
  * `RingSpec`s (cached per spec), or a flat `h = 0` stand-in for partial/degenerate fixtures.
  */
 export function defaultGroundForRing(ring: RingSpec): Ground {
-  if (!isFullRingSpec(ring)) {
-    return createFlatGround(
-      ring && isValidCircumference(ring.circumferenceM) ? ring.circumferenceM : 64,
-      0,
-    );
+  if (!ring || typeof ring !== 'object') {
+    return createFlatGround(64, 0);
   }
   let g = worldgenGroundCache.get(ring);
-  if (!g) {
-    try {
-      g = groundFor(sharedRingContext(ring));
-      worldgenGroundCache.set(ring, g);
-    } catch {
-      return createFlatGround(ring.circumferenceM, 0);
-    }
+  if (g) return g;
+  if (!isFullRingSpec(ring)) {
+    g = createFlatGround(isValidCircumference(ring.circumferenceM) ? ring.circumferenceM : 64, 0);
+    worldgenGroundCache.set(ring, g);
+    return g;
   }
-  return g;
+  try {
+    g = groundFor(sharedRingContext(ring));
+    worldgenGroundCache.set(ring, g);
+    return g;
+  } catch {
+    return createFlatGround(ring.circumferenceM, 0);
+  }
 }
 
 function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {

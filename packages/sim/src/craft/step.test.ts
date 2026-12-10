@@ -4,7 +4,13 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { createFlatGround, createHeightFieldGround } from '../player/capsule.ts';
 import { craftAirThicknessM, ringOmegaRadS } from './physics.ts';
-import { createCraftState, resetCraftAux, stepCraft, stepCraftTrajectory } from './step.ts';
+import {
+  createCraftState,
+  resetCraftAux,
+  stepCraft,
+  stepCraftTrajectory,
+  stepCraftTs,
+} from './step.ts';
 import {
   DEFAULT_CRAFT_TUNING,
   MAX_COMFORT_ROLL_RAD,
@@ -568,5 +574,27 @@ describe('stepCraft — ballistic conservation, seam wrap, hover, ship, and perf
         10,
       ),
     ).not.toThrow();
+  });
+
+  it('prevents high-speed personal ship from tunneling through a narrow ridge between tick endpoints (WASM & TS parity)', () => {
+    const spec = ringSpecFromName('ship-ridge-sweep', presets.small).spec;
+    const ridge = createHeightFieldGround((ts0, s) => {
+      const absS = ts0 * 64 + s;
+      return absS >= 15 && absS <= 20 ? 55 : 0;
+    }, spec.circumferenceM);
+
+    const stWasm = createCraftState({ ts0: 0, s: 10, u: 0, h: 15 }, spec.circumferenceM, 'ship');
+    stWasm.velS = 900; // 15 m/tick -> steps from s=10 to s=25 right across the 15..20 ridge!
+    const stTs = createCraftState({ ts0: 0, s: 10, u: 0, h: 15 }, spec.circumferenceM, 'ship');
+    stTs.velS = 900;
+
+    stepCraft(stWasm, spec, ridge, null, controls({ forward: 1, boost: true }), DT);
+    stepCraftTs(stTs, spec, ridge, null, controls({ forward: 1, boost: true }), DT);
+
+    const minClearance = DEFAULT_CRAFT_TUNING.ship.minClearanceM;
+    expect(stWasm.pos.h).toBeGreaterThanOrEqual(55 + minClearance - 1e-6);
+    expect(stTs.pos.h).toBeGreaterThanOrEqual(55 + minClearance - 1e-6);
+    expect(stWasm.pos.h).toBeCloseTo(stTs.pos.h, 9);
+    expect(stWasm.pos.s).toBeCloseTo(stTs.pos.s, 9);
   });
 });
