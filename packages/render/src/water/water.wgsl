@@ -647,6 +647,14 @@ fn sampleSmoothWaterReflection(
   return vec3<f32>(mix(probe, ssr.rgb, weight));
 }
 
+// Hue-preserving HDR headroom clamp (WATER_HDR_CAP = 6.0) keeping star glints vivid without hue clipping.
+fn waterHdrClamp(rgb: wvec3) -> wvec3 {
+  let clean = max(rgb, wvec3(wf16(0.0)));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(wf16(1.0), wf16(6.0) / max(peak, wf16(1e-4)), peak > wf16(6.0));
+  return clean * scale;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Under src-alpha/one-minus-src-alpha color + one/one-minus-src-alpha alpha blending with
@@ -950,6 +958,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
         let D = (a2 * 0.318309886) / (denom * denom);
         var glintF = min(D * f32(fresnel * ndotl) * 0.45, 18.0);
+        // Power-free star-tinted capillary wave micro-glint on near/mid shorelines, lakes, and rivers.
+        let capFade = 1.0 - smoothstep(25.0, 260.0, distM);
+        if (capFade > 0.001) {
+          let ndh2 = ndoth * ndoth;
+          let ndh4 = ndh2 * ndh2;
+          let ndh8 = ndh4 * ndh4;
+          let ndh32 = ndh8 * ndh8 * ndh8 * ndh8;
+          let capFacet = 0.35 + 0.65 * f32(smoothstep(wf16(0.45), wf16(0.85), foamNoise));
+          let capGlint = ndh32 * f32(fresnel * ndotl) * capFade * capFacet * 1.35;
+          glintF = min(glintF + capGlint, 18.0);
+        }
         if (flyFactor > 0.001) {
           // Crisp grazing Fresnel sparkle lobe across sunlit distant wave ridges.
           let sparkleRough = max(0.032, min(baseRough * 0.65, 0.09));
@@ -992,5 +1011,5 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     shoreAlpha,
     isHero && hasSceneCopy,
   );
-  return vec4<f32>(vec3<f32>(color), f32(clamp(opaqueBlend * wf16(farFade), wf16(0.0), wf16(1.0))));
+  return vec4<f32>(vec3<f32>(waterHdrClamp(color)), f32(clamp(opaqueBlend * wf16(farFade), wf16(0.0), wf16(1.0))));
 }

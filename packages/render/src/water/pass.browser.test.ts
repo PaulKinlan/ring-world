@@ -24,6 +24,7 @@ import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.t
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { TerrainPass } from '../terrain/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { createWaterPass, WaterPass, flag as waterFlag } from './pass.ts';
 import { generateSyntheticWaterTile } from './synthetic.ts';
 
@@ -517,6 +518,9 @@ describe('WaterPass (WebGPU)', () => {
     await r.start();
     r.setRing(ring);
     await waitFor(() => r.stats.passes.length === 2);
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    const software = adapter ? isSoftwareWebGpuAdapter(adapter) : false;
+    expect(water.usingF16).toBe(Boolean(r.device?.features.has('shader-f16')));
 
     const loadSea = (depthM: number) => {
       water.clearTiles();
@@ -573,7 +577,28 @@ describe('WaterPass (WebGPU)', () => {
       shallowAvg.b / Math.max(1, shallowAvg.g),
     );
 
-    // 3. Warm high-altitude CPU encode stays well within budget (10x rule-9 guard).
+    // 3. Reduced motion freezes wave animation byte-identical (0-px diff) across advancing timeS,
+    //    and waitForPendingPipelines drains all specialized async pipeline compiles cleanly.
+    await water.waitForPendingPipelines();
+    expect(water.pendingSpecializedPipelineCount).toBe(0);
+    water.setAnimationTime(null);
+    water.setReducedMotion(true);
+    expect(water.reducedMotion).toBe(true);
+    view.set(
+      { ts0: 0, s: 120, u: 0, h: 600, yaw: 0, pitch: -0.95, fovRad: 1.0, timeS: 43_200 },
+      true,
+    );
+    const rmShot0 = await captureFrame(r);
+    view.set(
+      { ts0: 0, s: 120, u: 0, h: 600, yaw: 0, pitch: -0.95, fovRad: 1.0, timeS: 43_260 },
+      true,
+    );
+    const rmShot1 = await captureFrame(r);
+    expect(rmShot1.rgba).toEqual(rmShot0.rgba);
+    water.setReducedMotion(false);
+    water.setAnimationTime(4.2);
+
+    // 4. Warm high-altitude CPU encode stays well within budget (10x rule-9 guard).
     await r.device?.queue.onSubmittedWorkDone();
     const n = 2;
     const m = await measureBudget(() => {
@@ -582,9 +607,9 @@ describe('WaterPass (WebGPU)', () => {
     await r.device?.queue.onSubmittedWorkDone();
     const frameMs = m.normalisedMs / n;
     console.log(
-      `[render-water/flying] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, shallowRGB=${shallowAvg.r.toFixed(1)}/${shallowAvg.g.toFixed(1)}/${shallowAvg.b.toFixed(1)}, deepRGB=${deepAvg.r.toFixed(1)}/${deepAvg.g.toFixed(1)}/${deepAvg.b.toFixed(1)})`,
+      `[render-water/flying] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, f16=${water.usingF16}, sw=${software}, shallowRGB=${shallowAvg.r.toFixed(1)}/${shallowAvg.g.toFixed(1)}/${shallowAvg.b.toFixed(1)}, deepRGB=${deepAvg.r.toFixed(1)}/${deepAvg.g.toFixed(1)}/${deepAvg.b.toFixed(1)})`,
     );
-    expect(frameMs).toBeLessThan(50);
+    expect(frameMs).toBeLessThan(software ? 200 : 50);
   });
 
   it('discards water fragments strictly inside O’Neill Option B window strips while keeping land-strip water & Option A intact', async () => {
