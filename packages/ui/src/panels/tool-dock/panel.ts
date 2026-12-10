@@ -30,10 +30,12 @@ html.aw-clean .aw-panel.aw-p-tool-dock,
 body.aw-clean .aw-panel.aw-p-tool-dock,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-tool-dock,
 .aw-ui.aw-clean .aw-panel.aw-p-tool-dock,
+.aw-clean .aw-panel.aw-p-tool-dock,
 html.aw-clean dialog.aw-tooldock-dialog,
 body.aw-clean dialog.aw-tooldock-dialog,
 body:has(.aw-ui.aw-clean) dialog.aw-tooldock-dialog,
-.aw-ui.aw-clean dialog.aw-tooldock-dialog {
+.aw-ui.aw-clean dialog.aw-tooldock-dialog,
+.aw-clean dialog.aw-tooldock-dialog {
   display: none;
 }
 .aw-ui button.aw-tooldock-open,
@@ -388,14 +390,23 @@ const panel: Panel = {
     let listEl: HTMLDivElement | null = null;
     let returnFocusEl: HTMLElement | null = null;
 
-    const hasOpenModal = (): boolean =>
-      typeof doc.querySelector === 'function' &&
-      (doc.querySelector('dialog[open]') !== null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null);
+    const hasOpenModal = (): boolean => {
+      try {
+        return (
+          typeof doc.querySelector === 'function' &&
+          doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null
+        );
+      } catch {
+        return false;
+      }
+    };
 
     const isClean = (): boolean =>
       Boolean(
-        el.closest?.('.aw-ui.aw-clean') || doc.documentElement?.classList?.contains('aw-clean'),
+        el.closest?.('.aw-ui.aw-clean') ||
+          el.closest?.('.aw-clean') ||
+          doc.documentElement?.classList?.contains('aw-clean') ||
+          doc.body?.classList?.contains('aw-clean'),
       );
 
     const setStyleActive = (need: boolean) => {
@@ -556,7 +567,7 @@ const panel: Panel = {
         renderList();
       });
       searchInput.addEventListener('keydown', (e) => {
-        if (destroyed) return;
+        if (destroyed || e.isComposing || e.keyCode === 229) return;
         if (e.key === 'ArrowDown' && renderedItems.length > 0) {
           e.preventDefault();
           selectedIndex = (selectedIndex + 1) % renderedItems.length;
@@ -591,18 +602,29 @@ const panel: Panel = {
         listEl,
       ) as HTMLDialogElement;
       dialog.addEventListener('cancel', (e) => {
+        if (destroyed) return;
         e.preventDefault();
         closeDialog();
       });
       dialog.addEventListener('keydown', (e) => {
+        if (destroyed || e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Escape' && !e.defaultPrevented) {
           e.preventDefault();
           closeDialog();
         }
       });
       dialog.addEventListener('click', (e) => {
-        if (!dialog || e.target !== dialog) return;
+        if (destroyed || !dialog || e.target !== dialog) return;
+        if (typeof dialog.getBoundingClientRect !== 'function') return;
         const r = dialog.getBoundingClientRect();
+        if (
+          !Number.isFinite(r.left) ||
+          !Number.isFinite(r.right) ||
+          !Number.isFinite(r.top) ||
+          !Number.isFinite(r.bottom)
+        ) {
+          return;
+        }
         const inside =
           e.clientX >= r.left &&
           e.clientX <= r.right &&
@@ -649,6 +671,7 @@ const panel: Panel = {
         e.defaultPrevented ||
         e.repeat ||
         e.isComposing ||
+        e.keyCode === 229 ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
