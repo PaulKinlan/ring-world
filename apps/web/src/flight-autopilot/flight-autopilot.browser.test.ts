@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { FLIGHT_AUTOPILOT_FLAG } from '../flags/flight-autopilot.ts';
 import { attachFlightAutopilot, type FlightAutopilotController } from './boot.ts';
+import { FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT } from './model.ts';
 
 function makeOneillSpec(): RingSpec {
   return {
@@ -39,6 +40,7 @@ afterEach(() => {
   activeCtrl?.stop();
   activeCtrl = null;
   document.documentElement.classList.remove('aw-clean');
+  document.body.classList.remove('aw-clean');
 });
 
 describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Escape (#331)', () => {
@@ -342,5 +344,54 @@ describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Esc
     expect(copied[0]).toContain('apMode=circuit');
     expect(copied[0]).toContain('apAgl=240');
     expect(statusEl?.textContent).toContain('Copied shareable 4-Stop Scenic Circuit link');
+
+    // Clean View via body.aw-clean also hides .aw-fa-host cleanly
+    document.body.classList.add('aw-clean');
+    expect(getComputedStyle(host).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+    expect(getComputedStyle(host).display).not.toBe('none');
+
+    // v4 Orbital Climb button & passive arcward:craft-flight-envelope banner inside <dialog>
+    const envelopeBox = dialog?.querySelector<HTMLElement>('[data-fa-envelope="readout"]');
+    expect(envelopeBox?.hidden).toBe(true);
+
+    const orbitalBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-preset="orbital-climb"]',
+    );
+    expect(orbitalBtn).not.toBeNull();
+    orbitalBtn?.click();
+    expect(activeCtrl.preset).toBe('orbital-climb');
+    expect(envelopeBox?.hidden).toBe(false);
+
+    // Dispatch bubbling arcward:craft-flight-envelope event on document (deduplicated doc -> win)
+    document.dispatchEvent(
+      new CustomEvent(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, {
+        bubbles: true,
+        detail: {
+          regime: 'oneill-axial-lowg',
+          altitudeM: 2_420,
+          aeroAuthority: 0.78,
+          rcsAuthority: 0.22,
+          localGravityG: 0.26,
+          orbitalHandoffReady: false,
+          isOneillCylinder: true,
+          ceilingExceeded: false,
+          overOptionBWindow: true,
+          landingSafe: false,
+          landingWarning: "Over O'Neill Option B glass bay — shift 420 m spinward to Land Strip.",
+        },
+      }),
+    );
+    const envBadge = dialog?.querySelector<HTMLElement>('[data-fa-envelope-badge="true"]');
+    const envMeta = dialog?.querySelector<HTMLElement>('[data-fa-envelope-meta="true"]');
+    const envDetail = dialog?.querySelector<HTMLElement>('[data-fa-envelope-detail="true"]');
+    expect(envBadge?.textContent).toBe('Axial Low-G');
+    expect(envBadge?.dataset.state).toBe('warn');
+    expect(envMeta?.textContent).toContain('Aero 78% · RCS 22% · 0.26 g');
+    expect(envDetail?.textContent).toContain('Option B glass bay');
+    expect(envDetail?.dataset.warn).toBe('true');
+
+    // Zero extra floating HUD pills added to document.body
+    expect(document.querySelectorAll('.aw-fa-host')).toHaveLength(1);
   });
 });

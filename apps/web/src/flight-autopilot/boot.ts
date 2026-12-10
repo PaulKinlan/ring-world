@@ -17,20 +17,24 @@ import {
   engageAutopilotPreset,
   FLIGHT_AUTOPILOT_ALTITUDE_PRESETS,
   FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS,
+  FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT,
   FLIGHT_AUTOPILOT_HEADING_SNAPS,
   FLIGHT_AUTOPILOT_HOTKEY_LABEL,
   FLIGHT_AUTOPILOT_PRESETS,
   type FlightAutopilotAltitudePresetId,
+  type FlightAutopilotCraftEnvelopeSnapshot,
   type FlightAutopilotHeadingSnapId,
   type FlightAutopilotPose,
   type FlightAutopilotPresetId,
   type FlightAutopilotTelemetry,
   type FlightAutopilotYieldReason,
+  formatCraftRegimeLabel,
   getFlightAutopilotAltitudePreset,
   getFlightAutopilotPreset,
   isAutopilotManualOverrideKey,
   isPointerDragOverThreshold,
   resolveAutopilotAltitudePresetM,
+  sanitizeCraftEnvelopeSnapshot,
   shouldToggleFlightAutopilotKey,
   stepAutopilotSession,
 } from './model.ts';
@@ -48,6 +52,7 @@ export interface FlightAutopilotController {
   readonly contourFollow: boolean;
   readonly contourTargetAglM: number;
   readonly circuitLoop: boolean;
+  readonly craftEnvelope: FlightAutopilotCraftEnvelopeSnapshot | null;
   setOpen(next: boolean): void;
   setPreset(preset: FlightAutopilotPresetId): void;
   setAltitudePreset(id: FlightAutopilotAltitudePresetId): number;
@@ -56,6 +61,7 @@ export interface FlightAutopilotController {
   setContourFollow(next: boolean): void;
   setContourTargetAgl(aglM: number): number;
   startScenicCircuit(): void;
+  startOrbitalClimb(): void;
   setCircuitLoop(next: boolean): void;
   getCircuitShareUrl(): string | null;
   copyCircuitLink(): Promise<boolean>;
@@ -90,6 +96,7 @@ export const FLIGHT_AUTOPILOT_CSS = `
   color: #f0f6fc;
 }
 html.aw-clean .aw-fa-host,
+body.aw-clean .aw-fa-host,
 body:has(.aw-ui.aw-clean) .aw-fa-host {
   display: none;
 }
@@ -152,6 +159,7 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
 .aw-fa-quick-off[hidden],
 .aw-fa-strip-row[hidden],
 .aw-fa-corridor[hidden],
+.aw-fa-envelope[hidden],
 .aw-fa-chip[hidden] {
   display: none;
 }
@@ -353,6 +361,59 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   color: #fde68a;
   font-weight: 600;
 }
+.aw-fa-envelope {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.34);
+  background: rgba(14, 24, 44, 0.94);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.aw-fa-envelope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-fa-envelope-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font: 700 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: #0c4a6e;
+  color: #e0f2fe;
+  border: 1px solid rgba(125, 211, 252, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+.aw-fa-envelope-badge[data-state="handoff"] {
+  background: #065f46;
+  color: #d1fae5;
+  border-color: rgba(52, 211, 153, 0.72);
+}
+.aw-fa-envelope-badge[data-state="warn"] {
+  background: #78350f;
+  color: #fef3c7;
+  border-color: rgba(251, 191, 36, 0.72);
+}
+.aw-fa-envelope-meta {
+  font: 600 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #bae6fd;
+  font-variant-numeric: tabular-nums;
+}
+.aw-fa-envelope-detail {
+  font-size: 12px;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
+.aw-fa-envelope-detail[data-warn="true"] {
+  color: #fde68a;
+  font-weight: 600;
+}
 .aw-fa-close {
   appearance: none;
   border: 1px solid rgba(125, 211, 252, 0.36);
@@ -422,31 +483,65 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   }
 }
 @media (forced-colors: active) {
-  .aw-fa-pill,
-  .aw-fa-quick-off,
   .aw-fa-dialog,
-  .aw-fa-btn,
-  .aw-fa-chip,
-  .aw-fa-close,
   .aw-fa-card,
   .aw-fa-contour-badge,
   .aw-fa-contour-badge[data-enabled="true"],
   .aw-fa-contour-badge[data-enabled="false"],
   .aw-fa-corridor,
   .aw-fa-strip-badge,
+  .aw-fa-strip-badge[data-strip-kind="window"],
+  .aw-fa-envelope,
+  .aw-fa-envelope-badge,
+  .aw-fa-envelope-badge[data-state="handoff"],
+  .aw-fa-envelope-badge[data-state="warn"],
   .aw-fa-strip-row,
-  .aw-fa-switch,
   .aw-fa-telemetry {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-fa-pill,
+  .aw-fa-pill:hover,
+  .aw-fa-pill[data-active="true"],
+  .aw-fa-quick-off,
+  .aw-fa-quick-off:hover,
+  .aw-fa-btn,
+  .aw-fa-btn:hover,
+  .aw-fa-chip,
+  .aw-fa-chip:hover,
+  .aw-fa-copy-btn,
+  .aw-fa-copy-btn:hover,
+  .aw-fa-close,
+  .aw-fa-switch {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
   .aw-fa-btn[aria-pressed="true"],
+  .aw-fa-btn[aria-pressed="true"]:hover,
   .aw-fa-chip[aria-pressed="true"],
-  .aw-fa-switch[aria-checked="true"] {
+  .aw-fa-chip[aria-pressed="true"]:hover,
+  .aw-fa-switch[aria-checked="true"],
+  .aw-fa-switch[aria-checked="true"]:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-fa-chip:disabled,
+  .aw-fa-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .aw-fa-pill:focus-visible,
+  .aw-fa-btn:focus-visible,
+  .aw-fa-chip:focus-visible,
+  .aw-fa-quick-off:focus-visible,
+  .aw-fa-switch:focus-visible,
+  .aw-fa-close:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -463,9 +558,12 @@ function ensureStyles(doc: Document): void {
 
 function releaseStyles(doc: Document): void {
   const count = styleRefCounts.get(doc) ?? 0;
-  if (count <= 1) {
+  if (count <= 0) return;
+  if (count === 1) {
     styleRefCounts.delete(doc);
-    doc.getElementById(STYLE_ID)?.remove();
+    if (typeof doc.getElementById === 'function') {
+      doc.getElementById(STYLE_ID)?.remove();
+    }
   } else {
     styleRefCounts.set(doc, count - 1);
   }
@@ -585,6 +683,10 @@ export function attachFlightAutopilot(
   let stripBadgeEl: HTMLSpanElement | null = null;
   let corridorLayoutEl: HTMLSpanElement | null = null;
   let guardStatusEl: HTMLDivElement | null = null;
+  let envelopeEl: HTMLDivElement | null = null;
+  let envelopeBadgeEl: HTMLSpanElement | null = null;
+  let envelopeMetaEl: HTMLSpanElement | null = null;
+  let envelopeDetailEl: HTMLDivElement | null = null;
   let stripRowEl: HTMLDivElement | null = null;
   let stripSwitchBtn: HTMLButtonElement | null = null;
   let contourSwitchBtn: HTMLButtonElement | null = null;
@@ -733,13 +835,59 @@ export function attachFlightAutopilot(
     if (circuitCopyBtn) {
       circuitCopyBtn.disabled = !activeSpec;
     }
+    const env = t.craftEnvelope;
+    const showEnvelope = t.orbital.active || env !== null;
+    if (envelopeEl) {
+      envelopeEl.hidden = !showEnvelope;
+    }
+    if (showEnvelope) {
+      const warnActive = Boolean(
+        env?.overOptionBWindow || env?.ceilingExceeded || t.orbital.phase === 'cylinder-ceiling',
+      );
+      const handoffActive = Boolean(t.orbital.handoffReady || env?.orbitalHandoffReady);
+      if (envelopeBadgeEl) {
+        envelopeBadgeEl.dataset.state = warnActive ? 'warn' : handoffActive ? 'handoff' : 'active';
+        envelopeBadgeEl.textContent = env
+          ? formatCraftRegimeLabel(env.regime)
+          : t.orbital.handoffReady
+            ? 'Orbital Handoff'
+            : t.orbital.phase === 'cylinder-ceiling'
+              ? 'Ceiling 0.85 R'
+              : t.orbital.phase === 'rcs-transition'
+                ? 'RCS Transition'
+                : 'Aero Ascent';
+      }
+      if (envelopeMetaEl) {
+        if (env) {
+          const aeroPct = Math.round(env.aeroAuthority * 100);
+          const rcsPct = Math.round(env.rcsAuthority * 100);
+          envelopeMetaEl.textContent = `Aero ${aeroPct}% · RCS ${rcsPct}% · ${env.localGravityG.toFixed(2)} g`;
+        } else {
+          envelopeMetaEl.textContent = `${Math.round(t.orbital.progress01 * 100)}% of target`;
+        }
+      }
+      if (envelopeDetailEl) {
+        envelopeDetailEl.dataset.warn = warnActive ? 'true' : 'false';
+        if (env?.landingWarning) {
+          envelopeDetailEl.textContent = env.landingWarning;
+        } else if (t.orbital.active) {
+          envelopeDetailEl.textContent = t.orbital.statusLabel;
+        } else if (env?.orbitalHandoffReady) {
+          envelopeDetailEl.textContent =
+            'M6 Orbital Handoff ready — clear atmospheric rim for System Space.';
+        } else if (env) {
+          envelopeDetailEl.textContent = `Craft envelope active · Alt ${Math.round(env.altitudeM).toLocaleString('en-US')} m`;
+        }
+      }
+    }
     if (telemetryEl) {
       const guardsText = t.activeGuards.length > 0 ? ` · Guards: ${t.activeGuards.join(', ')}` : '';
       const targetText = t.active && t.altitudePresetId ? ` (Target ${t.targetAglM} m)` : '';
       const stripText = t.corridor.supported ? ` · ${t.corridor.stripLabel}` : '';
       const circuitText = t.circuit.active ? ` · ${t.circuit.readoutLabel}` : '';
+      const orbitalText = t.orbital.active ? ` · ${t.orbital.statusLabel}` : '';
       telemetryEl.textContent = t.active
-        ? `Mode: ${meta.shortLabel} · AGL ${t.aglM} m${targetText} · Alt ${t.altitudeM} m · ${t.speedMps} m/s · HDG ${String(t.headingDeg).padStart(3, '0')}°${circuitText}${stripText}${guardsText}`
+        ? `Mode: ${meta.shortLabel} · AGL ${t.aglM} m${targetText} · Alt ${t.altitudeM} m · ${t.speedMps} m/s · HDG ${String(t.headingDeg).padStart(3, '0')}°${circuitText}${orbitalText}${stripText}${guardsText}`
         : `Standby · Alt ${t.altitudeM} m · ${t.contourBadgeLabel}${t.corridor.supported ? ` (${t.corridor.stripLabel} · ${t.corridor.layoutLabel})` : ''}`;
     }
   };
@@ -868,6 +1016,10 @@ export function attachFlightAutopilot(
 
   const startScenicCircuit = (): void => {
     setPreset('circuit');
+  };
+
+  const startOrbitalClimb = (): void => {
+    setPreset('orbital-climb');
   };
 
   const setCircuitLoop = (next: boolean): void => {
@@ -1039,7 +1191,7 @@ export function attachFlightAutopilot(
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     if (e.code === 'Escape') {
-      if (e.defaultPrevented || e.repeat || e.isComposing) return;
+      if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
       if (open) {
         if (hasOtherOpenDialog(doc, dialogEl)) return;
         e.preventDefault();
@@ -1092,6 +1244,17 @@ export function attachFlightAutopilot(
 
   const clearPointerDrag = (): void => {
     pointerDown = false;
+  };
+
+  const seenEnvelopeEvents = new WeakSet<Event>();
+  const onCraftEnvelopeEvent = (ev: Event): void => {
+    if (stopped || seenEnvelopeEvents.has(ev)) return;
+    seenEnvelopeEvents.add(ev);
+    const detail = (ev as CustomEvent<unknown>).detail;
+    const snap = sanitizeCraftEnvelopeSnapshot(detail);
+    if (!snap) return;
+    session.craftEnvelope = snap;
+    syncUi();
   };
 
   if (doc?.body && typeof doc.createElement === 'function') {
@@ -1335,6 +1498,29 @@ export function attachFlightAutopilot(
     guardStatus.textContent = 'Corridor guard armed';
     corridorBox.append(corridorHead, guardStatus);
 
+    const envelopeBox = doc.createElement('div');
+    envelopeBox.className = 'aw-fa-envelope';
+    envelopeBox.dataset.faEnvelope = 'readout';
+    envelopeBox.hidden = true;
+    const envelopeHead = doc.createElement('div');
+    envelopeHead.className = 'aw-fa-envelope-head';
+    const envelopeBadge = doc.createElement('span');
+    envelopeBadge.className = 'aw-fa-envelope-badge';
+    envelopeBadge.dataset.faEnvelopeBadge = 'true';
+    envelopeBadge.dataset.state = 'active';
+    envelopeBadge.textContent = 'Aero Ascent';
+    const envelopeMeta = doc.createElement('span');
+    envelopeMeta.className = 'aw-fa-envelope-meta';
+    envelopeMeta.dataset.faEnvelopeMeta = 'true';
+    envelopeMeta.textContent = '0% of target';
+    envelopeHead.append(envelopeBadge, envelopeMeta);
+    const envelopeDetail = doc.createElement('div');
+    envelopeDetail.className = 'aw-fa-envelope-detail';
+    envelopeDetail.dataset.faEnvelopeDetail = 'true';
+    envelopeDetail.dataset.warn = 'false';
+    envelopeDetail.textContent = 'Standby';
+    envelopeBox.append(envelopeHead, envelopeDetail);
+
     const stripRow = doc.createElement('div');
     stripRow.className = 'aw-fa-strip-row';
     const stripMeta = doc.createElement('div');
@@ -1378,6 +1564,7 @@ export function attachFlightAutopilot(
       modesGrid,
       altSection,
       headingSection,
+      envelopeBox,
       corridorBox,
       stripRow,
       contourCard,
@@ -1399,6 +1586,10 @@ export function attachFlightAutopilot(
     stripBadgeEl = stripBadge;
     corridorLayoutEl = corridorLayout;
     guardStatusEl = guardStatus;
+    envelopeEl = envelopeBox;
+    envelopeBadgeEl = envelopeBadge;
+    envelopeMetaEl = envelopeMeta;
+    envelopeDetailEl = envelopeDetail;
     stripRowEl = stripRow;
     stripSwitchBtn = stripSwitch;
     contourSwitchBtn = contourSwitch;
@@ -1416,10 +1607,13 @@ export function attachFlightAutopilot(
   win?.addEventListener?.('pointermove', onPointerMove, true);
   win?.addEventListener?.('pointerup', clearPointerDrag, true);
   win?.addEventListener?.('pointercancel', clearPointerDrag, true);
+  doc?.addEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
+  win?.addEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
 
   const unsubRing = app.onRingChange?.((update: AppRingUpdate) => {
     if (stopped) return;
     activeSpec = update.spec;
+    session.craftEnvelope = null;
     if (!opts.sampleHeightM) {
       cachedSampler = null;
       cachedSamplerKey = '';
@@ -1462,6 +1656,9 @@ export function attachFlightAutopilot(
     get circuitLoop() {
       return session.circuitLoop;
     },
+    get craftEnvelope() {
+      return session.craftEnvelope;
+    },
     setOpen,
     setPreset,
     setAltitudePreset,
@@ -1470,6 +1667,7 @@ export function attachFlightAutopilot(
     setContourFollow,
     setContourTargetAgl,
     startScenicCircuit,
+    startOrbitalClimb,
     setCircuitLoop,
     getCircuitShareUrl,
     copyCircuitLink,
@@ -1489,11 +1687,14 @@ export function attachFlightAutopilot(
       session.speedMps = 0;
       session.orbitTarget = null;
       session.circuitPlan = null;
+      session.craftEnvelope = null;
       win?.removeEventListener?.('keydown', onKeyDown, true);
       win?.removeEventListener?.('pointerdown', onPointerDown, true);
       win?.removeEventListener?.('pointermove', onPointerMove, true);
       win?.removeEventListener?.('pointerup', clearPointerDrag, true);
       win?.removeEventListener?.('pointercancel', clearPointerDrag, true);
+      doc?.removeEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
+      win?.removeEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
       unsubRing?.();
       if (dialogEl) {
         dialogEl.removeEventListener('click', onDialogClick);

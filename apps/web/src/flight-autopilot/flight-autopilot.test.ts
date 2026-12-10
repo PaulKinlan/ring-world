@@ -18,16 +18,22 @@ import {
   FLIGHT_AUTOPILOT_ALTITUDE_PRESETS,
   FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS,
   FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS,
+  FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT,
   FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC,
   FLIGHT_AUTOPILOT_HEADING_SNAPS,
   FLIGHT_AUTOPILOT_HOTKEY_CODE,
+  FLIGHT_AUTOPILOT_ORBITAL_TARGET_ALT_M,
   FLIGHT_AUTOPILOT_PRESETS,
+  formatCraftRegimeLabel,
   getVisibleAltitudePresets,
   isAutopilotManualOverrideKey,
   isPointerDragOverThreshold,
   resolveAutopilotAltitudePresetM,
   resolveOneillBandPairs,
   resolveOneillStripCorridor,
+  resolveOrbitalClimbStatus,
+  resolveOrbitalClimbTargetAltM,
+  sanitizeCraftEnvelopeSnapshot,
   shouldToggleFlightAutopilotKey,
   stepAutopilotSession,
   supportsLandStripGuard,
@@ -122,7 +128,7 @@ function makeFakeApp(spec: RingSpec) {
 }
 
 describe('flight-autopilot model & guards (#331, #2219)', () => {
-  it('registers thin cold-boot-safe flag metadata and exposes all 6 expected presets', () => {
+  it('registers thin cold-boot-safe flag metadata and exposes all 7 expected presets', () => {
     expect(flightAutopilotFlag.name).toBe('flight-autopilot');
     expect(FLIGHT_AUTOPILOT_PRESETS.map((p) => p.id)).toEqual([
       'off',
@@ -131,6 +137,7 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
       'horizon',
       'orbit',
       'circuit',
+      'orbital-climb',
     ]);
   });
 
@@ -653,6 +660,155 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     expect(FLIGHT_AUTOPILOT_CSS).not.toContain('!important');
     expect(FLIGHT_AUTOPILOT_CSS).toContain('left: 14px;');
     expect(FLIGHT_AUTOPILOT_CSS).toContain('top: 374px;');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('body.aw-clean .aw-fa-host');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-btn[aria-pressed="true"]:hover');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-chip:disabled');
     ctrl.stop();
+  });
+
+  it('Flight Autopilot v4 climbs to M6 Orbital Handoff (50 km) on open rings, clamps <= 0.85 R on O’Neill cylinders, covers all 22 curated generators, and pairs passively with arcward:craft-flight-envelope', () => {
+    const openSpec = makeOpenRingSpec();
+    const oneillEven = makeOneillBandedSpec();
+    const oneillOdd: RingSpec = { ...oneillEven, bands: 3 };
+
+    // 1. All 22 curated generators including sea-stacks-v1 & limestone-cenotes-v1
+    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS.length).toBeGreaterThanOrEqual(22);
+    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS).toContain('sea-stacks-v1');
+    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS).toContain('limestone-cenotes-v1');
+
+    // 2. Open Ringworld Orbital Climb climbs smoothly from Aero -> RCS -> Orbital Handoff (50 km)
+    expect(resolveOrbitalClimbTargetAltM(openSpec)).toBe(FLIGHT_AUTOPILOT_ORBITAL_TARGET_ALT_M);
+    const openSession = createFlightAutopilotSession();
+    engageAutopilotPreset(openSession, 'orbital-climb', openSpec, {
+      pos: { ts0: 20, s: 0, u: 0, h: 400 },
+      look: [0, 0],
+    });
+    let sawAero = false;
+    let sawRcs = false;
+    let sawHandoff = false;
+    for (let i = 0; i < 1200; i++) {
+      stepAutopilotSession(openSession, openSpec, 0.1, () => 25, false);
+      const st = resolveOrbitalClimbStatus(true, openSession.pos.h, openSpec);
+      if (st.phase === 'aero-climb') sawAero = true;
+      if (st.phase === 'rcs-transition') sawRcs = true;
+      if (st.phase === 'orbital-handoff' && st.handoffReady) sawHandoff = true;
+    }
+    expect(sawAero).toBe(true);
+    expect(sawRcs).toBe(true);
+    expect(sawHandoff).toBe(true);
+    expect(openSession.pos.h).toBeGreaterThanOrEqual(FLIGHT_AUTOPILOT_ORBITAL_TARGET_ALT_M * 0.96);
+    const openTelem = buildAutopilotTelemetry(openSession, openSpec);
+    expect(openTelem.orbital.handoffReady).toBe(true);
+    expect(openTelem.activeGuards).toContain('Orbital Handoff');
+
+    // 3. O'Neill Option B cylinder (both even 6 and odd 3) strictly clamps <= 0.85 * R, never
+    // reports orbital handoff ready, and still fires Land Strip corridor guard over glass windows.
+    for (const cyl of [oneillEven, oneillOdd]) {
+      const capM = Math.floor(cyl.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC);
+      expect(resolveOrbitalClimbTargetAltM(cyl)).toBe(capM);
+      const cylSession = createFlightAutopilotSession(undefined, true);
+      const winS = cyl.circumferenceM * (0.72 / 3);
+      engageAutopilotPreset(cylSession, 'orbital-climb', cyl, {
+        pos: { ts0: Math.floor(winS / 64), s: winS % 64, u: 0, h: 180 },
+        look: [0, 0],
+      });
+      let sawLandGuard = false;
+      for (let i = 0; i < 200; i++) {
+        stepAutopilotSession(cylSession, cyl, 0.1, () => 20, false);
+        expect(cylSession.pos.h).toBeLessThanOrEqual(capM);
+        if (cylSession.guidance.landStripGuardActive) sawLandGuard = true;
+      }
+      expect(sawLandGuard).toBe(true);
+      const cylTelem = buildAutopilotTelemetry(cylSession, cyl);
+      expect(cylTelem.orbital.cylinderClamped).toBe(true);
+      expect(cylTelem.orbital.handoffReady).toBe(false);
+      expect(cylTelem.orbital.phase).toBe('cylinder-ceiling');
+      expect(cylTelem.activeGuards).toContain('Axis Ceiling');
+    }
+
+    // 4. Passive arcward:craft-flight-envelope sanitizer + WeakSet doc->win deduplication + ring reset
+    expect(sanitizeCraftEnvelopeSnapshot(null)).toBeNull();
+    expect(sanitizeCraftEnvelopeSnapshot({ regime: 'unknown-regime' })).toBeNull();
+    expect(formatCraftRegimeLabel('stratosphere-blend')).toBe('Aero/RCS Blend');
+    expect(formatCraftRegimeLabel('orbital-handoff')).toBe('Orbital Handoff');
+
+    const { app, emitRingChange } = makeFakeApp(openSpec);
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const fakeDoc = {
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let s = docListeners.get(type);
+        if (!s) {
+          s = new Set();
+          docListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Document;
+    const fakeWin = {
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const ctrl = attachFlightAutopilot(app, {
+      doc: fakeDoc,
+      win: fakeWin,
+      autoStartLoop: false,
+      sampleHeightM: () => 20,
+    });
+    ctrl.startOrbitalClimb();
+    expect(ctrl.preset).toBe('orbital-climb');
+
+    // Same Event object bubbling doc -> win is handled cleanly without throwing or duplicating.
+    const sharedEv = {
+      detail: {
+        regime: 'exosphere-rcs',
+        altitudeM: 34_200,
+        aeroAuthority: 0.08,
+        rcsAuthority: 0.92,
+        localGravityG: 0.97,
+        orbitalHandoffReady: false,
+        isOneillCylinder: false,
+        ceilingExceeded: false,
+        overOptionBWindow: false,
+        landingSafe: true,
+        landingWarning: null,
+      },
+    };
+    for (const fn of [...(docListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT) ?? [])]) {
+      fn(sharedEv);
+    }
+    for (const fn of [...(winListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT) ?? [])]) {
+      fn(sharedEv);
+    }
+    expect(ctrl.craftEnvelope?.regime).toBe('exosphere-rcs');
+    expect(ctrl.craftEnvelope?.rcsAuthority).toBeCloseTo(0.92, 6);
+
+    // IME keyCode 229 Escape is ignored cleanly
+    for (const fn of [...(winListeners.get('keydown') ?? [])]) {
+      fn({ code: 'Escape', keyCode: 229, preventDefault() {}, stopPropagation() {} });
+    }
+    expect(ctrl.active).toBe(true);
+
+    // Ring change resets passive craftEnvelope snapshot
+    emitRingChange(oneillEven);
+    expect(ctrl.craftEnvelope).toBeNull();
+
+    // stop() detaches both doc and win listeners cleanly
+    ctrl.stop();
+    expect(docListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
+    expect(winListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
   });
 });

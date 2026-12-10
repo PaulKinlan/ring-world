@@ -34,6 +34,12 @@ export const AUTOPILOT_DRAG_YIELD_PX = 8;
 export const FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC = CYLINDER_MAX_ALTITUDE_FRAC;
 /** Near-axis cruise altitude fraction on closed O'Neill cylinders (`0.72 * R`). */
 export const FLIGHT_AUTOPILOT_AXIS_FRAC = 0.72;
+/** Open-ring target altitude for the M6 Orbital Climb ascent profile, metres. */
+export const FLIGHT_AUTOPILOT_ORBITAL_TARGET_ALT_M = 50_000;
+/** Fraction of open-ring orbital climb target altitude at which M6 Orbital Handoff is armed. */
+export const FLIGHT_AUTOPILOT_ORBITAL_HANDOFF_FRAC = 0.96;
+/** Passive DOM CustomEvent name emitted by `?flags=craft` flight-envelope telemetry bridge (`#3410`). */
+export const FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
 /** Supported terrain-contour target AGL choices (metres, clamped `<= 0.85 * R` on closed cylinders). */
 export const FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS = Object.freeze([
   80, 140, 240, 360, 500,
@@ -63,7 +69,46 @@ export type FlightAutopilotPresetId =
   | 'scenic'
   | 'horizon'
   | 'orbit'
-  | 'circuit';
+  | 'circuit'
+  | 'orbital-climb';
+
+export type FlightAutopilotOrbitalClimbPhase =
+  | 'idle'
+  | 'aero-climb'
+  | 'rcs-transition'
+  | 'orbital-handoff'
+  | 'cylinder-ceiling';
+
+export interface FlightAutopilotOrbitalClimbStatus {
+  readonly active: boolean;
+  readonly phase: FlightAutopilotOrbitalClimbPhase;
+  readonly targetAltM: number;
+  readonly progress01: number;
+  readonly handoffReady: boolean;
+  readonly cylinderClamped: boolean;
+  readonly statusLabel: string;
+}
+
+export type FlightAutopilotCraftRegime =
+  | 'surface-aero'
+  | 'stratosphere-blend'
+  | 'exosphere-rcs'
+  | 'orbital-handoff'
+  | 'oneill-axial-lowg';
+
+export interface FlightAutopilotCraftEnvelopeSnapshot {
+  readonly regime: FlightAutopilotCraftRegime;
+  readonly altitudeM: number;
+  readonly aeroAuthority: number;
+  readonly rcsAuthority: number;
+  readonly localGravityG: number;
+  readonly orbitalHandoffReady: boolean;
+  readonly isOneillCylinder: boolean;
+  readonly ceilingExceeded: boolean;
+  readonly overOptionBWindow: boolean;
+  readonly landingSafe: boolean;
+  readonly landingWarning: string | null;
+}
 
 export type FlightAutopilotAltitudePresetId = 'low-180' | 'vista-650' | 'high-1600' | 'axis-072r';
 
@@ -238,6 +283,15 @@ export const FLIGHT_AUTOPILOT_PRESETS: readonly FlightAutopilotPresetMeta[] = Ob
     description: 'Wrap-safe 4-waypoint generator tour with Option B land-strip safety',
     targetAglM: 180,
     targetSpeedMps: 90,
+  },
+  {
+    id: 'orbital-climb',
+    label: 'Orbital Climb (50 km)',
+    shortLabel: 'Orbital Climb',
+    description:
+      'High-rate atmospheric-to-RCS climb to M6 Orbital Handoff (clamped <= 0.85 R on cylinders)',
+    targetAglM: FLIGHT_AUTOPILOT_ORBITAL_TARGET_ALT_M,
+    targetSpeedMps: 360,
   },
 ]);
 
@@ -450,6 +504,23 @@ const CIRCUIT_GENERATOR_PROFILES: Readonly<Record<string, CircuitGeneratorProfil
     defaultAglM: 180,
     speedMps: 85,
   },
+  'sea-stacks-v1': {
+    title: 'Sea-Stacks & Archway Circuit',
+    stops: ['Chalk Stack Pillars', 'Sea-Arch Channel', 'Tidal Surf Shelf', 'Headland Cliff Return'],
+    defaultAglM: 150,
+    speedMps: 86,
+  },
+  'limestone-cenotes-v1': {
+    title: 'Limestone Cenotes & Sinkhole Circuit',
+    stops: [
+      'Emerald Cenote Ring',
+      'Karst Sinkhole Rim',
+      'Canopy Terrace Run',
+      'Underground Basin Return',
+    ],
+    defaultAglM: 165,
+    speedMps: 86,
+  },
 };
 
 export const FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS: readonly string[] = Object.freeze(
@@ -492,6 +563,8 @@ export interface FlightAutopilotTelemetry {
   readonly contourTargetAglM: number;
   readonly contourBadgeLabel: string;
   readonly circuit: FlightAutopilotCircuitStatus;
+  readonly orbital: FlightAutopilotOrbitalClimbStatus;
+  readonly craftEnvelope: FlightAutopilotCraftEnvelopeSnapshot | null;
 }
 
 export interface FlightAutopilotSession {
@@ -514,6 +587,7 @@ export interface FlightAutopilotSession {
   circuitPlan: FlightAutopilotCircuitPlan | null;
   guidance: FlightAutopilotState;
   lastGroundH: number;
+  craftEnvelope: FlightAutopilotCraftEnvelopeSnapshot | null;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -660,6 +734,166 @@ export function clampAutopilotAltitudeM(
     return Math.min(safeTarget, maxCylinderM);
   }
   return safeTarget;
+}
+
+/**
+ * Resolves the target altitude for the M6 `orbital-climb` ascent profile: `50,000 m` on open
+ * Ringworlds, strictly clamped `<= 0.85 * R` on closed O'Neill cylinders.
+ */
+export function resolveOrbitalClimbTargetAltM(
+  spec: Pick<RingSpec, 'ends' | 'radiusM'> | null | undefined,
+): number {
+  return clampAutopilotAltitudeM(FLIGHT_AUTOPILOT_ORBITAL_TARGET_ALT_M, spec);
+}
+
+const VALID_CRAFT_REGIMES = new Set<FlightAutopilotCraftRegime>([
+  'surface-aero',
+  'stratosphere-blend',
+  'exosphere-rcs',
+  'orbital-handoff',
+  'oneill-axial-lowg',
+]);
+
+/**
+ * Validates and normalizes an incoming `arcward:craft-flight-envelope` event detail (`#3410`)
+ * into a safe immutable snapshot, returning `null` for malformed payloads.
+ */
+export function sanitizeCraftEnvelopeSnapshot(
+  detail: unknown,
+): FlightAutopilotCraftEnvelopeSnapshot | null {
+  if (!detail || typeof detail !== 'object') return null;
+  const d = detail as Record<string, unknown>;
+  const regime = d.regime;
+  if (
+    typeof regime !== 'string' ||
+    !VALID_CRAFT_REGIMES.has(regime as FlightAutopilotCraftRegime)
+  ) {
+    return null;
+  }
+  const altitudeM =
+    typeof d.altitudeM === 'number' && Number.isFinite(d.altitudeM) ? Math.max(0, d.altitudeM) : 0;
+  const aeroAuthority =
+    typeof d.aeroAuthority === 'number' && Number.isFinite(d.aeroAuthority)
+      ? clamp(d.aeroAuthority, 0, 1)
+      : 0;
+  const rcsAuthority =
+    typeof d.rcsAuthority === 'number' && Number.isFinite(d.rcsAuthority)
+      ? clamp(d.rcsAuthority, 0, 1)
+      : clamp(1 - aeroAuthority, 0, 1);
+  const localGravityG =
+    typeof d.localGravityG === 'number' && Number.isFinite(d.localGravityG)
+      ? clamp(d.localGravityG, 0, 5)
+      : 1;
+  const landingWarning =
+    typeof d.landingWarning === 'string' && d.landingWarning.trim().length > 0
+      ? d.landingWarning.trim()
+      : null;
+
+  return {
+    regime: regime as FlightAutopilotCraftRegime,
+    altitudeM,
+    aeroAuthority,
+    rcsAuthority,
+    localGravityG,
+    orbitalHandoffReady: Boolean(d.orbitalHandoffReady),
+    isOneillCylinder: Boolean(d.isOneillCylinder),
+    ceilingExceeded: Boolean(d.ceilingExceeded),
+    overOptionBWindow: Boolean(d.overOptionBWindow),
+    landingSafe: d.landingSafe !== false,
+    landingWarning,
+  };
+}
+
+/**
+ * Formats a compact, human-readable label for a craft flight-envelope regime (`#3410`).
+ */
+export function formatCraftRegimeLabel(regime: FlightAutopilotCraftRegime): string {
+  switch (regime) {
+    case 'surface-aero':
+      return 'Surface Aero';
+    case 'stratosphere-blend':
+      return 'Aero/RCS Blend';
+    case 'exosphere-rcs':
+      return 'Exosphere RCS';
+    case 'orbital-handoff':
+      return 'Orbital Handoff';
+    case 'oneill-axial-lowg':
+      return 'Axial Low-G';
+  }
+}
+
+/** Computes live M6 Orbital Climb ascent phase, progress, and cylinder ceiling status. */
+export function resolveOrbitalClimbStatus(
+  active: boolean,
+  altitudeM: number,
+  spec: Pick<RingSpec, 'ends' | 'radiusM'> | null | undefined,
+  craftEnvelope: FlightAutopilotCraftEnvelopeSnapshot | null = null,
+): FlightAutopilotOrbitalClimbStatus {
+  const isCylinder = spec?.ends === 'caps';
+  const targetAltM = resolveOrbitalClimbTargetAltM(spec);
+  const safeAlt = Number.isFinite(altitudeM) ? Math.max(0, altitudeM) : 0;
+  const progress01 = clamp(safeAlt / Math.max(1, targetAltM), 0, 1);
+  const handoffReady =
+    !isCylinder &&
+    (Boolean(craftEnvelope?.orbitalHandoffReady) ||
+      progress01 >= FLIGHT_AUTOPILOT_ORBITAL_HANDOFF_FRAC);
+
+  if (!active) {
+    return {
+      active: false,
+      phase: 'idle',
+      targetAltM,
+      progress01,
+      handoffReady,
+      cylinderClamped: isCylinder,
+      statusLabel: isCylinder
+        ? `Closed Cylinder Cap · <= ${targetAltM.toLocaleString('en-US')} m (0.85 R)`
+        : `Standby · M6 Handoff Target ${(targetAltM / 1000).toFixed(0)} km`,
+    };
+  }
+
+  if (isCylinder) {
+    const atCeiling = progress01 >= 0.96;
+    return {
+      active: true,
+      phase: atCeiling ? 'cylinder-ceiling' : 'aero-climb',
+      targetAltM,
+      progress01,
+      handoffReady: false,
+      cylinderClamped: true,
+      statusLabel: atCeiling
+        ? `Cylinder Ceiling 0.85 R · ${Math.round(safeAlt).toLocaleString('en-US')} / ${targetAltM.toLocaleString('en-US')} m`
+        : `Interior Climb · ${Math.round(safeAlt).toLocaleString('en-US')} / ${targetAltM.toLocaleString('en-US')} m (0.85 R cap)`,
+    };
+  }
+
+  if (handoffReady) {
+    return {
+      active: true,
+      phase: 'orbital-handoff',
+      targetAltM,
+      progress01,
+      handoffReady: true,
+      cylinderClamped: false,
+      statusLabel: `Orbital Handoff Ready · ${(safeAlt / 1000).toFixed(1)} km (M6 Launch Window)`,
+    };
+  }
+
+  const inRcsTransition =
+    progress01 >= 0.45 ||
+    craftEnvelope?.regime === 'stratosphere-blend' ||
+    craftEnvelope?.regime === 'exosphere-rcs';
+  return {
+    active: true,
+    phase: inRcsTransition ? 'rcs-transition' : 'aero-climb',
+    targetAltM,
+    progress01,
+    handoffReady: false,
+    cylinderClamped: false,
+    statusLabel: inRcsTransition
+      ? `RCS Transition · ${(safeAlt / 1000).toFixed(1)} / ${(targetAltM / 1000).toFixed(0)} km`
+      : `Aero Ascent · ${(safeAlt / 1000).toFixed(1)} / ${(targetAltM / 1000).toFixed(0)} km`,
+  };
 }
 
 /** Resolves a 1-click altitude preset to target meters, clamped strictly `<= 0.85 * R` on cylinders. */
@@ -949,6 +1183,7 @@ export function createFlightAutopilotSession(
     circuitPlan: null,
     guidance: createFlightAutopilotState('cruise'),
     lastGroundH: 0,
+    craftEnvelope: null,
   };
 }
 
@@ -1043,12 +1278,15 @@ export function stepAutopilotSession(
   const safeDt = clamp(Number.isFinite(dtS) ? dtS : 1 / 60, 0.001, 0.2);
   const meta = getFlightAutopilotPreset(session.preset);
   const targetSpeed = meta.targetSpeedMps * (reducedMotion ? 0.65 : 1);
+  const isOrbitalClimb = session.preset === 'orbital-climb';
   const baseAgl =
     session.targetAglOverrideM !== null
       ? session.targetAglOverrideM
-      : session.contourFollow && session.contourAglExplicit
-        ? session.contourTargetAglM
-        : meta.targetAglM;
+      : isOrbitalClimb
+        ? resolveOrbitalClimbTargetAltM(spec)
+        : session.contourFollow && session.contourAglExplicit
+          ? session.contourTargetAglM
+          : meta.targetAglM;
   const effectiveTargetAglM = clampAutopilotAltitudeM(baseAgl, spec);
   const mode: FlightAutopilotMode =
     session.preset === 'orbit' ? 'orbit' : session.preset === 'circuit' ? 'circuit' : 'cruise';
@@ -1064,6 +1302,7 @@ export function stepAutopilotSession(
       verticalSpeedMps: session.verticalSpeedMps,
       mode,
       altitudePreset:
+        !isOrbitalClimb &&
         session.targetAglOverrideM === null &&
         !(session.contourFollow && session.contourAglExplicit)
           ? meta.altitudePreset
@@ -1074,7 +1313,7 @@ export function stepAutopilotSession(
       target: session.orbitTarget,
       waypoints: mode === 'circuit' ? (session.circuitPlan?.waypoints ?? null) : null,
       loop: session.circuitLoop,
-      contourFollow: session.contourFollow,
+      contourFollow: isOrbitalClimb ? false : session.contourFollow,
       stayOnLandStrip: stripGuard,
       reducedMotion,
       sampleHeightM: sampleHeightM ?? null,
@@ -1115,7 +1354,15 @@ export function stepAutopilotSession(
   const u = clamp(session.pos.u + du, -maxU, maxU);
 
   // Integrate vertical climb with ground-floor & cylinder-ceiling safety.
-  session.verticalSpeedMps = guidance.commandedClimbMps;
+  if (isOrbitalClimb) {
+    const orbitalMaxClimbMps = reducedMotion ? 160 : 480;
+    const altErr = effectiveTargetAglM - session.pos.h;
+    const desiredOrbitalClimb = clamp(altErr * 0.55, -32, orbitalMaxClimbMps);
+    const climbAlpha = clamp(safeDt * (reducedMotion ? 2.5 : 4.5), 0, 1);
+    session.verticalSpeedMps += (desiredOrbitalClimb - session.verticalSpeedMps) * climbAlpha;
+  } else {
+    session.verticalSpeedMps = guidance.commandedClimbMps;
+  }
   const groundH = sampleHeightM ? sampleHeightM(ts0, s, u) : 0;
   const safeGroundH = Number.isFinite(groundH) ? groundH : 0;
   session.lastGroundH = safeGroundH;
@@ -1124,15 +1371,20 @@ export function stepAutopilotSession(
   const minFloorH = Math.max(0, safeGroundH) + 6;
   if (nextH < minFloorH) nextH = minFloorH;
   if (spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
-    const maxCylinderH = spec.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC;
-    if (nextH > maxCylinderH) nextH = maxCylinderH;
+    const maxCylinderH = Math.floor(spec.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC);
+    if (nextH > maxCylinderH) {
+      nextH = maxCylinderH;
+      if (session.verticalSpeedMps > 0) session.verticalSpeedMps = 0;
+    }
   }
 
   const nextPos = normalisePos({ ts0, s, u, h: nextH }, spec.circumferenceM);
   session.pos = nextPos;
 
-  // Gentle scenic horizon pitch (slightly nose-down in steady cruise, tracking climbs smoothly).
-  const targetLookPitch = clamp(guidance.commandedPitchRad * 0.5 - 0.06, -0.36, 0.34);
+  // Gentle scenic horizon pitch (or smooth nose-up ascent during orbital climb).
+  const targetLookPitch = isOrbitalClimb
+    ? clamp(Math.atan2(session.verticalSpeedMps, Math.max(30, session.speedMps)) * 0.65, -0.2, 0.42)
+    : clamp(guidance.commandedPitchRad * 0.5 - 0.06, -0.36, 0.34);
   session.pitchRad += (targetLookPitch - session.pitchRad) * clamp(safeDt * 4.5, 0, 1);
 
   return {
@@ -1150,13 +1402,27 @@ export function buildAutopilotTelemetry(
     | undefined,
 ): FlightAutopilotTelemetry {
   const active = session.preset !== 'off';
+  const orbital = resolveOrbitalClimbStatus(
+    session.preset === 'orbital-climb',
+    session.pos.h,
+    spec,
+    session.craftEnvelope,
+  );
   const activeGuards: string[] = [];
   if (active) {
     if (session.guidance.contourFollowActive) activeGuards.push('Contour AGL');
     if (session.guidance.cliffAvoidanceActive) activeGuards.push('Cliff Avoid');
     if (session.guidance.cylinderCapGuardActive) activeGuards.push('End-Cap Turn');
-    if (session.guidance.cylinderCeilingGuardActive) activeGuards.push('Axis Ceiling');
+    if (
+      session.guidance.cylinderCeilingGuardActive ||
+      (orbital.active && orbital.phase === 'cylinder-ceiling')
+    ) {
+      activeGuards.push('Axis Ceiling');
+    }
     if (session.guidance.landStripGuardActive) activeGuards.push('Land Strip');
+    if (orbital.active) {
+      activeGuards.push(orbital.handoffReady ? 'Orbital Handoff' : 'Orbital Climb');
+    }
   }
   const headingDeg = Math.round(floorMod(session.yawRad * RAD_TO_DEG, 360));
   const bankDeg = Math.round(session.guidance.commandedBankRad * RAD_TO_DEG);
@@ -1233,5 +1499,7 @@ export function buildAutopilotTelemetry(
     contourTargetAglM: clampedContourAgl,
     contourBadgeLabel,
     circuit,
+    orbital,
+    craftEnvelope: session.craftEnvelope,
   };
 }
