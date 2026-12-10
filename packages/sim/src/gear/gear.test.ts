@@ -6,12 +6,19 @@ import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
+import { setCraftTier } from '../craft/state.ts';
 import { grantPackItem } from '../inventory/pack.ts';
 import { getInventoryPack } from '../inventory/system.ts';
 import { getSurvivalState, respawnAtShelter, setSurvivalEnvironment } from '../survival/system.ts';
 import { isTransitSegmentRepaired } from '../transit/state.ts';
 import { TRANSIT_FLAG } from '../transit/types.ts';
 import { computeGearSurveyRangeM, getSuitGearSpec, getSurveyLensSpec } from './catalog.ts';
+import {
+  isGearPosOnOptionBWindow,
+  normaliseGearPosSafe,
+  resolveGearOptionBBandPairs,
+  wrapGearAbsS,
+} from './option-b.ts';
 import {
   activateShelterBeacon,
   deployShelterBeacon,
@@ -489,5 +496,142 @@ describe('sim/gear (#1422)', () => {
     setRing(world, twinSpec, { ts0: 0, s: 0, u: 0, h: 2 }, [0, 0]);
     expect(getGearState(world).deployedBeaconCount).toBe(0);
     expect(getGearHudDetail(world).beacons).toHaveLength(0);
+  });
+
+  it("enforces defaulted O'Neill Option B glass-bay beacon rejection, Personal Ship pressurization preservation, alert sync & degenerate-ring repair guards", () => {
+    const base = ringSpecFromName('oneill-gear-polish', { ringClass: 'bishop' }).spec;
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      gravityG: 1.0,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const oneillOptionA = { ...oneillDefaulted, bands: 1 };
+    expect(resolveGearOptionBBandPairs(base)).toBe(0);
+    expect(resolveGearOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveGearOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveGearOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+
+    const glassAbsS = oneillDefaulted.circumferenceM * (0.72 / 3);
+    const glassPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 5 };
+    const landAbsS = oneillDefaulted.circumferenceM * (0.25 / 3);
+    const landPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 0, h: 5 };
+    expect(isGearPosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isGearPosOnOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+
+    // Overflow-safe multi-tile wrap preserves sub-metre precision for large safe ts0.
+    const tilesPerRing = oneillDefaulted.circumferenceM / 64; // 320 exact
+    const largeTs0Land = { ts0: tilesPerRing * 1e11 + landPos.ts0, s: landPos.s, u: 4, h: 5 };
+    expect(wrapGearAbsS(largeTs0Land, oneillDefaulted.circumferenceM)).toBeCloseTo(landAbsS, 3);
+    const normLarge = normaliseGearPosSafe(largeTs0Land, oneillDefaulted.circumferenceM);
+    expect(isGearPosOnOptionBWindow(oneillDefaulted, normLarge)).toBe(false);
+    expect(normLarge.ts0).toBe(landPos.ts0);
+
+    // 1. deployShelterBeacon rejects Option B glass-bay targets BEFORE consuming 'shelter-beacon',
+    //    while Land Strip targets succeed cleanly.
+    const wOneill = createWorld([GEAR_FLAG]);
+    setRing(wOneill, oneillDefaulted, landPos, [0, 0]);
+    const oneillPack = getInventoryPack(wOneill);
+    grantPackItem(oneillPack, 'shelter-beacon', 2);
+    expect(deployShelterBeacon(wOneill, { pos: glassPos, consumeBeaconItem: true })).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(
+      oneillPack.slots.reduce((sum, s) => sum + (s.itemId === 'shelter-beacon' ? s.count : 0), 0),
+    ).toBe(2);
+    expect(
+      deployShelterBeacon(wOneill, {
+        pos: largeTs0Land,
+        label: 'Land Ridge',
+        consumeBeaconItem: true,
+      }),
+    ).toEqual({ ok: true, reason: 'ok' });
+    expect(
+      oneillPack.slots.reduce((sum, s) => sum + (s.itemId === 'shelter-beacon' ? s.count : 0), 0),
+    ).toBe(1);
+
+    // 2. importGearSnapshot filters out Option B glass-bay beacons and clears activeBeaconId if dangling.
+    const snap = exportGearSnapshot(wOneill);
+    expect(
+      importGearSnapshot(wOneill, {
+        ...snap,
+        activeBeaconId: 'glass-beacon',
+        beacons: [
+          {
+            id: 'glass-beacon',
+            label: 'Glass Trap',
+            ringKey: snap.ringKey,
+            pos: glassPos,
+            radiusM: 28,
+            deployedAtTimeS: 5,
+          },
+          {
+            id: 'land-beacon',
+            label: 'Safe Land',
+            ringKey: snap.ringKey,
+            pos: landPos,
+            radiusM: 28,
+            deployedAtTimeS: 6,
+          },
+        ],
+      }),
+    ).toBe(true);
+    const restoredHud = getGearHudDetail(wOneill);
+    expect(restoredHud.beacons.map((b) => b.id)).toEqual(['land-beacon']);
+    expect(restoredHud.activeBeaconId).toBeNull();
+    expect(getSurvivalState(wOneill).shelterPos).toBeNull();
+
+    // 3. Unequipping pressurized rim suit or disabling gear while inside a mounted Personal Ship
+    //    must preserve `survival.pressurized === true`.
+    const { world: shipWorld } = makeSmallWorld([GEAR_FLAG]);
+    unlockAndEquipSuitGear(shipWorld, 'pressurized-rim-suit', false);
+    gearSystem.tick(shipWorld, 1 / 60);
+    expect(getSurvivalState(shipWorld).pressurized).toBe(true);
+    setCraftTier(shipWorld, 'ship');
+    expect(setEquippedSuitGear(shipWorld, 'none')).toEqual({ ok: true, reason: 'ok' });
+    expect(getSurvivalState(shipWorld).pressurized).toBe(true);
+
+    // 4. Pressurized rim suit restoration recomputes `survival.alert` back to 'nominal'.
+    const { world: alertWorld } = makeSmallWorld([GEAR_FLAG]);
+    unlockAndEquipSuitGear(alertWorld, 'pressurized-rim-suit', false);
+    const surv = getSurvivalState(alertWorld);
+    surv.air = 85;
+    surv.warmth = 85;
+    gearSystem.tick(alertWorld, 1 / 60);
+    // Simulate a tick where survival dropped air below hypoxia threshold & raised critical alert.
+    surv.air = 12;
+    surv.hazards.hypoxia = true;
+    surv.alert = 'critical';
+    gearSystem.tick(alertWorld, 1 / 60);
+    expect(surv.air).toBe(85);
+    expect(surv.hazards.hypoxia).toBe(false);
+    expect(surv.alert).toBe('nominal');
+
+    // 5. Degenerate ring rejects transit/light relay repairs BEFORE consuming kits/cells.
+    const badRing = { ...base, circumferenceM: 0 };
+    const wBad = createWorld([GEAR_FLAG, TRANSIT_FLAG]);
+    setRing(wBad, badRing, { ts0: 0, s: 0, u: 0, h: 2 }, [0, 0]);
+    const badPack = getInventoryPack(wBad);
+    grantPackItem(badPack, 'transit-relay-kit', 1);
+    grantPackItem(badPack, 'conduit-cell', 1);
+    expect(repairTransitRelayWithGear(wBad, 'sta-a', 'sta-b', true)).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(repairArtificialLightRelay(wBad, 2, true)).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(
+      badPack.slots.reduce((sum, s) => sum + (s.itemId === 'transit-relay-kit' ? s.count : 0), 0),
+    ).toBe(1);
+    expect(
+      badPack.slots.reduce((sum, s) => sum + (s.itemId === 'conduit-cell' ? s.count : 0), 0),
+    ).toBe(1);
   });
 });

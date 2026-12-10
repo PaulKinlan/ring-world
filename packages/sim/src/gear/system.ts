@@ -1,14 +1,17 @@
 // Auto-discovered M5-C Gear Progression & Station Repair system (`order: 234`,
 // strictly dormant unless `?flags=survival` or `setGearEnabled(world, true)`).
-import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
+import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { System, World } from '../core/types.ts';
+import { getCraftState } from '../craft/state.ts';
 import { countPackItem, removePackItem } from '../inventory/pack.ts';
 import { getInventoryPack } from '../inventory/system.ts';
+import { computeAlertLevel } from '../survival/model.ts';
 import { getSurvivalState, setSurvivalShelterPos, survivalEnabled } from '../survival/system.ts';
 import { transitSegmentKey } from '../transit/source.ts';
 import { isTransitSegmentRepaired, repairTransitSegment } from '../transit/state.ts';
 import { getSuitGearSpec, getSurveyLensSpec } from './catalog.ts';
+import { isGearPosOnOptionBWindow, normaliseGearPosSafe } from './option-b.ts';
 import {
   DEFAULT_BEACON_SHELTER_RADIUS_M,
   GEAR_FLAG,
@@ -200,6 +203,8 @@ function clearAppliedPressurized(world: World, rt: GearRuntime): void {
   if (!rt.appliedPressurized) return;
   rt.appliedPressurized = false;
   if (survivalEnabled(world)) {
+    const craft = getCraftState(world);
+    if (craft?.mounted === true && craft.tier === 'ship') return;
     getSurvivalState(world).pressurized = false;
   }
 }
@@ -443,8 +448,12 @@ export function deployShelterBeacon(
     return { ok: false, reason: 'invalid-target' };
   }
   const circM = world.ring.circumferenceM;
-  const pos = normalisePos({ ts0: rawPos.ts0, s: rawPos.s, u: rawPos.u, h: rawPos.h }, circM);
-  if (!isFiniteRingPos(pos) || Math.abs(pos.u) > world.ring.widthM * 0.5) {
+  const pos = normaliseGearPosSafe(rawPos, circM);
+  if (
+    !isFiniteRingPos(pos) ||
+    Math.abs(pos.u) > world.ring.widthM * 0.5 ||
+    isGearPosOnOptionBWindow(world.ring, pos)
+  ) {
     return { ok: false, reason: 'invalid-target' };
   }
   const consumeItem = opts.consumeBeaconItem ?? true;
@@ -506,6 +515,7 @@ export function repairTransitRelayWithGear(
   consumeKit = true,
 ): GearOperationResult {
   if (!gearEnabled(world) || !world.ring) return { ok: false, reason: 'inactive' };
+  if (!isValidRingSpec(world.ring)) return { ok: false, reason: 'invalid-target' };
   if (typeof fromStationId !== 'string' || typeof toStationId !== 'string') {
     return { ok: false, reason: 'invalid-target' };
   }
@@ -544,6 +554,7 @@ export function repairArtificialLightRelay(
   consumeCell = true,
 ): GearOperationResult {
   if (!gearEnabled(world) || !world.ring) return { ok: false, reason: 'inactive' };
+  if (!isValidRingSpec(world.ring)) return { ok: false, reason: 'invalid-target' };
   if (!Number.isInteger(relayIndex) || relayIndex < 0 || relayIndex >= MAX_LIGHT_RELAYS) {
     return { ok: false, reason: 'invalid-target' };
   }
@@ -645,9 +656,15 @@ export function importGearSnapshot(world: World, snapshot: GearSnapshot): boolea
         }
         const pos =
           circM !== undefined && Number.isFinite(circM) && circM > 0
-            ? normalisePos({ ts0: b.pos.ts0, s: b.pos.s, u: b.pos.u, h: b.pos.h }, circM)
+            ? normaliseGearPosSafe(b.pos, circM)
             : { ts0: b.pos.ts0, s: b.pos.s, u: b.pos.u, h: b.pos.h };
-        if (!isFiniteRingPos(pos) || Math.abs(pos.u) > halfWidthM) continue;
+        if (
+          !isFiniteRingPos(pos) ||
+          Math.abs(pos.u) > halfWidthM ||
+          isGearPosOnOptionBWindow(world.ring, pos)
+        ) {
+          continue;
+        }
         seenIds.add(id);
         if (id.startsWith('beacon-')) {
           const seqNum = Number(id.slice(7));
@@ -784,9 +801,15 @@ export const system: System = {
     state.active = true;
     activeRt.hudDetail.active = true;
     activeRt.hudDetail.visible = true;
-    state.pressurized = suit?.pressurized ?? false;
-    state.climbGripFactor = suit?.climbGripFactor ?? 1.0;
-    state.warmthProtection = suit?.warmthProtection ?? 0;
+    const suitPressurized = suit?.pressurized ?? false;
+    const suitGrip = suit?.climbGripFactor ?? 1.0;
+    const suitWarmth = suit?.warmthProtection ?? 0;
+    state.pressurized = suitPressurized;
+    state.climbGripFactor = suitGrip;
+    state.warmthProtection = suitWarmth;
+    activeRt.hudDetail.pressurized = suitPressurized;
+    activeRt.hudDetail.climbGripFactor = suitGrip;
+    activeRt.hudDetail.warmthProtection = suitWarmth;
 
     if (survivalEnabled(world)) {
       const survival = getSurvivalState(world);
@@ -797,6 +820,7 @@ export const system: System = {
         void dtS;
         return;
       }
+      let survivalModified = false;
       if (state.pressurized) {
         survival.pressurized = true;
         activeRt.appliedPressurized = true;
@@ -806,9 +830,14 @@ export const system: System = {
           survival.air < activeRt.prevAir
         ) {
           survival.air = activeRt.prevAir;
+          survivalModified = true;
         }
         if (Number.isFinite(survival.air)) {
-          survival.hazards.hypoxia = survival.air < 25;
+          const nextHypoxia = survival.air < 25;
+          if (survival.hazards.hypoxia !== nextHypoxia) {
+            survival.hazards.hypoxia = nextHypoxia;
+            survivalModified = true;
+          }
         }
       } else {
         clearAppliedPressurized(world, activeRt);
@@ -822,7 +851,11 @@ export const system: System = {
         if (drop > 0) {
           survival.warmth = Math.min(100, survival.warmth + drop * state.warmthProtection);
           survival.hazards.chilled = survival.warmth < 25;
+          survivalModified = true;
         }
+      }
+      if (survivalModified) {
+        survival.alert = computeAlertLevel(survival);
       }
       // Re-sample finite post-suit vitals for next-tick delta regulation cleanly.
       if (Number.isFinite(survival.air)) {
