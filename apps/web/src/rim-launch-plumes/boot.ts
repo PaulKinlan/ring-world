@@ -28,7 +28,7 @@ export interface AttachRimLaunchPlumesOptions {
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey {
-  if (!spec || typeof spec !== 'object') return '';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {
     return ringKey(spec);
   } catch {
@@ -36,22 +36,40 @@ function safeRingKey(spec: RingSpec | null | undefined): RingKey {
   }
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function pickOwnPatch(raw: object): Partial<RimLaunchPlumesConfigInput> {
+  const next: Record<string, unknown> = {};
+  if (Object.hasOwn(raw, 'enabled')) next.enabled = own(raw, 'enabled');
+  if (Object.hasOwn(raw, 'intensity')) next.intensity = own(raw, 'intensity');
+  if (Object.hasOwn(raw, 'corridorAzimuthRad')) {
+    next.corridorAzimuthRad = own(raw, 'corridorAzimuthRad');
+  }
+  if (Object.hasOwn(raw, 'reducedMotion')) next.reducedMotion = own(raw, 'reducedMotion');
+  return next as Partial<RimLaunchPlumesConfigInput>;
+}
+
 export function attachRimLaunchPlumes(
   app: App,
-  opts: AttachRimLaunchPlumesOptions = {},
+  opts: AttachRimLaunchPlumesOptions | null | undefined = {},
 ): RimLaunchPlumesController {
+  const safeOpts: AttachRimLaunchPlumesOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const win =
-    opts.win ??
+    safeOpts.win ??
     (typeof globalThis.window !== 'undefined'
       ? (globalThis.window as Pick<Window, 'matchMedia'>)
       : undefined);
   const doc =
-    opts.doc ??
+    safeOpts.doc ??
     (typeof globalThis.document !== 'undefined'
       ? (globalThis.document as Pick<Document, 'addEventListener' | 'removeEventListener'>)
       : undefined);
   const sender: RimLaunchPlumesSender | null =
-    opts.renderSender ?? (opts.renderPort ? createRimLaunchPlumesSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createRimLaunchPlumesSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let activeKey = safeRingKey(app?.spec);
@@ -62,8 +80,12 @@ export function attachRimLaunchPlumes(
   let mql: MediaQueryList | null = null;
   const onMqlChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   if (typeof win?.matchMedia === 'function') {
@@ -83,22 +105,26 @@ export function attachRimLaunchPlumes(
     }
     if (!activeKey) return;
     const effectiveIntensity = plumeConfig.intensity ?? launchIntensityBoost;
-    sender.send(activeKey, {
-      ...plumeConfig,
-      ...(effectiveIntensity !== undefined ? { intensity: effectiveIntensity } : {}),
-      reducedMotion,
-    });
+    try {
+      sender.send(activeKey, {
+        ...plumeConfig,
+        ...(effectiveIntensity !== undefined ? { intensity: effectiveIntensity } : {}),
+        reducedMotion,
+      });
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   const onSystemSpaceRender = (ev: Event): void => {
     if (stopped) return;
     const detail = (ev as CustomEvent<{ active?: boolean; launchArcProgress?: number }>)?.detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const active = own(detail, 'active');
+    const progress = own(detail, 'launchArcProgress');
     const arc =
-      detail.active === true &&
-      typeof detail.launchArcProgress === 'number' &&
-      Number.isFinite(detail.launchArcProgress)
-        ? Math.max(0, Math.min(1, detail.launchArcProgress))
+      active === true && typeof progress === 'number' && Number.isFinite(progress)
+        ? Math.max(0, Math.min(1, progress))
         : 0;
     const nextBoost = arc > 0.01 ? 0.65 + 0.35 * arc : undefined;
     if (nextBoost !== launchIntensityBoost) {
@@ -111,26 +137,41 @@ export function attachRimLaunchPlumes(
     if (stopped) return;
     const detail = (ev as CustomEvent<Partial<RimLaunchPlumesConfigInput>>)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    plumeConfig = sanitizeRimLaunchPlumesConfig({ ...plumeConfig, ...detail });
+    const cleanPatch = pickOwnPatch(detail);
+    plumeConfig = sanitizeRimLaunchPlumesConfig({ ...plumeConfig, ...cleanPatch });
+    if (typeof cleanPatch.reducedMotion === 'boolean') {
+      reducedMotion = cleanPatch.reducedMotion;
+    }
     pushState();
   };
 
-  doc?.addEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
-  doc?.addEventListener(RIM_LAUNCH_PLUMES_STATE_EVENT, onPlumesStateEvent);
+  try {
+    doc?.addEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
+    doc?.addEventListener?.(RIM_LAUNCH_PLUMES_STATE_EVENT, onPlumesStateEvent);
+  } catch {
+    // Ignore detached or stubbed document targets.
+  }
 
-  const unsubRing = app?.onRingChange?.((next) => {
-    if (stopped) return;
-    activeKey = safeRingKey(next.spec);
-    launchIntensityBoost = undefined;
-    pushState();
-  });
-
-  if (!activeKey && app?.started) {
-    void app.started.then((ok) => {
-      if (stopped || !ok || !app.spec) return;
-      activeKey = safeRingKey(app.spec);
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (stopped) return;
+      activeKey = safeRingKey(next?.spec);
+      launchIntensityBoost = undefined;
       pushState();
     });
+  } catch {
+    unsubRing = undefined;
+  }
+
+  if (!activeKey && app?.started) {
+    void Promise.resolve(app.started)
+      .then((ok) => {
+        if (stopped || !ok || !app?.spec) return;
+        activeKey = safeRingKey(app.spec);
+        pushState();
+      })
+      .catch(() => {});
   }
 
   pushState();
@@ -138,22 +179,43 @@ export function attachRimLaunchPlumes(
   return {
     refreshNow: pushState,
     setOverride(patch) {
-      if (stopped || !patch || typeof patch !== 'object') return;
-      plumeConfig = sanitizeRimLaunchPlumesConfig({ ...plumeConfig, ...patch });
-      if (typeof patch.reducedMotion === 'boolean') {
-        reducedMotion = patch.reducedMotion;
+      if (stopped || !patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+      const cleanPatch = pickOwnPatch(patch);
+      plumeConfig = sanitizeRimLaunchPlumesConfig({ ...plumeConfig, ...cleanPatch });
+      if (typeof cleanPatch.reducedMotion === 'boolean') {
+        reducedMotion = cleanPatch.reducedMotion;
       }
       pushState();
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubRing?.();
-      mql?.removeEventListener?.('change', onMqlChange);
-      doc?.removeEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
-      doc?.removeEventListener(RIM_LAUNCH_PLUMES_STATE_EVENT, onPlumesStateEvent);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onMqlChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        doc?.removeEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
+        doc?.removeEventListener?.(RIM_LAUNCH_PLUMES_STATE_EVENT, onPlumesStateEvent);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
     },
   };
 }

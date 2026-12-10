@@ -17,7 +17,7 @@ export interface AttachRimSpiresOptions {
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey {
-  if (!spec || typeof spec !== 'object') return '';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {
     return ringKey(spec);
   } catch {
@@ -25,14 +25,20 @@ function safeRingKey(spec: RingSpec | null | undefined): RingKey {
   }
 }
 
-export function attachRimSpires(app: App, opts: AttachRimSpiresOptions = {}): RimSpiresController {
+export function attachRimSpires(
+  app: App,
+  opts: AttachRimSpiresOptions | null | undefined = {},
+): RimSpiresController {
+  const safeOpts: AttachRimSpiresOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const win =
-    opts.win ??
+    safeOpts.win ??
     (typeof globalThis.window !== 'undefined'
       ? (globalThis.window as Pick<Window, 'matchMedia'>)
       : undefined);
   const sender: RimSpiresSender | null =
-    opts.renderSender ?? (opts.renderPort ? createRimSpiresSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createRimSpiresSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let activeKey = safeRingKey(app?.spec);
@@ -41,8 +47,12 @@ export function attachRimSpires(app: App, opts: AttachRimSpiresOptions = {}): Ri
   let mql: MediaQueryList | null = null;
   const onMqlChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   if (typeof win?.matchMedia === 'function') {
@@ -61,21 +71,32 @@ export function attachRimSpires(app: App, opts: AttachRimSpiresOptions = {}): Ri
       activeKey = safeRingKey(app.spec);
     }
     if (!activeKey) return;
-    sender.send(activeKey, { enabled: true, reducedMotion });
+    try {
+      sender.send(activeKey, { enabled: true, reducedMotion });
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
-  const unsubRing = app?.onRingChange?.((next) => {
-    if (stopped) return;
-    activeKey = safeRingKey(next.spec);
-    pushState();
-  });
-
-  if (!activeKey && app?.started) {
-    void app.started.then((ok) => {
-      if (stopped || !ok || !app.spec) return;
-      activeKey = safeRingKey(app.spec);
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (stopped) return;
+      activeKey = safeRingKey(next?.spec);
       pushState();
     });
+  } catch {
+    unsubRing = undefined;
+  }
+
+  if (!activeKey && app?.started) {
+    void Promise.resolve(app.started)
+      .then((ok) => {
+        if (stopped || !ok || !app?.spec) return;
+        activeKey = safeRingKey(app.spec);
+        pushState();
+      })
+      .catch(() => {});
   }
 
   pushState();
@@ -85,10 +106,26 @@ export function attachRimSpires(app: App, opts: AttachRimSpiresOptions = {}): Ri
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubRing?.();
-      mql?.removeEventListener?.('change', onMqlChange);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onMqlChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
     },
   };
 }

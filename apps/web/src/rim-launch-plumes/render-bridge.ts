@@ -6,6 +6,7 @@ import type { RenderWorkerHooks, RimLaunchOverride } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const RIM_LAUNCH_PLUMES_PORT_KEY = '__arcwardRimLaunchPlumesPort';
+export const MAX_RIM_LAUNCH_PLUMES_RING_KEY_CHARS = 256;
 
 export interface RimLaunchPlumesConfigInput {
   readonly enabled: boolean;
@@ -58,10 +59,20 @@ function takesRimLaunchPlumes(pass: RenderPass): pass is RimLaunchPlumesPassTake
   );
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_RIM_LAUNCH_PLUMES_RING_KEY_CHARS) return null;
+  return raw;
+}
+
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
-    return ringKey(spec);
+    return normalizeRingKey(ringKey(spec));
   } catch {
     return null;
   }
@@ -76,28 +87,31 @@ function clampUnit(value: unknown): number | undefined {
 
 function sanitizeFiniteAngle(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
-  return value;
+  return value === 0 ? 0 : value;
 }
 
 export function sanitizeRimLaunchPlumesConfig(raw: unknown): RimLaunchPlumesConfigInput {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { enabled: true, reducedMotion: false };
   }
-  const c = raw as Partial<RimLaunchPlumesConfigInput>;
-  const intensity = clampUnit(c.intensity);
-  const corridorAzimuthRad = sanitizeFiniteAngle(c.corridorAzimuthRad);
+  const enabledRaw = own(raw, 'enabled');
+  const intensity = clampUnit(own(raw, 'intensity'));
+  const corridorAzimuthRad = sanitizeFiniteAngle(own(raw, 'corridorAzimuthRad'));
+  const reducedMotionRaw = own(raw, 'reducedMotion');
   return {
-    enabled: c.enabled !== false,
+    enabled: enabledRaw !== false,
     ...(intensity !== undefined ? { intensity } : {}),
     ...(corridorAzimuthRad !== undefined ? { corridorAzimuthRad } : {}),
-    ...(typeof c.reducedMotion === 'boolean' ? { reducedMotion: c.reducedMotion } : {}),
+    ...(typeof reducedMotionRaw === 'boolean' ? { reducedMotion: reducedMotionRaw } : {}),
   };
 }
 
-export function createRimLaunchPlumesSender(port: MessagePort): RimLaunchPlumesSender {
+export function createRimLaunchPlumesSender(
+  port: MessagePort | null | undefined,
+): RimLaunchPlumesSender {
   let closed = false;
   const post = (payload: RimLaunchPlumesPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -106,11 +120,12 @@ export function createRimLaunchPlumesSender(port: MessagePort): RimLaunchPlumesS
   };
   return {
     send(key, config) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      const cleanKey = normalizeRingKey(key);
+      if (!cleanKey) return;
       const clean = sanitizeRimLaunchPlumesConfig(config);
       post({
         type: 'setRimLaunchPlumes',
-        ringKey: key,
+        ringKey: cleanKey,
         enabled: clean.enabled,
         ...(clean.intensity !== undefined ? { intensity: clean.intensity } : {}),
         ...(clean.corridorAzimuthRad !== undefined
@@ -123,13 +138,14 @@ export function createRimLaunchPlumesSender(port: MessagePort): RimLaunchPlumesS
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = normalizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -137,14 +153,13 @@ export function createRimLaunchPlumesSender(port: MessagePort): RimLaunchPlumesS
   };
 }
 
-function isRimLaunchPlumesPortMessage(raw: unknown): raw is RimLaunchPlumesPortMessage {
+export function isRimLaunchPlumesPortMessage(raw: unknown): raw is RimLaunchPlumesPortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<RimLaunchPlumesPortMessage>;
+  const port = own(raw, 'port');
   return (
-    Object.hasOwn(candidate, RIM_LAUNCH_PLUMES_PORT_KEY) &&
-    candidate.__arcwardRimLaunchPlumesPort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    own(raw, RIM_LAUNCH_PLUMES_PORT_KEY) === true &&
+    Boolean(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
   );
 }
 
@@ -157,6 +172,8 @@ export function attachRimLaunchPlumesRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let takers: RimLaunchPlumesPassTaker[] = [];
   let activeRingKey: RingKey | null = null;
   let lastRingKey: RingKey | null = null;
@@ -183,32 +200,43 @@ export function attachRimLaunchPlumesRenderBridge(
         };
         taker.setOverride(nextOverride);
       } catch (err) {
-        obs.error(err, { kind: 'render.rim_launch_plumes.set' });
+        try {
+          obs.error(err, { kind: 'render.rim_launch_plumes.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<RimLaunchPlumesPortPayload> | null | undefined;
+    const raw = ev?.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const msgType = own(raw, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(raw, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey || (lastRingKey && cleanKey !== lastRingKey)) return;
+      }
       lastRingKey = null;
       lastConfig = { enabled: false };
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastReducedMotion = raw.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const rm = own(raw, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        lastReducedMotion = rm;
         pushToPass();
       }
       return;
     }
-    if (raw.type !== 'setRimLaunchPlumes') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
+    if (msgType !== 'setRimLaunchPlumes') return;
+    const cleanKey = normalizeRingKey(own(raw, 'ringKey'));
+    if (!cleanKey) return;
+    if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+    lastRingKey = cleanKey;
     const clean = sanitizeRimLaunchPlumesConfig(raw);
     lastConfig = clean;
     if (typeof clean.reducedMotion === 'boolean') {
@@ -236,19 +264,33 @@ export function attachRimLaunchPlumesRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isRimLaunchPlumesPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isRimLaunchPlumesPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBase.onInit;
+  const baseOnRing = safeBase.onRing;
+  const baseOnPasses = safeBase.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBase,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch {
+              // Isolate downstream hook errors.
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       for (const taker of takers) {
@@ -259,7 +301,11 @@ export function attachRimLaunchPlumesRenderBridge(
         }
       }
       pushToPass();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
@@ -272,7 +318,11 @@ export function attachRimLaunchPlumesRenderBridge(
         }
       }
       pushToPass();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }
