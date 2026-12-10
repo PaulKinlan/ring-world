@@ -34,6 +34,11 @@
   - `pnpm --filter @arcward/render exec vitest run --project node --repeats 5 src/building/ src/digging/`: passed (`5/5` files x5).
   - `pnpm --filter @arcward/render run test:node`: `294/294` files passed (`2046/2046` tests in `4.27 s`).
   - `node tools/check/src/cli.ts`: `17/17` repo checks passed.
-- **On-GPU checks & Apple Metal 3 browser verification (`pending [gpu-lock]`):**
-  - `src/digging/pass.browser.test.ts` & `src/building/pass.browser.test.ts`: pending `[gpu-lock]`.
-  - Full `pnpm check`: pending `[gpu-lock]`.
+- **On-GPU checks & Apple Metal 3 hardware verification (`apple · metal-3`, `0` WebGPU/console errors):**
+  - `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/building/pass.browser.test.ts src/digging/pass.browser.test.ts`: `2/2` files, `9/9` tests passed in `3.34 s`:
+    - `src/digging/pass.browser.test.ts` (`5/5`, `811 ms`): `f16=true`, `sw=false`, `frozenDiffBytes=0`, `excludedOptionB=1`, `64`-chunk warm CPU encode `0.080 ms` (`budget 0.5 ms`), HiFi `depthCompare: 'equal'` prepass agreement PASS.
+    - `src/building/pass.browser.test.ts` (`4/4`, `2167 ms`): `f16=true`, `sw=false`, `frozenDiffBytes=0`, `optionBFiltered=true`, `prepassRan=true` depth safety PASS.
+  - Paired Metal 3 hardware timestamp comparison (`src/building/pass.browser.test.ts`, `origin/main` vs branch, `n=16` frames):
+    - `1920x1080` laptop (`512` parts): baseline p50=`0.1440 ms` / p95=`0.1495 ms` -> branch p50=`0.1443 ms` / p95=`0.1488 ms` (`-0.5%` p95).
+    - `2560x1440` hero (`1024` parts): baseline p50=`0.3177 ms` / p95=`0.3221 ms` -> branch p50=`0.3173 ms` / p95=`0.3204 ms` (`-0.5%` p95).
+  - Full `pnpm check`: verified on the exact final commit after recording these results (see PR `#4685` check comment).
