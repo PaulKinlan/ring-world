@@ -312,6 +312,7 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
     const { db, close } = createSqliteD1();
     try {
       const doCalls: { shardName: string; path: string; body: Record<string, unknown> }[] = [];
+      let cancelledBodies = 0;
       const callbackEvents: McpAgentPresenceEvent[] = [];
 
       const fakeDoNs: RegionShardNamespaceLike = {
@@ -324,7 +325,15 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
               const url = new URL(req.url);
               const body = (await req.json()) as Record<string, unknown>;
               doCalls.push({ shardName: String(id), path: url.pathname, body });
-              return new Response(JSON.stringify({ ok: true }), { status: 200 });
+              const stream = new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('{"ok":true}'));
+                },
+                cancel() {
+                  cancelledBodies++;
+                },
+              });
+              return new Response(stream, { status: 200 });
             },
           };
         },
@@ -399,12 +408,23 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
         opts,
       );
       expect(sharedMove.status).toBe(200);
+      expect(sharedMove.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(doCalls).toHaveLength(2);
+      expect(cancelledBodies).toBe(2);
       expect(doCalls[1]?.body).toMatchObject({
         authorId: 'agent:gemini:mcp-v3-scout',
         form: 'flycycle',
         mode: 'flycycle',
       });
+
+      const methodRes = await handleMcp(
+        new Request('https://arcward.app/mcp', { method: 'DELETE' }),
+        env,
+        opts,
+      );
+      expect(methodRes.status).toBe(405);
+      expect(methodRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(methodRes.headers.get('Cache-Control')).toBe('no-store');
 
       // 4. Failing DO never fails the MCP tool call (best-effort non-blocking!)
       const failingEnv = makeEnv(db, {
