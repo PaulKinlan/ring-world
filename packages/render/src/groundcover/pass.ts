@@ -94,13 +94,17 @@ export const GROUNDCOVER_HDR_CAP = 3.2;
 
 export const GROUNDCOVER_F32_ALIASES_WGSL = [
   'alias gcf16 = f32;',
+  'alias gcvec2 = vec2<f32>;',
   'alias gcvec3 = vec3<f32>;',
+  'alias gcvec4 = vec4<f32>;',
 ].join('\n');
 
 export const GROUNDCOVER_F16_ALIASES_WGSL = [
   'enable f16;',
   'alias gcf16 = f16;',
+  'alias gcvec2 = vec2<f16>;',
   'alias gcvec3 = vec3<f16>;',
+  'alias gcvec4 = vec4<f16>;',
 ].join('\n');
 
 /** Max surviving clump instances compacted per frame (`65,536 * 48 B = 3.0 MB`). */
@@ -152,58 +156,63 @@ const GC_LIT_END_MARKER = '  // @gc-lit-end';
 const GC_FOLIAGE_BEGIN_MARKER = '// @gc-foliage-begin';
 const GC_FOLIAGE_END_MARKER = '// @gc-foliage-end';
 const GC_LIT_BLOCK_HOOKED = [
+  '  let sunPeak = max(sunCol.r, max(sunCol.g, sunCol.b));',
+  '  // Hue-preserving f16 cap (<= 2048) guarantees grass/pollen f16 radiance stays <= 28000 < 65504 even under 1e6 star radiance.',
+  '  let sunDirectH = gcvec3(sunCol * select(1.0, 2048.0 / max(sunPeak, 2048.0), sunPeak > 2048.0));',
   '  if (ao < 0.0) {',
-  '    let shimmer = -ao;',
-  '    let backDot = max(-dot(V, L), 0.0);',
-  '    let forwardMie = backDot * backDot;',
-  '    let sh = shadowAt(in.camRelPos, vec3<f32>(0.0, 0.0, 1.0));',
-  '    let pollenLit = in.col * sunCol * (sunVis * (0.45 + 0.95 * sh) * (0.95 + 1.45 * forwardMie) * shimmer);',
+  '    let shimmerH = gcf16(min(-ao, 2.0));',
+  '    let backDotH = max(gcf16(-dot(V, L)), gcf16(0.0));',
+  '    let forwardMieH = backDotH * backDotH;',
+  '    let shH = gcf16(clamp(shadowAt(in.camRelPos, vec3<f32>(0.0, 0.0, 1.0)), 0.0, 1.0));',
+  '    let pollenWeightH = sunVisH * (gcf16(0.45) + gcf16(0.95) * shH) * (gcf16(0.95) + gcf16(1.45) * forwardMieH) * shimmerH;',
+  '    let pollenLit = vec3<f32>((colH * pollenWeightH) * sunDirectH);',
   '    return vec4<f32>(gcHdrClamp(pollenLit), 1.0);',
   '  }',
   '  let invScreen = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5);',
   '  let screenUv = in.pos.xy * invScreen;',
-  '  let occ = ambientAt(screenUv, 1.0, distM);',
-  '  var color = alb * hemi * occ * ao;',
+  '  let occH = gcf16(clamp(ambientAt(screenUv, 1.0, distM), 0.0, 2.0));',
+  '  let aoH = gcf16(clamp(ao, 0.0, 2.0));',
+  '  var color = vec3<f32>(albH * gcvec3(hemi) * (occH * aoH));',
   '  if (sunVis > 1e-4) {',
   '    let sh = shadowAt(in.camRelPos, N);',
   '    if (sh > 0.0) {',
-  '      let wrapDiffuse = max(0.0, (rawNdotL + 0.65) * (1.0 / 1.65));',
+  '      let wrapDiffuseH = max(gcf16(0.0), (gcf16(rawNdotL) + gcf16(0.65)) * gcf16(1.0 / 1.65));',
   '      let vDotL = dot(V, L);',
   '      // |V + L|^2 for unit V and L, shared by the blade highlight and the foliage sheen.',
   '      let hvLen2 = 2.0 + 2.0 * vDotL;',
   '      let invHv = inverseSqrt(max(hvLen2, 1e-10));',
-  '      var spec = vec3<f32>(0.0);',
-  '      var translucent = vec3<f32>(0.0);',
-  '      var tipRim = vec3<f32>(0.0);',
+  '      var specWeightH = gcf16(0.0);',
+  '      var translucentH = gcvec3(gcf16(0.0));',
+  '      var tipRimH = gcvec3(gcf16(0.0));',
   '      if (lv > 1e-4) {',
+  '        let lvH = gcf16(clamp(lv, 0.0, 1.0));',
   '        if (vLen2 < 1225.0) {',
   '          let nDotHVec = rawNdotL + curNdotV;',
   '          if (hvLen2 > 1e-8 && nDotHVec > 0.0) {',
-  '            let ndoth = nDotHVec * invHv;',
-  '            if (ndoth > 0.35) {',
-  '              let h2 = ndoth * ndoth;',
+  '            let ndothH = min(gcf16(nDotHVec * invHv), gcf16(1.0));',
+  '            if (ndothH > gcf16(0.35)) {',
+  '              let h2 = ndothH * ndothH;',
   '              let h4 = h2 * h2;',
   '              let h8 = h4 * h4;',
-  '              spec = sunCol * (h8 * h8 * 0.06 * sunVis * lv);',
+  '              specWeightH = h8 * h8 * gcf16(0.06) * sunVisH * lvH;',
   '            }',
   '          }',
   '        }',
   '        let backDot = max(-vDotL, 0.0);',
   '        if (backDot > 1e-4) {',
   '          let backCube = gcf16(backDot * backDot * backDot);',
-  '          translucent = vec3<f32>(',
-  '            colH * gcvec3(gcf16(1.1), gcf16(1.25), gcf16(0.55)) * sunColH * (backCube * sunVisH * gcf16(0.55 * lv)),',
-  '          );',
+  '          translucentH =',
+  '            colH * gcvec3(gcf16(1.1), gcf16(1.25), gcf16(0.55)) * sunColH * (backCube * sunVisH * gcf16(0.55) * lvH);',
   '        }',
-  '        let tipMask = smoothstep(gcf16(0.45), gcf16(0.98), gcf16(lv));',
+  '        let tipMask = smoothstep(gcf16(0.45), gcf16(0.98), lvH);',
   '        let omv = clamp(gcf16(1.0) - gcf16(curNdotV), gcf16(0.0), gcf16(1.0));',
   '        let tipFresnel = omv * omv * omv;',
-  '        tipRim = vec3<f32>(',
-  '          mix(albH, sunColH, gcf16(0.45)) * sunColH * (tipMask * tipFresnel * sunVisH * gcf16(0.22)),',
-  '        );',
+  '        tipRimH =',
+  '          mix(albH, sunColH, gcf16(0.45)) * sunColH * (tipMask * tipFresnel * sunVisH * gcf16(0.22));',
   '      }',
-  '      let diffuse = alb * sunCol * (wrapDiffuse * sunVis * 2.15);',
-  '      let baseLit = color + (diffuse + translucent + spec + tipRim) * (sh * ao);',
+  '      let directBladeH = (albH * (wrapDiffuseH * sunVisH * gcf16(2.15)) + gcvec3(specWeightH)) * sunDirectH;',
+  '      let shAoH = gcf16(min(sh, 1.0)) * aoH;',
+  '      let baseLit = color + vec3<f32>((directBladeH + translucentH + tipRimH) * shAoH);',
   `      ${GC_FOLIAGE_BEGIN_MARKER}`,
   '      // shadeFoliage(baseLit, alb, N, V, L, sunCol * sunVis, 0.35, sh) specialised for blades:',
   '      // N, V and L are already unit and dot(N, V), dot(N, L), dot(V, L) and |V + L| are known,',
@@ -662,6 +671,17 @@ export function buildGroundCoverRockShaderWgsl(useF16 = false): string {
   );
 }
 
+/** Composes scatter.wgsl with optional shader-f16 aliases and FrameUniforms (`cs`). */
+export function buildGroundCoverScatterShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    scatterWgsl,
+  );
+}
+
+export const GROUNDCOVER_SCATTER_SHADER_WGSL = buildGroundCoverScatterShaderWgsl(false);
+export const GROUNDCOVER_SCATTER_SHADER_F16_WGSL = buildGroundCoverScatterShaderWgsl(true);
 export const GROUNDCOVER_SHADER_WGSL = buildGroundCoverShaderWgsl(false);
 export const GROUNDCOVER_SHADER_F16_WGSL = buildGroundCoverShaderWgsl(true);
 export const GROUNDCOVER_PREPASS_SHADER_WGSL = buildGroundCoverPrepassShaderWgsl(false);
@@ -1189,10 +1209,34 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
 
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const computeModule = device.createShaderModule({
-        label: 'groundcover cull',
-        code: `${FRAME_UNIFORMS_WGSL}\n${scatterWgsl}`,
+      const computePipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#computeLayout],
       });
+      const buildComputePipeline = (useF16: boolean) => {
+        const computeModule = device.createShaderModule({
+          label: useF16 ? 'groundcover cull.f16' : 'groundcover cull',
+          code: useF16 ? GROUNDCOVER_SCATTER_SHADER_F16_WGSL : GROUNDCOVER_SCATTER_SHADER_WGSL,
+        });
+        return device.createComputePipelineAsync({
+          label: useF16 ? 'groundcover cull.f16' : 'groundcover cull',
+          layout: computePipelineLayout,
+          compute: { module: computeModule, entryPoint: 'cs' },
+        });
+      };
+      const compileComputePipeline = async (): Promise<{
+        usedF16: boolean;
+        pipeline: GPUComputePipeline;
+      }> => {
+        if (!hasF16) {
+          return { usedF16: false, pipeline: await buildComputePipeline(false) };
+        }
+        try {
+          return { usedF16: true, pipeline: await buildComputePipeline(true) };
+        } catch (err) {
+          if (gen !== this.#initGen) throw err;
+          return { usedF16: false, pipeline: await buildComputePipeline(false) };
+        }
+      };
       this.#shadows?.release();
       const shadows = ShadowResources.acquire(device);
       this.#shadows = shadows;
@@ -1389,12 +1433,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         }
       };
 
-      const [computePipeline, drawRes] = await Promise.all([
-        device.createComputePipelineAsync({
-          label: 'groundcover cull',
-          layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
-          compute: { module: computeModule, entryPoint: 'cs' },
-        }),
+      const [computeRes, drawRes] = await Promise.all([
+        compileComputePipeline(),
         compileDrawPipelines(),
       ]);
 
@@ -1407,14 +1447,14 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         prepassPipeline,
         rockPrepassPipeline,
       ] = drawRes.pipelines;
-      this.#computePipeline = computePipeline;
+      this.#computePipeline = computeRes.pipeline;
       this.#renderPipeline = renderPipeline;
       this.#renderPipelineEqual = renderPipelineEqual;
       this.#prepassPipeline = prepassPipeline;
       this.#rockRenderPipeline = rockRenderPipeline;
       this.#rockRenderPipelineEqual = rockRenderPipelineEqual;
       this.#rockPrepassPipeline = rockPrepassPipeline;
-      this.#usingF16 = drawRes.usedF16;
+      this.#usingF16 = computeRes.usedF16 && drawRes.usedF16;
     } catch (err) {
       if (gen === this.#initGen) this.#destroyGpuResources();
       throw err;
