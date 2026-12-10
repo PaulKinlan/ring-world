@@ -1,3 +1,4 @@
+import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { RedwoodCanopyEngine } from './engine.ts';
@@ -294,5 +295,197 @@ describe('packages/audio/src/redwood-canopy (31st procedural AudioWorklet, M3)',
     );
     // Real budget is < 0.05 ms/block; Rule-9 CI cap is 10x = 0.50 ms/block.
     expect(normPerBlockMs).toBeLessThan(REDWOOD_CANOPY_BUDGET_MS * 10);
+  });
+
+  it('hardens startRedwoodCanopy against closed AudioContext, per-URL cache, stats timeout, onprocessorerror, throwing obs.error, post-stop setSample, and non-finite impulses', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevNode = g.AudioWorkletNode;
+    const obsSpy = vi.spyOn(obs, 'error').mockImplementation(() => {
+      throw new Error('obs unavailable');
+    });
+    vi.useFakeTimers();
+    try {
+      const posted: Array<Record<string, unknown>> = [];
+      let closePortCalls = 0;
+      let disconnectCalls = 0;
+      const capturedNodes: Array<{ onprocessorerror: ((ev?: Event) => void) | null }> = [];
+
+      g.AudioWorkletNode = class FakeNode {
+        readonly port = {
+          onmessage: null as ((ev: MessageEvent) => void) | null,
+          postMessage: (msg: Record<string, unknown>) => {
+            posted.push(msg);
+          },
+          close: () => {
+            closePortCalls += 1;
+          },
+        };
+        onprocessorerror: ((ev?: Event) => void) | null = null;
+        constructor() {
+          capturedNodes.push(this);
+        }
+        connect(): void {}
+        disconnect(): void {
+          disconnectCalls += 1;
+        }
+      };
+
+      const closedCtx = {
+        state: 'closed',
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+        destination: {},
+      } as unknown as BaseAudioContext;
+      const closedHandle = startRedwoodCanopy(closedCtx, null, null);
+      await expect(closedHandle.ready).rejects.toThrow('AudioContext is closed');
+      expect(closedCtx.audioWorklet.addModule).not.toHaveBeenCalled();
+
+      const seenUrls: string[] = [];
+      let syncThrowOnce = true;
+      const ctx = {
+        state: 'running',
+        audioWorklet: {
+          addModule: (href: string) => {
+            seenUrls.push(href);
+            if (syncThrowOnce) {
+              syncThrowOnce = false;
+              throw new Error('sync addModule failure');
+            }
+            return Promise.resolve();
+          },
+        },
+        destination: {},
+      } as unknown as BaseAudioContext;
+
+      const failed = startRedwoodCanopy(ctx, null, { workletUrl: 'mock://redwood-a.js' });
+      await expect(failed.ready).rejects.toThrow('sync addModule failure');
+
+      const hA = startRedwoodCanopy(ctx, null, { workletUrl: 'mock://redwood-a.js' });
+      await hA.ready;
+      const hB = startRedwoodCanopy(ctx, null, { workletUrl: 'mock://redwood-b.js' });
+      await hB.ready;
+      expect(seenUrls).toEqual([
+        'mock://redwood-a.js',
+        'mock://redwood-a.js',
+        'mock://redwood-b.js',
+      ]);
+
+      hA.triggerNeedleDrip(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
+      hA.triggerCanopyCall(Number.POSITIVE_INFINITY, Number.NaN, Number.POSITIVE_INFINITY);
+      expect(posted.findLast((m) => m.type === 'drip')).toEqual({
+        type: 'drip',
+        strength: 0.72,
+        pan: 0,
+        pitchScale: 1,
+      });
+      expect(posted.findLast((m) => m.type === 'call')).toEqual({
+        type: 'call',
+        strength: 0.68,
+        pan: 0,
+        pitchScale: 1,
+      });
+
+      const timedOutPromise = hA.stats();
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await timedOutPromise).blocks).toBe(0);
+
+      const pendingBeforeCrash = hA.stats();
+      capturedNodes[0]?.onprocessorerror?.();
+      expect((await pendingBeforeCrash).blocks).toBe(0);
+      expect(closePortCalls).toBe(1);
+      expect(disconnectCalls).toBe(1);
+
+      const densityBefore = hA.sample.canopyDensity;
+      hA.setSample({ canopyDensity: 0.99 });
+      expect(hA.sample.canopyDensity).toBe(densityBefore);
+
+      hB.stop();
+      expect(closePortCalls).toBe(2);
+      expect(disconnectCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      obsSpy.mockRestore();
+      if (prevNode === undefined) delete g.AudioWorkletNode;
+      else g.AudioWorkletNode = prevNode;
+    }
+  });
+
+  it('hardens RedwoodCanopyProcessor for zero-alloc mono/extra-channel process(), malformed inputs, and duplicate registerProcessor survival', async () => {
+    vi.resetModules();
+    const g = globalThis as Record<string, unknown>;
+    const prevBase = g.AudioWorkletProcessor;
+    const prevReg = g.registerProcessor;
+    const prevSr = g.sampleRate;
+    const OrigFloat32Array = globalThis.Float32Array;
+    try {
+      let regCalls = 0;
+      g.sampleRate = 1_000;
+      g.AudioWorkletProcessor = class FakeWorkletBase {
+        readonly port = {
+          onmessage: null as ((ev: { data?: unknown }) => void) | null,
+          postMessage: vi.fn(),
+        };
+      };
+      g.registerProcessor = () => {
+        regCalls += 1;
+        throw new Error('duplicate processor registration');
+      };
+
+      const mod = await import('./worklet.ts');
+      expect(regCalls).toBe(1);
+
+      const proc = new mod.RedwoodCanopyProcessor({
+        processorOptions: ['bad'] as unknown as Record<string, unknown>,
+      });
+      proc.port.onmessage?.({ data: ['bad-array'] });
+      proc.port.onmessage?.({
+        data: {
+          type: 'sample',
+          patch: { mode: 'redwood-grove', canopyDensity: 0.9, mistMoisture: 0.8, gain: 0.8 },
+        },
+      });
+      proc.port.onmessage?.({
+        data: {
+          type: 'drip',
+          strength: Number.NaN,
+          pan: Number.POSITIVE_INFINITY,
+          pitchScale: 1,
+        },
+      });
+
+      const out128 = new OrigFloat32Array(128);
+      expect(proc.process([], [[out128]])).toBe(true);
+
+      let f32Allocs = 0;
+      const out256 = new OrigFloat32Array(256);
+      const shortR = new OrigFloat32Array(32);
+      const shortExtra = new OrigFloat32Array(24);
+      const F32Proxy = new Proxy(OrigFloat32Array, {
+        construct(target, argArray, newTarget) {
+          f32Allocs += 1;
+          return Reflect.construct(target, argArray, newTarget);
+        },
+      });
+      globalThis.Float32Array = F32Proxy;
+      try {
+        expect(proc.process([], [[out128]])).toBe(true);
+        expect(proc.process([], [[out256, shortR, shortExtra]])).toBe(true);
+        expect(proc.process([], [[out256, out256, shortExtra]])).toBe(true);
+        expect(proc.process([], null as unknown as Float32Array[][])).toBe(true);
+      } finally {
+        globalThis.Float32Array = OrigFloat32Array;
+      }
+      expect(f32Allocs).toBe(0);
+
+      proc.port.onmessage?.({ data: { type: 'stop' } });
+      expect(proc.process([], [[out128]])).toBe(false);
+    } finally {
+      globalThis.Float32Array = OrigFloat32Array;
+      if (prevBase === undefined) delete g.AudioWorkletProcessor;
+      else g.AudioWorkletProcessor = prevBase;
+      if (prevReg === undefined) delete g.registerProcessor;
+      else g.registerProcessor = prevReg;
+      if (prevSr === undefined) delete g.sampleRate;
+      else g.sampleRate = prevSr;
+    }
   });
 });

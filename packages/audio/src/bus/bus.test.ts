@@ -470,4 +470,32 @@ describe('audio/bus — AcousticCueBus spatial hearing & WCAG caption stream', (
     expect(bus.recentCues().length).toBe(64);
     expect(m.normalisedMs).toBeLessThan(10);
   });
+
+  it('rejects prototype-inherited AcousticCueInput fields and array options across bus and director', () => {
+    const dir = createAudioDirector([] as unknown as undefined);
+    expect(dir.duck([] as unknown as Parameters<typeof dir.duck>[0])).toBe(false);
+    dir.dispose();
+
+    const bus = createAcousticCueBus([] as unknown as undefined);
+    const protoInput = Object.create({
+      kind: 'waterfall',
+      caption: 'Spoofed waterfall',
+      intensity: 0.9,
+      bearingDeg: 45,
+      distM: 12,
+    });
+    expect(bus.emit(protoInput)).toBeNull();
+
+    const partialProto = Object.assign(
+      Object.create({ bearingDeg: 90, distM: 15, id: 'spoof-id' }),
+      { kind: 'wind' as const, caption: 'Own wind', intensity: 0.5 },
+    );
+    const emitted = bus.emit(partialProto);
+    expect(emitted).not.toBeNull();
+    expect(emitted?.bearingDeg).toBeNull();
+    expect(emitted?.distM).toBeNull();
+    expect(emitted?.id).toBe('wind:1');
+    expect(bus.activeCues(undefined, [] as unknown as undefined)).toHaveLength(1);
+    bus.dispose();
+  });
 });

@@ -148,6 +148,12 @@ export const UI_BUILDER_STYLE_LABELS: Readonly<Record<UiBuilderStyleFamily, stri
   radial: 'Radial Arcs',
 };
 
+/** Hard upper bound on sanitized text fields in script-decoder payloads. */
+export const MAX_SCRIPT_DECODER_TEXT_LEN = 120;
+
+const MAX_SCRIPT_AGE_GA = 1_000_000;
+const MAX_SCRIPT_BEARING_KM = 1_000_000_000_000;
+
 const VALID_CONCEPTS = new Set<string>(UI_LORE_CONCEPT_IDS);
 const VALID_STYLES = new Set<string>(UI_BUILDER_STYLE_FAMILIES);
 const VALID_BEARINGS = new Set<string>([
@@ -159,6 +165,26 @@ const VALID_BEARINGS = new Set<string>([
   'local',
 ]);
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+function cleanText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = stripControlChars(raw).trim();
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   const n = Math.max(lo, Math.min(hi, v));
   return n === 0 ? 0 : n;
@@ -167,56 +193,69 @@ function clamp(v: number, lo: number, hi: number): number {
 function sanitizeStroke(raw: unknown): UiGlyphStroke | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const s = raw as Record<string, unknown>;
-  if (s.kind === 'line') {
+  const kind = own(s, 'kind');
+  if (kind === 'line') {
+    const x1 = own(s, 'x1');
+    const y1 = own(s, 'y1');
+    const x2 = own(s, 'x2');
+    const y2 = own(s, 'y2');
     if (
-      typeof s.x1 !== 'number' ||
-      typeof s.y1 !== 'number' ||
-      typeof s.x2 !== 'number' ||
-      typeof s.y2 !== 'number'
+      typeof x1 !== 'number' ||
+      typeof y1 !== 'number' ||
+      typeof x2 !== 'number' ||
+      typeof y2 !== 'number'
     ) {
       return null;
     }
-    if (!Number.isFinite(s.x1 + s.y1 + s.x2 + s.y2)) return null;
+    if (!Number.isFinite(x1 + y1 + x2 + y2)) return null;
     return {
       kind: 'line',
-      x1: clamp(s.x1, 0, 1),
-      y1: clamp(s.y1, 0, 1),
-      x2: clamp(s.x2, 0, 1),
-      y2: clamp(s.y2, 0, 1),
+      x1: clamp(x1, 0, 1),
+      y1: clamp(y1, 0, 1),
+      x2: clamp(x2, 0, 1),
+      y2: clamp(y2, 0, 1),
     };
   }
-  if (s.kind === 'arc') {
+  if (kind === 'arc') {
+    const cx = own(s, 'cx');
+    const cy = own(s, 'cy');
+    const r = own(s, 'r');
+    const startRad = own(s, 'startRad');
+    const endRad = own(s, 'endRad');
     if (
-      typeof s.cx !== 'number' ||
-      typeof s.cy !== 'number' ||
-      typeof s.r !== 'number' ||
-      typeof s.startRad !== 'number' ||
-      typeof s.endRad !== 'number'
+      typeof cx !== 'number' ||
+      typeof cy !== 'number' ||
+      typeof r !== 'number' ||
+      typeof startRad !== 'number' ||
+      typeof endRad !== 'number'
     ) {
       return null;
     }
-    if (!Number.isFinite(s.cx + s.cy + s.r + s.startRad + s.endRad) || s.r <= 0) {
+    if (!Number.isFinite(cx + cy + r + startRad + endRad) || r <= 0) {
       return null;
     }
     return {
       kind: 'arc',
-      cx: clamp(s.cx, 0, 1),
-      cy: clamp(s.cy, 0, 1),
-      r: clamp(s.r, 0.02, 1),
-      startRad: s.startRad,
-      endRad: s.endRad,
+      cx: clamp(cx, 0, 1),
+      cy: clamp(cy, 0, 1),
+      r: clamp(r, 0.02, 1),
+      startRad: startRad === 0 ? 0 : startRad,
+      endRad: endRad === 0 ? 0 : endRad,
     };
   }
-  if (s.kind === 'dot') {
-    if (typeof s.cx !== 'number' || typeof s.cy !== 'number' || typeof s.r !== 'number') {
+  if (kind === 'dot') {
+    const cx = own(s, 'cx');
+    const cy = own(s, 'cy');
+    const r = own(s, 'r');
+    if (typeof cx !== 'number' || typeof cy !== 'number' || typeof r !== 'number') {
       return null;
     }
-    if (!Number.isFinite(s.cx + s.cy + s.r) || s.r <= 0) return null;
+    if (!Number.isFinite(cx + cy + r) || r <= 0) return null;
     return {
       kind: 'dot',
-      cx: clamp(s.cx, 0, 1),
-      cy: clamp(s.cy, 0, 1),
-      r: clamp(s.r, 0.015, 0.35),
+      cx: clamp(cx, 0, 1),
+      cy: clamp(cy, 0, 1),
+      r: clamp(r, 0.015, 0.35),
     };
   }
   return null;
@@ -225,25 +264,30 @@ function sanitizeStroke(raw: unknown): UiGlyphStroke | null {
 export function sanitizeBuilderGlyph(raw: unknown): UiBuilderGlyph | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const g = raw as Record<string, unknown>;
-  if (typeof g.concept !== 'string' || !VALID_CONCEPTS.has(g.concept)) return null;
+  const concept = own(g, 'concept');
+  if (typeof concept !== 'string' || !VALID_CONCEPTS.has(concept)) return null;
   const strokes: UiGlyphStroke[] = [];
-  if (Array.isArray(g.strokes)) {
-    const cap = Math.min(g.strokes.length, 8);
+  const rawStrokes = own(g, 'strokes');
+  if (Array.isArray(rawStrokes)) {
+    const cap = Math.min(rawStrokes.length, 8);
     for (let i = 0; i < cap; i++) {
-      const clean = sanitizeStroke(g.strokes[i]);
+      const clean = sanitizeStroke(rawStrokes[i]);
       if (clean) strokes.push(clean);
     }
   }
+  const rawSightingsVal = own(g, 'sightings');
   const rawSightings =
-    typeof g.sightings === 'number' && Number.isFinite(g.sightings)
-      ? Math.max(0, Math.floor(g.sightings))
+    typeof rawSightingsVal === 'number' && Number.isFinite(rawSightingsVal)
+      ? Math.max(0, Math.floor(rawSightingsVal))
       : 0;
+  const rawSig = own(g, 'signature');
+  const signature = typeof rawSig === 'string' ? cleanText(rawSig, 32) : undefined;
   return {
-    concept: g.concept as UiLoreConceptId,
+    concept: concept as UiLoreConceptId,
     strokes,
-    decoded: Boolean(g.decoded),
+    decoded: Boolean(own(g, 'decoded')),
     sightings: rawSightings === 0 ? 0 : rawSightings,
-    signature: typeof g.signature === 'string' ? g.signature.slice(0, 32) : undefined,
+    signature,
   };
 }
 
@@ -251,30 +295,32 @@ export function sanitizeBuilderGlyph(raw: unknown): UiBuilderGlyph | null {
 export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDetail | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const active = Boolean(r.active);
-  const openDialog = typeof r.openDialog === 'boolean' ? r.openDialog : undefined;
-  const ringLabel =
-    typeof r.ringLabel === 'string' && r.ringLabel.trim().length > 0
-      ? r.ringLabel.trim().slice(0, 48)
-      : undefined;
+  const active = Boolean(own(r, 'active'));
+  const rawOpen = own(r, 'openDialog');
+  const openDialog = typeof rawOpen === 'boolean' ? rawOpen : undefined;
+  const cleanedRingLabel = cleanText(own(r, 'ringLabel'), 48);
+  const ringLabel = cleanedRingLabel.length > 0 ? cleanedRingLabel : undefined;
+  const rawStyle = own(r, 'styleFamily');
   const styleFamily: UiBuilderStyleFamily | undefined =
-    typeof r.styleFamily === 'string' && VALID_STYLES.has(r.styleFamily)
-      ? (r.styleFamily as UiBuilderStyleFamily)
+    typeof rawStyle === 'string' && VALID_STYLES.has(rawStyle)
+      ? (rawStyle as UiBuilderStyleFamily)
       : undefined;
+  const rawAge = own(r, 'ageBillionsY');
   const ageBillionsY =
-    typeof r.ageBillionsY === 'number' && Number.isFinite(r.ageBillionsY) && r.ageBillionsY >= 0
-      ? r.ageBillionsY === 0
+    typeof rawAge === 'number' && Number.isFinite(rawAge) && rawAge >= 0
+      ? rawAge === 0
         ? 0
-        : r.ageBillionsY
+        : Math.min(rawAge, MAX_SCRIPT_AGE_GA)
       : undefined;
 
   let glyphs: UiBuilderGlyph[] | undefined;
-  if (Array.isArray(r.glyphs)) {
+  const rawGlyphs = own(r, 'glyphs');
+  if (Array.isArray(rawGlyphs)) {
     glyphs = [];
     const seen = new Set<UiLoreConceptId>();
-    const cap = Math.min(r.glyphs.length, UI_LORE_CONCEPT_IDS.length * 2);
+    const cap = Math.min(rawGlyphs.length, UI_LORE_CONCEPT_IDS.length * 2);
     for (let i = 0; i < cap; i++) {
-      const clean = sanitizeBuilderGlyph(r.glyphs[i]);
+      const clean = sanitizeBuilderGlyph(rawGlyphs[i]);
       if (clean && !seen.has(clean.concept)) {
         seen.add(clean.concept);
         glyphs.push(clean);
@@ -283,22 +329,26 @@ export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDe
   }
 
   let inscriptions: UiDecodedInscription[] | undefined;
-  if (Array.isArray(r.inscriptions)) {
+  const rawInscriptions = own(r, 'inscriptions');
+  if (Array.isArray(rawInscriptions)) {
     inscriptions = [];
-    const cap = Math.min(r.inscriptions.length, 24);
+    const cap = Math.min(rawInscriptions.length, 24);
     for (let i = 0; i < cap; i++) {
-      const item = r.inscriptions[i] as Record<string, unknown> | null | undefined;
+      const item = rawInscriptions[i] as Record<string, unknown> | null | undefined;
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      if (typeof item.siteId !== 'string' || item.siteId.length === 0) continue;
+      const siteId = cleanText(own(item, 'siteId'), 64);
+      if (siteId.length === 0) continue;
       const tokens: UiDecodedToken[] = [];
-      if (Array.isArray(item.tokens)) {
-        for (const t of item.tokens.slice(0, 8)) {
+      const rawTokens = own(item, 'tokens');
+      if (Array.isArray(rawTokens)) {
+        for (const t of rawTokens.slice(0, 8)) {
           const tok = t as Record<string, unknown> | null | undefined;
           if (!tok || typeof tok !== 'object' || Array.isArray(tok)) continue;
-          if (typeof tok.concept !== 'string' || !VALID_CONCEPTS.has(tok.concept)) continue;
-          const c = tok.concept as UiLoreConceptId;
-          const decoded = Boolean(tok.decoded);
-          const cleanGlyph = sanitizeBuilderGlyph(tok.glyph) ?? undefined;
+          const tokConcept = own(tok, 'concept');
+          if (typeof tokConcept !== 'string' || !VALID_CONCEPTS.has(tokConcept)) continue;
+          const c = tokConcept as UiLoreConceptId;
+          const decoded = Boolean(own(tok, 'decoded'));
+          const cleanGlyph = sanitizeBuilderGlyph(own(tok, 'glyph')) ?? undefined;
           tokens.push({
             concept: c,
             decoded,
@@ -307,19 +357,23 @@ export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDe
           });
         }
       }
+      const rawBearing = own(item, 'bearing');
       const bearing =
-        typeof item.bearing === 'string' && VALID_BEARINGS.has(item.bearing)
-          ? (item.bearing as UiDecodedInscription['bearing'])
+        typeof rawBearing === 'string' && VALID_BEARINGS.has(rawBearing)
+          ? (rawBearing as UiDecodedInscription['bearing'])
           : 'local';
-      const distanceKm =
-        typeof item.distanceKm === 'number' && Number.isFinite(item.distanceKm)
-          ? Math.max(0, Math.round(item.distanceKm))
+      const rawDist = own(item, 'distanceKm');
+      const distVal =
+        typeof rawDist === 'number' && Number.isFinite(rawDist)
+          ? Math.min(MAX_SCRIPT_BEARING_KM, Math.max(0, Math.round(rawDist)))
           : 0;
+      const distanceKm = distVal === 0 ? 0 : distVal;
+      const rawTarget = own(item, 'targetKind');
       const targetKind =
-        typeof item.targetKind === 'string' ? item.targetKind.slice(0, 24) : 'site';
+        typeof rawTarget === 'string' ? cleanText(rawTarget, 24) || 'site' : 'site';
       const text = tokens.map((t) => t.label).join(' · ');
       inscriptions.push({
-        siteId: item.siteId.slice(0, 64),
+        siteId,
         bearing,
         distanceKm,
         targetKind,
@@ -330,24 +384,31 @@ export function normalizeScriptDecoderDetail(raw: unknown): ScriptDecoderPanelDe
   }
 
   let events: UiHistoryEvent[] | undefined;
-  if (Array.isArray(r.events)) {
+  const rawEvents = own(r, 'events');
+  if (Array.isArray(rawEvents)) {
     events = [];
-    for (const ev of r.events.slice(0, 12)) {
+    for (const ev of rawEvents.slice(0, 12)) {
       const e = ev as Record<string, unknown> | null | undefined;
       if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
-      if (typeof e.id !== 'string' || typeof e.headline !== 'string') continue;
-      if (typeof e.concept !== 'string' || !VALID_CONCEPTS.has(e.concept)) continue;
+      const rawId = own(e, 'id');
+      const rawHeadline = own(e, 'headline');
+      const rawConcept = own(e, 'concept');
+      if (typeof rawId !== 'string' || typeof rawHeadline !== 'string') continue;
+      if (typeof rawConcept !== 'string' || !VALID_CONCEPTS.has(rawConcept)) continue;
+      const id = cleanText(rawId, 48);
+      if (id.length === 0) continue;
+      const rawYears = own(e, 'yearsAgoB');
       const yearsAgoB =
-        typeof e.yearsAgoB === 'number' && Number.isFinite(e.yearsAgoB) && e.yearsAgoB >= 0
-          ? e.yearsAgoB === 0
+        typeof rawYears === 'number' && Number.isFinite(rawYears) && rawYears >= 0
+          ? rawYears === 0
             ? 0
-            : e.yearsAgoB
+            : Math.min(rawYears, MAX_SCRIPT_AGE_GA)
           : 0;
       events.push({
-        id: e.id.slice(0, 48),
+        id,
         yearsAgoB,
-        headline: e.headline.slice(0, 120),
-        concept: e.concept as UiLoreConceptId,
+        headline: cleanText(rawHeadline, MAX_SCRIPT_DECODER_TEXT_LEN),
+        concept: rawConcept as UiLoreConceptId,
       });
     }
   }
@@ -368,8 +429,9 @@ export function formatScriptHistoryAge(yearsAgoB: number): string {
   if (typeof yearsAgoB !== 'number' || !Number.isFinite(yearsAgoB) || yearsAgoB <= 0) {
     return 'Present';
   }
-  if (yearsAgoB >= 1) return `${yearsAgoB.toFixed(2)} Ga ago`;
-  return `${Math.round(yearsAgoB * 1000)} Ma ago`;
+  const clamped = Math.min(yearsAgoB, MAX_SCRIPT_AGE_GA);
+  if (clamped >= 0.9995) return `${clamped.toFixed(2)} Ga ago`;
+  return `${Math.round(clamped * 1000)} Ma ago`;
 }
 
 export function formatScriptBearing(
@@ -386,7 +448,8 @@ export function formatScriptBearing(
   ) {
     return 'Local site';
   }
+  const clamped = Math.min(distanceKm, MAX_SCRIPT_BEARING_KM);
   const dirLabel =
     bearing === 'antispin' ? 'Anti-spinward' : bearing.charAt(0).toUpperCase() + bearing.slice(1);
-  return `${dirLabel} · ${distanceKm.toLocaleString('en-US')} km`;
+  return `${dirLabel} · ${clamped.toLocaleString('en-US')} km`;
 }

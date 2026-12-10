@@ -3,10 +3,15 @@ import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import {
+  applyRepairedSegmentsMask,
+  artificialFlickerAt,
+  artificialFlickerInto,
+  artificialSegmentMasksInto,
   createLightSample,
   dayFractionAt,
   dayLengthS,
   duskDurationS,
+  inspectArtificialAxisRay,
   LIGHT_KIND_ARTIFICIAL,
   LIGHT_KIND_ORBITAL,
   LIGHT_KIND_SQUARES,
@@ -17,7 +22,9 @@ import {
   sampleLightMirror,
   timeForDayFraction,
 } from './index.ts';
+import { writeLocalSunDir } from './sanitize.ts';
 import { plateEdgeAngle } from './squares.ts';
+import { lightAtBatchInto } from './wasm/batch.ts';
 
 const TWO_PI = 2 * Math.PI;
 const HALF_PI = Math.PI / 2;
@@ -742,5 +749,68 @@ describe('preset metrics and performance', () => {
     expect(() => sampleLightMirror(null as unknown as Float32Array, 0, 0)).toThrow(RangeError);
     const mirrorOut = sampleLightMirror(buf, 0, 0, null as unknown as LightSample);
     expect(mirrorOut.sunDirLocal.every(Number.isFinite)).toBe(true);
+
+    // Missing/null/array light sub-blocks must fall back safely across every entry point and batch evaluator.
+    const malformedSpecs: RingSpec[] = [
+      [] as unknown as RingSpec,
+      { ...sqBase, light: [] as unknown as RingSpec['light'] },
+      { ...sqBase, light: { kind: 'squares', plates: null as never } },
+      { ...sqBase, light: { kind: 'squares', plates: [] as never } },
+      { ...orbBase, light: { kind: 'orbital', orbit: null as never } },
+      { ...orbBase, light: { kind: 'orbital', orbit: [] as never } },
+      { ...sqBase, light: { kind: 'artificial', artificial: null as never } },
+      { ...sqBase, light: { kind: 'artificial', artificial: [] as never } },
+    ];
+    const absSArr = new Float64Array([0, 100]);
+    const uArr = new Float64Array([0, 50]);
+    const dx = new Float64Array(2);
+    const dy = new Float64Array(2);
+    const dz = new Float64Array(2);
+    const sv = new Float64Array(2);
+    const sl = new Float64Array(2);
+    for (const badSpec of malformedSpecs) {
+      expect(dayLengthS(badSpec)).toBe(0);
+      expect(dayFractionAt(badSpec, 0, 0)).toBe(0);
+      expect(timeForDayFraction(badSpec, 0, 0.5)).toBe(0);
+      expect(duskDurationS(badSpec)).toBe(0);
+      expect(lightAt(badSpec, 0, 0, 0)).toEqual({
+        sunDirLocal: [0, 0, 1],
+        sunVisible: 1,
+        skyLight: 1,
+      });
+      lightUniforms(badSpec, 0, buf);
+      expect(Array.from(buf).every((v) => v === 0)).toBe(true);
+      lightAtBatchInto(badSpec, absSArr, uArr, 0, dx, dy, dz, sv, sl, 2);
+      expect(Array.from(dz)).toEqual([1, 1]);
+      expect(Array.from(sv)).toEqual([1, 1]);
+      expect(Array.from(sl)).toEqual([1, 1]);
+    }
+
+    // Extreme timeS=1e308 must not overflow scaled=timeS*1.25 to NaN in artificialFlickerAt.
+    const extremeFlicker = artificialFlickerAt(42n, 1e308, 0.4);
+    expect(Number.isFinite(extremeFlicker.globalFlicker)).toBe(true);
+    expect(extremeFlicker.globalFlicker).toBeGreaterThanOrEqual(0.55);
+    expect(extremeFlicker.globalFlicker).toBeLessThanOrEqual(1);
+    expect(Number.isFinite(extremeFlicker.dimGain)).toBe(true);
+    expect(extremeFlicker.dimGain).toBeGreaterThanOrEqual(0.15);
+    expect(extremeFlicker.dimGain).toBeLessThanOrEqual(0.92);
+
+    // Nullish/array out objects throw RangeError instead of TypeError, and writeLocalSunDir guards NaN / -0.
+    expect(() => artificialSegmentMasksInto(1n, 0.5, null as never)).toThrow(RangeError);
+    expect(() => artificialFlickerInto(1n, 0, 0.5, null as never)).toThrow(RangeError);
+    expect(() => applyRepairedSegmentsMask(null as never, 1)).toThrow(RangeError);
+    expect(
+      inspectArtificialAxisRay(
+        [] as unknown as RingSpec,
+        {} as never,
+        0,
+        { sNorm: 0, uM: 0, hM: 0 },
+        [0, 0, 1],
+      ),
+    ).toBeNull();
+    const sunDir: [number, number, number] = [0, 0, 0];
+    writeLocalSunDir(Number.NaN, 0, 1000, -0, sunDir);
+    expect(sunDir.every(Number.isFinite)).toBe(true);
+    expect(Object.is(sunDir[2], 0)).toBe(true);
   });
 });

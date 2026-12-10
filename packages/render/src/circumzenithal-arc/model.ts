@@ -1,5 +1,5 @@
 // Pure CPU fast-skip gates, Snell's-law CZA elevation, left-handed Arcward camera basis, and uniform packing.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
@@ -12,12 +12,30 @@ import {
   type CircumzenithalArcSkipReason,
 } from './types.ts';
 
+export interface MutableCircumzenithalArcPackResult {
+  active: boolean;
+  reason: CircumzenithalArcSkipReason;
+  sunElevRad: number;
+  czaElevDeg: number;
+  strength: number;
+}
+
 export interface CircumzenithalArcScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: MutableCircumzenithalArcPackResult;
 }
 
 export function createCircumzenithalArcScratch(): CircumzenithalArcScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      sunElevRad: 0,
+      czaElevDeg: 0,
+      strength: 0,
+    },
+  };
 }
 
 export interface CircumzenithalArcPackResult {
@@ -26,6 +44,45 @@ export interface CircumzenithalArcPackResult {
   readonly sunElevRad: number;
   readonly czaElevDeg: number;
   readonly strength: number;
+}
+
+function writeResult(
+  dst: MutableCircumzenithalArcPackResult,
+  active: boolean,
+  reason: CircumzenithalArcSkipReason,
+  sunElevRad: number,
+  czaElevDeg: number,
+  strength: number,
+): CircumzenithalArcPackResult {
+  dst.active = active;
+  dst.reason = reason;
+  dst.sunElevRad = sunElevRad;
+  dst.czaElevDeg = czaElevDeg;
+  dst.strength = strength;
+  return dst;
+}
+
+/**
+ * Overflow-safe circumferential `s` wrap (stays finite even when `ts0 = 1e305` would overflow
+ * `ts0 * TILE_BASE_M`).
+ */
+export function wrapCircumzenithalArcAbsS(
+  pos: Readonly<{ ts0?: number; s?: number }>,
+  circM: number,
+): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const direct = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(direct)) {
+    const w = floorMod(direct, circM);
+    return Number.isFinite(w) ? w || 0 : 0;
+  }
+  const tileStep = floorMod(TILE_BASE_M, circM);
+  const tsMod = floorMod(ts0, circM);
+  const sMod = floorMod(s, circM);
+  const w = floorMod(tsMod * tileStep + sMod, circM);
+  return Number.isFinite(w) ? w || 0 : 0;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -81,18 +138,19 @@ export function packCircumzenithalArcInto(
   scratch: CircumzenithalArcScratch,
   out: Float32Array,
 ): CircumzenithalArcPackResult {
+  const dst = scratch.result;
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', sunElevRad: 0, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'uninitialized', 0, 0, 0);
   }
   if (isCappedCylinder(ring)) {
-    return { active: false, reason: 'cylinder', sunElevRad: 0, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'cylinder', 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', sunElevRad: 0, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'wrecked', 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= CIRCUMZENITHAL_ARC_VACUUM_DENSITY) {
-    return { active: false, reason: 'vacuum', sunElevRad: 0, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'vacuum', 0, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -109,15 +167,15 @@ export function packCircumzenithalArcInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', sunElevRad: 0, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'invalid-view', 0, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', sunElevRad: 0, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'zero-viewport', 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const camAbsS = wrapCircumzenithalArcAbsS(view, ring.circumferenceM);
+  const lightTimeS = reducedMotion ? 0 : timeS;
+  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 1);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 0);
@@ -134,13 +192,13 @@ export function packCircumzenithalArcInto(
       : computedSunElev;
 
   if (sunElevRad < CIRCUMZENITHAL_ARC_MIN_SUN_ELEV_RAD) {
-    return { active: false, reason: 'low-sun', sunElevRad, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'low-sun', sunElevRad, 0, 0);
   }
   if (sunElevRad > CIRCUMZENITHAL_ARC_MAX_SUN_ELEV_RAD) {
-    return { active: false, reason: 'high-sun', sunElevRad, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'high-sun', sunElevRad, 0, 0);
   }
   if (override?.sunElevRad === undefined && sunVis <= 0.05) {
-    return { active: false, reason: 'low-sun', sunElevRad, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'low-sun', sunElevRad, 0, 0);
   }
 
   const horizLen = Math.hypot(rawNsx, rawNsy);
@@ -173,7 +231,7 @@ export function packCircumzenithalArcInto(
   // If the camera frustum cannot reach 0.82 rad (~47°), skip with 0 draws.
   const halfDiagFov = Math.acos(1 / Math.hypot(1, tanHalfX, tanHalfY));
   if (view.pitch + halfDiagFov < 0.82) {
-    return { active: false, reason: 'away-from-zenith', sunElevRad, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'away-from-zenith', sunElevRad, 0, 0);
   }
 
   // Real CZA Brewster window peaks near ~22° (0.384 rad) and physically vanishes at ~32.2° (0.562 rad).
@@ -189,7 +247,7 @@ export function packCircumzenithalArcInto(
   const strength = clamp01(windowBell * (0.55 + 0.45 * airFactor) * visGate * strengthScale);
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', sunElevRad, czaElevDeg: 0, strength: 0 };
+    return writeResult(dst, false, 'disabled', sunElevRad, 0, 0);
   }
 
   const czaElevDeg = computeCircumzenithalElevDeg(sunElevRad);
@@ -233,5 +291,5 @@ export function packCircumzenithalArcInto(
     out[23] = 0;
   }
 
-  return { active: true, reason: 'active', sunElevRad, czaElevDeg, strength };
+  return writeResult(dst, true, 'active', sunElevRad, czaElevDeg, strength);
 }

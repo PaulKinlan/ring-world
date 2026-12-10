@@ -1,4 +1,10 @@
-import { emptyViewState, type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
+import {
+  emptyViewState,
+  type FrameContext,
+  PASS_ORDER,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -9,8 +15,10 @@ import {
   packRimLaunchPlumesInto,
   resolveRimLaunchHabitatMode,
   rimLaunchWindowMask,
+  wrapRimLaunchAbsS,
 } from './model.ts';
 import {
+  buildRimLaunchPlumesShaderWgsl,
   flag,
   RIM_LAUNCH_PLUMES_PASS_ORDER,
   RIM_LAUNCH_PLUMES_SHADER_F16_WGSL,
@@ -81,6 +89,25 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
       mode: 'oneill-option-b',
       bandPairs: 3,
     });
+    // Defaulted O'Neill Option B (`oneill-banded-v1` with omitted or NaN `bands`) normalizes to 3 pairs.
+    const defaultedOptB = {
+      ...makeOneillRing('option-b', 6),
+      bands: undefined,
+      generator: ' Oneill-Banded-V1 ',
+    } as unknown as RingSpec;
+    expect(resolveRimLaunchHabitatMode(defaultedOptB)).toEqual({
+      mode: 'oneill-option-b',
+      bandPairs: 3,
+    });
+    expect(resolveRimLaunchHabitatMode({ ...defaultedOptB, bands: Number.NaN })).toEqual({
+      mode: 'oneill-option-b',
+      bandPairs: 3,
+    });
+    // Explicit Option A (`bands: 1`) remains Option A even on `oneill-banded-v1`.
+    expect(resolveRimLaunchHabitatMode({ ...defaultedOptB, bands: 1 })).toEqual({
+      mode: 'oneill-option-a',
+      bandPairs: 0,
+    });
   });
 
   it('fast-skips wrecked, underground, disabled, and zero-viewport, and supports atmospheric & vacuum rings zero-alloc', () => {
@@ -122,7 +149,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
 
     expect(
       packRimLaunchPlumesInto(
-        makeOpenRing(1.0, 'wrecked'),
+        makeOpenRing(1.0, ' Wrecked '),
         view,
         50,
         1280,
@@ -134,6 +161,29 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
         res,
       ).reason,
     ).toBe('wrecked');
+
+    // Overflow-safe `ts0` wrap parity (huge cycles) & non-bigint `seed` resilience.
+    const openRing = makeOpenRing(1.0);
+    const tilesPerWrap = Math.round(openRing.circumferenceM / TILE_BASE_M);
+    expect(
+      wrapRimLaunchAbsS(tilesPerWrap * 1_000_000_000, 120, openRing.circumferenceM),
+    ).toBeCloseTo(wrapRimLaunchAbsS(0, 120, openRing.circumferenceM), 6);
+    const hugeOut = new Float32Array(RIM_LAUNCH_PLUMES_UNIFORM_FLOATS);
+    const hugeRes = packRimLaunchPlumesInto(
+      { ...openRing, seed: undefined as unknown as bigint },
+      { ...view, ts0: tilesPerWrap * 1_000_000_000, s: 120 },
+      Number.NaN,
+      1280,
+      720,
+      false,
+      null,
+      scratch,
+      hugeOut,
+    );
+    expect(hugeRes.active).toBe(true);
+    for (let i = 0; i < RIM_LAUNCH_PLUMES_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(hugeOut[i])).toBe(true);
+    }
 
     expect(
       packRimLaunchPlumesInto(
@@ -179,7 +229,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
     const view = { ...emptyViewState(), h: 10, yaw: 0, pitch: 0.22, fovRad: 1.0 };
 
     packRimLaunchPlumesInto(optB, view, 12, 1280, 720, true, null, scratch, outA);
-    packRimLaunchPlumesInto(optB, view, 888, 1280, 720, true, null, scratch, outB);
+    packRimLaunchPlumesInto(optB, view, 43_200, 1280, 720, true, null, scratch, outB);
     expect(outA[13]).toBe(0);
     expect(outA[31]).toBe(1);
     expect(Array.from(outA)).toEqual(Array.from(outB));
@@ -196,7 +246,10 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
   });
 
   it('pairs standalone beginRenderPass with applySharedColorViewport and meets WGSL hygiene', async () => {
+    expect(buildRimLaunchPlumesShaderWgsl(false)).toBe(RIM_LAUNCH_PLUMES_SHADER_WGSL);
+    expect(buildRimLaunchPlumesShaderWgsl(true)).toBe(RIM_LAUNCH_PLUMES_SHADER_F16_WGSL);
     for (const src of [RIM_LAUNCH_PLUMES_SHADER_WGSL, RIM_LAUNCH_PLUMES_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn clampRimLaunchHdr');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       for (const m of src.matchAll(
@@ -249,8 +302,9 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
     const ring = makeOpenRing(1.0);
     await pass.init(fakeDevice, ring);
     expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
 
-    pass.encode({
+    const encCtx = {
       device: fakeDevice,
       encoder: { beginRenderPass: () => fakePass },
       colorView: {} as GPUTextureView,
@@ -262,13 +316,51 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
       width: 1280,
       height: 720,
       quality: 'high',
-    } as unknown as FrameContext);
+    } as unknown as FrameContext;
+
+    pass.encode(encCtx);
 
     expect(draws).toBe(1);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(RIM_LAUNCH_PLUMES_UNIFORM_BYTES);
     expect(viewportArgs).toEqual([0, 0, 1280, 720, 0, 1]);
     expect(scissorArgs).toEqual([0, 0, 1280, 720]);
+
+    // Steady-state reducedMotion deduplicates params upload -> 0 bytes written!
+    pass.setReducedMotion(true);
+    pass.encode(encCtx);
+    pass.encode({ ...encCtx, timeS: 43_200 } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.destroy();
+
+    // shader-f16 pipeline compilation failure falls back cleanly to f32 without leaking buffers.
+    let fbLastCode = '';
+    let fbDestroyed = 0;
+    const fbDevice = {
+      ...fakeDevice,
+      createShaderModule: (d: { code: string }) => {
+        fbLastCode = d.code;
+        return {};
+      },
+      createRenderPipelineAsync: async () => {
+        if (fbLastCode.includes('enable f16;')) {
+          throw new Error('simulated f16 failure');
+        }
+        return {};
+      },
+      createBuffer: () => ({
+        destroy: () => {
+          fbDestroyed++;
+        },
+      }),
+    } as unknown as GPUDevice;
+    const fbPass = new RimLaunchPlumesPass();
+    await fbPass.init(fbDevice, ring);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    fbPass.destroy();
+    expect(fbDestroyed).toBe(1);
   });
 
   it('packs uniforms well inside CPU budget (real target < 0.05 ms/call)', async () => {

@@ -102,14 +102,17 @@ export const ARTIFACTS_CSS = `
   z-index: 2;
 }
 .aw-artifact-markers-layer[hidden],
+.aw-panel.aw-p-artifacts[hidden],
 .aw-ui.aw-clean .aw-artifact-markers-layer,
 html.aw-clean .aw-artifact-markers-layer,
 body.aw-clean .aw-artifact-markers-layer,
 body:has(.aw-ui.aw-clean) .aw-artifact-markers-layer,
+.aw-clean .aw-artifact-markers-layer,
 html.aw-clean .aw-panel.aw-p-artifacts,
 body.aw-clean .aw-panel.aw-p-artifacts,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-artifacts,
-.aw-ui.aw-clean .aw-panel.aw-p-artifacts {
+.aw-ui.aw-clean .aw-panel.aw-p-artifacts,
+.aw-clean .aw-panel.aw-p-artifacts {
   display: none;
 }
 .aw-ui button.aw-artifact-marker,
@@ -606,7 +609,13 @@ const panel: Panel = {
 
     const dispatchAction = (detail: PhysicalArtifactsActionDetail): void => {
       if (destroyed) return;
-      doc.dispatchEvent(new CustomEvent(PHYSICAL_ARTIFACTS_ACTION_EVENT, { detail }));
+      try {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(new CustomEvent(PHYSICAL_ARTIFACTS_ACTION_EVENT, { detail }));
+        }
+      } catch {
+        // Isolate throwing host listeners so artifact controls stay responsive.
+      }
     };
 
     const activeReadView = (): ((out: ViewState) => boolean) | null =>
@@ -614,7 +623,13 @@ const panel: Panel = {
 
     const readPose = (): ViewPose | null => {
       const reader = activeReadView();
-      if (!reader?.(viewScratch)) return null;
+      let ok = false;
+      try {
+        ok = Boolean(reader?.(viewScratch));
+      } catch {
+        ok = false;
+      }
+      if (!ok) return null;
       poseScratch.pos.ts0 = viewScratch.ts0;
       poseScratch.pos.s = viewScratch.s;
       poseScratch.pos.u = viewScratch.u;
@@ -876,7 +891,11 @@ const panel: Panel = {
       if (destroyed || !active || artifacts.length === 0) return;
       projectMarkers();
       if (!destroyed && active && win && artifacts.length > 0 && activeReadView()) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -886,7 +905,11 @@ const panel: Panel = {
         return;
       }
       if (rafId === 0 && win) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -1247,7 +1270,7 @@ const panel: Panel = {
       });
       dialogEl.addEventListener('keydown', (e) => {
         e.stopPropagation();
-        if (destroyed || e.isComposing) return;
+        if (destroyed || e.isComposing || e.keyCode === 229) return;
         if (e.code === 'Escape') {
           e.preventDefault();
           closeComposer();
@@ -1337,8 +1360,18 @@ const panel: Panel = {
       applyDetail(detail);
     };
 
-    doc.addEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
-    doc.dispatchEvent(new CustomEvent(PHYSICAL_ARTIFACTS_READY_EVENT));
+    try {
+      doc.addEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
+    } catch {
+      // Isolate minimal host documents without event listener support.
+    }
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(PHYSICAL_ARTIFACTS_READY_EVENT));
+      }
+    } catch {
+      // Isolate throwing replay listeners on mount.
+    }
 
     return {
       render() {
@@ -1351,7 +1384,11 @@ const panel: Panel = {
         active = false;
         eventReadView = null;
         stopLoop();
-        doc.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
+        try {
+          doc.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
+        } catch {
+          // Ignore teardown errors on minimal host documents.
+        }
         closeComposer();
         markersLayer?.remove();
         markersLayer = null;

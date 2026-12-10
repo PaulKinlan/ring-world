@@ -171,4 +171,42 @@ describe('createGpu feature negotiation', () => {
     expect(fbRes.features).toEqual(['texture-compression-bc', 'timestamp-query']);
     fbRes.vram.detach();
   });
+
+  it('falls back to minimal features when optional features reject and derives timestamps from granted device.features', async () => {
+    const calls: GPUFeatureName[][] = [];
+    const adapter = {
+      features: new Set(['timestamp-query', 'texture-compression-bc', 'shader-f16']),
+      info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+      async requestDevice(desc?: GPUDeviceDescriptor): Promise<GPUDevice> {
+        const req = [...(desc?.requiredFeatures ?? [])];
+        calls.push(req);
+        if (req.length > 0) {
+          throw new TypeError('optional features rejected');
+        }
+        return {
+          features: new Set<string>(),
+          limits: { maxTextureDimension2D: 8192 },
+          lost: new Promise<GPUDeviceLostInfo>(() => {}),
+          addEventListener() {},
+          removeEventListener() {},
+          createTexture: () => ({ destroy() {} }),
+          createBuffer: () => ({ destroy() {} }),
+          destroy() {},
+        } as unknown as GPUDevice;
+      },
+    };
+    const res = await createGpu({
+      async requestAdapter() {
+        return adapter as unknown as GPUAdapter;
+      },
+    } as unknown as GPU);
+    expect(calls).toEqual([
+      ['timestamp-query', 'texture-compression-bc', 'shader-f16'],
+      ['timestamp-query', 'texture-compression-bc'],
+      [],
+    ]);
+    expect(res.timestamps).toBe(false);
+    expect(res.features).toEqual([]);
+    res.vram.detach();
+  });
 });

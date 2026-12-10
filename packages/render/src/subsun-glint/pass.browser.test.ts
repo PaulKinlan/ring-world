@@ -157,6 +157,7 @@ describe('SubsunGlintPass (WebGPU browser, ?flags=subsun-glint)', () => {
       const rmA = await captureFrame(renderer);
       view.set({ timeS: 38.0 }, true);
       const rmB = await captureFrame(renderer);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(sumRgb(rmA.rgba).sum).toBeGreaterThan(6000);
       expect(diffPixels(rmA.rgba, rmB.rgba)).toBe(0);
       pass.setReducedMotion(false);

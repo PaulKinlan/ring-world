@@ -9,8 +9,8 @@
 // and strict `0`-draw / `0`-`writeBuffer` skips on inactive, night (`sunElevRad < 0.08`),
 // airless (`<= 0.02`), wrecked, barren-biome (`glacial-icecap-v1`, `salt-flats-v1`, or
 // `luminositySun < 0.25`), no-thermals, or zero-viewport.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating thermal-circling broad-winged raptors. */
@@ -62,6 +62,9 @@ export const THERMAL_EAGLES_MIN_LUMINOSITY_SUN = 0.25;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const THERMAL_EAGLES_FROZEN_TIME_S = 24.8;
 
+/** WCAG-calm HDR per-channel ceiling (`<= 0.46`). */
+export const THERMAL_EAGLES_HDR_CAP = 0.46;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
@@ -96,6 +99,8 @@ export interface ThermalEaglesPassStats {
   lastCacheHit: boolean;
   lastSkippedReason: ThermalEaglesSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable terrain height sampler `(ring, absS, u) -> signedHeightM`. */
@@ -137,22 +142,63 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * Returns the number of O'Neill Option B alternating `(land + window)` strip pairs for `ring`:
+ * explicit `bands >= 2` (even or odd) via `windowBandPairCount`, or `3` for defaulted capped
+ * `oneill-banded-v1` cylinders with omitted/non-finite `bands`; `0` for Option A (`bands <= 1`)
+ * or open rings.
+ */
+export function thermalEaglesOneillBandPairCount(ring: RingSpec): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const gen = (ring.generator ?? '').trim().toLowerCase();
+  if (gen === 'oneill-banded-v1' && (ring.bands === undefined || !Number.isFinite(ring.bands))) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  const f = floorMod(sNorm, 1);
+  return floorMod(f * pairs, 1) >= 0.5;
+}
+
+/**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
- * Handles both even (`bands: 6`) and odd (`bands: 3`) band counts cleanly via `windowBandPairCount`.
+ * a transparent O'Neill Option B glass window strip (`ends === 'caps'` with explicit `bands >= 2`
+ * or defaulted `oneill-banded-v1`).
  */
 export function isThermalEaglesInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  const pairs = windowBandPairCount(ring);
-  if (pairs <= 0) return false;
+  const pairs = thermalEaglesOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(absSM)) return false;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
   const sNorm = floorMod(absSM, C) / C;
   const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isWindowStripPhase(sNorm, pairs) ||
+    isWindowStripPhase(floorMod(sNorm - margin, 1), pairs) ||
+    isWindowStripPhase(floorMod(sNorm + margin, 1), pairs)
   );
+}
+
+/**
+ * Zero-allocation multi-tile wrapper around `isThermalEaglesInOneillWindow` accepting any
+ * `RingPos`-like `{ ts0, s }` coordinate.
+ */
+export function isThermalEaglesPosInOneillWindow(
+  ring: RingSpec,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = thermalEaglesOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
+  if (!Number.isFinite(rawAbsS)) return false;
+  return isThermalEaglesInOneillWindow(ring, rawAbsS);
 }
 
 /**
@@ -165,11 +211,13 @@ export function thermalEaglesStaticSkipReason(
   if (!enabled) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
   const airDensity = ring.atmosphere?.density ?? 1;
-  if (airDensity <= THERMAL_EAGLES_MIN_AIR_DENSITY) return 'airless';
-  const generatorId = ring.generator ?? '';
+  if (!Number.isFinite(airDensity) || airDensity <= THERMAL_EAGLES_MIN_AIR_DENSITY) {
+    return 'airless';
+  }
+  const generatorId = (ring.generator ?? '').trim().toLowerCase();
   if (BARREN_THERMAL_GENERATORS.has(generatorId)) return 'barren-biome';
   const lum = ring.star?.luminositySun ?? 1;
-  if (lum < THERMAL_EAGLES_MIN_LUMINOSITY_SUN) return 'barren-biome';
+  if (!Number.isFinite(lum) || lum < THERMAL_EAGLES_MIN_LUMINOSITY_SUN) return 'barren-biome';
   return 'none';
 }
 
@@ -296,7 +344,14 @@ export function packThermalEaglesInto(
   }
 
   const circumferenceM = ring.circumferenceM;
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU)
+  ) {
     return writeThermalEaglesResult(scratch.result, 0, false, 'no-thermals');
   }
 
@@ -306,8 +361,8 @@ export function packThermalEaglesInto(
   const camCellS = Math.floor(wrappedCamS / actualCellS);
   const camCellU = Math.floor(camU / THERMAL_EAGLES_CELL_M);
   const ringEnds = ring.ends ?? '';
-  const ringBands = ring.bands ?? 0;
-  const ringGen = ring.generator ?? '';
+  const ringBands = thermalEaglesOneillBandPairCount(ring);
+  const ringGen = (ring.generator ?? '').trim().toLowerCase();
   const ringCond = ring.condition ?? '';
 
   const cacheHit =
@@ -340,7 +395,7 @@ export function packThermalEaglesInto(
     const seedBig = (BigInt.asUintN(64, ring.seed) * 0x7f4a7c15f39cc061n) & MASK64;
     const probeStep = 20.0;
     const invTwoStep = 1 / (2 * probeStep);
-    const isThermalRich = THERMAL_RICH_GENERATORS.has(ring.generator ?? '');
+    const isThermalRich = THERMAL_RICH_GENERATORS.has(ringGen);
     const spawnThreshold = isThermalRich ? 0.68 : 0.48;
     const maxKettleSize = isThermalRich ? 3 : 2;
     const cylCeilingM =

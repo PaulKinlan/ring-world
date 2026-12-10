@@ -4,6 +4,11 @@ import type { RingSpec } from '@arcward/core';
 import { dhypot, dsqrt, fract } from '@arcward/detmath';
 import { MIN_ALPHA_RAD, TWO_PI } from './constants.ts';
 
+/** Returns true for non-null, non-array plain objects. */
+export function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
 /** Returns `value` if finite, otherwise `fallback`. */
 export function safeFinite(value: number, fallback = 0): number {
   return Number.isFinite(value) ? value : fallback;
@@ -59,6 +64,8 @@ export function writeLocalSunDir(
   vz: number,
   out: [number, number, number],
 ): void {
+  const safeVx = safeFinite(vx, 0);
+  const safeVz = safeFinite(vz, 0);
   const uOverR = safeFinite(u, 0) / safeRadiusM(radiusM);
   if (!Number.isFinite(uOverR)) {
     out[0] = 0;
@@ -69,12 +76,12 @@ export function writeLocalSunDir(
   const vy = -uOverR;
   const len =
     Math.abs(uOverR) > 1e100
-      ? dhypot(vy, dhypot(vx, vz))
-      : dsqrt(Math.max(1e-12, vx * vx + vy * vy + vz * vz));
+      ? dhypot(vy, dhypot(safeVx, safeVz))
+      : dsqrt(Math.max(1e-12, safeVx * safeVx + vy * vy + safeVz * safeVz));
   const invLen = 1 / len;
-  out[0] = vx === 0 ? 0 : vx * invLen + 0;
+  out[0] = safeVx === 0 ? 0 : safeVx * invLen + 0;
   out[1] = vy * invLen + 0;
-  out[2] = vz * invLen;
+  out[2] = safeVz === 0 ? 0 : safeVz * invLen + 0;
 }
 
 /** Wraps `x` into `[0, 1)` when finite; returns `0` for `NaN`/`±Infinity`. */

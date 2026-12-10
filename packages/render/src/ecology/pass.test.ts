@@ -31,6 +31,7 @@ import {
   isEcologyOnOneillWindow,
   packEcologyUniformsInto,
   seedToEcologyU32,
+  wrapEcologyAbsS,
 } from './types.ts';
 
 function stubWebGpuGlobals(): void {
@@ -763,5 +764,79 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(pass.usingF16).toBe(false);
     expect(codes.at(-1)).toBe(ECOLOGY_SHADER_WGSL);
     pass.destroy();
+  });
+
+  it('handles extreme ts0 Option B wrap, falls back f16->f32, uploads 0 bytes steady-state under reducedMotion, coalesces without ctx.encoder, and uses Metal-3 ordered WGSL guards', async () => {
+    const hugeExactMultiple = 5 * 2 ** 1018;
+    const circ = 320 * TILE_BASE_M;
+    expect(wrapEcologyAbsS({ ts0: hugeExactMultiple, s: 17.5, u: 0, h: 0 }, circ)).toBeCloseTo(
+      17.5,
+      6,
+    );
+    const optB = {
+      ...debugRing(),
+      circumferenceM: circ,
+      ends: 'caps',
+      generator: '  ONEILL-BANDED-V1 ',
+    } as unknown as RingSpec;
+    expect(ecologyOneillBandPairCount(optB)).toBe(3);
+    expect(
+      isEcologyOnOneillWindow(optB, { ts0: hugeExactMultiple, s: circ * 0.25, u: 0, h: 4 }),
+    ).toBe(true);
+
+    // f16 -> f32 pipeline compile fallback
+    const mock = makeMockDevice();
+    let compileAttempts = 0;
+    const f16FallbackDev = {
+      ...mock.device,
+      features: { has: (f: string) => f === 'shader-f16' },
+      createRenderPipelineAsync: vi.fn(async () => {
+        compileAttempts++;
+        if (compileAttempts === 1) throw new Error('simulated f16 compile rejection');
+        return {} as GPURenderPipeline;
+      }),
+    } as unknown as GPUDevice;
+
+    const pass = createEcologyPass() as EcologyPass;
+    pass.setReducedMotion(true);
+    await pass.init(f16FallbackDev, debugRing());
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    // Coalesced draw works without ctx.encoder and deduplicates steady-state uniform uploads under reducedMotion.
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        encoder: undefined as unknown as GPUCommandEncoder,
+        colorView: undefined as unknown as GPUTextureView,
+        timeS: 10,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: false,
+        },
+      }),
+    );
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(ECOLOGY_UNIFORM_BYTES);
+
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        encoder: undefined as unknown as GPUCommandEncoder,
+        colorView: undefined as unknown as GPUTextureView,
+        timeS: 99,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: false,
+        },
+      }),
+    );
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    expect(ECOLOGY_SHADER_WGSL).toContain('if (!(gain > 0.002) || !(gain <= 1e20))');
+    expect(ECOLOGY_SHADER_WGSL).toContain('(c32 >= vec3<f32>(0.0)) & (c32 <= vec3<f32>(1e20))');
+    expect(ECOLOGY_SHADER_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
   });
 });

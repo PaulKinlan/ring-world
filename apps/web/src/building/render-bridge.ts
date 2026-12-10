@@ -54,7 +54,23 @@ export interface BuildingRenderSender {
   close(): void;
 }
 
+const MAX_BUILDING_RING_KEY_CHARS = 256;
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from render-worker bridge dispatch.
+  }
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_BUILDING_RING_KEY_CHARS;
+}
+
 const takesBuildingBatch = (pass: RenderPass): pass is RenderPass & BuildingPassTaker =>
+  pass !== null &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<BuildingPassTaker>).setBuildingBatch === 'function';
 
 /** Type guard identifying private pre/post-init `building` `MessagePort` handoff messages. */
@@ -127,14 +143,16 @@ function isValidBatchPayload(raw: unknown): raw is BuildingRenderBatchPayload {
 
 /** Creates a main-thread sender streaming sliced `ArrayBuffer` transfers to the render worker. */
 export function createBuildingRenderSender(port: MessagePort): BuildingRenderSender {
-  let closed = false;
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
+  let closed = !safePort;
   const post = (payload: BuildingRenderPortPayload, transfer?: Transferable[]): void => {
-    if (closed) return;
+    if (closed || !safePort) return;
     try {
       if (transfer && transfer.length > 0) {
-        port.postMessage(payload, transfer);
+        safePort.postMessage(payload, transfer);
       } else {
-        port.postMessage(payload);
+        safePort.postMessage(payload);
       }
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
@@ -143,19 +161,46 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
 
   return {
     send(snapshot: BuildingStateSnapshot | null, reducedMotion = false): void {
-      if (!snapshot?.active || snapshot.count <= 0) {
-        post(
-          snapshot?.ringKey !== undefined
-            ? { type: 'clear', ringKey: snapshot.ringKey }
-            : { type: 'clear' },
-        );
+      const rk = isValidRingKey(snapshot?.ringKey) ? snapshot.ringKey : undefined;
+      if (
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        !snapshot.active ||
+        typeof snapshot.count !== 'number' ||
+        !Number.isFinite(snapshot.count) ||
+        snapshot.count <= 0 ||
+        !rk
+      ) {
+        post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
         return;
       }
 
       const src = snapshot.parts;
+      if (
+        !src ||
+        typeof src !== 'object' ||
+        typeof src.count !== 'number' ||
+        !Number.isFinite(src.count) ||
+        !ArrayBuffer.isView(src.ts0) ||
+        !ArrayBuffer.isView(src.s) ||
+        !ArrayBuffer.isView(src.u) ||
+        !ArrayBuffer.isView(src.h) ||
+        !ArrayBuffer.isView(src.yawRad) ||
+        !ArrayBuffer.isView(src.partKindId) ||
+        !ArrayBuffer.isView(src.scaleX) ||
+        !ArrayBuffer.isView(src.scaleY) ||
+        !ArrayBuffer.isView(src.scaleZ) ||
+        !ArrayBuffer.isView(src.enclosed) ||
+        !ArrayBuffer.isView(src.patina) ||
+        !ArrayBuffer.isView(src.seed)
+      ) {
+        post({ type: 'clear', ringKey: rk });
+        return;
+      }
       const count = Math.min(
-        snapshot.count,
-        src.count,
+        MAX_RENDER_BATCH_PARTS,
+        Math.floor(snapshot.count),
+        Math.floor(src.count),
         src.ts0.length,
         src.s.length,
         src.u.length,
@@ -170,7 +215,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
         src.seed.length,
       );
       if (count <= 0) {
-        post({ type: 'clear', ringKey: snapshot.ringKey });
+        post({ type: 'clear', ringKey: rk });
         return;
       }
 
@@ -190,7 +235,7 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
 
       const batch: BuildingRenderBatchPayload = {
         count,
-        ringKey: snapshot.ringKey,
+        ringKey: rk,
         ts0,
         s,
         u,
@@ -218,16 +263,20 @@ export function createBuildingRenderSender(port: MessagePort): BuildingRenderSen
         patina.buffer,
         seed.buffer,
       ];
-      post({ type: 'setBatch', ringKey: snapshot.ringKey, reducedMotion, batch }, transfer);
+      post(
+        { type: 'setBatch', ringKey: rk, reducedMotion: Boolean(reducedMotion), batch },
+        transfer,
+      );
     },
     clear(rk?: RingKey): void {
+      if (rk !== undefined && !isValidRingKey(rk)) return;
       post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -243,6 +292,8 @@ export function attachBuildingRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestState: {
@@ -260,7 +311,7 @@ export function attachBuildingRenderBridge(
         taker.setReducedMotion?.(reducedMotion);
         taker.setBuildingBatch(batch);
       } catch (err) {
-        obs.error(err, { kind: 'render.building.set' });
+        safeObsError(err, { kind: 'render.building.set' });
       }
     }
   };
@@ -281,7 +332,7 @@ export function attachBuildingRenderBridge(
     }
     if (data.type === 'clear') {
       const rk = Object.hasOwn(data, 'ringKey') ? data.ringKey : undefined;
-      if (rk !== undefined && typeof rk !== 'string') return;
+      if (rk !== undefined && !isValidRingKey(rk)) return;
       if (rk === undefined || latestState?.ringKey === rk) {
         latestState = null;
       }
@@ -294,9 +345,7 @@ export function attachBuildingRenderBridge(
       data.type === 'setBatch' &&
       Object.hasOwn(data, 'ringKey') &&
       Object.hasOwn(data, 'batch') &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      data.ringKey.length <= 256 &&
+      isValidRingKey(data.ringKey) &&
       isValidBatchPayload(data.batch)
     ) {
       const reduced = Object.hasOwn(data, 'reducedMotion') ? Boolean(data.reducedMotion) : false;
@@ -319,7 +368,11 @@ export function attachBuildingRenderBridge(
   const bindPort = (port: MessagePort): void => {
     if (activePort === port) return;
     if (activePort) {
-      activePort.removeEventListener('message', onPortMessage);
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore stale listener removal errors.
+      }
       try {
         activePort.close();
       } catch {
@@ -327,18 +380,30 @@ export function attachBuildingRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore port attachment errors on closed or stubbed ports.
+    }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isBuildingRenderPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isBuildingRenderPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Isolate worker-scope registration failures.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeHooks.onInit?.(init);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.building.onInit' });
+      }
     },
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
@@ -348,13 +413,21 @@ export function attachBuildingRenderBridge(
         latestState = null;
         pushToTakers(null, false);
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeHooks.onRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.building.onRing' });
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       activeRingKey = safeRingKey(ring);
       takers = Array.isArray(passes) ? passes.filter(takesBuildingBatch) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeHooks.onPasses?.(passes, ring);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.building.onPasses' });
+      }
     },
   };
 }

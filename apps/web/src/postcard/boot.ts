@@ -1,9 +1,9 @@
 // Wires the lazy postcard overlay to the running Arcward app instance (`?flags=postcard`, #251).
-import { absS, type RingPos } from '@arcward/core';
+import type { RingPos } from '@arcward/core';
 import { dayFractionAt } from '@arcward/light';
 import type { App } from '../app.ts';
 import { addressFromView } from '../world.ts';
-import { resolvePostcardOptionBStripLabel } from './compose.ts';
+import { resolvePostcardOptionBStripLabel, wrapPostcardAbsS } from './compose.ts';
 import { mountPostcardOverlay } from './overlay.ts';
 import { createWorkerFrameCapture } from './worker-capture.ts';
 
@@ -11,6 +11,11 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     !!pos &&
     typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    Object.hasOwn(pos, 'ts0') &&
+    Object.hasOwn(pos, 's') &&
+    Object.hasOwn(pos, 'u') &&
+    Object.hasOwn(pos, 'h') &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -48,6 +53,11 @@ export function attachPostcardCapture(app: App): () => void {
     if (
       stopped ||
       !m ||
+      typeof m !== 'object' ||
+      Array.isArray(m) ||
+      !Object.hasOwn(m, 'pos') ||
+      !Object.hasOwn(m, 'look') ||
+      !Object.hasOwn(m, 'timeS') ||
       !isFinitePos(m.pos) ||
       !isFiniteLook(m.look) ||
       !Number.isFinite(m.timeS)
@@ -70,7 +80,7 @@ export function attachPostcardCapture(app: App): () => void {
           fallbackOnProviderError: true,
         }
       : {}),
-    onExitPointerLock: () => app.exitPointerLock(),
+    onExitPointerLock: () => safeCall(() => app.exitPointerLock?.()),
     readCaptionInput: () => {
       const origin = location.origin;
       const spec = app.spec;
@@ -81,7 +91,12 @@ export function attachPostcardCapture(app: App): () => void {
         typeof (spec as { generator?: unknown }).generator === 'string'
           ? ((spec as { generator?: string }).generator as string)
           : undefined;
-      const live = app.readLiveView();
+      let live: ReturnType<App['readLiveView']> | undefined;
+      try {
+        live = app.readLiveView?.();
+      } catch {
+        live = undefined;
+      }
       if (live && isFinitePos(live.pos) && isFiniteLook(live.look) && lastView) {
         const view = {
           pos: live.pos,
@@ -94,7 +109,11 @@ export function attachPostcardCapture(app: App): () => void {
           ringClass: spec.ringClass,
           ...(specGen ? { generator: specGen } : {}),
           ...(optionBStrip ? { optionBStrip } : {}),
-          dayFraction: dayFractionAt(spec, absS(view.pos), view.timeS),
+          dayFraction: dayFractionAt(
+            spec,
+            wrapPostcardAbsS(view.pos, spec.circumferenceM),
+            view.timeS,
+          ),
           origin,
         };
       }
@@ -105,7 +124,11 @@ export function attachPostcardCapture(app: App): () => void {
           ringClass: spec.ringClass,
           ...(specGen ? { generator: specGen } : {}),
           ...(optionBStrip ? { optionBStrip } : {}),
-          dayFraction: dayFractionAt(spec, absS(lastView.pos), lastView.timeS),
+          dayFraction: dayFractionAt(
+            spec,
+            wrapPostcardAbsS(lastView.pos, spec.circumferenceM),
+            lastView.timeS,
+          ),
           origin,
         };
       }

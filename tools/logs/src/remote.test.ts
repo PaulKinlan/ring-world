@@ -258,5 +258,41 @@ describe('runRemote', () => {
     );
     expect(nestedMsg).not.toContain('-and-much-longer-secret');
     expect(nestedMsg).not.toContain('nested');
+
+    // Access 403/3xx and oversized responses cancel the response body stream cleanly.
+    let cancelled403 = false;
+    await expect(
+      runRemote(args('errors', '--remote'), env, async () => {
+        const s = new ReadableStream({
+          start(c) {
+            c.enqueue(new Uint8Array(8));
+          },
+          cancel() {
+            cancelled403 = true;
+          },
+        });
+        return new Response(s, { status: 403 });
+      }),
+    ).rejects.toThrow(RemoteError);
+    expect(cancelled403).toBe(true);
+
+    let cancelledBig = false;
+    await expect(
+      runRemote(args('errors', '--remote'), env, async () => {
+        const s = new ReadableStream({
+          pull(c) {
+            c.enqueue(new Uint8Array(64));
+          },
+          cancel() {
+            cancelledBig = true;
+          },
+        });
+        return new Response(s, {
+          status: 200,
+          headers: { 'Content-Length': String(20 * 1024 * 1024) },
+        });
+      }),
+    ).rejects.toThrow(/exceeds/i);
+    expect(cancelledBig).toBe(true);
   });
 });

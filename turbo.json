@@ -30,7 +30,8 @@
     "test": {
       "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
       "outputs": [],
-      "dependsOn": ["transit"]
+      "dependsOn": ["transit"],
+      "env": ["ARCWARD_NODE_ONLY"]
     },
     "golden:update": {
       "cache": false

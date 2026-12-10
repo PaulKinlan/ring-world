@@ -85,12 +85,45 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
 /** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
 export function wrapSurveyCalloutAbsS(
-  pos: Pick<RingPos, 'ts0' | 's'>,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   circumferenceM: number,
 ): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
   const s = Number.isFinite(pos.s) ? pos.s : 0;
   const raw = ts0 * TILE_BASE_M + s;
@@ -98,12 +131,11 @@ export function wrapSurveyCalloutAbsS(
     const w = floorMod(raw, circumferenceM);
     return w === 0 ? 0 : w;
   }
-  const tilesAround = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
-  const wrappedTs0 = floorMod(ts0, tilesAround);
-  const wrappedS = floorMod(s, circumferenceM);
-  const w = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
-  return w === 0 ? 0 : w;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+  const sPart = s % circumferenceM;
+  const w = floorMod(tsPart + sPart, circumferenceM);
+  return !Number.isFinite(w) || w === 0 ? 0 : w;
 }
 
 function safeSurveyDeltaS(a: RingPos, b: RingPos, circ: number): number {
@@ -146,19 +178,19 @@ export function shouldIgnoreSurveyCalloutsHotkey(e: KeyboardEvent, doc: Document
   if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  let pathTarget: EventTarget | null = null;
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (isEditableTarget(node)) return true;
+        }
+      }
     } catch {
-      pathTarget = null;
+      // Ignore composedPath errors on synthetic events.
     }
   }
-  if (
-    isEditableTarget(pathTarget) ||
-    isEditableTarget(e.target) ||
-    isEditableTarget(doc.activeElement)
-  ) {
+  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) {
     return true;
   }
   if (typeof doc.querySelector === 'function') {
@@ -197,8 +229,10 @@ export function attachSurveyCallouts(
   app: Pick<App, 'spec' | 'sim' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachSurveyCalloutsOptions = {},
 ): SurveyCalloutsController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachSurveyCalloutsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
 
   const safeApp = app && typeof app === 'object' && !Array.isArray(app) ? app : null;
   let spec: RingSpec | undefined = safeApp?.spec;

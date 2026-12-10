@@ -4,6 +4,19 @@ import { join, relative } from 'node:path';
 
 const GROUPS: readonly string[] = ['packages', 'apps', 'tools'];
 
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += raw[i];
+    } else if (code === 0x0a || code === 0x0d || code === 0x09) {
+      out += ' ';
+    }
+  }
+  return out.replace(/ {2,}/g, ' ').trim();
+}
+
 export interface NewPackageOptions {
   root: string;
   name: string; // folder name, kebab-case
@@ -21,17 +34,19 @@ export interface ParsedCliArgs {
 
 /** Parses `pnpm new:package <name> --layer N [--group packages|apps|tools] [--purpose "..."]`. */
 export function parseNewPackageArgs(argv: readonly string[]): ParsedCliArgs {
+  const safeArgv = Array.isArray(argv) ? argv : [];
   let name: string | undefined;
   let layerRaw: string | undefined;
   let group: 'packages' | 'apps' | 'tools' = 'packages';
   let purpose: string | undefined;
 
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] as string;
+  for (let i = 0; i < safeArgv.length; i++) {
+    const arg = safeArgv[i];
+    if (typeof arg !== 'string') continue;
     if (arg === '--') continue;
     if (arg === '--layer' || arg === '--group' || arg === '--purpose') {
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith('--')) {
+      const next = safeArgv[i + 1];
+      if (typeof next !== 'string' || next.startsWith('--')) {
         throw new Error(`${arg} needs a value`);
       }
       i++;
@@ -67,7 +82,15 @@ export function parseNewPackageArgs(argv: readonly string[]): ParsedCliArgs {
 }
 
 export function newPackage(o: NewPackageOptions): string {
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(o.name)) throw new Error('name must be kebab-case');
+  if (!o || typeof o !== 'object' || Array.isArray(o)) {
+    throw new Error('options must be an object');
+  }
+  if (typeof o.root !== 'string' || o.root.trim().length === 0 || o.root.includes('\0')) {
+    throw new Error('root must be a non-empty path');
+  }
+  if (typeof o.name !== 'string' || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(o.name)) {
+    throw new Error('name must be kebab-case');
+  }
   if (!Number.isSafeInteger(o.layer) || o.layer < 0)
     throw new Error('layer must be a whole number');
   const group = o.group ?? 'packages';
@@ -78,22 +101,33 @@ export function newPackage(o: NewPackageOptions): string {
   for (const g of GROUPS) {
     const groupDir = join(o.root, g);
     if (!existsSync(groupDir)) continue;
-    for (const entry of readdirSync(groupDir)) {
-      const manifest = join(groupDir, entry, 'package.json');
+    for (const entry of readdirSync(groupDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const manifest = join(groupDir, entry.name, 'package.json');
       if (!existsSync(manifest)) continue;
       let other: string | undefined;
       try {
-        other = (JSON.parse(readFileSync(manifest, 'utf8')) as { name?: string }).name;
+        const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
+        if (
+          typeof parsed === 'object' &&
+          parsed !== null &&
+          !Array.isArray(parsed) &&
+          Object.hasOwn(parsed, 'name') &&
+          typeof (parsed as Record<string, unknown>).name === 'string'
+        ) {
+          other = (parsed as Record<string, unknown>).name as string;
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         throw new Error(`invalid JSON in ${relative(o.root, manifest)}: ${msg}`, { cause: err });
       }
-      if (other === pkgName) throw new Error(`${pkgName} already exists in ${g}/${entry}`);
+      if (other === pkgName) throw new Error(`${pkgName} already exists in ${g}/${entry.name}`);
     }
   }
-  const rawPurpose = o.purpose ?? 'TODO: one sentence on what this package is for.';
+  const rawPurpose =
+    typeof o.purpose === 'string' ? o.purpose : 'TODO: one sentence on what this package is for.';
   const purpose =
-    rawPurpose.replace(/[\r\n]+/g, ' ').trim() || 'TODO: one sentence on what this package is for.';
+    stripControlChars(rawPurpose) || 'TODO: one sentence on what this package is for.';
   mkdirSync(join(dir, 'src'), { recursive: true });
   const pkg = {
     name: pkgName,

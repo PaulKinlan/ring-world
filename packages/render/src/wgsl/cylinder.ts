@@ -6,6 +6,9 @@ export const CYLINDER_MATH_WGSL = /* wgsl */ `
 // sin(x) / x without catastrophic cancellation near 0 (exact to f32 precision everywhere).
 fn sincSafe(x: f32) -> f32 {
   let ax = abs(x);
+  if (!(ax >= 0.0) || !(ax <= 1e20)) {
+    return 1.0;
+  }
   if (ax < 1e-2) {
     let x2 = x * x;
     return 1.0 - x2 * (1.0 / 6.0 - x2 / 120.0);
@@ -19,7 +22,7 @@ fn sincSafe(x: f32) -> f32 {
 //   Z = (R - camH) - (R - h) * cos(theta)
 //     = (h - camH) + ds * sinc(theta/2) * sin(theta/2) - 2 * h * sin^2(theta/2)
 fn cylinderCamRelPos(ds: f32, du: f32, h: f32, camH: f32, radiusM: f32) -> vec3<f32> {
-  let R = max(1000.0, radiusM);
+  let R = select(1000.0, max(1000.0, radiusM), (radiusM >= 1000.0) && (radiusM <= 1e20));
   let theta = ds / R;
   let halfTheta = 0.5 * theta;
   let s1 = sincSafe(theta);
@@ -36,7 +39,7 @@ fn cylinderCamRelPos(ds: f32, du: f32, h: f32, camH: f32, radiusM: f32) -> vec3<
 // Rotates a local tangent-frame normal (+x = +s, +y = +u, +z = +h) by arc angle ds / R
 // into the camera's local frame.
 fn cylinderRotateNormal(localN: vec3<f32>, ds: f32, radiusM: f32) -> vec3<f32> {
-  let R = max(1000.0, radiusM);
+  let R = select(1000.0, max(1000.0, radiusM), (radiusM >= 1000.0) && (radiusM <= 1e20));
   let theta = ds / R;
   let halfTheta = 0.5 * theta;
   let sinTheta = theta * sincSafe(theta);
@@ -52,6 +55,7 @@ fn cylinderRotateNormal(localN: vec3<f32>, ds: f32, radiusM: f32) -> vec3<f32> {
 
 /** Pure TypeScript mirror of `sincSafe` in `CYLINDER_MATH_WGSL`. */
 export function sincSafe(x: number): number {
+  if (!Number.isFinite(x)) return 1;
   const ax = Math.abs(x);
   if (ax < 1e-2) {
     const x2 = x * x;
@@ -68,7 +72,7 @@ export function cylinderCamRelPos(
   camH: number,
   radiusM: number,
 ): [number, number, number] {
-  const R = Math.max(1000, radiusM);
+  const R = Number.isFinite(radiusM) ? Math.max(1000, radiusM) : 1000;
   const theta = ds / R;
   const halfTheta = 0.5 * theta;
   const s1 = sincSafe(theta);
@@ -86,7 +90,7 @@ export function cylinderRotateNormal(
   ds: number,
   radiusM: number,
 ): [number, number, number] {
-  const R = Math.max(1000, radiusM);
+  const R = Number.isFinite(radiusM) ? Math.max(1000, radiusM) : 1000;
   const theta = ds / R;
   const halfTheta = 0.5 * theta;
   const sinTheta = theta * sincSafe(theta);

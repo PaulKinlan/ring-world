@@ -6,6 +6,7 @@ import createSunGlitterPass, {
   buildSunGlitterShaderWgsl,
   flag,
   SUN_GLITTER_PASS_ORDER,
+  SUN_GLITTER_SHADER_F16_WGSL,
   SUN_GLITTER_SHADER_WGSL,
   SunGlitterPass,
 } from './pass.ts';
@@ -18,6 +19,7 @@ import {
   SUN_GLITTER_MAX_HDR_CAP,
   type SunGlitterHeightSampler,
   type SunGlitterSkipReason,
+  wrapSunGlitterAbsS,
 } from './placement.ts';
 
 function makeView(overrides: Partial<FrameContext['view']> = {}): FrameContext['view'] {
@@ -43,12 +45,19 @@ function makeView(overrides: Partial<FrameContext['view']> = {}): FrameContext['
   };
 }
 
-function makeMockDevice(hasF16 = true) {
+function makeMockDevice(hasF16 = true, failF16Compile = false) {
   const writeBuffer = vi.fn();
   const createBindGroup = vi.fn(() => ({ label: 'bg' }) as unknown as GPUBindGroup);
-  const createShaderModule = vi.fn(
-    ({ code }: { code: string }) => ({ code }) as unknown as GPUShaderModule,
-  );
+  const createShaderModule = vi.fn(({ code }: { code: string }) => {
+    if (failF16Compile && code.includes('enable f16;')) {
+      throw new Error('simulated f16 compile failure');
+    }
+    return { code } as unknown as GPUShaderModule;
+  });
+  const createRenderPipeline = vi.fn((desc: GPURenderPipelineDescriptor) => ({
+    label: desc.label,
+    depthStencil: desc.depthStencil,
+  }));
   const createRenderPipelineAsync = vi.fn(async (desc: GPURenderPipelineDescriptor) => ({
     label: desc.label,
     depthStencil: desc.depthStencil,
@@ -60,6 +69,7 @@ function makeMockDevice(hasF16 = true) {
     createShaderModule,
     createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
     createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+    createRenderPipeline,
     createRenderPipelineAsync,
     createBuffer,
     createBindGroup,
@@ -156,11 +166,15 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
     const f32Wgsl = buildSunGlitterShaderWgsl(false);
     const f16Wgsl = buildSunGlitterShaderWgsl(true);
     expect(SUN_GLITTER_SHADER_WGSL).toBe(f32Wgsl);
+    expect(SUN_GLITTER_SHADER_F16_WGSL).toBe(f16Wgsl);
     expect(f16Wgsl).toContain('enable f16;');
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('cylinderCamRelPos(');
+    expect(f32Wgsl).toContain('fn clampSunGlitterHdr(');
     expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
     expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+    expect(f32Wgsl).not.toMatch(/\bdiscard\s*;/);
+    expect(f32Wgsl).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
   });
 
   it('enforces ocean-only bathymetry, warm cache, away-from-sun/night/vacuum/wrecked skips, reducedMotion, and Option B window exclusion', () => {
@@ -389,6 +403,30 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
     );
     expect(onLand.skip).toBe(false);
     expect(onLand.patchCount).toBeGreaterThan(10);
+
+    // 7. Overflow-safe wrapSunGlitterAbsS at ts0 = 1e305 + trimmed lowercase 'wrecked' + defaulted Option B.
+    const wrappedHuge = wrapSunGlitterAbsS({ ts0: 1e305, s: 123.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapSunGlitterAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+    expect(
+      computeSunGlitterStrength(
+        { ...ring, condition: ' WRECKED ' as RingSpec['condition'] },
+        1,
+        0.2,
+      ),
+    ).toBe(0);
+    expect(
+      isSunGlitterInOneillWindow(
+        {
+          ...oneillBanded,
+          bands: undefined,
+          generator: ' Oneill-Banded-V1 ' as RingSpec['generator'],
+        },
+        windowCenterS,
+      ),
+    ).toBe(true);
   });
 
   it('coalesces into depth-attached sharedColorPass with HiFi-TAA internal viewport and falls back cleanly when depthless', async () => {
@@ -418,7 +456,19 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
     expect(co.sharedSetScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
     expect(co.beginRenderPass).not.toHaveBeenCalled();
 
-    // 2. Depthless sharedColorPass falls back to standalone depthReadOnly render pass.
+    // 2. Steady-state reducedMotion skips both uniform & instance GPU uploads (0 bytes).
+    pass.setReducedMotion(true);
+    const rm1 = makeFrameCtx(makeView(), { timeS: 10, sharedMode: 'has-depth' });
+    pass.encode(rm1.ctx);
+    writeBuffer.mockClear();
+    const rm2 = makeFrameCtx(makeView(), { timeS: 80, sharedMode: 'has-depth' });
+    pass.encode(rm2.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    pass.setReducedMotion(false);
+
+    // 3. Depthless sharedColorPass falls back to standalone depthReadOnly render pass.
     const dl = makeFrameCtx(makeView(), { sharedMode: 'depthless' });
     pass.encode(dl.ctx);
     expect(pass.lastDrawCalls).toBe(1);
@@ -427,17 +477,26 @@ describe('SunGlitterPass (?flags=sun-glitter)', () => {
     expect(dl.beginRenderPass).toHaveBeenCalledTimes(1);
     expect(dl.draw).toHaveBeenCalledWith(6, pass.lastPatchCount);
 
-    // 3. Inactive fast-skip executes 0 writes and 0 draws.
+    // 4. Inactive fast-skip executes 0 writes and 0 draws.
     writeBuffer.mockClear();
     pass.setActive(false);
     const off = makeFrameCtx(makeView(), { sharedMode: 'has-depth' });
     pass.encode(off.ctx);
     expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(pass.lastSkipReason).toBe('inactive');
     expect(writeBuffer).not.toHaveBeenCalled();
 
+    // 5. shader-f16 -> f32 compile fallback degrades cleanly.
+    const fallbackMock = makeMockDevice(true, true);
+    const fallbackPass = new SunGlitterPass({ heightSampler: () => -20 });
+    await fallbackPass.init(fallbackMock.device, ring);
+    expect(fallbackPass.usedF16).toBe(false);
+    fallbackPass.destroy();
+
     pass.destroy();
     expect(pass.usedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 
   it('supports sync createRenderPipeline fallback, guards standalone targets before writeBuffer, applies 5-arg standalone viewport, and skips after destroy()', async () => {

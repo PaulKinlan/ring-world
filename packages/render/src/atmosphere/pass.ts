@@ -10,10 +10,13 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   PASS_ORDER,
   type RenderPass,
   type RenderPassFactory,
+  type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto, lightUniforms, lightWgsl } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -199,7 +202,45 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 export interface AtmospherePassStats {
   lutRebuilds: number;
   lastEncodeCpuMs: number;
+  lastUploadedBytes: number;
   enabled: boolean;
+}
+
+/**
+ * Overflow-safe along-ring arc coordinate wrapped into `[0, circ)` using `TILE_BASE_M` modular
+ * arithmetic so extreme tile indices (`ts0 = 5 * 2 ** 1018`) stay exact without `absS` overflow.
+ */
+export function wrapAtmosAbsS(pos: Readonly<Pick<RingPos, 'ts0' | 's'>>, circ: number): number {
+  if (
+    !(circ > 0) ||
+    !Number.isFinite(circ) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return 0;
+  }
+  const tilesPerCirc = circ / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
+    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
+    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+  }
+  const direct = absS(pos as RingPos);
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+  }
+  const reducedTiles = floorMod(pos.ts0, circ);
+  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+}
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
 }
 
 function finiteOr(v: number, fallback = 0): number {
@@ -247,6 +288,7 @@ export class AtmospherePass implements RenderPass {
   #blendedWarmth = Number.NaN;
   #lutRebuilds = 0;
   #lastEncodeCpuMs = 0;
+  #lastUploadedBytes = 0;
   #enabled = true;
   #useShaderF16 = false;
 
@@ -255,6 +297,13 @@ export class AtmospherePass implements RenderPass {
   readonly #lutUniformData = new Float32Array(LUT_UNIFORM_FLOATS);
   readonly #blendUniformData = new Float32Array(4);
   readonly #uniformData = new Float32Array(ATMOS_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(
+    this.#uniformData.buffer,
+    this.#uniformData.byteOffset,
+    this.#uniformData.length,
+  );
+  readonly #uploadedUniformWords = new Uint32Array(ATMOS_UNIFORM_FLOATS);
+  #uploadedUniformValid = false;
   readonly #fallbackLight = new Float32Array(16);
   readonly #localLight = createLightSample();
 
@@ -322,6 +371,7 @@ export class AtmospherePass implements RenderPass {
     return {
       lutRebuilds: this.#lutRebuilds,
       lastEncodeCpuMs: this.#lastEncodeCpuMs,
+      lastUploadedBytes: this.#lastUploadedBytes,
       enabled: this.#enabled,
     };
   }
@@ -412,11 +462,7 @@ export class AtmospherePass implements RenderPass {
         label: 'atmosphere scatter blend',
         code: SCATTER_BLEND_WGSL,
       });
-      const useShaderF16 = Boolean(device.features?.has('shader-f16'));
-      const module = device.createShaderModule({
-        label: 'atmosphere',
-        code: useShaderF16 ? ATMOS_SHADER_F16_WGSL : ATMOS_SHADER_WGSL,
-      });
+      const wantsF16 = Boolean(device.features?.has('shader-f16'));
 
       const lutPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [lutLayout] });
       const blendPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [blendLayout] });
@@ -427,34 +473,53 @@ export class AtmospherePass implements RenderPass {
           ? device.createRenderPipelineAsync(desc)
           : Promise.resolve(device.createRenderPipeline(desc));
 
-      const [lutPipeline, blendPipeline, ...compiled] = await Promise.all([
-        compilePipeline({
-          label: 'atmosphere lut',
-          layout: lutPipelineLayout,
-          vertex: { module: lutModule, entryPoint: 'vs' },
-          fragment: {
-            module: lutModule,
-            entryPoint: 'fs',
-            targets: [{ format: LUT_FORMAT }, { format: LUT_FORMAT }, { format: LUT_FORMAT }],
-          },
-          primitive: { topology: 'triangle-list' },
-        }),
-        compilePipeline({
-          label: 'atmosphere scatter blend',
-          layout: blendPipelineLayout,
-          vertex: { module: blendModule, entryPoint: 'vs' },
-          fragment: {
-            module: blendModule,
-            entryPoint: 'fs',
-            targets: [{ format: LUT_FORMAT }],
-          },
-          primitive: { topology: 'triangle-list' },
-        }),
-        ...PRECOMPILED_ATMOS_KEYS.map((key) =>
-          compilePipeline(this.#pipelineDescriptor(module, pipelineLayout, key)),
-        ),
-      ]);
-      if (this.#initToken !== token) return;
+      const compileAll = async (f16: boolean) => {
+        const screenModule = device.createShaderModule({
+          label: f16 ? 'atmosphere.f16' : 'atmosphere',
+          code: f16 ? ATMOS_SHADER_F16_WGSL : ATMOS_SHADER_WGSL,
+        });
+        return Promise.all([
+          compilePipeline({
+            label: 'atmosphere lut',
+            layout: lutPipelineLayout,
+            vertex: { module: lutModule, entryPoint: 'vs' },
+            fragment: {
+              module: lutModule,
+              entryPoint: 'fs',
+              targets: [{ format: LUT_FORMAT }, { format: LUT_FORMAT }, { format: LUT_FORMAT }],
+            },
+            primitive: { topology: 'triangle-list' },
+          }),
+          compilePipeline({
+            label: 'atmosphere scatter blend',
+            layout: blendPipelineLayout,
+            vertex: { module: blendModule, entryPoint: 'vs' },
+            fragment: {
+              module: blendModule,
+              entryPoint: 'fs',
+              targets: [{ format: LUT_FORMAT }],
+            },
+            primitive: { topology: 'triangle-list' },
+          }),
+          ...PRECOMPILED_ATMOS_KEYS.map((key) =>
+            compilePipeline(this.#pipelineDescriptor(screenModule, pipelineLayout, key)),
+          ),
+        ]);
+      };
+
+      let useShaderF16 = wantsF16;
+      let allPipelines: GPURenderPipeline[];
+      try {
+        allPipelines = await compileAll(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#initToken !== token) {
+          throw err;
+        }
+        useShaderF16 = false;
+        allPipelines = await compileAll(false);
+      }
+      const [lutPipeline, blendPipeline, ...compiled] = allPipelines;
+      if (this.#initToken !== token || !lutPipeline || !blendPipeline) return;
 
       // 2. Allocate LUT textures (256x64 rgba16float x 4 = 512 KB VRAM), uniform buffers,
       //    sampler, and static bind groups only after #initToken is confirmed live.
@@ -557,6 +622,8 @@ export class AtmospherePass implements RenderPass {
         if (key !== undefined && pipeline) this.#pipelines[key] = pipeline;
       }
       this.#pipelinesReady = true;
+      this.#uploadedUniformValid = false;
+      this.#lastUploadedBytes = 0;
       // Ownership transferred to `this`; null local handles so catch doesn't double-destroy.
       transmittanceTex = null;
       dayScatterTex = null;
@@ -680,6 +747,7 @@ export class AtmospherePass implements RenderPass {
     ld[6] = s2;
     ld[7] = 0;
     device.queue.writeBuffer(lutParamsBuffer, 0, ld.buffer, ld.byteOffset, LUT_UNIFORM_BYTES);
+    this.#lastUploadedBytes += LUT_UNIFORM_BYTES;
 
     let pass: GPURenderPassEncoder | null = null;
     try {
@@ -706,284 +774,331 @@ export class AtmospherePass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     const t0 = performance.now();
-    if (!this.#enabled) {
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
-    }
+    this.#lastUploadedBytes = 0;
+    try {
+      if (!this.#enabled) return;
 
-    const device = this.#device;
-    const layout = this.#layout;
-    const paramsBuffer = this.#paramsBuffer;
-    const sampler = this.#sampler;
-    const dView = this.#dayScatterView;
-    const bView = this.#blendedScatterView;
-    const blendPipeline = this.#blendPipeline;
-    const blendBindGroup = this.#blendBindGroup;
-    const blendParamsBuffer = this.#blendParamsBuffer;
-    if (
-      !device ||
-      !this.#pipelinesReady ||
-      !layout ||
-      !paramsBuffer ||
-      !sampler ||
-      !dView ||
-      !bView ||
-      !blendPipeline ||
-      !blendBindGroup ||
-      !blendParamsBuffer
-    ) {
-      return;
-    }
-
-    const ring = ctx.ring;
-    const R = ring.radiusM;
-    const widthM = ring.widthM;
-    const circumferenceM = ring.circumferenceM;
-    const verticalTau = finiteNonNeg(skyVerticalTau(ring));
-    const airThicknessM = finiteNonNeg(ringAirThicknessM(ring));
-    if (
-      !Number.isFinite(R) ||
-      R <= 0 ||
-      !Number.isFinite(widthM) ||
-      widthM <= 0 ||
-      !Number.isFinite(circumferenceM) ||
-      circumferenceM <= 0 ||
-      Math.fround(verticalTau) <= 0 ||
-      Math.fround(airThicknessM) <= 0
-    ) {
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
-    }
-
-    // Rebuild precomputed Hillaire LUTs only when ring atmosphere or star colour changes
-    // (after confirming the ring has a valid non-vacuum atmosphere). Track whether any sub-pass
-    // ran on `ctx.encoder` since `ColorPassCoalescer` flushes an open `sharedColorPass` on any
-    // intervening `beginRenderPass`.
-    let ranSubPass = this.#rebuildLutsIfNeeded(device, ctx.encoder, ring);
-
-    // Float64 camera & slab ratios on CPU (precision rule 5, zero heap allocations).
-    const halfW = 0.5 * widthM;
-    const viewTs0 = finiteOr(ctx.view.ts0);
-    const viewS = finiteOr(ctx.view.s);
-    const viewU = finiteOr(ctx.view.u);
-    const viewH = finiteOr(ctx.view.h);
-    const timeS = finiteOr(ctx.timeS);
-    const rawCamSNorm = ringFraction(viewTs0, viewS, circumferenceM);
-    const camSNorm = Number.isFinite(rawCamSNorm) ? rawCamSNorm : 0;
-    const eh = viewH / R;
-    const rc = 1 - eh;
-    const airOverR = airThicknessM / R;
-    const cAir = (airOverR - eh) * (2 - airOverR - eh);
-    const u0Norm = viewU / halfW;
-    const u0OverR = viewU / R;
-    const insideNearSlab = eh > -0.1 && eh < airOverR && Math.abs(u0Norm) <= 1 ? 1 : 0;
-
-    // Hoist camera-local illumination, warmth, and solar phase direction onto CPU once per frame.
-    const camUClamped = Math.min(halfW, Math.max(-halfW, viewU));
-    const rawAbsS = absS(ctx.view);
-    const safeAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
-    const localLight = this.#localLight;
-    lightAtInto(ring, safeAbsS, camUClamped, timeS, localLight);
-    const rawWarmth = computeAtmosWarmth(
-      ring.light.kind,
-      localLight.sunVisible,
-      localLight.sunDirLocal[2],
-    );
-    const warmth = Number.isFinite(rawWarmth) ? Math.min(1, Math.max(0, rawWarmth)) : 0;
-
-    let scatterView = dView;
-    if (warmth > 1e-4) {
-      if (this.#blendedDirty || Math.abs(warmth - this.#blendedWarmth) > 5e-4) {
-        this.#blendUniformData[0] = warmth;
-        device.queue.writeBuffer(
-          blendParamsBuffer,
-          0,
-          this.#blendUniformData.buffer,
-          this.#blendUniformData.byteOffset,
-          BLEND_UNIFORM_BYTES,
-        );
-        let blendPass: GPURenderPassEncoder | null = null;
-        try {
-          ranSubPass = true;
-          blendPass = ctx.encoder.beginRenderPass(this.#blendPassDesc);
-          blendPass.setPipeline(blendPipeline);
-          blendPass.setBindGroup(0, blendBindGroup);
-          blendPass.draw(3);
-        } finally {
-          blendPass?.end();
-        }
-        this.#blendedWarmth = warmth;
-        this.#blendedDirty = false;
+      const device = this.#device;
+      const layout = this.#layout;
+      const paramsBuffer = this.#paramsBuffer;
+      const sampler = this.#sampler;
+      const dView = this.#dayScatterView;
+      const bView = this.#blendedScatterView;
+      const blendPipeline = this.#blendPipeline;
+      const blendBindGroup = this.#blendBindGroup;
+      const blendParamsBuffer = this.#blendParamsBuffer;
+      if (
+        !device ||
+        !this.#pipelinesReady ||
+        !layout ||
+        !paramsBuffer ||
+        !sampler ||
+        !dView ||
+        !bView ||
+        !blendPipeline ||
+        !blendBindGroup ||
+        !blendParamsBuffer ||
+        !ctx?.ring ||
+        !ctx.view ||
+        !ctx.frameUniforms ||
+        !ctx.depthView
+      ) {
+        return;
       }
-      scatterView = bView;
-    }
 
-    if (
-      !this.#bindGroup ||
-      this.#boundFrameUniforms !== ctx.frameUniforms ||
-      this.#boundDepthView !== ctx.depthView ||
-      this.#boundScatterView !== scatterView
-    ) {
-      this.#bindGroup = device.createBindGroup({
-        label: 'atmosphere',
-        layout,
-        entries: [
-          { binding: 0, resource: { buffer: ctx.frameUniforms } },
-          { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
-          { binding: 3, resource: scatterView },
-          { binding: 4, resource: sampler },
-        ],
-      });
-      this.#boundFrameUniforms = ctx.frameUniforms;
-      this.#boundDepthView = ctx.depthView;
-      this.#boundScatterView = scatterView;
-    }
-
-    let sunDx = 0;
-    let sunDy = 0;
-    let sunDz = 1;
-    let sunCosFloor = -1;
-    if (ring.light.kind === 'squares') {
-      const sy = -u0OverR;
-      const sz = rc;
-      const len = Math.max(Math.hypot(sy, sz), 1e-5);
-      if (Number.isFinite(len)) {
-        sunDy = sy / len;
-        sunDz = sz / len;
+      const hifiCtx = ctx as HifiFrameContext;
+      const rawW =
+        hifiCtx.targets &&
+        Number.isFinite(hifiCtx.targets.internalWidth) &&
+        hifiCtx.targets.internalWidth >= 1
+          ? hifiCtx.targets.internalWidth
+          : ctx.width;
+      const rawH =
+        hifiCtx.targets &&
+        Number.isFinite(hifiCtx.targets.internalHeight) &&
+        hifiCtx.targets.internalHeight >= 1
+          ? hifiCtx.targets.internalHeight
+          : ctx.height;
+      if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 1 || rawH < 1) {
+        return;
       }
-    } else if (ring.light.kind === 'orbital') {
-      const sd = localLight.sunDirLocal;
-      const sx = finiteOr(sd[0]);
-      const sy = finiteOr(sd[1]);
-      const sz = finiteOr(sd[2], 1);
-      const len = Math.max(Math.hypot(sx, sy, sz), 1e-5);
-      if (Number.isFinite(len)) {
-        sunDx = sx / len;
-        sunDy = sy / len;
-        sunDz = sz / len;
-      }
-    } else {
-      sunCosFloor = 0;
-    }
 
-    const tint = ring.atmosphere.tintRGB;
-    const tintR = finiteNonNeg(tint[0]);
-    const tintG = finiteNonNeg(tint[1]);
-    const tintB = finiteNonNeg(tint[2]);
-    const star = ring.star.colorRGB;
-    const d = this.#uniformData;
-    d[0] = camSNorm;
-    d[1] = eh;
-    d[2] = rc;
-    d[3] = cAir;
-    d[4] = u0Norm;
-    d[5] = 1 / airThicknessM;
-    d[6] = airOverR;
-    d[7] = verticalTau;
-    d[8] = airThicknessM;
-    d[9] = airThicknessM - viewH;
-    d[10] = 2 - airOverR - eh;
-    d[11] = 1 / halfW;
-    d[12] = halfW - viewU;
-    d[13] = halfW + viewU;
-    d[14] = R;
-    d[15] = 1 / R;
-    d[16] = tintR;
-    d[17] = tintG;
-    d[18] = tintB;
-    d[19] = insideNearSlab;
-    d[20] = finiteNonNeg(star[0], 1);
-    d[21] = finiteNonNeg(star[1], 1);
-    d[22] = finiteNonNeg(star[2], 1);
-    d[23] = sunCosFloor;
-    d[24] = finiteNonNeg(localLight.skyLight);
-    d[25] = warmth;
-    d[26] = sunDx;
-    d[27] = sunDy;
-    d[28] = sunDz;
-    d[29] = tintR * 0.008;
-    d[30] = tintG * 0.011;
-    d[31] = tintB * 0.016;
-
-    if ((d[7] ?? 0) <= 0 || (d[8] ?? 0) <= 0) {
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
-    }
-    const variantKey = selectAtmosPipelineKey(
-      d[19] ?? 0,
-      d[6] ?? 0,
-      d[9] ?? 0,
-      d[2] ?? 0,
-      d[7] ?? 0,
-      d[24] ?? 0,
-      atmosLightKindForRing(ring),
-    );
-    const pipeline = this.#pipelines[variantKey] ?? this.#pipelines[DYNAMIC_ATMOS_KEY];
-    if (!pipeline) {
-      this.#lastEncodeCpuMs = performance.now() - t0;
-      return;
-    }
-
-    lightUniforms(ring, timeS, this.#fallbackLight);
-    for (let i = 0; i < 16; i++) {
-      const v = this.#fallbackLight[i] ?? 0;
-      d[32 + i] = Number.isFinite(v) ? v : 0;
-    }
-
-    device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = !ranSubPass ? hifiCtx.sharedColorPass : undefined;
-    if (shared?.encoder && shared.hasDepth && shared.hasReadOnlyDepth) {
-      applySharedColorViewport(
-        shared.encoder,
-        hifiCtx.targets?.internalWidth,
-        hifiCtx.targets?.internalHeight,
-        ctx.width,
-        ctx.height,
+      const hasEncoder = Boolean(ctx.encoder && typeof ctx.encoder.beginRenderPass === 'function');
+      const sharedCand = hifiCtx.sharedColorPass;
+      const canCoalesceInitial = Boolean(
+        sharedCand?.encoder && sharedCand.hasDepth && sharedCand.hasReadOnlyDepth,
       );
-      shared.encoder.setPipeline(pipeline);
-      shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3);
-    } else {
-      let pass: GPURenderPassEncoder | null = null;
-      try {
-        this.#color.view = ctx.colorView;
-        this.#depth.view = ctx.depthView;
-        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      const canStandalone = Boolean(ctx.colorView && hasEncoder);
+      if (!canCoalesceInitial && !canStandalone) {
+        return;
+      }
+
+      const ring = ctx.ring;
+      const R = ring.radiusM;
+      const widthM = ring.widthM;
+      const circumferenceM = ring.circumferenceM;
+      const verticalTau = finiteNonNeg(skyVerticalTau(ring));
+      const airThicknessM = finiteNonNeg(ringAirThicknessM(ring));
+      if (
+        !Number.isFinite(R) ||
+        R <= 0 ||
+        !Number.isFinite(widthM) ||
+        widthM <= 0 ||
+        !Number.isFinite(circumferenceM) ||
+        circumferenceM <= 0 ||
+        Math.fround(verticalTau) <= 0 ||
+        Math.fround(airThicknessM) <= 0
+      ) {
+        return;
+      }
+
+      // Rebuild precomputed Hillaire LUTs only when ring atmosphere or star colour changes
+      // (after confirming the ring has a valid non-vacuum atmosphere). Track whether any sub-pass
+      // ran on `ctx.encoder` since `ColorPassCoalescer` flushes an open `sharedColorPass` on any
+      // intervening `beginRenderPass`.
+      let ranSubPass = hasEncoder ? this.#rebuildLutsIfNeeded(device, ctx.encoder, ring) : false;
+
+      // Float64 camera & slab ratios on CPU (precision rule 5, zero heap allocations).
+      const halfW = 0.5 * widthM;
+      const viewTs0 = finiteOr(ctx.view.ts0);
+      const viewS = finiteOr(ctx.view.s);
+      const viewU = finiteOr(ctx.view.u);
+      const viewH = finiteOr(ctx.view.h);
+      const timeS = finiteOr(ctx.timeS);
+      const rawCamSNorm = ringFraction(viewTs0, viewS, circumferenceM);
+      const camSNorm = Number.isFinite(rawCamSNorm) ? rawCamSNorm : 0;
+      const eh = viewH / R;
+      const rc = 1 - eh;
+      const airOverR = airThicknessM / R;
+      const cAir = (airOverR - eh) * (2 - airOverR - eh);
+      const u0Norm = viewU / halfW;
+      const u0OverR = viewU / R;
+      const insideNearSlab = eh > -0.1 && eh < airOverR && Math.abs(u0Norm) <= 1 ? 1 : 0;
+
+      // Hoist camera-local illumination, warmth, and solar phase direction onto CPU once per frame.
+      const camUClamped = Math.min(halfW, Math.max(-halfW, viewU));
+      const safeAbsS = wrapAtmosAbsS(ctx.view, circumferenceM);
+      const localLight = this.#localLight;
+      lightAtInto(ring, safeAbsS, camUClamped, timeS, localLight);
+      const rawWarmth = computeAtmosWarmth(
+        ring.light.kind,
+        localLight.sunVisible,
+        localLight.sunDirLocal[2],
+      );
+      const warmth = Number.isFinite(rawWarmth) ? Math.min(1, Math.max(0, rawWarmth)) : 0;
+
+      let scatterView = dView;
+      if (warmth > 1e-4) {
+        if (hasEncoder && (this.#blendedDirty || Math.abs(warmth - this.#blendedWarmth) > 5e-4)) {
+          this.#blendUniformData[0] = warmth;
+          device.queue.writeBuffer(
+            blendParamsBuffer,
+            0,
+            this.#blendUniformData.buffer,
+            this.#blendUniformData.byteOffset,
+            BLEND_UNIFORM_BYTES,
+          );
+          this.#lastUploadedBytes += BLEND_UNIFORM_BYTES;
+          let blendPass: GPURenderPassEncoder | null = null;
+          try {
+            ranSubPass = true;
+            blendPass = ctx.encoder.beginRenderPass(this.#blendPassDesc);
+            blendPass.setPipeline(blendPipeline);
+            blendPass.setBindGroup(0, blendBindGroup);
+            blendPass.draw(3);
+          } finally {
+            blendPass?.end();
+          }
+          this.#blendedWarmth = warmth;
+          this.#blendedDirty = false;
+        }
+        if (!this.#blendedDirty) {
+          scatterView = bView;
+        }
+      }
+
+      const shared = !ranSubPass && canCoalesceInitial ? sharedCand : undefined;
+      if (!shared && !canStandalone) {
+        return;
+      }
+
+      if (
+        !this.#bindGroup ||
+        this.#boundFrameUniforms !== ctx.frameUniforms ||
+        this.#boundDepthView !== ctx.depthView ||
+        this.#boundScatterView !== scatterView
+      ) {
+        this.#bindGroup = device.createBindGroup({
+          label: 'atmosphere',
+          layout,
+          entries: [
+            { binding: 0, resource: { buffer: ctx.frameUniforms } },
+            { binding: 1, resource: { buffer: paramsBuffer } },
+            { binding: 2, resource: ctx.depthView },
+            { binding: 3, resource: scatterView },
+            { binding: 4, resource: sampler },
+          ],
+        });
+        this.#boundFrameUniforms = ctx.frameUniforms;
+        this.#boundDepthView = ctx.depthView;
+        this.#boundScatterView = scatterView;
+      }
+
+      let sunDx = 0;
+      let sunDy = 0;
+      let sunDz = 1;
+      let sunCosFloor = -1;
+      if (ring.light.kind === 'squares') {
+        const sy = -u0OverR;
+        const sz = rc;
+        const len = Math.max(Math.hypot(sy, sz), 1e-5);
+        if (Number.isFinite(len)) {
+          sunDy = sy / len;
+          sunDz = sz / len;
+        }
+      } else if (ring.light.kind === 'orbital') {
+        const sd = localLight.sunDirLocal;
+        const sx = finiteOr(sd[0]);
+        const sy = finiteOr(sd[1]);
+        const sz = finiteOr(sd[2], 1);
+        const len = Math.max(Math.hypot(sx, sy, sz), 1e-5);
+        if (Number.isFinite(len)) {
+          sunDx = sx / len;
+          sunDy = sy / len;
+          sunDz = sz / len;
+        }
+      } else {
+        sunCosFloor = 0;
+      }
+
+      const tint = ring.atmosphere.tintRGB;
+      const tintR = finiteNonNeg(tint[0]);
+      const tintG = finiteNonNeg(tint[1]);
+      const tintB = finiteNonNeg(tint[2]);
+      const star = ring.star.colorRGB;
+      const d = this.#uniformData;
+      d[0] = camSNorm;
+      d[1] = eh;
+      d[2] = rc;
+      d[3] = cAir;
+      d[4] = u0Norm;
+      d[5] = 1 / airThicknessM;
+      d[6] = airOverR;
+      d[7] = verticalTau;
+      d[8] = airThicknessM;
+      d[9] = airThicknessM - viewH;
+      d[10] = 2 - airOverR - eh;
+      d[11] = 1 / halfW;
+      d[12] = halfW - viewU;
+      d[13] = halfW + viewU;
+      d[14] = R;
+      d[15] = 1 / R;
+      d[16] = tintR;
+      d[17] = tintG;
+      d[18] = tintB;
+      d[19] = insideNearSlab;
+      d[20] = finiteNonNeg(star[0], 1);
+      d[21] = finiteNonNeg(star[1], 1);
+      d[22] = finiteNonNeg(star[2], 1);
+      d[23] = sunCosFloor;
+      d[24] = finiteNonNeg(localLight.skyLight);
+      d[25] = warmth;
+      d[26] = sunDx;
+      d[27] = sunDy;
+      d[28] = sunDz;
+      d[29] = tintR * 0.008;
+      d[30] = tintG * 0.011;
+      d[31] = tintB * 0.016;
+
+      if ((d[7] ?? 0) <= 0 || (d[8] ?? 0) <= 0) {
+        return;
+      }
+      const variantKey = selectAtmosPipelineKey(
+        d[19] ?? 0,
+        d[6] ?? 0,
+        d[9] ?? 0,
+        d[2] ?? 0,
+        d[7] ?? 0,
+        d[24] ?? 0,
+        atmosLightKindForRing(ring),
+      );
+      const pipeline = this.#pipelines[variantKey] ?? this.#pipelines[DYNAMIC_ATMOS_KEY];
+      if (!pipeline) {
+        return;
+      }
+
+      lightUniforms(ring, timeS, this.#fallbackLight);
+      for (let i = 0; i < 16; i++) {
+        const v = this.#fallbackLight[i] ?? 0;
+        d[32 + i] = Number.isFinite(v) ? v : 0;
+      }
+
+      let uniformDirty = !this.#uploadedUniformValid;
+      if (!uniformDirty) {
+        for (let i = 0; i < ATMOS_UNIFORM_FLOATS; i++) {
+          if (this.#uniformWords[i] !== this.#uploadedUniformWords[i]) {
+            uniformDirty = true;
+            break;
+          }
+        }
+      }
+      if (uniformDirty) {
+        device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
+        this.#uploadedUniformWords.set(this.#uniformWords);
+        this.#uploadedUniformValid = true;
+        this.#lastUploadedBytes += ATMOS_UNIFORM_BYTES;
+      }
+
+      if (shared?.encoder && shared.hasDepth && shared.hasReadOnlyDepth) {
         applySharedColorViewport(
-          pass,
+          shared.encoder,
           hifiCtx.targets?.internalWidth,
           hifiCtx.targets?.internalHeight,
           ctx.width,
           ctx.height,
         );
-        pass.setPipeline(pipeline);
-        pass.setBindGroup(0, this.#bindGroup);
-        pass.draw(3);
-      } finally {
+        shared.encoder.setPipeline(pipeline);
+        shared.encoder.setBindGroup(0, this.#bindGroup);
+        shared.encoder.draw(3);
+      } else {
+        let pass: GPURenderPassEncoder | null = null;
         try {
-          pass?.end();
+          this.#color.view = ctx.colorView;
+          this.#depth.view = ctx.depthView;
+          pass = ctx.encoder.beginRenderPass(this.#passDesc);
+          applySharedColorViewport(
+            pass,
+            hifiCtx.targets?.internalWidth,
+            hifiCtx.targets?.internalHeight,
+            ctx.width,
+            ctx.height,
+          );
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, this.#bindGroup);
+          pass.draw(3);
         } finally {
-          this.#color.view = undefined as unknown as GPUTextureView;
-          this.#depth.view = undefined as unknown as GPUTextureView;
+          try {
+            pass?.end();
+          } finally {
+            this.#color.view = undefined as unknown as GPUTextureView;
+            this.#depth.view = undefined as unknown as GPUTextureView;
+          }
         }
       }
+    } finally {
+      this.#lastEncodeCpuMs = performance.now() - t0;
     }
-
-    this.#lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {
     this.#initToken++;
-    this.#lutParamsBuffer?.destroy();
-    this.#blendParamsBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
-    this.#transmittanceTex?.destroy();
-    this.#dayScatterTex?.destroy();
-    this.#warmDeltaTex?.destroy();
-    this.#blendedScatterTex?.destroy();
+    safeDestroy(this.#lutParamsBuffer);
+    safeDestroy(this.#blendParamsBuffer);
+    safeDestroy(this.#paramsBuffer);
+    safeDestroy(this.#transmittanceTex);
+    safeDestroy(this.#dayScatterTex);
+    safeDestroy(this.#warmDeltaTex);
+    safeDestroy(this.#blendedScatterTex);
     this.#lutParamsBuffer = null;
     this.#blendParamsBuffer = null;
     this.#paramsBuffer = null;
@@ -1013,6 +1128,8 @@ export class AtmospherePass implements RenderPass {
     this.#boundScatterView = null;
     this.#blendedDirty = true;
     this.#blendedWarmth = Number.NaN;
+    this.#uploadedUniformValid = false;
+    this.#lastUploadedBytes = 0;
     this.#device = null;
     this.#useShaderF16 = false;
   }

@@ -25,7 +25,57 @@ import { formatWorldSummary, parseWorldSummary } from './worlds.ts';
 export class RemoteError extends Error {}
 
 export const REMOTE_TIMEOUT_MS = 15_000;
+export const MAX_REMOTE_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_REMOTE_TIMEOUT_MS = 2_147_483_647;
+
+async function readRemoteBodyBounded(
+  res: Response,
+  maxBytes: number,
+  safeUrl: string,
+): Promise<string> {
+  const declared = Number(res.headers?.get('Content-Length') ?? 'NaN');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new RemoteError(`${safeUrl}: response exceeds ${maxBytes} bytes`);
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new RemoteError(`${safeUrl}: response exceeds ${maxBytes} bytes`);
+    }
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let completed = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        completed = true;
+        break;
+      }
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new RemoteError(`${safeUrl}: response exceeds ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    if (!completed) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(out);
+}
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -121,9 +171,13 @@ export async function runRemote(
   fetchFn: Fetch = fetch,
   timeoutMs = REMOTE_TIMEOUT_MS,
 ): Promise<string> {
-  const safeEnv = env && typeof env === 'object' ? env : {};
-  const rawId = safeEnv.ARCWARD_ACCESS_CLIENT_ID;
-  const rawSecret = safeEnv.ARCWARD_ACCESS_CLIENT_SECRET;
+  const safeEnv = env && typeof env === 'object' && !Array.isArray(env) ? env : {};
+  const rawId = Object.hasOwn(safeEnv, 'ARCWARD_ACCESS_CLIENT_ID')
+    ? safeEnv.ARCWARD_ACCESS_CLIENT_ID
+    : undefined;
+  const rawSecret = Object.hasOwn(safeEnv, 'ARCWARD_ACCESS_CLIENT_SECRET')
+    ? safeEnv.ARCWARD_ACCESS_CLIENT_SECRET
+    : undefined;
   const id = typeof rawId === 'string' ? rawId.trim() : '';
   const secret = typeof rawSecret === 'string' ? rawSecret.trim() : '';
   if (!id || !secret) {
@@ -162,17 +216,19 @@ export async function runRemote(
       signal: controller.signal,
     });
     if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => {});
       throw new RemoteError(
         `${safeUrl}: Cloudflare Access asked for a login, so the service token was not accepted ` +
           '(wrong id or secret, expired, or not in the "arcward agents" policy).',
       );
     }
     if (res.status === 401 || res.status === 403) {
+      await res.body?.cancel().catch(() => {});
       throw new RemoteError(
         `${safeUrl}: HTTP ${res.status}: the service token was refused by Access.`,
       );
     }
-    text = await res.text();
+    text = await readRemoteBodyBounded(res, MAX_REMOTE_RESPONSE_BYTES, safeUrl);
   } catch (err) {
     if (err instanceof RemoteError) throw err;
     if (controller.signal.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
@@ -198,7 +254,7 @@ export async function runRemote(
       ? (parsed as Record<string, unknown>)
       : null;
   if (!res.ok) {
-    const rawErr = body?.error;
+    const rawErr = body && Object.hasOwn(body, 'error') ? body.error : undefined;
     const detail =
       rawErr === undefined
         ? redactSecrets(text, secrets).slice(0, 200)
@@ -223,11 +279,12 @@ export async function runRemote(
       return a.json ? JSON.stringify(rows) : formatEvents(rows);
     }
     case 'slow': {
-      if (typeof body.budget !== 'number' || !Number.isFinite(body.budget)) {
+      const rawBudget = Object.hasOwn(body, 'budget') ? body.budget : undefined;
+      if (typeof rawBudget !== 'number' || !Number.isFinite(rawBudget)) {
         throw new RemoteError(`${safeUrl}: expected numeric "budget" in slow response`);
       }
       const r: SlowReport = {
-        budget: body.budget,
+        budget: rawBudget,
         frames: requireArray<SlowFrame>(body, 'frames', safeUrl),
         hists: requireArray<SlowHist>(body, 'hists', safeUrl),
       };

@@ -27,6 +27,10 @@ export interface GhostRenderInput {
 
 export const CRAFT_GHOST_MAX_TRAIL_ITEMS = 32;
 
+export const CRAFT_GHOST_PORT_KEY = '__arcwardCraftGhostPort' as const;
+
+export const MAX_CRAFT_GHOST_RING_KEY_CHARS = 256;
+
 export interface CraftGhostPortMessage {
   readonly __arcwardCraftGhostPort: true;
   readonly port: MessagePort;
@@ -66,61 +70,87 @@ export interface CraftGhostSender {
   close(): void;
 }
 
+function normZero(n: number): number {
+  return !Number.isFinite(n) || n === 0 ? 0 : n;
+}
+
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_CRAFT_GHOST_RING_KEY_CHARS;
+}
+
+/** Prototype-safe guard for render-worker MessagePort handoff envelopes. */
+export function isCraftGhostPortMessage(raw: unknown): raw is CraftGhostPortMessage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (ownProp(raw, CRAFT_GHOST_PORT_KEY) !== true) return false;
+  const port = ownProp<MessagePort>(raw, 'port');
+  return Boolean(port && typeof port.addEventListener === 'function');
+}
+
 const takesCraftGhost = (pass: RenderPass): pass is RenderPass & CraftGhostPassTaker =>
+  pass != null &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<CraftGhostPassTaker>).setGhostPose === 'function';
 
 function sanitizeRingPos(raw: unknown): RingPos | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
+  const ts0 = ownProp(raw, 'ts0');
+  const s = ownProp(raw, 's');
+  const u = ownProp(raw, 'u');
+  const h = ownProp(raw, 'h');
   if (
-    typeof r.ts0 !== 'number' ||
-    !Number.isFinite(r.ts0) ||
-    typeof r.s !== 'number' ||
-    !Number.isFinite(r.s) ||
-    typeof r.u !== 'number' ||
-    !Number.isFinite(r.u) ||
-    typeof r.h !== 'number' ||
-    !Number.isFinite(r.h)
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
-  return { ts0: r.ts0, s: r.s, u: r.u, h: r.h };
+  return { ts0: normZero(ts0), s: normZero(s), u: normZero(u), h: normZero(h) };
 }
 
 function clampFinite(v: unknown, lo: number, hi: number, fallback: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
-  return Math.max(lo, Math.min(hi, v));
+  return normZero(Math.max(lo, Math.min(hi, v)));
 }
 
 export function sanitizeGhostRenderInput(raw: unknown): GhostRenderInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const pos = sanitizeRingPos(r.pos);
+  const pos = sanitizeRingPos(ownProp(raw, 'pos'));
   if (!pos) return null;
 
   const trail: GhostTrailNodeInput[] = [];
-  if (Array.isArray(r.trail)) {
-    for (let i = 0; i < r.trail.length && trail.length < CRAFT_GHOST_MAX_TRAIL_ITEMS; i++) {
-      const n = r.trail[i] as Record<string, unknown> | null | undefined;
+  const rawTrail = ownProp(raw, 'trail');
+  if (Array.isArray(rawTrail)) {
+    for (let i = 0; i < rawTrail.length && trail.length < CRAFT_GHOST_MAX_TRAIL_ITEMS; i++) {
+      const n = rawTrail[i];
       if (!n || typeof n !== 'object' || Array.isArray(n)) continue;
-      const nPos = sanitizeRingPos(n.pos);
+      const nPos = sanitizeRingPos(ownProp(n, 'pos'));
       if (!nPos) continue;
       trail.push({
         pos: nPos,
-        age01: clampFinite(n.age01, 0, 1, i / CRAFT_GHOST_MAX_TRAIL_ITEMS),
-        boostActive: n.boostActive === true,
+        age01: clampFinite(ownProp(n, 'age01'), 0, 1, i / CRAFT_GHOST_MAX_TRAIL_ITEMS),
+        boostActive: ownProp(n, 'boostActive') === true,
       });
     }
   }
 
   return {
     pos,
-    yaw: clampFinite(r.yaw, -10, 10, 0),
-    pitch: clampFinite(r.pitch, -1.6, 1.6, 0),
-    roll: clampFinite(r.roll, -1.6, 1.6, 0),
-    speedMps: clampFinite(r.speedMps, 0, 2500, 0),
-    boostActive: r.boostActive === true,
-    mode: r.mode === 'pb' ? 'pb' : 'champion',
+    yaw: clampFinite(ownProp(raw, 'yaw'), -10, 10, 0),
+    pitch: clampFinite(ownProp(raw, 'pitch'), -1.6, 1.6, 0),
+    roll: clampFinite(ownProp(raw, 'roll'), -1.6, 1.6, 0),
+    speedMps: clampFinite(ownProp(raw, 'speedMps'), 0, 2500, 0),
+    boostActive: ownProp(raw, 'boostActive') === true,
+    mode: ownProp(raw, 'mode') === 'pb' ? 'pb' : 'champion',
     trail,
   };
 }
@@ -153,7 +183,11 @@ export function attachCraftGhostRenderBridge(
         taker.setActive?.(active);
         taker.setGhostPose(ghost);
       } catch (err) {
-        obs.error(err, { kind: 'render.craft-ghost.set' });
+        try {
+          obs.error(err, { kind: 'render.craft-ghost.set' });
+        } catch {
+          // Isolate telemetry failures.
+        }
       }
     }
   };
@@ -168,24 +202,25 @@ export function attachCraftGhostRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev?.data as Partial<CraftGhostPortPayload> | null | undefined;
+    const data = ev?.data;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
+    const type = ownProp(data, 'type');
+    if (type === 'clear') {
+      const rk = ownProp(data, 'ringKey');
+      const hasKey = isValidRingKey(rk);
+      if (typeof rk === 'string' && !hasKey) return;
+      if (!hasKey || latestBatch?.ringKey === rk) {
         latestBatch = null;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
+      if (!hasKey || activeRingKey === null || rk === activeRingKey) {
         pushToTakers(null, false, latestReducedMotion);
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (type === 'setReducedMotion') {
+      const rm = ownProp(data, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        latestReducedMotion = rm;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(latestReducedMotion);
@@ -196,19 +231,21 @@ export function attachCraftGhostRenderBridge(
       }
       return;
     }
-    if (data.type === 'setGhost' && typeof data.ringKey === 'string' && data.ringKey.length > 0) {
-      const cleanGhost = sanitizeGhostRenderInput(data.ghost);
+    const rk = ownProp(data, 'ringKey');
+    if (type === 'setGhost' && isValidRingKey(rk)) {
+      const cleanGhost = sanitizeGhostRenderInput(ownProp(data, 'ghost'));
       if (!cleanGhost) return;
-      const cleanActive = data.active !== false;
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+      const cleanActive = ownProp(data, 'active') !== false;
+      const rm = ownProp(data, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        latestReducedMotion = rm;
       }
       latestBatch = {
-        ringKey: data.ringKey,
+        ringKey: rk,
         ghost: cleanGhost,
         active: cleanActive,
       };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      if (activeRingKey === null || rk === activeRingKey) {
         pushToTakers(cleanGhost, cleanActive, latestReducedMotion);
       }
     }
@@ -232,82 +269,102 @@ export function attachCraftGhostRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev?.data as Partial<CraftGhostPortMessage> | null | undefined;
-    if (
-      msg &&
-      typeof msg === 'object' &&
-      !Array.isArray(msg) &&
-      msg.__arcwardCraftGhostPort === true &&
-      msg.port &&
-      typeof msg.port.addEventListener === 'function'
-    ) {
-      bindPort(msg.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isCraftGhostPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Isolate partial/stubbed worker scopes.
+  }
 
   const safeRingKey = (spec: RingSpec | undefined): RingKey | null => {
-    if (!spec || typeof spec !== 'object') return null;
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
     try {
       const k = ringKey(spec);
-      return typeof k === 'string' && k.length > 0 ? k : null;
+      return isValidRingKey(k) ? k : null;
     } catch {
       return null;
     }
   };
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const safeBase =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
+  const baseOnInit = safeBase.onInit;
+  const baseOnRing = safeBase.onRing;
+  const baseOnPasses = safeBase.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBase,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch {
+              // Isolate chained hook errors.
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       replayActive();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch {
+        // Isolate chained hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       takers = Array.isArray(passes) ? passes.filter(takesCraftGhost) : [];
       replayActive();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch {
+        // Isolate chained hook errors.
+      }
     },
   };
 }
 
 export function createCraftGhostSender(port: MessagePort | null | undefined): CraftGhostSender {
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
   let closed = false;
   const post = (payload: CraftGhostPortPayload): void => {
-    if (closed || !port) return;
+    if (closed || !safePort) return;
     try {
-      port.postMessage(payload);
+      safePort.postMessage(payload);
     } catch {
       closed = true;
     }
   };
   return {
     send(key, ghost, opts) {
+      if (!isValidRingKey(key)) return;
+      const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
       post({
         type: 'setGhost',
         ringKey: key,
         ghost,
-        ...(opts?.active !== undefined ? { active: opts.active } : {}),
-        ...(opts?.reducedMotion !== undefined ? { reducedMotion: opts.reducedMotion } : {}),
+        ...(safeOpts?.active !== undefined ? { active: safeOpts.active } : {}),
+        ...(safeOpts?.reducedMotion !== undefined ? { reducedMotion: safeOpts.reducedMotion } : {}),
       });
     },
     setReducedMotion(reducedMotion) {
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(key) {
-      post(key ? { type: 'clear', ringKey: key } : { type: 'clear' });
+      post(isValidRingKey(key) ? { type: 'clear', ringKey: key } : { type: 'clear' });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port?.close?.();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }

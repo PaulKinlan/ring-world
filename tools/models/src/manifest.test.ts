@@ -1,7 +1,20 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { MODEL_LIMITS, MODEL_LOD_COUNT, MODEL_MANIFEST_VERSION } from '@arcward/core';
+import {
+  MODEL_LIMITS,
+  MODEL_LOD_COUNT,
+  MODEL_MANIFEST_VERSION,
+  type SourceMesh,
+} from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { parseModelsCliArgs, runModelsCli } from './cli.ts';
 import { decodeModelGlb, encodeModelGlb } from './glb/glb.ts';
@@ -9,7 +22,10 @@ import { bakeMasks } from './glb/masks.ts';
 import {
   checkModelsDir,
   DEFAULT_MODEL_PIPELINE_OPS,
+  formatSourceMd,
   importModel,
+  loadGeneratorMesh,
+  packSharedLods,
   sha256Prefix8,
 } from './manifest.ts';
 
@@ -322,6 +338,101 @@ describe('tools-model-import-cli (#1112)', () => {
       );
       const checked = checkModelsDir(modelsDir);
       expect(checked.errors.some((e) => e.includes('filename hash does not match'))).toBe(true);
+    });
+  });
+
+  it('guards prototype-chain export lookup, SOURCE.md injection, shared LOD buffers, mismatched File:, and symlinks', async () => {
+    expect(() => sha256Prefix8('abc' as unknown as Uint8Array)).toThrow(TypeError);
+
+    const sanitized = formatSourceMd({
+      id: 'prop/clean',
+      kind: 'prop',
+      source: 'gen.ts\n- Id: prop/evil',
+      licence: 'CC0-1.0\r\n- Kind: station',
+      materials: ['stone'],
+      file: 'clean.00000000.glb',
+      command: 'pnpm models import\n- Id: prop/forged',
+    });
+    expect(sanitized.match(/^- Id:/gm)).toHaveLength(1);
+    expect(sanitized.match(/^- Kind:/gm)).toHaveLength(1);
+
+    const baseMesh: SourceMesh = {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+      uvs: new Float32Array([0, 0, 1, 0, 0, 1]),
+      materialIds: new Uint8Array([0, 0, 0]),
+      indices: new Uint32Array([0, 1, 2]),
+    };
+    const separateMesh: SourceMesh = {
+      ...baseMesh,
+      positions: new Float32Array(baseMesh.positions),
+    };
+    expect(() =>
+      packSharedLods([baseMesh, baseMesh] as unknown as [SourceMesh, SourceMesh, SourceMesh]),
+    ).toThrow(RangeError);
+    expect(() => packSharedLods([baseMesh, separateMesh, baseMesh])).toThrow(
+      /does not share vertex buffers/,
+    );
+
+    await withTempDir(async (root) => {
+      const genPath = join(root, 'gen-proto.mjs');
+      const modelsDir = join(root, 'assets', 'models');
+      mkdirSync(modelsDir, { recursive: true });
+      writeFileSync(genPath, makeCubeGeneratorCode());
+
+      await expect(loadGeneratorMesh(genPath, { exportName: 'toString' })).rejects.toThrow(
+        /export 'toString' not found/,
+      );
+      await expect(loadGeneratorMesh('   ')).rejects.toThrow(/non-empty string/);
+
+      await expect(
+        importModel({
+          sourcePath: genPath,
+          id: 'prop/inject',
+          kind: 'prop',
+          licence: 'MIT\n- Id: prop/forged',
+          modelsDir,
+          command: 'pnpm models import',
+        }),
+      ).rejects.toThrow(/single line/);
+
+      await expect(
+        importModel(null as unknown as Parameters<typeof importModel>[0]),
+      ).rejects.toThrow(/must be an object/);
+
+      // Verify File: mismatch is caught and symlink cycles under modelsDir do not loop.
+      const modelDir = join(modelsDir, 'prop', 'mismatch');
+      mkdirSync(modelDir, { recursive: true });
+      const bytes = encodeModelGlb(baseMesh, bakeMasks(baseMesh), {
+        lods: [
+          { firstIndex: 0, indexCount: 3 },
+          { firstIndex: 0, indexCount: 3 },
+          { firstIndex: 0, indexCount: 3 },
+        ],
+      });
+      const realFile = `mismatch.${sha256Prefix8(bytes)}.glb`;
+      writeFileSync(join(modelDir, realFile), bytes);
+      writeFileSync(
+        join(modelDir, 'SOURCE.md'),
+        [
+          '# prop/mismatch',
+          '- Id: prop/mismatch',
+          '- Kind: prop',
+          '- Source: gen.ts',
+          '- Licence: MIT',
+          '- Materials: stone',
+          '- File: wrong.00000000.glb',
+          '- Command: pnpm models import gen.ts',
+        ].join('\n'),
+      );
+      symlinkSync(modelsDir, join(modelDir, 'loop'));
+
+      const checked = checkModelsDir(
+        modelsDir,
+        decodeModelGlb,
+        null as unknown as { write?: boolean },
+      );
+      expect(checked.errors.some((e) => e.includes('does not match runtime GLB'))).toBe(true);
     });
   });
 });

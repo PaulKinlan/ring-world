@@ -16,6 +16,7 @@ import {
   type SharedEditDeltaEventDetail,
   shouldToggleSharedEditsHud,
   validateClientSharedEditOp,
+  wrapSharedEditAbsS,
 } from './types.ts';
 
 function makeSpec(name = 'amber-arch', circumferenceM = 262_144): RingSpec {
@@ -635,5 +636,21 @@ describe('apps/web/src/shared-edits', () => {
     });
     expect(oobPull).toEqual({ applied: 0, nextSeq: 0 });
     client.stop();
+
+    // 5. Overflow-safe wrapSharedEditAbsS at ts0 = 1e305 / s = 1e308, nullish opts/non-http origin, and non-string rollbackAuthorEdits.
+    const wrapped = wrapSharedEditAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 0 }, 262_144);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(262_144);
+    expect(Object.is(wrapSharedEditAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, 262_144), 0)).toBe(true);
+
+    const nullClient = createSharedEditsClient(
+      null as unknown as Parameters<typeof createSharedEditsClient>[0],
+    );
+    expect(await nullClient.rollbackAuthorEdits(null as unknown as string)).toEqual({
+      removedLocal: 0,
+      serverSynced: false,
+    });
+    nullClient.stop();
   });
 });

@@ -16,6 +16,7 @@ import createReefJellyfishPass, {
   buildReefJellyfishShaderWgsl,
   flag,
   REEF_JELLYFISH_HDR_CAP,
+  REEF_JELLYFISH_SHADER_F16_WGSL,
   REEF_JELLYFISH_SHADER_WGSL,
   ReefJellyfishPass,
 } from './pass.ts';
@@ -32,6 +33,9 @@ import {
   REEF_JELLYFISH_MIN_PULSE_HZ,
   REEF_JELLYFISH_PASS_ORDER,
   type ReefJellyfishHeightSampler,
+  reefJellyfishOneillBandPairCount,
+  reefJellyfishStaticSkipReason,
+  wrapReefJellyfishAbsS,
 } from './placement.ts';
 
 interface MockDeviceCapture {
@@ -521,15 +525,19 @@ describe('ReefJellyfishPass (?flags=reef-jellyfish, order 397)', () => {
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(capture.standalonePasses).toBe(1);
 
-    // Exact reducedMotion freeze writes REEF_JELLYFISH_FROZEN_TIME_S regardless of ctx.timeS
+    // Exact reducedMotion freeze writes REEF_JELLYFISH_FROZEN_TIME_S and dedups subsequent steady frame to 0 B
     pass.setReducedMotion(true);
+    const writesBeforeFreeze = capture.writeCalls.length;
     pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 100.5 }));
-    const paramsA = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
-    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
-    const paramsB = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
+    const paramsA = capture.writeCalls[writesBeforeFreeze]?.floats;
     expect(paramsA?.[0]).toBe(Math.fround(REEF_JELLYFISH_FROZEN_TIME_S));
-    expect(paramsB?.[0]).toBe(Math.fround(REEF_JELLYFISH_FROZEN_TIME_S));
     expect(paramsA?.[2]).toBe(Math.fround(REEF_JELLYFISH_HDR_CAP));
+    expect(pass.stats.lastUploadedBytes).toBe(48);
+
+    const writesAfterFreeze = capture.writeCalls.length;
+    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
+    expect(capture.writeCalls.length).toBe(writesAfterFreeze);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
 
     pass.destroy();
   });
@@ -641,6 +649,87 @@ describe('ReefJellyfishPass (?flags=reef-jellyfish, order 397)', () => {
     const firstCol = Array.from(seenDescs[0]?.colorAttachments ?? [])[0];
     expect(firstCol?.view).toBeNull();
     expect(seenDescs[0]?.depthStencilAttachment?.view).toBeNull();
+
+    pass.destroy();
+  });
+
+  it('hardens Metal 3 WGSL (zero bare normalize), overflow-safe wrapReefJellyfishAbsS, O’Neill band guards, f16 fallback & upload dedup', async () => {
+    expect(REEF_JELLYFISH_SHADER_F16_WGSL).toBe(buildReefJellyfishShaderWgsl(true));
+    for (const src of [REEF_JELLYFISH_SHADER_WGSL, REEF_JELLYFISH_SHADER_F16_WGSL]) {
+      expect(src).toContain('clampReefJellyfishHdr');
+      expect(src).toContain('rjSafeNorm3');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).not.toContain('vec4<f32>(0.0, 0.0, 2.0, 1.0)');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+    }
+
+    const C = 20_480;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrappedHuge = wrapReefJellyfishAbsS(hugeTs0, 77.5, C);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(C);
+    expect(Object.is(wrapReefJellyfishAbsS(0, -0, C), 0)).toBe(true);
+
+    const cylDefault: RingSpec = {
+      ...debugRing(),
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    expect(reefJellyfishOneillBandPairCount(cylDefault)).toBe(3);
+    expect(reefJellyfishOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(reefJellyfishOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
+
+    const ring = debugRing();
+    expect(
+      reefJellyfishStaticSkipReason(
+        { ...ring, condition: '  WRECKED  ' as unknown as RingSpec['condition'] },
+        true,
+      ),
+    ).toBe('wrecked');
+    expect(reefJellyfishStaticSkipReason({ ...ring, generator: '  DESERT-DUNES-V1  ' }, true)).toBe(
+      'arid-biome',
+    );
+
+    const capture = makeMockDevice(true);
+    let attempts = 0;
+    const fallbackDevice = {
+      ...capture.device,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        attempts++;
+        if (attempts === 1) throw new Error('simulated f16 compile error');
+        return { desc };
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new ReefJellyfishPass();
+    pass.setHeightSampler(SHALLOW_LAGOON_SAMPLER);
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.35, 0.22, 0.88] });
+    await pass.init(fallbackDevice, { ...ring, generator: 'coral-atoll-v1' });
+    expect(attempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+
+    const ctx = makeFrameCtx(
+      capture,
+      { ...ring, generator: 'coral-atoll-v1' },
+      {
+        sharedColorPass: true,
+        timeS: -18.25,
+      },
+    );
+    ctx.view.ts0 = hugeTs0;
+    pass.encode(ctx);
+    expect(pass.stats.lastSkippedReason).toBe('none');
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(48);
+
+    // Steady frame -> exact 0 uploaded bytes
+    const writesBefore = capture.writeCalls.length;
+    pass.encode(ctx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(capture.writeCalls.length).toBe(writesBefore);
 
     pass.destroy();
   });

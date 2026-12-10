@@ -44,7 +44,9 @@ const MAX_OPTION_B_STRIP_COUNT = 24;
 
 /** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)` avoiding `ts0 * TILE_BASE_M` overflow. */
 export function wrapBuildingAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumferenceM: number): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (!pos || typeof pos !== 'object' || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    return 0;
+  }
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
   const s = Number.isFinite(pos.s) ? pos.s : 0;
   const raw = absS({ ts0, s, u: 0, h: 0 });
@@ -161,6 +163,21 @@ export function isBuildingPosOnOptionBWindow(
   return localFrac < OPTION_B_GLASS_MARGIN_FRAC || localFrac > 1 - OPTION_B_GLASS_MARGIN_FRAC;
 }
 
+function isFiniteRingPos(pos: RingPos | null | undefined): pos is RingPos {
+  return (
+    pos != null &&
+    typeof pos === 'object' &&
+    typeof pos.ts0 === 'number' &&
+    Number.isFinite(pos.ts0) &&
+    typeof pos.s === 'number' &&
+    Number.isFinite(pos.s) &&
+    typeof pos.u === 'number' &&
+    Number.isFinite(pos.u) &&
+    typeof pos.h === 'number' &&
+    Number.isFinite(pos.h)
+  );
+}
+
 /** Validates whether a modular shelter part may be placed at `pos` under current ring capacity & habitat rules. */
 export function validateBuildingPlacement(
   spec: RingSpec | null | undefined,
@@ -168,10 +185,17 @@ export function validateBuildingPlacement(
   currentCount: number,
   maxParts: number,
 ): BuildingPlacementValidation {
-  if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
     return { valid: false, onOptionBWindow: false, reason: 'No ring loaded' };
   }
-  if (currentCount >= maxParts) {
+  const safeMax = Number.isFinite(maxParts) ? Math.max(0, maxParts) : 0;
+  const safeCount = Number.isFinite(currentCount) ? currentCount : safeMax;
+  if (safeMax <= 0 || safeCount >= safeMax) {
     return { valid: false, onOptionBWindow: false, reason: 'Ring structure limit reached' };
   }
   if (pos && isBuildingPosOnOptionBWindow(spec, pos)) {
@@ -201,17 +225,23 @@ export function evaluateBuildingEnclosure(
   playerPos?: RingPos | null,
   active = true,
 ): BuildingEnclosureDetail {
-  const onOptionBWindow = Boolean(playerPos && isBuildingPosOnOptionBWindow(spec, playerPos));
+  const safeParts = Array.isArray(parts) ? parts : [];
+  const safeRingKey = typeof ringKey === 'string' ? ringKey : '';
+  const safePlayerPos = isFiniteRingPos(playerPos) ? playerPos : null;
+  const safeShelterCenter = isFiniteRingPos(shelter?.shelterCenter) ? shelter.shelterCenter : null;
+  const onOptionBWindow = Boolean(
+    safePlayerPos && isBuildingPosOnOptionBWindow(spec, safePlayerPos),
+  );
   if (
     !active ||
     !spec ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0 ||
-    parts.length === 0
+    safeParts.length === 0
   ) {
     return {
       active: Boolean(active && spec),
-      ringKey,
+      ringKey: safeRingKey,
       sheltered: false,
       enclosure: 0,
       hearthWarmth: 0,
@@ -226,11 +256,19 @@ export function evaluateBuildingEnclosure(
   }
 
   const C = spec.circumferenceM;
-  const refPos = playerPos ?? shelter.shelterCenter ?? parts[0]?.pos;
+  let firstValidPartPos: RingPos | null = null;
+  for (let i = 0; i < safeParts.length; i++) {
+    const candidate = safeParts[i]?.pos;
+    if (isFiniteRingPos(candidate)) {
+      firstValidPartPos = candidate;
+      break;
+    }
+  }
+  const refPos = safePlayerPos ?? safeShelterCenter ?? firstValidPartPos;
   if (!refPos) {
     return {
       active: true,
-      ringKey,
+      ringKey: safeRingKey,
       sheltered: false,
       enclosure: 0,
       hearthWarmth: 0,
@@ -252,13 +290,13 @@ export function evaluateBuildingEnclosure(
   let hasBeacon = false;
   let nearbyParts = 0;
 
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i];
-    if (!p) continue;
+  for (let i = 0; i < safeParts.length; i++) {
+    const p = safeParts[i];
+    if (!p || !isFiniteRingPos(p.pos)) continue;
     const ds = deltaPosS(refPos, p.pos, C);
     const du = p.pos.u - refPos.u;
     const d = Math.hypot(ds, du);
-    if (d > BUILDING_ENCLOSURE_RADIUS_M) continue;
+    if (!Number.isFinite(d) || d > BUILDING_ENCLOSURE_RADIUS_M) continue;
     nearbyParts += 1;
     if (p.kind === 'stone-wall') {
       wallCount += 1;
@@ -302,16 +340,16 @@ export function evaluateBuildingEnclosure(
       );
 
   let distanceToShelterM = 0;
-  if (playerPos && shelter.shelterCenter) {
-    const ds = deltaPosS(playerPos, shelter.shelterCenter, C);
-    const du = playerPos.u - shelter.shelterCenter.u;
+  if (safePlayerPos && safeShelterCenter) {
+    const ds = deltaPosS(safePlayerPos, safeShelterCenter, C);
+    const du = safePlayerPos.u - safeShelterCenter.u;
     const d = Math.hypot(ds, du);
     distanceToShelterM = Number.isFinite(d) ? Math.round(d * 10) / 10 : 0;
   }
 
   return {
     active: true,
-    ringKey,
+    ringKey: safeRingKey,
     sheltered,
     enclosure,
     hearthWarmth,

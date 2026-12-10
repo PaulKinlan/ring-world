@@ -198,25 +198,40 @@ export function resolveSurvivalOptionBBandPairs(
     const n = Math.floor(raw);
     return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
   }
-  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+  return typeof ring.generator === 'string' &&
+    ring.generator.trim().toLowerCase() === 'oneill-banded-v1'
+    ? 3
+    : 0;
 }
 
 /**
  * Computes overflow-safe circumferential distance `absS` wrapped into `[0, circumferenceM)`.
- * Pre-wraps `pos.ts0` modulo `circumferenceM / TILE_BASE_M` so extreme tile coordinates never
- * overflow `f64` before `floorMod`.
+ * Uses modular `TILE_BASE_M` reduction so extreme `ts0`/`s` and non-quantised cylinders stay finite.
  */
 export function wrapSurvivalAbsS(
   pos: Readonly<RingPos> | null | undefined,
   circumferenceM: number,
 ): number {
-  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
   const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : pos.ts0;
-  const wrappedS = floorMod(pos.s, circumferenceM);
-  const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  if (Number.isInteger(tilesPerRing) && tilesPerRing > 0) {
+    const wrappedTs0 = floorMod(pos.ts0, tilesPerRing);
+    const wrappedS = floorMod(pos.s, circumferenceM);
+    const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const wrapped = floorMod(floorMod(ts0Mod * TILE_BASE_M, circumferenceM) + sMod, circumferenceM);
   return Number.isFinite(wrapped) ? wrapped : 0;
 }
 

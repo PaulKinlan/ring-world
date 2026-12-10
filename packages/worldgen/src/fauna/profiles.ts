@@ -2,13 +2,16 @@
 // fauna habitat profiles for `packages/worldgen/src/fauna/` (M3 Living Ring Ecosystem).
 // Pure @arcward/core arithmetic (zero host Math.sin/cos/atan2/sqrt), zero per-call allocations
 // on hot paths, and 100% neutral passthrough on canonical open `'ring-v1'`.
-import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /**
  * Default fractional buffer margin around O'Neill Option B recessed glass window bays
  * (`0.015` = 1.5% of circumference, clearing recessed glazing and structural mullion transitions).
  */
 export const ONEILL_FAUNA_WINDOW_MARGIN_FRAC = 0.015;
+
+/** Maximum alternating O'Neill Option B land/window pair count honored by fauna profiles. */
+export const MAX_FAUNA_OPTION_B_PAIRS = 12;
 
 /** Per-generator fauna pool-weighting multipliers across land, sea, air, and construct niches. */
 export interface GeneratorFaunaProfile {
@@ -220,14 +223,47 @@ const GENERATOR_FAUNA_PROFILES: Readonly<Record<string, GeneratorFaunaProfile>> 
 export function oneillFaunaBandPairCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const rawBands = spec.bands;
   if (rawBands === undefined) {
-    return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+    return typeof spec.generator === 'string' &&
+      spec.generator.trim().toLowerCase() === 'oneill-banded-v1'
+      ? 3
+      : 0;
   }
-  if (!Number.isFinite(rawBands) || rawBands < 2) return 0;
+  if (typeof rawBands !== 'number' || !Number.isFinite(rawBands) || rawBands < 2) return 0;
   const b = Math.floor(rawBands);
-  return b % 2 === 0 ? b / 2 : b;
+  const pairs = b % 2 === 0 ? b / 2 : b;
+  return Math.min(MAX_FAUNA_OPTION_B_PAIRS, Math.max(1, pairs));
+}
+
+/**
+ * Overflow-safe wrap of `(ts0, s)` into `[0, circumferenceM)` using `TILE_BASE_M`, staying finite
+ * at extreme `ts0 = 1e305` and normalizing `-0 -> 0`.
+ */
+export function wrapFaunaAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  let wrapped: number;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    wrapped = floorMod(ts0 * TILE_BASE_M + s, circumferenceM);
+  } else {
+    const tilesPerRing = circumferenceM / TILE_BASE_M;
+    const tsPart =
+      Number.isInteger(tilesPerRing) && tilesPerRing > 0
+        ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+        : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+    const sPart = floorMod(s, circumferenceM);
+    wrapped = floorMod(tsPart + sPart, circumferenceM);
+  }
+  if (!Number.isFinite(wrapped) || wrapped === 0) return 0;
+  return wrapped;
 }
 
 /**
@@ -250,7 +286,7 @@ export function isOneillOptionBFaunaWindow(
 
 /**
  * Multi-tile precision check returning `true` when `(ts0, localS)` sits inside an O'Neill Option B
- * structural glass window bay or mullion margin (`ts0 * TILE_BASE_M + localS` + `floorMod`).
+ * structural glass window bay or mullion margin using overflow-safe `wrapFaunaAbsS`.
  */
 export function isFaunaPosInOneillWindow(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
@@ -258,43 +294,69 @@ export function isFaunaPosInOneillWindow(
   localS: number,
   marginFrac = ONEILL_FAUNA_WINDOW_MARGIN_FRAC,
 ): boolean {
-  if (!spec || !Number.isFinite(ts0) || !Number.isFinite(localS)) return false;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(localS)
+  ) {
+    return false;
+  }
   const c = spec.circumferenceM;
   if (!Number.isFinite(c) || c <= 0) return false;
-  return isOneillOptionBFaunaWindow(spec, (ts0 * TILE_BASE_M + localS) / c, marginFrac);
+  const sNorm = wrapFaunaAbsS(ts0, localS, c) / c;
+  if (!Number.isFinite(sNorm)) return false;
+  return isOneillOptionBFaunaWindow(spec, sNorm, marginFrac);
 }
 
 /**
  * Multi-tile precision check returning `true` when `RingPos` sits inside an O'Neill Option B
- * structural glass window bay or mullion margin using exact `absS(pos)`.
+ * structural glass window bay or mullion margin using overflow-safe `wrapFaunaAbsS`.
  */
 export function isFaunaRingPosInOneillWindow(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
   pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   marginFrac = ONEILL_FAUNA_WINDOW_MARGIN_FRAC,
 ): boolean {
-  if (!spec || !pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return false;
+  }
   const c = spec.circumferenceM;
   if (!Number.isFinite(c) || c <= 0) return false;
-  return isOneillOptionBFaunaWindow(spec, absS(pos as RingPos) / c, marginFrac);
+  const sNorm = wrapFaunaAbsS(pos.ts0, pos.s, c) / c;
+  if (!Number.isFinite(sNorm)) return false;
+  return isOneillOptionBFaunaWindow(spec, sNorm, marginFrac);
 }
 
-/** Resolves the tailored `GeneratorFaunaProfile` for a generator ID (neutral fallback for unknown slugs). */
+/** Resolves the tailored `GeneratorFaunaProfile` for a generator ID (prototype-safe, neutral fallback). */
 export function resolveGeneratorFaunaProfile(
   generatorId: string | null | undefined,
 ): GeneratorFaunaProfile {
   if (typeof generatorId !== 'string') return NEUTRAL_FAUNA_PROFILE;
   const key = generatorId.trim();
   if (key.length === 0) return NEUTRAL_FAUNA_PROFILE;
-  const found = GENERATOR_FAUNA_PROFILES[key];
-  if (found) return found;
-  return {
+  const lower = key.toLowerCase();
+  if (Object.hasOwn(GENERATOR_FAUNA_PROFILES, lower)) {
+    const found = GENERATOR_FAUNA_PROFILES[lower];
+    if (found) return found;
+  }
+  return Object.freeze({
     generatorId: key,
     landScale: 1,
     seaScale: 1,
     airScale: 1,
     constructScale: 1,
-  };
+  });
 }
 
 /**
@@ -304,13 +366,13 @@ export function resolveGeneratorFaunaProfile(
 export function resolveFaunaProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorFaunaProfile {
-  if (!spec) return NEUTRAL_FAUNA_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_FAUNA_PROFILE;
   if (typeof spec.generator === 'string' && spec.generator.trim().length > 0) {
     return resolveGeneratorFaunaProfile(spec.generator);
   }
   if (spec.ends === 'caps') {
     const rawBands = spec.bands;
-    const hasBands = rawBands !== undefined && Number.isFinite(rawBands) && rawBands >= 2;
+    const hasBands = typeof rawBands === 'number' && Number.isFinite(rawBands) && rawBands >= 2;
     return resolveGeneratorFaunaProfile(hasBands ? 'oneill-banded-v1' : 'oneill-habitat-v1');
   }
   return NEUTRAL_FAUNA_PROFILE;

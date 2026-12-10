@@ -49,12 +49,108 @@ export interface TransitRideSender {
   close(): void;
 }
 
+export const TRANSIT_RIDE_MAX_RING_KEY_CHARS = 256;
+
 const takesTransitRide = (pass: RenderPass): pass is RenderPass & TransitRidePassTaker =>
   typeof (pass as Partial<TransitRidePassTaker>).setRideTelemetry === 'function';
+
+function sanitizeTransitRideTelemetry(raw: unknown): TransitRideRenderTelemetry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (
+    !Object.hasOwn(raw, 'phase') ||
+    !Object.hasOwn(raw, 'direction') ||
+    !Object.hasOwn(raw, 'progress') ||
+    !Object.hasOwn(raw, 'visualSpeedMps') ||
+    !Object.hasOwn(raw, 'effectiveG') ||
+    !Object.hasOwn(raw, 'altitudeM') ||
+    !Object.hasOwn(raw, 'flicker')
+  ) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  const phase = r.phase === 'idle' || r.phase === 'riding' ? r.phase : null;
+  const direction =
+    r.direction === 'spinward' || r.direction === 'anti-spinward' || r.direction === 'cross-ring'
+      ? r.direction
+      : null;
+  if (!phase || !direction) return null;
+  const progress = r.progress;
+  const visualSpeedMps = r.visualSpeedMps;
+  const effectiveG = r.effectiveG;
+  const altitudeM = r.altitudeM;
+  if (
+    typeof progress !== 'number' ||
+    !Number.isFinite(progress) ||
+    typeof visualSpeedMps !== 'number' ||
+    !Number.isFinite(visualSpeedMps) ||
+    typeof effectiveG !== 'number' ||
+    !Number.isFinite(effectiveG) ||
+    typeof altitudeM !== 'number' ||
+    !Number.isFinite(altitudeM)
+  ) {
+    return null;
+  }
+  const f = r.flicker;
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+  const fr = f as Record<string, unknown>;
+  const dayNight =
+    Object.hasOwn(f, 'dayNightTransitionsPerS') &&
+    typeof fr.dayNightTransitionsPerS === 'number' &&
+    Number.isFinite(fr.dayNightTransitionsPerS)
+      ? Math.max(0, fr.dayNightTransitionsPerS)
+      : 0;
+  const flickerHz =
+    Object.hasOwn(f, 'flickerHz') &&
+    typeof fr.flickerHz === 'number' &&
+    Number.isFinite(fr.flickerHz)
+      ? Math.max(0, fr.flickerHz)
+      : 0;
+  const bandPhase =
+    Object.hasOwn(f, 'bandPhase') &&
+    typeof fr.bandPhase === 'number' &&
+    Number.isFinite(fr.bandPhase)
+      ? fr.bandPhase
+      : 0;
+  const safePulseGain =
+    Object.hasOwn(f, 'safePulseGain') &&
+    typeof fr.safePulseGain === 'number' &&
+    Number.isFinite(fr.safePulseGain)
+      ? Math.max(0, Math.min(1, fr.safePulseGain))
+      : 0;
+  const sunVisible =
+    Object.hasOwn(f, 'sunVisible') &&
+    typeof fr.sunVisible === 'number' &&
+    Number.isFinite(fr.sunVisible)
+      ? Math.max(0, Math.min(1, fr.sunVisible))
+      : 0;
+  return {
+    phase,
+    direction,
+    isRimExpress: Object.hasOwn(raw, 'isRimExpress') && r.isRimExpress === true,
+    progress: Math.max(0, Math.min(1, progress)),
+    visualSpeedMps: Math.max(0, visualSpeedMps),
+    effectiveG,
+    weightless: Object.hasOwn(raw, 'weightless') && r.weightless === true,
+    altitudeM,
+    flicker: {
+      sunVisible,
+      dayNightTransitionsPerS: dayNight,
+      flickerHz,
+      bandPhase,
+      safePulseGain,
+      epilepsySafeClamped:
+        Object.hasOwn(f, 'epilepsySafeClamped') && fr.epilepsySafeClamped === true,
+    },
+    reducedMotion: Object.hasOwn(raw, 'reducedMotion') && r.reducedMotion === true,
+  };
+}
 
 /** Type guard for the private pre/post-init transit-ride MessagePort handoff message. */
 export function isTransitRidePortMessage(value: unknown): value is TransitRidePortMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (!Object.hasOwn(value, '__arcwardTransitRidePort') || !Object.hasOwn(value, 'port')) {
+    return false;
+  }
   const rec = value as Record<string, unknown>;
   if (rec.__arcwardTransitRidePort !== true) return false;
   const port = rec.port;
@@ -127,7 +223,11 @@ export function attachTransitRideRenderBridge(
           taker.setRideTelemetry(telemetry);
         }
       } catch (err) {
-        obs.error(err, { kind: 'render.transit-ride.set' });
+        try {
+          obs.error(err, { kind: 'render.transit-ride.set' });
+        } catch {
+          // Isolate telemetry errors inside worker hook.
+        }
       }
     }
   };
@@ -144,26 +244,42 @@ export function attachTransitRideRenderBridge(
   const onPortMessage = (ev: MessageEvent): void => {
     const data = ev?.data as Partial<TransitRidePortPayload> | null | undefined;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (data.ringKey !== undefined && typeof data.ringKey !== 'string') return;
-      if (data.ringKey === undefined || latestRide?.ringKey === data.ringKey) {
+    if (!Object.hasOwn(data, 'type')) return;
+    const msgType = data.type;
+    if (msgType === 'clear') {
+      const rawKey = Object.hasOwn(data, 'ringKey')
+        ? (data as { ringKey?: unknown }).ringKey
+        : undefined;
+      if (rawKey !== undefined) {
+        if (typeof rawKey !== 'string' || rawKey.length > TRANSIT_RIDE_MAX_RING_KEY_CHARS) return;
+      }
+      if (rawKey === undefined || latestRide?.ringKey === rawKey) {
         latestRide = null;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rawKey === undefined || activeRingKey === null || rawKey === activeRingKey) {
         pushToTakers(null);
       }
       return;
     }
-    if (
-      data.type === 'setRide' &&
-      typeof data.ringKey === 'string' &&
-      data.telemetry &&
-      typeof data.telemetry === 'object' &&
-      !Array.isArray(data.telemetry)
-    ) {
-      latestRide = { ringKey: data.ringKey, telemetry: data.telemetry };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
-        pushToTakers(data.telemetry);
+    if (msgType === 'setRide') {
+      const rawKey = Object.hasOwn(data, 'ringKey')
+        ? (data as { ringKey?: unknown }).ringKey
+        : undefined;
+      const rawTelemetry = Object.hasOwn(data, 'telemetry')
+        ? (data as { telemetry?: unknown }).telemetry
+        : undefined;
+      if (
+        typeof rawKey !== 'string' ||
+        rawKey.length === 0 ||
+        rawKey.length > TRANSIT_RIDE_MAX_RING_KEY_CHARS
+      ) {
+        return;
+      }
+      const cleanTelemetry = sanitizeTransitRideTelemetry(rawTelemetry);
+      if (!cleanTelemetry) return;
+      latestRide = { ringKey: rawKey, telemetry: cleanTelemetry };
+      if (activeRingKey === null || rawKey === activeRingKey) {
+        pushToTakers(cleanTelemetry);
       }
     }
   };
@@ -183,11 +299,11 @@ export function attachTransitRideRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
     try {
+      port.addEventListener('message', onPortMessage);
       port.start?.();
     } catch {
-      // Ignore start() errors on custom/stub MessagePorts.
+      // Ignore bind/start errors on custom/stub MessagePorts.
     }
   };
 

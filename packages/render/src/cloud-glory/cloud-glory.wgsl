@@ -84,6 +84,18 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   return out;
 }
 
+// Metal-3 fast-math-safe ordered-comparison f32 hue-preserving HDR cap (no self-equality).
+fn clampCloudGloryHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.30, min(maxHdr, 4.0), maxHdr > 0.0 && maxHdr <= 1e20);
+  let r = select(select(0.0, safeCap, rgb.r > 1e20), rgb.r, rgb.r >= 0.0 && rgb.r <= 1e20);
+  let g = select(select(0.0, safeCap, rgb.g > 1e20), rgb.g, rgb.g >= 0.0 && rgb.g <= 1e20);
+  let b = select(select(0.0, safeCap, rgb.b > 1e20), rgb.b, rgb.b >= 0.0 && rgb.b <= 1e20);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return clean * scale;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Strictly reversed-Z depth-gated: when not hardware Early-Z culled, open empty sky
@@ -95,7 +107,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
     let sceneDepth = textureLoad(depthTex, px, 0);
-    if (sceneDepth <= 1e-6) {
+    if (!(sceneDepth > 1e-6)) {
       return vec4<f32>(0.0);
     }
   }
@@ -103,7 +115,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Every polygon vertex lies on the tangent plane dot(ray, antiSun) == 1, so perspective-correct
   // interpolation preserves dot(in.ray, antiSun) == 1 and cosAnti == inverseSqrt(dot(in.ray, in.ray)).
   let len2 = dot(in.ray, in.ray);
-  if (len2 > CG_OUTER_LEN2_MAX) {
+  if (!(len2 <= CG_OUTER_LEN2_MAX) || !(len2 >= 0.5)) {
     return vec4<f32>(0.0);
   }
   let invLen = inverseSqrt(max(len2, 1.0));
@@ -111,7 +123,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Exact small-angle algebraic arc distance in degrees (accurate to <0.2% across 0..12.6 deg).
   let thetaDegF = sqrt(max(2.0 * (1.0 - invLen), 0.0)) * CG_RAD_TO_DEG;
   let outerEnv = cg_f(1.0 - smoothstep(10.2, 12.2, thetaDegF));
-  if (outerEnv <= cg_f(0.002)) {
+  if (!(outerEnv > cg_f(0.002))) {
     return vec4<f32>(0.0);
   }
 
@@ -135,8 +147,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     + cg_f(0.07) * sin(rdH.x * cg_f(19.0) + rdH.y * cg_f(13.0) + cg_f(in.drift.x))
     + cg_f(0.05) * cos(rdH.y * cg_f(23.0) - rdH.x * cg_f(17.0) - cg_f(in.drift.y));
 
-  let gain = cg_f(cg.antiSunAndStrength.w) * outerEnv * shimmer;
-  let rawRgb = (aureoleRgb + order1Rgb + order2Rgb) * cg_v3(cg.sunTint.rgb) * gain;
-  let capped = min(rawRgb, cg_v3(cg_f(cg.sunTint.w)));
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  let strength = select(0.0, clamp(cg.antiSunAndStrength.w, 0.0, 2.0), cg.antiSunAndStrength.w > 0.0 && cg.antiSunAndStrength.w <= 1e20);
+  let tintR = select(1.0, min(cg.sunTint.r, 4.0), cg.sunTint.r >= 0.0 && cg.sunTint.r <= 1e20);
+  let tintG = select(1.0, min(cg.sunTint.g, 4.0), cg.sunTint.g >= 0.0 && cg.sunTint.g <= 1e20);
+  let tintB = select(1.0, min(cg.sunTint.b, 4.0), cg.sunTint.b >= 0.0 && cg.sunTint.b <= 1e20);
+  let gain = strength * f32(outerEnv) * f32(shimmer);
+  let rawRgb = vec3<f32>(aureoleRgb + order1Rgb + order2Rgb) * vec3<f32>(tintR, tintG, tintB) * gain;
+  let capped = clampCloudGloryHdr(rawRgb, cg.sunTint.w);
+  return vec4<f32>(capped, 0.0);
 }

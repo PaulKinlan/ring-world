@@ -370,6 +370,11 @@ describe('DuneSaltationPass (WebGPU browser, ?flags=dune-saltation)', () => {
       expect(pass.lastStreamerCount).toBeGreaterThan(0);
       expect(pass.lastCacheHit).toBe(true);
       expect(pass.lastProbes).toBe(0);
+      // Steady-state frame with identical view + reducedMotion uploads exact 0 bytes.
+      pass.setReducedMotion(true);
+      r1080.frame();
+      r1080.frame();
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(budget.normalisedMs).toBeLessThan(capMs);
     } finally {
       const err = await device?.popErrorScope();

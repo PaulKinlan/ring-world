@@ -323,5 +323,21 @@ describe('quick-jump target math (#169)', () => {
         materialId: 'toString' as unknown as number,
       }),
     ).toBe('Jump to kalo-ri · Terrain · 50 m');
+
+    // Exact modular wrap stays finite at ts0 = 1e305 even with huge circumferenceM, and rejects arrays.
+    const hugeCirc = 1e307;
+    const wrappedHuge = wrapQuickJumpAbsS({ ts0: 1e305, s: 1e306 }, hugeCirc);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(hugeCirc);
+    expect(wrapQuickJumpAbsS([] as unknown as { ts0: number; s: number }, 10_000)).toBe(0);
+    expect(resolveQuickJumpOptionBPairs([] as unknown as typeof optionBSpec)).toBe(0);
+    expect(
+      intersectArchCylinder(
+        optionBSpec,
+        { ts0: 0, s: 0, u: 0, h: 10 },
+        null as unknown as readonly [number, number, number],
+      ),
+    ).toBeNull();
   });
 });

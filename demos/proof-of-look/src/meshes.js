@@ -79,19 +79,26 @@ function addBlob(B, cx, cy, cz, rx, ry, rz, sub, seed, domeC, aoFn) {
     for (const k of [a, b, c]) for (let i = 0; i < 3; i++) nrm[k][i] += n[i];
   }
   pos.forEach((p, k) => {
-    const n = nrm[k]; const l = Math.hypot(...n) || 1;
+    const n = nrm[k]; const l = Math.hypot(...n);
+    const nx = l > 1e-8 ? n[0] / l : 0;
+    const ny = l > 1e-8 ? n[1] / l : 1;
+    const nz = l > 1e-8 ? n[2] / l : 0;
     const d = [p[0] - domeC[0], (p[1] - domeC[1]) * 1.6, p[2] - domeC[2]];
-    const dl = Math.hypot(...d) || 1;
-    const nn = n.map((x, i) => x / l * 0.45 + d[i] / dl * 0.55);
+    const dl = Math.hypot(...d);
+    const dx = dl > 1e-8 ? d[0] / dl : 0;
+    const dy = dl > 1e-8 ? d[1] / dl : 1;
+    const dz = dl > 1e-8 ? d[2] / dl : 0;
+    const nn = [nx * 0.45 + dx * 0.55, ny * 0.45 + dy * 0.55, nz * 0.45 + dz * 0.55];
     const nl = Math.hypot(...nn);
-    B.vert(p, nn.map(x => x / nl), 1, aoFn(p));
+    B.vert(p, nl > 1e-8 ? nn.map(x => x / nl) : [0, 1, 0], 1, aoFn(p));
   });
   for (const [a, b, c] of f) B.tri(base + a, base + b, base + c);
 }
 
 export function makeTree(lod, seed = 7) {
+  const safeSeed = Number.isFinite(seed) ? Math.trunc(seed) : 7;
   const B = new Builder();
-  const rnd = mulberry(seed);
+  const rnd = mulberry(safeSeed);
   const H = 21;                               // trunk height (m) at scale 1
   const sides = lod === 0 ? 14 : 7;
   const rings = lod === 0 ? 14 : 6;
@@ -109,10 +116,11 @@ export function makeTree(lod, seed = 7) {
     ringStart.push(B.v.length / 8);
     for (let s = 0; s <= sides; s++) {
       const a = (s / sides) * Math.PI * 2;
-      const flare = 1 + 0.5 * Math.exp(-t * 10) * Math.max(0, Math.sin(a * 5 + seed));
+      const flare = 1 + 0.5 * Math.exp(-t * 10) * Math.max(0, Math.sin(a * 5 + safeSeed));
       const x = Math.cos(a), z = Math.sin(a);
       const rr = rad * flare;
-      B.vert([c[0] + x * rr, c[1] - (t === 0 ? 1.0 : 0), c[2] + z * rr], [x, 0.15, z], 0, 0.35 + 0.65 * t);
+      const nl = Math.hypot(x, 0.15, z);
+      B.vert([c[0] + x * rr, c[1] - (t === 0 ? 1.0 : 0), c[2] + z * rr], [x / nl, 0.15 / nl, z / nl], 0, 0.35 + 0.65 * t);
     }
   }
   for (let r = 0; r < rings; r++) {
@@ -140,10 +148,11 @@ export function makeTree(lod, seed = 7) {
         const aa = (s / ls) * Math.PI * 2;
         const dir = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
         const dl = Math.hypot(...dir);
-        const d = dir.map(x => x / dl);
+        const d = dl > 1e-8 ? dir.map(x => x / dl) : [0, 1, 0];
         const up = Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
         const u = [d[1] * up[2] - d[2] * up[1], d[2] * up[0] - d[0] * up[2], d[0] * up[1] - d[1] * up[0]];
-        const ul = Math.hypot(...u); u[0] /= ul; u[1] /= ul; u[2] /= ul;
+        const ul = Math.hypot(...u);
+        if (ul > 1e-8) { u[0] /= ul; u[1] /= ul; u[2] /= ul; } else { u[0] = 1; u[1] = 0; u[2] = 0; }
         const w = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
         const n = u.map((x, i) => x * Math.cos(aa) + w[i] * Math.sin(aa));
         B.vert(c.map((x, i) => x + n[i] * rad), n, 0, 0.6);
@@ -162,7 +171,7 @@ export function makeTree(lod, seed = 7) {
     return Math.min(1, Math.max(0.2, 0.25 + dy * 0.55 + dr * 0.35));
   };
   const sub = lod === 0 ? 2 : 1;
-  addBlob(B, domeC[0], domeC[1] + 1.5, domeC[2], 7.5, 3.6, 7.5, sub + (lod === 0 ? 1 : 0), seed, domeC, ao);
+  addBlob(B, domeC[0], domeC[1] + 1.5, domeC[2], 7.5, 3.6, 7.5, sub + (lod === 0 ? 1 : 0), safeSeed, domeC, ao);
   const blobs = lod === 0 ? 11 : 6;
   for (let k = 0; k < blobs; k++) {
     const a = (k / blobs) * Math.PI * 2 + rnd() * 0.5;
@@ -171,18 +180,19 @@ export function makeTree(lod, seed = 7) {
     const c = [domeC[0] + Math.cos(a) * r * 0.9, domeC[1] - 0.5 + rnd() * 2.5, domeC[2] + Math.sin(a) * r * 0.9];
     c[1] = Math.max(c[1], tip[1] - 0.5);
     const s = 2.6 + rnd() * 1.8;
-    addBlob(B, c[0], c[1], c[2], s * 1.2, s * 0.75, s * 1.2, sub, seed + k + 1, domeC, ao);
+    addBlob(B, c[0], c[1], c[2], s * 1.2, s * 0.75, s * 1.2, sub, safeSeed + k + 1, domeC, ao);
   }
   return B.build();
 }
 
 export function makeRock(seed = 3) {
+  const safeSeed = Number.isFinite(seed) ? Math.trunc(seed) : 3;
   const B = new Builder();
   const { v, f } = icosphere(2);
   const pos = v.map(([x, y, z]) => {
     let n = 0;
-    n += noise3(x * 1.5 + 9, y * 1.5, z * 1.5, seed) * 0.6;
-    n += noise3(x * 4, y * 4, z * 4 + 3, seed) * 0.25;
+    n += noise3(x * 1.5 + 9, y * 1.5, z * 1.5, safeSeed) * 0.6;
+    n += noise3(x * 4, y * 4, z * 4 + 3, safeSeed) * 0.25;
     const r = 0.7 + n;
     // flatten into a slab with sharp-ish planes
     return [x * r * 1.2, Math.max(y * r * 0.65, -0.3), z * r];
@@ -195,8 +205,8 @@ export function makeRock(seed = 3) {
     for (const k of [a, b, c]) for (let i = 0; i < 3; i++) nrm[k][i] += n[i];
   }
   pos.forEach((p, k) => {
-    const n = nrm[k]; const l = Math.hypot(...n) || 1;
-    B.vert(p, n.map(x => x / l), 2, Math.min(1, 0.45 + (p[1] + 0.3) * 0.8));
+    const n = nrm[k]; const l = Math.hypot(...n);
+    B.vert(p, l > 1e-8 ? n.map(x => x / l) : [0, 1, 0], 2, Math.min(1, 0.45 + (p[1] + 0.3) * 0.8));
   });
   for (const [a, b, c] of f) B.tri(a, b, c);
   return B.build();

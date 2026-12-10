@@ -8,6 +8,8 @@ const SOARING_VACUUM_DENSITY_THRESHOLD = 0.08;
 function isFinitePosCoords(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -30,7 +32,10 @@ export function resolveSoaringOptionBBandPairs(
     const b = Math.floor(rawBands);
     return b % 2 === 0 ? Math.min(12, Math.floor(b / 2)) : Math.min(12, b);
   }
-  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+  return typeof ring.generator === 'string' &&
+    ring.generator.trim().toLowerCase() === 'oneill-banded-v1'
+    ? 3
+    : 0;
 }
 
 /**
@@ -57,38 +62,61 @@ export function wrapSoaringAbsS(
   pos: Readonly<RingPos> | null | undefined,
   circumferenceM: number,
 ): number {
-  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
-  const tiles = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 = Number.isFinite(tiles) && tiles > 0 ? floorMod(pos.ts0, tiles) : pos.ts0;
-  const wrappedS = floorMod(pos.s, circumferenceM);
-  const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  if (Number.isInteger(tilesPerRing) && tilesPerRing > 0) {
+    const wrappedTs0 = floorMod(pos.ts0, tilesPerRing);
+    const wrappedS = floorMod(pos.s, circumferenceM);
+    const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const wrapped = floorMod(floorMod(ts0Mod * TILE_BASE_M, circumferenceM) + sMod, circumferenceM);
   return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
 /**
  * Zero-allocation overflow-safe position wrapper into `out` around `circumferenceM`.
- * Sanitizes non-finite fields to `0` and pre-wraps `pos.ts0` modulo `circumferenceM / TILE_BASE_M`.
+ * Sanitizes non-finite fields to `0` and uses modular `TILE_BASE_M` wrapping.
  */
 export function wrapSoaringPosInto(
   pos: Readonly<RingPos> | null | undefined,
   circumferenceM: number,
   out: RingPos,
 ): RingPos {
-  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    out.ts0 = 0;
-    out.s = 0;
-    out.u = pos && Number.isFinite(pos.u) ? pos.u : 0;
-    out.h = pos && Number.isFinite(pos.h) ? pos.h : 0;
-    return out;
+  const target = out && typeof out === 'object' ? out : { ts0: 0, s: 0, u: 0, h: 0 };
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    target.ts0 = 0;
+    target.s = 0;
+    target.u =
+      pos && typeof pos === 'object' && !Array.isArray(pos) && Number.isFinite(pos.u) ? pos.u : 0;
+    target.h =
+      pos && typeof pos === 'object' && !Array.isArray(pos) && Number.isFinite(pos.h) ? pos.h : 0;
+    return target;
   }
   const wrappedAbsS = wrapSoaringAbsS(pos, circumferenceM);
   const ts0 = Math.floor(wrappedAbsS / TILE_BASE_M);
-  out.ts0 = ts0;
-  out.s = wrappedAbsS - ts0 * TILE_BASE_M;
-  out.u = Number.isFinite(pos.u) ? pos.u : 0;
-  out.h = Number.isFinite(pos.h) ? pos.h : 0;
-  return out;
+  target.ts0 = ts0;
+  target.s = wrappedAbsS - ts0 * TILE_BASE_M;
+  target.u = Number.isFinite(pos.u) ? pos.u : 0;
+  target.h = Number.isFinite(pos.h) ? pos.h : 0;
+  return target;
 }
 
 /**
