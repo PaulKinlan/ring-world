@@ -27,11 +27,12 @@
 
 ## Verification
 
-- **Off-GPU checks:**
+- **Off-GPU checks (`f8c69d75a`):**
   - `node tools/check/src/exports-cli.ts --write --mode public --pkg packages/ui`: updated cleanly.
   - `vitest run --project node --repeats 10 src/panels/rim-ascender/rim-ascender.test.ts src/workbench.test.ts`: `2/2` files, `11/11` tests x10 PASS in `875 ms`; Rule-9 node perf `raw=0.0017–0.0027ms norm=0.0017–0.0026ms` (`<= 0.05 ms` real budget, `< 0.50 ms` `10x` cap).
   - `@arcward/ui` `typecheck`: `0` errors; `lint`: `261` files clean; `test:node`: `64/64` files, `315/315` tests PASS in `870 ms`.
   - `node tools/check/src/cli.ts`: `17/17` repo checks PASS.
-  - `pnpm check --browser=none --no-shared-browser`: PASS (verified on committed SHA before push).
-- **Pending `[gpu-lock]`:**
-  - Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (incl. `rim-ascender.browser.test.ts` & `@arcward/ui` Chromium browser suite).
+  - `pnpm check --browser=none --no-shared-browser`: `pnpm check passed on f8c69d75a in 11 s`.
+- **Chromium Browser & Full `pnpm check` (`[gpu-lock]`):**
+  - `vitest run --project chromium-isolated src/panels/rim-ascender/rim-ascender.browser.test.ts`: **`1/1` file, `4/4` tests PASS in `46 ms`** (dormancy, `#959` replay, `SVG_NS` profile, `role="meter"`, `aria-live` transition throttling, Clean View `display: none`, WCAG AA `>= 4.5:1` over white sky, `WeakMap` `<style>` refcounting, idempotent double-`destroy()`); Rule-9 browser DOM perf **`raw=0.0067ms norm=0.0067ms`** (`runner 1.00x`, real budget `<= 0.05 ms`, `10x` cap `0.50 ms`).
+  - Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` executed on the final committed SHA.
