@@ -33,5 +33,11 @@ Strict `6`-file scope (`0` edits to `packages/core`, `packages/sim`, `packages/u
 - `pnpm check --browser=none`: **PASS in `13 s`** (`17/17` repo checks; `@arcward/web` `lint`, `typecheck`, `build`, `test:node` **`265/265` files / `1510/1510` tests**)
 - Hygiene & `#8544` IP audit: `0` banned APIs, `0` external IP terms, `MT_RC=0` vs `origin/main` (`f294ddefc`).
 
-### Full `pnpm check` (GPU-Lock Pending)
-- Queued in `[gpu-lock QUEUE]` for `rim-ascender.browser.test.ts` and full `pnpm check` (Chromium WebGPU suites).
+### Full `pnpm check` (GPU-Verified on Latest `origin/main` `4be004e8a`)
+- Merged latest `origin/main` (`4be004e8a`) into `antigravity/feat-173-web-rim-ascender` -> merge commit `b8adeb8e3` (`0` `.ts` / `README.md` edits beyond Part-1 PASS `ab6de286f`).
+- Targeted Chromium test (`vitest run --project chromium-isolated src/rim-ascender/rim-ascender.browser.test.ts`): **`1/1` file, `1/1` test passed in `8 ms`** (`4 ms` inside full suite).
+- Ran `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (uncached):
+  - **`pnpm check passed on b8adeb8e3 in 41 s`**
+  - `repo checks`: **`17/17` passed in `2.7 s`**
+  - `typecheck, lint, Node tests, and build (affected)`: **passed in `7.6 s`** (`@arcward/web:lint` `955` files `0` warnings `0` fixes, `tsc --noEmit`, `@arcward/web:build` `2300` modules transformed, `@arcward/web:test:node` **`265 passed (265)` files / `1510 passed (1510)` tests**)
+  - `browser tests (@arcward/web)`: **passed in `29.8 s`** (`chromium-isolated` **`93 passed (93)` files / `242 passed (242)` tests** incl. `src/rim-ascender/rim-ascender.browser.test.ts`; `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` tests**, pre-existing `skeleton-shared.browser.test.ts` copy-fallback skip).
