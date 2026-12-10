@@ -8,6 +8,8 @@ import { type AmbienceParams, sanitizeAmbienceParams } from './params.ts';
 export const AMBIENCE_SNAPSHOT_BYTES = 64;
 
 const FLOAT_BASE = 2; // byte offset 8
+const MIN_AMBIENCE_F32_LEN = FLOAT_BASE + 10;
+const MAX_SEQLOCK_TRIES = 1024;
 
 export interface AmbienceViews {
   readonly i32: Int32Array;
@@ -46,7 +48,7 @@ function isSharedViews(views: AmbienceViews): boolean {
 
 /** Reads the current seqlock sequence word safely for both shared and non-shared buffers. */
 export function readAmbienceSeq(views: AmbienceViews): number {
-  if (!views?.i32) return 0;
+  if (!views?.i32 || views.i32.length <= SEQ_INDEX) return 0;
   return isSharedViews(views) ? Atomics.load(views.i32, SEQ_INDEX) : (views.i32[SEQ_INDEX] ?? 0);
 }
 
@@ -65,7 +67,14 @@ const writeScratch: AmbienceParams = {
 
 /** Publishes sanitized `params` into `views` using an even/odd seqlock sequence number. */
 export function writeAmbienceParams(views: AmbienceViews, params: Readonly<AmbienceParams>): void {
-  if (!views?.i32 || !views.f32) return;
+  if (
+    !views?.i32 ||
+    !views.f32 ||
+    views.i32.length <= SEQ_INDEX ||
+    views.f32.length < MIN_AMBIENCE_F32_LEN
+  ) {
+    return;
+  }
   sanitizeAmbienceParams(params, writeScratch);
   const shared = isSharedViews(views);
   const i32 = views.i32;
@@ -107,10 +116,18 @@ export function readAmbienceParams(
   out: AmbienceParams,
   maxTries = 32,
 ): boolean {
-  if (!views?.i32 || !views.f32 || !out || !Number.isFinite(maxTries) || maxTries <= 0) {
+  if (
+    !views?.i32 ||
+    !views.f32 ||
+    views.i32.length <= SEQ_INDEX ||
+    views.f32.length < MIN_AMBIENCE_F32_LEN ||
+    !out ||
+    !Number.isFinite(maxTries) ||
+    maxTries <= 0
+  ) {
     return false;
   }
-  const tries = Math.floor(maxTries);
+  const tries = Math.min(Math.floor(maxTries), MAX_SEQLOCK_TRIES);
   const shared = isSharedViews(views);
   const i32 = views.i32;
   const f32 = views.f32;

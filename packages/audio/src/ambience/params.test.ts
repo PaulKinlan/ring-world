@@ -210,6 +210,13 @@ describe('ambience params', () => {
     expect(readAmbienceParams(null as unknown as typeof views, out)).toBe(false);
     expect(readAmbienceSeq(null as unknown as typeof views)).toBe(0);
     expect(() => writeAmbienceParams(null as unknown as typeof views, out)).not.toThrow();
+    // Truncated views never throw RangeError, and huge maxTries is safely capped.
+    const shortViews = { i32: new Int32Array(0), f32: new Float32Array(0) };
+    expect(readAmbienceSeq(shortViews)).toBe(0);
+    expect(() => writeAmbienceParams(shortViews, out)).not.toThrow();
+    expect(readAmbienceParams(shortViews, out)).toBe(false);
+    views.i32[0] = 1;
+    expect(readAmbienceParams(views, out, 1e9)).toBe(false);
 
     // Non-finite +Infinity speedMps must not spike whistle drive/Q; hard waterPan=±1 zeroes opposite ear cleanly.
     const infTargets = emptyAmbienceTargets();

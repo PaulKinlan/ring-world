@@ -205,8 +205,18 @@ describe('soundscape semantic cues', () => {
       ),
     ).toHaveLength(0);
 
-    // Malformed tracker or array params fail closed.
+    // Malformed tracker or array params fail closed, and corrupted NaN lastEmittedMs self-heals.
     expect(evaluateSoundscapeCues({} as never, emptySoundscapeParams(), 1_000)).toEqual([]);
+    expect(evaluateSoundscapeCues([] as never, emptySoundscapeParams(), 1_000)).toEqual([]);
     expect(evaluateSoundscapeCues(infTracker, [] as never, 1_000)).toEqual([]);
+
+    const nanTracker = createSoundscapeCueTracker();
+    nanTracker.lastEmittedMs['rim-shear'] = Number.NaN;
+    const healed = evaluateSoundscapeCues(
+      nanTracker,
+      { ...emptySoundscapeParams(), rimProximity: 0.8 },
+      2_000,
+    );
+    expect(healed.map((e) => e.kind)).toContain('rim-shear');
   });
 });

@@ -107,5 +107,11 @@ describe('readMotion', () => {
     expect(readMotion(views, null as unknown as typeof m)).toBe(false);
     expect(readMotion(views, m, 0)).toBe(false);
     expect(readMotion(views, m, Number.NaN)).toBe(false);
+    // Truncated views fail closed without throwing RangeError.
+    expect(readMotion({ i32: new Int32Array(0), f64: new Float64Array(0) }, m)).toBe(false);
+    expect(readMotion({ i32: new Int32Array(1), f64: new Float64Array(2) }, m)).toBe(false);
+    // Huge maxTries is safely capped when writer stays busy.
+    Atomics.store(views.i32, 0, 1);
+    expect(readMotion(views, m, 1e9)).toBe(false);
   });
 });

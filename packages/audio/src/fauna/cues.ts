@@ -48,7 +48,10 @@ const FAUNA_CUE_RULES: readonly FaunaCueRule[] = [
     label: 'Dawn chorus singing',
     enterThreshold: 0.45,
     exitThreshold: 0.22,
-    measure: (p) => clamp01(p.dawnDuskFactor * Math.max(p.birdActivity, p.faunaDensity)),
+    measure: (p) =>
+      clamp01(
+        clamp01(p.dawnDuskFactor) * Math.max(clamp01(p.birdActivity), clamp01(p.faunaDensity)),
+      ),
     pan: () => 0,
   },
   {
@@ -115,9 +118,18 @@ export function evaluateFaunaCues(
   nowMs: number,
   out?: FaunaCueEvent[],
 ): FaunaCueEvent[] {
-  const events = out ?? [];
+  const events = Array.isArray(out) ? out : [];
   events.length = 0;
-  if (!tracker || typeof tracker !== 'object' || !params || typeof params !== 'object') {
+  if (
+    !tracker ||
+    typeof tracker !== 'object' ||
+    Array.isArray(tracker) ||
+    !tracker.active ||
+    !tracker.lastEmittedMs ||
+    !params ||
+    typeof params !== 'object' ||
+    Array.isArray(params)
+  ) {
     return events;
   }
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
@@ -141,8 +153,9 @@ export function evaluateFaunaCues(
     }
 
     if (intensity >= rule.enterThreshold) {
-      const elapsed = safeNow - tracker.lastEmittedMs[rule.kind];
-      if (elapsed < 0 || elapsed >= FAUNA_CUE_COOLDOWN_MS) {
+      const lastMs = tracker.lastEmittedMs[rule.kind];
+      const elapsed = safeNow - lastMs;
+      if (!Number.isFinite(lastMs) || elapsed < 0 || elapsed >= FAUNA_CUE_COOLDOWN_MS) {
         tracker.active[rule.kind] = true;
         tracker.lastEmittedMs[rule.kind] = safeNow;
         const pan = params.mono ? 0 : rule.pan(params);

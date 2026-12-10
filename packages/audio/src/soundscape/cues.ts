@@ -226,6 +226,7 @@ export function evaluateSoundscapeCues(
   if (
     !tracker ||
     typeof tracker !== 'object' ||
+    Array.isArray(tracker) ||
     !tracker.active ||
     !tracker.lastEmittedMs ||
     !params ||
@@ -259,7 +260,11 @@ export function evaluateSoundscapeCues(
 
     if (intensity >= rule.enterThreshold) {
       const last = tracker.lastEmittedMs[rule.kind];
-      if (safeNow < last || safeNow - last >= SOUNDSCAPE_CUE_COOLDOWN_MS) {
+      if (
+        !Number.isFinite(last) ||
+        safeNow < last ||
+        safeNow - last >= SOUNDSCAPE_CUE_COOLDOWN_MS
+      ) {
         tracker.active[rule.kind] = true;
         tracker.lastEmittedMs[rule.kind] = safeNow;
         const pan = rule.pan(params);
