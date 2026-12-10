@@ -75,7 +75,7 @@ describe('Remote MCP v8 — find_landmark_vista (18th tool), terrain-profile (6t
     };
     const openVistas = body1.result.structuredContent;
     expect(openVistas.ringKey).toBe('amber-hollow');
-    expect(openVistas.habitatClass).toBe('Ringworld');
+    expect(openVistas.habitatClass).toBe('Open Ring');
     expect(openVistas.optionBSafe).toBe(true);
     expect(openVistas.registeredGeneratorsCount).toBeGreaterThanOrEqual(20);
     expect(openVistas.vistas).toHaveLength(3);
@@ -178,7 +178,7 @@ describe('Remote MCP v8 — find_landmark_vista (18th tool), terrain-profile (6t
     expect(openBody.result.contents[0]?.uri).toBe('arcward://world/amber-hollow/terrain-profile');
     expect(openBody.result.contents[0]?.mimeType).toBe('application/json');
     const openProf = JSON.parse(openBody.result.contents[0]?.text ?? '{}') as WorldTerrainProfile;
-    expect(openProf.habitatClass).toBe('Ringworld');
+    expect(openProf.habitatClass).toBe('Open Ring');
     expect(openProf.registeredGeneratorsCount).toBeGreaterThanOrEqual(20);
     expect(openProf.crossSection).toHaveLength(12);
     expect(openProf.elevationStats.sampleCount).toBe(60);

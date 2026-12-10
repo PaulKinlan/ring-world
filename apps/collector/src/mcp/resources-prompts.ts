@@ -64,7 +64,7 @@ export const MCP_RESOURCES: readonly McpResourceDescriptor[] = [
     uri: 'arcward://generators',
     name: 'Arcward World Generators & Habitat Presets',
     description:
-      "Live catalog of all registered @arcward/worldgen pluggable world generators and curated Ringworld / O'Neill cylinder presets.",
+      "Live catalog of all registered @arcward/worldgen pluggable world generators and curated Open Ring / O'Neill cylinder presets.",
     mimeType: 'application/json',
   },
   {
@@ -79,7 +79,7 @@ export const MCP_RESOURCES: readonly McpResourceDescriptor[] = [
 export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = [
   {
     uriTemplate: 'arcward://world/{ringKey}/profile',
-    name: "Ringworld / O'Neill Habitat Astrophysics Profile",
+    name: "Open Ring / O'Neill Habitat Astrophysics Profile",
     description:
       'Live physical astrophysics profile for any canonical ring key or preset (radius, circumference, spin period, g(h) gravity curve, Coriolis, and Option B strip geometry).',
     mimeType: 'application/json',
@@ -95,12 +95,12 @@ export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = 
     uriTemplate: 'arcward://world/{ringKey}/expedition-brief',
     name: 'LLM-Ready World Expedition Field Briefing',
     description:
-      'Concise 1-page Markdown field briefing combining habitat class (Ringworld / Island Three / Rama), active generator, Option B safe Land Strip coordinates, recent D1 activity totals, and copy-ready observe_surroundings / plan_route parameters.',
+      'Concise 1-page Markdown field briefing combining habitat class (Open Ring / Island Three / Deep Cylinder), active generator, Option B safe Land Strip coordinates, recent D1 activity totals, and copy-ready observe_surroundings / plan_route parameters.',
     mimeType: 'text/markdown',
   },
   {
     uriTemplate: 'arcward://world/{ringKey}/terrain-profile',
-    name: 'Ringworld / O’Neill Geographic Terrain Cross-Section Profile',
+    name: 'Open Ring / O’Neill Geographic Terrain Cross-Section Profile',
     description:
       'Structured JSON geographic cross-section digest of any ring or cylinder: active generator out of 26+ WASM worlds, habitat class, min/max/mean elevation, ocean fraction %, highest sampled peak & coordinates, 12-slice cross-section, Option B strip geometry, and recommended render flags.',
     mimeType: 'application/json',
@@ -141,7 +141,7 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
       {
         name: 'ringKey',
         description:
-          'Cylinder preset or ring key (e.g. "island-three-banded", "island-three", "rama").',
+          'Cylinder preset or ring key (e.g. "island-three-banded", "island-three", "amber-hollow").',
         required: true,
       },
       {
@@ -159,8 +159,7 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
     arguments: [
       {
         name: 'ends',
-        description:
-          'Optional geometry filter: "rim" (open Ringworld) or "caps" (O’Neill cylinder).',
+        description: 'Optional geometry filter: "rim" (open ring) or "caps" (O’Neill cylinder).',
         required: false,
       },
     ],
@@ -467,14 +466,14 @@ export function getMcpPrompt(
     return {
       ok: true,
       result: {
-        description: `Autonomous Ringworld expedition mission for "${ringKey}" (goal: ${goal}).`,
+        description: `Autonomous Open Ring expedition mission for "${ringKey}" (goal: ${goal}).`,
         messages: [
           {
             role: 'user',
             content: {
               type: 'text',
               text: [
-                `Run a structured autonomous exploration of Arcward Ringworld "${ringKey}" with scouting focus "${goal}":`,
+                `Run a structured autonomous exploration of Arcward Open Ring "${ringKey}" with scouting focus "${goal}":`,
                 `1. Call \`get_habitat_profile\` for \`ringKey: "${ringKey}"\` to review scale, gravity, and atmosphere.`,
                 `2. Call \`observe_surroundings\` and \`sample_local_grid\` to establish your starting position and terrain biomes.`,
                 `3. Call \`list_nearby_landmarks\` (or \`scout_for\`) to pick a compelling "${goal}" destination, then call \`plan_route\` to check slope and rim warnings.`,
@@ -548,7 +547,7 @@ export function getMcpPrompt(
     }
     const filterNote = endsFilter
       ? `Focus specifically on generators supporting \`ends: "${endsFilter}"\`.`
-      : 'Cover both open Ringworld (`ends: "rim"`) and closed O’Neill Cylinder (`ends: "caps"`) generators.';
+      : 'Cover both open ring (`ends: "rim"`) and closed O’Neill Cylinder (`ends: "caps"`) generators.';
     return {
       ok: true,
       result: {
@@ -660,7 +659,7 @@ export function getMcpPrompt(
               type: 'text',
               text: [
                 `Coordinate a ${partySize}-explorer human + AI party expedition on Arcward ${worldLabel} with mission goal "${goal}":`,
-                `1. Call \`list_world_activity\` ${ringKey ? `with \`{ ringKey: "${ringKey}" }\`` : 'globally'} and read ${briefRef} to inspect active collaborators, habitat class (Ringworld / Island Three / Rama), and Option B land-strip geometry.`,
+                `1. Call \`list_world_activity\` ${ringKey ? `with \`{ ringKey: "${ringKey}" }\`` : 'globally'} and read ${briefRef} to inspect active collaborators, habitat class (Open Ring / Island Three / Deep Cylinder), and Option B land-strip geometry.`,
                 `2. Call ${circuitCall} to generate a wrap-safe, Option B land-strip-safe multi-waypoint circuit (confirm \`optionBSafe: true\` and zero glass window stops) and share its \`shareUrl\` with human teammates.`,
                 '3. Assign sequential circuit stops across the party: at each waypoint call `observe_surroundings`, `list_nearby_landmarks`, and `plan_route` (`avoidWindowStrips: true` on Option B cylinders) before executing `move_to`.',
                 `4. Share structured findings in ${worldPathRef} using closed-vocabulary \`place_cairn\`, \`place_echo_stone\`, or \`submit_shared_edit\` (staying outside the 35 m \`spawn-origin\` protected zone and strictly on land strips), and capture a \`render_topo_card\` at the highest overlook.`,

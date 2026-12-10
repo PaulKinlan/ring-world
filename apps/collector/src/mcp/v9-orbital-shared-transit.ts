@@ -52,7 +52,7 @@ const MAX_CAVE_ENTRANCES = 8;
 const CURATED_SHARED_WORLDS = [
   {
     ringKey: 'amber-hollow',
-    summary: 'Open Ringworld temperate sea & sunlit highlands starter world',
+    summary: 'Open Ring temperate sea & sunlit highlands starter world',
   },
   {
     ringKey: 'island-three-banded',
@@ -97,7 +97,7 @@ export interface OrbitalLaunchPortSummary {
 export interface PlanOrbitalLaunchResult {
   readonly ringKey: string;
   readonly canonicalRingKey: string;
-  readonly habitatClass: 'Ringworld' | 'Island Three' | 'Rama';
+  readonly habitatClass: 'Open Ring' | 'Island Three' | 'Deep Cylinder';
   readonly generatorId: string;
   readonly ends: RingEnds;
   readonly bands: number;
@@ -135,7 +135,7 @@ export interface ActiveSharedWorldItem {
   readonly ringKey: string;
   readonly joinUrl: string;
   readonly source: 'live-d1' | 'curated-fallback';
-  readonly habitatClass: 'Ringworld' | 'Island Three' | 'Rama';
+  readonly habitatClass: 'Open Ring' | 'Island Three' | 'Deep Cylinder';
   readonly ends: RingEnds;
   readonly bands: number;
   readonly normalizedBandPairs: number;
@@ -179,7 +179,7 @@ export interface WorldTransitAndCavesResource {
   readonly canonicalRingKey: string;
   readonly generatorId: string;
   readonly registeredGeneratorsCount: number;
-  readonly habitatClass: 'Ringworld' | 'Island Three' | 'Rama';
+  readonly habitatClass: 'Open Ring' | 'Island Three' | 'Deep Cylinder';
   readonly ends: RingEnds;
   readonly bands: number;
   readonly normalizedBandPairs: number;

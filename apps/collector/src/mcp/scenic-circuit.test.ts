@@ -79,7 +79,7 @@ describe('Remote MCP v7 — plan_scenic_circuit (17th tool), plan_multi_agent_ex
     };
     const loopCircuit = loopBody.result.structuredContent;
     expect(loopCircuit.ringKey).toBe('amber-hollow');
-    expect(loopCircuit.habitatClass).toBe('Ringworld');
+    expect(loopCircuit.habitatClass).toBe('Open Ring');
     expect(loopCircuit.generatorId).toBe('cloud-forest-v1');
     expect(loopCircuit.ends).toBe('rim');
     expect(loopCircuit.mode).toBe('soar');

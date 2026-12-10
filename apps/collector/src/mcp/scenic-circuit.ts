@@ -1,5 +1,5 @@
 // Remote Headless MCP v7 pure-CPU multi-waypoint expedition circuit planner (`plan_scenic_circuit`).
-// Deterministically builds a wrap-safe scenic circuit across any Ringworld or O'Neill cylinder
+// Deterministically builds a wrap-safe scenic circuit across any Open Ring or O'Neill cylinder
 // (all 18+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting
 // (normalizing even `6` & odd `3` bands -> `3L+3W`) and cylinder interior ceiling clamping (`<= 0.85 R`).
 import {
@@ -65,7 +65,7 @@ export interface ScenicCircuitWaypoint {
 
 export interface PlanScenicCircuitResult {
   readonly ringKey: string;
-  readonly habitatClass: 'Ringworld' | 'Island Three' | 'Rama';
+  readonly habitatClass: 'Open Ring' | 'Island Three' | 'Deep Cylinder';
   readonly generatorId: string;
   readonly generatorLabel: string;
   readonly ends: RingEnds;
@@ -145,7 +145,7 @@ function buildShareUrl(ringKey: string, genId: string, ends: RingEnds, bands: nu
 
 /**
  * Deterministically plans a wrap-safe multi-waypoint scenic expedition circuit across
- * any Ringworld or O'Neill cylinder habitat (`plan_scenic_circuit`, 17th MCP tool).
+ * any Open Ring or O'Neill cylinder habitat (`plan_scenic_circuit`, 17th MCP tool).
  */
 export function planScenicCircuit(
   input: Readonly<PlanScenicCircuitInput> = {},

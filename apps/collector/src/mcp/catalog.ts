@@ -1,4 +1,4 @@
-// Live pluggable WorldGenerator & curated Ringworld / O'Neill Cylinder preset catalog
+// Live pluggable WorldGenerator & curated Open Ring / O'Neill Cylinder preset catalog
 // exposed by the Remote Headless MCP v3 `list_world_generators` tool.
 import {
   DEFAULT_RING_BANDS,
@@ -331,9 +331,9 @@ const CURATED_PRESET_SPECS: readonly {
 }[] = [
   {
     id: 'amber-hollow',
-    label: 'Classic Open Ringworld',
+    label: 'Classic Open Ring',
     description:
-      'Open orbital Ringworld with sheer rim walls, arched horizon, day/night shadow squares, and full continents.',
+      'Open orbital ring with sheer rim walls, arched horizon, day/night shadow squares, and full continents.',
   },
   {
     id: 'island-three',
@@ -355,7 +355,7 @@ const CURATED_PRESET_SPECS: readonly {
   },
   {
     id: 'rama',
-    label: 'Rama Hollow Cylinder',
+    label: 'Deep Hollow Cylinder',
     description:
       'Giant 50 km x 15.6 km low-gravity (0.7g) cylindrical megastructure with dramatic internal relief and long axial vistas.',
     overrides: cylinderPresets.rama,

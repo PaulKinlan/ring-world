@@ -140,7 +140,7 @@ function deriveDayLengthS(spec: RingSpec): number {
 }
 
 /**
- * Computes physical astrophysics for the active Ringworld or O'Neill Cylinder (`get_habitat_profile`).
+ * Computes physical astrophysics for the active Open Ring or O'Neill Cylinder (`get_habitat_profile`).
  * Gravity profile evaluates `g(h) = g_surface * max(0, 1 - h / R)` at `0 m`, `500 m`, `1,500 m`,
  * and `0.9 * R`, plus Coriolis acceleration `2 * omega * v` and Option B strip geometry.
  */

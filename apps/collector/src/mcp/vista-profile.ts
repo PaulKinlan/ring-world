@@ -59,7 +59,7 @@ export interface LandmarkVistaPoint {
 
 export interface FindLandmarkVistaResult {
   readonly ringKey: string;
-  readonly habitatClass: 'Ringworld' | 'Island Three' | 'Rama';
+  readonly habitatClass: 'Open Ring' | 'Island Three' | 'Deep Cylinder';
   readonly generatorId: string;
   readonly generatorLabel: string;
   readonly ends: RingEnds;
@@ -92,7 +92,7 @@ export interface WorldTerrainProfile {
   readonly generatorId: string;
   readonly generatorLabel: string;
   readonly registeredGeneratorsCount: number;
-  readonly habitatClass: 'Ringworld' | 'Island Three' | 'Rama';
+  readonly habitatClass: 'Open Ring' | 'Island Three' | 'Deep Cylinder';
   readonly ends: RingEnds;
   readonly bands: number;
   readonly normalizedBandPairs: number;
@@ -558,7 +558,7 @@ export function findLandmarkVista(
 
 /**
  * Builds the 6th MCP resource (`arcward://world/{ringKey}/terrain-profile`):
- * structured geographic cross-section digest of any Ringworld or O'Neill cylinder.
+ * structured geographic cross-section digest of any Open Ring or O'Neill cylinder.
  */
 export function buildWorldTerrainProfile(ringKey: string): WorldTerrainProfile | null {
   const runtime = resolveRingRuntime(ringKey);
