@@ -3,6 +3,11 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  beginLagoonTurtlesColdScanWasm,
+  markLagoonTurtlesScratchUpdated,
+  packLagoonTurtlesWasm,
+} from './wasm/runtime.ts';
 
 /** Query/feature flag enabling translucent sunlit lagoon sea turtles (`?flags=lagoon-turtles`). */
 export const LAGOON_TURTLES_FLAG = 'lagoon-turtles';
@@ -377,142 +382,207 @@ export function packLagoonTurtlesInto(
 
     const halfWidthM = ring.widthM * 0.5;
     const uLimit = Math.max(0, halfWidthM - 40);
-    const seedBig = (BigInt.asUintN(64, ring.seed) * 0x517cc1b727220a95n) & MASK64;
     const probeStep = 8.0;
     const genId = ring.generator ?? 'ring-v1';
     const isReefRich = REEF_RICH_GENERATORS.has(genId) || genId === '';
     const spawnChance = isReefRich ? 0.72 : 0.42;
+    const windowPairs = windowBandPairCount(ring);
 
-    // Concentric outward ring scan for symmetric 360° coverage even when hitting MAX_CACHED_TURTLES.
-    for (
-      let ringDist = 0;
-      ringDist <= LAGOON_TURTLES_CELL_RADIUS && scratch.recordCount < MAX_CACHED_TURTLES;
-      ringDist++
-    ) {
+    const wasmScan = beginLagoonTurtlesColdScanWasm(
+      scratch,
+      camCellS,
+      camCellU,
+      cellsAround,
+      actualCellS,
+      circumferenceM,
+      uLimit,
+      spawnChance,
+      isReefRich,
+      windowPairs,
+      ring.seed,
+    );
+    if (wasmScan) {
+      let accCount = 0;
+      let projectedRecords = 0;
+      for (let k = 0; k < wasmScan.candCount && projectedRecords < MAX_CACHED_TURTLES; k++) {
+        const cellCenterS = wasmScan.candCenterS[k] as number;
+        const cellCenterU = wasmScan.candCenterU[k] as number;
+        const centerH = heightSampler(ring, cellCenterS, cellCenterU);
+        if (
+          !Number.isFinite(centerH) ||
+          centerH < LAGOON_TURTLES_MIN_BED_H_M ||
+          centerH > LAGOON_TURTLES_MAX_BED_H_M
+        ) {
+          continue;
+        }
+        let wetNeighbors = 0;
+        if (
+          heightSampler(ring, floorMod(cellCenterS + probeStep, circumferenceM), cellCenterU) <=
+          LAGOON_TURTLES_NEIGHBOR_WATER_H_M
+        ) {
+          wetNeighbors++;
+        }
+        if (
+          heightSampler(ring, floorMod(cellCenterS - probeStep, circumferenceM), cellCenterU) <=
+          LAGOON_TURTLES_NEIGHBOR_WATER_H_M
+        ) {
+          wetNeighbors++;
+        }
+        if (
+          heightSampler(ring, cellCenterS, cellCenterU + probeStep) <=
+          LAGOON_TURTLES_NEIGHBOR_WATER_H_M
+        ) {
+          wetNeighbors++;
+        }
+        if (
+          heightSampler(ring, cellCenterS, cellCenterU - probeStep) <=
+          LAGOON_TURTLES_NEIGHBOR_WATER_H_M
+        ) {
+          wetNeighbors++;
+        }
+        if (wetNeighbors < 3) continue;
+
+        wasmScan.accCandIndex[accCount] = k;
+        wasmScan.accCenterH[accCount] = centerH;
+        accCount++;
+        projectedRecords += wasmScan.candChildCount[k] as number;
+      }
+      wasmScan.commit(accCount);
+    } else {
+      const seedBig = (BigInt.asUintN(64, ring.seed) * 0x517cc1b727220a95n) & MASK64;
+
+      // Concentric outward ring scan for symmetric 360° coverage even when hitting MAX_CACHED_TURTLES.
       for (
-        let duCell = -ringDist;
-        duCell <= ringDist && scratch.recordCount < MAX_CACHED_TURTLES;
-        duCell++
+        let ringDist = 0;
+        ringDist <= LAGOON_TURTLES_CELL_RADIUS && scratch.recordCount < MAX_CACHED_TURTLES;
+        ringDist++
       ) {
         for (
-          let dsCell = -ringDist;
-          dsCell <= ringDist && scratch.recordCount < MAX_CACHED_TURTLES;
-          dsCell++
+          let duCell = -ringDist;
+          duCell <= ringDist && scratch.recordCount < MAX_CACHED_TURTLES;
+          duCell++
         ) {
-          if (Math.max(Math.abs(dsCell), Math.abs(duCell)) !== ringDist) continue;
-
-          const cellS = floorMod(camCellS + dsCell, cellsAround);
-          const cellU = camCellU + duCell;
-          const cellCenterS = (cellS + 0.5) * actualCellS;
-          const cellCenterU = (cellU + 0.5) * LAGOON_TURTLES_CELL_M;
-
-          if (Math.abs(cellCenterU) > uLimit) continue;
-
-          // Strict O'Neill Option B pre-probe window exclusion so recessed -8 m glass never probes.
-          if (isLagoonTurtlesInOneillWindow(ring, cellCenterS, actualCellS * 0.5)) continue;
-
-          const cellHash = mix64(
-            seedBig ^
-              (BigInt(cellS) * 0x9e3779b185ebca87n) ^
-              (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
-          );
-          if (hashToUnit(cellHash) > spawnChance) continue;
-
-          const centerH = heightSampler(ring, cellCenterS, cellCenterU);
-          if (
-            !Number.isFinite(centerH) ||
-            centerH < LAGOON_TURTLES_MIN_BED_H_M ||
-            centerH > LAGOON_TURTLES_MAX_BED_H_M
+          for (
+            let dsCell = -ringDist;
+            dsCell <= ringDist && scratch.recordCount < MAX_CACHED_TURTLES;
+            dsCell++
           ) {
-            continue;
-          }
+            if (Math.max(Math.abs(dsCell), Math.abs(duCell)) !== ringDist) continue;
 
-          // Require >= 3 of 4 orthogonal neighbors to also be shallow/open water (<= -0.8 m).
-          let wetNeighbors = 0;
-          if (
-            heightSampler(ring, floorMod(cellCenterS + probeStep, circumferenceM), cellCenterU) <=
-            LAGOON_TURTLES_NEIGHBOR_WATER_H_M
-          ) {
-            wetNeighbors++;
-          }
-          if (
-            heightSampler(ring, floorMod(cellCenterS - probeStep, circumferenceM), cellCenterU) <=
-            LAGOON_TURTLES_NEIGHBOR_WATER_H_M
-          ) {
-            wetNeighbors++;
-          }
-          if (
-            heightSampler(ring, cellCenterS, cellCenterU + probeStep) <=
-            LAGOON_TURTLES_NEIGHBOR_WATER_H_M
-          ) {
-            wetNeighbors++;
-          }
-          if (
-            heightSampler(ring, cellCenterS, cellCenterU - probeStep) <=
-            LAGOON_TURTLES_NEIGHBOR_WATER_H_M
-          ) {
-            wetNeighbors++;
-          }
-          if (wetNeighbors < 3) continue;
+            const cellS = floorMod(camCellS + dsCell, cellsAround);
+            const cellU = camCellU + duCell;
+            const cellCenterS = (cellS + 0.5) * actualCellS;
+            const cellCenterU = (cellU + 0.5) * LAGOON_TURTLES_CELL_M;
 
-          // 1-2 gliding sea turtles per qualifying shallow reef cell (solo or loose cruising pair).
-          const countHash = mix64(cellHash ^ 0x243f6a8885a308d3n);
-          const countInCell = isReefRich && hashToUnit(countHash) < 0.42 ? 2 : 1;
+            if (Math.abs(cellCenterU) > uLimit) continue;
 
-          for (let k = 0; k < countInCell && scratch.recordCount < MAX_CACHED_TURTLES; k++) {
-            const h0 = mix64(cellHash ^ (BigInt(k + 1) * 0x13198a2e03707344n));
-            const h1 = mix64(h0 ^ 0xa4093822299f31d0n);
-            const h2 = mix64(h1 ^ 0x082efa98ec4e6c89n);
-            const h3 = mix64(h2 ^ 0x452821e638d01377n);
+            // Strict O'Neill Option B pre-probe window exclusion so recessed -8 m glass never probes.
+            if (isLagoonTurtlesInOneillWindow(ring, cellCenterS, actualCellS * 0.5)) continue;
 
-            const jitterS = (hashToUnit(h0) - 0.5) * actualCellS * 0.72;
-            const jitterU = (hashToUnit(h0 >> 17n) - 0.5) * LAGOON_TURTLES_CELL_M * 0.72;
-            const absS = floorMod(cellCenterS + jitterS, circumferenceM);
-            const u = cellCenterU + jitterU;
-            if (Math.abs(u) > uLimit) continue;
-
-            const shellLenM = 1.15 + hashToUnit(h1) * 0.8; // 1.15..1.95 m
-            const swimSpanM = 5.0 + hashToUnit(h1 >> 17n) * 6.0; // 5.0..11.0 m
-
-            // Guard anchor + full ±swimSpanM + shellLenM envelope against O'Neill Option B glass!
-            if (isLagoonTurtlesInOneillWindow(ring, absS, swimSpanM + shellLenM)) continue;
-
-            // Keep turtle strictly 0.5..4.0 m below sea level and >= 0.35 m clear above local bed.
-            const maxSafeDepth = Math.min(
-              LAGOON_TURTLES_MAX_DEPTH_M,
-              Math.max(LAGOON_TURTLES_MIN_DEPTH_M, -centerH - 0.35),
+            const cellHash = mix64(
+              seedBig ^
+                (BigInt(cellS) * 0x9e3779b185ebca87n) ^
+                (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
             );
-            const depthM =
-              LAGOON_TURTLES_MIN_DEPTH_M +
-              hashToUnit(h2) * Math.max(0, maxSafeDepth - LAGOON_TURTLES_MIN_DEPTH_M);
-            const subHM = -depthM;
+            if (hashToUnit(cellHash) > spawnChance) continue;
 
-            const headingRad = hashToUnit(h2 >> 17n) * Math.PI * 2;
-            const strokeFreqHz =
-              LAGOON_TURTLES_MIN_STROKE_HZ +
-              hashToUnit(h3) * (LAGOON_TURTLES_MAX_STROKE_HZ - LAGOON_TURTLES_MIN_STROKE_HZ);
-            const phase = hashToUnit(h3 >> 17n);
-            const variant = hashToUnit(mix64(h3 ^ 0xbe5466cf34e90c6cn));
-            const speedRadS = 0.14 + hashToUnit(mix64(h2 ^ 0xc0ac29b7c97c50ddn)) * 0.14;
-            const depthVis = Math.max(0.65, 1.0 - (depthM - 0.5) * 0.09);
+            const centerH = heightSampler(ring, cellCenterS, cellCenterU);
+            if (
+              !Number.isFinite(centerH) ||
+              centerH < LAGOON_TURTLES_MIN_BED_H_M ||
+              centerH > LAGOON_TURTLES_MAX_BED_H_M
+            ) {
+              continue;
+            }
 
-            const rec = scratch.records[scratch.recordCount];
-            if (!rec) break;
-            rec.absS = absS;
-            rec.u = u;
-            rec.subHM = subHM;
-            rec.shellLenM = shellLenM;
-            rec.headingRad = headingRad;
-            rec.swimSpanM = swimSpanM;
-            rec.strokeFreqHz = strokeFreqHz;
-            rec.phase = phase;
-            rec.variant = variant;
-            rec.speedRadS = speedRadS;
-            rec.depthVis = depthVis;
-            scratch.recordCount++;
+            // Require >= 3 of 4 orthogonal neighbors to also be shallow/open water (<= -0.8 m).
+            let wetNeighbors = 0;
+            if (
+              heightSampler(ring, floorMod(cellCenterS + probeStep, circumferenceM), cellCenterU) <=
+              LAGOON_TURTLES_NEIGHBOR_WATER_H_M
+            ) {
+              wetNeighbors++;
+            }
+            if (
+              heightSampler(ring, floorMod(cellCenterS - probeStep, circumferenceM), cellCenterU) <=
+              LAGOON_TURTLES_NEIGHBOR_WATER_H_M
+            ) {
+              wetNeighbors++;
+            }
+            if (
+              heightSampler(ring, cellCenterS, cellCenterU + probeStep) <=
+              LAGOON_TURTLES_NEIGHBOR_WATER_H_M
+            ) {
+              wetNeighbors++;
+            }
+            if (
+              heightSampler(ring, cellCenterS, cellCenterU - probeStep) <=
+              LAGOON_TURTLES_NEIGHBOR_WATER_H_M
+            ) {
+              wetNeighbors++;
+            }
+            if (wetNeighbors < 3) continue;
+
+            // 1-2 gliding sea turtles per qualifying shallow reef cell (solo or loose cruising pair).
+            const countHash = mix64(cellHash ^ 0x243f6a8885a308d3n);
+            const countInCell = isReefRich && hashToUnit(countHash) < 0.42 ? 2 : 1;
+
+            for (let k = 0; k < countInCell && scratch.recordCount < MAX_CACHED_TURTLES; k++) {
+              const h0 = mix64(cellHash ^ (BigInt(k + 1) * 0x13198a2e03707344n));
+              const h1 = mix64(h0 ^ 0xa4093822299f31d0n);
+              const h2 = mix64(h1 ^ 0x082efa98ec4e6c89n);
+              const h3 = mix64(h2 ^ 0x452821e638d01377n);
+
+              const jitterS = (hashToUnit(h0) - 0.5) * actualCellS * 0.72;
+              const jitterU = (hashToUnit(h0 >> 17n) - 0.5) * LAGOON_TURTLES_CELL_M * 0.72;
+              const absS = floorMod(cellCenterS + jitterS, circumferenceM);
+              const u = cellCenterU + jitterU;
+              if (Math.abs(u) > uLimit) continue;
+
+              const shellLenM = 1.15 + hashToUnit(h1) * 0.8; // 1.15..1.95 m
+              const swimSpanM = 5.0 + hashToUnit(h1 >> 17n) * 6.0; // 5.0..11.0 m
+
+              // Guard anchor + full ±swimSpanM + shellLenM envelope against O'Neill Option B glass!
+              if (isLagoonTurtlesInOneillWindow(ring, absS, swimSpanM + shellLenM)) continue;
+
+              // Keep turtle strictly 0.5..4.0 m below sea level and >= 0.35 m clear above local bed.
+              const maxSafeDepth = Math.min(
+                LAGOON_TURTLES_MAX_DEPTH_M,
+                Math.max(LAGOON_TURTLES_MIN_DEPTH_M, -centerH - 0.35),
+              );
+              const depthM =
+                LAGOON_TURTLES_MIN_DEPTH_M +
+                hashToUnit(h2) * Math.max(0, maxSafeDepth - LAGOON_TURTLES_MIN_DEPTH_M);
+              const subHM = -depthM;
+
+              const headingRad = hashToUnit(h2 >> 17n) * Math.PI * 2;
+              const strokeFreqHz =
+                LAGOON_TURTLES_MIN_STROKE_HZ +
+                hashToUnit(h3) * (LAGOON_TURTLES_MAX_STROKE_HZ - LAGOON_TURTLES_MIN_STROKE_HZ);
+              const phase = hashToUnit(h3 >> 17n);
+              const variant = hashToUnit(mix64(h3 ^ 0xbe5466cf34e90c6cn));
+              const speedRadS = 0.14 + hashToUnit(mix64(h2 ^ 0xc0ac29b7c97c50ddn)) * 0.14;
+              const depthVis = Math.max(0.65, 1.0 - (depthM - 0.5) * 0.09);
+
+              const rec = scratch.records[scratch.recordCount];
+              if (!rec) break;
+              rec.absS = absS;
+              rec.u = u;
+              rec.subHM = subHM;
+              rec.shellLenM = shellLenM;
+              rec.headingRad = headingRad;
+              rec.swimSpanM = swimSpanM;
+              rec.strokeFreqHz = strokeFreqHz;
+              rec.phase = phase;
+              rec.variant = variant;
+              rec.speedRadS = speedRadS;
+              rec.depthVis = depthVis;
+              scratch.recordCount++;
+            }
           }
         }
       }
+      markLagoonTurtlesScratchUpdated(scratch);
     }
   }
 
@@ -520,8 +590,24 @@ export function packLagoonTurtlesInto(
     return { visibleCount: 0, cacheHit, skipReason: 'no-shallows' };
   }
 
-  const maxRadiusSq = LAGOON_TURTLES_MAX_RADIUS_M * LAGOON_TURTLES_MAX_RADIUS_M;
   const cap = quality === 'low' ? LAGOON_TURTLES_CAPS.low : LAGOON_TURTLES_CAPS.high;
+  const wasmVisible = packLagoonTurtlesWasm(
+    scratch,
+    camAbsS,
+    camU,
+    circumferenceM,
+    LAGOON_TURTLES_MAX_RADIUS_M,
+    cap,
+  );
+  if (wasmVisible >= 0) {
+    return {
+      visibleCount: wasmVisible,
+      cacheHit,
+      skipReason: wasmVisible === 0 ? 'no-shallows' : 'none',
+    };
+  }
+
+  const maxRadiusSq = LAGOON_TURTLES_MAX_RADIUS_M * LAGOON_TURTLES_MAX_RADIUS_M;
   let candCount = 0;
 
   for (let i = 0; i < scratch.recordCount; i++) {
