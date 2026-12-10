@@ -25,10 +25,25 @@ export const UI_UPDATE_METRIC = 'ui.update';
  * is the render thread's CPU work inside a frame.
  */
 export const FRAME_INTERVAL_METRIC = 'render.interval';
+/**
+ * Sum of all GPU timestamped pass durations within a single rendered frame (hist, ms).
+ * Held against the GPU frame budget (`FRAME_BUDGET_MS.gpu`). Distinct from individual
+ * `gpu.<pass>` metrics so pass tables and debug overlays never double-count it.
+ */
+export const GPU_FRAME_METRIC = 'gpu.frame';
+/**
+ * Wall-clock GPU span (`maxEnd - minBegin` across all timestamped passes in a frame,
+ * hist, ms). Held against `FRAME_BUDGET_MS.gpu`. Kept under `render.*` rather than
+ * `gpu.*` so naive `name.startsWith('gpu.')` pass-summing consumers never double-count it.
+ */
+export const GPU_SPAN_METRIC = 'render.gpu_span';
 
 export const frameMetric = (thread: ThreadId): FrameMetricName => `${thread}.frame`;
 export const tickMetric = (thread: ThreadId): TickMetricName => `${thread}.tick`;
-/** `frame` and `tick` are reserved for whole-thread names, so no pass may use them. */
+/**
+ * `frame` and `tick` are reserved: `gpu.frame` is `GPU_FRAME_METRIC` and `.tick` is
+ * reserved for whole-thread ticks, so no GPU pass may use them.
+ */
 export function gpuPassMetric(pass: string): GpuPassMetricName {
   if (pass === 'frame' || pass === 'tick' || pass === '') {
     throw new RangeError(`GPU pass name is reserved or empty: "${pass}"`);
@@ -36,11 +51,18 @@ export function gpuPassMetric(pass: string): GpuPassMetricName {
   return `gpu.${pass}`;
 }
 /**
- * `frame`, `tick` and `interval` are reserved: `render.frame` is the render thread's whole
- * frame and `render.interval` is FRAME_INTERVAL_METRIC.
+ * `frame`, `tick`, `interval` and `gpu_span` are reserved: `render.frame` is the render
+ * thread's whole frame, `render.interval` is `FRAME_INTERVAL_METRIC`, and
+ * `render.gpu_span` is `GPU_SPAN_METRIC`.
  */
 export function renderPhaseMetric(phase: string): RenderPhaseMetricName {
-  if (phase === 'frame' || phase === 'tick' || phase === 'interval' || phase === '') {
+  if (
+    phase === 'frame' ||
+    phase === 'tick' ||
+    phase === 'interval' ||
+    phase === 'gpu_span' ||
+    phase === ''
+  ) {
     throw new RangeError(`render phase name is reserved or empty: "${phase}"`);
   }
   return `render.${phase}`;
@@ -81,6 +103,9 @@ export function classifyMetric(
   if (name === UI_UPDATE_METRIC) return { group: 'thread', budget: 'ui' };
   if (name === FRAME_INTERVAL_METRIC) {
     return thread === 'render' ? { group: 'thread', budget: 'total' } : null;
+  }
+  if (name === GPU_FRAME_METRIC || name === GPU_SPAN_METRIC) {
+    return thread === 'render' ? { group: 'thread', budget: 'gpu' } : null;
   }
   // Whole-thread names belong to the thread in their prefix and to nothing else, so a
   // `render.tick` or `render.frame` from another thread is never taken for a phase.
