@@ -245,6 +245,16 @@ export class PostPass implements FrameHookPass {
     return Boolean(this.#tonemap?.usingF16 && this.#bloom?.usingF16);
   }
 
+  /** Mirror of `usingF16` for uniform render-pass diagnostics (reset in `destroy()`). */
+  get lastUsedF16(): boolean {
+    return this.usingF16;
+  }
+
+  /** Tone-map uniform bytes uploaded on the most recent `encodePost()` (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#tonemap?.lastUploadedBytes ?? 0;
+  }
+
   /** True when `prefers-reduced-motion` locks temporal grain seed at 0 cleanly. */
   get reducedMotion(): boolean {
     return this.#reducedMotion;

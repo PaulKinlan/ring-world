@@ -124,16 +124,23 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   let grainAmp = clamp(params.liftGrain.w * frameGrainDial, 0.0, 64.0);
 
   let rawFrameExp = select(frame.time.w, frame.exposure.x, frame.exposure.x > 0.0);
-  let frameExp = select(1.0, rawFrameExp, rawFrameExp > 0.0);
-  let frameComp = select(0.0, frame.exposure.z, params.reserved.x > 0.5);
-  let baseExp = select(1.0, exposureState[0].x, params.exposureBloom.w > 0.5 && exposureState[0].x > 0.0);
+  let frameExp = select(1.0, rawFrameExp, rawFrameExp > 0.0 && rawFrameExp <= 65504.0);
+  let frameCompRaw = select(
+    0.0,
+    clamp(frame.exposure.z, -20.0, 20.0),
+    frame.exposure.z >= -1e20 && frame.exposure.z <= 1e20,
+  );
+  let frameComp = select(0.0, frameCompRaw, params.reserved.x > 0.5);
+  let baseExpRaw = exposureState[0].x;
+  let baseExp = select(1.0, baseExpRaw, params.exposureBloom.w > 0.5 && baseExpRaw > 0.0 && baseExpRaw <= 65504.0);
   let expComp = clamp(params.exposureBloom.z + frameComp, -20.0, 20.0);
-  let exposure = clamp(baseExp * max(params.exposureBloom.y, 0.0) * frameExp * exp2(expComp), 0.0, 65504.0);
+  let expRaw = baseExp * max(params.exposureBloom.y, 0.0) * frameExp * exp2(expComp);
+  let exposure = select(1.0, min(expRaw, 65504.0), expRaw >= 0.0);
   let expWb = exposure * params.whiteBalanceVignette.xyz;
 
   // Gentle warm-highlight / cool-shadow split ported from demos/proof-of-look POST,
   // deepened subtly across shadow-square penumbra edges (0 < sunVis < 1, #252).
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVis = select(0.0, min(frame.sunDir.w, 1.0), frame.sunDir.w >= 0.0);
   let penumbra = clamp(4.0 * sunVis * (1.0 - sunVis), 0.0, 1.0) * clamp(params.reserved.y, 0.0, 2.0);
   let preScale = params.shadowTintPreScale.w;
   let shadowGrade =
@@ -185,10 +192,12 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   // grain in tf16/tvec3 for dual-issue FP16 throughput on Apple Metal 3 with f32 fallback.
   var co = tvec3(c);
   let lumaOut = dot(co, tvec3(LUMA_WEIGHTS));
-  co = max(mix(tvec3(lumaOut), co, tf16(min(params.highlightTintSat.w, 64.0))), tvec3(tf16(0.0)));
+  let satVal = select(1.0, min(params.highlightTintSat.w, 64.0), params.highlightTintSat.w >= 0.0);
+  co = max(mix(tvec3(lumaOut), co, tf16(satVal)), tvec3(tf16(0.0)));
   if (!TM_USE_SPEC || TM_HAS_VIGNETTE) {
     let q = in.uv - vec2<f32>(0.5);
-    co *= tf16(clamp(1.0 - dot(q, q) * params.whiteBalanceVignette.w, 0.0, 1.0));
+    let vigRaw = select(0.0, min(params.whiteBalanceVignette.w, 16.0), params.whiteBalanceVignette.w >= 0.0);
+    co *= tf16(clamp(1.0 - dot(q, q) * vigRaw, 0.0, 1.0));
   }
 
   if (GAMMA_ENCODE) {

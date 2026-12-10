@@ -4,6 +4,17 @@
 import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
 import { composeWgsl } from '../wgsl/compose.ts';
 import bloomWgsl from './bloom.wgsl?raw';
+
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+const GPU_BUF_INDIRECT = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDIRECT : 0x0100;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+const GPU_TEX_STORAGE =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
+
 import { luminanceRec709 } from './exposure.ts';
 
 export const BLOOM_LEVELS = 6;
@@ -266,14 +277,14 @@ export class BloomPyramid {
         addressModeV: 'clamp-to-edge',
       });
       const sharedEntries: GPUBindGroupLayoutEntry[] = [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 0, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
+        { binding: 1, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
         {
           binding: 2,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_COMPUTE,
           storageTexture: { access: 'write-only', format: BLOOM_FORMAT },
         },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
       ];
       this.#downLayout = device.createBindGroupLayout({
         label: 'post.bloom.down',
@@ -283,7 +294,7 @@ export class BloomPyramid {
         label: 'post.bloom.up',
         entries: [
           ...sharedEntries,
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
         ],
       });
       const downPipeLayout = device.createPipelineLayout({
@@ -326,21 +337,21 @@ export class BloomPyramid {
       gateBaseBuf = device.createBuffer({
         label: 'post.bloom.gate.base',
         size: GATE_BASE_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       indirectBuf = device.createBuffer({
         label: 'post.bloom.gate.indirect',
         size: GATE_INDIRECT_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+        usage: GPU_BUF_STORAGE | GPU_BUF_INDIRECT,
       });
       this.#gateBaseBuf = gateBaseBuf;
       this.#indirectBuf = indirectBuf;
       this.#gateLayout = device.createBindGroupLayout({
         label: 'post.bloom.gate',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
       const gateModule = device.createShaderModule({
@@ -413,7 +424,7 @@ export class BloomPyramid {
     this.#quarterMode = quarterMode;
     this.#fusedQuarter = fusedQuarter;
     this.#requestedMaxQuarter = reqMax;
-    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
+    const usage = GPU_TEX_BINDING | GPU_TEX_STORAGE;
     const downTexs: GPUTexture[] = [];
     const downViews: GPUTextureView[] = [];
     const upTexs: (GPUTexture | null)[] = [];
@@ -435,7 +446,7 @@ export class BloomPyramid {
         const downUniform = this.#device.createBuffer({
           label: 'post.bloom.down.u1',
           size: BLOOM_PARAMS_BYTES,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
         });
         createdUniforms.push(downUniform);
         slots.push({
@@ -489,7 +500,7 @@ export class BloomPyramid {
           const downUniform = this.#device.createBuffer({
             label: `post.bloom.down.u${i}`,
             size: BLOOM_PARAMS_BYTES,
-            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
           });
           createdUniforms.push(downUniform);
           const downBindGroup =
@@ -511,7 +522,7 @@ export class BloomPyramid {
             ? this.#device.createBuffer({
                 label: `post.bloom.up.u${i}`,
                 size: BLOOM_PARAMS_BYTES,
-                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+                usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
               })
             : null;
           if (upUniform) createdUniforms.push(upUniform);
