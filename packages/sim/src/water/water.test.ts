@@ -5,6 +5,8 @@ import {
   INPUT_BUTTONS,
   type InputState,
   type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
   type Water,
   type WaterSample,
 } from '@arcward/core';
@@ -16,6 +18,8 @@ import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import type { World } from '../core/types.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import { setCraftControllingView, setGliderControllingView } from '../craft/control.ts';
+import { CRAFT_FLAG } from '../craft/types.ts';
 import {
   createCapsuleState,
   createFlatGround,
@@ -34,6 +38,7 @@ import {
   FLOAT_FEET_DEPTH_M,
   SWIM_DEPTH_M,
   SWIM_EXIT_DEPTH_M,
+  SWIM_RUN_SPEED_MPS,
   SWIM_SPEED_MPS,
   stepSwim,
   wadeFraction,
@@ -43,7 +48,10 @@ import {
 import {
   defaultWaterForRing,
   getWaterState,
+  isSimWaterPosInOneillWindow,
+  isSimWaterVacuumRing,
   NO_SIM_WATER_FLAG,
+  resolveSimWaterOptionBBandPairs,
   SIM_WATER_FLAG,
   setWorldWater,
 } from './state.ts';
@@ -317,7 +325,7 @@ describe('walking, wading and swimming', () => {
 
   it('walks as before on dry ground with the flag on', () => {
     const ring = { ...testRing(C), gravityG: 1 };
-    const w = createWorld([SIM_WATER_FLAG]);
+    const w = createWorld([SIM_WATER_FLAG, CRAFT_FLAG]);
     setRing(w, ring, { ...ORIGIN, h: EYE_HEIGHT_M }, [0, 0]);
     setPlayerGround(w, createFlatGround(C, 0));
     const systems = discoverSystems();
@@ -501,7 +509,7 @@ describe('survey reads water', () => {
     expect(Number.isFinite(capsule.localU)).toBe(true);
     expect(Number.isFinite(capsule.localH)).toBe(true);
 
-    const w = createWorld([SIM_WATER_FLAG]);
+    const w = createWorld([SIM_WATER_FLAG, CRAFT_FLAG]);
     const ws = getWaterState(w);
     ws.kind = 'river';
     ws.surfaceM = 0;
@@ -552,7 +560,7 @@ describe('survey reads water', () => {
         return { kind: 'river', surfaceM: 2, depthM: 2, flowS: 0, flowU: 0 };
       },
     };
-    const w = createWorld([SIM_WATER_FLAG]);
+    const w = createWorld([SIM_WATER_FLAG, CRAFT_FLAG]);
     const rA = { ...testRing(C), gravityG: 1 };
     const rB = { ...testRing(C), gravityG: 1 };
     setRing(w, rA, { ts0: TS0, s: 0, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
@@ -625,5 +633,117 @@ describe('survey reads water', () => {
     ).not.toThrow();
     expect(Number.isFinite(swimCap.velS)).toBe(true);
     expect(Number.isFinite(swimCap.localS)).toBe(true);
+  });
+
+  it('enforces defaulted O’Neill Option B dry glass bays, vacuum dryness, craft/glider isolation & traversal-feel sprint-swim cap (#5577)', () => {
+    const base = ringSpecFromName('island-three', presets.small).spec;
+    const { bands: _omit, ...withoutBands } = base;
+    const oneillDefaulted: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOptionA: RingSpec = {
+      ...oneillDefaulted,
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    };
+
+    expect(resolveSimWaterOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveSimWaterOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveSimWaterOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+    expect(resolveSimWaterOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveSimWaterOptionBBandPairs(base)).toBe(0);
+
+    const glassAbsS = oneillDefaulted.circumferenceM * (1.72 / 3);
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / TILE_BASE_M),
+      s: glassAbsS % TILE_BASE_M,
+      u: 0,
+      h: EYE_HEIGHT_M,
+    };
+    const landAbsS = oneillDefaulted.circumferenceM * (1.25 / 3);
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / TILE_BASE_M),
+      s: landAbsS % TILE_BASE_M,
+      u: 0,
+      h: EYE_HEIGHT_M,
+    };
+    expect(glassPos.ts0).toBeGreaterThan(100);
+    expect(isSimWaterPosInOneillWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isSimWaterPosInOneillWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(isSimWaterPosInOneillWindow(oneillOptionA, glassPos)).toBe(false);
+
+    // 1. O'Neill Option B glass bay stays strictly dry with 0 wasted waterAt calls; Land Strip samples normally.
+    let waterQueries = 0;
+    const spyLake: Water = {
+      waterAt() {
+        waterQueries++;
+        return { kind: 'lake', surfaceM: 3, depthM: 3, flowS: 0.4, flowU: 0 };
+      },
+    };
+    const w = createWorld([SIM_WATER_FLAG, CRAFT_FLAG]);
+    setWorldWater(w, spyLake);
+    setRing(w, oneillDefaulted, glassPos, [0, 0]);
+    waterSystem.tick(w, 1 / 60);
+    expect(waterQueries).toBe(0);
+    expect(getWaterState(w).kind).toBe('none');
+    expect(getWaterState(w).mode).toBe('dry');
+
+    teleport(w, landPos, [0, 0]);
+    waterSystem.tick(w, 1 / 60);
+    expect(waterQueries).toBe(1);
+    expect(getWaterState(w).kind).toBe('lake');
+
+    // 2. Vacuum ring (atmosphere.density === 0) stays strictly dry with 0 waterAt calls.
+    const vacuumSpec: RingSpec = {
+      ...base,
+      atmosphere: { ...base.atmosphere, density: 0 },
+    };
+    expect(isSimWaterVacuumRing(vacuumSpec)).toBe(true);
+    expect(isSimWaterVacuumRing(base)).toBe(false);
+    expect(isSimWaterVacuumRing(testRing(C))).toBe(false);
+    waterQueries = 0;
+    setRing(w, vacuumSpec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    waterSystem.tick(w, 1 / 60);
+    expect(waterQueries).toBe(0);
+    expect(getWaterState(w).kind).toBe('none');
+    expect(getWaterState(w).mode).toBe('dry');
+
+    // 3. Mounted craft / active glider keeps WaterState cleanly dry while owning view.
+    setRing(w, base, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    waterSystem.tick(w, 1 / 60);
+    expect(getWaterState(w).kind).toBe('lake');
+
+    setCraftControllingView(w, true);
+    waterSystem.tick(w, 1 / 60);
+    expect(getWaterState(w).kind).toBe('none');
+    expect(getWaterState(w).mode).toBe('dry');
+    setCraftControllingView(w, false);
+
+    waterSystem.tick(w, 1 / 60);
+    expect(getWaterState(w).kind).toBe('lake');
+    setGliderControllingView(w, true);
+    waterSystem.tick(w, 1 / 60);
+    expect(getWaterState(w).kind).toBe('none');
+    expect(getWaterState(w).mode).toBe('dry');
+    setGliderControllingView(w, false);
+
+    // 4. Bare-/ traversal-feel Strider sprint speed (11.7 m/s > RUN_SPEED_MPS) caps swim speed cleanly to SWIM_RUN_SPEED_MPS.
+    const flatDeep = createFlatGround(C, -5);
+    const cap = createCapsuleState({ ts0: TS0, s: 0, u: 0, h: -FLOAT_FEET_DEPTH_M }, C, false);
+    const ws = getWaterState(w);
+    ws.kind = 'lake';
+    ws.surfaceM = 0;
+    ws.depthM = 5;
+    ws.flowS = 0;
+    ws.flowU = 0;
+    ws.mode = 'swim';
+    const swimMove = { moveS: 11.7, moveU: 0, run: true, rise: false, dive: false };
+    expect(waterStep(w, cap, flatDeep, C, swimMove, 1 / 60)).toBe(true);
+    expect(cap.velS).toBeCloseTo(SWIM_RUN_SPEED_MPS, 6);
   });
 });

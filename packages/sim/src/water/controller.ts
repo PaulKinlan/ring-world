@@ -149,6 +149,18 @@ export function waterStep(
 
   if (swim) {
     state.mode = 'swim';
+    // Cap land run/strider wish speeds (e.g. `?flags=traversal-feel` 9.0–11.7 m/s) to `landSpeed`
+    // so `stepSwim` stays strictly bounded to `SWIM_RUN_SPEED_MPS` / `SWIM_SPEED_MPS` while
+    // keeping `stepSwim` bit-exact with `water-kernel.wasm` & `stepFlatSwimBatch`.
+    const maxLandWish = move.run ? RUN_SPEED_MPS : WALK_SPEED_MPS;
+    const wishS = Number.isFinite(move.moveS) ? move.moveS : 0;
+    const wishU = Number.isFinite(move.moveU) ? move.moveU : 0;
+    const wishMag = Math.hypot(wishS, wishU);
+    if (wishMag > maxLandWish && wishMag > 0) {
+      const scale = maxLandWish / wishMag;
+      move.moveS = wishS * scale;
+      move.moveU = wishU * scale;
+    }
     stepSwim(capsule, ground, circumferenceM, state.surfaceM, flowS, flowU, move, dtS);
     const nextFootH = capsule.origin.h + capsule.localH;
     const nextFeetDepth = Number.isFinite(nextFootH) ? state.surfaceM - nextFootH : 0;
