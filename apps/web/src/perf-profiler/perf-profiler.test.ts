@@ -93,24 +93,46 @@ class FakeEl {
   }
 }
 
-function makeFakeDom(opts: { clean?: boolean; modal?: boolean } = {}) {
+function makeFakeDom(
+  opts: {
+    clean?: boolean;
+    htmlClean?: boolean;
+    modal?: boolean;
+    ariaModal?: boolean;
+    activeElement?: unknown;
+  } = {},
+) {
   const head = new FakeEl('head');
   const body = new FakeEl('body');
   const winListeners = new Map<string, Set<(ev: Event) => void>>();
   let rafQueue: Array<(t: number) => void> = [];
   let nextRafId = 1;
+  const state = {
+    clean: Boolean(opts.clean),
+    htmlClean: Boolean(opts.htmlClean),
+    modal: Boolean(opts.modal),
+    ariaModal: Boolean(opts.ariaModal),
+    activeElement: opts.activeElement ?? null,
+  };
 
   const doc = {
     head,
     body,
+    get activeElement() {
+      return state.activeElement;
+    },
+    documentElement: {
+      classList: {
+        contains: (cls: string) => cls === 'aw-clean' && state.htmlClean,
+      },
+    },
     createElement: (tag: string) => new FakeEl(tag),
     createElementNS: (_ns: string, tag: string) => new FakeEl(tag),
     getElementById: (id: string) => head.children.find((c) => c.id === id) ?? null,
     querySelector: (sel: string) => {
-      if (sel === '.aw-ui.aw-clean') return opts.clean ? ({} as Element) : null;
-      if (sel.includes('dialog[open]') || sel.includes('aria-modal')) {
-        return opts.modal ? ({} as Element) : null;
-      }
+      if (sel === '.aw-ui.aw-clean') return state.clean ? ({} as Element) : null;
+      if (sel === 'dialog[open]') return state.modal ? ({} as Element) : null;
+      if (sel.includes('aria-modal')) return state.ariaModal ? ({} as Element) : null;
       return null;
     },
   } as unknown as Document;
@@ -129,20 +151,23 @@ function makeFakeDom(opts: { clean?: boolean; modal?: boolean } = {}) {
     },
     dispatchKey(ev: Partial<KeyboardEvent>) {
       const preventDefault = vi.fn();
+      const stopPropagation = vi.fn();
       const full = {
         defaultPrevented: false,
         repeat: false,
         isComposing: false,
+        keyCode: 0,
         altKey: false,
         shiftKey: false,
         ctrlKey: false,
         metaKey: false,
         target: null,
         preventDefault,
+        stopPropagation,
         ...ev,
       } as unknown as KeyboardEvent;
       for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(full);
-      return { preventDefault };
+      return { preventDefault, stopPropagation };
     },
     requestAnimationFrame(cb: (t: number) => void) {
       rafQueue.push(cb);
@@ -156,7 +181,7 @@ function makeFakeDom(opts: { clean?: boolean; modal?: boolean } = {}) {
     },
   };
 
-  return { doc, win, head, body, winListeners };
+  return { doc, win, head, body, winListeners, state };
 }
 
 describe('perf-profiler — FrameProfilerRing & sparkline math', () => {
@@ -243,10 +268,15 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
 
   it('enforces Alt+Shift+O guards, capture-phase Escape close, obs GPU ingestion, Copy JSON, and clean teardown', async () => {
     const cleanDoc = makeFakeDom({ clean: true }).doc;
+    const htmlCleanDoc = makeFakeDom({ htmlClean: true }).doc;
     const modalDoc = makeFakeDom({ modal: true }).doc;
-    const { doc, win, head, body, winListeners } = makeFakeDom();
+    const ariaModalDoc = makeFakeDom({ ariaModal: true }).doc;
+    const activeInputDoc = makeFakeDom({
+      activeElement: { tagName: 'INPUT', type: 'text' },
+    }).doc;
+    const { doc, win, head, body, winListeners, state } = makeFakeDom();
 
-    // Hotkey guard matrix.
+    // Hotkey guard matrix (#2555 / #5106).
     const validKey = {
       code: PERF_PROFILER_HOTKEY_CODE,
       altKey: true,
@@ -255,6 +285,7 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
       metaKey: false,
       repeat: false,
       isComposing: false,
+      keyCode: 79,
       defaultPrevented: false,
       target: null,
     } as unknown as KeyboardEvent;
@@ -262,8 +293,32 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(shouldIgnorePerfProfilerHotkey({ ...validKey, altKey: false }, doc)).toBe(true);
     expect(shouldIgnorePerfProfilerHotkey({ ...validKey, repeat: true }, doc)).toBe(true);
     expect(shouldIgnorePerfProfilerHotkey({ ...validKey, isComposing: true }, doc)).toBe(true);
+    expect(shouldIgnorePerfProfilerHotkey({ ...validKey, keyCode: 229 }, doc)).toBe(true);
+    expect(
+      shouldIgnorePerfProfilerHotkey(
+        {
+          ...validKey,
+          composedPath: () => [{ tagName: 'TEXTAREA' } as unknown as EventTarget],
+        } as unknown as KeyboardEvent,
+        doc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnorePerfProfilerHotkey(
+        {
+          ...validKey,
+          composedPath: () => {
+            throw new Error('restricted');
+          },
+        } as unknown as KeyboardEvent,
+        doc,
+      ),
+    ).toBe(false);
     expect(shouldIgnorePerfProfilerHotkey(validKey, cleanDoc)).toBe(true);
+    expect(shouldIgnorePerfProfilerHotkey(validKey, htmlCleanDoc)).toBe(true);
     expect(shouldIgnorePerfProfilerHotkey(validKey, modalDoc)).toBe(true);
+    expect(shouldIgnorePerfProfilerHotkey(validKey, ariaModalDoc)).toBe(true);
+    expect(shouldIgnorePerfProfilerHotkey(validKey, activeInputDoc)).toBe(true);
 
     const sinks = new Set<Sink>();
     let copied = '';
@@ -337,15 +392,59 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     const g = globalThis as { __arcwardPerfProfiler?: { snapshot(): { hitchCount: number } } };
     expect(g.__arcwardPerfProfiler?.snapshot().hitchCount).toBe(1);
 
-    // Escape closes card cleanly.
-    win.dispatchKey({ code: 'Escape' });
-    expect(card.hidden).toBe(true);
+    // Capture-phase Escape yields to defaultPrevented, IME keyCode 229, modals, editable controls, and Clean View (#2555).
+    const pill = root.findByClass('aw-pp-pill');
+    expect(pill).not.toBeNull();
+    const prevDef = win.dispatchKey({ key: 'Escape', code: 'Escape', defaultPrevented: true });
+    expect(card.hidden).toBe(false);
+    expect(prevDef.preventDefault).not.toHaveBeenCalled();
 
-    // Docked centered at bottom-center clear of .aw-bottom-left TIME and Walk/Fly panels.
+    const imeEsc = win.dispatchKey({ key: 'Process', code: 'Escape', keyCode: 229 });
+    expect(card.hidden).toBe(false);
+    expect(imeEsc.preventDefault).not.toHaveBeenCalled();
+
+    state.modal = true;
+    const modalEsc = win.dispatchKey({ key: 'Escape', code: 'Escape' });
+    expect(card.hidden).toBe(false);
+    expect(modalEsc.preventDefault).not.toHaveBeenCalled();
+    state.modal = false;
+
+    state.ariaModal = true;
+    const ariaModalEsc = win.dispatchKey({ key: 'Escape', code: 'Escape' });
+    expect(card.hidden).toBe(false);
+    expect(ariaModalEsc.preventDefault).not.toHaveBeenCalled();
+    state.ariaModal = false;
+
+    state.htmlClean = true;
+    const cleanEsc = win.dispatchKey({ key: 'Escape', code: 'Escape' });
+    expect(card.hidden).toBe(false);
+    expect(cleanEsc.preventDefault).not.toHaveBeenCalled();
+    const closeBtn = root.findByText('×');
+    if (pill) pill.focused = false;
+    closeBtn?.dispatch('click');
+    expect(card.hidden).toBe(true);
+    expect(pill?.focused).toBe(false);
+    state.htmlClean = false;
+
+    // Re-open and confirm clean Escape closes, stops propagation, and restores focus to pill.
+    ctrl.setOpen(true);
+    expect(card.hidden).toBe(false);
+    if (pill) pill.focused = false;
+    const okEsc = win.dispatchKey({ key: 'Escape', code: 'Escape' });
+    expect(card.hidden).toBe(true);
+    expect(okEsc.preventDefault).toHaveBeenCalledTimes(1);
+    expect(okEsc.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(pill?.focused).toBe(true);
+
+    // Docked centered at bottom-center clear of .aw-bottom-left TIME and Walk/Fly panels + forced-colors rules.
     const styleEl = head.children[0];
     expect(styleEl?.textContent).toContain('left: 50%;');
     expect(styleEl?.textContent).toContain('bottom: 14px;');
     expect(styleEl?.textContent).toContain('transform: translateX(-50%);');
+    expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
+    expect(styleEl?.textContent).toContain('.aw-pp-pill[aria-expanded="true"]:focus-visible');
+    expect(styleEl?.textContent).toContain('background: ButtonFace;');
+    expect(styleEl?.textContent).toContain('background: Highlight;');
 
     // stop() removes DOM, <style>, obs sink, window listener, and global helper.
     ctrl.stop();
