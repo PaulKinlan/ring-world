@@ -36,7 +36,7 @@ export async function handleReports(
     text = await readLimited(request, MAX_BYTES);
   } catch (e) {
     if (e instanceof TooLarge) return json({ error: 'delivery over 64 KB' }, 413);
-    throw e;
+    return json({ error: 'invalid body' }, 400);
   }
   let data: unknown;
   try {
@@ -69,12 +69,13 @@ export async function handleReports(
 }
 
 async function reportRow(r: BrowserReport, now: number, headerUa: string | null) {
+  const ua = typeof r.user_agent === 'string' && r.user_agent.trim() ? r.user_agent : headerUa;
   return {
     id: crypto.randomUUID(),
     received_at: now,
-    type: r.type,
+    type: r.type.trim(),
     url: await scrubPageUrl(r.url),
-    user_agent_class: userAgentClass(r.user_agent ?? headerUa),
+    user_agent_class: userAgentClass(ua),
     body_json: await scrubBody(r.body),
   };
 }

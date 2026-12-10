@@ -378,5 +378,26 @@ describe('analytics-sql HTTP execution and response mapping', () => {
     );
     expect(rows).toHaveLength(1);
     expect(rows[0]?.value).toBe(4);
+
+    // Oversized Analytics Engine responses (Content-Length or streamed) must abort cleanly.
+    let cancelled = false;
+    await expect(
+      queryAnalyticsCounts({ accountId: 'acct', apiToken: 'tok' }, { limit: 10 }, async () => {
+        const stream = new ReadableStream({
+          pull(c) {
+            c.enqueue(new Uint8Array(64));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Length': String(9 * 1024 * 1024) },
+        });
+      }),
+    ).rejects.toThrow(/exceeds/i);
+    expect(cancelled).toBe(true);
+    expect(() => buildCountsSql([] as never)).toThrow(AnalyticsSqlError);
   });
 });

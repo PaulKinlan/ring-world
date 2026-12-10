@@ -252,6 +252,19 @@ describe('resolved_stack display in dev-recent and admin (#249)', () => {
     };
     expect(body.frames.map((f) => f.id)).toEqual(['ev-ok']);
     expect(body.frames[0]).toMatchObject({ id: 'ev-ok', ms: 80, approx: true, t0: 1920 });
+
+    // /_/dev/recent sets nosniff and noindex headers; adminIdentity rejects whitespace-only Access creds.
+    const recentRes = await handleDevRecent(env);
+    expect(recentRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(recentRes.headers.get('X-Robots-Tag')).toBe('noindex');
+    expect(
+      await adminIdentity(
+        new Request('https://arcward.app/admin', {
+          headers: { 'Cf-Access-Jwt-Assertion': '   ' },
+        }),
+        { ENV: 'prod', ACCESS_TEAM_DOMAIN: 'team.cloudflareaccess.com', ACCESS_AUD: 'aud' } as Env,
+      ),
+    ).toBeUndefined();
     db.close();
   });
 });

@@ -9,7 +9,7 @@ export async function readLimited(request: Request, limit: number): Promise<stri
   if (!request) return '';
   if (!Number.isFinite(limit) || limit < 0) throw new TooLarge();
   const safeLimit = limit;
-  const declared = Number(request.headers.get('Content-Length') ?? 'NaN');
+  const declared = Number(request.headers?.get('Content-Length') ?? 'NaN');
   if (Number.isFinite(declared) && declared > safeLimit) {
     await request.body?.cancel().catch(() => {});
     throw new TooLarge();
@@ -18,10 +18,14 @@ export async function readLimited(request: Request, limit: number): Promise<stri
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
+  let completed = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        completed = true;
+        break;
+      }
       if (!value) continue;
       size += value.byteLength;
       if (size > safeLimit) {
@@ -31,6 +35,9 @@ export async function readLimited(request: Request, limit: number): Promise<stri
       chunks.push(value);
     }
   } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
   const all = new Uint8Array(size);

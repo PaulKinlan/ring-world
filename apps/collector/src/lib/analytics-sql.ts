@@ -8,8 +8,65 @@ export const DEFAULT_AE_TIMEOUT_MS = 8_000;
 export const MAX_AE_TIMEOUT_MS = 60_000;
 export const MAX_SQL_STRING_LEN = 1024;
 export const AE_MAX_LIMIT = 1000;
+/** Maximum Analytics Engine HTTP response payload size accepted (8 MiB). */
+export const MAX_AE_RESPONSE_BYTES = 8 * 1024 * 1024;
 /** ClickHouse `DateTime` (`UInt32`) upper bound in epoch seconds (`2106-02-07T06:28:15Z`). */
 export const MAX_AE_DATETIME_S = 0xffff_ffff;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+async function readResponseBounded(res: Response, maxBytes: number): Promise<string> {
+  const declared = Number(res.headers?.get('Content-Length') ?? 'NaN');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    throw new AnalyticsSqlError(`Analytics Engine response exceeds ${maxBytes} bytes`, res.status);
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new AnalyticsSqlError(
+        `Analytics Engine response exceeds ${maxBytes} bytes`,
+        res.status,
+      );
+    }
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let completed = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        completed = true;
+        break;
+      }
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new AnalyticsSqlError(
+          `Analytics Engine response exceeds ${maxBytes} bytes`,
+          res.status,
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    if (!completed) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(out);
+}
 
 export class AnalyticsSqlError extends Error {
   readonly status?: number;
@@ -185,7 +242,7 @@ function buildWhere(kind: 'hist' | 'count', filter: AnalyticsBaseFilter): string
 
 /** Builds sample-interval weighted summary SQL matching `/admin/api/frames`. */
 export function buildFramesSql(filter: AnalyticsFramesFilter): string {
-  if (!filter || typeof filter !== 'object') {
+  if (!isRecordRow(filter)) {
     throw new AnalyticsSqlError('missing query filter');
   }
   const dataset = resolveDataset(filter.dataset);
@@ -214,7 +271,7 @@ export function buildFramesSql(filter: AnalyticsFramesFilter): string {
 
 /** Builds raw histogram-window SQL matching `/admin/api/perf`. */
 export function buildPerfSql(filter: AnalyticsBaseFilter): string {
-  if (!filter || typeof filter !== 'object') {
+  if (!isRecordRow(filter)) {
     throw new AnalyticsSqlError('missing query filter');
   }
   const dataset = resolveDataset(filter.dataset);
@@ -243,7 +300,7 @@ export function buildPerfSql(filter: AnalyticsBaseFilter): string {
 
 /** Builds raw counter SQL matching `/admin/api/counts`. */
 export function buildCountsSql(filter: AnalyticsBaseFilter): string {
-  if (!filter || typeof filter !== 'object') {
+  if (!isRecordRow(filter)) {
     throw new AnalyticsSqlError('missing query filter');
   }
   const dataset = resolveDataset(filter.dataset);
@@ -272,7 +329,7 @@ export async function executeAnalyticsSql(
   sql: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<Record<string, unknown>[]> {
-  if (!config || typeof config !== 'object') {
+  if (!isRecordRow(config)) {
     throw new AnalyticsSqlError('missing Analytics Engine config');
   }
   const accountId = typeof config.accountId === 'string' ? config.accountId.trim() : '';
@@ -306,7 +363,7 @@ export async function executeAnalyticsSql(
       body: sql,
       signal: controller.signal,
     });
-    const text = await res.text();
+    const text = await readResponseBounded(res, MAX_AE_RESPONSE_BYTES);
     if (!res.ok) {
       throw new AnalyticsSqlError(
         `Analytics Engine HTTP ${res.status}: ${text.slice(0, 200)}`,
@@ -323,26 +380,25 @@ export async function executeAnalyticsSql(
         { cause: err },
       );
     }
-    const obj =
-      typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-        ? (parsed as { data?: unknown; errors?: unknown })
-        : null;
+    const obj = isRecordRow(parsed) ? parsed : null;
     if (!obj) {
       throw new AnalyticsSqlError('Analytics Engine returned non-object JSON response');
     }
-    if (Array.isArray(obj.errors) && obj.errors.length > 0) {
+    const objErrors = own(obj, 'errors');
+    if (Array.isArray(objErrors) && objErrors.length > 0) {
       let errText: string;
       try {
-        errText = JSON.stringify(obj.errors[0]) ?? String(obj.errors[0]);
+        errText = JSON.stringify(objErrors[0]) ?? String(objErrors[0]);
       } catch {
-        errText = String(obj.errors[0]);
+        errText = String(objErrors[0]);
       }
       throw new AnalyticsSqlError(`Analytics Engine error: ${errText.slice(0, 200)}`);
     }
-    if (!Array.isArray(obj.data)) {
+    const objData = own(obj, 'data');
+    if (!Array.isArray(objData)) {
       throw new AnalyticsSqlError('Analytics Engine JSON response missing "data" array');
     }
-    return obj.data as Record<string, unknown>[];
+    return objData as Record<string, unknown>[];
   } catch (err) {
     if (err instanceof AnalyticsSqlError) throw err;
     if (controller.signal.aborted) {
@@ -386,24 +442,24 @@ export async function queryAnalyticsFrames(
   filter: AnalyticsFramesFilter,
   fetchFn: typeof fetch = fetch,
 ): Promise<AnalyticsFrameRow[]> {
-  if (!config || typeof config !== 'object') {
+  if (!isRecordRow(config)) {
     throw new AnalyticsSqlError('missing Analytics Engine config');
   }
-  if (!filter || typeof filter !== 'object') {
+  if (!isRecordRow(filter)) {
     throw new AnalyticsSqlError('missing query filter');
   }
   const sql = buildFramesSql({ ...filter, dataset: filter.dataset ?? config.dataset });
   const rows = await executeAnalyticsSql(config, sql, fetchFn);
   return rows.filter(isRecordRow).map((r) => ({
-    thread: strField(r.thread),
-    name: strField(r.name),
-    windows: numField(r.windows),
-    samples: numField(r.samples),
-    p50: numField(r.p50),
-    p95: numField(r.p95),
-    p99: numField(r.p99),
-    max: numField(r.max),
-    overBudget: numField(r.overBudget),
+    thread: strField(own(r, 'thread')),
+    name: strField(own(r, 'name')),
+    windows: numField(own(r, 'windows')),
+    samples: numField(own(r, 'samples')),
+    p50: numField(own(r, 'p50')),
+    p95: numField(own(r, 'p95')),
+    p99: numField(own(r, 'p99')),
+    max: numField(own(r, 'max')),
+    overBudget: numField(own(r, 'overBudget')),
   }));
 }
 
@@ -413,26 +469,26 @@ export async function queryAnalyticsPerf(
   filter: AnalyticsBaseFilter,
   fetchFn: typeof fetch = fetch,
 ): Promise<AnalyticsPerfRow[]> {
-  if (!config || typeof config !== 'object') {
+  if (!isRecordRow(config)) {
     throw new AnalyticsSqlError('missing Analytics Engine config');
   }
-  if (!filter || typeof filter !== 'object') {
+  if (!isRecordRow(filter)) {
     throw new AnalyticsSqlError('missing query filter');
   }
   const sql = buildPerfSql({ ...filter, dataset: filter.dataset ?? config.dataset });
   const rows = await executeAnalyticsSql(config, sql, fetchFn);
   return rows.filter(isRecordRow).map((r) => ({
-    thread: strField(r.thread),
-    name: strField(r.name),
-    build: strField(r.build),
-    gpu: strField(r.gpu),
-    ring: strField(r.ring),
-    t: numField(r.t),
-    count: numField(r.count),
-    p50: numField(r.p50),
-    p95: numField(r.p95),
-    p99: numField(r.p99),
-    max: numField(r.max),
+    thread: strField(own(r, 'thread')),
+    name: strField(own(r, 'name')),
+    build: strField(own(r, 'build')),
+    gpu: strField(own(r, 'gpu')),
+    ring: strField(own(r, 'ring')),
+    t: numField(own(r, 't')),
+    count: numField(own(r, 'count')),
+    p50: numField(own(r, 'p50')),
+    p95: numField(own(r, 'p95')),
+    p99: numField(own(r, 'p99')),
+    max: numField(own(r, 'max')),
   }));
 }
 
@@ -442,21 +498,21 @@ export async function queryAnalyticsCounts(
   filter: AnalyticsBaseFilter,
   fetchFn: typeof fetch = fetch,
 ): Promise<AnalyticsCountRow[]> {
-  if (!config || typeof config !== 'object') {
+  if (!isRecordRow(config)) {
     throw new AnalyticsSqlError('missing Analytics Engine config');
   }
-  if (!filter || typeof filter !== 'object') {
+  if (!isRecordRow(filter)) {
     throw new AnalyticsSqlError('missing query filter');
   }
   const sql = buildCountsSql({ ...filter, dataset: filter.dataset ?? config.dataset });
   const rows = await executeAnalyticsSql(config, sql, fetchFn);
   return rows.filter(isRecordRow).map((r) => ({
-    thread: strField(r.thread),
-    name: strField(r.name),
-    build: strField(r.build),
-    gpu: strField(r.gpu),
-    ring: strField(r.ring),
-    t: numField(r.t),
-    value: numField(r.value),
+    thread: strField(own(r, 'thread')),
+    name: strField(own(r, 'name')),
+    build: strField(own(r, 'build')),
+    gpu: strField(own(r, 'gpu')),
+    ring: strField(own(r, 'ring')),
+    t: numField(own(r, 't')),
+    value: numField(own(r, 'value')),
   }));
 }
