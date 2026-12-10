@@ -5,6 +5,7 @@ import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { createSkyTrailsSender, type SkyTrailsSender } from './render-bridge.ts';
 import { buildSkyTrailsSample } from './traffic.ts';
 
@@ -235,7 +236,7 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
   let activeKey = '';
   let lastRefreshMs = -1000;
   let simTimeS = 0;
-  let rafId: number | null = null;
+  let rafHandle: SharedRafHandle | null = null;
   let mql: MediaQueryList | null = null;
   let unsubRing: (() => void) | undefined;
 
@@ -305,18 +306,10 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
   };
 
   const cancelLoop = (): void => {
-    if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-      try {
-        win.cancelAnimationFrame(rafId);
-      } catch {
-        // Ignore teardown errors.
-      }
-      rafId = null;
-    }
+    rafHandle?.pause();
   };
 
   const tick = (frameMs: number): void => {
-    rafId = null;
     if (stopped || !visible || isDocHidden()) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (!reducedMotion) {
@@ -325,15 +318,14 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
     if (activeSpec && nowMs - lastRefreshMs >= 180) {
       refresh(nowMs);
     }
-    if (!stopped && visible && !isDocHidden() && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
   };
 
   const scheduleLoop = (): void => {
-    if (stopped || !visible || isDocHidden() || rafId !== null) return;
-    if (typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
+    if (stopped || !visible) return;
+    if (rafHandle === null) {
+      rafHandle = subscribeSharedRaf(tick, { win, doc, startPaused: !visible });
+    } else {
+      rafHandle.resume();
     }
   };
 
@@ -467,7 +459,8 @@ export function attachSkyTrails(app: App, opts: AttachSkyTrailsOptions = {}): Sk
     stop() {
       if (stopped) return;
       stopped = true;
-      cancelLoop();
+      rafHandle?.dispose();
+      rafHandle = null;
       for (const cleanup of [
         () => unsubRing?.(),
         () => doc.removeEventListener?.('visibilitychange', onVisibilityChange),

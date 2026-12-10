@@ -21,7 +21,18 @@ export interface WarpStreaksMotionInput {
   readonly focusOffsetY?: number;
 }
 
-const VALID_MODES: ReadonlySet<string> = new Set(['walk', 'glide', 'flycycle', 'ship', 'swim']);
+export const WARP_STREAKS_PACKED_STRIDE = 7;
+
+const MODE_ORDER: readonly WarpStreaksMoveMode[] = ['walk', 'glide', 'flycycle', 'ship', 'swim'];
+const MODE_TO_INDEX: Readonly<Record<WarpStreaksMoveMode, number>> = {
+  walk: 0,
+  glide: 1,
+  flycycle: 2,
+  ship: 3,
+  swim: 4,
+};
+
+const VALID_MODES: ReadonlySet<string> = new Set(MODE_ORDER);
 
 export interface WarpStreaksPortMessage {
   readonly __arcwardWarpStreaksPort: true;
@@ -33,6 +44,13 @@ export type WarpStreaksPortPayload =
       readonly type: 'setWarpMotion';
       readonly ringKey: RingKey;
       readonly motion: WarpStreaksMotionInput;
+      readonly enabled?: boolean;
+      readonly reducedMotion?: boolean;
+    }
+  | {
+      readonly type: 'setWarpMotionPacked';
+      readonly ringKey: RingKey;
+      readonly data: Float32Array | Float64Array;
       readonly enabled?: boolean;
       readonly reducedMotion?: boolean;
     }
@@ -113,12 +131,55 @@ export function sanitizeWarpStreaksMotion(raw: unknown): WarpStreaksMotionInput 
   };
 }
 
+/** Packs sanitized warp-streak motion telemetry into a transferable `Float32Array` (28 bytes). */
+export function packWarpStreaksMotion(motion: WarpStreaksMotionInput): Float32Array {
+  const out = new Float32Array(WARP_STREAKS_PACKED_STRIDE);
+  out[0] = motion.speedMps;
+  out[1] = motion.boost;
+  out[2] = motion.underground ? 1 : 0;
+  out[3] =
+    motion.mode && Object.hasOwn(MODE_TO_INDEX, motion.mode) ? MODE_TO_INDEX[motion.mode] : -1;
+  let flags = 0;
+  if (motion.focusOffsetX !== undefined) flags |= 1;
+  if (motion.focusOffsetY !== undefined) flags |= 2;
+  out[4] = flags;
+  out[5] = motion.focusOffsetX ?? 0;
+  out[6] = motion.focusOffsetY ?? 0;
+  return out;
+}
+
+/** Unpacks and validates a transferred `Float32Array`/`Float64Array` warp-streak payload. */
+export function unpackWarpStreaksMotion(raw: unknown): WarpStreaksMotionInput | null {
+  if (
+    !(raw instanceof Float32Array || raw instanceof Float64Array) ||
+    raw.length < WARP_STREAKS_PACKED_STRIDE
+  ) {
+    return null;
+  }
+  const modeIdx = Math.trunc(raw[3] ?? -1);
+  const mode: WarpStreaksMoveMode | undefined =
+    modeIdx >= 0 && modeIdx < MODE_ORDER.length ? MODE_ORDER[modeIdx] : undefined;
+  const flags = Math.trunc(raw[4] ?? 0);
+  return {
+    speedMps: clampFinite(raw[0], 0, WARP_STREAKS_MAX_SPEED_MPS, 0),
+    boost: clampFinite(raw[1], 0, WARP_STREAKS_MAX_BOOST, 0),
+    underground: (raw[2] ?? 0) >= 0.5,
+    ...(mode ? { mode } : {}),
+    ...((flags & 1) !== 0 ? { focusOffsetX: clampFinite(raw[5], -0.12, 0.12, 0) } : {}),
+    ...((flags & 2) !== 0 ? { focusOffsetY: clampFinite(raw[6], -0.12, 0.12, 0) } : {}),
+  };
+}
+
 export function createWarpStreaksSender(port: MessagePort | null | undefined): WarpStreaksSender {
   let closed = false;
-  const post = (payload: WarpStreaksPortPayload): void => {
+  const post = (payload: WarpStreaksPortPayload, transfer?: Transferable[]): void => {
     if (closed || !port) return;
     try {
-      port.postMessage(payload);
+      if (transfer && transfer.length > 0) {
+        port.postMessage(payload, transfer);
+      } else {
+        port.postMessage(payload);
+      }
     } catch {
       closed = true;
     }
@@ -132,13 +193,18 @@ export function createWarpStreaksSender(port: MessagePort | null | undefined): W
       ) {
         return;
       }
-      post({
-        type: 'setWarpMotion',
-        ringKey: key,
-        motion: sanitizeWarpStreaksMotion(motion),
-        ...(opts?.enabled !== undefined ? { enabled: opts.enabled } : {}),
-        ...(opts?.reducedMotion !== undefined ? { reducedMotion: opts.reducedMotion } : {}),
-      });
+      const clean = sanitizeWarpStreaksMotion(motion);
+      const data = packWarpStreaksMotion(clean);
+      post(
+        {
+          type: 'setWarpMotionPacked',
+          ringKey: key,
+          data,
+          ...(opts?.enabled !== undefined ? { enabled: opts.enabled } : {}),
+          ...(opts?.reducedMotion !== undefined ? { reducedMotion: opts.reducedMotion } : {}),
+        },
+        [data.buffer],
+      );
     },
     setReducedMotion(reducedMotion) {
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
@@ -234,7 +300,7 @@ export function attachWarpStreaksRenderBridge(
       }
       return;
     }
-    if (msgType !== 'setWarpMotion') return;
+    if (msgType !== 'setWarpMotion' && msgType !== 'setWarpMotionPacked') return;
     const nextKey = ownProp<unknown>(rec, 'ringKey');
     if (
       typeof nextKey !== 'string' ||
@@ -244,8 +310,14 @@ export function attachWarpStreaksRenderBridge(
       return;
     }
     if (activeRingKey !== null && nextKey !== activeRingKey) return;
+    if (msgType === 'setWarpMotionPacked') {
+      const unpacked = unpackWarpStreaksMotion(ownProp<unknown>(rec, 'data'));
+      if (!unpacked) return;
+      lastMotion = unpacked;
+    } else {
+      lastMotion = sanitizeWarpStreaksMotion(ownProp<unknown>(rec, 'motion'));
+    }
     lastRingKey = nextKey;
-    lastMotion = sanitizeWarpStreaksMotion(ownProp<unknown>(rec, 'motion'));
     const nextEnabled = ownProp<unknown>(rec, 'enabled');
     lastEnabled = typeof nextEnabled === 'boolean' ? nextEnabled : true;
     const nextRm = ownProp<unknown>(rec, 'reducedMotion');

@@ -27,6 +27,7 @@ import {
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { buildSynopticWeatherDetail } from './hud.ts';
 import {
@@ -848,12 +849,25 @@ export function attachWeatherHud(
     sampleNow();
   });
 
+  const useSharedRaf =
+    intervalMs > 0 && Boolean(win && typeof win.requestAnimationFrame === 'function');
+  const rafHandle: SharedRafHandle | null = useSharedRaf
+    ? subscribeSharedRaf(
+        () => {
+          if (!stopped) sampleNow();
+        },
+        { win, doc, intervalMs },
+      )
+    : null;
   const timer =
-    intervalMs > 0
+    intervalMs > 0 && !useSharedRaf
       ? setInterval(() => {
-          sampleNow();
+          if (!stopped) sampleNow();
         }, intervalMs)
       : null;
+  if (timer !== null) {
+    (timer as unknown as { unref?: () => void }).unref?.();
+  }
 
   sampleNow();
 
@@ -869,6 +883,7 @@ export function attachWeatherHud(
       if (stopped) return;
       stopped = true;
       ownerDoc = NO_ACTIVE_DOC;
+      rafHandle?.dispose();
       if (timer !== null) clearInterval(timer);
       a11ySub.stop();
       win?.removeEventListener('pointerdown', onUserGesture);

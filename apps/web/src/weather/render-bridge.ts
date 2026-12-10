@@ -43,11 +43,26 @@ export interface WeatherPortMessage {
   readonly port: MessagePort;
 }
 
+export const WEATHER_PACKED_STRIDE = 10;
+
+const PRECIP_KIND_ORDER: readonly PrecipKind[] = ['none', 'rain', 'snow', 'dust'];
+const PRECIP_KIND_TO_INDEX: Readonly<Record<PrecipKind, number>> = {
+  none: 0,
+  rain: 1,
+  snow: 2,
+  dust: 3,
+};
+
 export type WeatherPortPayload =
   | {
       readonly type: 'setWeatherSample';
       readonly ringKey: RingKey;
       readonly sample: WeatherRenderSample;
+    }
+  | {
+      readonly type: 'setWeatherPacked';
+      readonly ringKey: RingKey;
+      readonly data: Float64Array | Float32Array;
     }
   | {
       readonly type: 'triggerFlash';
@@ -150,15 +165,63 @@ export function isWeatherPortMessage(value: unknown): value is WeatherPortMessag
   );
 }
 
+/** Packs a sanitized `WeatherRenderSample` into a transferable 10-element typed array. */
+export function packWeatherSample(sample: WeatherRenderSample): Float64Array {
+  const out = new Float64Array(WEATHER_PACKED_STRIDE);
+  out[0] = Object.hasOwn(PRECIP_KIND_TO_INDEX, sample.precipKind)
+    ? PRECIP_KIND_TO_INDEX[sample.precipKind]
+    : 0;
+  out[1] = sample.precipRate;
+  out[2] = sample.windS_mps;
+  out[3] = sample.windU_mps;
+  out[4] = sample.cloudCover;
+  out[5] = sample.visibilityM;
+  out[6] = sample.stormCellDistM;
+  out[7] = sample.seasonPhase;
+  out[8] = sample.tempC;
+  out[9] = sample.airDensity;
+  return out;
+}
+
+/** Unpacks and validates a transferred `Float64Array`/`Float32Array` weather payload. */
+export function unpackWeatherSample(raw: unknown): WeatherRenderSample | null {
+  if (
+    !(raw instanceof Float64Array || raw instanceof Float32Array) ||
+    raw.length < WEATHER_PACKED_STRIDE
+  ) {
+    return null;
+  }
+  const kindIdx = Math.trunc(raw[0] ?? -1);
+  if (kindIdx < 0 || kindIdx >= PRECIP_KIND_ORDER.length) return null;
+  const precipKind = PRECIP_KIND_ORDER[kindIdx];
+  if (!precipKind) return null;
+  return {
+    precipKind,
+    precipRate: clampFinite(raw[1], 0, 1, 0),
+    windS_mps: clampFinite(raw[2], -300, 300, 0),
+    windU_mps: clampFinite(raw[3], -300, 300, 0),
+    cloudCover: clampFinite(raw[4], 0, 1, 0),
+    visibilityM: sanitizeDistanceM(raw[5]),
+    stormCellDistM: sanitizeDistanceM(raw[6]),
+    seasonPhase: clampFinite(raw[7], 0, 1, 0),
+    tempC: clampFinite(raw[8], -273.15, 1000, 15),
+    airDensity: clampFinite(raw[9], 0, 20, 1),
+  };
+}
+
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
 export function createWeatherRenderSender(port: MessagePort): WeatherRenderSender {
   const safePort =
     port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
   let closed = !safePort;
-  const post = (payload: WeatherPortPayload): void => {
+  const post = (payload: WeatherPortPayload, transfer?: Transferable[]): void => {
     if (closed || !safePort) return;
     try {
-      safePort.postMessage(payload);
+      if (transfer && transfer.length > 0) {
+        safePort.postMessage(payload, transfer);
+      } else {
+        safePort.postMessage(payload);
+      }
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
     }
@@ -168,7 +231,8 @@ export function createWeatherRenderSender(port: MessagePort): WeatherRenderSende
       if (!isValidRingKey(rk)) return;
       const clean = sanitizeWeatherSample(sample);
       if (!clean) return;
-      post({ type: 'setWeatherSample', ringKey: rk, sample: clean });
+      const data = packWeatherSample(clean);
+      post({ type: 'setWeatherPacked', ringKey: rk, data }, [data.buffer]);
     },
     triggerFlash(rk: RingKey, intensity = 0.85): void {
       if (!isValidRingKey(rk)) return;
@@ -315,6 +379,17 @@ export function attachWeatherRenderBridge(
       if (!isValidRingKey(rk)) return;
       if (activeRingKey === null || rk === activeRingKey) {
         triggerFlashPulse(clampFinite(ownField(data, 'intensity'), 0.2, 1, 0.85));
+      }
+      return;
+    }
+    if (msgType === 'setWeatherPacked') {
+      const rk = ownField(data, 'ringKey');
+      if (!isValidRingKey(rk)) return;
+      const clean = unpackWeatherSample(ownField(data, 'data'));
+      if (!clean) return;
+      latestSample = { ringKey: rk, sample: clean };
+      if (activeRingKey === null || rk === activeRingKey) {
+        pushToTakers(clean);
       }
       return;
     }

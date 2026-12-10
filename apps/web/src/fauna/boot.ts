@@ -29,6 +29,7 @@ import {
 import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   computeCallEffectiveRadius,
@@ -716,12 +717,25 @@ export function attachFaunaExperience(
   };
 
   stepNow();
+  const useSharedRaf =
+    intervalMs > 0 && Boolean(win && typeof win.requestAnimationFrame === 'function');
+  const rafHandle: SharedRafHandle | null = useSharedRaf
+    ? subscribeSharedRaf(
+        () => {
+          if (!stopped) stepNow();
+        },
+        { win, doc, intervalMs },
+      )
+    : null;
   const timerId =
-    intervalMs > 0
+    intervalMs > 0 && !useSharedRaf
       ? win
         ? win.setInterval(stepNow, intervalMs)
         : setInterval(stepNow, intervalMs)
       : undefined;
+  if (timerId !== undefined) {
+    (timerId as unknown as { unref?: () => void }).unref?.();
+  }
 
   return {
     get snapshot() {
@@ -755,6 +769,7 @@ export function attachFaunaExperience(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      safeCall(() => rafHandle?.dispose());
       if (timerId !== undefined) {
         safeCall(() => {
           if (win) win.clearInterval(timerId as number);

@@ -31,11 +31,29 @@ export interface ThermalPlumesPortMessage {
   readonly port: MessagePort;
 }
 
+export const THERMAL_PLUME_PACKED_STRIDE = 10;
+
+const KIND_ORDER: readonly ThermalPlumeKind[] = ['spire', 'cascade', 'waterfall', 'terminator'];
+const KIND_TO_INDEX: Readonly<Record<ThermalPlumeKind, number>> = {
+  spire: 0,
+  cascade: 1,
+  waterfall: 2,
+  terminator: 3,
+};
+
 export type ThermalPlumesPortPayload =
   | {
       readonly type: 'setPlumes';
       readonly ringKey: RingKey;
       readonly plumes: readonly ThermalPlumeRenderInput[];
+      readonly active?: boolean;
+      readonly reducedMotion?: boolean;
+    }
+  | {
+      readonly type: 'setPlumesPacked';
+      readonly ringKey: RingKey;
+      readonly count: number;
+      readonly data: Float64Array | Float32Array;
       readonly active?: boolean;
       readonly reducedMotion?: boolean;
     }
@@ -159,6 +177,76 @@ export function sanitizeThermalPlumeItems(raw: unknown): readonly ThermalPlumeRe
   return out;
 }
 
+/** Packs sanitized thermal plumes into a contiguous transferable typed array (stride 10). */
+export function packThermalPlumes(plumes: readonly ThermalPlumeRenderInput[]): Float64Array {
+  const n = Math.min(THERMAL_PLUMES_MAX_BRIDGE_ITEMS, plumes.length);
+  const out = new Float64Array(n * THERMAL_PLUME_PACKED_STRIDE);
+  for (let i = 0; i < n; i++) {
+    const item = plumes[i];
+    if (!item) continue;
+    const base = i * THERMAL_PLUME_PACKED_STRIDE;
+    out[base] = item.pos.ts0;
+    out[base + 1] = item.pos.s;
+    out[base + 2] = item.pos.u;
+    out[base + 3] = item.pos.h;
+    out[base + 4] = item.radiusM;
+    out[base + 5] = item.heightM;
+    out[base + 6] = item.peakLiftMps;
+    out[base + 7] = Object.hasOwn(KIND_TO_INDEX, item.kind) ? KIND_TO_INDEX[item.kind] : 0;
+    out[base + 8] = item.phaseOffset !== undefined ? 1 : 0;
+    out[base + 9] = item.phaseOffset ?? 0;
+  }
+  return out;
+}
+
+/** Unpacks and validates a transferred `Float64Array`/`Float32Array` thermal-plumes payload. */
+export function unpackThermalPlumes(raw: unknown, countRaw?: unknown): ThermalPlumeRenderInput[] {
+  if (!(raw instanceof Float64Array || raw instanceof Float32Array)) return [];
+  const maxByLen = Math.floor(raw.length / THERMAL_PLUME_PACKED_STRIDE);
+  const requested =
+    typeof countRaw === 'number' && Number.isInteger(countRaw) && countRaw >= 0
+      ? Math.min(countRaw, maxByLen)
+      : maxByLen;
+  const n = Math.min(THERMAL_PLUMES_MAX_BRIDGE_ITEMS, requested);
+  const out: ThermalPlumeRenderInput[] = [];
+  for (let i = 0; i < n; i++) {
+    const base = i * THERMAL_PLUME_PACKED_STRIDE;
+    const ts0 = raw[base];
+    const s = raw[base + 1];
+    const u = raw[base + 2];
+    const h = raw[base + 3];
+    if (
+      ts0 === undefined ||
+      s === undefined ||
+      u === undefined ||
+      h === undefined ||
+      !Number.isFinite(ts0) ||
+      !Number.isFinite(s) ||
+      !Number.isFinite(u) ||
+      !Number.isFinite(h)
+    ) {
+      continue;
+    }
+    const kindIdx = Math.trunc(raw[base + 7] ?? 0);
+    const kind: ThermalPlumeKind = KIND_ORDER[kindIdx] ?? 'spire';
+    const hasPhase = (raw[base + 8] ?? 0) >= 0.5;
+    out.push({
+      pos: {
+        ts0: ts0 === 0 ? 0 : ts0,
+        s: s === 0 ? 0 : s,
+        u: u === 0 ? 0 : u,
+        h: h === 0 ? 0 : h,
+      },
+      radiusM: clampFinite(raw[base + 4], 4, 600, 28),
+      heightM: clampFinite(raw[base + 5], 12, 2400, 160),
+      peakLiftMps: clampFinite(raw[base + 6], 0, 20, 0),
+      kind,
+      ...(hasPhase ? { phaseOffset: clampFinite(raw[base + 9], 0, 1, 0) } : {}),
+    });
+  }
+  return out;
+}
+
 /** Auto-discovered by `apps/web/src/workers/render-bridges.ts`. */
 export function attachThermalPlumesRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
@@ -241,6 +329,24 @@ export function attachThermalPlumesRenderBridge(
       return;
     }
     const cleanKey = normalizeRingKey(own(data, 'ringKey'));
+    if (msgType === 'setPlumesPacked' && cleanKey) {
+      const rawData = own(data, 'data');
+      if (!(rawData instanceof Float64Array || rawData instanceof Float32Array)) return;
+      const cleanPlumes = unpackThermalPlumes(rawData, own(data, 'count'));
+      const cleanActive = own(data, 'active') !== false;
+      const rm = own(data, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        latestReducedMotion = rm;
+      }
+      if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+      latestBatch = {
+        ringKey: cleanKey,
+        plumes: cleanPlumes,
+        active: cleanActive,
+      };
+      pushToTakers(cleanPlumes, cleanActive, latestReducedMotion);
+      return;
+    }
     const plumesRaw = own(data, 'plumes');
     if (msgType === 'setPlumes' && cleanKey && Array.isArray(plumesRaw)) {
       const cleanPlumes = sanitizeThermalPlumeItems(plumesRaw);
@@ -331,10 +437,14 @@ export function createThermalPlumesSender(
   port: MessagePort | null | undefined,
 ): ThermalPlumesSender {
   let closed = false;
-  const post = (payload: ThermalPlumesPortPayload): void => {
+  const post = (payload: ThermalPlumesPortPayload, transfer?: Transferable[]): void => {
     if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
-      port.postMessage(payload);
+      if (transfer && transfer.length > 0) {
+        port.postMessage(payload, transfer);
+      } else {
+        port.postMessage(payload);
+      }
     } catch {
       closed = true;
     }
@@ -344,15 +454,21 @@ export function createThermalPlumesSender(
       const cleanKey = normalizeRingKey(key);
       if (!cleanKey) return;
       const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
-      post({
-        type: 'setPlumes',
-        ringKey: cleanKey,
-        plumes: sanitizeThermalPlumeItems(plumes),
-        active: safeOpts?.active ?? true,
-        ...(typeof safeOpts?.reducedMotion === 'boolean'
-          ? { reducedMotion: safeOpts.reducedMotion }
-          : {}),
-      });
+      const clean = sanitizeThermalPlumeItems(plumes);
+      const data = packThermalPlumes(clean);
+      post(
+        {
+          type: 'setPlumesPacked',
+          ringKey: cleanKey,
+          count: clean.length,
+          data,
+          active: safeOpts?.active ?? true,
+          ...(typeof safeOpts?.reducedMotion === 'boolean'
+            ? { reducedMotion: safeOpts.reducedMotion }
+            : {}),
+        },
+        [data.buffer],
+      );
     },
     setReducedMotion(reduced) {
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reduced) });

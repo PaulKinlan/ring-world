@@ -59,12 +59,30 @@ export interface RimAuroraPortMessage {
   readonly port: MessagePort;
 }
 
+export const RIM_AURORA_ACTIVITY_STRIDE = 3;
+export const RIM_AURORA_CURTAIN_PACKED_STRIDE = 11;
+
+const PALETTE_ORDER: readonly AuroraPaletteId[] = ['emerald-teal', 'violet-magenta', 'solar-storm'];
+const PALETTE_TO_INDEX: Readonly<Record<AuroraPaletteId, number>> = {
+  'emerald-teal': 0,
+  'violet-magenta': 1,
+  'solar-storm': 2,
+};
+
 export type RimAuroraPortPayload =
   | {
       readonly type: 'setAurora';
       readonly ringKey: RingKey;
       readonly curtains: readonly AuroraCurtainRenderInput[];
       readonly activity: AuroraActivityInput;
+      readonly active?: boolean;
+      readonly reducedMotion?: boolean;
+    }
+  | {
+      readonly type: 'setAuroraPacked';
+      readonly ringKey: RingKey;
+      readonly count: number;
+      readonly data: Float64Array | Float32Array;
       readonly active?: boolean;
       readonly reducedMotion?: boolean;
     }
@@ -194,6 +212,104 @@ export function sanitizeAuroraActivity(raw: unknown): AuroraActivityInput {
   };
 }
 
+/** Packs aurora activity + curtains into one contiguous transferable typed array. */
+export function packRimAurora(
+  curtains: readonly AuroraCurtainRenderInput[],
+  activity: AuroraActivityInput,
+): Float64Array {
+  const n = Math.min(RIM_AURORA_MAX_BRIDGE_ITEMS, curtains.length);
+  const out = new Float64Array(RIM_AURORA_ACTIVITY_STRIDE + n * RIM_AURORA_CURTAIN_PACKED_STRIDE);
+  out[0] = activity.skyLight;
+  out[1] = activity.eclipseBoost;
+  out[2] = activity.activityLevel;
+  for (let i = 0; i < n; i++) {
+    const item = curtains[i];
+    if (!item) continue;
+    const base = RIM_AURORA_ACTIVITY_STRIDE + i * RIM_AURORA_CURTAIN_PACKED_STRIDE;
+    out[base] = item.pos.ts0;
+    out[base + 1] = item.pos.s;
+    out[base + 2] = item.pos.u;
+    out[base + 3] = item.pos.h;
+    out[base + 4] = item.spanS;
+    out[base + 5] = item.ribbonHeightM;
+    out[base + 6] = item.baseAltitudeM;
+    out[base + 7] = item.intensity;
+    out[base + 8] = Object.hasOwn(PALETTE_TO_INDEX, item.palette)
+      ? PALETTE_TO_INDEX[item.palette]
+      : 0;
+    out[base + 9] = item.phaseOffset !== undefined ? 1 : 0;
+    out[base + 10] = item.phaseOffset ?? 0;
+  }
+  return out;
+}
+
+/** Unpacks and validates a transferred `Float64Array`/`Float32Array` rim-aurora payload. */
+export function unpackRimAurora(
+  raw: unknown,
+  countRaw?: unknown,
+): {
+  readonly curtains: AuroraCurtainRenderInput[];
+  readonly activity: AuroraActivityInput;
+} | null {
+  if (
+    !(raw instanceof Float64Array || raw instanceof Float32Array) ||
+    raw.length < RIM_AURORA_ACTIVITY_STRIDE
+  ) {
+    return null;
+  }
+  const activity: AuroraActivityInput = {
+    skyLight: clampFinite(raw[0], 0, 1, 0.4),
+    eclipseBoost: clampFinite(raw[1], 0, 1, 0),
+    activityLevel: clampFinite(raw[2], 0, 1.5, 0),
+  };
+  const maxByLen = Math.floor(
+    (raw.length - RIM_AURORA_ACTIVITY_STRIDE) / RIM_AURORA_CURTAIN_PACKED_STRIDE,
+  );
+  const requested =
+    typeof countRaw === 'number' && Number.isInteger(countRaw) && countRaw >= 0
+      ? Math.min(countRaw, maxByLen)
+      : maxByLen;
+  const n = Math.min(RIM_AURORA_MAX_BRIDGE_ITEMS, requested);
+  const curtains: AuroraCurtainRenderInput[] = [];
+  for (let i = 0; i < n; i++) {
+    const base = RIM_AURORA_ACTIVITY_STRIDE + i * RIM_AURORA_CURTAIN_PACKED_STRIDE;
+    const ts0 = raw[base];
+    const s = raw[base + 1];
+    const u = raw[base + 2];
+    const h = raw[base + 3];
+    if (
+      ts0 === undefined ||
+      s === undefined ||
+      u === undefined ||
+      h === undefined ||
+      !Number.isFinite(ts0) ||
+      !Number.isFinite(s) ||
+      !Number.isFinite(u) ||
+      !Number.isFinite(h)
+    ) {
+      continue;
+    }
+    const paletteIdx = Math.trunc(raw[base + 8] ?? 0);
+    const palette: AuroraPaletteId = PALETTE_ORDER[paletteIdx] ?? 'emerald-teal';
+    const hasPhase = (raw[base + 9] ?? 0) >= 0.5;
+    curtains.push({
+      pos: {
+        ts0: ts0 === 0 ? 0 : ts0,
+        s: s === 0 ? 0 : s,
+        u: u === 0 ? 0 : u,
+        h: h === 0 ? 0 : h,
+      },
+      spanS: clampFinite(raw[base + 4], 120, 90_000, 3200),
+      ribbonHeightM: clampFinite(raw[base + 5], 80, 80_000, 1600),
+      baseAltitudeM: clampFinite(raw[base + 6], 200, 120_000, 1400),
+      intensity: clampFinite(raw[base + 7], 0, 1.5, 0.7),
+      palette,
+      ...(hasPhase ? { phaseOffset: clampFinite(raw[base + 10], 0, 1, 0) } : {}),
+    });
+  }
+  return { curtains, activity };
+}
+
 /** Auto-discovered by `apps/web/src/workers/render-bridges.ts`. */
 export function attachRimAuroraRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
@@ -283,6 +399,27 @@ export function attachRimAuroraRenderBridge(
             // Isolate failing taker updates.
           }
         }
+      }
+      return;
+    }
+    if (type === 'setAuroraPacked') {
+      const cleanKey = sanitizeRingKey(ownProp(data, 'ringKey'));
+      if (!cleanKey) return;
+      const unpacked = unpackRimAurora(ownProp(data, 'data'), ownProp(data, 'count'));
+      if (!unpacked) return;
+      const cleanActive = ownProp(data, 'active') !== false;
+      const rawReduced = ownProp(data, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
+      }
+      latestBatch = {
+        ringKey: cleanKey,
+        curtains: unpacked.curtains,
+        activity: unpacked.activity,
+        active: cleanActive,
+      };
+      if (activeRingKey === null || cleanKey === activeRingKey) {
+        pushToTakers(unpacked.curtains, unpacked.activity, cleanActive, latestReducedMotion);
       }
       return;
     }
@@ -377,10 +514,14 @@ export function attachRimAuroraRenderBridge(
 
 export function createRimAuroraSender(port: MessagePort | null | undefined): RimAuroraSender {
   let closed = false;
-  const post = (payload: RimAuroraPortPayload): void => {
+  const post = (payload: RimAuroraPortPayload, transfer?: Transferable[]): void => {
     if (closed || !port) return;
     try {
-      port.postMessage(payload);
+      if (transfer && transfer.length > 0) {
+        port.postMessage(payload, transfer);
+      } else {
+        port.postMessage(payload);
+      }
     } catch {
       closed = true;
     }
@@ -392,14 +533,20 @@ export function createRimAuroraSender(port: MessagePort | null | undefined): Rim
       const safeOpts = isPlainRecord(opts) ? opts : null;
       const rawActive = safeOpts ? ownProp(safeOpts, 'active') : undefined;
       const rawReduced = safeOpts ? ownProp(safeOpts, 'reducedMotion') : undefined;
-      post({
-        type: 'setAurora',
-        ringKey: cleanKey,
-        curtains: sanitizeAuroraCurtainItems(curtains),
-        activity: sanitizeAuroraActivity(activity),
-        active: typeof rawActive === 'boolean' ? rawActive : true,
-        ...(typeof rawReduced === 'boolean' ? { reducedMotion: rawReduced } : {}),
-      });
+      const cleanCurtains = sanitizeAuroraCurtainItems(curtains);
+      const cleanActivity = sanitizeAuroraActivity(activity);
+      const data = packRimAurora(cleanCurtains, cleanActivity);
+      post(
+        {
+          type: 'setAuroraPacked',
+          ringKey: cleanKey,
+          count: cleanCurtains.length,
+          data,
+          active: typeof rawActive === 'boolean' ? rawActive : true,
+          ...(typeof rawReduced === 'boolean' ? { reducedMotion: rawReduced } : {}),
+        },
+        [data.buffer],
+      );
     },
     setReducedMotion(reduced) {
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reduced) });

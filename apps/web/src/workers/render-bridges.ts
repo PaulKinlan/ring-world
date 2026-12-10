@@ -7,13 +7,25 @@
 // named `attach<Feature>RenderBridge(scope, baseHooks) -> RenderWorkerHooks` function).
 import type { WorkerScope } from '@arcward/core';
 import type { RenderWorkerHooks } from '@arcward/render';
+import {
+  collectRenderWorkerBridgeLoaders,
+  composeLazyRenderWorkerBridges,
+  extractRenderWorkerBridgeAttachers,
+  PORT_FLAG_TO_BRIDGE_PATH,
+  type RenderWorkerBridgeAttach,
+  type RenderWorkerBridgeLoader,
+  resolveBridgePathForPortMessage,
+} from './render-bridges-lazy.ts';
 
-export type RenderWorkerBridgeAttach = (
-  scope: Pick<WorkerScope, 'addEventListener'>,
-  baseHooks?: RenderWorkerHooks,
-) => RenderWorkerHooks;
-
-const ATTACH_EXPORT_RE = /^attach[A-Za-z0-9]*RenderBridge$/;
+export {
+  collectRenderWorkerBridgeLoaders,
+  composeLazyRenderWorkerBridges,
+  extractRenderWorkerBridgeAttachers,
+  PORT_FLAG_TO_BRIDGE_PATH,
+  type RenderWorkerBridgeAttach,
+  type RenderWorkerBridgeLoader,
+  resolveBridgePathForPortMessage,
+};
 
 const DISCOVERED_BRIDGE_MODULES = import.meta.glob<Record<string, unknown>>(
   '../*/render-bridge.ts',
@@ -33,23 +45,7 @@ export function collectRenderWorkerBridgeAttachers(
   const attachers: RenderWorkerBridgeAttach[] = [];
   const paths = Object.keys(modules).sort();
   for (const path of paths) {
-    const mod = modules[path];
-    if (!mod || typeof mod !== 'object' || Array.isArray(mod)) continue;
-    if (Object.hasOwn(mod, 'attachRenderBridge') && typeof mod.attachRenderBridge === 'function') {
-      attachers.push(mod.attachRenderBridge as RenderWorkerBridgeAttach);
-      continue;
-    }
-    const matchingKeys = Object.keys(mod)
-      .filter((key) => ATTACH_EXPORT_RE.test(key) && typeof mod[key] === 'function')
-      .sort();
-    if (matchingKeys.length === 0) {
-      throw new Error(
-        `render-bridge module "${path}" must export attachRenderBridge or attach*RenderBridge`,
-      );
-    }
-    for (const key of matchingKeys) {
-      attachers.push(mod[key] as RenderWorkerBridgeAttach);
-    }
+    attachers.push(...extractRenderWorkerBridgeAttachers(path, modules[path]));
   }
   return attachers;
 }

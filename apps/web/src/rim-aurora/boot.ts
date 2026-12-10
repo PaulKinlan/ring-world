@@ -5,6 +5,7 @@ import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { computeRimAuroraActivity } from './activity.ts';
 import { createRimAuroraSender, type RimAuroraSender } from './render-bridge.ts';
 
@@ -236,7 +237,7 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
   let activeKey = '';
   let lastPhase = 'QUIET';
   let lastRefreshMs = -1000;
-  let rafId: number | null = null;
+  let rafHandle: SharedRafHandle | null = null;
   let unsubRing: (() => void) | undefined;
   let mql: MediaQueryList | null = null;
 
@@ -383,56 +384,24 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
   };
   mql?.addEventListener?.('change', onReducedMotionChange);
 
-  const scheduleTick = (): void => {
-    if (stopped || rafId !== null || doc.hidden === true) return;
-    if (typeof win?.requestAnimationFrame === 'function') {
-      try {
-        rafId = win.requestAnimationFrame(tick);
-      } catch {
-        rafId = null;
-      }
-    }
-  };
-
-  const cancelTick = (): void => {
-    if (rafId === null) return;
-    const id = rafId;
-    rafId = null;
-    if (typeof win?.cancelAnimationFrame === 'function') {
-      try {
-        win.cancelAnimationFrame(id);
-      } catch {
-        // Ignore teardown errors.
-      }
-    }
-  };
-
   const tick = (frameMs: number): void => {
-    rafId = null;
     if (stopped || doc.hidden === true) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && nowMs - lastRefreshMs >= 500) {
       lastRefreshMs = nowMs;
       refresh();
     }
-    scheduleTick();
   };
 
-  const onVisibilityChange = (): void => {
-    if (stopped) return;
-    if (doc.hidden === true) {
-      cancelTick();
-    } else {
-      scheduleTick();
-    }
+  const scheduleTick = (): void => {
+    if (stopped || rafHandle !== null) return;
+    rafHandle = subscribeSharedRaf(tick, { win, doc });
   };
-  if (typeof doc.addEventListener === 'function') {
-    try {
-      doc.addEventListener('visibilitychange', onVisibilityChange);
-    } catch {
-      // Ignore stub document errors.
-    }
-  }
+
+  const cancelTick = (): void => {
+    rafHandle?.dispose();
+    rafHandle = null;
+  };
 
   if (app?.spec) {
     onRing(app.spec);
@@ -463,11 +432,6 @@ export function attachRimAurora(app: App, opts: AttachRimAuroraOptions = {}): Ri
       if (stopped) return;
       stopped = true;
       cancelTick();
-      try {
-        doc.removeEventListener?.('visibilitychange', onVisibilityChange);
-      } catch {
-        // Ignore teardown errors.
-      }
       try {
         unsubRing?.();
       } catch {

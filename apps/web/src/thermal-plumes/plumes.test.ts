@@ -644,15 +644,16 @@ describe('thermal-plumes sampler, render-bridge, and HUD (#5106)', () => {
       win: fakeWin,
       featuresOverride: [],
     });
-    expect(activeRafs.size).toBe(2);
+    // Both controllers coalesce onto the single per-window shared rAF loop.
+    expect(activeRafs.size).toBe(1);
 
-    // Tab hidden pauses rAF; visible resumes rAF.
+    // Tab hidden pauses shared rAF; visible resumes shared rAF.
     visState = 'hidden';
-    for (const fn of visListeners) fn();
+    for (const fn of [...visListeners]) fn();
     expect(activeRafs.size).toBe(0);
     visState = 'visible';
-    for (const fn of visListeners) fn();
-    expect(activeRafs.size).toBe(2);
+    for (const fn of [...visListeners]) fn();
+    expect(activeRafs.size).toBe(1);
 
     // First stop keeps shared <style>; second stop removes it.
     c1.stop();

@@ -29,11 +29,21 @@ export interface SkyTrailsPortMessage {
   readonly port: MessagePort;
 }
 
+export const SKY_TRAIL_PACKED_STRIDE = 13;
+
 export type SkyTrailsPortPayload =
   | {
       readonly type: 'setSkyTrails';
       readonly ringKey: RingKey;
       readonly nodes: readonly SkyTrailNodeInput[];
+      readonly active?: boolean;
+      readonly reducedMotion?: boolean;
+    }
+  | {
+      readonly type: 'setSkyTrailsPacked';
+      readonly ringKey: RingKey;
+      readonly count: number;
+      readonly data: Float64Array | Float32Array;
       readonly active?: boolean;
       readonly reducedMotion?: boolean;
     }
@@ -146,6 +156,84 @@ function sanitizeNodeArray(raw: unknown): SkyTrailNodeInput[] {
   return out;
 }
 
+/** Packs sanitized sky-trail nodes into a contiguous transferable typed array (stride 13). */
+export function packSkyTrails(nodes: readonly SkyTrailNodeInput[]): Float64Array {
+  const n = Math.min(SKY_TRAILS_MAX_BRIDGE_ITEMS, nodes.length);
+  const out = new Float64Array(n * SKY_TRAIL_PACKED_STRIDE);
+  for (let i = 0; i < n; i++) {
+    const item = nodes[i];
+    if (!item) continue;
+    const base = i * SKY_TRAIL_PACKED_STRIDE;
+    out[base] = item.pos.ts0;
+    out[base + 1] = item.pos.s;
+    out[base + 2] = item.pos.u;
+    out[base + 3] = item.pos.h;
+    out[base + 4] = item.tanS;
+    out[base + 5] = item.tanU;
+    out[base + 6] = item.tanH;
+    out[base + 7] = item.lengthM;
+    out[base + 8] = item.widthM;
+    out[base + 9] = item.curveU;
+    out[base + 10] = item.intensity;
+    out[base + 11] = item.kind === 'glider' ? 1 : 0;
+    out[base + 12] = item.phaseSeed ?? 0;
+  }
+  return out;
+}
+
+/** Unpacks and validates a transferred `Float64Array`/`Float32Array` sky-trails payload. */
+export function unpackSkyTrails(raw: unknown, countRaw?: unknown): SkyTrailNodeInput[] {
+  if (!(raw instanceof Float64Array || raw instanceof Float32Array)) return [];
+  const maxByLen = Math.floor(raw.length / SKY_TRAIL_PACKED_STRIDE);
+  const requested =
+    typeof countRaw === 'number' && Number.isInteger(countRaw) && countRaw >= 0
+      ? Math.min(countRaw, maxByLen)
+      : maxByLen;
+  const n = Math.min(SKY_TRAILS_MAX_BRIDGE_ITEMS, requested);
+  const out: SkyTrailNodeInput[] = [];
+  for (let i = 0; i < n; i++) {
+    const base = i * SKY_TRAIL_PACKED_STRIDE;
+    const ts0 = raw[base];
+    const s = raw[base + 1];
+    const u = raw[base + 2];
+    const h = raw[base + 3];
+    if (
+      ts0 === undefined ||
+      s === undefined ||
+      u === undefined ||
+      h === undefined ||
+      !Number.isFinite(ts0) ||
+      !Number.isFinite(s) ||
+      !Number.isFinite(u) ||
+      !Number.isFinite(h)
+    ) {
+      continue;
+    }
+    const tanS = clampFinite(raw[base + 4], -100, 100, 0);
+    const tanU = clampFinite(raw[base + 5], -100, 100, 0);
+    const tanH = clampFinite(raw[base + 6], -100, 100, 0);
+    if (tanS * tanS + tanU * tanU + tanH * tanH <= 1e-8) continue;
+    out.push({
+      pos: {
+        ts0: ts0 === 0 ? 0 : ts0,
+        s: s === 0 ? 0 : s,
+        u: u === 0 ? 0 : u,
+        h: h === 0 ? 0 : h,
+      },
+      tanS,
+      tanU,
+      tanH,
+      lengthM: clampFinite(raw[base + 7], 10, 60_000, 10_000),
+      widthM: clampFinite(raw[base + 8], 1.5, 180, 24),
+      curveU: clampFinite(raw[base + 9], -4_000, 4_000, 0),
+      intensity: clampFinite(raw[base + 10], 0, 2.0, 1),
+      kind: (raw[base + 11] ?? 0) >= 0.5 ? 'glider' : 'cargo',
+      phaseSeed: clampFinite(raw[base + 12], -100, 100, 0),
+    });
+  }
+  return out;
+}
+
 export function createSkyTrailsSender(port: MessagePort | null | undefined): SkyTrailsSender {
   let closed = false;
   return {
@@ -159,14 +247,20 @@ export function createSkyTrailsSender(port: MessagePort | null | undefined): Sky
       ) {
         return;
       }
+      const clean = sanitizeNodeArray(nodes);
+      const data = packSkyTrails(clean);
       try {
-        port.postMessage({
-          type: 'setSkyTrails',
-          ringKey: key,
-          nodes,
-          active: opts?.active,
-          reducedMotion: opts?.reducedMotion,
-        } satisfies SkyTrailsPortPayload);
+        port.postMessage(
+          {
+            type: 'setSkyTrailsPacked',
+            ringKey: key,
+            count: clean.length,
+            data,
+            active: opts?.active,
+            reducedMotion: opts?.reducedMotion,
+          } satisfies SkyTrailsPortPayload,
+          [data.buffer],
+        );
       } catch {
         closed = true;
       }
@@ -277,7 +371,7 @@ export function attachSkyTrailsRenderBridge(
       pushToPass();
       return;
     }
-    if (msgType !== 'setSkyTrails') return;
+    if (msgType !== 'setSkyTrails' && msgType !== 'setSkyTrailsPacked') return;
     const nextKey = ownProp<unknown>(rec, 'ringKey');
     if (
       typeof nextKey !== 'string' ||
@@ -287,8 +381,14 @@ export function attachSkyTrailsRenderBridge(
       return;
     }
     if (activeRingKey !== null && nextKey !== activeRingKey) return;
+    if (msgType === 'setSkyTrailsPacked') {
+      const rawData = ownProp<unknown>(rec, 'data');
+      if (!(rawData instanceof Float64Array || rawData instanceof Float32Array)) return;
+      lastNodes = unpackSkyTrails(rawData, ownProp<unknown>(rec, 'count'));
+    } else {
+      lastNodes = sanitizeNodeArray(ownProp<unknown>(rec, 'nodes'));
+    }
     lastRingKey = nextKey;
-    lastNodes = sanitizeNodeArray(ownProp<unknown>(rec, 'nodes'));
     const nextActive = ownProp<unknown>(rec, 'active');
     if (typeof nextActive === 'boolean') lastActive = nextActive;
     const nextRm = ownProp<unknown>(rec, 'reducedMotion');
