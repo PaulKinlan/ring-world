@@ -3,6 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
+import { heightAt, materialAt, sampleCoarse } from '../terrain/layers.ts';
+import { generateTile } from '../terrain/tile.ts';
+import { resolveNonDefaultGenerator } from './dispatch.ts';
 import {
   DEFAULT_BANDED_PAIRS,
   DEFAULT_BANDED_STRIPS,
@@ -175,5 +178,115 @@ describe("O'Neill Option B banded generator (`oneill-banded-v1`, #2219)", () => 
       `oneill-banded-v1 L0 tile: ${m.normalisedMs.toFixed(2)} ms after runner factor ${m.runnerFactor.toFixed(2)} (real budget 4 ms)`,
     );
     expect(m.normalisedMs).toBeLessThan(40);
+  });
+
+  it('keeps end-cap retaining-wall seams continuous and coastlines water-consistent across bands = 2, 4, 6, 8, 12', () => {
+    for (const bands of [2, 4, 6, 8, 12] as const) {
+      // Simulate `?ends=caps&bands=N` without explicit generator: auto-dispatches to oneill-banded-v1.
+      const { spec } = ringSpecFromName(`banded-seam-${bands}`, {
+        ...cylinderPresets.islandThree,
+        ends: 'caps',
+        bands,
+        generator: undefined,
+        oceanFraction: 0.78,
+      });
+      const ctx = ringContext(spec);
+      const C = spec.circumferenceM;
+      const pairs = bands / 2;
+      expect(resolveCylinderBandPairs(spec)).toBe(pairs);
+      expect(resolveNonDefaultGenerator(spec)).toBe(oneillBandedV1Generator);
+
+      // Check every land/window boundary from mid-cylinder (uNorm = 0) through the end-cap rim (uNorm = 1).
+      const pairM = C / pairs;
+      for (const uNorm of [0, 0.5, 0.88, 0.96, 1.0]) {
+        const uM = uNorm * ctx.halfWidthM;
+        for (const seamM of [0, 0.5 * pairM]) {
+          const leftS = seamM - 1e-4;
+          const rightS = seamM + 1e-4;
+          const hL = heightAt(ctx, 0, leftS, uM);
+          const hR = heightAt(ctx, 0, rightS, uM);
+          expect(Math.abs(hL - hR)).toBeLessThan(0.05);
+          expect(materialAt(ctx, 0, leftS, uM)).toBe(ctx.materialIds.foundation);
+          expect(materialAt(ctx, 0, rightS, uM)).toBe(ctx.materialIds.foundation);
+        }
+      }
+
+      // Check dry seawall curb and coastline water vs material consistency along a full strip pair.
+      for (let i = 0; i < 64; i++) {
+        const sNorm = (i + 0.5) / (64 * pairs);
+        const sAbsM = sNorm * C;
+        const wb = sampleWindowBand(spec, sAbsM);
+        const ts0 = Math.floor(sAbsM / TILE_BASE_M);
+        const localS = sAbsM - ts0 * TILE_BASE_M;
+        const h = heightAt(ctx, ts0, localS, 0);
+        const mat = materialAt(ctx, ts0, localS, 0);
+        const coarse = sampleCoarse(ctx, sNorm, 0);
+        if (!wb.isWindow && wb.edgeDistancePhase <= 0.0125) {
+          // Foundation curb holds back ocean basins and never dips below sea level.
+          expect(h).toBeGreaterThan(0);
+          expect(mat).toBe(ctx.materialIds.foundation);
+        } else if (!wb.isWindow && h <= 0) {
+          // Submerged coastal terrain is always classified as water, never dry rock.
+          expect(mat).toBe(ctx.materialIds.water);
+          if (coarse.heightM <= 0) {
+            expect(coarse.water).toBe(true);
+            expect(coarse.material).toBe(ctx.materialIds.water);
+          }
+        }
+      }
+    }
+  });
+
+  it('wraps non-PoT coarse LOD tiles without aliasing and guards non-finite coordinates', () => {
+    const { spec } = ringSpecFromName('banded-nonpot-lod', cylinderPresets.islandThreeBanded);
+    const ctx = ringContext(spec);
+    expect(ctx.tilesAround0).toBe(320);
+
+    // Level 7 (step = 128, 320 % 128 = 64 != 0): ts = 2 starts at 256, ts = 5 wraps back to 0.
+    const t0 = generateTile(ctx, { level: 7, ts: 0, tu: 0 });
+    const t2 = generateTile(ctx, { level: 7, ts: 2, tu: 0 });
+    const t3 = generateTile(ctx, { level: 7, ts: 3, tu: 0 });
+    const t5 = generateTile(ctx, { level: 7, ts: 5, tu: 0 });
+    const tNeg = generateTile(ctx, { level: 7, ts: -5, tu: 0 });
+    expect(t2.heights).not.toEqual(t0.heights);
+    expect(t5.heights).toEqual(t0.heights);
+    expect(tNeg.heights).toEqual(t0.heights);
+    for (let row = 1; row < TILE_HEIGHT_SAMPLES - 1; row++) {
+      expect(t2.heights[row * TILE_HEIGHT_SAMPLES + 65]).toBeCloseTo(
+        t3.heights[row * TILE_HEIGHT_SAMPLES + 1] ?? 0,
+        4,
+      );
+    }
+
+    // Large ts near float64 ceiling still wraps modulo tilesAround0 cleanly at level 12 (step = 4096).
+    const bigTs = 320 * 3_000_000 + 3;
+    const bigTile = generateTile(ctx, { level: 12, ts: bigTs, tu: 0 });
+    const smallTile = generateTile(ctx, { level: 12, ts: 3, tu: 0 });
+    expect(bigTile.heights).toEqual(smallTile.heights);
+    expect(bigTile.material).toEqual(smallTile.material);
+
+    // Huge ts0 preserves exact intra-tile precision in heightAt/materialAt.
+    const hugeTs0 = 320 * 1_000_000_000_000 + 7;
+    expect(heightAt(ctx, hugeTs0, 19.25, 420)).toBe(heightAt(ctx, 7, 19.25, 420));
+
+    // Non-finite inputs return safe finite values instead of propagating NaN/Infinity.
+    expect(
+      Number.isFinite(
+        oneillBandedV1Generator.heightAt(ctx, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN),
+      ),
+    ).toBe(true);
+    const badOv = oneillBandedV1Generator.generateOverview(ctx, Number.NaN, Number.NaN);
+    expect(badOv.width).toBe(1);
+    expect(badOv.height).toBe(1);
+    expect(Number.isFinite(badOv.heights[0])).toBe(true);
+    const ground = oneillBandedV1Generator.groundFor(ctx);
+    const nanHit = ground.sweepCapsule(
+      { ts0: Number.NaN, s: Number.NaN, u: Number.NaN, h: Number.NaN },
+      { ts0: Number.NaN, s: Number.NaN, u: Number.NaN, h: Number.NaN },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(nanHit.pos.u)).toBe(true);
+    expect(Number.isFinite(nanHit.pos.h)).toBe(true);
   });
 });

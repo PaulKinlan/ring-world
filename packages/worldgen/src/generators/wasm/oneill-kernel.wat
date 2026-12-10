@@ -726,7 +726,8 @@
                 (local.set $shT (f64.load offset=6688 (local.get $col8)))
                 (if (f64.ge (local.get $shT) (f64.const 0.0))
                   (then
-                    (local.set $shShelf (f64.load offset=7224 (local.get $col8)))
+                    (local.set $shShelf
+                      (f64.add (f64.load offset=7224 (local.get $col8)) (local.get $rowWinSill)))
                     (local.set $h
                       (f64.add
                         (local.get $shShelf)
@@ -751,10 +752,10 @@
                 (block $matDone
                   (if (i32.eq (local.get $edgeClass) (i32.const 1))
                     (then (local.set $mat (local.get $idFoundation)) (br $matDone)))
-                  (if (i32.eq (local.get $edgeClass) (i32.const 2))
-                    (then (local.set $mat (local.get $idRock)) (br $matDone)))
                   (if (f64.le (local.get $h) (f64.const 0.0))
                     (then (local.set $mat (local.get $idWater)) (br $matDone)))
+                  (if (i32.eq (local.get $edgeClass) (i32.const 2))
+                    (then (local.set $mat (local.get $idRock)) (br $matDone)))
                   (if (f64.lt (local.get $h) (f64.const 3.5))
                     (then (local.set $mat (local.get $idSand)) (br $matDone)))
                   (if (local.get $bandedMatOrder)

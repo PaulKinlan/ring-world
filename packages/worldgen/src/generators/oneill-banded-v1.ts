@@ -9,15 +9,11 @@
 //   - p < 0.5  (floor(f * 6) % 2 === 0) -> Land strip (pastoral terrain + beveled cliff shoulders)
 //   - p >= 0.5 (floor(f * 6) % 2 === 1) -> Window strip (recessed glazing deck + longitudinal mullions)
 import {
-  type CapsuleHit,
   type CoarseSample,
-  deltaPosS,
   floorMod,
   type Ground,
   type MaterialId,
-  normalisePos,
   type OverviewData,
-  type RingPos,
   type RingSpec,
   TILE_BASE_M,
   TILE_HEIGHT_SAMPLES,
@@ -25,7 +21,7 @@ import {
   type TileData,
   type TileKey,
 } from '@arcward/core';
-import { clamp, dcos, dhypot, dsin, smoothstep } from '@arcward/detmath';
+import { clamp, dcos, dsin, smoothstep } from '@arcward/detmath';
 import { fbm2, ridged2 } from '@arcward/noise';
 import {
   LOCAL_CELL0_M,
@@ -36,14 +32,19 @@ import {
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import type { WorldGenerator } from './types.ts';
-import { extractOneillTileOutput, getOneillTileRuntime, sumOctaveNorm } from './wasm/runtime.ts';
+import {
+  buildCylinderGround,
+  extractOneillTileOutput,
+  getOneillTileRuntime,
+  resolveOverviewBand,
+  sumOctaveNorm,
+  wrapBaseTileS0,
+  wrapCylindricalMeters,
+} from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
-const INV_TILE_BASE = 1 / TILE_BASE_M;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
 const END_CAP_FOOTHILL_START = 0.84;
-const CAPSULE_NORMAL_EPS_M = 0.25;
-const CAPSULE_MAX_SWEEP_STEPS = 512;
 
 /** Classic Island Three total strip count per `ring-spec.ts:126`: 6 alternating 60 deg strips (3 land + 3 window). */
 export const DEFAULT_BANDED_STRIPS = 6;
@@ -210,6 +211,7 @@ function evalBandedHeightAtPhase(
   amp: number,
   octaves: number,
 ): number {
+  const capSill = smoothstep(0.92, 1.0, Math.abs(uNorm)) * 12.0;
   const isWindow = phase >= 0.5;
   if (isWindow) {
     // Structural window glazing deck with raised edge mullions & central longitudinal spine rib.
@@ -217,8 +219,6 @@ function evalBandedHeightAtPhase(
     const centerDist = Math.abs(phase - 0.75);
     const centerRib = (1 - smoothstep(0.0, 0.012, centerDist)) * 0.65;
     const ribLift = Math.max(edgeRib, centerRib) * (MULLION_RIB_HEIGHT_M - WINDOW_DECK_HEIGHT_M);
-    // Gentle structural sill near end caps.
-    const capSill = smoothstep(0.92, 1.0, Math.abs(uNorm)) * 12.0;
     return WINDOW_DECK_HEIGHT_M + ribLift + capSill;
   }
 
@@ -260,11 +260,13 @@ function evalBandedHeightAtPhase(
     0.035 * amp * dcos(uNorm * TWO_PI * 4) * smoothstep(0.25, 0.75, Math.abs(uNorm));
   const rawLandH = macroH + localH + capLift + terraceWave;
 
-  // Beveled cliff/retaining-wall shoulder cleanly tying land strip edges to the mullion sill.
+  // Beveled cliff/retaining-wall shoulder: hold dry seawall curb across [0, BAND_MULLION_HALF_PHASE]
+  // matching the window mullion + end-cap sill height before blending smoothly into land terrain.
   if (edgeDist < LAND_SHOULDER_PHASE) {
-    const interiorT = smoothstep(0.0, LAND_SHOULDER_PHASE, edgeDist);
-    const shoulderShelf = MULLION_RIB_HEIGHT_M + 14.0 * smoothstep(0.0, 0.5, interiorT);
-    return shoulderShelf + (rawLandH - shoulderShelf) * interiorT;
+    const shelfT = smoothstep(0.0, LAND_SHOULDER_PHASE, edgeDist);
+    const blendT = smoothstep(BAND_MULLION_HALF_PHASE, LAND_SHOULDER_PHASE, edgeDist);
+    const shoulderShelf = MULLION_RIB_HEIGHT_M + 14.0 * smoothstep(0.0, 0.5, shelfT) + capSill;
+    return shoulderShelf + (rawLandH - shoulderShelf) * blendT;
   }
   return rawLandH;
 }
@@ -291,8 +293,8 @@ function classifyBandedMaterial(
   const ids = ctx.materialIds;
   if (phase >= 0.5) return ids.foundation;
   if (edgeDist < BAND_MULLION_HALF_PHASE) return ids.foundation;
-  if (edgeDist < LAND_SHOULDER_PHASE * 0.65) return ids.rock;
   if (heightM <= SEA_LEVEL_M) return ids.water;
+  if (edgeDist < LAND_SHOULDER_PHASE * 0.65) return ids.rock;
   const amp = reliefAmplitudeM(ctx);
   if (heightM < 3.5) return ids.sand;
   if (heightM > amp * 1.55) return ids.snow;
@@ -311,7 +313,8 @@ function bandedHeightAt(
   const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
   const safeS = Number.isFinite(s) ? s : 0;
   const safeU = Number.isFinite(u) ? u : 0;
-  return evalBandedHeight(ctx, safeTs0 * TILE_BASE_M + safeS, safeU, octaves);
+  const sWrapM = wrapCylindricalMeters(safeTs0, safeS, ctx.tilesAround0, ctx.spec.circumferenceM);
+  return evalBandedHeight(ctx, sWrapM, safeU, octaves);
 }
 
 function bandedMaterialAt(
@@ -324,15 +327,15 @@ function bandedMaterialAt(
   const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
   const safeS = Number.isFinite(s) ? s : 0;
   const safeU = Number.isFinite(u) ? u : 0;
-  const sAbsM = safeTs0 * TILE_BASE_M + safeS;
   const c = ctx.spec.circumferenceM;
+  const sWrapM = wrapCylindricalMeters(safeTs0, safeS, ctx.tilesAround0, c);
   const pairs = resolveCylinderBandPairs(ctx.spec) || DEFAULT_BANDED_PAIRS;
-  const phase = stripPhaseAt(c, sAbsM, pairs);
+  const phase = stripPhaseAt(c, sWrapM, pairs);
   const edgeDist = Math.min(Math.min(phase, 1 - phase), Math.abs(phase - 0.5));
   const h =
     heightM !== undefined && Number.isFinite(heightM)
       ? heightM
-      : evalBandedHeight(ctx, sAbsM, safeU, TERRAIN_OCTAVES);
+      : evalBandedHeight(ctx, sWrapM, safeU, TERRAIN_OCTAVES);
   const uNorm = clamp(safeU * ctx.invHalfWidthM, -1, 1);
   return classifyBandedMaterial(ctx, h, uNorm, phase, edgeDist);
 }
@@ -387,9 +390,7 @@ function bandedGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const step = 1 << level;
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
-  const tilesAround0 = ctx.tilesAround0;
-  const wrappedTs = tilesAround0 % step === 0 ? floorMod(ts, tilesAround0 / step) : ts;
-  const baseSM = wrappedTs * step * TILE_BASE_M;
+  const baseSM = wrapBaseTileS0(ts, step, ctx.tilesAround0) * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
   const c = ctx.spec.circumferenceM;
@@ -430,9 +431,9 @@ function bandedGenerateTile(ctx: RingContext, key: TileKey): TileData {
         rt.colLx[col] = sWrapM * INV_LOCAL_CELL0;
         rt.colStreamB[col] = (phase - 0.25) * 4.0;
         if (edgeDist < LAND_SHOULDER_PHASE) {
-          const interiorT = smoothstep(0.0, LAND_SHOULDER_PHASE, edgeDist);
-          rt.colShoulderT[col] = interiorT;
-          rt.colShoulderShelf[col] = MULLION_RIB_HEIGHT_M + 14.0 * smoothstep(0.0, 0.5, interiorT);
+          const shelfT = smoothstep(0.0, LAND_SHOULDER_PHASE, edgeDist);
+          rt.colShoulderT[col] = smoothstep(BAND_MULLION_HALF_PHASE, LAND_SHOULDER_PHASE, edgeDist);
+          rt.colShoulderShelf[col] = MULLION_RIB_HEIGHT_M + 14.0 * smoothstep(0.0, 0.5, shelfT);
         } else {
           rt.colShoulderT[col] = -1;
         }
@@ -524,9 +525,9 @@ function bandedGenerateTile(ctx: RingContext, key: TileKey): TileData {
       colLx[col] = sWrapM * INV_LOCAL_CELL0;
       colStripOff[col] = (phase - 0.25) * 4.0;
       if (edgeDist < LAND_SHOULDER_PHASE) {
-        const interiorT = smoothstep(0.0, LAND_SHOULDER_PHASE, edgeDist);
-        colShoulderT[col] = interiorT;
-        colShoulderShelf[col] = MULLION_RIB_HEIGHT_M + 14.0 * smoothstep(0.0, 0.5, interiorT);
+        const shelfT = smoothstep(0.0, LAND_SHOULDER_PHASE, edgeDist);
+        colShoulderT[col] = smoothstep(BAND_MULLION_HALF_PHASE, LAND_SHOULDER_PHASE, edgeDist);
+        colShoulderShelf[col] = MULLION_RIB_HEIGHT_M + 14.0 * smoothstep(0.0, 0.5, shelfT);
       } else {
         colShoulderT[col] = -1;
       }
@@ -576,7 +577,7 @@ function bandedGenerateTile(ctx: RingContext, key: TileKey): TileData {
         const rawLandH = macroH + localH + rowBaseH;
         const shT = colShoulderT[col] as number;
         if (shT >= 0) {
-          const shelf = colShoulderShelf[col] as number;
+          const shelf = (colShoulderShelf[col] as number) + capSill;
           h = shelf + (rawLandH - shelf) * shT;
         } else {
           h = rawLandH;
@@ -614,10 +615,7 @@ function bandedGenerateOverview(
   height: number,
   rows?: readonly [number, number],
 ): OverviewData {
-  const w = Math.max(1, Math.floor(width));
-  const h = Math.max(1, Math.floor(height));
-  const rowStart = rows ? Math.max(0, Math.min(h, Math.floor(rows[0]))) : 0;
-  const rowEnd = rows ? Math.max(rowStart, Math.min(h, Math.floor(rows[1]))) : h;
+  const { w, h, rowStart, rowEnd } = resolveOverviewBand(width, height, rows);
   const rowCount = rowEnd - rowStart;
 
   const albedo = new Uint8Array(w * rowCount * 4);
@@ -648,58 +646,11 @@ function bandedGenerateOverview(
 }
 
 function bandedGroundFor(ctx: RingContext): Ground {
-  const C = ctx.spec.circumferenceM;
-  const halfW = ctx.halfWidthM;
-  const sampleAt = (ts0: number, s: number, u: number): number =>
-    bandedHeightAt(ctx, ts0, s, clamp(u, -halfW, halfW), TERRAIN_OCTAVES);
-
-  const normalAt = (sAbsM: number, uM: number): readonly [number, number, number] => {
-    const e = CAPSULE_NORMAL_EPS_M;
-    const dhds =
-      (evalBandedHeight(ctx, sAbsM + e, uM, TERRAIN_OCTAVES) -
-        evalBandedHeight(ctx, sAbsM - e, uM, TERRAIN_OCTAVES)) /
-      (2 * e);
-    const dhdu =
-      (evalBandedHeight(ctx, sAbsM, uM + e, TERRAIN_OCTAVES) -
-        evalBandedHeight(ctx, sAbsM, uM - e, TERRAIN_OCTAVES)) /
-      (2 * e);
-    const inv = 1 / dhypot(dhypot(dhds, dhdu), 1);
-    return [-dhds * inv, -dhdu * inv, inv];
-  };
-
-  return {
-    heightAt: sampleAt,
-    sweepCapsule(from: RingPos, to: RingPos): CapsuleHit {
-      const ds = deltaPosS(from, to, C);
-      const du = to.u - from.u;
-      const dh = to.h - from.h;
-      const dist = dhypot(dhypot(ds, du), dh);
-      const steps = Math.max(1, Math.min(CAPSULE_MAX_SWEEP_STEPS, Math.ceil(dist * 4)));
-      const fromAbsS = from.ts0 * TILE_BASE_M + from.s;
-      for (let i = 1; i <= steps; i++) {
-        const t = i / steps;
-        const curAbsS = fromAbsS + ds * t;
-        const curU = clamp(from.u + du * t, -halfW, halfW);
-        const curH = from.h + dh * t;
-        const gH = evalBandedHeight(ctx, curAbsS, curU, TERRAIN_OCTAVES);
-        if (curH <= gH) {
-          const hitPos = normalisePos(
-            {
-              ts0: Math.floor(curAbsS * INV_TILE_BASE),
-              s: curAbsS - Math.floor(curAbsS * INV_TILE_BASE) * TILE_BASE_M,
-              u: curU,
-              h: gH,
-            },
-            C,
-          );
-          return { pos: hitPos, hitNormal: normalAt(curAbsS, curU) };
-        }
-      }
-      return {
-        pos: normalisePos({ ts0: to.ts0, s: to.s, u: clamp(to.u, -halfW, halfW), h: to.h }, C),
-      };
-    },
-  };
+  return buildCylinderGround(
+    ctx,
+    (c, ts0, s, u) => bandedHeightAt(c, ts0, s, u, TERRAIN_OCTAVES),
+    (c, sAbsM, uM) => evalBandedHeight(c, sAbsM, uM, TERRAIN_OCTAVES),
+  );
 }
 
 export const oneillBandedV1Generator: WorldGenerator = Object.freeze({
