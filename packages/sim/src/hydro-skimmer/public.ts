@@ -44,3 +44,8 @@ export {
   type RiverSkimRunResult,
   type RiverSkimSample,
 } from './types.ts';
+export {
+  isHydroSkimmerWasmAvailable,
+  isHydroSkimmerWasmEnabled,
+  setHydroSkimmerWasmEnabled,
+} from './wasm/runtime.ts';
