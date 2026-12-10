@@ -1,6 +1,6 @@
 // Pure wrap-safe odometer math, deterministic journey milestones, per-ring localStorage sync,
-// habitat/generator auto-stamped journal entries, Markdown export, and collision-free `Alt+Shift+1`
-// hotkey guards (#3540, v2 #3927).
+// habitat/generator auto-stamped journal entries, 18-generator naming, search/filter, Markdown
+// export, and collision-free `Alt+Shift+1` hotkey guards (#3540, v2 #3927, v3).
 import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
@@ -17,7 +17,66 @@ const MAX_TICK_DT_S = 5;
 const MAX_NOTE_LENGTH = 240;
 
 export type HabitatGeometryClass = 'Ringworld' | 'Island Three' | 'Rama';
-export type JournalFilterMode = 'all' | 'this-world' | 'pinned';
+export type JournalFilterMode = 'all' | 'open-ring' | 'oneill' | 'pinned' | 'this-world';
+
+export const JOURNAL_FILTER_MODES: readonly JournalFilterMode[] = [
+  'all',
+  'open-ring',
+  'oneill',
+  'pinned',
+  'this-world',
+];
+
+/** Human-readable titles covering all 20 live `@arcward/worldgen` generators. */
+export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
+  'ring-v1': 'Classic Ringworld',
+  'oneill-habitat-v1': "O'Neill Valley",
+  'oneill-banded-v1': "O'Neill Banded",
+  'archipelago-v1': 'Tropical Archipelago',
+  'canyon-rift-v1': 'Canyon Rift',
+  'alpine-fjord-v1': 'Alpine Fjords',
+  'terraced-garden-v1': 'Terraced Gardens',
+  'volcanic-caldera-v1': 'Volcanic Calderas',
+  'coral-atoll-v1': 'Coral Atolls',
+  'desert-dunes-v1': 'Desert Dunes',
+  'glacial-icecap-v1': 'Glacial Icecaps',
+  'karst-towers-v1': 'Karst Towers',
+  'braided-delta-v1': 'Braided Delta',
+  'fist-of-god-v1': 'Fist of God',
+  'mesa-buttes-v1': 'Mesa Buttes',
+  'basalt-columns-v1': 'Basalt Columns',
+  'salt-flats-v1': 'Mirror Salt Flats',
+  'cloud-forest-v1': 'Cloud Forest',
+  'badlands-hoodoos-v1': 'Painted Badlands & Hoodoos',
+  'glacial-lagoons-v1': 'Iceberg Glacial Lagoons',
+};
+
+/** Returns a human-readable generator label for any built-in or custom generator ID. */
+export function formatJournalGeneratorName(id: string | null | undefined): string {
+  const key = typeof id === 'string' && id.trim().length > 0 ? id.trim() : 'ring-v1';
+  const known = JOURNAL_GENERATOR_LABELS[key];
+  if (known) return known;
+  const cleaned = key.replace(/-v\d+$/i, '');
+  const words = cleaned
+    .split(/[-_\s]+/)
+    .filter((w) => w.length > 0)
+    .map((w) => {
+      if (w.toLowerCase() === 'oneill') return "O'Neill";
+      return `${w[0]?.toUpperCase() ?? ''}${w.slice(1)}`;
+    });
+  return words.length > 0 ? words.join(' ') : 'Classic Ringworld';
+}
+
+/** Normalizes a journal search query cleanly for case-insensitive matching. */
+export function normalizeJournalSearchQuery(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toLowerCase();
+}
+
+/** True when a habitat geometry class is a closed O'Neill-family cylinder (`Island Three` or `Rama`). */
+export function isJournalOneillHabitat(habitatClass: HabitatGeometryClass): boolean {
+  return habitatClass === 'Island Three' || habitatClass === 'Rama';
+}
 
 export type ExpeditionMilestoneId =
   | 'first-steps'
@@ -295,19 +354,43 @@ export function createJournalEntry(input: CreateJournalEntryInput): ExpeditionJo
   };
 }
 
-/** Filters journal entries cleanly by `'all'`, `'this-world'`, or `'pinned'` (newest first). */
+/** Filters journal entries cleanly by habitat/bookmark filter and optional case-insensitive search query. */
 export function filterJournalEntries(
   entries: readonly ExpeditionJournalEntry[],
   filter: JournalFilterMode,
   currentRingKey: string,
+  rawQuery = '',
 ): readonly ExpeditionJournalEntry[] {
+  let base: readonly ExpeditionJournalEntry[];
   if (filter === 'this-world') {
-    return entries.filter((e) => e.ringKey === currentRingKey);
+    base = entries.filter((e) => e.ringKey === currentRingKey);
+  } else if (filter === 'pinned') {
+    base = entries.filter((e) => e.pinned);
+  } else if (filter === 'open-ring') {
+    base = entries.filter((e) => e.habitatClass === 'Ringworld');
+  } else if (filter === 'oneill') {
+    base = entries.filter((e) => isJournalOneillHabitat(e.habitatClass));
+  } else {
+    base = entries;
   }
-  if (filter === 'pinned') {
-    return entries.filter((e) => e.pinned);
-  }
-  return entries;
+
+  const q = normalizeJournalSearchQuery(rawQuery);
+  if (!q) return base;
+  return base.filter((e) => {
+    const genName = formatJournalGeneratorName(e.generator);
+    const haystack = [
+      e.note,
+      e.worldName,
+      e.generator,
+      genName,
+      e.habitatClass,
+      e.stripLabel ?? '',
+      e.mode,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
 }
 
 /** True when local day fraction lies in dawn (`[0.21, 0.28]`) or dusk (`[0.72, 0.79]`) twilight. */
@@ -621,7 +704,7 @@ export function formatExpeditionTravelogue(input: {
     `- **Habitat:** ${habitatClass ?? (isCylinder ? "O'Neill Cylinder" : 'Open Ringworld')}`,
   ];
   if (generator) {
-    lines.push(`- **Generator:** \`${generator}\``);
+    lines.push(`- **Generator:** ${formatJournalGeneratorName(generator)} (\`${generator}\`)`);
   }
   if (stripLabel) {
     lines.push(`- **Cylinder Strip:** ${stripLabel}`);
@@ -650,25 +733,36 @@ export function formatJournalEntriesMarkdown(input: {
   readonly entries: readonly ExpeditionJournalEntry[];
   readonly filter: JournalFilterMode;
   readonly worldName: string;
+  readonly query?: string;
 }): string {
-  const { entries, filter, worldName } = input;
+  const { entries, filter, worldName, query } = input;
   const filterLabel =
     filter === 'pinned'
       ? 'Pinned'
-      : filter === 'this-world'
-        ? `This World (${worldName})`
-        : 'All Worlds';
-  const lines = [`# Arcward Expedition Log — ${filterLabel} (${entries.length})`, ''];
+      : filter === 'open-ring'
+        ? 'Open Ring'
+        : filter === 'oneill'
+          ? "O'Neill"
+          : filter === 'this-world'
+            ? `This World (${worldName})`
+            : 'All Worlds';
+  const trimmedQuery = typeof query === 'string' ? query.trim() : '';
+  const lines = [`# Arcward Expedition Log — ${filterLabel} (${entries.length})`];
+  if (trimmedQuery) {
+    lines.push(`_Search: "${trimmedQuery}"_`);
+  }
+  lines.push('');
   if (entries.length === 0) {
     lines.push('_No journal entries matched this filter._');
     return lines.join('\n');
   }
   for (const e of entries) {
     const pinPrefix = e.pinned ? '★ ' : '';
+    const genName = formatJournalGeneratorName(e.generator);
     const stripPart = e.stripLabel ? ` · ${e.stripLabel}` : '';
     const gravPart = e.gravityG !== null ? ` · ${e.gravityG.toFixed(2)} g` : '';
     lines.push(
-      `- **${pinPrefix}${e.worldName}** (\`${e.generator}\` · ${e.habitatClass}${stripPart}) — ${e.note}`,
+      `- **${pinPrefix}${e.worldName}** (${genName} · \`${e.generator}\` · ${e.habitatClass}${stripPart}) — ${e.note}`,
     );
     lines.push(
       `  - Coord: \`s=${Math.round(e.posS)} m, u=${Math.round(e.posU)} m\`, Alt: \`${formatAltitudeMetric(e.altitudeM)}\`${gravPart} (${e.mode})`,
