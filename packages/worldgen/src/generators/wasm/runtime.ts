@@ -5,8 +5,18 @@
 // and `new WebAssembly.Instance(mod, {})` run synchronously on main threads, Web Workers,
 // and Node without async public APIs. Environments disallowing dynamic Wasm compilation
 // (or missing global `WebAssembly`) fall back transparently to pure TypeScript.
-import { TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
-import { dcos, dsin } from '@arcward/detmath';
+import {
+  type CapsuleHit,
+  deltaPosS,
+  floorMod,
+  type Ground,
+  normalisePos,
+  type RingPos,
+  TILE_BASE_M,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+} from '@arcward/core';
+import { clamp, dcos, dhypot, dsin } from '@arcward/detmath';
 import type { Octaves } from '@arcward/noise';
 import type { RingContext } from '../../context/ring-context.ts';
 import { ONEILL_KERNEL_WASM_B64 } from './bytes.ts';
@@ -313,6 +323,137 @@ export function sumOctaveNorm(o: Octaves, octCount: number): number {
     amp *= gain;
   }
   return norm;
+}
+
+/**
+ * Wraps `(ts * step) mod tilesAround0` exactly across both PoT and non-PoT cylinders at any LOD
+ * level (`0..12`), avoiding precision loss when `ts` is huge (`>= 2^40`).
+ */
+export function wrapBaseTileS0(ts: number, step: number, tilesAround0: number): number {
+  const mod = tilesAround0;
+  if (!Number.isFinite(mod) || mod <= 0) return 0;
+  const tsMod = floorMod(ts, mod);
+  if (mod <= 1e11) {
+    return floorMod(tsMod * floorMod(step, mod), mod);
+  }
+  let acc = tsMod;
+  for (let rem = step; rem > 1; rem >>>= 1) {
+    acc = acc >= mod - acc ? acc - (mod - acc) : acc + acc;
+  }
+  return acc;
+}
+
+/**
+ * Wraps `(ts0 * TILE_BASE_M + s) mod circumferenceM` without overflowing float64 at huge `ts0` or `s`.
+ */
+export function wrapCylindricalMeters(
+  ts0: number,
+  s: number,
+  tilesAround0: number,
+  circumferenceM: number,
+): number {
+  const wrappedTs0 = floorMod(ts0, tilesAround0);
+  const wrappedS = floorMod(s, circumferenceM);
+  return floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+}
+
+const CAPSULE_NORMAL_EPS_M = 0.25;
+const CAPSULE_MAX_SWEEP_STEPS = 512;
+const INV_TILE_BASE_M = 1 / TILE_BASE_M;
+
+/**
+ * Builds the shared physics `Ground` interface (finite-safe `heightAt` & `sweepCapsule`) for closed
+ * O'Neill cylinder generators.
+ */
+export function buildCylinderGround(
+  ctx: RingContext,
+  heightAtFull: (ctx: RingContext, ts0: number, s: number, u: number) => number,
+  evalAbsHeightFull: (ctx: RingContext, sAbsM: number, uM: number) => number,
+): Ground {
+  const c = ctx.spec.circumferenceM;
+  const halfW = ctx.halfWidthM;
+  const sampleAt = (ts0: number, s: number, u: number): number =>
+    heightAtFull(ctx, ts0, s, clamp(Number.isFinite(u) ? u : 0, -halfW, halfW));
+
+  const normalAt = (sAbsM: number, uM: number): readonly [number, number, number] => {
+    const e = CAPSULE_NORMAL_EPS_M;
+    const dhds =
+      (evalAbsHeightFull(ctx, sAbsM + e, uM) - evalAbsHeightFull(ctx, sAbsM - e, uM)) / (2 * e);
+    const dhdu =
+      (evalAbsHeightFull(ctx, sAbsM, uM + e) - evalAbsHeightFull(ctx, sAbsM, uM - e)) / (2 * e);
+    const inv = 1 / dhypot(dhypot(dhds, dhdu), 1);
+    return [-dhds * inv, -dhdu * inv, inv];
+  };
+
+  return {
+    heightAt: sampleAt,
+    sweepCapsule(from: RingPos, to: RingPos): CapsuleHit {
+      const fU = clamp(Number.isFinite(from.u) ? from.u : 0, -halfW, halfW);
+      const tU = clamp(Number.isFinite(to.u) ? to.u : fU, -halfW, halfW);
+      const fH = Number.isFinite(from.h) ? from.h : 0;
+      const tH = Number.isFinite(to.h) ? to.h : fH;
+      const fPos = normalisePos(
+        {
+          ts0: Number.isFinite(from.ts0) ? floorMod(from.ts0, ctx.tilesAround0) : 0,
+          s: Number.isFinite(from.s) ? from.s : 0,
+          u: fU,
+          h: fH,
+        },
+        c,
+      );
+      const tPos = normalisePos(
+        {
+          ts0: Number.isFinite(to.ts0) ? floorMod(to.ts0, ctx.tilesAround0) : fPos.ts0,
+          s: Number.isFinite(to.s) ? to.s : fPos.s,
+          u: tU,
+          h: tH,
+        },
+        c,
+      );
+      const ds = deltaPosS(fPos, tPos, c);
+      const du = tU - fU;
+      const dh = tH - fH;
+      const dist = dhypot(dhypot(ds, du), dh);
+      const steps = Math.max(1, Math.min(CAPSULE_MAX_SWEEP_STEPS, Math.ceil(dist * 4)));
+      const fromAbsS = fPos.ts0 * TILE_BASE_M + fPos.s;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const curAbsS = fromAbsS + ds * t;
+        const curU = clamp(fU + du * t, -halfW, halfW);
+        const curH = fH + dh * t;
+        const gH = evalAbsHeightFull(ctx, curAbsS, curU);
+        if (curH <= gH) {
+          const tileTs0 = Math.floor(curAbsS * INV_TILE_BASE_M);
+          const hitPos = normalisePos(
+            {
+              ts0: tileTs0,
+              s: curAbsS - tileTs0 * TILE_BASE_M,
+              u: curU,
+              h: gH,
+            },
+            c,
+          );
+          return { pos: hitPos, hitNormal: normalAt(curAbsS, curU) };
+        }
+      }
+      return { pos: tPos };
+    },
+  };
+}
+
+/** Normalizes overview texture dimensions and `[rowStart, rowEnd)` slice against non-finite inputs. */
+export function resolveOverviewBand(
+  width: number,
+  height: number,
+  rows?: readonly [number, number],
+): { w: number; h: number; rowStart: number; rowEnd: number } {
+  const w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+  const h = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
+  const rawStart = rows && Number.isFinite(rows[0]) ? Math.floor(rows[0]) : 0;
+  const rawEnd = rows && Number.isFinite(rows[1]) ? Math.floor(rows[1]) : h;
+  const rowStart = Math.max(0, Math.min(h, rawStart));
+  const rowEnd = Math.max(rowStart, Math.min(h, rawEnd));
+  return { w, h, rowStart, rowEnd };
 }
 
 /** Copies the finished heightfield and material grid out of WASM memory into standalone buffers. */
