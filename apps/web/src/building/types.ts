@@ -39,6 +39,7 @@ export {
   BUILDING_BIOME_HINTS,
   BUILDING_HINT_GENERATORS,
   type BuildingBiomeMaterialHint,
+  hasCuratedBuildingBiomeHint,
   resolveBuildingBiomeMaterialHint,
 } from './biome-hints.ts';
 export {
