@@ -122,6 +122,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `audio-stings` | off | Ring-seeded procedural earned-moment stings (discovery, dawn after night, first high-ground arch view) with zero idle background CPU | page |
 | `axial-beams` | off | O'Neill Cylinder Window-Strip Mirror Sunbeams & Axial Light Curtains (render pass) | render |
 | `banner-clouds` | off | Summit Lee-Side Orographic Banner Cloud Plumes (render pass) | render |
+| `biome-scanner` | off | Live terrain, climate, biome, and local native species field instrument (Shift+J) | page |
 | `blossom-drift` | off | Wind-swept forest blossom petals & golden leaf drift (render pass) | render |
 | `boost-overdrive` | off | Flight boost overdrive capacitor, Mach telemetry, Q/E barrel-roll evade, R Split-S reversal & overdrive HUD | page |
 | `boost-router` | off | Pulse-Boost Ship & Arcward Flycycle Power/Boost Pip Router HUD (Alt+Shift+J) | page |
