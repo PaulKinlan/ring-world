@@ -16,6 +16,9 @@
     },
     "test": {
       "inputs": ["*.ts", "src/**", "package.json", "$TURBO_ROOT$/assets/surfaces/**"]
+    },
+    "test:node": {
+      "inputs": ["*.ts", "src/**", "package.json", "$TURBO_ROOT$/assets/surfaces/**"]
     }
   }
 }
