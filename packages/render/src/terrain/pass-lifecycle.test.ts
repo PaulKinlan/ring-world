@@ -1719,4 +1719,221 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(prepassSlice).toContain('surfaceNormalTex');
     expect(prepassSlice).not.toContain('surfaceHrTex');
   });
+
+  it('uses shader-f16 fragment lighting, noise-cache reuse, and steep-slope gates with finite f32 parity (#736)', () => {
+    const f32Wgsl = buildTerrainShaderWgsl(false);
+    const f16Wgsl = buildTerrainShaderWgsl(true);
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f16Wgsl).toContain('enable f16;');
+
+    for (const wgsl of [f32Wgsl, f16Wgsl]) {
+      // Fragment lighting in tf/tv3 with f32 view-direction & GGX denominator guards.
+      expect(wgsl).toContain('let Nh = tv3(N);');
+      expect(wgsl).toContain('let ndotlH = clamp(dot(Nh, Lh), tf(0.0), tf(1.0));');
+      expect(wgsl).toContain('let V = -in.camRelPos * invDist;');
+      expect(wgsl).toContain(
+        'let Hh = select(Nh, hvSum * inverseSqrt(max(hvLen2, tf(1e-4))), hvLen2 > tf(1e-4));',
+      );
+      expect(wgsl).toContain('let ndothW = clamp(f32(dot(Nwh, Hh)), 0.0, 1.0);');
+      expect(wgsl).toContain('let ggxD = a2 / (3.14159265 * denom * denom);');
+      expect(wgsl).toContain('let fresnelW = tf(0.02) + tf(0.98) * (omv2 * omv2 * omv);');
+
+      // Procedural strata, cliff, talus, sastrugi, and far-canopy f16 + cache/gate optimizations.
+      expect(wgsl).toContain(
+        'let phase = sm_f((fract(heightM * invStepM + warp + 0.5) - 0.5) * SURFACE_TAU);',
+      );
+      expect(wgsl).toContain('let radA = sm_f((fract(phaseA + 0.5) - 0.5) * SURFACE_TAU);');
+      expect(wgsl).toContain('if (d < 1400.0 && nearCrev * weightH > sm_f(0.001))');
+      expect(wgsl).toContain('fn applyTalusScreeTransitionCore(');
+      expect(wgsl).toContain('if (!hasApron)');
+      expect(wgsl).toContain('fn applyFarForestCanopyCore(');
+      expect(wgsl).toContain('if (!hasStandX)');
+      expect(wgsl).toContain('if (bumpFade > sm_f(0.005))');
+      expect(wgsl).toContain('if (nearFade > sm_f(0.001))');
+      expect(wgsl).toContain('if (hasMidNoise)');
+      expect(wgsl).toContain('else if (midGradFade > 0.001)');
+      expect(wgsl).toContain(
+        'if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0 && materialId != 0u && snowMask < 0.95)',
+      );
+      expect(wgsl).toContain(
+        'if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95)',
+      );
+      expect(wgsl).toContain('if (d < 5500.0 && slope < 0.62)');
+    }
+
+    // Binary16 rounding helper (IEEE 754 half precision: 10-bit mantissa, max 65504, min normal 2^-14).
+    const quantF16 = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      if (x === 0) return 0;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x);
+      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
+      if (ax < 2 ** -14) return 0;
+      const exp = Math.floor(Math.log2(ax));
+      const scale = 2 ** (10 - exp);
+      return sign * (Math.round(ax * scale) / scale);
+    };
+
+    // 1) Blinn-Phong land lighting, Schlick Fresnel, and f32-guarded GGX water spec parity.
+    let maxLightingDiff = 0;
+    let maxFresnelDiff = 0;
+    for (let i = 0; i < 64; i++) {
+      const sunEl = 0.05 + (i / 63) * 1.45;
+      const viewAz = (i * 0.73) % (Math.PI * 2);
+      const L = [Math.cos(sunEl), 0, Math.sin(sunEl)] as const;
+      const V = [Math.cos(viewAz) * 0.7, Math.sin(viewAz) * 0.7, Math.sqrt(1 - 0.49)] as const;
+      const N = [0.15, -0.1, Math.sqrt(1 - 0.15 * 0.15 - 0.1 * 0.1)] as const;
+      const roughness = 0.12 + ((i % 8) / 7) * 0.84;
+
+      // f32 reference
+      const ndotl32 = Math.max(0, Math.min(1, N[0] * L[0] + N[1] * L[1] + N[2] * L[2]));
+      const h32: readonly [number, number, number] = [L[0] + V[0], L[1] + V[1], L[2] + V[2]];
+      const hLen32 = Math.hypot(h32[0], h32[1], h32[2]);
+      const ndoth32 = Math.max(
+        0,
+        Math.min(1, (N[0] * h32[0] + N[1] * h32[1] + N[2] * h32[2]) / hLen32),
+      );
+      const shin32 = 96 + (4 - 96) * (roughness * roughness);
+      const specW32 = 0.32 + (0.02 - 0.32) * roughness;
+      const spec32 = ndoth32 > 1e-4 ? 2 ** (Math.log2(ndoth32) * shin32) * specW32 : 0;
+      const omv32 = 1 - Math.max(0.001, Math.min(1, N[0] * V[0] + N[1] * V[1] + N[2] * V[2]));
+      const fres32 = 0.02 + 0.98 * omv32 ** 5;
+
+      // f16 path
+      const Nh: readonly [number, number, number] = [
+        quantF16(N[0]),
+        quantF16(N[1]),
+        quantF16(N[2]),
+      ];
+      const Lh: readonly [number, number, number] = [
+        quantF16(L[0]),
+        quantF16(L[1]),
+        quantF16(L[2]),
+      ];
+      const Vh: readonly [number, number, number] = [
+        quantF16(V[0]),
+        quantF16(V[1]),
+        quantF16(V[2]),
+      ];
+      const rh = quantF16(roughness);
+      const ndotl16 = Math.max(
+        0,
+        Math.min(1, quantF16(Nh[0] * Lh[0] + Nh[1] * Lh[1] + Nh[2] * Lh[2])),
+      );
+      const h16: readonly [number, number, number] = [
+        quantF16(Lh[0] + Vh[0]),
+        quantF16(Lh[1] + Vh[1]),
+        quantF16(Lh[2] + Vh[2]),
+      ];
+      const hLen216 = quantF16(h16[0] * h16[0] + h16[1] * h16[1] + h16[2] * h16[2]);
+      const invH16 = quantF16(1 / Math.sqrt(Math.max(hLen216, quantF16(1e-4))));
+      const Hh: readonly [number, number, number] = [
+        quantF16(h16[0] * invH16),
+        quantF16(h16[1] * invH16),
+        quantF16(h16[2] * invH16),
+      ];
+      const ndoth16 = Math.max(
+        0,
+        Math.min(1, quantF16(Nh[0] * Hh[0] + Nh[1] * Hh[1] + Nh[2] * Hh[2])),
+      );
+      const r216 = quantF16(rh * rh);
+      const shin16 = quantF16(96 + (4 - 96) * r216);
+      const specW16 = quantF16(0.32 + (0.02 - 0.32) * rh);
+      const spec16 =
+        ndoth16 > quantF16(1e-4)
+          ? quantF16(quantF16(2 ** quantF16(Math.log2(ndoth16) * shin16)) * specW16)
+          : 0;
+      const omv16 = quantF16(
+        1 -
+          Math.max(
+            quantF16(0.001),
+            Math.min(1, quantF16(Nh[0] * Vh[0] + Nh[1] * Vh[1] + Nh[2] * Vh[2])),
+          ),
+      );
+      const omv216 = quantF16(omv16 * omv16);
+      const fres16 = quantF16(0.02 + quantF16(0.98 * quantF16(quantF16(omv216 * omv216) * omv16)));
+
+      expect(Number.isFinite(spec16)).toBe(true);
+      expect(Number.isFinite(fres16)).toBe(true);
+      maxLightingDiff = Math.max(
+        maxLightingDiff,
+        Math.abs(ndotl32 - ndotl16),
+        Math.abs(spec32 - spec16),
+      );
+      maxFresnelDiff = Math.max(maxFresnelDiff, Math.abs(fres32 - fres16));
+
+      // Guarded f32 GGX denominator even when f16 dot product slightly exceeds 1.0 before clamping.
+      const ndothW = Math.max(0, Math.min(1, quantF16(1.0009765625)));
+      const a = Math.max(0.025, rh * rh);
+      const a2 = a * a;
+      const denom = ndothW * ndothW * (a2 - 1) + 1;
+      const ggxD = a2 / (Math.PI * denom * denom);
+      expect(Number.isFinite(ggxD) && ggxD > 0).toBe(true);
+    }
+    expect(maxLightingDiff).toBeLessThan(1 / 255);
+    expect(maxFresnelDiff).toBeLessThan(1 / 255);
+
+    // 2) Wrapped strata Chebyshev (s1..c9) & cliff sedimentary bedding parity across large altitudes.
+    const TAU = Math.PI * 2;
+    let maxStrataDiff = 0;
+    for (const hM of [-850, 0, 127.4, 2480.7, 11920.3]) {
+      const wrapped32 = (((((hM * 0.08 + 0.5) % 1) + 1) % 1) - 0.5) * TAU;
+      const s1_32 = Math.sin(wrapped32);
+      const c1_32 = Math.cos(wrapped32);
+      const s2_32 = 2 * s1_32 * c1_32;
+      const c2_32 = c1_32 * c1_32 - s1_32 * s1_32;
+      const s4_32 = 2 * s2_32 * c2_32;
+      const c4_32 = c2_32 * c2_32 - s2_32 * s2_32;
+      const s8_32 = 2 * s4_32 * c4_32;
+      const c8_32 = c4_32 * c4_32 - s4_32 * s4_32;
+      const s9_32 = s8_32 * c1_32 + c8_32 * s1_32;
+      const c9_32 = c8_32 * c1_32 - s8_32 * s1_32;
+      const band32 =
+        (0.5 + 0.5 * s1_32) * 0.58 +
+        (0.5 + 0.5 * (s4_32 * 0.40848744 + c4_32 * 0.91276394)) * 0.28 +
+        (0.5 + 0.5 * (s9_32 * -0.66627602 + c9_32 * 0.74570521)) * 0.14;
+
+      const p16 = quantF16(wrapped32);
+      const s1_16 = quantF16(Math.sin(p16));
+      const c1_16 = quantF16(Math.cos(p16));
+      const s2_16 = quantF16(2 * quantF16(s1_16 * c1_16));
+      const c2_16 = quantF16(quantF16(c1_16 * c1_16) - quantF16(s1_16 * s1_16));
+      const s4_16 = quantF16(2 * quantF16(s2_16 * c2_16));
+      const c4_16 = quantF16(quantF16(c2_16 * c2_16) - quantF16(s2_16 * s2_16));
+      const s8_16 = quantF16(2 * quantF16(s4_16 * c4_16));
+      const c8_16 = quantF16(quantF16(c4_16 * c4_16) - quantF16(s4_16 * s4_16));
+      const s9_16 = quantF16(quantF16(s8_16 * c1_16) + quantF16(c8_16 * s1_16));
+      const c9_16 = quantF16(quantF16(c8_16 * c1_16) - quantF16(s8_16 * s1_16));
+      const band16 = quantF16(
+        quantF16(quantF16(0.5 + quantF16(0.5 * s1_16)) * quantF16(0.58)) +
+          quantF16(
+            quantF16(
+              0.5 +
+                quantF16(
+                  0.5 *
+                    quantF16(
+                      quantF16(s4_16 * quantF16(0.40848744)) +
+                        quantF16(c4_16 * quantF16(0.91276394)),
+                    ),
+                ),
+            ) * quantF16(0.28),
+          ) +
+          quantF16(
+            quantF16(
+              0.5 +
+                quantF16(
+                  0.5 *
+                    quantF16(
+                      quantF16(s9_16 * quantF16(-0.66627602)) +
+                        quantF16(c9_16 * quantF16(0.74570521)),
+                    ),
+                ),
+            ) * quantF16(0.14),
+          ),
+      );
+      expect(Number.isFinite(band16)).toBe(true);
+      maxStrataDiff = Math.max(maxStrataDiff, Math.abs(band32 - band16));
+    }
+    expect(maxStrataDiff).toBeLessThan(0.01);
+  });
 });
