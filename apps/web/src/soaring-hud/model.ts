@@ -30,6 +30,13 @@ export type SoaringVarioRegime = 'climb' | 'neutral' | 'sink';
 export type ThermalCenteringHint = 'left' | 'centered' | 'right' | 'search';
 export type SoaringSpeedUnit = 'mps' | 'kmh';
 export type SoaringFlightRegime = 'cruising' | 'climbing' | 'gliding' | 'zero-g-axis';
+export type SoaringLiftAdvisorMode = 'thermal-lift' | 'ridge-glide' | 'descend';
+
+export interface SoaringLiftAdvisor {
+  readonly mode: SoaringLiftAdvisorMode;
+  readonly label: string;
+  readonly advice: string;
+}
 
 export interface SoaringOneillStripInfo {
   readonly supported: boolean;
@@ -66,7 +73,10 @@ export interface SoaringSnapshot {
   readonly flightRegimeLabel: string;
   readonly centering: ThermalCenteringHint;
   readonly centeringLabel: string;
+  readonly liftAdvisor: SoaringLiftAdvisor;
   readonly effectiveLD: number;
+  readonly actualLD: number;
+  readonly glideRangeM: number;
   readonly lowGBoostFactor: number;
   readonly effectiveGravityG: number;
   readonly oneill: SoaringOneillEnvelope;
@@ -359,6 +369,66 @@ export function formatXcDistanceKm(distM: number): string {
   return km >= 10 ? `${km.toFixed(1)} km` : `${km.toFixed(2)} km`;
 }
 
+/**
+ * Classifies active soaring energy trend into `Thermal Lift`, `Ridge Glide`, or `Descend`
+ * with concise glide-range / L/D coaching copy.
+ */
+export function classifyLiftAdvisor(
+  teClimbMps: number,
+  effectiveLD: number,
+  glideRangeM: number,
+): SoaringLiftAdvisor {
+  const safeTe = Number.isFinite(teClimbMps) ? teClimbMps : 0;
+  const safeLd = Number.isFinite(effectiveLD) && effectiveLD > 0 ? effectiveLD : SOARING_NOMINAL_LD;
+  const rangeKm = formatXcDistanceKm(glideRangeM);
+  if (safeTe >= 0.45) {
+    return {
+      mode: 'thermal-lift',
+      label: 'Thermal Lift',
+      advice: `Core climb +${safeTe.toFixed(1)} m/s · L/D ${safeLd.toFixed(0)}:1`,
+    };
+  }
+  if (safeTe <= -0.65) {
+    return {
+      mode: 'descend',
+      label: 'Descend',
+      advice: `Push through sink · Range ${rangeKm}`,
+    };
+  }
+  return {
+    mode: 'ridge-glide',
+    label: 'Ridge Glide',
+    advice: `Range ${rangeKm} at ${safeLd.toFixed(0)}:1 L/D`,
+  };
+}
+
+/** Formats a clean plain-text flight telemetry snapshot for 1-click clipboard copy. */
+export function formatSoaringTelemetrySnapshot(
+  snap: SoaringSnapshot,
+  unit: SoaringSpeedUnit = 'mps',
+): string {
+  const parts: string[] = [
+    `Arcward Soaring (${snap.ringName})`,
+    `${snap.flightRegimeLabel} · ${snap.liftAdvisor.label}`,
+    `TE ${formatSoaringVario(snap.teClimbMps, unit)}`,
+    `Speed ${formatSoaringSpeed(snap.speedMps, unit)}`,
+    `AGL ${Math.round(snap.aglM)} m`,
+    `L/D ${snap.effectiveLD.toFixed(1)}:1 (Range ${formatXcDistanceKm(snap.glideRangeM)})`,
+    `XC Best ${formatXcDistanceKm(snap.bestXcDistM)}`,
+  ];
+  if (snap.oneill.supported) {
+    const headroom =
+      snap.oneill.ceilingHeadroomM <= 0
+        ? `At 0.85 R cap (${snap.oneill.ceilingM} m)`
+        : `+${snap.oneill.ceilingHeadroomM} m to 0.85 R cap (${snap.oneill.ceilingM} m)`;
+    parts.push(`O'Neill ${snap.oneill.effectiveGravityG.toFixed(2)} g · ${headroom}`);
+    if (snap.oneill.strip.supported) {
+      parts.push(`${snap.oneill.strip.stripLabel} (${snap.oneill.strip.layoutLabel})`);
+    }
+  }
+  return parts.join(' | ');
+}
+
 export function createSoaringTracker(): SoaringTrackerState {
   return {
     anchorPos: null,
@@ -487,6 +557,14 @@ export function stepSoaringTracker(
 
   const te = round2(state.smoothedTeClimbMps);
   const { effectiveLD, lowGBoostFactor } = computeEffectiveGlideRatio(spec, safeH);
+  const actualLD =
+    state.lastVel.vh < -0.15 && state.lastSpeedMps > 1
+      ? round1(
+          clamp(state.lastSpeedMps / Math.abs(state.lastVel.vh), 0.5, SOARING_MAX_EFFECTIVE_LD),
+        )
+      : effectiveLD;
+  const glideRangeM = Math.round(Math.max(0, aglM) * effectiveLD);
+  const liftAdvisor = classifyLiftAdvisor(te, effectiveLD, glideRangeM);
   const oneill = computeOneillFlightEnvelope(spec, pos);
   const isCylinder = spec?.ends === 'caps';
   const flightRegime = classifyFlightRegime(
@@ -513,7 +591,10 @@ export function stepSoaringTracker(
     flightRegimeLabel: formatFlightRegimeLabel(flightRegime),
     centering: state.lastCentering,
     centeringLabel: formatCenteringLabel(state.lastCentering),
+    liftAdvisor,
     effectiveLD,
+    actualLD,
+    glideRangeM,
     lowGBoostFactor,
     effectiveGravityG: oneill.effectiveGravityG,
     oneill,

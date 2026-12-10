@@ -7,9 +7,10 @@ import type { App, AppRingUpdate } from '../app.ts';
 import flag, { SOARING_HUD_FLAG } from '../flags/soaring-hud.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachSoaringHud } from './boot.ts';
+import { attachSoaringHud, SOARING_HUD_CSS } from './boot.ts';
 import {
   classifyFlightRegime,
+  classifyLiftAdvisor,
   computeEffectiveGlideRatio,
   computeOneillFlightEnvelope,
   computeThermalCenteringHint,
@@ -17,6 +18,7 @@ import {
   formatCenteringLabel,
   formatFlightRegimeLabel,
   formatSoaringSpeed,
+  formatSoaringTelemetrySnapshot,
   formatSoaringVario,
   formatXcDistanceKm,
   resolveSoaringOneillBandPairs,
@@ -338,5 +340,74 @@ describe('soaring-hud (?flags=soaring-hud)', () => {
     expect(formatFlightRegimeLabel(classifyFlightRegime(false, 1.0, 1.4, 1.4))).toBe('Climbing');
     expect(formatFlightRegimeLabel(classifyFlightRegime(false, 1.0, -1.2, -1.2))).toBe('Gliding');
     expect(formatFlightRegimeLabel(classifyFlightRegime(false, 1.0, 0.1, 0.0))).toBe('Cruising');
+  });
+
+  it('Soaring HUD v3 provides Thermal Lift/Ridge Glide/Descend advisor, glide range, Copy Telemetry Snapshot & #5106-clean 8-state bottom-yield CSS', async () => {
+    // 1. Lift advisor classifies all 3 regimes cleanly with glide-range advice.
+    const lift = classifyLiftAdvisor(1.8, 12, 6_000);
+    expect(lift.mode).toBe('thermal-lift');
+    expect(lift.label).toBe('Thermal Lift');
+    expect(lift.advice).toContain('+1.8 m/s');
+
+    const glide = classifyLiftAdvisor(0.1, 20, 12_000);
+    expect(glide.mode).toBe('ridge-glide');
+    expect(glide.label).toBe('Ridge Glide');
+    expect(glide.advice).toContain('12.0 km');
+
+    const sink = classifyLiftAdvisor(-1.4, 10, 2_500);
+    expect(sink.mode).toBe('descend');
+    expect(sink.label).toBe('Descend');
+    expect(sink.advice).toContain('2.50 km');
+
+    // 2. Controller computes glideRangeM, formats snapshot with O'Neill 0.85 R envelope & Option B strip,
+    // and copies via opts.copyText cleanly.
+    const island = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    const spec: RingSpec = { ...island, bands: 6 };
+    const landS = spec.circumferenceM * (0.25 / 3);
+    const copied: string[] = [];
+    let tickNow = 1_000;
+    let curH = spec.radiusM * 0.5;
+    const app = {
+      spec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: Math.floor(landS / 64), s: landS % 64, u: 0, h: curH },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+
+    const ctrl = attachSoaringHud(app, {
+      doc: null,
+      win: null,
+      sampleMs: 0,
+      nowMs: () => tickNow,
+      readGroundH: () => 20,
+      copyText: (text) => {
+        copied.push(text);
+      },
+    });
+    tickNow += 500;
+    curH += 1.5;
+    const snap = ctrl.sampleNow();
+    expect(snap.glideRangeM).toBeGreaterThan(20_000);
+    expect(snap.liftAdvisor.mode).toBe('thermal-lift');
+    expect(snap.oneill.strip.stripLabel).toBe('Land Strip 1/3');
+
+    const text = formatSoaringTelemetrySnapshot(snap, 'kmh');
+    expect(text).toContain('Thermal Lift');
+    expect(text).toContain('km/h');
+    expect(text).toContain('0.85 R cap');
+    expect(text).toContain('Land Strip 1/3 (3L+3W)');
+
+    expect(await ctrl.copyTelemetrySnapshot()).toBe(true);
+    expect(copied).toEqual([ctrl.getTelemetrySnapshotText()]);
+
+    // 3. #5106 CSS hygiene + all progressive :where(:has(...)) bottom-center yield rules present.
+    expect(SOARING_HUD_CSS).not.toContain('!important');
+    expect(SOARING_HUD_CSS).toContain(
+      'body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-sh-root',
+    );
+    expect(SOARING_HUD_CSS).toContain('bottom: 198px;');
+    ctrl.stop();
   });
 });

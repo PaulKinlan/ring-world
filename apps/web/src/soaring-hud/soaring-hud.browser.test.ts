@@ -191,4 +191,153 @@ describe('soaring-hud (Chromium)', () => {
       ctrl.stop();
     }
   });
+
+  it('Soaring HUD v3 renders WCAG AA Lift Advisor, 1-click Copy Telemetry Snapshot, and yields cleanly with 0 px overlap across all 8 bottom-center HUD states', async () => {
+    const spec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
+    const copied: string[] = [];
+    const app = {
+      spec: { ...spec, bands: 6 },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 26, s: 0, u: 0, h: spec.radiusM * 0.5 },
+        look: [0, 0] as [number, number],
+      }),
+    } as unknown as App;
+
+    const ctrl = attachSoaringHud(app, {
+      sampleMs: 0,
+      copyText: (text) => {
+        copied.push(text);
+      },
+    });
+
+    const fixtureStyle = document.createElement('style');
+    fixtureStyle.textContent = `
+      .aw-p-audio-captions { position: fixed; left: 50%; transform: translateX(-50%); bottom: 18px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+      .aw-p-audio-captions:empty { display: none; }
+      .aw-cap-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+      .aw-cap-pill { height: 28px; padding: 0 10px; line-height: 28px; }
+      .aw-cap-toggle { height: 26px; }
+      .aw-toast { display: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: 24px; height: 32px; width: 260px; }
+      .aw-toast.aw-show { display: block; }
+      body:has(.aw-p-audio-captions:not([hidden]):not(:empty)) .aw-toast.aw-show { bottom: 64px; }
+      body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .aw-toast.aw-show { bottom: 116px; }
+      body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])) .aw-toast.aw-show { bottom: 152px; }
+    `;
+    document.head.appendChild(fixtureStyle);
+
+    const uiWrap = document.createElement('div');
+    uiWrap.className = 'aw-ui';
+    const capBox = document.createElement('section');
+    capBox.className = 'aw-panel aw-p-audio-captions';
+    const toast = document.createElement('div');
+    toast.className = 'aw-toast';
+    toast.textContent = 'Fly mode active';
+    uiWrap.append(capBox, toast);
+    document.body.appendChild(uiWrap);
+
+    try {
+      const root = document.querySelector<HTMLElement>('.aw-sh-root');
+      if (!root) throw new Error('expected .aw-sh-root');
+
+      // State 1: Calm with dormant empty .aw-p-audio-captions -> stays at 14px!
+      expect(getComputedStyle(root).bottom).toBe('14px');
+
+      // State 2: Toast alone -> 68px (0 px overlap with toast at 24..56px)
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root).bottom).toBe('68px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        toast.getBoundingClientRect().top + 1,
+      );
+
+      // State 3: Bare captions toggle alone -> 64px (0 px overlap with toggle at 18..44px)
+      toast.classList.remove('aw-show');
+      const capToggle = document.createElement('button');
+      capToggle.className = 'aw-cap-toggle';
+      capToggle.textContent = 'Captions: On';
+      capBox.appendChild(capToggle);
+      expect(getComputedStyle(root).bottom).toBe('64px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        capBox.getBoundingClientRect().top + 1,
+      );
+
+      // State 4: Bare captions toggle + toast -> 112px (0 px overlap with toast at 64..96px)
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root).bottom).toBe('112px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        toast.getBoundingClientRect().top + 1,
+      );
+
+      // State 5: 1 visible caption pill alone -> 116px
+      toast.classList.remove('aw-show');
+      const capList = document.createElement('ul');
+      capList.className = 'aw-cap-list';
+      const pill1 = document.createElement('li');
+      pill1.className = 'aw-cap-pill';
+      pill1.textContent = 'Thermal ridge wind';
+      const pill2 = document.createElement('li');
+      pill2.className = 'aw-cap-pill';
+      pill2.textContent = 'Waterfalls echoing below';
+      pill2.hidden = true;
+      capList.append(pill1, pill2);
+      capBox.prepend(capList);
+      expect(getComputedStyle(root).bottom).toBe('116px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        capBox.getBoundingClientRect().top + 1,
+      );
+
+      // State 6: 1 visible caption pill + toast (#3053 lifts toast to 116px -> soaring lifts to 162px)
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root).bottom).toBe('162px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        toast.getBoundingClientRect().top + 1,
+      );
+
+      // State 7: 2 visible caption pills alone -> 152px
+      toast.classList.remove('aw-show');
+      pill2.hidden = false;
+      expect(getComputedStyle(root).bottom).toBe('152px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        capBox.getBoundingClientRect().top + 1,
+      );
+
+      // State 8: 2 visible caption pills + toast (#3053 lifts toast to 152px -> soaring lifts to 198px)
+      toast.classList.add('aw-show');
+      expect(getComputedStyle(root).bottom).toBe('198px');
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        toast.getBoundingClientRect().top + 1,
+      );
+      expect(root.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        capBox.getBoundingClientRect().top + 1,
+      );
+
+      // Expand panel -> verify WCAG AA Lift Advisor + 1-click Copy Telemetry Snapshot
+      ctrl.setExpanded(true);
+      const advisor = document.querySelector<HTMLElement>('[data-sh-lift-advisor="true"]');
+      const copyBtn = document.querySelector<HTMLButtonElement>(
+        'button[data-sh-action="copy-snapshot"]',
+      );
+      const copyStatus = document.querySelector<HTMLElement>('[data-sh-copy-status="true"]');
+      if (!advisor || !copyBtn || !copyStatus) throw new Error('expected v3 advisor & copy UI');
+      expect(advisor.textContent).toContain('Ridge Glide');
+      expect(
+        contrastRatio(getComputedStyle(advisor).color, getComputedStyle(advisor).backgroundColor),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(getComputedStyle(copyBtn).color, getComputedStyle(copyBtn).backgroundColor),
+      ).toBeGreaterThanOrEqual(4.5);
+
+      copyBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(copied).toHaveLength(1);
+      expect(copied[0]).toContain('Arcward Soaring');
+      expect(copied[0]).toContain('0.85 R cap');
+      expect(copyStatus.textContent).toContain('Copied flight telemetry snapshot');
+    } finally {
+      uiWrap.remove();
+      fixtureStyle.remove();
+      ctrl.stop();
+    }
+  });
 });
