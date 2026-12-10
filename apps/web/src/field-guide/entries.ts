@@ -1,6 +1,13 @@
 // Pure naturalist & astrophysics field guide catalog, live contextual evaluator,
 // auto-discovery milestone checklist persistence, and Alt+Shift+3 hotkey guards.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  type KeyboardEventLike,
+  type KeyboardGuardDocumentLike,
+} from '../keyboard-guards.ts';
 
 /** LocalStorage key persisting discovered milestones across sessions & tabs. */
 export const FIELD_GUIDE_STORAGE_KEY = 'arcward.fieldguide.v1';
@@ -623,6 +630,7 @@ interface GuardKeyLike {
   readonly metaKey?: boolean;
   readonly repeat?: boolean;
   readonly isComposing?: boolean;
+  readonly keyCode?: number;
   readonly defaultPrevented?: boolean;
   readonly target?: unknown;
   readonly composedPath?: () => readonly unknown[];
@@ -634,37 +642,68 @@ interface GuardDocLike {
   readonly querySelector?: (selector: string) => unknown;
 }
 
-function isEditableTarget(el: unknown): boolean {
-  if (!el || typeof el !== 'object') return false;
-  const node = el as { tagName?: string; isContentEditable?: boolean };
-  if (node.isContentEditable) return true;
-  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+/**
+ * Guards collision-free `Alt+Shift+3` (`Digit3`) against bare `Digit3` (ring class switch),
+ * `Shift+3`, other modifiers, IME (`isComposing` / `keyCode === 229`), repeat, editable inputs
+ * (including ARIA textbox/searchbox/combobox & Shadow DOM), open modals, and Clean View.
+ */
+export function shouldToggleFieldGuide(
+  ev: GuardKeyLike,
+  doc?: (GuardDocLike & { querySelectorAll?(selector: string): Iterable<unknown> }) | null,
+  ownDialog?: unknown,
+): boolean {
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
+  if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+  if (ev.code !== 'Digit3') return false;
+  const kEv = ev as unknown as KeyboardEventLike;
+  const kDoc = doc as unknown as KeyboardGuardDocumentLike | null | undefined;
+  if (isEditableKeyTarget(kEv, kDoc)) return false;
+  if (isCleanViewActive(kDoc)) return false;
+  if (ownDialog != null && typeof doc?.querySelectorAll === 'function') {
+    try {
+      const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
+      if (openDialogs.some((d) => d !== ownDialog)) return false;
+      const ariaModals = Array.from(doc.querySelectorAll('[aria-modal="true"]:not([hidden])'));
+      if (ariaModals.some((m) => m !== ownDialog)) return false;
+      return true;
+    } catch {
+      // Fall through to standard modal guard on stub documents.
+    }
+  }
+  if (hasOpenModalDialog(kDoc)) return false;
+  return true;
 }
 
 /**
- * Guards collision-free `Alt+Shift+3` (`Digit3`) against bare `Digit3` (ring class switch),
- * `Shift+3`, other modifiers, IME, repeat, editable inputs, open modals, and Clean View.
+ * Guards capture-phase `Escape` when the Field Guide `<dialog>` is open: returns `true` only for
+ * unmodified, non-repeat, non-defaultPrevented, non-IME (`keyCode !== 229`) `Escape` outside
+ * editable controls (e.g. Biomes search `<input>`), Clean View, and higher-stacked foreign modals.
  */
-export function shouldToggleFieldGuide(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
-  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing) return false;
-  if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
-  if (ev.code !== 'Digit3') return false;
-
-  const target =
-    typeof ev.composedPath === 'function' ? (ev.composedPath()[0] ?? ev.target) : ev.target;
-  if (isEditableTarget(target) || isEditableTarget(doc?.activeElement)) return false;
-
-  if (doc?.documentElement?.classList?.contains('aw-clean')) return false;
-  if (typeof doc?.querySelector === 'function') {
+export function shouldCloseFieldGuideOnEscape(
+  ev: GuardKeyLike,
+  doc?: (GuardDocLike & { querySelectorAll?(selector: string): Iterable<unknown> }) | null,
+  ownDialog?: unknown,
+): boolean {
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
+  if (ev.code !== 'Escape') return false;
+  if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return false;
+  const kEv = ev as unknown as KeyboardEventLike;
+  const kDoc = doc as unknown as KeyboardGuardDocumentLike | null | undefined;
+  if (isCleanViewActive(kDoc)) return false;
+  if (isEditableKeyTarget(kEv, kDoc)) return false;
+  if (typeof doc?.querySelectorAll === 'function') {
     try {
-      if (
-        doc.querySelector('dialog[open]') != null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
-      ) {
-        return false;
-      }
+      const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
+      if (openDialogs.some((d) => d !== ownDialog)) return false;
+      const ariaModals = Array.from(doc.querySelectorAll('[aria-modal="true"]:not([hidden])'));
+      if (ariaModals.some((m) => m !== ownDialog)) return false;
+    } catch {
+      // Tolerate stub documents.
+    }
+  } else if (typeof doc?.querySelector === 'function') {
+    try {
+      const foreign = doc.querySelector('[aria-modal="true"]:not([hidden])');
+      if (foreign != null && foreign !== ownDialog) return false;
     } catch {
       // Tolerate stub documents.
     }

@@ -4,6 +4,7 @@
 // Clean View hiding, and idempotent stop() cleanup.
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachFieldGuide } from './boot.ts';
 import { FIELD_GUIDE_STORAGE_KEY } from './entries.ts';
@@ -45,6 +46,7 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 
 describe('field-guide (Chromium)', () => {
   it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, filters all 18 biome profiles, copies field note, closes via capture-phase Escape, and cleans up on stop()', async () => {
+    await page.viewport(1440, 900);
     localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const copyText = vi.fn().mockResolvedValue(undefined);
@@ -66,6 +68,7 @@ describe('field-guide (Chromium)', () => {
       expect(pill).not.toBeNull();
       expect(dialog).not.toBeNull();
       expect(dialog?.open).toBe(false);
+      expect(dialog?.getAttribute('aria-modal')).toBeNull();
 
       const pillStyle = getComputedStyle(pill as HTMLElement);
       expect(contrastRatio(pillStyle.color, pillStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -82,6 +85,7 @@ describe('field-guide (Chromium)', () => {
       );
       expect(ctrl.open).toBe(true);
       expect(dialog?.open).toBe(true);
+      expect(dialog?.getAttribute('aria-modal')).toBe('true');
       expect(dialog?.textContent).toContain("O'Neill Centrifugal Gravity");
       expect(dialog?.textContent).toContain('Land Strip 1/3');
 
@@ -184,15 +188,64 @@ describe('field-guide (Chromium)', () => {
       expect(habitatPanel?.textContent).toContain('Island Three');
       expect(habitatPanel?.textContent).toContain('Land Strip 1/3');
 
-      // Capture-phase Escape closes dialog
+      // Capture-phase Escape ignores editable searchbox focus, then closes when unfocused.
+      biomesTab?.click();
+      biomeSearch?.focus();
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      expect(ctrl.open).toBe(true);
+      biomeSearch?.blur();
+
+      // Inner padding click on dialog stays open (getBoundingClientRect check); true outside backdrop click closes.
+      if (dialog) {
+        const rect = dialog.getBoundingClientRect();
+        dialog.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            clientX: rect.left + 6,
+            clientY: rect.top + 6,
+          }),
+        );
+        expect(ctrl.open).toBe(true);
+        dialog.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            clientX: Math.max(0, rect.left - 20),
+            clientY: Math.max(0, rect.top - 20),
+          }),
+        );
+        expect(ctrl.open).toBe(false);
+      }
+
+      // Native <dialog> close event syncs ctrl.open and clears aria-modal cleanly (queued async per HTML spec).
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
+      expect(dialog?.getAttribute('aria-modal')).toBe('true');
+      dialog?.close();
+      await vi.waitFor(() => {
+        expect(ctrl.open).toBe(false);
+        expect(dialog?.getAttribute('aria-modal')).toBeNull();
+      });
+
+      // Capture-phase Escape closes dialog when not inside an editable input.
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
       expect(ctrl.open).toBe(false);
       expect(dialog?.open).toBe(false);
 
-      // Clean View hides the trigger pill
+      // Clean View hides trigger pill and suppresses focus() on setOpen(false).
+      ctrl.setOpen(true);
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(host as HTMLElement).display).toBe('none');
+      ctrl.setOpen(false);
+      expect(document.activeElement).not.toBe(pill);
       document.documentElement.classList.remove('aw-clean');
+
+      // <= 1280px viewport shifts pill below top-center COMPASS (`top: 60px; left: 252px;`).
+      await page.viewport(1100, 800);
+      expect(getComputedStyle(host as HTMLElement).top).toBe('60px');
+      expect(getComputedStyle(host as HTMLElement).left).toBe('252px');
+      await page.viewport(1440, 900);
     } finally {
       ctrl.stop();
       localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);

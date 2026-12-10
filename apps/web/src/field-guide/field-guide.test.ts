@@ -23,6 +23,7 @@ import {
   resolveGeneratorEcologyProfile,
   resolveHabitatGeometryClass,
   type StorageLike,
+  shouldCloseFieldGuideOnEscape,
   shouldToggleFieldGuide,
 } from './entries.ts';
 
@@ -371,5 +372,80 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
     expect(FIELD_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean)');
     expect(FIELD_GUIDE_CSS).toContain('@media (forced-colors: active)');
+  });
+
+  it('guards Escape, Alt+Shift+3 (IME 229, ARIA searchbox, modifiers, Clean View, foreign modals) & ships full forced-colors + <=1280px COMPASS docking (#2744, #2946, #3124)', () => {
+    const cleanDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const normalDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+
+    // IME keyCode === 229 & ARIA searchbox block both Alt+Shift+3 and Escape.
+    expect(
+      shouldToggleFieldGuide(
+        { code: 'Digit3', altKey: true, shiftKey: true, keyCode: 229 },
+        normalDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleFieldGuide(
+        {
+          code: 'Digit3',
+          altKey: true,
+          shiftKey: true,
+          target: {
+            getAttribute: (k: string) => (k === 'role' ? 'searchbox' : null),
+          } as unknown as EventTarget,
+        },
+        normalDoc,
+      ),
+    ).toBe(false);
+
+    expect(shouldCloseFieldGuideOnEscape({ code: 'Escape' }, normalDoc, null)).toBe(true);
+    expect(shouldCloseFieldGuideOnEscape({ code: 'Escape', keyCode: 229 }, normalDoc, null)).toBe(
+      false,
+    );
+    expect(shouldCloseFieldGuideOnEscape({ code: 'Escape', ctrlKey: true }, normalDoc, null)).toBe(
+      false,
+    );
+    expect(shouldCloseFieldGuideOnEscape({ code: 'Escape' }, cleanDoc, null)).toBe(false);
+    expect(
+      shouldCloseFieldGuideOnEscape(
+        { code: 'Escape', target: { tagName: 'INPUT', type: 'search' } as unknown as EventTarget },
+        normalDoc,
+        null,
+      ),
+    ).toBe(false);
+
+    // Own dialog with aria-modal="true" does NOT block Escape; foreign modal DOES block Escape.
+    const ownDialog = { tagName: 'DIALOG' };
+    const foreignModal = { tagName: 'DIV' };
+    const ownOnlyDoc = {
+      ...normalDoc,
+      querySelectorAll: (sel: string) => (sel.includes('aria-modal') ? [ownDialog] : [ownDialog]),
+    };
+    const foreignDoc = {
+      ...normalDoc,
+      querySelectorAll: (sel: string) =>
+        sel.includes('aria-modal') ? [ownDialog, foreignModal] : [ownDialog],
+    };
+    expect(shouldCloseFieldGuideOnEscape({ code: 'Escape' }, ownOnlyDoc, ownDialog)).toBe(true);
+    expect(shouldCloseFieldGuideOnEscape({ code: 'Escape' }, foreignDoc, ownDialog)).toBe(false);
+
+    // Forced-colors system colors & <= 1280px COMPASS non-overlap docking present.
+    expect(FIELD_GUIDE_CSS).toContain('background: ButtonFace;');
+    expect(FIELD_GUIDE_CSS).toContain('color: ButtonText;');
+    expect(FIELD_GUIDE_CSS).toContain('.aw-fg-copy-btn:hover');
+    expect(FIELD_GUIDE_CSS).toContain('.aw-fg-search::placeholder');
+    expect(FIELD_GUIDE_CSS).toContain('outline: 2px solid Highlight;');
+    expect(FIELD_GUIDE_CSS).toContain('@media (max-width: 1280px)');
   });
 });
