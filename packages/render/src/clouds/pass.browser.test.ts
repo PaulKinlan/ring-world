@@ -37,7 +37,10 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CLOUD_SHADOW_SAMPLES, type CloudLayer, marchOpticalDepth } from './model.ts';
 import { CLOUD_DETAIL_SIZE, CLOUD_SHAPE_SIZE } from './noise.ts';
 import {
+  CLOUD_COMPOSITE_F16_WGSL,
   CLOUD_COMPOSITE_WGSL,
+  CLOUD_HDR_CAP,
+  CLOUD_MARCH_F16_WGSL,
   CLOUD_MARCH_WGSL,
   CLOUD_REPROJECT_WGSL,
   CloudsPass,
@@ -1308,6 +1311,145 @@ fn main() {
       expect(validationErr).toBeNull();
     } finally {
       pass.destroy();
+      targets.destroy();
+      device.destroy();
+    }
+  }, 120_000);
+
+  it('compiles shader-f16 cloud shaders, preserves silver-lining HDR cap <= 6.0, freezes exact 0-px under reducedMotion, and settles waitForPendingPipelines() with 0 GPU validation errors', async (t) => {
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const gpu = await createGpu();
+    const software = isSoftwareWebGpuAdapter(gpu);
+    const { device } = gpu;
+    const supportsF16 = device.features.has('shader-f16');
+    const width = software ? 96 : 160;
+    const height = software ? 54 : 96;
+    const qualityTier = software ? ('low' as const) : ('high' as const);
+    const ring = skyPresetById('tuned').spec;
+    const targets = makeSceneHarness(device, width, height);
+    const pass = new CloudsPass({
+      noise: { shapeSize: 32, detailSize: 16, weatherSize: 64 },
+      layer: { baseM: 1500, topM: 4000, coverage: 0.62, density: 1.0 },
+      reducedMotion: true,
+    });
+    try {
+      if (supportsF16) {
+        for (const [label, code] of [
+          ['march-f16', CLOUD_MARCH_F16_WGSL],
+          ['composite-f16', CLOUD_COMPOSITE_F16_WGSL],
+        ] as const) {
+          const mod = device.createShaderModule({ label, code });
+          const info = await mod.getCompilationInfo();
+          const errs = info.messages.filter((m) => m.type === 'error');
+          expect(errs, `${label}: ${errs.map((e) => e.message).join('; ')}`).toEqual([]);
+        }
+      }
+
+      device.pushErrorScope('validation');
+      await pass.init(device, ring);
+      expect(pass.usingF16).toBe(supportsF16);
+      expect(pass.reducedMotion).toBe(true);
+
+      // Look directly toward the star through thin sunlit cloud rims (high forward scatter mu -> 1).
+      const pitch = 0.28;
+      const sunForward: [number, number, number] = [Math.cos(pitch), 0.04, Math.sin(pitch)];
+      const invLen = 1 / Math.hypot(sunForward[0], sunForward[1], sunForward[2]);
+      sunForward[0] *= invLen;
+      sunForward[1] *= invLen;
+      sunForward[2] *= invLen;
+      pass.sunDirOverride = sunForward;
+
+      const renderFrame = (timeS: number, frameSeq: number) => {
+        writeTestFrameUniforms(
+          device,
+          targets.frameBuf,
+          ring,
+          width,
+          height,
+          pitch,
+          sunForward,
+          frameSeq,
+        );
+        const enc = device.createCommandEncoder();
+        targets.fill(enc, [0.05, 0.1, 0.24, 1], [0, 0, 0, 0], [0, 0]);
+        pass.encode({
+          encoder: enc,
+          colorView: targets.colorView,
+          depthView: targets.depthView,
+          frameUniforms: targets.frameBuf,
+          ring,
+          view: { ...emptyViewState(), h: 50, pitch, fovRad: Math.PI / 3 },
+          origin: { absS: 0, u: 0, h: 50 },
+          width,
+          height,
+          timeS,
+          quality: qualityTier,
+          frameSeq,
+        } as never);
+        device.queue.submit([enc.finish()]);
+      };
+
+      // Prime async specialized pipeline if triggered, then capture two frames +60 s apart under reducedMotion.
+      renderFrame(43_200, 1);
+      await pass.waitForPendingPipelines();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      renderFrame(43_200, 2);
+      const frameA = await readRgba16fTex(device, targets.color, width, height);
+
+      renderFrame(43_260, 3);
+      const frameB = await readRgba16fTex(device, targets.color, width, height);
+
+      let frozenDiffs = 0;
+      let maxChan = 0;
+      let brightSum = 0;
+      for (let i = 0; i < frameA.length; i += 4) {
+        const r = frameA[i] ?? 0;
+        const g = frameA[i + 1] ?? 0;
+        const b = frameA[i + 2] ?? 0;
+        expect(Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)).toBe(true);
+        if (r > maxChan) maxChan = r;
+        if (g > maxChan) maxChan = g;
+        if (b > maxChan) maxChan = b;
+        brightSum += r + g + b;
+        if (
+          r !== frameB[i] ||
+          g !== frameB[i + 1] ||
+          b !== frameB[i + 2] ||
+          frameA[i + 3] !== frameB[i + 3]
+        ) {
+          frozenDiffs++;
+        }
+      }
+      expect(frozenDiffs).toBe(0);
+      expect(brightSum).toBeGreaterThan(width * height * 0.4);
+      // Background fill is <= 0.24; composited cloud output stays strictly finite and <= CLOUD_HDR_CAP + bg.
+      expect(maxChan).toBeLessThanOrEqual(CLOUD_HDR_CAP + 0.3);
+
+      // Steady-state encode timing (software-adapter guarded).
+      pass.setReducedMotion(false);
+      await device.queue.onSubmittedWorkDone();
+      let seq = 10;
+      const bench = await measureBudget(
+        () => {
+          renderFrame(43_200 + seq * 0.016, seq++);
+        },
+        software ? { rounds: 2, warmups: 1, pauseMs: 10 } : { rounds: 6, warmups: 2 },
+      );
+      await pass.waitForPendingPipelines();
+      await device.queue.onSubmittedWorkDone();
+      console.log(
+        `render-clouds silver-lining polish: f16=${pass.usingF16}, sw=${software}, maxChan=${maxChan.toFixed(3)}, frozenDiffs=${frozenDiffs}, encodeMs=${bench.normalisedMs.toFixed(3)} (raw=${bench.ms.toFixed(3)})`,
+      );
+      expect(bench.normalisedMs).toBeLessThan(30);
+
+      const validationErr = await device.popErrorScope();
+      expect(validationErr).toBeNull();
+    } finally {
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
       targets.destroy();
       device.destroy();
     }
