@@ -72,7 +72,9 @@ describe('tool-dock pure helpers & a11y CSS', () => {
     expect(TOOL_DOCK_CSS).toContain('.aw-clean .aw-panel.aw-p-tool-dock');
     expect(TOOL_DOCK_CSS).toContain('.aw-clean dialog.aw-tooldock-dialog');
     expect(TOOL_DOCK_CSS).toContain('calc(100dvw - 2rem)');
-    expect(TOOL_DOCK_CSS).toContain('calc(100dvh - 328px)');
+    expect(TOOL_DOCK_CSS).toContain('max-height: calc(100dvh - 36px);');
+    expect(TOOL_DOCK_CSS).not.toContain('calc(100dvh - 196px)');
+    expect(TOOL_DOCK_CSS).not.toContain('calc(100dvh - 328px)');
     expect(TOOL_DOCK_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = TOOL_DOCK_CSS.slice(TOOL_DOCK_CSS.indexOf('@media (forced-colors: active)'));
     expect(fcBlock).toContain('forced-color-adjust: auto');
