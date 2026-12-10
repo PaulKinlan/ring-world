@@ -273,11 +273,11 @@ export function createAmbientMixerUi(opts: AmbientMixerUiOptions = {}): AmbientM
 
   const head = el(doc, 'div', 'aw-am-head');
   const title = el(doc, 'h2', 'aw-am-title', 'Ambient Mixer');
-  const toggleBtn = el(doc, 'button', 'aw-am-btn', 'Hide (Alt+Shift+.)');
+  const toggleBtn = el(doc, 'button', 'aw-am-btn', 'Hide (Alt+Shift+])');
   toggleBtn.type = 'button';
   toggleBtn.setAttribute('aria-expanded', 'true');
-  toggleBtn.setAttribute('aria-keyshortcuts', 'Alt+Shift+.');
-  toggleBtn.setAttribute('title', 'Toggle Ambient Mixer (Alt+Shift+.)');
+  toggleBtn.setAttribute('aria-keyshortcuts', 'Alt+Shift+]');
+  toggleBtn.setAttribute('title', 'Toggle Ambient Mixer (Alt+Shift+])');
   head.appendChild(title);
   head.appendChild(toggleBtn);
   root.appendChild(head);
@@ -444,7 +444,7 @@ export function createAmbientMixerUi(opts: AmbientMixerUiOptions = {}): AmbientM
     open = Boolean(next);
     root.dataset.open = open ? 'true' : 'false';
     toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    toggleBtn.textContent = open ? 'Hide (Alt+Shift+.)' : 'Mixer (Alt+Shift+.)';
+    toggleBtn.textContent = open ? 'Hide (Alt+Shift+])' : 'Mixer (Alt+Shift+])';
   };
 
   const syncMonitorBtn = (): void => {

@@ -16,7 +16,7 @@
   - All 5 Clean View selectors, `@media (prefers-reduced-motion: reduce)`, `@media (forced-colors: active)`, discrete `role="status"` `aria-live="polite"`, refcounted `<style id="aw-ambient-mixer-style">`, and full `destroy()`.
 - **`apps/web/src/ambient-mixer/boot.ts` & `apps/web/src/flags/ambient-mixer.ts`**:
   - Opt-in lazy `FeatureFlag` (`?flags=ambient-mixer`, zero bytes on bare `/`).
-  - Collision-free `Alt+Shift+.` (`Period`) + scoped `Escape` IME `229`/editable/modal/Clean View guards.
+  - Collision-free capture-phase `Alt+Shift+]` (`BracketRight`) + scoped `Escape` IME `229`/editable/modal/Clean View guards.
   - Broadcasts `'arcward:ambient-mixer'` `CustomEvent`, syncs `AUDIO_MUTE_CHANGE_EVENT` / `AUDIO_A11Y_CHANGE_EVENT`, gates optional harmonic WebAudio `Monitor` strictly behind explicit click (with partial-init `ctx.close()` cleanup), pauses rAF on `visibilitychange`, and cleans up all DOM/styles/listeners on `stop()`.
 - **`README.md`**: Regenerated via `pnpm --filter @arcward/web flags:doc` (`243 flags, 31 on by default` after merging `#4655`, adding `ambient-mixer`). Will re-run during `[gpu-lock]` pass after upstream merges if needed.
 

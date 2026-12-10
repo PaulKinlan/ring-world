@@ -1,5 +1,5 @@
 // Runtime controller for `?flags=ambient-mixer` (#2330): drives Wind/Water/Fauna/Chimes/Glider
-// gain sliders + Solo/Mute, collision-free `Alt+Shift+.`, mute-safe AudioContext monitor, and cleanup.
+// gain sliders + Solo/Mute, collision-free `Alt+Shift+]`, mute-safe AudioContext monitor, and cleanup.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
@@ -24,7 +24,7 @@ import {
 } from './model.ts';
 import { type AmbientMixerUiHandle, createAmbientMixerUi } from './ui.ts';
 
-export const AMBIENT_MIXER_HOTKEY_CODE = 'Period';
+export const AMBIENT_MIXER_HOTKEY_CODE = 'BracketRight';
 
 function hasCleanModeActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
@@ -84,10 +84,10 @@ function isTargetEditable(ev: KeyboardEvent, doc: Document | null | undefined): 
 }
 
 /**
- * Shared #5106 hotkey guard for `Alt+Shift+.` (`Period`).
- * Strictly requires `altKey && shiftKey && !ctrlKey && !metaKey && code === 'Period'`
- * so it never collides with WASD+Shift movement or `Alt+Shift+,` (`options-drawer`), and
- * guards IME `229`, modals, editable targets, and Clean View.
+ * Shared #5106 hotkey guard for `Alt+Shift+]` (`BracketRight`).
+ * Strictly requires `altKey && shiftKey && !ctrlKey && !metaKey && code === 'BracketRight'`
+ * so it never collides with `BracketRight` speed/building, `Alt+Shift+[` (`ring-codex`), or
+ * `Alt+Shift+.` (`thermal-radar`), and guards IME `229`, modals, editable targets, and Clean View.
  */
 export function shouldIgnoreAmbientMixerHotkey(
   ev: KeyboardEvent | null | undefined,
@@ -422,7 +422,7 @@ export function attachAmbientMixer(
     ev.preventDefault();
     toggleOpen();
   };
-  win?.addEventListener?.('keydown', onKeydown);
+  win?.addEventListener?.('keydown', onKeydown, true);
 
   const onMuteChange = (ev: Event): void => {
     if (stopped) return;
@@ -512,7 +512,7 @@ export function attachAmbientMixer(
       monitorSynth?.stop();
       monitorSynth = null;
       unsubRing?.();
-      win?.removeEventListener?.('keydown', onKeydown);
+      win?.removeEventListener?.('keydown', onKeydown, true);
       doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
       doc?.removeEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteChange);
       doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yChange);

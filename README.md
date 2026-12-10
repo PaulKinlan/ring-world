@@ -106,7 +106,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `agent-explorer` | off | Live in-world autonomous AI Explorer companions (Scout/Surveyor/Glider), 17x17 Perception Lens & Jump-to-Agent HUD (Alt+Shift+G) | page |
 | `airglow-limb` | off | Nocturnal Orbital Airglow Limb (render pass) | render |
 | `alpine-spindrift` | off | High-altitude summit snow-spindrift banners & windblown ice-crystal plumes (render pass) | render |
-| `ambient-mixer` | off | Live 5-stem environmental audio mixer (Wind, Water, Fauna, Chimes, Glider) with gain sliders, Solo/Mute & Reset (Alt+Shift+.) | page |
+| `ambient-mixer` | off | Live 5-stem environmental audio mixer (Wind, Water, Fauna, Chimes, Glider) with gain sliders, Solo/Mute & Reset (Alt+Shift+]) | page |
 | `anticrepuscular-rays` | off | Converging Anti-Crepuscular Twilight Sky Rays (render pass) | render |
 | `app-atlas-store` | off | Persist each ring atlas locally in IndexedDB between visits | page |
 | `app-sector-link-landing` | off | Land sector links and bare ring links 50-300 m in front of the sector best notable feature, facing it | page |

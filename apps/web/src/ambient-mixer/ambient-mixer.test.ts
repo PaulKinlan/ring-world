@@ -367,32 +367,40 @@ describe('ambient-mixer 5-stem gains, Solo/Mute, WebAudio monitor, and #5106 lif
       },
       { warmups: 1, rounds: 5 },
     );
+    const perCallNormalisedMs = budget.normalisedMs / batch;
+    const perCallRawMs = budget.ms / batch;
+    console.info(
+      `[ambient-mixer] evaluateAmbientMixer raw=${perCallRawMs.toFixed(5)}ms norm=${perCallNormalisedMs.toFixed(5)}ms (real <= 0.05ms, 10x cap 0.5ms)`,
+    );
     expect(Number.isFinite(budget.ms)).toBe(true);
-    expect(budget.normalisedMs / batch).toBeLessThan(0.5);
+    expect(perCallNormalisedMs).toBeLessThan(0.5);
   });
 
-  it('guards Alt+Shift+. (Period) strictly against Alt+Shift+,, Shift+A, editables, modals, and Clean View (#5106)', () => {
+  it('guards Alt+Shift+] (BracketRight) strictly against Alt+Shift+[, bare BracketRight, Shift+A, editables, modals, and Clean View (#5106)', () => {
     const env = makeFakeDom();
     const doc = env.doc as unknown as Document;
 
     const mkEv = (overrides: Partial<KeyboardEvent> & { composedPath?: () => EventTarget[] }) =>
       ({
         code: AMBIENT_MIXER_HOTKEY_CODE,
-        key: '>',
+        key: '}',
         altKey: true,
         shiftKey: true,
         ctrlKey: false,
         metaKey: false,
         repeat: false,
         isComposing: false,
-        keyCode: 190,
+        keyCode: 221,
         defaultPrevented: false,
         target: null,
         ...overrides,
       }) as unknown as KeyboardEvent;
 
     expect(shouldIgnoreAmbientMixerHotkey(mkEv({}), doc)).toBe(false);
-    expect(shouldIgnoreAmbientMixerHotkey(mkEv({ code: 'Comma' }), doc)).toBe(true); // options-drawer
+    expect(shouldIgnoreAmbientMixerHotkey(mkEv({ code: 'BracketLeft' }), doc)).toBe(true); // ring-codex
+    expect(shouldIgnoreAmbientMixerHotkey(mkEv({ altKey: false, shiftKey: false }), doc)).toBe(
+      true,
+    ); // speed/building BracketRight
     expect(shouldIgnoreAmbientMixerHotkey(mkEv({ altKey: false, shiftKey: true }), doc)).toBe(true);
     expect(shouldIgnoreAmbientMixerHotkey(mkEv({ ctrlKey: true }), doc)).toBe(true);
     expect(shouldIgnoreAmbientMixerHotkey(mkEv({ repeat: true }), doc)).toBe(true);
@@ -524,17 +532,17 @@ describe('ambient-mixer 5-stem gains, Solo/Mute, WebAudio monitor, and #5106 lif
     ctrl.reset();
     expect(ctrl.state).toEqual(createDefaultAmbientMixerState());
 
-    // Alt+Shift+. toggles open state; Escape when focus inside collapses cleanly.
+    // Alt+Shift+] toggles open state; Escape when focus inside collapses cleanly.
     env.win.dispatchEvent({
       type: 'keydown',
-      code: 'Period',
+      code: 'BracketRight',
       altKey: true,
       shiftKey: true,
       ctrlKey: false,
       metaKey: false,
       repeat: false,
       isComposing: false,
-      keyCode: 190,
+      keyCode: 221,
       defaultPrevented: false,
       preventDefault() {},
     } as unknown as Event);
