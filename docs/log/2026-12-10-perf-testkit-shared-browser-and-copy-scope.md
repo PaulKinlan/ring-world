@@ -22,7 +22,7 @@
    - Upgraded `resilientPlaywright` to eagerly connect to `wsEndpoint` (5 s bounded timeout, skipping cold launch / launch-gate / readiness probe) and seamlessly fall back to local `launchFreshBrowser()` if a shared server is unreachable or stale.
 2. **Vite browser-test cache, dependency optimization & `nodeIsolate` knob (`packages/testkit/src/browser.ts`):**
    - Set distinct persistent `cacheDir`s (`node_modules/.vite-vitest-isolated` vs `node_modules/.vite-vitest-copy`, overridable via `opts.cacheDir`) and `optimizeDeps: { holdUntilCrawlEnd: false }`.
-   - Added `nodeIsolate?: boolean` (default `true` for safety after empirical sweep caught cross-file global-state leaks in `@arcward/audio` `src/worklets.test.ts:82` and `@arcward/sim` `src/water/wasm/wasm.test.ts:398`, while `@arcward/render`, `@arcward/web`, `@arcward/worldgen`, `@arcward/ui`, and all other packages passed 100% under `isolate: false` and can opt in cleanly).
+   - Added `nodeIsolate?: boolean` (default `true` for safety after empirical sweeps caught cross-file global-state leaks in `@arcward/audio` `src/worklets.test.ts:82`, `@arcward/sim`, and `@arcward/worldgen`, while verified packages such as `@arcward/render`, `@arcward/web`, `@arcward/collector`, `@arcward/transport`, `@arcward/ringspec`, and `@arcward/ui` passed 100% under `isolate: false` and can opt in cleanly).
 3. **Scoped `apps/web/vitest.copy.config.ts`:**
    - Scoped `include` to the **21** SAB / Worker / SW / App-boot / Render-bridge browser test files (including `src/skeleton/skeleton*.browser.test.ts`, `src/sw.browser.test.ts`, `src/live-presence/net-worker.browser.test.ts`, and `src/audio/world-probe-worker.browser.test.ts`) instead of re-running all 88 files (eliminating **67** redundant Chromium test runs per `apps/web` browser sweep, `-76.1%`).
 
@@ -30,5 +30,9 @@
 - Direct Playwright `startSharedBrowserServer()` client connect+eval+close latency across 3 sequential clients: **`398 ms` -> `239 ms` -> `196 ms`** (vs ~2–4 s cold Chromium + Metal GPU launch per package).
 - End-to-end live shared `BrowserServer` run (`ARCWARD_BROWSER_WS_ENDPOINT`) across `@arcward/testkit`, `@arcward/rng`, and `@arcward/ringspec` Chromium suites: **3/3 packages PASS**; warm-cache wall time dropped `24.8 s -> 15.4 s`, `30.5 s -> 10.0 s`, `49.0 s -> 8.7 s` even under concurrent multi-agent load.
 - `apps/web/vitest.copy.config.ts` matched test count (`vitest list --filesOnly`): **`88 -> 21` files (`-76.1%`)**.
+- Live `@arcward/web:test:browser` under `pnpm check` (shared Chromium server via `ARCWARD_BROWSER_WS_ENDPOINT` + distinct Vite `cacheDir`s + scoped copy config):
+  - `chromium-isolated`: **88/88 files, 236/236 tests PASS in `21.13 s`**
+  - `vitest.copy.config.ts`: **21/21 files, 70/70 tests PASS in `17.50 s`** (down from `71.79 s` baseline for 85 files — **`4.10×` faster**, `-54.3 s` saved per run)
+  - Combined `@arcward/web:test:browser`: **`39.69 s` total** (`109` file runs, `306` tests)
 - `packages/testkit`: `biome check` 12 files 0 issues, `tsc` 0 errors, Node tests 3/3 files 31/31 PASS (`690 ms`), Chromium browser test PASS.
-- Full `pnpm check` run on the latest commit (recorded on the PR).
+- Full `pnpm check` passed on latest commit (17/17 repo checks, 56/56 affected typecheck/lint/test:node/build across 19 packages, 2/2 browser suites `@arcward/testkit` + `@arcward/web`; recorded on PR `#4617`).
