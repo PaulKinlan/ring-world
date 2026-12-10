@@ -5,11 +5,16 @@
 /** Hue-preserving HDR radiance cap enforced on tree foliage, crowns, and bark. */
 export const TREE_HDR_CAP = 3.2;
 
-export const TREE_F32_ALIASES_WGSL = ['alias tf16 = f32;', 'alias tvec3 = vec3<f32>;'].join('\n');
+export const TREE_F32_ALIASES_WGSL = [
+  'alias tf16 = f32;',
+  'alias tvec2 = vec2<f32>;',
+  'alias tvec3 = vec3<f32>;',
+].join('\n');
 
 export const TREE_F16_ALIASES_WGSL = [
   'enable f16;',
   'alias tf16 = f16;',
+  'alias tvec2 = vec2<f16>;',
   'alias tvec3 = vec3<f16>;',
 ].join('\n');
 

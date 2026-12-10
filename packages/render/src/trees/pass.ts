@@ -230,10 +230,10 @@ const TREE_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
 const TREE_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const TREE_POS_ANCHOR = '  @builtin(position) clipPos: vec4<f32>,';
 const TREE_POS_INVARIANT = '  @invariant @builtin(position) clipPos: vec4<f32>,';
-const TREE_MESH_VOUT_ANCHOR = '  @location(4) @interpolate(flat) fadeCode: f32,';
+const TREE_MESH_VOUT_ANCHOR = '  @location(4) @interpolate(flat) fadeCode: tf16,';
 const TREE_MESH_VOUT_HOOKED = [
   '  @location(3) camRelPos: vec3<f32>,',
-  '  @location(4) @interpolate(flat) fadeCode: f32,',
+  '  @location(4) @interpolate(flat) fadeCode: tf16,',
 ].join('\n');
 const TREE_MESH_WIND_ANCHOR = [
   '  let ds = inst.posScale.x + ls;',
@@ -250,19 +250,19 @@ const TREE_MESH_WIND_HOOKED = [
   '  let du = inst.posScale.y + lu + sharedWind.y;',
   '  let h = inst.posScale.z + lh + sharedWind.z;',
 ].join('\n');
-const TREE_MESH_OUT_ANCHOR = '  out.worldNormal = worldNormal;';
+const TREE_MESH_OUT_ANCHOR = '  out.worldNormal = tvec3(worldNormal);';
 const TREE_MESH_OUT_HOOKED = [
-  '  out.worldNormal = worldNormal;',
+  '  out.worldNormal = tvec3(worldNormal);',
   '  out.camRelPos = camRelPos;',
 ].join('\n');
 const TREE_MESH_CALL_ANCHOR =
-  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);';
+  '  return vec4<f32>(shadeTreeLit(vec3<f32>(in.shadedAlbedo), vec3<f32>(in.worldNormal), f32(in.shadeData.x), f32(in.shadeData.y)), 1.0);';
 const TREE_MESH_CALL_HOOKED = [
   '  let distSq = dot(in.camRelPos, in.camRelPos);',
   '  let invDist = inverseSqrt(max(distSq, 1e-8));',
   '  let distM = select(240.0, distSq * invDist, in.clipPos.w > (1.0 / 240.0));',
   '  let viewDir = -in.camRelPos * invDist;',
-  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w), 1.0);',
+  '  return vec4<f32>(shadeTreeLit(vec3<f32>(in.shadedAlbedo), vec3<f32>(in.worldNormal), f32(in.shadeData.x), f32(in.shadeData.y), viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w), 1.0);',
 ].join('\n');
 const TREE_IMP_VOUT_ANCHOR = '  @location(3) @interpolate(flat) lightParams: vec2<f32>,';
 const TREE_IMP_VOUT_HOOKED = [
@@ -295,12 +295,14 @@ const TREE_IMP_CALL_HOOKED = [
 ].join('\n');
 
 const TREE_MESH_PREPASS_WGSL = /* wgsl */ `
+// Unit normal + signed fade/isLeaf ride in tvec* (20 B -> 10 B per prepass fragment under
+// \`shader-f16\`); clip position and the motion-vector numerator stay f32.
 struct TreeMeshPrepassVOut {
   @invariant @builtin(position) clipPos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
+  @location(0) worldNormal: tvec3,
   @location(1) prevUvNum: vec3<f32>,
   // x: signed fadeCode (flat per instance), y: isLeaf
-  @location(2) prepassMeta: vec2<f32>,
+  @location(2) prepassMeta: tvec2,
 };
 
 struct TreePrepassOut {
@@ -344,15 +346,19 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
   }
   let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
   let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
+  let rawFade = g.inst.yawTintFadePhase.z;
   var out: TreeMeshPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
-  out.worldNormal = g.worldNormal;
+  out.worldNormal = tvec3(g.worldNormal);
   out.prevUvNum = vec3<f32>(
     prevClip.x * 0.5 + prevClip.w * pBias.x,
     prevClip.w * pBias.y - prevClip.y * 0.5,
     prevClip.w,
   );
-  out.prepassMeta = vec2<f32>(g.inst.yawTintFadePhase.z, clamp(in.attrs.x, 0.0, 1.0));
+  out.prepassMeta = tvec2(
+    tf16(select(1.0, rawFade, rawFade >= -1.0 && rawFade <= 1.0)),
+    tf16(clamp(in.attrs.x, 0.0, 1.0)),
+  );
   return out;
 }
 
@@ -368,9 +374,9 @@ fn octEncodeTreeMeshH(n: tvec3) -> vec2<tf16> {
 }
 
 fn buildTreeMeshPrepass(in: TreeMeshPrepassVOut) -> TreePrepassOut {
-  let rawN = tvec3(in.worldNormal);
+  let rawN = in.worldNormal;
   let N = rawN * inverseSqrt(max(dot(rawN, rawN), tf16(1e-4)));
-  let roughness = mix(tf16(0.88), tf16(0.72), tf16(in.prepassMeta.y));
+  let roughness = mix(tf16(0.88), tf16(0.72), in.prepassMeta.y);
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevUvNum.z > 1e-6) {
     motionUv = in.clipPos.xy * frame.internalSize.zw - (in.prevUvNum.xy / in.prevUvNum.z);
@@ -389,7 +395,7 @@ fn fsPrepassOpaque(in: TreeMeshPrepassVOut) -> TreePrepassOut {
 
 @fragment
 fn fsPrepassFade(in: TreeMeshPrepassVOut) -> TreePrepassOut {
-  if (!treeDitherKeep(in.clipPos.xy, in.prepassMeta.x)) {
+  if (!treeDitherKeep(in.clipPos.xy, f32(in.prepassMeta.x))) {
     discard;
   }
   return buildTreeMeshPrepass(in);

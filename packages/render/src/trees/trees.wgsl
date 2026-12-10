@@ -1,5 +1,6 @@
 // Instanced tree mesh shader for Band 0 (LOD 0 full) and Band 1 (LOD 1 simplified).
-// Prepended with FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, and TREE_LIGHTING_WGSL.
+// Prepended with tf16/tvec2/tvec3 aliases (f16 under `shader-f16`, f32 fallback),
+// FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, and TREE_LIGHTING_WGSL.
 
 const BASE_OFFSET: u32 = 640u;
 
@@ -46,13 +47,16 @@ struct VIn {
   @location(2) attrs: vec2<f32>,
 };
 
+// Bounded shading varyings ride in tf16/tvec* (36 B -> 18 B per fragment under `shader-f16`):
+// unit normals, [0, 4]-guarded albedo, isLeaf/backScatter in [0, 1], and the signed fade code in
+// [-1, 1] (already computed in cf16 by cull.wgsl). Clip position stays f32.
 struct VOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
-  @location(1) shadedAlbedo: vec3<f32>,
+  @location(0) worldNormal: tvec3,
+  @location(1) shadedAlbedo: tvec3,
   // x: isLeaf, y: precomputed backScatter
-  @location(2) shadeData: vec2<f32>,
-  @location(4) @interpolate(flat) fadeCode: f32,
+  @location(2) shadeData: tvec2,
+  @location(4) @interpolate(flat) fadeCode: tf16,
 };
 
 struct TreeMeshGeom {
@@ -187,26 +191,34 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     backScatter = (bs * bs * bs) * isLeaf * 0.28;
   }
 
+  // Ordered (NaN/Inf-safe under Metal fast-math) guards before narrowing to tf16.
+  let safeAlbedo = select(
+    vec3<f32>(0.0),
+    shadedAlbedo,
+    (shadedAlbedo >= vec3<f32>(0.0)) & (shadedAlbedo <= vec3<f32>(4.0)),
+  );
+  let rawFade = inst.yawTintFadePhase.z;
+
   var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.worldNormal = worldNormal;
-  out.shadedAlbedo = shadedAlbedo;
-  out.shadeData = vec2<f32>(isLeaf, backScatter);
-  out.fadeCode = inst.yawTintFadePhase.z;
+  out.worldNormal = tvec3(worldNormal);
+  out.shadedAlbedo = tvec3(safeAlbedo);
+  out.shadeData = tvec2(tf16(isLeaf), tf16(backScatter));
+  out.fadeCode = tf16(select(1.0, rawFade, rawFade >= -1.0 && rawFade <= 1.0));
   return out;
 }
 
 // Discard-free entry point for non-fading trees so hardware HSR and early-Z stay enabled.
 @fragment
 fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
-  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
+  return vec4<f32>(shadeTreeLit(vec3<f32>(in.shadedAlbedo), vec3<f32>(in.worldNormal), f32(in.shadeData.x), f32(in.shadeData.y)), 1.0);
 }
 
 // Dithered cross-fade entry point used strictly inside the 20% band transition zones.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  if (!treeDitherKeep(in.clipPos.xy, in.fadeCode)) {
+  if (!treeDitherKeep(in.clipPos.xy, f32(in.fadeCode))) {
     discard;
   }
-  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
+  return vec4<f32>(shadeTreeLit(vec3<f32>(in.shadedAlbedo), vec3<f32>(in.worldNormal), f32(in.shadeData.x), f32(in.shadeData.y)), 1.0);
 }
