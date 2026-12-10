@@ -1,9 +1,34 @@
+/** Minimal structural subset of Cloudflare Workers `R2ObjectBody` used for Echo-Stone audio reads. */
+export interface R2ObjectBody {
+  readonly key?: string;
+  readonly size?: number;
+  readonly httpMetadata?: { readonly contentType?: string };
+  arrayBuffer(): Promise<ArrayBuffer>;
+}
+
+/** Minimal structural subset of Cloudflare Workers `R2PutOptions` used for Echo-Stone audio writes. */
+export interface R2PutOptions {
+  readonly httpMetadata?: { readonly contentType?: string };
+}
+
+/** Minimal structural subset of Cloudflare Workers `R2Bucket` (keeps `cloudflare-bindings.d.ts` minimal). */
+export interface R2Bucket {
+  get(key: string): Promise<R2ObjectBody | null>;
+  put(
+    key: string,
+    value: ArrayBuffer | ArrayBufferView | ReadableStream | string | Blob | null,
+    options?: R2PutOptions,
+  ): Promise<unknown>;
+}
+
 /** Bindings and vars declared in wrangler.jsonc. */
 export interface Env {
   ASSETS: Fetcher;
   OBS_DB: D1Database;
   /** Optional dedicated D1 database for `/_/w/` shared-world ops; falls back to `OBS_DB`. */
   WORLD_DB?: D1Database;
+  /** Optional R2 bucket for shared-world Echo-Stone audio clips; falls back to D1 `echo_stone_audio.blob`. */
+  ECHO_AUDIO_BUCKET?: R2Bucket;
   OBS_AE?: AnalyticsEngineDataset;
   /** `enforce` sends COOP/COEP; `report-only` sends their -Report-Only forms. */
   ISOLATION_MODE: 'enforce' | 'report-only';
