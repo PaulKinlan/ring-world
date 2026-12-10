@@ -72,21 +72,34 @@ describe('survival M5 Field Craft & Progression HUD (browser)', () => {
     expect(dialog).toBeTruthy();
     expect(trigger?.textContent).toContain('Field Craft');
 
-    // Zero overlap against top-right Share | Saved (top:12, right:14) & PERFORMANCE panel (top:56, right:14)
+    // Zero overlap against wider #3725/#3706/#3748 Share | Photo | Live | Saved | ? | Options (340px),
+    // #3702 Tools, PERFORMANCE panel & top-center Compass
     const shareStub = document.createElement('div');
-    shareStub.style.cssText = 'position:fixed;top:12px;right:14px;width:146px;height:34px;';
+    shareStub.setAttribute('data-panel', 'share');
+    shareStub.style.cssText = 'position:fixed;top:12px;right:12px;width:340px;height:36px;';
+    const toolsStub = document.createElement('div');
+    toolsStub.setAttribute('data-panel', 'tools');
+    toolsStub.style.cssText = 'position:fixed;top:56px;right:12px;width:220px;height:36px;';
     const perfStub = document.createElement('div');
     perfStub.className = 'aw-perf';
-    perfStub.style.cssText = 'position:fixed;top:56px;right:14px;width:220px;height:180px;';
-    document.body.append(shareStub, perfStub);
+    perfStub.style.cssText = 'position:fixed;top:100px;right:14px;width:220px;height:180px;';
+    const compassStub = document.createElement('div');
+    compassStub.setAttribute('data-panel', 'compass');
+    compassStub.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:320px;height:36px;';
+    document.body.append(shareStub, toolsStub, perfStub, compassStub);
 
     if (trigger) {
       const trRect = trigger.getBoundingClientRect();
       expect(rectsOverlap(trRect, shareStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(trRect, toolsStub.getBoundingClientRect())).toBe(false);
       expect(rectsOverlap(trRect, perfStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(trRect, compassStub.getBoundingClientRect())).toBe(false);
     }
     shareStub.remove();
+    toolsStub.remove();
     perfStub.remove();
+    compassStub.remove();
 
     // Open via Alt+Shift+B shortcut
     window.dispatchEvent(
@@ -133,10 +146,11 @@ describe('survival M5 Field Craft & Progression HUD (browser)', () => {
       expect(dialog.open).toBe(true);
     }
 
-    // .aw-live-presence yield shifts trigger left cleanly so ?flags=survival,live-presence never overlap
+    // .aw-live-presence top-center yield shifts trigger down cleanly so ?flags=survival,live-presence never overlap
     const lpStub = document.createElement('div');
     lpStub.className = 'aw-live-presence';
-    lpStub.style.cssText = 'position:fixed;top:12px;right:176px;width:190px;height:34px;';
+    lpStub.style.cssText =
+      'position:fixed;top:60px;left:50%;transform:translateX(-50%);width:190px;height:34px;';
     document.body.appendChild(lpStub);
     if (trigger) {
       expect(rectsOverlap(trigger.getBoundingClientRect(), lpStub.getBoundingClientRect())).toBe(
@@ -234,6 +248,20 @@ describe('survival M5 Field Craft & Progression HUD (browser)', () => {
     );
     expect(liveEnvBadge?.textContent).not.toContain('Cabin Shield');
     expect(liveEnvBadge?.textContent).toContain('Winter Refuge -8°C');
+
+    // Mobile 390×844 viewport: trigger + open dialog stay strictly on-screen (0 px horizontal/vertical overflow)
+    await page.viewport(390, 844);
+    if (trigger && dialog) {
+      const tr390 = trigger.getBoundingClientRect();
+      const dlg390 = dialog.getBoundingClientRect();
+      expect(tr390.left).toBeGreaterThanOrEqual(0);
+      expect(tr390.right).toBeLessThanOrEqual(390.5);
+      expect(dlg390.left).toBeGreaterThanOrEqual(0);
+      expect(dlg390.right).toBeLessThanOrEqual(390.5);
+      expect(dlg390.top).toBeGreaterThanOrEqual(0);
+      expect(dlg390.bottom).toBeLessThanOrEqual(844.5);
+    }
+    await page.viewport(1440, 900);
 
     // Clean View hides both trigger and open dialog cleanly (all 4 selectors)
     document.body.classList.add('aw-clean');
