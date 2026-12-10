@@ -15,4 +15,4 @@ Delivered the final `1/4` remaining deliverable for `#2329` (`flight-deck`, `cra
 
 - `pnpm exec vitest run --dir demos/flight-and-boost-lab flight-lab.test.ts`: **PASS** (`1/1` file, `4/4` tests; `evaluateFlightLab=0.00382 ms/call`, `factor=1.00` vs `0.050 ms` real budget / `0.50 ms` Rule-9 cap)
 - `./node_modules/.bin/tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --skipLibCheck demos/flight-and-boost-lab/flight-lab.ts demos/flight-and-boost-lab/main.ts demos/flight-and-boost-lab/flight-lab.test.ts`: **PASS** (`0` errors)
-- `pnpm install --frozen-lockfile --prefer-offline && pnpm check`: recorded on final commit SHA below.
+- `pnpm install --frozen-lockfile --prefer-offline && pnpm check`: **`pnpm check passed on 6c8624b60 in 16 s`** (`repo checks` `17/17` in `12.5 s`, `0` browser tests affected) and re-verified on the final log commit.
