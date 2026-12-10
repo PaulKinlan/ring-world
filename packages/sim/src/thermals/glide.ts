@@ -17,6 +17,7 @@ import {
   STANDARD_GRAVITY_MPS2,
 } from '../player/capsule.ts';
 import { isSurfaceWater } from '../water/state.ts';
+import { isThermalPosInOneillWindow, resolveThermalOptionBLandNudgeDir } from './field.ts';
 import { DEFAULT_THERMAL_TUNING } from './tuning.ts';
 import type { GliderControls, GliderState, ThermalSample, ThermalTuning } from './types.ts';
 
@@ -28,6 +29,10 @@ const HORIZ_AERO_RATE_PER_S = 2.2;
 const VERT_AERO_RATE_PER_S = 3.5;
 const ROLL_SMOOTH_RATE_PER_S = 6.0;
 const TOUCHDOWN_TOLERANCE_M = 0.05;
+/** Minimum aerodynamic cushion clearance (metres) held above O'Neill Option B glass bays unless diving. */
+export const GLIDER_OPTION_B_WINDOW_FLOOR_M = 4.0;
+/** Gentle hands-off circumferential drift acceleration (m/s^2) guiding gliders back to Land Strips. */
+export const GLIDER_OPTION_B_WINDOW_NUDGE_MPS2 = 5.5;
 /** Upper speed clamp guarding rotating-frame `velS * velS` against `Infinity`/`NaN` overflow. */
 const MAX_GLIDER_VEL_MPS = 1e6;
 
@@ -275,6 +280,25 @@ export function stepThermalGlide(
 
     // Exact spinward/anti-spinward Coriolis deflection from vertical velocity.
     state.velS += safeRotAS * dtS;
+
+    // O'Neill Option B glass-bay safety cushion & gentle hands-off Land Strip guidance (skipped on manual dive).
+    if (!controls?.dive && isThermalPosInOneillWindow(ring, state.pos)) {
+      const curGroundH = safeGroundHeight(ground, state.pos);
+      const curWaterH = safeWaterSurface(water, state.pos);
+      const floorH = Math.max(curGroundH, curWaterH) + GLIDER_OPTION_B_WINDOW_FLOOR_M;
+      const projectedH = state.pos.h + Math.min(0, state.velH) * 0.5;
+      if (projectedH < floorH) {
+        const deficit = floorH - projectedH;
+        const cushionAccel = clamp(deficit * 4.5 + Math.max(0, -state.velH) * 3.0, 0, 28);
+        state.velH += cushionAccel * dtS;
+      }
+      if (Math.abs(strafe) < 0.05) {
+        const nudgeDir = resolveThermalOptionBLandNudgeDir(ring, state.pos);
+        if (nudgeDir !== 0) {
+          state.velS += nudgeDir * GLIDER_OPTION_B_WINDOW_NUDGE_MPS2 * dtS;
+        }
+      }
+    }
   } else {
     // Vacuum / above atmosphere top: pure rotating-frame ballistic motion.
     state.velS += safeRotAS * dtS;
