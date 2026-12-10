@@ -93,12 +93,22 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     const navigated: string[] = [];
     const now = 50_000;
 
-    // Mount surrounding top-right (`Share | Saved` + `PERFORMANCE` `.aw-p-perf-hud`),
-    // top-center (`.aw-oneill-pill`), and bottom (`.aw-p-audio-captions`) landmarks to prove
-    // 0 px overlap for BOTH collapsed pill and expanded drawer at 1440x900 (`#4530`).
-    const shareSaved = document.createElement('div');
-    shareSaved.className = 'aw-share-saved-stub';
-    shareSaved.style.cssText = 'position:fixed;top:12px;right:12px;width:152px;height:32px;';
+    // Mount surrounding bare-/ top-center (`.aw-p-compass` + `.aw-oneill-pill`),
+    // top-right (`Share | Photo | Live | Saved` `.aw-p-share` + `PERFORMANCE` `.aw-p-perf-hud`),
+    // and bottom (`.aw-p-audio-captions`) landmarks to prove 0 px overlap for BOTH collapsed pill
+    // and expanded drawer at 1440x900 (#4530, #5522).
+    const compass = document.createElement('section');
+    compass.className = 'aw-panel aw-p-compass';
+    compass.setAttribute('data-panel', 'compass');
+    compass.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:380px;height:40px;';
+    document.body.appendChild(compass);
+    extras.push(compass);
+
+    const shareSaved = document.createElement('section');
+    shareSaved.className = 'aw-panel aw-p-share';
+    shareSaved.setAttribute('data-panel', 'share');
+    shareSaved.style.cssText = 'position:fixed;top:12px;right:12px;width:320px;height:32px;';
     document.body.appendChild(shareSaved);
     extras.push(shareSaved);
 
@@ -292,27 +302,34 @@ describe('live-presence M4 Chromium (1440x900)', () => {
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     }
 
-    // 0 px overlap between pill/drawer and Share|Saved, PERFORMANCE (.aw-p-perf-hud),
-    // top-center .aw-oneill-pill, and bottom .aw-p-audio-captions at 1440x900 (#4530).
+    // 0 px overlap between pill/drawer and compass, wider bare-/ Share|Photo|Live|Saved bar,
+    // PERFORMANCE (.aw-p-perf-hud), top-center .aw-oneill-pill, and bottom .aw-p-audio-captions
+    // at 1440x900 (#4530, #5522).
     if (pill && drawer) {
-      expect(rectsOverlap(pill.getBoundingClientRect(), shareSaved.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(pill.getBoundingClientRect(), perfHud.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(drawer.getBoundingClientRect(), perfHud.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(pill.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(drawer.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(
-        false,
-      );
-      expect(rectsOverlap(drawer.getBoundingClientRect(), captions.getBoundingClientRect())).toBe(
-        false,
-      );
+      const pillRect = pill.getBoundingClientRect();
+      const drawerRect = drawer.getBoundingClientRect();
+      expect(rectsOverlap(pillRect, compass.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, compass.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(pillRect, shareSaved.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, shareSaved.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(pillRect, perfHud.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, perfHud.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(pillRect, oneillPill.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, oneillPill.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(drawerRect, captions.getBoundingClientRect())).toBe(false);
+
+      // Mobile 390x844 clamp check: pill and drawer stay strictly on-screen with 0 px overlap vs compass.
+      await page.viewport(390, 844);
+      oneillPill.hidden = true;
+      const mobilePillRect = pill.getBoundingClientRect();
+      const mobileDrawerRect = drawer.getBoundingClientRect();
+      expect(mobilePillRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobilePillRect.right).toBeLessThanOrEqual(390);
+      expect(mobileDrawerRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobileDrawerRect.right).toBeLessThanOrEqual(390);
+      expect(rectsOverlap(mobilePillRect, compass.getBoundingClientRect())).toBe(false);
+      oneillPill.hidden = false;
+      await page.viewport(1440, 900);
     }
 
     // Toggle AI Hidden removes AI Agent row while keeping Human explorer visible.
