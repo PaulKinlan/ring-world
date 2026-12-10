@@ -49,6 +49,23 @@ Meanwhile `gpu.trees` and `gpu.groundcover` read `0.000`, because their colour d
 - `vitest run --project node src/frame/renderer.test.ts src/prepass/pass.test.ts`: `2/2` files, `24/24` tests.
 - `pnpm check --browser=none --no-shared-browser`: PASS in `23 s`: `17/17` repo checks (`4.0 s`); affected Node/lint/typecheck/build in `18.3 s`, including `@arcward/render:test:node` `294/294` files / `2,083/2,083` tests and `@arcward/web:test:node` `268/268` / `1,527/1,527`.
 
-### Pending `[gpu-lock]`
-- One `great-noon-walk` / `macbook-coastal-high` bench to record the real split: `gpu.prepass` (raster) vs `gpu.groundcover` / `gpu.trees` (scatter, cull and bakes).
-- Full `pnpm check` (including `@arcward/render:test:browser`).
+### Full GPU `pnpm check` (under `[gpu-lock]`, `origin/main` `e29ad3949` merged)
+- Merged `origin/main` `e29ad3949` -> `fa5dd1df3`; `0` conflicts and `0` changes to the PR's files from the merge. `pnpm install --frozen-lockfile --prefer-offline` up to date.
+- `pnpm check passed on fa5dd1df3 in 30 s`:
+  - `17/17` repo checks (`2.9 s`).
+  - Affected Node/lint/typecheck/build in `8.2 s`, including `@arcward/web:test:node` `269/269` files / `1,532/1,532` tests.
+  - `@arcward/render:test:browser`: **`177 passed | 1 skipped (178)` files / `528 passed | 1 skipped (529)` tests** in `17.6 s` (Apple Metal 3).
+- The `tool-bench` visual drift tracked in `#4739` (`main-red`) is not in this PR's affected set: no `tools/bench` changes.
+
+### Metal 3 bench after re-attribution (`fa5dd1df3`, unquantized timestamps)
+Command: `pnpm bench great-noon-walk macbook-coastal-high --headless --duration 4 --chrome-arg --enable-dawn-features=disable_timestamp_query_quantization`, then `tools/bench/src/scoreboard.ts`. `0` errors.
+
+| Scene | `gpu.prepass` p50 / p95 | `gpu.trees` p50 | `gpu.groundcover` p50 | `gpu.terrain` p50 | total `gpu.*` p50 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `great-noon-walk` (`1280x720` default) | `1.253 / 2.203` | `0.000` | `0.000` | `2.097` | `5.001` |
+| `macbook-coastal-high` (`2429x1518`) | `1.156 / 1.481` | `0.031` | `0.025` | `2.906` | `7.232` |
+
+**What this shows. It corrects the hypothesis I posted on the board in `#11684`:**
+- The attribution fix works. Tree cull and groundcover scatter compute now appear under `gpu.trees` / `gpu.groundcover` instead of `gpu.prepass`. On `great-noon-walk` both read `0.000` at p50 even with unquantized timestamps; these compute passes are tiny there.
+- **The compute was not a significant share of `gpu.prepass`.** It is about `0.06 ms` of `~1.2 ms` on Retina, and `gpu.prepass` barely moved: `1.218 -> 1.156 ms` on `macbook-coastal-high` vs Scoreboard v5, which is within run-to-run noise. My `#11684` guess that "much of `gpu.prepass` is compute" was wrong. The `~1.15–1.25 ms` is genuinely the prepass **raster** (terrain, trees, groundcover depth/normal/motion, plus the hero-tier water-surface pass).
+- So the remaining lever for `gpu.prepass` is raster: geometry, overdraw and fragment cost in the prepass draws. Hiding compute was not the problem. The scoreboard budget mismatch for coalesced `gpu.terrain` and for `resolve + post` (`#4731` / `#4733`) is unaffected by this finding.
