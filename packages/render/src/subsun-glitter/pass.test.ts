@@ -87,6 +87,9 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(src).not.toMatch(/\bmeta\s*:/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
+      expect(src).toContain('@interpolate(flat) subDir');
+      expect(src).toContain('frame.viewport.z');
       const matches = src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g);
       let checked = 0;
       for (const m of matches) {
@@ -359,5 +362,41 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       expect(pass.usingF16).toBe(false);
       expect(destroyed).toContain('subsun-glitter.uniforms');
     }
+  });
+
+  it('guards missing standalone encoder/colorView before queue.writeBuffer', async () => {
+    const ring = debugRing();
+    const { device } = makeMockDevice(true);
+    const pass = createSubsunGlitterPass();
+    pass.setDebugOverride({ sunDir: [0.76, 0.0, 0.65], sunVisible: 1.0, skyLight: 1.0 });
+    await pass.init(device, ring);
+
+    const baseCtx: HifiFrameContext = {
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: { label: 'color' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: { label: 'frame' } as unknown as GPUBuffer,
+      width: 1920,
+      height: 1080,
+      timeS: 51.0,
+      dtS: 0.016,
+      quality: 'high',
+      origin: { absS: 1200, u: 0, h: 1200 },
+      ring,
+      view: makeView({ yaw: 0, pitch: -0.7, h: 1200, timeS: 51.0 }),
+    };
+
+    pass.encode(baseCtx);
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+    });
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
+    expect(pass.getStats().drawCalls).toBe(0);
+    expect(device.queue.writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
   });
 });

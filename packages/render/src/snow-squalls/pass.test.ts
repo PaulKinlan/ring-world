@@ -417,4 +417,37 @@ describe('snow-squalls pass & placement', () => {
     console.info(`cpu.snow-squalls warm packSnowSquallsInto = ${perFrameMs.toFixed(4)} ms/frame`);
     expect(perFrameMs).toBeLessThan(0.5);
   });
+
+  it('guards missing standalone encoder or colorView before writeBuffer and supports sync createRenderPipeline', async () => {
+    const gpu = createFakeGpu();
+    const deviceWithoutAsync = {
+      ...gpu.device,
+      createRenderPipelineAsync: undefined,
+    } as unknown as GPUDevice;
+    const ring = makeRing('glacial-icecap-v1');
+    const pass = createSnowSquallsPass({ heightSampler: glacialRidgeSampler });
+    await pass.init(deviceWithoutAsync, ring);
+
+    const view = makeView();
+    const missingPassCtx = {
+      ...gpu.makeCtx(ring, view, { shared: 'depthless' }),
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext;
+    pass.encode(missingPassCtx);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(gpu.writes.length).toBe(0);
+
+    const missingColorCtx = {
+      ...gpu.makeCtx(ring, view, { shared: 'none' }),
+      colorView: undefined as unknown as GPUTextureView,
+    } as unknown as HifiFrameContext;
+    pass.encode(missingColorCtx);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(gpu.writes.length).toBe(0);
+
+    pass.destroy();
+    pass.encode(gpu.makeCtx(ring, view));
+    expect(pass.lastSkipReason).toBe('uninitialized');
+  });
 });
