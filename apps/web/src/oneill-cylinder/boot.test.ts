@@ -87,6 +87,9 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
       'island-three-banded',
     );
     expect(resolveInitialCylinderSelection('?cylinder=OPEN')).toBe('open');
+    expect(resolveInitialCylinderSelection('?flags=oneill-cylinder&cylinder=topopolis')).toBe(
+      'topopolis',
+    );
     expect(resolveInitialCylinderSelection('?cylinder=unknown')).toBe('rama');
   });
 

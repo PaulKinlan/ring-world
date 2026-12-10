@@ -550,6 +550,7 @@ export function resolveInitialCylinderSelection(search: string | undefined): Cyl
       return Number.isFinite(bands) && bands >= 2 ? 'island-three-banded' : 'island-three';
     }
     if (raw === 'rama') return 'rama';
+    if (raw === 'topopolis') return 'topopolis';
     if (raw === 'open') return 'open';
     const bands = Number(params.get('bands'));
     if (Number.isFinite(bands) && bands >= 2) return 'island-three-banded';
@@ -575,6 +576,10 @@ function axialCameraPose(sel: CylinderSelection): {
 } {
   if (sel === 'rama') {
     return { u: 0, h: 4_800, look: [Math.PI / 2, 0.06] };
+  }
+  if (sel === 'topopolis') {
+    // Mid-height over the central river lanes, looking down the +u axis toward the far barrier.
+    return { u: 0, h: 20_000, look: [Math.PI / 2, 0.08] };
   }
   if (sel === 'island-three-banded') {
     // Center in Land Strip 0 (sNorm = 1/12) looking down the +u axis slightly upward so the
@@ -854,6 +859,11 @@ export function attachOneillCylinder(
         ONEILL_CYLINDER_PRESETS['island-three'].summary,
       ],
       ['rama', ONEILL_CYLINDER_PRESETS.rama.label, ONEILL_CYLINDER_PRESETS.rama.summary],
+      [
+        'topopolis',
+        ONEILL_CYLINDER_PRESETS.topopolis.label,
+        ONEILL_CYLINDER_PRESETS.topopolis.summary,
+      ],
       ['open', 'Open Ring', 'Restore the original open ring with rim walls'],
     ];
 

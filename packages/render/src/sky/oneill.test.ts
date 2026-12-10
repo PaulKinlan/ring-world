@@ -35,6 +35,22 @@ describe('render/sky O’Neill cylinder end-cap geometry & presets (#2219)', () 
     expect(isCappedCylinder({ ends: 'caps' })).toBe(true);
   });
 
+  it('offers the topopolis preset on closed ends with its own generator, also when banded', () => {
+    const topopolis = ONEILL_CYLINDER_PRESETS.topopolis;
+    expect(topopolis.ends).toBe('caps');
+    expect(topopolis.generator).toBe('topopolis-v1');
+    expect(topopolis.circumferenceM % CYLINDER_CIRC_QUANTUM_M).toBe(0);
+    expect(topopolis.circumferenceM).toBeCloseTo(2 * Math.PI * topopolis.radiusM, -4);
+
+    const spec = buildOneillCylinderRingSpec(baseRing, 'topopolis');
+    expect(spec.generator).toBe('topopolis-v1');
+    expect(spec.radiusM).toBe(topopolis.radiusM);
+    // A band count does not turn a topopolis into a banded habitat.
+    expect(buildOneillCylinderRingSpec(baseRing, 'topopolis', { bands: 6 }).generator).toBe(
+      'topopolis-v1',
+    );
+  });
+
   it('exposes physically valid Island Three and Rama reference presets', () => {
     const islandThree = ONEILL_CYLINDER_PRESETS['island-three'];
     expect(islandThree.radiusM).toBe(3_200);
