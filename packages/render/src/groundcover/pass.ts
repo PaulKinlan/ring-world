@@ -726,6 +726,9 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   readonly #paramsF32 = new Float32Array(this.#paramsBuf);
   readonly #paramsI32 = new Int32Array(this.#paramsBuf);
   readonly #paramsU32 = new Uint32Array(this.#paramsBuf);
+  readonly #lastUploadedParamsU32 = new Uint32Array(PARAMS_BYTES / 4);
+  #hasUploadedParams = false;
+  #lastParamsUploadedBytes = 0;
   readonly #resetLowArgs = new Uint32Array(5);
   readonly #resetHighArgs = new Uint32Array(5);
   readonly #resetRockLowArgs = new Uint32Array(5);
@@ -893,6 +896,16 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     return this.#usingF16;
   }
 
+  /** Mirror of `usingF16` matching other core render passes' diagnostic interface. */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Byte count uploaded to the groundcover params uniform buffer on the most recent scatter dispatch (`0` when deduplicated). */
+  get lastParamsUploadedBytes(): number {
+    return this.#lastParamsUploadedBytes;
+  }
+
   /** Number of asynchronous GPU pipeline compilations currently in flight for this pass. */
   get pendingSpecializedPipelineCount(): number {
     return this.#pendingPipelines;
@@ -1020,6 +1033,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     if (this.#device) this.#destroyGpuResources();
     const gen = ++this.#initGen;
     this.#pendingPipelines = 1;
+    this.#hasUploadedParams = false;
+    this.#lastParamsUploadedBytes = 0;
     try {
       this.#device = device;
       this.#ring = ring;
@@ -1167,17 +1182,9 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         label: 'groundcover cull',
         code: `${FRAME_UNIFORMS_WGSL}\n${scatterWgsl}`,
       });
-      const renderModule = device.createShaderModule({
-        label: hasF16 ? 'groundcover render.f16' : 'groundcover render',
-        code: hasF16 ? GROUNDCOVER_SHADER_F16_WGSL : GROUNDCOVER_SHADER_WGSL,
-      });
       const prepassModule = device.createShaderModule({
         label: 'groundcover prepass',
         code: buildGroundCoverPrepassShaderWgsl(),
-      });
-      const rockRenderModule = device.createShaderModule({
-        label: hasF16 ? 'groundcover rock render.f16' : 'groundcover rock render',
-        code: hasF16 ? GROUNDCOVER_ROCK_SHADER_F16_WGSL : GROUNDCOVER_ROCK_SHADER_WGSL,
       });
       const rockPrepassModule = device.createShaderModule({
         label: 'groundcover rock prepass',
@@ -1202,26 +1209,18 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       const rockPrepassLayout = device.createPipelineLayout({
         bindGroupLayouts: [this.#rockRenderLayout],
       });
-      const vertexState: GPUVertexState = {
-        module: renderModule,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: BLADE_VERTEX_STRIDE_BYTES,
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-          },
-        ],
-      };
-      const rockVertexState: GPUVertexState = {
-        module: rockRenderModule,
-        entryPoint: 'vsRock',
-        buffers: [
-          {
-            arrayStride: ROCK_VERTEX_STRIDE_BYTES,
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-          },
-        ],
-      };
+      const bladeVertexBuffers: GPUVertexBufferLayout[] = [
+        {
+          arrayStride: BLADE_VERTEX_STRIDE_BYTES,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+        },
+      ];
+      const rockVertexBuffers: GPUVertexBufferLayout[] = [
+        {
+          arrayStride: ROCK_VERTEX_STRIDE_BYTES,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+        },
+      ];
       const primitiveState: GPUPrimitiveState = {
         topology: 'triangle-list',
         cullMode: 'none',
@@ -1233,56 +1232,118 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         frontFace: 'cw',
       };
 
-      const [
-        computePipeline,
-        renderPipeline,
-        renderPipelineEqual,
-        prepassPipeline,
-        rockRenderPipeline,
-        rockRenderPipelineEqual,
-        rockPrepassPipeline,
-      ] = await Promise.all([
+      const buildLitPipelines = (useF16: boolean) => {
+        const renderModule = device.createShaderModule({
+          label: useF16 ? 'groundcover render.f16' : 'groundcover render',
+          code: useF16 ? GROUNDCOVER_SHADER_F16_WGSL : GROUNDCOVER_SHADER_WGSL,
+        });
+        const rockRenderModule = device.createShaderModule({
+          label: useF16 ? 'groundcover rock render.f16' : 'groundcover rock render',
+          code: useF16 ? GROUNDCOVER_ROCK_SHADER_F16_WGSL : GROUNDCOVER_ROCK_SHADER_WGSL,
+        });
+        const vertexState: GPUVertexState = {
+          module: renderModule,
+          entryPoint: 'vs',
+          buffers: bladeVertexBuffers,
+        };
+        const rockVertexState: GPUVertexState = {
+          module: rockRenderModule,
+          entryPoint: 'vsRock',
+          buffers: rockVertexBuffers,
+        };
+        return Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'groundcover render',
+            layout: renderLayout,
+            vertex: vertexState,
+            fragment: {
+              module: renderModule,
+              entryPoint: 'fs',
+              targets: [{ format: 'rgba16float' }],
+            },
+            primitive: primitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: true,
+              depthCompare: 'greater',
+            },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'groundcover.equal',
+            layout: renderLayout,
+            vertex: vertexState,
+            fragment: {
+              module: renderModule,
+              entryPoint: 'fs',
+              targets: [{ format: 'rgba16float' }],
+            },
+            primitive: primitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: false,
+              depthCompare: 'equal',
+            },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'groundcover rock render',
+            layout: rockRenderLayout,
+            vertex: rockVertexState,
+            fragment: {
+              module: rockRenderModule,
+              entryPoint: 'fsRock',
+              targets: [{ format: 'rgba16float' }],
+            },
+            primitive: rockPrimitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: true,
+              depthCompare: 'greater',
+            },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'groundcover rock.equal',
+            layout: rockRenderLayout,
+            vertex: rockVertexState,
+            fragment: {
+              module: rockRenderModule,
+              entryPoint: 'fsRock',
+              targets: [{ format: 'rgba16float' }],
+            },
+            primitive: rockPrimitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: false,
+              depthCompare: 'equal',
+            },
+          }),
+        ]);
+      };
+
+      const compileLitPipelines = async (): Promise<{
+        usedF16: boolean;
+        pipelines: Awaited<ReturnType<typeof buildLitPipelines>>;
+      }> => {
+        if (!hasF16) {
+          return { usedF16: false, pipelines: await buildLitPipelines(false) };
+        }
+        try {
+          return { usedF16: true, pipelines: await buildLitPipelines(true) };
+        } catch (err) {
+          if (gen !== this.#initGen) throw err;
+          return { usedF16: false, pipelines: await buildLitPipelines(false) };
+        }
+      };
+
+      const [computePipeline, prepassPipeline, rockPrepassPipeline, litRes] = await Promise.all([
         device.createComputePipelineAsync({
           label: 'groundcover cull',
           layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
           compute: { module: computeModule, entryPoint: 'cs' },
         }),
         device.createRenderPipelineAsync({
-          label: 'groundcover render',
-          layout: renderLayout,
-          vertex: vertexState,
-          fragment: {
-            module: renderModule,
-            entryPoint: 'fs',
-            targets: [{ format: 'rgba16float' }],
-          },
-          primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
-        }),
-        device.createRenderPipelineAsync({
-          label: 'groundcover.equal',
-          layout: renderLayout,
-          vertex: vertexState,
-          fragment: {
-            module: renderModule,
-            entryPoint: 'fs',
-            targets: [{ format: 'rgba16float' }],
-          },
-          primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: false,
-            depthCompare: 'equal',
-          },
-        }),
-        device.createRenderPipelineAsync({
           label: 'groundcover.prepass',
           layout: prepassLayout,
-          vertex: { ...vertexState, module: prepassModule, entryPoint: 'vsPrepass' },
+          vertex: { module: prepassModule, entryPoint: 'vsPrepass', buffers: bladeVertexBuffers },
           fragment: {
             module: prepassModule,
             entryPoint: 'fsPrepass',
@@ -1299,41 +1360,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           },
         }),
         device.createRenderPipelineAsync({
-          label: 'groundcover rock render',
-          layout: rockRenderLayout,
-          vertex: rockVertexState,
-          fragment: {
-            module: rockRenderModule,
-            entryPoint: 'fsRock',
-            targets: [{ format: 'rgba16float' }],
-          },
-          primitive: rockPrimitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
-        }),
-        device.createRenderPipelineAsync({
-          label: 'groundcover rock.equal',
-          layout: rockRenderLayout,
-          vertex: rockVertexState,
-          fragment: {
-            module: rockRenderModule,
-            entryPoint: 'fsRock',
-            targets: [{ format: 'rgba16float' }],
-          },
-          primitive: rockPrimitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: false,
-            depthCompare: 'equal',
-          },
-        }),
-        device.createRenderPipelineAsync({
           label: 'groundcover rock.prepass',
           layout: rockPrepassLayout,
-          vertex: { ...rockVertexState, module: rockPrepassModule, entryPoint: 'vsRockPrepass' },
+          vertex: {
+            module: rockPrepassModule,
+            entryPoint: 'vsRockPrepass',
+            buffers: rockVertexBuffers,
+          },
           fragment: {
             module: rockPrepassModule,
             entryPoint: 'fsRockPrepass',
@@ -1349,9 +1382,12 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
             depthCompare: 'greater',
           },
         }),
+        compileLitPipelines(),
       ]);
 
       if (gen !== this.#initGen) return;
+      const [renderPipeline, renderPipelineEqual, rockRenderPipeline, rockRenderPipelineEqual] =
+        litRes.pipelines;
       this.#computePipeline = computePipeline;
       this.#renderPipeline = renderPipeline;
       this.#renderPipelineEqual = renderPipelineEqual;
@@ -1359,7 +1395,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#rockRenderPipeline = rockRenderPipeline;
       this.#rockRenderPipelineEqual = rockRenderPipelineEqual;
       this.#rockPrepassPipeline = rockPrepassPipeline;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = litRes.usedF16;
     } catch (err) {
       if (gen === this.#initGen) this.#destroyGpuResources();
       throw err;
@@ -1750,7 +1786,23 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     f32[PARAMS_OFF_CAM_FWD + 2] = MAX_CLUMP_INSTANCES;
     f32[PARAMS_OFF_CAM_FWD + 3] = grid.coneCos;
 
-    device.queue.writeBuffer(paramsBuffer, 0, this.#paramsBuf, 0, PARAMS_BYTES);
+    let paramsUnchanged = this.#hasUploadedParams;
+    if (paramsUnchanged) {
+      for (let i = 0; i < this.#paramsU32.length; i++) {
+        if (this.#paramsU32[i] !== this.#lastUploadedParamsU32[i]) {
+          paramsUnchanged = false;
+          break;
+        }
+      }
+    }
+    if (paramsUnchanged) {
+      this.#lastParamsUploadedBytes = 0;
+    } else {
+      this.#lastUploadedParamsU32.set(this.#paramsU32);
+      this.#hasUploadedParams = true;
+      this.#lastParamsUploadedBytes = PARAMS_BYTES;
+      device.queue.writeBuffer(paramsBuffer, 0, this.#paramsBuf, 0, PARAMS_BYTES);
+    }
     // Queue writes execute before command buffer submission, resetting instanceCount = 0 with zero blit pass.
     device.queue.writeBuffer(
       indirectBuffer,
@@ -1821,6 +1873,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#rockRenderPipelineEqual = null;
     this.#rockPrepassPipeline = null;
     this.#usingF16 = false;
+    this.#hasUploadedParams = false;
+    this.#lastParamsUploadedBytes = 0;
     this.#hasPrevWind = false;
     this.#preparedFrameSeq = -1;
     this.#preparedHasDraw = false;

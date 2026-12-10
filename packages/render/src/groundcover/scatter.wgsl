@@ -672,7 +672,12 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   }
 
   // 3. Subtle floating sunlit pollen & spore flecks in warm daylight (< 22 m).
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let rawSunVis = frame.sunDir.w;
+  let sunVis = select(
+    select(0.0, 1.0, rawSunVis > 1.0),
+    rawSunVis,
+    rawSunVis >= 0.0 && rawSunVis <= 1.0,
+  );
   if (
     pollenDraw < 0.0055 &&
     sunVis > 0.15 &&

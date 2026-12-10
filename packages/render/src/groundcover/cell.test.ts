@@ -299,10 +299,27 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
     expect(groundCoverOneillBandPairCount({ ...defaultedOptionB, bands: 6 })).toBe(3);
     expect(groundCoverOneillBandPairCount({ ...defaultedOptionB, bands: 3 })).toBe(3);
     expect(groundCoverOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(
+      groundCoverOneillBandPairCount({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' Oneill-Banded-V1 ',
+      }),
+    ).toBe(3);
 
     expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 16, s: 0 })).toBe(false);
     expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 64, s: 0 })).toBe(true);
     expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 384, s: 0 })).toBe(true);
+    // Exact float64 multiple of tilesPerRing (320) whose ts0 * 64 overflows to Infinity.
+    const hugeExactMultiple = 5 * 2 ** 1018;
+    expect(Number.isFinite(hugeExactMultiple)).toBe(true);
+    expect(Number.isFinite(hugeExactMultiple * TILE_BASE_M)).toBe(false);
+    expect(
+      isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: hugeExactMultiple, s: 4_096 }),
+    ).toBe(true);
+    expect(
+      isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: hugeExactMultiple, s: 1_024 }),
+    ).toBe(false);
     expect(isGroundCoverPosInOneillWindow(optionA, { ts0: 64, s: 0 })).toBe(false);
   });
 });
