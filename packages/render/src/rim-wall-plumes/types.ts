@@ -1,8 +1,8 @@
 // Pure types, constants, vacuum honesty & O'Neill Option B Land-Strip condensation helpers
 // for M4/M6 Rim-Wall Orographic Condensation Plumes & End-Cap Vapor Cascades
 // (`?flags=rim-wall-plumes`, verified-unused order 313 = PASS_ORDER.clouds + 3).
-import { floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating M4/M6 rim-wall orographic plumes & end-cap vapor cascades (`?flags=rim-wall-plumes`). */
 export const RIM_WALL_PLUMES_FLAG = 'rim-wall-plumes';
@@ -85,6 +85,8 @@ export interface RimWallPlumesPassStats {
   lastCoalesced: boolean;
   lastSkipReason: RimWallPlumesSkipReason;
   usingF16: boolean;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Allocates reusable zero-GC scratch state for `packRimWallPlumesInto()`. */
@@ -106,16 +108,59 @@ export function createRimWallPlumesPackResult(): RimWallPlumesPackResult {
   };
 }
 
+/**
+ * Overflow-safe modular `absS` wrap in `[0, circumferenceM)` reducing `ts0` modulo tiles-per-ring
+ * before multiplying by `TILE_BASE_M`, preventing float64 precision loss / `Infinity` at huge `ts0`.
+ */
+export function wrapRimWallPlumesAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) {
+    return Number.isFinite(s) ? s : 0;
+  }
+  const safeS = Number.isFinite(s) ? floorMod(s, circumferenceM) : 0;
+  const tilesPerWrap = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(ts0) || !(tilesPerWrap > 0) || !Number.isFinite(tilesPerWrap)) {
+    return safeS;
+  }
+  const wrappedTiles = floorMod(ts0, tilesPerWrap);
+  return floorMod(wrappedTiles * TILE_BASE_M + safeS, circumferenceM);
+}
+
+/**
+ * Resolves O'Neill Option B alternating `(land + window)` strip pair count, normalizing even `6`,
+ * odd `3`, and defaulted `oneill-banded-v1` (omitted or non-finite `bands` -> `3` pairs) while
+ * keeping explicit Option A (`bands <= 1`) and open rings at `0`.
+ */
+export function rimWallPlumesBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const bandsMissingOrNonFinite =
+    rawBands === undefined ||
+    rawBands === null ||
+    (typeof rawBands === 'number' && !Number.isFinite(rawBands));
+  const genRaw = 'generator' in ring ? ring.generator : undefined;
+  const isBandedGen =
+    typeof genRaw === 'string' && genRaw.trim().toLowerCase() === 'oneill-banded-v1';
+  return bandsMissingOrNonFinite && isBandedGen ? 3 : 0;
+}
+
 /** Classifies habitat geometry (`open-ring`, `oneill-option-a`, or `oneill-option-b`). */
 export function resolveRimWallPlumesHabitatMode(
   ring:
     | Pick<RingSpec, 'ends' | 'bands'>
-    | { readonly ends?: unknown; readonly bands?: unknown }
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
     | null
     | undefined,
 ): RimWallPlumesHabitatMode {
   if (!isCappedCylinder(ring)) return 'open-ring';
-  return windowBandPairCount(ring) > 0 ? 'oneill-option-b' : 'oneill-option-a';
+  return rimWallPlumesBandPairCount(ring) > 0 ? 'oneill-option-b' : 'oneill-option-a';
 }
 
 /** Resolves exterior atmospheric density for vacuum honesty (`<= 0.05` -> 0-draw skip). */
@@ -144,28 +189,36 @@ export function isRimWallPlumesVacuum(
 
 /**
  * Checks whether circumferential coordinate `absS` (plus `halfSpanM` margin) falls on an
- * O'Neill Option B glass window strip (normalizing even `6` & odd `3` bands -> `3L+3W`).
+ * O'Neill Option B glass window strip (normalizing even `6`, odd `3`, and defaulted
+ * `oneill-banded-v1` -> `3L+3W`).
  * Ensures end-cap vapor cascades condense strictly over humid Land Strips, never on glass bays.
  */
 export function isRimWallPlumeInOneillWindow(
   ring:
     | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>
-    | { readonly ends?: unknown; readonly bands?: unknown; readonly circumferenceM?: number }
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly generator?: unknown;
+        readonly circumferenceM?: number;
+      }
     | null
     | undefined,
   absS: number,
   halfSpanM = 350,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const pairs = rimWallPlumesBandPairCount(ring);
+  if (!ring || pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
   const safeS = Number.isFinite(absS) ? absS : 0;
   const safeSpan = Number.isFinite(halfSpanM) && halfSpanM > 0 ? halfSpanM : 0;
   const sNorm = floorMod(safeS / circ, 1);
   const margin = WINDOW_STRIP_MARGIN + Math.min(0.06, safeSpan / circ);
+  const inWindow = (uNorm: number): boolean => floorMod(floorMod(uNorm, 1) * pairs, 1) >= 0.5;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    inWindow(sNorm) ||
+    inWindow(floorMod(sNorm - margin, 1)) ||
+    inWindow(floorMod(sNorm + margin, 1))
   );
 }
