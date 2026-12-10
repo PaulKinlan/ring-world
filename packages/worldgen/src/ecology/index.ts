@@ -43,6 +43,19 @@ export {
   type EcologyLayoutOptions,
 } from './layout.ts';
 export {
+  classifySeasonQuarter,
+  createEcologyMigrationFlow,
+  type EcologyMigrationFlow,
+  evalDynamicCellSuitability,
+  isOneillOptionBWindowS,
+  type ListMigrationCorridorsOptions,
+  listActiveMigrationCorridors,
+  type MigrationCorridor,
+  type SampleMigrationFlowOptions,
+  type SeasonQuarter,
+  sampleMigrationFlowInto,
+} from './migration.ts';
+export {
   createSeasonForcing,
   deriveSeasonCycle,
   evalSeasonForcing,
