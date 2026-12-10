@@ -274,11 +274,15 @@ describe('arch-lens triangulation model (#2330)', () => {
     };
     expect(loadArchLensPrefs(polluted)).toEqual({ selectedTargetId: 'auto' });
 
+    // Real evaluateArchLens CPU budget is <= 0.1 ms/frame; AGENTS.md Rule-9 10x cap = 1.0 ms.
     const budget = await measureBudget(
       () => {
         evaluateArchLens(spec, nearStart, [0.2, 0.4], 1200, 'auto');
       },
       { rounds: 5, warmups: 1 },
+    );
+    console.info(
+      `[arch-lens] evaluateArchLens raw=${budget.ms.toFixed(4)}ms norm=${budget.normalisedMs.toFixed(4)}ms factor=${budget.runnerFactor.toFixed(2)}`,
     );
     expect(budget.normalisedMs).toBeLessThan(1);
   });
