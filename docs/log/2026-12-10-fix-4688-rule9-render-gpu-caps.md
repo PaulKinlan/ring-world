@@ -35,5 +35,21 @@ A full audit of all `packages/render/src/**/*.browser.test.ts` GPU `timestamp-qu
 - `node tools/check/src/cli.ts`: **17/17 repo checks PASS**
 - Automated scan across all `packages/render/src/**/*.browser.test.ts`: **0 remaining GPU `p50` assertions `< 1.0 ms`**; **0 `#8544` IP hits**; **0 overlap with open PRs**
 
-### Real Apple Metal 3 GPU Verification (`[gpu-lock]` pending)
-- Pending `[gpu-lock]` turn for full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (which executes the full `@arcward/render` Chromium WebGPU suite including all 42 updated `.browser.test.ts` files).
+### Real Apple Metal 3 GPU Verification (`apple · metal-3`, `shader-f16`, `0` WebGPU errors)
+- Merged latest `origin/main` (`e0eb3e22f`) cleanly (`0` conflicts, `0` `.browser.test.ts` edits beyond Part-1 PASS `569c4ce64`).
+- Targeted 10-file real Metal 3 check (`vitest run --root packages/render --project chromium-isolated`): **`10/10` files, `24/24` tests PASS in `2.40 s`**:
+  - `lagoon-manta`: `p50=0.2220 ms`, `p95=0.3950 ms` (cap `2.0 ms`)
+  - `warp-streaks`: `p50=0.0744 ms`, `p95=0.1124 ms` (cap `1.2 ms`)
+  - `landing-beacons`: `p50=0.0324 ms`, `p95=0.1498 ms` (cap `1.5 ms`)
+  - `rim-spires`: `p50=0.2577 ms`, `p95=0.5262 ms` (cap `2.0 ms`)
+  - `starship-docks`: `p50=0.1334 ms`, `p95=0.1708 ms` (cap `2.0 ms`)
+  - `rim-aurora`: `p50=0.4038 ms`, `p95=0.4330 ms` (cap `5.0 ms`)
+  - `rim-lightning`: `p50=0.2047 ms`, `p95=0.2047 ms` (cap `2.5 ms`)
+  - `valley-inversion`: `p50=0.2851 ms`, `p95=0.6465 ms` (cap `1.5 ms`)
+  - `halo-sundogs`: `p50=0.2175 ms`, `p95=0.5810 ms` (cap `2.0 ms`)
+  - `lagoon-turtles`: `p50=0.1114 ms`, `p95=0.1137 ms` (cap `1.5 ms`)
+- Full uncached `pnpm check` (`pnpm install --frozen-lockfile --prefer-offline`) on merge commit **`b5d69fa20`** (identical `.browser.test.ts` files to final pushed SHA):
+  - **`pnpm check passed on b5d69fa20 in 35 s`**
+  - `repo checks`: **`17/17` passed in `3.7 s`**
+  - `typecheck, lint, Node tests, and build (affected)`: **passed in `14.9 s`** (`@arcward/render:lint` `1,136` files clean; `@arcward/render:test:node` **`294/294` files / `2,057/2,057` tests**; `@arcward/web:test:node` **`263/263` files / `1,503/1,503` tests**)
+  - `browser tests (@arcward/render)`: **passed in `15.1 s`** (**`177 passed | 1 skipped (178)` files / `526 passed | 1 skipped (527)` tests in `14.18 s`**, `0` skips across all 42 updated `.browser.test.ts` files)
