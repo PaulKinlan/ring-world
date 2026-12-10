@@ -212,6 +212,7 @@ describe('ThermalEaglesPass (WebGPU, ?flags=thermal-eagles)', () => {
     const frozenA = (await captureFrame(r)).rgba;
     view.set({ timeS: 26.0 }, true);
     const frozenB = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(30);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
     expect(fatalErrors).toEqual([]);
@@ -268,11 +269,22 @@ describe('ThermalEaglesPass (WebGPU, ?flags=thermal-eagles)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
 
-    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws
+    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws (explicit bands=6 and defaulted oneill-banded-v1)
     view.set({ s: windowCenterS }, true);
     await captureFrame(r);
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-thermals');
+
+    const defaultBanded: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultBanded);
+    await captureFrame(r);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-thermals');
+    r.setRing(cyl);
 
     // 3. Night / low sun (< 0.08 rad) -> strictly 0 draws
     view.set({ s: landCenterS }, true);
