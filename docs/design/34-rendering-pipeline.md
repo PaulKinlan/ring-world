@@ -176,6 +176,17 @@ screen-space reflection already doubles the far shore.
 | Surfaces | 2 layers per pixel, 1K detail maps | 4 layers, 2K detail maps |
 | Ground cover | Plant tasks' low setting | High setting |
 
+### Big screens: a pixel budget for the internal size
+
+The internal resolution is a fraction of the output, and the output follows the screen
+(device pixel ratio up to 2 on `high`, 1.5 on `low`). So that a Retina, 4K or 5K screen
+does not draw several times what a tier is budgeted for, each tier has an internal pixel
+budget: its designed output at its highest internal scale (hero 3.69 MP, laptop 1.17 MP).
+On a larger output the internal scale is multiplied down so the highest scale lands on the
+budget, never under 0.5 per axis; the output stays native and the temporal resolve upscales
+further (`resolveInternalSize`, `packages/render/src/frame/hifi-hooks.ts`; decision
+`2026-12-10-internal-pixel-budget`; `?flags=no-internal-pixel-cap` turns it off).
+
 ### When a tier is too heavy for the machine
 
 Dynamic resolution only moves inside a tier's limits, and a device with a mouse or trackpad

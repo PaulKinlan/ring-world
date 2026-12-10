@@ -21,6 +21,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { applyJitter, buildPrevViewProj, mat4, transform, viewProjection } from './camera.ts';
 import {
   clampInternalScale,
+  INTERNAL_SCALE_FLOOR,
+  internalPixelBudget,
+  pixelBudgetFactor,
   resolveInternalSize,
   sortPassesInOrder,
   TELEPORT_RESET_M,
@@ -357,6 +360,46 @@ describe('M1.5 pass order and frame hooks', () => {
 
     resolveInternalSize(1920, 1080, 'laptop', { internalScale: () => 0.7 }, 16.67, 8192, out);
     expect([...out]).toEqual([1344, 756]);
+  });
+
+  it('holds a tier to its internal pixel budget on big screens and leaves designed sizes alone (#4572)', () => {
+    const out = new Int32Array(2);
+    const px = (): number => (out[0] as number) * (out[1] as number);
+    const top = { internalScale: (q: 'laptop' | 'hero') => (q === 'hero' ? 1 : 0.75) };
+    const bottom = { internalScale: (q: 'laptop' | 'hero') => (q === 'hero' ? 0.75 : 0.6) };
+
+    expect(internalPixelBudget('hero')).toBe(2560 * 1440);
+    expect(internalPixelBudget('laptop')).toBe(1440 * 810);
+    // The designed outputs, and anything smaller, are untouched.
+    expect(pixelBudgetFactor('hero', 2560, 1440)).toBe(1);
+    expect(pixelBudgetFactor('hero', 1920, 1080)).toBe(1);
+    expect(pixelBudgetFactor('laptop', 1920, 1080)).toBe(1);
+    expect(pixelBudgetFactor('hero', Number.NaN, 0)).toBe(1);
+    resolveInternalSize(2560, 1440, 'hero', top, 16.67, 8192, out);
+    expect([...out]).toEqual([2560, 1440]);
+
+    // MacBook Air, High: 2880x1800 output, internal at most the hero budget (was 5.18 MP).
+    resolveInternalSize(2880, 1800, 'hero', top, 16.67, 8192, out);
+    expect(px()).toBeLessThanOrEqual(2560 * 1440 * 1.01);
+    expect(px()).toBeGreaterThan(2560 * 1440 * 0.98);
+    expect((out[0] as number) / (out[1] as number)).toBeCloseTo(1.6, 2);
+    // Dynamic resolution keeps its range below the budget (was 2.92 MP at the floor).
+    resolveInternalSize(2880, 1800, 'hero', bottom, 16.67, 8192, out);
+    expect(px()).toBeLessThan(2560 * 1440 * 0.75 * 0.75 * 1.01);
+
+    // MacBook Air, Low: 2160x1350 output.
+    resolveInternalSize(2160, 1350, 'laptop', top, 16.67, 8192, out);
+    expect(px()).toBeLessThanOrEqual(1440 * 810 * 1.01);
+
+    // 5K, High: the budget asks for 0.5 per axis, which is also the floor at every scale.
+    resolveInternalSize(5120, 2880, 'hero', top, 16.67, 8192, out);
+    expect([...out]).toEqual([2560, 1440]);
+    resolveInternalSize(5120, 2880, 'hero', bottom, 16.67, 8192, out);
+    expect([...out]).toEqual([5120 * INTERNAL_SCALE_FLOOR, 2880 * INTERNAL_SCALE_FLOOR]);
+
+    // Switched off: the tier's own limits only.
+    resolveInternalSize(5120, 2880, 'hero', bottom, 16.67, 8192, out, false);
+    expect([...out]).toEqual([3840, 2160]);
   });
 
   it('applies jitter to viewProj while keeping prevViewProj unjittered with folded float64 motion', () => {
