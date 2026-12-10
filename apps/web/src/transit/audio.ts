@@ -170,21 +170,37 @@ function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): 
 export function createTransitAudioBridge(
   opts: CreateTransitAudioBridgeOptions = {},
 ): TransitAudioBridge {
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
-  const nowFn = opts.nowMs ?? (() => Date.now());
+  const safeOpts: CreateTransitAudioBridgeOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const win =
+    safeOpts.win !== undefined ? safeOpts.win : typeof window !== 'undefined' ? window : null;
+  const nowFn = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
   const enabled =
-    opts.enableAudio ?? (typeof window !== 'undefined' && typeof AudioContext === 'function');
-  const createCtxFn = opts.createAudioContext ?? defaultCreateContext;
+    safeOpts.enableAudio ?? (typeof window !== 'undefined' && typeof AudioContext === 'function');
+  const createCtxFn =
+    typeof safeOpts.createAudioContext === 'function'
+      ? safeOpts.createAudioContext
+      : defaultCreateContext;
 
-  let activeSpec: RingSpec | undefined = opts.spec;
+  let activeSpec: RingSpec | undefined = safeOpts.spec;
   let stopped = false;
   let unlocked = false;
   let firedTunnelForRide = false;
   let lastRiding = false;
   let ownedCtx: BaseAudioContext | null = null;
   let handle: TransitAudioHandle | null = null;
-  let a11y: AudioA11yPreferences = readStoredAudioA11yPreferences(opts.storage);
+  let a11y: AudioA11yPreferences = readStoredAudioA11yPreferences(safeOpts.storage);
+
+  const safeNowMs = (): number => {
+    try {
+      const v = nowFn();
+      return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+    } catch {
+      return 0;
+    }
+  };
 
   const emitCue = (cue: TransitAudioCueEvent): void => {
     if (stopped) return;
@@ -195,7 +211,7 @@ export function createTransitAudioBridge(
       direction: cue.direction,
       pan: cue.pan,
       intensity: cue.intensity,
-      tsMs: nowFn(),
+      tsMs: safeNowMs(),
     });
   };
 
@@ -226,7 +242,10 @@ export function createTransitAudioBridge(
   const ensureHandle = (): TransitAudioHandle | null => {
     if (stopped || !enabled || !unlocked) return null;
     if (handle) return handle;
-    const creator = opts.createAudioHandle ?? startTransitAudio;
+    const creator =
+      typeof safeOpts.createAudioHandle === 'function'
+        ? safeOpts.createAudioHandle
+        : startTransitAudio;
     if (!ownedCtx) {
       try {
         ownedCtx = createCtxFn();
@@ -235,6 +254,7 @@ export function createTransitAudioBridge(
       }
       if (!ownedCtx) return null;
     }
+    if (ownedCtx.state === 'closed') return null;
     resumeContextQuietly(ownedCtx);
     try {
       handle = creator(ownedCtx, {
@@ -251,17 +271,39 @@ export function createTransitAudioBridge(
 
   const pushSnapshot = (h: TransitAudioHandle): void => {
     scratchSnapshot.mono = a11y.monoAudio;
-    h.applySnapshot(scratchSnapshot);
+    try {
+      h.applySnapshot(scratchSnapshot);
+    } catch {
+      // Isolate worklet snapshot throws from live ride updates.
+    }
+  };
+
+  const safeTriggerCue = (
+    h: TransitAudioHandle,
+    kind: TransitAudioCueKind,
+    pan: number,
+    intensity: number,
+    stationKind?: TransitStationAudioKind,
+  ): void => {
+    try {
+      h.triggerCue(kind, pan, intensity, stationKind);
+    } catch {
+      // Isolate cue throws from live ride transitions.
+    }
   };
 
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
       a11y = prefs;
       if (!handle) return;
-      handle.setVolume(masterVolume(prefs));
+      try {
+        handle.setVolume(masterVolume(prefs));
+      } catch {
+        // Isolate setVolume throws on closing audio contexts.
+      }
       if (lastRiding) pushSnapshot(handle);
     },
-    { doc, storage: opts.storage },
+    { doc, storage: safeOpts.storage },
   );
 
   const onGesture = (): void => {
@@ -298,9 +340,9 @@ export function createTransitAudioBridge(
       if (!h) return;
       const pan = directionToPan(direction);
       const stKind = toAudioStationKind(from?.kind);
-      h.triggerCue('departure-chime', pan, 0.9, stKind);
+      safeTriggerCue(h, 'departure-chime', pan, 0.9, stKind);
       if (isRimExpress) {
-        h.triggerCue('rim-express', pan, 0.75, stKind);
+        safeTriggerCue(h, 'rim-express', pan, 0.75, stKind);
       }
     },
     syncRide(input: TransitRideAudioSyncInput): void {
@@ -313,7 +355,8 @@ export function createTransitAudioBridge(
       const airDensity = computeTransitAirDensity(input.spec, altM);
       if (!firedTunnelForRide && altM <= TUNNEL_ALTITUDE_THRESHOLD_M && airDensity > 0.005) {
         firedTunnelForRide = true;
-        h.triggerCue(
+        safeTriggerCue(
+          h,
           'tunnel-entry',
           directionToPan(input.direction),
           0.85,
@@ -363,7 +406,13 @@ export function createTransitAudioBridge(
       scratchSnapshot.airDensity = computeTransitAirDensity(activeSpec, to?.surfacePos?.h ?? 0);
       scratchSnapshot.ride = null;
       pushSnapshot(h);
-      h.triggerCue('arrival-chime', directionToPan(direction), 0.95, toAudioStationKind(to?.kind));
+      safeTriggerCue(
+        h,
+        'arrival-chime',
+        directionToPan(direction),
+        0.95,
+        toAudioStationKind(to?.kind),
+      );
     },
     onAbort(pos: RingPos, spec?: RingSpec): void {
       if (stopped) return;
@@ -381,7 +430,7 @@ export function createTransitAudioBridge(
       if (stopped) return;
       const h = ensureHandle();
       if (!h) return;
-      h.triggerCue('station-beacon', 0, 0.6, toAudioStationKind(station?.kind));
+      safeTriggerCue(h, 'station-beacon', 0, 0.6, toAudioStationKind(station?.kind));
     },
     onRingSwap(nextSpec: RingSpec): void {
       if (stopped) return;
