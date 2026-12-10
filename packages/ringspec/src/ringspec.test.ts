@@ -418,5 +418,32 @@ describe('boundary and non-finite guards (#865)', () => {
         atmosphere: { ...spec.atmosphere, tintRGB: null as never },
       }),
     ).toContain('missing atmosphere tintRGB');
+    expect(
+      specProblems({
+        ...spec,
+        star: { ...spec.star, colorRGB: null as never },
+      }),
+    ).toContain('missing star colorRGB');
+    expect(
+      specProblems({
+        ...spec,
+        atmosphere: { ...spec.atmosphere, tintRGB: [1, 0.5] as never },
+      }),
+    ).toContain('missing atmosphere tintRGB');
+
+    // Tiny positive quantumM must not overflow maxQuantumN to Infinity.
+    const tinyQuantumCirc = quantiseCircumference(1e308, [1e307, 1e308], 1e-308);
+    expect(Number.isFinite(tinyQuantumCirc)).toBe(true);
+    expect(tinyQuantumCirc).toBeGreaterThan(0);
+
+    // Own __proto__ property on an untrusted spec object serializes safely without prototype mutation.
+    const protoSpec = { ...spec } as Record<string, unknown>;
+    Object.defineProperty(protoSpec, '__proto__', {
+      value: { polluted: true },
+      enumerable: true,
+    });
+    const canon = canonicalSpec(protoSpec as unknown as RingSpec);
+    expect(canon).toContain('"__proto__":{"polluted":true}');
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });

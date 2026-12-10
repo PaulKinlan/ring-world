@@ -70,5 +70,21 @@ describe("parametric O'Neill cylinder ringspec & presets (#2219)", () => {
     const second = ringSpecFromName('cyl-test', first.corrected);
     expect(second.corrected).toEqual(first.corrected);
     expect(specFingerprint(second.spec)).toBe(specFingerprint(first.spec));
+
+    // Mixed-case / whitespace generator overrides normalize cleanly to lowercase matching @arcward/address.
+    const upper = ringSpecFromName('cyl-case', {
+      ends: 'caps',
+      bands: 6,
+      generator: '  ONEILL-BANDED-V1  ',
+    });
+    expect(upper.spec.generator).toBe('oneill-banded-v1');
+    expect(upper.corrected.generator).toBe('oneill-banded-v1');
+
+    const upperDefault = ringSpecFromName('amber-hollow', {
+      ...presets.small,
+      generator: '  RING-V1 ',
+    });
+    expect(upperDefault.spec.generator).toBeUndefined();
+    expect(upperDefault.corrected.generator).toBe('ring-v1');
   });
 });

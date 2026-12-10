@@ -5,6 +5,7 @@ import type { RingKey, RingSpec } from '@arcward/core';
 import { fingerprint64 } from '@arcward/rng';
 
 const hex16 = (s: bigint) => BigInt.asUintN(64, s).toString(16).padStart(16, '0');
+const utf8 = new TextEncoder();
 
 function canonicalValue(v: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof v === 'bigint') return hex16(v);
@@ -15,7 +16,7 @@ function canonicalValue(v: unknown, seen = new WeakSet<object>()): unknown {
     seen.add(v);
     try {
       if (Array.isArray(v)) return v.map((item) => canonicalValue(item, seen));
-      const out: Record<string, unknown> = {};
+      const out: Record<string, unknown> = Object.create(null);
       for (const k of Object.keys(v).sort()) {
         out[k] = canonicalValue((v as Record<string, unknown>)[k], seen);
       }
@@ -40,7 +41,7 @@ export function canonicalSpec(spec: RingSpec): string {
 
 /** fingerprint64 of the canonical spec, name included: what the golden tests store. */
 export function specFingerprint(spec: RingSpec): string {
-  return fingerprint64(new TextEncoder().encode(canonicalSpec(spec)));
+  return fingerprint64(utf8.encode(canonicalSpec(spec)));
 }
 
 /**
@@ -57,7 +58,7 @@ export function ringKey(spec: RingSpec): RingKey {
     throw new RangeError(`ringKey: spec.seed must be a bigint, got ${typeof spec.seed}`);
   }
   const { name: _name, ...built } = spec;
-  const h = fingerprint64(new TextEncoder().encode(JSON.stringify(canonicalValue(built))));
+  const h = fingerprint64(utf8.encode(JSON.stringify(canonicalValue(built))));
   return `${spec.gen}:${hex16(spec.seed)}:${h}`;
 }
 
