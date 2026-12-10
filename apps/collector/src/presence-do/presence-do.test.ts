@@ -518,3 +518,271 @@ describe('RegionShardDO Hibernation WebSockets, hideAgents, MP3 cadence & rate k
     expect((await presence.getConstellations()).totalHumans).toBe(0);
   });
 });
+
+describe('Presence DO & Codec hardening (malformed frames, UTF-8 byte caps, bounds, alarms & headers)', () => {
+  it('hardens decodePosePacket/encodePosePacket/clampPoseVelocityEnvelope against non-buffers, offset DataViews, invalid actorKind, and prototype keys', () => {
+    const pkt = makePose({ actorKind: 'human', mode: 'glide', entityId: 7 });
+    const bytes = encodePosePacket(pkt);
+
+    // Offset DataView inside a larger ArrayBuffer decodes cleanly.
+    const padded = new Uint8Array(64);
+    padded.set(bytes, 8);
+    const dv = new DataView(padded.buffer, 8, POSE_PACKET_BYTES);
+    expect(decodePosePacket(dv)?.entityId).toBe(7);
+
+    // Truncated, oversized, null, undefined, and non-buffer objects return null (never throw).
+    expect(decodePosePacket(new Uint8Array(POSE_PACKET_BYTES + 1))).toBeNull();
+    expect(decodePosePacket(new Uint8Array(0))).toBeNull();
+    expect(decodePosePacket(null)).toBeNull();
+    expect(decodePosePacket(undefined)).toBeNull();
+    expect(decodePosePacket({ byteLength: 44 })).toBeNull();
+
+    // Invalid actorKind throws RangeError instead of silently encoding 'human'.
+    expect(() => encodePosePacket({ ...pkt, actorKind: 'spoof' as unknown as 'human' })).toThrow(
+      RangeError,
+    );
+
+    // Prototype-key mode in clampPoseVelocityEnvelope never produces NaN coordinates.
+    const prev = makePose({ sRegionM: 100, uRegionM: 100, h: 10 });
+    const protoNext = makePose({
+      mode: 'constructor' as unknown as PosePacket['mode'],
+      sRegionM: 900,
+      uRegionM: 100,
+      h: 10,
+    });
+    const clamped = clampPoseVelocityEnvelope(prev, protoNext, 0.1);
+    expect(clamped.clamped).toBe(true);
+    expect(Number.isFinite(clamped.packet.sRegionM)).toBe(true);
+    expect(clamped.packet.sRegionM).toBeCloseTo(115, 2);
+  });
+
+  it('enforces UTF-8 byte caps, warns on invalid/prototype JSON controls, isolates broken sockets, and honors boolean query params + headers', async () => {
+    let clock = 500_000;
+    const state = createFakeDoState();
+    const shard = new RegionShardDO(state, { now: () => clock });
+
+    const senderWs = new FakeWebSocket();
+    const goodViewerWs = new FakeWebSocket();
+    const brokenViewerWs = new FakeWebSocket();
+    brokenViewerWs.send = () => {
+      throw new Error('broken pipe');
+    };
+
+    shard.attachSocket(senderWs, { authorId: 'guest:sender', actorKind: 'human' });
+    shard.attachSocket(goodViewerWs, { authorId: 'guest:viewer', actorKind: 'human' });
+    shard.attachSocket(brokenViewerWs, { authorId: 'guest:broken', actorKind: 'human' });
+
+    // Multibyte UTF-8 text (>4096 bytes despite <=4096 UTF-16 code units) rejected with frame_too_large!
+    const multiBytePayload = JSON.stringify({ type: 'ping', pad: '€'.repeat(1_500) });
+    expect(multiBytePayload.length).toBeLessThan(4_096);
+    expect(new TextEncoder().encode(multiBytePayload).byteLength).toBeGreaterThan(4_096);
+    shard.webSocketMessage(senderWs, multiBytePayload);
+    expect(senderWs.sentText.at(-1)).toContain('"frame_too_large"');
+
+    // Invalid JSON control shapes (array, primitive, prototype type, non-boolean hideAgents) emit invalid_control.
+    for (const badCtrl of [
+      '[]',
+      'null',
+      '42',
+      JSON.stringify({ type: 'constructor' }),
+      JSON.stringify({ type: '__proto__' }),
+      JSON.stringify({ type: 'set_hide_agents', hideAgents: 'yes' }),
+    ]) {
+      shard.webSocketMessage(senderWs, badCtrl);
+      expect(senderWs.sentText.at(-1)).toContain('"invalid_control"');
+    }
+
+    // Corrupted / non-buffer binary payload warns invalid_pose instead of throwing.
+    shard.webSocketMessage(senderWs, { invalid: true });
+    expect(senderWs.sentText.at(-1)).toContain('"invalid_pose"');
+
+    // Broken recipient socket never throws or inflates broadcast counts.
+    clock += 1_500;
+    const pushed = shard.pushAgentPose({
+      authorId: 'agent:gemini:probe-1',
+      form: 'explorer',
+      pos: { ts0: 0, s: 100, u: 100, h: 12 },
+      yawRad: 0,
+      pitchRad: 0,
+    });
+    expect(pushed.ok).toBe(true);
+    if (pushed.ok) {
+      // senderWs + goodViewerWs receive the frame; brokenViewerWs throws and is NOT counted!
+      expect(pushed.broadcastedTo).toBe(2);
+    }
+
+    // Corrupted attachment (spoofed agent without agent: prefix) is cleanly closed with 1008.
+    const spoofedWs = new FakeWebSocket();
+    spoofedWs.attachment = {
+      entityId: 99,
+      authorId: 'not-an-agent',
+      actorKind: 'agent',
+      readOnly: false,
+      hideAgents: false,
+    };
+    shard.webSocketMessage(spoofedWs, JSON.stringify({ type: 'ping' }));
+    expect(spoofedWs.closed).toBe(true);
+    expect(spoofedWs.closeCode).toBe(1008);
+
+    // /status, /internal/agent-leave 415, and 405 responses carry Cache-Control: no-store & nosniff.
+    const statusRes = await shard.fetch(new Request('https://do.internal/status'));
+    expect(statusRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(statusRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    const badCtLeave = await shard.fetch(
+      new Request('https://do.internal/internal/agent-leave', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ authorId: 'agent:gemini:probe-1' }),
+      }),
+    );
+    expect(badCtLeave.status).toBe(415);
+    expect(badCtLeave.headers.get('Cache-Control')).toBe('no-store');
+    expect(badCtLeave.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    // WebSocket upgrade accepts hideAgents=true & readOnly=true consistently with HTTP routes.
+    const capturedServer = new FakeWebSocket();
+    const shardUpgrade = new RegionShardDO(createFakeDoState(), {
+      now: () => clock,
+      createSocketPair: () => ({ client: {}, server: capturedServer }),
+    });
+    try {
+      await shardUpgrade.fetch(
+        new Request(
+          'https://do.internal/?authorId=guest:bool-check&actorKind=human&hideAgents=true&readOnly=true',
+          { headers: { Upgrade: 'websocket' } },
+        ),
+      );
+    } catch {
+      // Node's global Response rejects status 101 outside workerd; attachment was already serialized.
+    }
+    expect(capturedServer.attachment).toMatchObject({
+      authorId: 'guest:bool-check',
+      hideAgents: true,
+      readOnly: true,
+    });
+  });
+
+  it('hardens RingPresenceDO exactPos bounds, Content-Type 415, DELETE validation + alarm cleanup, hideAgents=true, and storage hydration', async () => {
+    const clock = 700_000;
+    let alarmDeletes = 0;
+    const baseState = createFakeDoState();
+    const state = {
+      ...baseState,
+      storage: {
+        ...baseState.storage,
+        async deleteAlarm() {
+          baseState.storage.nextAlarm = null;
+          alarmDeletes += 1;
+        },
+      },
+    };
+    const presence = new RingPresenceDO(state, {
+      ringKey: 'amber-hollow',
+      now: () => clock,
+      limiter: new RateLimiter(20, 10),
+    });
+
+    // Missing/wrong Content-Type rejected with 415 + no-store + nosniff.
+    const badCt = await presence.fetch(
+      new Request('https://do.internal/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: '{}',
+      }),
+    );
+    expect(badCt.status).toBe(415);
+    expect(badCt.headers.get('Cache-Control')).toBe('no-store');
+    expect(badCt.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    // Out-of-bounds exactPos (1e300, int32-overflow ts0, impossible elevation) rejected with 400.
+    for (const badPos of [
+      { ts0: 0x80000000, s: 0, u: 0, h: 10 },
+      { ts0: 0, s: 1e300, u: 0, h: 10 },
+      { ts0: 0, s: 0, u: -1e300, h: 10 },
+      { ts0: 0, s: 0, u: 0, h: 600_000 },
+      { ts0: 0, s: 0, u: 0, h: -25_000 },
+    ]) {
+      const res = await presence.fetch(
+        new Request('https://do.internal/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            authorId: 'guest:rally-bad',
+            actorKind: 'human',
+            visibility: 'rally',
+            sectorKey: 'tavu-mirel',
+            activity: 'exploring',
+            exactPos: badPos,
+          }),
+        }),
+      );
+      expect(res.status).toBe(400);
+    }
+
+    // Valid agent rally heartbeat + GET /constellations?hideAgents=true hides agents & sets nosniff.
+    const okAgent = await presence.fetch(
+      new Request('https://do.internal/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          authorId: 'agent:gemini:rally-1',
+          actorKind: 'agent',
+          visibility: 'rally',
+          sectorKey: 'tavu-mirel',
+          activity: 'surveying',
+          exactPos: { ts0: -0, s: -0, u: -0, h: 100 },
+        }),
+      }),
+    );
+    expect(okAgent.status).toBe(200);
+    expect(okAgent.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+    const hiddenRes = await presence.fetch(
+      new Request('https://do.internal/constellations?hideAgents=true'),
+    );
+    expect(hiddenRes.status).toBe(200);
+    expect(hiddenRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(hiddenRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(((await hiddenRes.json()) as { totalAgents: number }).totalAgents).toBe(0);
+
+    // DELETE /heartbeat rejects malformed authorId (400) and clears alarm when last heartbeat removed!
+    const badDel = await presence.fetch(
+      new Request('https://do.internal/heartbeat?authorId=__proto__', { method: 'DELETE' }),
+    );
+    expect(badDel.status).toBe(400);
+
+    const okDel = await presence.fetch(
+      new Request('https://do.internal/heartbeat?authorId=agent:gemini:rally-1', {
+        method: 'DELETE',
+      }),
+    );
+    expect(okDel.status).toBe(200);
+    expect(alarmDeletes).toBe(1);
+
+    // Storage hydration drops corrupted/NaN-timestamp records and strips leaked exactPos on stealth records.
+    await state.storage.put('v1:heartbeats', [
+      {
+        authorId: 'guest:nan-ghost',
+        actorKind: 'human',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+        updatedAtMs: Number.NaN,
+      },
+      {
+        authorId: 'guest:stealth-leak',
+        actorKind: 'human',
+        visibility: 'stealth',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+        exactPos: { ts0: 1, s: 2, u: 3, h: 4 },
+        updatedAtMs: clock,
+      },
+    ]);
+    const reloaded = new RingPresenceDO(state, { ringKey: 'amber-hollow', now: () => clock });
+    const afterReload = await reloaded.getConstellations(false);
+    expect(afterReload.totalHumans).toBe(1);
+    expect(afterReload.sectors).toHaveLength(0);
+  });
+});

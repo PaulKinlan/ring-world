@@ -13,6 +13,7 @@ import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed } from '../lib/body.ts';
+import { parseRingKey } from './world-validate.ts';
 
 export const SHARED_DIRECTORY_ENDPOINT = '/_/w/directory';
 
@@ -139,6 +140,88 @@ function emptyMilestoneBreakdown(): SharedDirectoryMilestoneBreakdown {
   };
 }
 
+const SAFE_SECTOR_SEG_RE = /^[a-z0-9][a-z0-9._-]{0,47}$/i;
+const SAFE_SIGNED_COORD_SEG_RE =
+  /^(?:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?|[a-z0-9][a-z0-9._,-]{0,47})$/i;
+
+export interface ParsedSharedWorldLocation {
+  readonly ringKey: string;
+  readonly sector: string | null;
+  readonly coords: string | null;
+  readonly canonicalPath: string;
+  readonly habitat: SharedDirectoryHabitatMeta;
+}
+
+/**
+ * Parses and validates a canonical `/w/<ring>[/<sector>[/<x>,<y>]]` shared-world location path,
+ * preserving signed negative decimal coordinates (e.g. `/w/delvor-furraszen/ba-bil/-2.5,1`) while
+ * rejecting traversal (`..`), double-dash sequences (`--`), control characters, and malformed keys.
+ */
+export function parseSharedWorldLocationPath(rawPath: string): ParsedSharedWorldLocation | null {
+  if (typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim().split(/[?#]/, 1)[0] ?? '';
+  if (!trimmed.startsWith('/w/')) return null;
+  const rawSegs = trimmed
+    .slice(3)
+    .split('/')
+    .filter((s) => s.length > 0);
+  if (rawSegs.length < 1 || rawSegs.length > 3) return null;
+
+  const ringKey = parseRingKey(rawSegs[0]);
+  if (!ringKey) return null;
+
+  let sector: string | null = null;
+  if (rawSegs[1] !== undefined) {
+    let decodedSector: string;
+    try {
+      decodedSector = decodeURIComponent(rawSegs[1]).trim().toLowerCase();
+    } catch {
+      return null;
+    }
+    if (
+      decodedSector.length === 0 ||
+      decodedSector.length > 48 ||
+      decodedSector.includes('..') ||
+      decodedSector.includes('--') ||
+      !SAFE_SECTOR_SEG_RE.test(decodedSector)
+    ) {
+      return null;
+    }
+    sector = decodedSector;
+  }
+
+  let coords: string | null = null;
+  if (rawSegs[2] !== undefined) {
+    let decodedCoords: string;
+    try {
+      decodedCoords = decodeURIComponent(rawSegs[2]).trim();
+    } catch {
+      return null;
+    }
+    if (
+      decodedCoords.length === 0 ||
+      decodedCoords.length > 48 ||
+      decodedCoords.includes('..') ||
+      decodedCoords.includes('--') ||
+      !SAFE_SIGNED_COORD_SEG_RE.test(decodedCoords)
+    ) {
+      return null;
+    }
+    coords = decodedCoords;
+  }
+
+  const parts = ['/w', ringKey];
+  if (sector !== null) parts.push(sector);
+  if (coords !== null) parts.push(coords);
+  return {
+    ringKey,
+    sector,
+    coords,
+    canonicalPath: parts.join('/'),
+    habitat: resolveSharedWorldHabitat(ringKey),
+  };
+}
+
 /**
  * Resolves effective O'Neill Option B band count:
  * - Open rings (`ends !== 'caps'`) -> `1`.
@@ -154,7 +237,8 @@ export function resolveSharedDirectoryBands(
   if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 1) {
     return Math.floor(bands);
   }
-  if (generator === 'oneill-banded-v1') return 6;
+  const normalizedGen = typeof generator === 'string' ? generator.trim().toLowerCase() : '';
+  if (normalizedGen === 'oneill-banded-v1') return 6;
   return DEFAULT_RING_BANDS;
 }
 
@@ -211,17 +295,19 @@ export function resolveSharedWorldHabitat(ringKey: string): SharedDirectoryHabit
   } else if (key === 'rama' || key.startsWith('rama-')) {
     overrides = cylinderPresets.rama;
   } else {
-    const matchedGen = listWorldGenerators().find((g) => {
-      if (g.id === DEFAULT_WORLD_GENERATOR) return false;
-      const slug = g.id.replace(/-v\d+$/, '');
-      return (
-        key === g.id ||
+    // Match longest generator slug first so more specific generators always beat shorter prefixes.
+    const candidates = listWorldGenerators()
+      .filter((g) => g.id !== DEFAULT_WORLD_GENERATOR)
+      .map((g) => ({ gen: g, slug: g.id.replace(/-v\d+$/, '') }))
+      .sort((a, b) => b.slug.length - a.slug.length || a.gen.id.localeCompare(b.gen.id));
+    const matchedGen = candidates.find(
+      ({ gen, slug }) =>
+        key === gen.id ||
         key === slug ||
         key.startsWith(`${slug}-`) ||
         key.endsWith(`-${slug}`) ||
-        key.includes(`-${slug}-`)
-      );
-    });
+        key.includes(`-${slug}-`),
+    )?.gen;
     if (matchedGen) {
       const capsOnly =
         matchedGen.supportsEnds.length === 1 && matchedGen.supportsEnds[0] === 'caps';
@@ -468,13 +554,16 @@ async function queryDirectoryEntries(db: D1Database): Promise<SharedDirectoryWor
  */
 export async function handleSharedDirectory(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return methodNotAllowed('GET, HEAD');
+    const res = methodNotAllowed('GET, HEAD');
+    res.headers.set('X-Content-Type-Options', 'nosniff');
+    return res;
   }
   const url = new URL(request.url);
   const limit = parsePositiveLimit(url.searchParams.get('limit'));
   if (limit === null) {
     const bad = json({ error: 'invalid limit parameter (must be integer >= 1)' }, 400);
     bad.headers.set('Cache-Control', 'no-store');
+    bad.headers.set('X-Content-Type-Options', 'nosniff');
     return bad;
   }
 
@@ -487,6 +576,7 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     }
@@ -499,6 +589,7 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
     };
     const res = json(empty, 200);
     res.headers.set('Cache-Control', 'no-store');
+    res.headers.set('X-Content-Type-Options', 'nosniff');
     return res;
   }
 
@@ -516,11 +607,13 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     }
     const errRes = json({ error: 'service_unavailable' }, 503);
     errRes.headers.set('Cache-Control', 'no-store');
+    errRes.headers.set('X-Content-Type-Options', 'nosniff');
     return errRes;
   }
 
@@ -538,12 +631,14 @@ export async function handleSharedDirectory(request: Request, env: Env): Promise
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'public, max-age=15',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   }
 
   const res = json(body, 200);
   res.headers.set('Cache-Control', 'public, max-age=15');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
 }
 
@@ -557,12 +652,24 @@ export async function handleAdminWorldSummary(
   nowMs = Date.now(),
 ): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return methodNotAllowed('GET, HEAD');
+    const res = methodNotAllowed('GET, HEAD');
+    res.headers.set('X-Content-Type-Options', 'nosniff');
+    return res;
   }
 
   const registeredGeneratorsCount = listWorldGenerators().length;
   const db = worldDb(env);
   if (!db) {
+    if (request.method === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
     const empty: AdminWorldSummaryResponse = {
       totalWorldOps: 0,
       totalSharedEdits: 0,
@@ -577,6 +684,7 @@ export async function handleAdminWorldSummary(
     };
     const res = json(empty, 200);
     res.headers.set('Cache-Control', 'no-store');
+    res.headers.set('X-Content-Type-Options', 'nosniff');
     return res;
   }
 
@@ -737,11 +845,13 @@ export async function handleAdminWorldSummary(
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   }
 
   const res = json(summary, 200);
   res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
 }

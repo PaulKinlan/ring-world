@@ -13,6 +13,7 @@ import {
   classifySharedDirectoryMilestone,
   handleAdminWorldSummary,
   handleSharedDirectory,
+  parseSharedWorldLocationPath,
   resolveSharedDirectoryBands,
   resolveSharedDirectoryOptionBPairCount,
   resolveSharedWorldHabitat,
@@ -710,5 +711,74 @@ describe('Shared-Worlds Directory v3 — 26+ generators, defaulted Option B 3L+3
     const sumJson = (await sumRes.json()) as AdminWorldSummaryResponse;
     expect(sumJson.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
     expect(sumJson.milestoneBreakdown).toEqual(dirJson.milestoneBreakdown);
+  });
+
+  it('normalizes case/whitespace Option B generators, preserves signed negative /w/ coords, and emits nosniff headers', async () => {
+    expect(resolveSharedDirectoryBands('caps', undefined, ' ONEILL-BANDED-V1 ')).toBe(6);
+    expect(resolveSharedDirectoryOptionBPairCount('caps', undefined, 'Oneill-Banded-V1')).toBe(3);
+
+    // Canonical signed negative decimal /w/ URLs preserved cleanly with habitat metadata.
+    const signed = parseSharedWorldLocationPath('/w/delvor-furraszen/ba-bil/-2.5,1');
+    expect(signed).toMatchObject({
+      ringKey: 'delvor-furraszen',
+      sector: 'ba-bil',
+      coords: '-2.5,1',
+      canonicalPath: '/w/delvor-furraszen/ba-bil/-2.5,1',
+      habitat: { ends: 'rim', bands: 1, generator: 'ring-v1' },
+    });
+
+    const signedBanded = parseSharedWorldLocationPath(
+      '/w/island-three-banded/tavu-mirel/-127.501,-11.763?flags=live-presence',
+    );
+    expect(signedBanded).toMatchObject({
+      ringKey: 'island-three-banded',
+      sector: 'tavu-mirel',
+      coords: '-127.501,-11.763',
+      canonicalPath: '/w/island-three-banded/tavu-mirel/-127.501,-11.763',
+      habitat: {
+        ends: 'caps',
+        bands: 6,
+        generator: 'oneill-banded-v1',
+        optionBPairCount: 3,
+        stripLabel: 'Option B (3L+3W)',
+      },
+    });
+
+    // Traversal, double-dash, overlong coords, non-/w/ paths, and extra segments rejected cleanly.
+    expect(parseSharedWorldLocationPath('/r/delvor-furraszen/ba-bil/-2.5,1')).toBeNull();
+    expect(parseSharedWorldLocationPath('/w/../etc/passwd')).toBeNull();
+    expect(parseSharedWorldLocationPath('/w/amber-hollow/ba-bil/--1,2')).toBeNull();
+    expect(parseSharedWorldLocationPath(`/w/amber-hollow/ba-bil/${'1'.repeat(49)}`)).toBeNull();
+    expect(parseSharedWorldLocationPath('/w/amber-hollow/ba-bil/1,2/extra')).toBeNull();
+
+    // Directory & admin summary HEAD/GET/400/405 responses all carry X-Content-Type-Options: nosniff.
+    const unboundEnv = makeEnv(undefined, 'dev');
+    const dirGet = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory'),
+      unboundEnv,
+    );
+    expect(dirGet.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const dirHead = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory', { method: 'HEAD' }),
+      unboundEnv,
+    );
+    expect(dirHead.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const dirBad = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory?limit=0'),
+      unboundEnv,
+    );
+    expect(dirBad.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const dir405 = await handleSharedDirectory(
+      new Request('https://arcward.app/_/w/directory', { method: 'POST' }),
+      unboundEnv,
+    );
+    expect(dir405.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    const adminHead = await handleAdminWorldSummary(
+      new Request('https://arcward.app/admin/api/world/summary', { method: 'HEAD' }),
+      unboundEnv,
+    );
+    expect(adminHead.status).toBe(200);
+    expect(adminHead.headers.get('Cache-Control')).toBe('no-store');
+    expect(adminHead.headers.get('X-Content-Type-Options')).toBe('nosniff');
   });
 });
