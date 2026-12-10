@@ -43,4 +43,4 @@
 - `pnpm --filter @arcward/audio typecheck`: PASS
 - `pnpm --filter @arcward/audio exec vitest run --project node --repeats 10 src/obsidian-steppe/obsidian-steppe.test.ts src/obsidian-steppe/wasm.test.ts`: PASS (`2/2` files, `17/17` tests x10)
 - `pnpm check --browser=none`: PASS (`15 s`, `7/7` Turbo tasks uncached, `17/17` repo checks, `@arcward/audio` lint + typecheck + node tests, `@arcward/web` lint + typecheck + build + `267/267` node files / `1,524/1,524` tests)
-- Full `pnpm check` (incl. `@arcward/audio` Chromium/WebGPU browser tests): queued for `[gpu-lock]` slot after `#4723` lands on `main`.
+- Full `pnpm check` under `[gpu-lock]` (`pnpm install --frozen-lockfile --prefer-offline` first, latest `origin/main` merged in): **`pnpm check passed on 398f336b3 in 30 s`**. This includes `@arcward/audio:test:browser` (Chromium, uncached): `14/14` files, `32/32` tests, `6.5 s`.
