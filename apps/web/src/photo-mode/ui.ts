@@ -7,7 +7,9 @@ import {
   type PhotoModeState,
 } from './state.ts';
 
-const STYLE_CSS = `
+export const PHOTO_MODE_STYLE_ID = 'aw-photo-mode-style';
+
+export const PHOTO_MODE_HUD_CSS = `
 .aw-photo-overlay {
   position: fixed;
   inset: 0;
@@ -17,6 +19,11 @@ const STYLE_CSS = `
   color: #f4f6f8;
 }
 .aw-photo-overlay[hidden] {
+  display: none;
+}
+html.aw-clean:not(.aw-photo-hide-hud) .aw-photo-overlay,
+body.aw-clean .aw-photo-overlay,
+html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-photo-overlay {
   display: none;
 }
 .aw-photo-guides {
@@ -61,20 +68,28 @@ const STYLE_CSS = `
   left: 50%;
   bottom: 1rem;
   transform: translateX(-50%);
-  width: min(22rem, calc(100vw - 2rem));
+  width: min(23.5rem, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 108px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0.85rem 1rem;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(14, 18, 24, 0.92);
   pointer-events: auto;
   display: grid;
-  gap: 0.65rem;
+  gap: 0.6rem;
   box-sizing: border-box;
   font: 13px/1.35 system-ui, -apple-system, sans-serif;
   color: #f4f6f8;
 }
 .aw-photo-drawer[hidden] {
   display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-photo-drawer {
+  bottom: 120px;
+  max-height: calc(100dvh - 216px);
 }
 html.aw-photo-hide-hud .aw-ui .aw-area > :not(.aw-photo-drawer),
 html.aw-photo-hide-hud .aw-ui .aw-lock-hint,
@@ -91,11 +106,40 @@ html.aw-photo-hide-hud .aw-ui .aw-restore {
   margin: 0;
   font-size: 0.95rem;
   font-weight: 600;
+  color: #f4f6f8;
 }
 .aw-photo-clock {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: #f2b33d;
+}
+.aw-photo-biome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+}
+.aw-photo-biome[hidden] {
+  display: none;
+}
+.aw-photo-biome-copy {
+  display: grid;
+  gap: 0.12rem;
+  min-width: 0;
+}
+.aw-photo-biome-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #f2b33d;
+}
+.aw-photo-biome-note {
+  margin: 0;
+  font-size: 0.76rem;
+  color: #d6e0ec;
 }
 .aw-photo-row {
   display: flex;
@@ -108,6 +152,7 @@ html.aw-photo-hide-hud .aw-ui .aw-restore {
   accent-color: #f2b33d;
 }
 .aw-ui button.aw-photo-btn,
+button.aw-photo-btn,
 .aw-photo-btn {
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.24);
@@ -115,10 +160,18 @@ html.aw-photo-hide-hud .aw-ui .aw-restore {
   background: rgba(255, 255, 255, 0.08);
   color: #f4f6f8;
   font: inherit;
+  min-height: 28px;
   padding: 0.3rem 0.55rem;
   cursor: pointer;
 }
+.aw-ui button.aw-photo-btn:hover:not(:disabled),
+button.aw-photo-btn:hover:not(:disabled),
+.aw-photo-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.42);
+}
 .aw-ui button.aw-photo-btn[aria-pressed='true'],
+button.aw-photo-btn[aria-pressed='true'],
 .aw-photo-btn[aria-pressed='true'] {
   background: #f2b33d;
   color: #101418;
@@ -126,11 +179,18 @@ html.aw-photo-hide-hud .aw-ui .aw-restore {
   font-weight: 600;
 }
 .aw-ui button.aw-photo-btn-primary,
+button.aw-photo-btn-primary,
 .aw-photo-btn-primary {
   background: #f2b33d;
   color: #101418;
   border-color: #f2b33d;
   font-weight: 600;
+}
+.aw-ui button.aw-photo-btn-primary:hover:not(:disabled),
+button.aw-photo-btn-primary:hover:not(:disabled),
+.aw-photo-btn-primary:hover:not(:disabled) {
+  background: #f7c45e;
+  border-color: #f7c45e;
 }
 .aw-photo-btn:focus-visible,
 .aw-photo-slider:focus-visible {
@@ -143,6 +203,19 @@ html.aw-photo-hide-hud .aw-ui .aw-restore {
   font-size: 0.8rem;
   color: #c9d4e0;
 }
+@media (max-width: 600px) {
+  .aw-photo-drawer {
+    width: calc(100vw - 24px);
+    bottom: 12px;
+    padding: 0.7rem 0.8rem;
+    max-height: calc(100dvh - 128px);
+  }
+  .aw-ui button.aw-photo-btn,
+  button.aw-photo-btn,
+  .aw-photo-btn {
+    min-height: 32px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-photo-overlay,
   .aw-photo-btn {
@@ -151,21 +224,55 @@ html.aw-photo-hide-hud .aw-ui .aw-restore {
   }
 }
 @media (forced-colors: active) {
-  .aw-photo-drawer {
+  .aw-photo-drawer,
+  .aw-photo-biome {
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
   }
+  .aw-photo-title,
+  .aw-photo-clock,
+  .aw-photo-biome-label,
+  .aw-photo-biome-note,
+  .aw-photo-status {
+    color: CanvasText;
+  }
+  .aw-ui button.aw-photo-btn,
+  button.aw-photo-btn,
   .aw-photo-btn {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
+  .aw-ui button.aw-photo-btn:hover:not(:disabled),
+  button.aw-photo-btn:hover:not(:disabled),
+  .aw-photo-btn:hover:not(:disabled) {
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-photo-btn[aria-pressed='true'],
+  button.aw-photo-btn[aria-pressed='true'],
   .aw-photo-btn[aria-pressed='true'],
-  .aw-photo-btn-primary {
+  .aw-ui button.aw-photo-btn[aria-pressed='true']:hover:not(:disabled),
+  button.aw-photo-btn[aria-pressed='true']:hover:not(:disabled),
+  .aw-photo-btn[aria-pressed='true']:hover:not(:disabled),
+  .aw-ui button.aw-photo-btn-primary,
+  button.aw-photo-btn-primary,
+  .aw-photo-btn-primary,
+  .aw-ui button.aw-photo-btn-primary:hover:not(:disabled),
+  button.aw-photo-btn-primary:hover:not(:disabled),
+  .aw-photo-btn-primary:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-ui button.aw-photo-btn:disabled,
+  button.aw-photo-btn:disabled,
+  .aw-photo-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-photo-btn:focus-visible,
   .aw-photo-slider:focus-visible {
@@ -184,11 +291,54 @@ html.aw-photo-hide-hud .aw-ui .aw-restore {
 }
 `;
 
+const styleRefs = new WeakMap<Document, { el: HTMLStyleElement; refs: number }>();
+
+function acquirePhotoModeStyle(doc: Document): () => void {
+  let entry = styleRefs.get(doc);
+  if (entry) {
+    entry.refs += 1;
+  } else {
+    const existing =
+      typeof doc.getElementById === 'function'
+        ? (doc.getElementById(PHOTO_MODE_STYLE_ID) as HTMLStyleElement | null)
+        : null;
+    const styleEl = existing ?? doc.createElement('style');
+    if (!existing) {
+      if (typeof styleEl.setAttribute === 'function') {
+        styleEl.setAttribute('id', PHOTO_MODE_STYLE_ID);
+      } else {
+        (styleEl as { id?: string }).id = PHOTO_MODE_STYLE_ID;
+      }
+      styleEl.textContent = PHOTO_MODE_HUD_CSS;
+      doc.head?.appendChild(styleEl);
+    }
+    entry = { el: styleEl, refs: 1 };
+    styleRefs.set(doc, entry);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const cur = styleRefs.get(doc);
+    if (!cur) return;
+    cur.refs -= 1;
+    if (cur.refs <= 0) {
+      styleRefs.delete(doc);
+      try {
+        cur.el.remove();
+      } catch {
+        // Ignore style removal errors.
+      }
+    }
+  };
+}
+
 export interface PhotoModeUiCallbacks {
   onSetDayFraction(t: number): void;
   onSetSpeed(speed: number): void;
   onSetGuide(guide: PhotoModeGuide): void;
   onSetHideHud(hideHud: boolean): void;
+  onApplyBestLight?(): void;
   onExport(): void;
   onClose(): void;
 }
@@ -263,9 +413,7 @@ function buildGuidesLayer(doc: Document): {
 
 /** Mounts the safe-DOM Photo Mode overlay & drawer onto `doc.body`, returning clean `sync` & `dispose` hooks. */
 export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): PhotoModeUi {
-  const styleEl = doc.createElement('style');
-  styleEl.textContent = STYLE_CSS;
-  doc.head?.appendChild(styleEl);
+  const releaseStyle = acquirePhotoModeStyle(doc);
 
   const overlay = makeEl(doc, 'div', {
     class: 'aw-photo-overlay',
@@ -294,6 +442,26 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
   );
   closeBtn.addEventListener('click', () => cb.onClose());
   header.append(title, clockEl, closeBtn);
+
+  const biomeBox = makeEl(doc, 'div', { class: 'aw-photo-biome', 'data-photo-biome': '1' });
+  biomeBox.hidden = true;
+  const biomeCopy = makeEl(doc, 'div', { class: 'aw-photo-biome-copy' });
+  const biomeLabel = makeEl(doc, 'span', { class: 'aw-photo-biome-label' }, '');
+  const biomeNote = makeEl(doc, 'p', { class: 'aw-photo-biome-note' }, '');
+  biomeCopy.append(biomeLabel, biomeNote);
+  const bestLightBtn = makeEl(
+    doc,
+    'button',
+    {
+      type: 'button',
+      class: 'aw-photo-btn',
+      'data-photo-best-light': '1',
+      'aria-label': 'Apply recommended biome lighting and framing guide',
+    },
+    'Best Light',
+  );
+  bestLightBtn.addEventListener('click', () => cb.onApplyBestLight?.());
+  biomeBox.append(biomeCopy, bestLightBtn);
 
   const sliderLabel = makeEl(doc, 'label', { for: 'aw-photo-time-slider' }, 'Ring-Day solar phase');
   const slider = makeEl(doc, 'input', {
@@ -370,7 +538,17 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
     'aria-live': 'polite',
   });
 
-  drawer.append(header, sliderLabel, slider, solarRow, speedRow, toolsRow, actionRow, statusEl);
+  drawer.append(
+    header,
+    biomeBox,
+    sliderLabel,
+    slider,
+    solarRow,
+    speedRow,
+    toolsRow,
+    actionRow,
+    statusEl,
+  );
   overlay.append(guides.root, drawer);
   doc.body?.appendChild(overlay);
 
@@ -395,6 +573,12 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
       hudBtn.setAttribute('aria-pressed', state.hideHud ? 'true' : 'false');
       clockEl.textContent = formatPostcardClock(state.dayFraction) || '00:00';
       slider.value = String(Math.min(999, Math.max(0, Math.round(state.dayFraction * 1000))));
+      const hasScene = Boolean(state.sceneLabel);
+      biomeBox.hidden = !hasScene;
+      if (hasScene) {
+        biomeLabel.textContent = state.sceneLabel ?? '';
+        biomeNote.textContent = state.sceneTip ?? '';
+      }
       for (const [sp, btn] of speedButtons) {
         btn.setAttribute('aria-pressed', state.timeSpeed === sp ? 'true' : 'false');
       }
@@ -417,11 +601,7 @@ export function createPhotoModeUi(doc: Document, cb: PhotoModeUiCallbacks): Phot
       } catch {
         // Ignore DOM removal errors.
       }
-      try {
-        styleEl.remove();
-      } catch {
-        // Ignore style removal errors.
-      }
+      releaseStyle();
     },
   };
 }

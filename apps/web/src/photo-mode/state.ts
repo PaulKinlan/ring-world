@@ -22,6 +22,10 @@ export interface PhotoModeState {
   readonly timeSpeed: number;
   readonly guide: PhotoModeGuide;
   readonly hideHud: boolean;
+  readonly sceneLabel?: string;
+  readonly sceneTip?: string;
+  readonly recommendedT?: number;
+  readonly recommendedGuide?: PhotoModeGuide;
 }
 
 export function createInitialPhotoModeState(dayFraction = 0.38): PhotoModeState {
@@ -102,8 +106,13 @@ function isEditableEventOrShadowTarget(e: KeyboardEvent, doc: Document): boolean
   return false;
 }
 
+function isImeComposingKey(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing) || e.keyCode === 229;
+}
+
 function isUserCleanViewActive(doc: Document): boolean {
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector !== 'function') return false;
   try {
     return doc.querySelector('.aw-ui.aw-clean') != null;
@@ -113,9 +122,9 @@ function isUserCleanViewActive(doc: Document): boolean {
 }
 
 /**
- * Guards `Shift+P` against IME composition (`isComposing`), defaultPrevented, key repeat,
+ * Guards `Shift+P` against IME composition (`isComposing` / `keyCode === 229`), defaultPrevented, key repeat,
  * non-Shift modifiers, editable controls (including Shadow DOM targets), open modal dialogs,
- * and Clean View (`.aw-clean` / `.aw-ui.aw-clean`) when Photo Mode is not currently open (#5106).
+ * and Clean View (`html.aw-clean` / `body.aw-clean` / `.aw-ui.aw-clean`) when Photo Mode is not currently open (#5106).
  */
 export function shouldIgnorePhotoModeHotkey(
   e: KeyboardEvent | null | undefined,
@@ -123,7 +132,7 @@ export function shouldIgnorePhotoModeHotkey(
   photoModeActive = false,
 ): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (e.defaultPrevented || e.repeat || isImeComposingKey(e)) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== PHOTO_MODE_TOGGLE_KEY) return true;
   if (!photoModeActive && isUserCleanViewActive(doc)) return true;
@@ -138,7 +147,7 @@ export function shouldIgnorePhotoModeEscape(
   doc: Document | null | undefined,
 ): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (e.defaultPrevented || e.repeat || isImeComposingKey(e)) return true;
   if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'Escape') return true;
   if (isEditableEventOrShadowTarget(e, doc)) return true;
