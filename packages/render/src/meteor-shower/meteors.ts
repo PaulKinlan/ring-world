@@ -1,5 +1,14 @@
 // Shared CPU/GPU packing types and constants for `?flags=meteor-shower` (Refs #736).
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  type ViewState,
+} from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 export const METEOR_SHOWER_FLAG = 'meteor-shower';
 export const METEOR_SHOWER_PASS_ORDER = PASS_ORDER.clouds + 40; // 350
@@ -11,6 +20,8 @@ export const METEOR_MAX_RANGE_M = 240_000;
 export const METEOR_BRIGHT_NOON_CUTOFF = 0.65;
 export const METEOR_MIN_AIR_DENSITY = 0.005;
 export const METEOR_WCAG_MAX_RATE_HZ = 0.25;
+/** Hue-preserving HDR radiance ceiling for incandescent bolide & plasma ablation streaks. */
+export const METEOR_SHOWER_HDR_CAP = 1.65;
 
 // 3 vec4<f32> = 12 floats = 48 bytes
 export const METEOR_UNIFORM_FLOATS = 12;
@@ -36,7 +47,38 @@ export interface MeteorStreakInput {
   readonly phaseSeed?: number;
 }
 
-export type MeteorSkipReason = 'ok' | 'empty' | 'vacuum' | 'bright-noon' | 'out-of-range';
+export type MeteorSkipReason =
+  | 'ok'
+  | 'empty'
+  | 'vacuum'
+  | 'bright-noon'
+  | 'out-of-range'
+  | 'oneill-hull';
+
+/**
+ * Checks whether an upper-atmosphere meteor streak at `pos` is blocked by an opaque O'Neill
+ * cylinder hull roof:
+ * - Open Ringworlds (`ends !== 'caps'`): never blocked (`false`).
+ * - O'Neill Option A (`ends === 'caps'`, `bands <= 1`): fully enclosed metal hull blocks sky meteors (`true`).
+ * - O'Neill Option B (`ends === 'caps'`, even `6` or odd `3` -> `3L+3W` via `windowBandPairCount`):
+ *   visible strictly through sky-facing Glass Window Strips (`!isOneillWindowStrip`), blocked over Land Strips.
+ */
+export function isMeteorBlockedByOneillHull(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly circumferenceM?: number }
+    | null
+    | undefined,
+  pos: RingPos,
+): boolean {
+  if (!ring || !isCappedCylinder(ring)) return false;
+  const pairs = windowBandPairCount(ring);
+  if (pairs <= 0) return true;
+  const circ = ring.circumferenceM;
+  if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
+  const sNorm = floorMod(absS(pos) / circ, 1);
+  return !isOneillWindowStrip(ring, sNorm);
+}
 
 export interface PackedMeteorsResult {
   readonly instances: number;
@@ -109,10 +151,16 @@ export function packMeteorShowerInto(
   const twilightFade = Math.min(1, Math.max(0.22, 1.0 - sunVis * 1.15));
   const maxRangeSq = METEOR_MAX_RANGE_M * METEOR_MAX_RANGE_M;
   let count = 0;
+  let blockedByHull = 0;
 
   for (let i = 0; i < nodes.length && count < METEOR_MAX_STREAKS; i++) {
     const node = nodes[i];
     if (!node || !isFiniteRingPos(node.pos)) continue;
+
+    if (isMeteorBlockedByOneillHull(ring, node.pos)) {
+      blockedByHull++;
+      continue;
+    }
 
     const intensity = clampFinite(node.intensity, 0, 2.0, 0) * twilightFade;
     if (intensity <= 0.02) continue;
@@ -162,10 +210,10 @@ export function packMeteorShowerInto(
 
   if (count <= 0) {
     uniforms.fill(0);
-    return { instances: 0, reason: 'out-of-range' };
+    return { instances: 0, reason: blockedByHull > 0 ? 'oneill-hull' : 'out-of-range' };
   }
 
-  const safeTime = Number.isFinite(timeS) ? timeS : 0;
+  const safeTime = reducedMotion || !Number.isFinite(timeS) ? 0 : timeS;
   const reduced = reducedMotion ? 1 : 0;
   const glideRate = reducedMotion ? 0 : METEOR_WCAG_MAX_RATE_HZ;
 
@@ -181,7 +229,7 @@ export function packMeteorShowerInto(
 
   uniforms[8] = twilightFade;
   uniforms[9] = 1.0;
-  uniforms[10] = 0;
+  uniforms[10] = METEOR_SHOWER_HDR_CAP;
   uniforms[11] = 0;
 
   return { instances: count, reason: 'ok' };

@@ -1,10 +1,11 @@
-import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createMeteorShowerPass, {
   flag,
   METEOR_SHOWER_PASS_ORDER,
@@ -17,6 +18,15 @@ function sumRgb(rgba: Uint8Array): number {
     total += (rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0);
   }
   return total;
+}
+
+function diffBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length);
+  let diff = 0;
+  for (let i = 0; i < n; i++) {
+    if (a[i] !== b[i]) diff++;
+  }
+  return diff;
 }
 
 function nearDepthOccluderPass(): RenderPass {
@@ -111,6 +121,9 @@ describe('MeteorShowerPass (WebGPU, ?flags=meteor-shower)', () => {
     renderers.push(r);
     r.setRing(ring);
     await r.start();
+    const device = r.device;
+    if (!device) throw new Error('expected WebGPU device');
+    device.pushErrorScope('validation');
 
     // 1. Dormant emits zero draws & zero pixels.
     const dormantFrame = await captureFrame(r);
@@ -133,11 +146,15 @@ describe('MeteorShowerPass (WebGPU, ?flags=meteor-shower)', () => {
     expect(pass.lastSkipReason).toBe('ok');
     expect(sumRgb(duskFrame.rgba)).toBeGreaterThan(200);
 
-    // 4. Reduced motion freezes shimmer/glide cleanly while keeping streaks visible.
+    // 4. Reduced motion freezes shimmer/glide/wake-sparkle byte-for-byte across +60 s while keeping streaks visible.
     pass.setReducedMotion(true);
-    const calmFrame = await captureFrame(r);
+    const calmFrameA = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2);
-    expect(sumRgb(calmFrame.rgba)).toBeGreaterThan(200);
+    expect(sumRgb(calmFrameA.rgba)).toBeGreaterThan(200);
+    view.set({ timeS: 70.4 }, true);
+    const calmFrameB = await captureFrame(r);
+    expect(diffBytes(calmFrameA.rgba, calmFrameB.rgba)).toBe(0);
+    view.set({ timeS: 10.4 }, true);
     pass.setReducedMotion(false);
 
     // 5. Vacuum ring skips cleanly with zero GPU work.
@@ -147,6 +164,62 @@ describe('MeteorShowerPass (WebGPU, ?flags=meteor-shower)', () => {
     expect(pass.lastSkipReason).toBe('vacuum');
     expect(sumRgb(vacuumFrame.rgba)).toBe(0);
     r.setRing(ring);
+
+    // 5b. O'Neill Option B sky-window awareness: Window Strip visible, Land Strip blocked (`oneill-hull`).
+    const optBCircM = 192_000;
+    const optBRing = { ...ring, circumferenceM: optBCircM, ends: 'caps' as const, bands: 6 };
+    const winAbsS = Math.round(optBCircM * 0.25);
+    const winTs0 = Math.floor(winAbsS / TILE_BASE_M);
+    const winS = winAbsS - winTs0 * TILE_BASE_M;
+    const landAbsS = Math.round(optBCircM * 0.08);
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    const landS = landAbsS - landTs0 * TILE_BASE_M;
+    r.setRing(optBRing);
+    view.set({ ts0: winTs0, s: winS - 12_000, u: 0, h: 40, yaw: 0, pitch: 0.22 }, true);
+    pass.setNodes([
+      {
+        pos: { ts0: winTs0, s: winS, u: 0, h: 4_200 },
+        dirS: 0.86,
+        dirU: 0.34,
+        dirH: -0.38,
+        lengthM: 12_000,
+        widthM: 120,
+        dropM: 480,
+        intensity: 1.5,
+        palette: 'bolide' as const,
+        phaseSeed: 0.4,
+      },
+    ]);
+    const optBWinFrame = await captureFrame(r);
+    expect(pass.lastInstanceCount).toBe(1);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(sumRgb(optBWinFrame.rgba)).toBeGreaterThan(100);
+
+    pass.setNodes([
+      {
+        pos: { ts0: landTs0, s: landS, u: 0, h: 4_200 },
+        dirS: 0.86,
+        dirU: 0.34,
+        dirH: -0.38,
+        lengthM: 12_000,
+        widthM: 120,
+        dropM: 480,
+        intensity: 1.5,
+        palette: 'bolide' as const,
+        phaseSeed: 0.4,
+      },
+    ]);
+    const optBLandFrame = await captureFrame(r);
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(pass.lastSkipReason).toBe('oneill-hull');
+    expect(sumRgb(optBLandFrame.rgba)).toBe(0);
+
+    const validationErr = await device.popErrorScope();
+    expect(validationErr).toBeNull();
+
+    r.setRing(ring);
+    view.set({ ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.22, timeS: 10.4 }, true);
+    pass.setNodes(sampleNodes);
 
     // 6. Reversed-Z near depth occluder masks meteors cleanly.
     const occPass = createMeteorShowerPass() as MeteorShowerPass;
@@ -204,12 +277,34 @@ describe('MeteorShowerPass (WebGPU, ?flags=meteor-shower)', () => {
     expect(coalPass.lastCoalesced).toBe(true);
     expect(sumRgb(coalFrame.rgba)).toBeGreaterThan(100);
 
-    const m = await measureBudget(() => rCoal.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
-    expect(m.normalisedMs).toBeLessThan(50);
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
+
+    // 8. 1080p high warm encode budget check (isSoftwareWebGpuAdapter-guarded).
+    const benchPass = createMeteorShowerPass() as MeteorShowerPass;
+    benchPass.setDaylight(0.05);
+    benchPass.setNodes(sampleNodes);
+    const rBench = new Renderer({
+      size: { width: 1920, height: 1080 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'meteor-shower', module: { default: () => benchPass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(rBench);
+    rBench.setRing(ring);
+    await rBench.start();
+
+    const m = await measureBudget(() => rBench.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
+    console.log(
+      `[meteor-shower 1080p] ms=${m.ms.toFixed(4)} normalised=${m.normalisedMs.toFixed(4)} factor=${m.runnerFactor.toFixed(2)} f16=${benchPass.usingF16} sw=${isSoftware}`,
+    );
+    expect(m.normalisedMs).toBeLessThan(isSoftware ? 250 : 50);
 
     pass.destroy();
     pass.destroy();
     occPass.destroy();
     coalPass.destroy();
+    benchPass.destroy();
   });
 });
