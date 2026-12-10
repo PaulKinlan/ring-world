@@ -1,6 +1,7 @@
-// Real Chromium DOM, SVG guides, Canvas2D PNG export, shot-card copy & WCAG 2.2 AA tests for `?flags=photo-studio` (v3, #4028).
+// Real Chromium DOM, SVG guides, Canvas2D PNG export, shot-card copy, WCAG 2.2 AA/AAA & HUD yield tests for `?flags=photo-studio` (v4).
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import type { CapturedFrame } from '../postcard/capture.ts';
 import {
@@ -42,6 +43,10 @@ function contrastRatio(
   const l1 = relativeLuminance(fr, fg, fb);
   const l2 = relativeLuminance(cr, cg, cb);
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
 function makeTestSourceFrame(width = 640, height = 360): CapturedFrame {
@@ -100,6 +105,7 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
   });
 
   it('renders SVG guides, letterbox framing, WCAG 2.2 AA contrast, clean PNG export excluding guides, capture-phase Escape & teardown', async () => {
+    await page.viewport(1440, 900);
     const app = makeFakeApp();
     const exports: PhotoStudioExportResult[] = [];
     const copiedCards: string[] = [];
@@ -200,6 +206,20 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     ).data;
     expect(Array.from(midPx ?? [])).toEqual([0x33, 0x66, 0x99, 255]);
 
+    // Live stamp preview displays generator, Option B strip, altitude & compass bearing.
+    const stampPreview = panel?.querySelector<HTMLElement>('[data-ps-stamp-preview="true"]');
+    expect(stampPreview?.textContent).toContain('Alpine Fjord');
+    expect(stampPreview?.textContent).toContain('Land Strip 1/3');
+    expect(stampPreview?.textContent).toContain('320 m AGL');
+    expect(stampPreview?.textContent).toContain('Hdg 000° N');
+
+    // Verify 4:3 Classic aspect option renders exact 480x360 pillarboxed PNG.
+    document.querySelector<HTMLButtonElement>('button[data-aspect="4:3"]')?.click();
+    const classic43 = await activeCtrl.capturePostcard();
+    expect(classic43?.width).toBe(480);
+    expect(classic43?.height).toBe(360);
+    expect(classic43?.filename).toBe('arcward-amber-hollow-4x3.png');
+
     // Toggle Metadata Stamp ON via switch click and export 1:1 Square -> exact 360x360 with rich stamp box!
     document.querySelector<HTMLButtonElement>('button[data-aspect="1:1"]')?.click();
     stampSwitch?.click();
@@ -212,6 +232,7 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     expect(stamped?.stamp.stripLabel).toBe('Land Strip 1/3');
     expect(stamped?.stamp.generatorLabel).toBe('Alpine Fjord');
     expect(stamped?.stamp.altitudeLabel).toBe('320 m AGL');
+    expect(stamped?.stamp.bearingLabel).toBe('000° N');
     expect(stamped?.stamp.gravityLabel).toMatch(/^\d+\.\d{2} g$/);
     expect(stamped?.stamp.localTimeLabel).toBe('18:50 LT');
     expect(stamped?.stamp.captionLine).toContain('Land Strip 1/3');
@@ -220,7 +241,7 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     const stampCornerPx = stampedCtx?.getImageData(24, 360 - 24, 1, 1).data;
     // Stamp dark ribbon reduces blue channel significantly below pure sky #336699 (0x99 = 153).
     expect(stampCornerPx?.[2] ?? 255).toBeLessThan(80);
-    expect(exports.length).toBe(2);
+    expect(exports.length).toBe(3);
 
     // 1-click Copy Shot Metadata & Link button writes full card + updates aria-live="polite" status.
     const copyBtn = document.querySelector<HTMLButtonElement>(
@@ -262,13 +283,124 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
       const secondary = panel.querySelector<HTMLElement>('.aw-ps-secondary');
       if (secondary) {
         const sCs = getComputedStyle(secondary);
-        expect(contrastRatio(sCs.color, sCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(sCs.color, sCs.backgroundColor)).toBeGreaterThanOrEqual(7.0);
       }
 
       if (stampSwitch) {
         const swCs = getComputedStyle(stampSwitch);
         expect(contrastRatio(swCs.color, swCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
       }
+    }
+
+    // Verified 8-state bottom-center HUD yield + 0 px overlap against .aw-oneill-pill, .aw-first-light,
+    // dormant empty & 1-/2-line .aw-p-audio-captions, and .aw-toast.aw-show at 1440x900.
+    const hudNodes: HTMLElement[] = [];
+    const mkHud = (cls: string, styles: Partial<CSSStyleDeclaration>, text = ''): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.textContent = text;
+      el.style.position = 'fixed';
+      Object.assign(el.style, styles);
+      document.body.appendChild(el);
+      hudNodes.push(el);
+      return el;
+    };
+    try {
+      if (dock && panel && trigger) {
+        expect(getComputedStyle(dock).bottom).toBe('14px');
+
+        // Dormant empty `.aw-p-audio-captions` must NOT falsely lift dock.
+        const captions = mkHud('aw-panel aw-p-audio-captions', {
+          bottom: '14px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          width: '360px',
+          height: '0px',
+        });
+        expect(getComputedStyle(dock).bottom).toBe('14px');
+
+        // Bare active captions toggle -> 64px.
+        captions.style.height = '38px';
+        captions.textContent = 'Captions: On';
+        expect(getComputedStyle(dock).bottom).toBe('64px');
+
+        // Toast only -> 68px.
+        captions.hidden = true;
+        const toast = mkHud(
+          'aw-toast aw-show',
+          {
+            bottom: '14px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            width: '260px',
+            height: '38px',
+          },
+          'Fly mode',
+        );
+        expect(getComputedStyle(dock).bottom).toBe('68px');
+
+        // Bare captions + toast -> 112px.
+        captions.hidden = false;
+        expect(getComputedStyle(dock).bottom).toBe('112px');
+
+        // 1-line .aw-cap-pill without toast -> 116px, with toast -> 162px.
+        const pill1 = document.createElement('span');
+        pill1.className = 'aw-cap-pill';
+        pill1.textContent = 'Surf rolling along the bay';
+        captions.appendChild(pill1);
+        toast.classList.remove('aw-show');
+        expect(getComputedStyle(dock).bottom).toBe('116px');
+        toast.classList.add('aw-show');
+        expect(getComputedStyle(dock).bottom).toBe('162px');
+
+        // 2-line .aw-cap-pill without toast -> 152px, with toast -> 198px.
+        const pill2 = document.createElement('span');
+        pill2.className = 'aw-cap-pill';
+        pill2.textContent = 'High-altitude ridge wind';
+        captions.appendChild(pill2);
+        toast.classList.remove('aw-show');
+        expect(getComputedStyle(dock).bottom).toBe('152px');
+        toast.classList.add('aw-show');
+        expect(getComputedStyle(dock).bottom).toBe('198px');
+
+        // Position all 4 peers at exact live coordinates & verify 0 px bounding-box overlap with dock/panel/trigger.
+        captions.style.height = '136px';
+        toast.style.bottom = '156px';
+        toast.style.height = '36px';
+        const oneillPill = mkHud(
+          'aw-oneill-pill',
+          {
+            top: '14px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            width: '280px',
+            height: '32px',
+          },
+          "O'Neill Banded · 1.00 g",
+        );
+        const firstLight = mkHud(
+          'aw-first-light',
+          {
+            top: '60px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            width: '320px',
+            height: '32px',
+          },
+          'First Light',
+        );
+        const dockRect = dock.getBoundingClientRect();
+        const panelRect = panel.getBoundingClientRect();
+        const trigRect = trigger.getBoundingClientRect();
+        for (const peer of [oneillPill, firstLight, captions, toast]) {
+          const peerRect = peer.getBoundingClientRect();
+          expect(rectsOverlap(dockRect, peerRect)).toBe(false);
+          expect(rectsOverlap(panelRect, peerRect)).toBe(false);
+          expect(rectsOverlap(trigRect, peerRect)).toBe(false);
+        }
+      }
+    } finally {
+      for (const node of hudNodes) node.remove();
     }
 
     // Capture-phase Escape yields to an open <dialog open>, then closes studio & restores focus once dialog closes.
