@@ -17,6 +17,8 @@ import {
   CHORD_DRIVE_ACTION_EVENT,
   CHORD_DRIVE_EVENT,
   type ChordDriveHudDetail,
+  CORIOLIS_HOPS_EVENT,
+  type CoriolisHopsHudDetail,
   ECHO_STONES_ACTION_EVENT,
   ECHO_STONES_EVENT,
   type EchoStonesPanelDetail,
@@ -102,6 +104,7 @@ export type ExtendedPanelId =
   | 'audio-captions'
   | 'cairns'
   | 'chord-arc'
+  | 'coriolis-hops'
   | 'craft'
   | 'echo-stones'
   | 'field-journal'
@@ -144,6 +147,12 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     label: 'Chord Arc',
     kind: 'inline',
     eventName: CHORD_DRIVE_EVENT,
+  },
+  {
+    id: 'coriolis-hops',
+    label: 'Coriolis Hops',
+    kind: 'inline',
+    eventName: CORIOLIS_HOPS_EVENT,
   },
   {
     id: 'craft',
@@ -223,6 +232,7 @@ export interface ExtendedPanelPayloads {
   readonly audioCaptionCue: AudioCaptionCue;
   readonly cairns: SignalCairnsPanelDetail;
   readonly chordArc: ChordDriveHudDetail;
+  readonly coriolisHops: CoriolisHopsHudDetail;
   readonly craft: UiCraftState;
   readonly echoStones: EchoStonesPanelDetail;
   readonly fieldJournal: FieldJournalPanelDetail;
@@ -363,6 +373,18 @@ export function createExtendedPanelPayloads(
         { x: 0.65, y: 0.18 },
         { x: 0.95, y: 0.78 },
       ],
+    },
+    coriolisHops: {
+      active: true,
+      effectiveG: 0.42,
+      nominalG: 1.0,
+      tangentialSpeedMps: -420,
+      spinSpeedMps: 1200,
+      airborne: true,
+      hopProgress: 0.45,
+      hopDirection: 'anti-spin',
+      antiSpinHop: { apexM: 48.2, rangeM: 124 },
+      spinwardHop: { apexM: 18.6, rangeM: 54.3 },
     },
     craft: {
       tier: 'flycycle',
@@ -751,6 +773,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       'audio-captions': () => dispatch(AUDIO_SOUNDSCAPE_CUE_EVENT, ext.audioCaptionCue),
       cairns: () => dispatch(SIGNAL_CAIRNS_EVENT, { ...ext.cairns }),
       'chord-arc': () => dispatch(CHORD_DRIVE_EVENT, { ...ext.chordArc }),
+      'coriolis-hops': () => dispatch(CORIOLIS_HOPS_EVENT, { ...ext.coriolisHops }),
       'echo-stones': () => dispatch(ECHO_STONES_EVENT, { ...ext.echoStones }),
       'field-journal': () => dispatch(FIELD_JOURNAL_EVENT, { ...ext.fieldJournal }),
       'flight-overdrive': () => dispatch(FLIGHT_OVERDRIVE_EVENT, { ...ext.flightOverdrive }),
