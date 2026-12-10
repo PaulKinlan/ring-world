@@ -4,6 +4,7 @@ import {
   type AppRingUpdate,
   DEFAULT_START_DAY_FRACTION,
   genWorkerCount,
+  readAddress,
   startApp,
   type WorkerFactory,
 } from './app.ts';
@@ -727,5 +728,88 @@ describe('startApp lifecycle and guards (#693)', () => {
     expect(appSchema.address.gen).toBe('2');
     expect(schemaUrls[0]).toContain('gen=2');
     appSchema.stop();
+  });
+
+  it('isolates throwing quality/ring listeners and history.replaceState errors, caps genWorkers, and guards invalid setQuality/updateRing/readAddress inputs', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+      history: {
+        state: null,
+        replaceState: () => {
+          throw new Error('SecurityError: sandboxed history');
+        },
+      },
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 500,
+      urlSyncMs: Number.NaN,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+    const genCount = workers.filter((w) => w.kind === 'worldgen').length;
+    expect(genCount).toBe(16);
+
+    // Invalid quality value is ignored; throwing listener does not block subsequent quality subscribers.
+    let qualitySeen = 0;
+    app.onQualityChange(() => {
+      throw new Error('quality listener boom');
+    });
+    app.onQualityChange(() => {
+      qualitySeen += 1;
+    });
+    app.setQuality('invalid-tier' as unknown as 'low');
+    expect(app.quality).toBe('high');
+    expect(() => app.setQuality('low')).not.toThrow();
+    expect(app.quality).toBe('low');
+    expect(qualitySeen).toBe(1);
+
+    // Nullish updateRing is ignored; throwing ring listener does not block subsequent subscribers.
+    expect(() => app.updateRing?.(null as unknown as never)).not.toThrow();
+    let ringSeen = 0;
+    app.onRingChange?.(() => {
+      throw new Error('ring listener boom');
+    });
+    app.onRingChange?.(() => {
+      ringSeen += 1;
+    });
+    if (app.spec) {
+      expect(() =>
+        app.updateRing?.({
+          spec: app.spec as NonNullable<typeof app.spec>,
+          address: app.address,
+          spawn: { ts0: 0, s: 10, u: 0, h: 2 },
+          look: [0, 0],
+          timeS: 0,
+          mode: 'walk',
+          fromClass: 'small',
+          toClass: 'small',
+          keepView: true,
+        }),
+      ).not.toThrow();
+    }
+    expect(ringSeen).toBe(1);
+
+    // readAddress tolerates nullish pathname/search/random cleanly.
+    const fallbackAddr = readAddress(
+      null as unknown as string,
+      null as unknown as string,
+      null as unknown as () => number,
+    );
+    expect(typeof fallbackAddr.address.ring).toBe('string');
+    expect(fallbackAddr.address.ring.length).toBeGreaterThan(0);
+
+    app.stop();
   });
 });

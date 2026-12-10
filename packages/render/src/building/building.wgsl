@@ -11,14 +11,12 @@ override BLDG_LARGE_RING: bool = false;
 const BUILDING_HDR_CAP: f32 = 3.2;
 
 fn clampBuildingHdr(rgb: b_v3) -> b_v3 {
-  let clean = max(rgb, b_v3(b_f(0.0)));
-  let peak = max(clean.r, max(clean.g, clean.b));
-  let scale = select(
-    b_f(1.0),
-    b_f(BUILDING_HDR_CAP) / max(peak, b_f(1e-4)),
-    peak > b_f(BUILDING_HDR_CAP),
-  );
-  return clean * scale;
+  let c32 = vec3<f32>(rgb);
+  let finite = select(vec3<f32>(0.0), c32, (c32 >= vec3<f32>(0.0)) & (c32 <= vec3<f32>(1e20)));
+  let bounded = select(finite, vec3<f32>(BUILDING_HDR_CAP), c32 > vec3<f32>(1e20));
+  let peak = max(bounded.r, max(bounded.g, bounded.b));
+  let scale = select(1.0, BUILDING_HDR_CAP / max(peak, 1e-6), peak > BUILDING_HDR_CAP);
+  return b_v3(bounded * scale);
 }
 
 struct BuildingParams {
@@ -71,17 +69,21 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let approxDistSq = ds0 * ds0 + du0 * du0 + dhCam * dhCam;
   let drawDist = max(60.0, bParams.config.x);
   let fadeStart = min(max(40.0, bParams.config.y), drawDist - 1.0);
+  var dead: VOut;
+  dead.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  dead.worldNormal = vec3<f32>(0.0, 0.0, 1.0);
+  dead.camRelPos = vec3<f32>(0.0);
+  dead.albedo = vec3<f32>(0.0);
+  dead.matMeta = vec4<f32>(0.0);
+  dead.localMeta = vec4<f32>(0.0);
+  if (!(approxDistSq >= 0.0) || !(approxDistSq < drawDist * drawDist)) {
+    return dead;
+  }
   var distFade = 1.0;
   if (approxDistSq >= fadeStart * fadeStart) {
-    if (approxDistSq >= drawDist * drawDist) {
-      var dead: VOut;
-      dead.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-      return dead;
-    }
     distFade = 1.0 - smoothstep(fadeStart, drawDist, sqrt(approxDistSq));
+    distFade = select(0.0, distFade, (distFade > 0.0) && (distFade <= 1e20));
     if (distFade <= 0.01) {
-      var dead: VOut;
-      dead.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
       return dead;
     }
   }
@@ -195,8 +197,17 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let N = in.worldNormal;
   let camRel = in.camRelPos;
   let distSq = dot(camRel, camRel);
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = b_v3(frame.sunColor.rgb);
+  let sunVis = select(
+    0.0,
+    clamp(frame.sunDir.w, 0.0, 1.0),
+    (frame.sunDir.w >= -1e20) && (frame.sunDir.w <= 1e20),
+  );
+  let safeSunRgb = select(
+    vec3<f32>(0.0),
+    min(frame.sunColor.rgb, vec3<f32>(64.0)),
+    (frame.sunColor.rgb >= vec3<f32>(0.0)) & (frame.sunColor.rgb <= vec3<f32>(1e20)),
+  );
+  let sunCol = b_v3(safeSunRgb);
 
   var ao = 1.0;
   if (BLDG_HAS_AMBIENT && distSq < 67600.0 && ambientSampleParams.x > 0.0) {
@@ -314,7 +325,12 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let rawColor = vec3<f32>(
     albedo * hemi * b_f(ao) + direct + sunCol * specAmt + sunRim + hearth + shelterWarmth,
   );
-  let safeColor = min(max(rawColor, vec3<f32>(0.0)), vec3<f32>(65000.0));
-  let cappedColor = vec3<f32>(clampBuildingHdr(b_v3(safeColor)));
+  let finiteColor = select(
+    vec3<f32>(0.0),
+    rawColor,
+    (rawColor >= vec3<f32>(0.0)) & (rawColor <= vec3<f32>(1e20)),
+  );
+  let safeColor = select(finiteColor, vec3<f32>(BUILDING_HDR_CAP), rawColor > vec3<f32>(1e20));
+  let cappedColor = vec3<f32>(clampBuildingHdr(b_v3(min(safeColor, vec3<f32>(65000.0)))));
   return vec4<f32>(cappedColor, 1.0);
 }

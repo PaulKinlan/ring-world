@@ -21,6 +21,7 @@ import {
   formatChordDistance,
   formatCountdown,
   intersectArchCenterRay,
+  isArchCleanViewActive,
   isBenchShotSearch,
   projectDirection,
   resolveLabelOffsetY,
@@ -170,11 +171,21 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
     (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver ??
     globalThis.ResizeObserver;
   if (typeof ResizeObserverCtor === 'function') {
-    const observer = new ResizeObserverCtor(syncBounds);
-    observer.observe(hostCanvas);
-    resizeObserver = observer;
+    try {
+      const observer = new ResizeObserverCtor(syncBounds);
+      observer.observe(hostCanvas);
+      resizeObserver = observer;
+    } catch {
+      resizeObserver = undefined;
+    }
   }
-  win.addEventListener('resize', syncBounds);
+  if (typeof win?.addEventListener === 'function') {
+    try {
+      win.addEventListener('resize', syncBounds);
+    } catch {
+      // Ignore listener errors on stub windows.
+    }
+  }
 
   // Reusable per-frame scratch storage (zero steady-state heap allocations).
   const centerVec = createArchLocalVec();
@@ -200,7 +211,7 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
   let cachedUiRoot: Element | null = null;
 
   const isCleanView = (): boolean => {
-    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+    if (isArchCleanViewActive(doc)) return true;
     if (cachedUiRoot && !cachedUiRoot.isConnected) cachedUiRoot = null;
     if (!cachedUiRoot && typeof doc.querySelector === 'function') {
       try {
@@ -623,19 +634,58 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
     setEnabled(!enabled);
   };
   if (typeof win?.addEventListener === 'function') {
-    win.addEventListener('keydown', onKeyDown);
+    try {
+      win.addEventListener('keydown', onKeyDown);
+    } catch {
+      // Ignore listener errors on stub windows.
+    }
   }
 
-  const tick = () => {
-    if (disposed) return;
+  const scheduleTick = () => {
+    if (disposed || rafId !== 0 || doc.hidden === true) return;
     if (typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
+      try {
+        rafId = win.requestAnimationFrame(tick);
+      } catch {
+        rafId = 0;
+      }
     }
+  };
+
+  const cancelTick = () => {
+    if (rafId === 0) return;
+    const id = rafId;
+    rafId = 0;
+    try {
+      win.cancelAnimationFrame?.(id);
+    } catch {
+      // Ignore teardown errors so listeners and DOM still clean up.
+    }
+  };
+
+  const tick = () => {
+    rafId = 0;
+    if (disposed || doc.hidden === true) return;
+    scheduleTick();
     renderNow();
   };
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (doc.hidden === true) {
+      cancelTick();
+    } else {
+      scheduleTick();
+    }
+  };
+  if (typeof doc?.addEventListener === 'function') {
+    try {
+      doc.addEventListener('visibilitychange', onVisibilityChange);
+    } catch {
+      // Ignore listener errors on stub documents.
+    }
   }
+  scheduleTick();
 
   return {
     canvas: overlay,
@@ -645,10 +695,11 @@ export function mountArchSightlines(opts: ArchSightlinesOptions): ArchSightlines
     dispose() {
       if (disposed) return;
       disposed = true;
+      cancelTick();
       try {
-        win.cancelAnimationFrame(rafId);
+        doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
       } catch {
-        // Ignore teardown errors so listeners and DOM still clean up.
+        // Ignore listener removal errors during teardown.
       }
       try {
         win.removeEventListener('keydown', onKeyDown);

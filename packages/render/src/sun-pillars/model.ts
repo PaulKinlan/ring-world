@@ -1,8 +1,8 @@
 // Pure CPU regime weights, left-handed Arcward camera basis, fast-skip gates, and uniform packing
 // for Ice-Crystal Vertical Sun Pillars, Circumzenithal Arc & Aviation Subsun (`?flags=sun-pillars`).
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder } from '../sky/oneill.ts';
 import {
   SUN_PILLARS_MAX_HDR,
   SUN_PILLARS_MAX_SUN_ELEV_RAD,
@@ -89,6 +89,46 @@ function isWreckedRing(ring: RingSpec): boolean {
 }
 
 /**
+ * Returns the Option B O'Neill window-band pair count for a capped cylinder, matching
+ * `windowBandPairCount` for finite `bands >= 2` (capped at 12) while also honoring a
+ * defaulted/non-finite `bands` on `'oneill-banded-v1'` (`3` pairs).
+ */
+export function sunPillarsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands)) {
+    const n = Math.floor(bands);
+    if (n < 2) return 0;
+    return Math.min(12, n % 2 === 0 ? n / 2 : n);
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Overflow-safe circumferential `s` wrap (stays finite even when `ts0 = 1e305` would overflow
+ * `ts0 * TILE_BASE_M`).
+ */
+export function wrapSunPillarsAbsS(
+  pos: Readonly<{ ts0?: number; s?: number }>,
+  circM: number,
+): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const direct = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(direct)) {
+    const w = floorMod(direct, circM);
+    return Number.isFinite(w) ? w || 0 : 0;
+  }
+  const tileStep = floorMod(TILE_BASE_M, circM);
+  const tsMod = floorMod(ts0, circM);
+  const sMod = floorMod(s, circM);
+  const w = floorMod(tsMod * tileStep + sMod, circM);
+  return Number.isFinite(w) ? w || 0 : 0;
+}
+
+/**
  * Pure fast-skip classifier + left-handed Arcward camera basis & uniform packer (`out.length >= 28`).
  * - Airless (`density <= 0.02`), `wrecked`, enclosed Option A cylinders, deep night (`sunElev < -0.06`),
  *   and high noon (`sunElev > 0.56`) return `active: false` (`0` GPU draws).
@@ -116,7 +156,7 @@ export function packSunPillarsInto(
   if (density <= SUN_PILLARS_VACUUM_DENSITY) {
     return writeResult(dst, false, 'vacuum', 0, 0, 0, 0);
   }
-  if (isCappedCylinder(ring) && windowBandPairCount(ring) <= 0) {
+  if (isCappedCylinder(ring) && sunPillarsOneillBandPairCount(ring) <= 0) {
     return writeResult(dst, false, 'cylinder-enclosed', 0, 0, 0, 0);
   }
   if (
@@ -140,9 +180,9 @@ export function packSunPillarsInto(
     return writeResult(dst, false, 'zero-viewport', 0, 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const camAbsS = wrapSunPillarsAbsS(view, ring.circumferenceM);
+  const lightTimeS = reducedMotion ? 0 : timeS;
+  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 1);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 0);

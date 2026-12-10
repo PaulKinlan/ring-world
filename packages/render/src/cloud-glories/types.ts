@@ -95,16 +95,44 @@ export function createCloudGloriesPackResult(): CloudGloriesPackResult {
   };
 }
 
+/**
+ * Normalizes O'Neill Option B land/window strip pair count across explicit `bands`
+ * (even `6 -> 3`, odd `3 -> 3`, capped `<= 12`) and defaulted `generator: 'oneill-banded-v1'` (`-> 3`).
+ */
+export function cloudGloriesOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (Number.isFinite(base) && base > 0) {
+    return Math.min(12, Math.floor(base));
+  }
+  const bands = ring?.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 2) {
+    const pairs = bands >= 4 && bands % 2 === 0 ? bands / 2 : bands;
+    return Math.min(12, Math.max(1, Math.floor(pairs)));
+  }
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (bands === undefined && gen === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
 /** Classifies habitat geometry (`open-ring`, `oneill-option-a`, or `oneill-option-b`). */
 export function resolveCloudGloriesHabitatMode(
   ring:
-    | Pick<RingSpec, 'ends' | 'bands'>
-    | { readonly ends?: unknown; readonly bands?: unknown }
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
     | null
     | undefined,
 ): CloudGloriesHabitatMode {
   if (!isCappedCylinder(ring)) return 'open-ring';
-  return windowBandPairCount(ring) > 0 ? 'oneill-option-b' : 'oneill-option-a';
+  return cloudGloriesOneillBandPairCount(ring) > 0 ? 'oneill-option-b' : 'oneill-option-a';
 }
 
 /** Resolves exterior atmospheric density for vacuum honesty (`<= 0.05` -> 0-draw skip). */
@@ -137,15 +165,25 @@ export function isCloudGloriesVacuum(
  */
 export function isCloudGloryInOneillWindow(
   ring:
-    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>
-    | { readonly ends?: unknown; readonly bands?: unknown; readonly circumferenceM?: number }
+    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly circumferenceM?: number;
+        readonly generator?: unknown;
+      }
     | null
     | undefined,
   absS: number,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const pairs = cloudGloriesOneillBandPairCount(ring);
+  if (!ring || pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
   const safeS = Number.isFinite(absS) ? absS : 0;
-  return isOneillWindowStrip(ring, floorMod(safeS / circ, 1));
+  const sNorm = floorMod(safeS / circ, 1);
+  if (windowBandPairCount(ring) > 0) {
+    return isOneillWindowStrip(ring, sNorm);
+  }
+  return floorMod(sNorm * pairs, 1) >= 0.5;
 }

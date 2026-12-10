@@ -426,5 +426,94 @@ describe('bakeMasks', () => {
         }),
       ),
     ).toThrow(GlbFormatError);
+
+    // Octahedral L1 overflow/underflow & buffer bounds guards.
+    const bigEnc = new Int16Array(2);
+    const bigDec = new Float32Array(3);
+    octEncode(1e308, 1e308, 1e308, bigEnc, 0);
+    octDecode(bigEnc[0] ?? 0, bigEnc[1] ?? 0, bigDec, 0);
+    const expectedAxis = 1 / Math.sqrt(3);
+    expect(bigDec[0]).toBeCloseTo(expectedAxis, 3);
+    expect(bigDec[1]).toBeCloseTo(expectedAxis, 3);
+    expect(bigDec[2]).toBeCloseTo(expectedAxis, 3);
+    expect(() => octEncode(0, 1, 0, bigEnc, 1)).toThrow(RangeError);
+    expect(() => octDecode(0, 0, bigDec, 1)).toThrow(RangeError);
+
+    // bakeMasks rejects non-object/array mesh and survives NaN positions without bogus edge wear.
+    expect(() => bakeMasks([] as unknown as SourceMesh)).toThrow(RangeError);
+    const nanPosMesh: SourceMesh = {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1, Number.NaN, 1, 0]),
+      normals: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]),
+      uvs: new Float32Array(8),
+      materialIds: new Uint8Array([0, 0, 0, 0]),
+      indices: new Uint32Array([0, 1, 2, 1, 0, 3]),
+    };
+    const nanPosMasks = bakeMasks(nanPosMesh);
+    for (let v = 0; v < 4; v++) {
+      expect(nanPosMasks[v * MODEL_MASK_BYTES + MODEL_MASK.edgeWear]).toBe(0);
+    }
+
+    // encodeModelGlb rejects array mesh, null/array options, null LOD entries, and float32 radius overflow.
+    expect(() => encodeModelGlb([] as unknown as SourceMesh, bakeMasks(cube))).toThrow(RangeError);
+    expect(() => encodeModelGlb(cube, bakeMasks(cube), null as unknown as { lods?: [] })).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      encodeModelGlb(cube, bakeMasks(cube), {
+        lods: [null as unknown as { firstIndex: number; indexCount: number }],
+      }),
+    ).toThrow(RangeError);
+    const hugePos = new Float32Array(cube.positions);
+    hugePos[0] = 3e38;
+    hugePos[1] = 3e38;
+    hugePos[2] = 3e38;
+    expect(() => encodeModelGlb({ ...cube, positions: hugePos }, bakeMasks(cube))).toThrow(
+      /overflows float32/,
+    );
+
+    // decodeModelGlb rejects null mesh/primitive, sparse/normalized index accessor, buffer0 overflow, and non-numeric extras.lods.
+    expect(() => decodeModelGlb(repackWithMutatedJson((gltf) => (gltf.meshes = [null])))).toThrow(
+      GlbFormatError,
+    );
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const meshes = gltf.meshes as Array<Record<string, unknown>>;
+          if (meshes[0]) meshes[0].primitives = [null];
+        }),
+      ),
+    ).toThrow(GlbFormatError);
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const accs = gltf.accessors as Array<Record<string, unknown>>;
+          if (accs[4]) accs[4].sparse = { count: 1 };
+        }),
+      ),
+    ).toThrow(GlbFormatError);
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const accs = gltf.accessors as Array<Record<string, unknown>>;
+          if (accs[4]) accs[4].normalized = true;
+        }),
+      ),
+    ).toThrow(GlbFormatError);
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const bufs = gltf.buffers as Array<Record<string, unknown>>;
+          if (bufs[0]) bufs[0].byteLength = 4;
+        }),
+      ),
+    ).toThrow(GlbFormatError);
+    expect(() =>
+      decodeModelGlb(
+        repackWithMutatedJson((gltf) => {
+          const meshes = gltf.meshes as Array<{ extras: { arcward: { lods: unknown[] } } }>;
+          if (meshes[0]) meshes[0].extras.arcward.lods = [{ firstIndex: '0', indexCount: 36 }];
+        }),
+      ),
+    ).toThrow(GlbFormatError);
   });
 });

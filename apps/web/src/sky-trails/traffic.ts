@@ -29,13 +29,28 @@ function unitFloat(seed: number, cellS: number, slot: number, salt: number): num
   return hashCellU32(seed, cellS + salt * 313, slot) / 4294967296;
 }
 
-function safeAbsS(pos: RingPos, circM: number): number {
-  const tilesPerRing = circM / TILE_BASE_M;
-  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return 0;
-  const rawTs0 = Number.isFinite(pos.ts0) ? floorMod(pos.ts0, tilesPerRing) : 0;
+function normZero(n: number): number {
+  return !Number.isFinite(n) || n === 0 ? 0 : n;
+}
+
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapSkyTrailsAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
   const rawS = Number.isFinite(pos.s) ? pos.s : 0;
-  const total = rawTs0 * TILE_BASE_M + rawS;
-  return Number.isFinite(total) ? floorMod(total, circM) : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
 }
 
 /**
@@ -43,19 +58,22 @@ function safeAbsS(pos: RingPos, circM: number): number {
  * around `observerPos` on `spec`, gently drifting along the Arch over `timeS` (frozen when `reducedMotion`).
  */
 export function buildSkyTrailsSample(
-  spec: RingSpec,
-  observerPos: RingPos,
+  spec: RingSpec | null | undefined,
+  observerPos: RingPos | null | undefined,
   timeS: number,
   reducedMotion = false,
 ): SkyTrailsSample {
-  const circ = spec && Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
-  const halfW = spec && Number.isFinite(spec.widthM) ? spec.widthM * 0.5 : 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    return { trails: [], cargoCount: 0, gliderCount: 0 };
+  }
+  const circ = Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
+  const halfW = Number.isFinite(spec.widthM) ? spec.widthM * 0.5 : 0;
   if (circ <= 0 || halfW <= 0) {
     return { trails: [], cargoCount: 0, gliderCount: 0 };
   }
 
-  const safeTime = Number.isFinite(timeS) && !reducedMotion ? timeS : 0;
-  const obsAbsS = safeAbsS(observerPos, circ);
+  const safeTime = Number.isFinite(timeS) && !reducedMotion ? floorMod(timeS, 86_400 * 365) : 0;
+  const obsAbsS = wrapSkyTrailsAbsS(observerPos, circ);
   const baseCell = Math.floor(obsAbsS / SKY_TRAILS_CELL_M);
   const seedNum =
     typeof spec.seed === 'bigint'

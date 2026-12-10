@@ -53,6 +53,18 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 const RL_INV_TWO_PI: f32 = 0.15915494309;
 
+// Metal-3-fast-math-safe ordered-comparison f32 hue-preserving HDR cap (maps NaN/neg -> 0, +Inf -> cap).
+fn clampRimLaunchHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.55, maxHdr, maxHdr >= 0.0 && maxHdr <= 64.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 65504.0), rgb.r >= 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 65504.0), rgb.g >= 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 65504.0), rgb.b >= 0.0);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
+
 // Analytic O(1) O'Neill Option B barrel Window Strip mask matching `rimLaunchWindowMask` in model.ts.
 fn rl_oneill_window_mask(ray: vec3<f32>) -> f32 {
   let u0OverR = rl.cyl.x;
@@ -172,7 +184,8 @@ fn eval_launch_corridor(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  let ray = normalize(in.rawRay);
+  let rayLen = max(1e-5, length(in.rawRay));
+  let ray = in.rawRay / rayLen;
 
   // 1. Fast elevation-band early-out strictly BEFORE textureLoad(depthTex).
   if (ray.z < rl.band.x || ray.z > rl.band.y) {
@@ -210,7 +223,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let maxHdr = rl.params.w;
   let airFactor = rl.camUp.w;
   let sunlit = rl.band.z;
-  let starTint = rl_vec3(rl_f(rl.star.x), rl_f(rl.star.y), rl_f(rl.star.z));
+  let starR = select(1.0, min(rl.star.x, 64.0), rl.star.x >= 0.0);
+  let starG = select(0.94, min(rl.star.y, 64.0), rl.star.y >= 0.0);
+  let starB = select(0.86, min(rl.star.z, 64.0), rl.star.z >= 0.0);
+  let starTint = rl_vec3(rl_f(starR), rl_f(starG), rl_f(starB));
 
   var col = eval_launch_corridor(
     horizDir,
@@ -235,10 +251,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     starTint,
   );
 
-  var outRgb = vec3<f32>(col) * (intensity * windowMask);
-  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
-  if (peak > maxHdr) {
-    outRgb = outRgb * (maxHdr / peak);
-  }
+  let outRgb = clampRimLaunchHdr(vec3<f32>(col) * (intensity * windowMask), maxHdr);
   return vec4<f32>(outRgb, 1.0);
 }

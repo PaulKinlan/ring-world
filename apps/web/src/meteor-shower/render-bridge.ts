@@ -7,6 +7,7 @@ import { ringKey } from '@arcward/ringspec';
 
 export const METEOR_SHOWER_MAX_BRIDGE_ITEMS = 16;
 export const METEOR_SHOWER_PORT_KEY = '__arcwardMeteorShowerPort';
+export const MAX_METEOR_SHOWER_RING_KEY_CHARS = 256;
 
 export type MeteorIonPalette = 'bolide' | 'emerald' | 'amber';
 
@@ -75,15 +76,26 @@ function takesMeteorShower(pass: RenderPass): pass is MeteorShowerPassTaker {
   );
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_METEOR_SHOWER_RING_KEY_CHARS) return null;
+  return raw;
+}
+
 function clampFinite(value: unknown, lo: number, hi: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   const clamped = Math.min(Math.max(value, lo), hi);
   return clamped === 0 ? 0 : clamped;
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
-    return ringKey(spec);
+    return normalizeRingKey(ringKey(spec));
   } catch {
     return null;
   }
@@ -91,43 +103,50 @@ function safeRingKey(spec: RingSpec): RingKey | null {
 
 export function sanitizeMeteorStreakItem(raw: unknown): MeteorStreakInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Partial<MeteorStreakInput>;
-  const p = item.pos;
+  const p = own(raw, 'pos');
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  const ts0 = own(p, 'ts0');
+  const s = own(p, 's');
+  const u = own(p, 'u');
+  const h = own(p, 'h');
   if (
-    !p ||
-    typeof p !== 'object' ||
-    Array.isArray(p) ||
-    typeof p.ts0 !== 'number' ||
-    typeof p.s !== 'number' ||
-    typeof p.u !== 'number' ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    !Number.isFinite(p.s) ||
-    !Number.isFinite(p.u) ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
 
-  const dirS = clampFinite(item.dirS, -100, 100, 0);
-  const dirU = clampFinite(item.dirU, -100, 100, 0);
-  const dirH = clampFinite(item.dirH, -100, 100, 0);
+  const dirS = clampFinite(own(raw, 'dirS'), -100, 100, 0);
+  const dirU = clampFinite(own(raw, 'dirU'), -100, 100, 0);
+  const dirH = clampFinite(own(raw, 'dirH'), -100, 100, 0);
   if (dirS * dirS + dirU * dirU + dirH * dirH <= 1e-8) return null;
 
+  const paletteRaw = own(raw, 'palette');
   const palette: MeteorIonPalette =
-    item.palette === 'emerald' || item.palette === 'amber' ? item.palette : 'bolide';
+    paletteRaw === 'emerald' || paletteRaw === 'amber' ? paletteRaw : 'bolide';
 
   return {
-    pos: { ts0: p.ts0, s: p.s, u: p.u, h: p.h },
+    pos: {
+      ts0: ts0 === 0 ? 0 : ts0,
+      s: s === 0 ? 0 : s,
+      u: u === 0 ? 0 : u,
+      h: h === 0 ? 0 : h,
+    },
     dirS,
     dirU,
     dirH,
-    lengthM: clampFinite(item.lengthM, 10, 45_000, 8_000),
-    widthM: clampFinite(item.widthM, 1.5, 160, 26),
-    dropM: clampFinite(item.dropM, 0, 4_000, 320),
-    intensity: clampFinite(item.intensity, 0, 2.0, 1),
+    lengthM: clampFinite(own(raw, 'lengthM'), 10, 45_000, 8_000),
+    widthM: clampFinite(own(raw, 'widthM'), 1.5, 160, 26),
+    dropM: clampFinite(own(raw, 'dropM'), 0, 4_000, 320),
+    intensity: clampFinite(own(raw, 'intensity'), 0, 2.0, 1),
     palette,
-    phaseSeed: clampFinite(item.phaseSeed, -100, 100, 0),
+    phaseSeed: clampFinite(own(raw, 'phaseSeed'), -100, 100, 0),
   };
 }
 
@@ -141,51 +160,50 @@ function sanitizeNodeArray(raw: unknown): MeteorStreakInput[] {
   return out;
 }
 
-export function createMeteorShowerSender(port: MessagePort): MeteorShowerSender {
+export function createMeteorShowerSender(port: MessagePort | null | undefined): MeteorShowerSender {
   let closed = false;
+  const post = (payload: MeteorShowerPortPayload): void => {
+    if (closed || !port || typeof port.postMessage !== 'function') return;
+    try {
+      port.postMessage(payload);
+    } catch {
+      // Ignore send errors on closed/torn-down channels.
+    }
+  };
   return {
     send(key, nodes, opts) {
-      if (closed || typeof key !== 'string' || !key) return;
-      try {
-        port.postMessage({
-          type: 'setMeteorShower',
-          ringKey: key,
-          nodes,
-          daylight: opts?.daylight,
-          active: opts?.active,
-          reducedMotion: opts?.reducedMotion,
-        } satisfies MeteorShowerPortPayload);
-      } catch {
-        // Ignore send errors on closed/torn-down channels.
-      }
+      const cleanKey = normalizeRingKey(key);
+      if (!cleanKey) return;
+      const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
+      post({
+        type: 'setMeteorShower',
+        ringKey: cleanKey,
+        nodes: sanitizeNodeArray(nodes),
+        ...(safeOpts?.daylight !== undefined ? { daylight: safeOpts.daylight } : {}),
+        ...(safeOpts?.active !== undefined ? { active: safeOpts.active } : {}),
+        ...(typeof safeOpts?.reducedMotion === 'boolean'
+          ? { reducedMotion: safeOpts.reducedMotion }
+          : {}),
+      });
     },
     setReducedMotion(reducedMotion) {
-      if (closed) return;
-      try {
-        port.postMessage({
-          type: 'setReducedMotion',
-          reducedMotion: Boolean(reducedMotion),
-        } satisfies MeteorShowerPortPayload);
-      } catch {
-        // Ignore send errors on closed/torn-down channels.
-      }
+      post({
+        type: 'setReducedMotion',
+        reducedMotion: Boolean(reducedMotion),
+      });
     },
     clear(key) {
-      if (closed) return;
-      try {
-        port.postMessage({
-          type: 'clear',
-          ...(key ? { ringKey: key } : {}),
-        } satisfies MeteorShowerPortPayload);
-      } catch {
-        // Ignore send errors on closed/torn-down channels.
-      }
+      const cleanKey = normalizeRingKey(key);
+      post({
+        type: 'clear',
+        ...(cleanKey ? { ringKey: cleanKey } : {}),
+      });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore double-close.
       }
@@ -193,10 +211,14 @@ export function createMeteorShowerSender(port: MessagePort): MeteorShowerSender 
   };
 }
 
-function isMeteorShowerPortMsg(raw: unknown): raw is MeteorShowerPortMessage {
-  if (!raw || typeof raw !== 'object') return false;
-  const candidate = raw as Partial<MeteorShowerPortMessage>;
-  return candidate.__arcwardMeteorShowerPort === true && !!candidate.port;
+export function isMeteorShowerPortMessage(raw: unknown): raw is MeteorShowerPortMessage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const port = own(raw, 'port');
+  return (
+    own(raw, METEOR_SHOWER_PORT_KEY) === true &&
+    Boolean(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
+  );
 }
 
 /**
@@ -207,6 +229,8 @@ export function attachMeteorShowerRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let takers: MeteorShowerPassTaker[] = [];
   let activeRingKey: RingKey | null = null;
   let lastRingKey: RingKey | null = null;
@@ -229,49 +253,67 @@ export function attachMeteorShowerRenderBridge(
           taker.setActive?.(lastActive);
         }
       } catch (err) {
-        obs.error(err, { kind: 'render.meteor_shower.set' });
+        try {
+          obs.error(err, { kind: 'render.meteor_shower.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
 
   const handlePayload = (raw: unknown): void => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    const msg = raw as Partial<MeteorShowerPortPayload>;
-    if (msg.type === 'setReducedMotion') {
-      lastReducedMotion = Boolean(msg.reducedMotion);
-      for (const taker of takers) {
-        try {
-          taker.setReducedMotion?.(lastReducedMotion);
-        } catch {
-          // Isolate failing pass updates.
+    const msgType = own(raw, 'type');
+    if (msgType === 'setReducedMotion') {
+      const rm = own(raw, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        lastReducedMotion = rm;
+        for (const taker of takers) {
+          try {
+            taker.setReducedMotion?.(lastReducedMotion);
+          } catch {
+            // Isolate failing pass updates.
+          }
         }
       }
       return;
     }
-    if (msg.type === 'clear') {
-      if (msg.ringKey && lastRingKey && msg.ringKey !== lastRingKey) return;
+    if (msgType === 'clear') {
+      const rawKey = own(raw, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey || (lastRingKey && cleanKey !== lastRingKey)) return;
+      }
       lastNodes = [];
       lastRingKey = null;
       lastActive = false;
       pushToPass();
       return;
     }
-    if (msg.type !== 'setMeteorShower') return;
-    if (typeof msg.ringKey !== 'string' || !msg.ringKey) return;
-    if (activeRingKey !== null && msg.ringKey !== activeRingKey) return;
-    lastRingKey = msg.ringKey;
-    lastNodes = sanitizeNodeArray(msg.nodes);
-    lastDaylight = clampFinite(msg.daylight, 0, 1, 0);
-    if (typeof msg.active === 'boolean') lastActive = msg.active;
-    if (typeof msg.reducedMotion === 'boolean') lastReducedMotion = msg.reducedMotion;
+    if (msgType !== 'setMeteorShower') return;
+    const cleanKey = normalizeRingKey(own(raw, 'ringKey'));
+    if (!cleanKey) return;
+    if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+    lastRingKey = cleanKey;
+    lastNodes = sanitizeNodeArray(own(raw, 'nodes'));
+    lastDaylight = clampFinite(own(raw, 'daylight'), 0, 1, 0);
+    const activeRaw = own(raw, 'active');
+    if (typeof activeRaw === 'boolean') lastActive = activeRaw;
+    const rmRaw = own(raw, 'reducedMotion');
+    if (typeof rmRaw === 'boolean') lastReducedMotion = rmRaw;
     pushToPass();
   };
 
   const onPortMessage = (event: MessageEvent<unknown>): void => {
     try {
-      handlePayload(event.data);
+      handlePayload(event?.data);
     } catch (err) {
-      obs.error(err, { kind: 'render.meteor_shower.bridge' });
+      try {
+        obs.error(err, { kind: 'render.meteor_shower.bridge' });
+      } catch {
+        // Isolate telemetry failures.
+      }
     }
   };
 
@@ -294,19 +336,33 @@ export function attachMeteorShowerRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (event: MessageEvent<unknown>) => {
-    if (isMeteorShowerPortMsg(event.data)) {
-      bindPort(event.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (event: MessageEvent<unknown>) => {
+      if (isMeteorShowerPortMessage(event?.data)) {
+        bindPort(event.data.port);
+      }
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBase.onInit;
+  const baseOnRing = safeBase.onRing;
+  const baseOnPasses = safeBase.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBase,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch {
+              // Isolate downstream hook errors.
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
       if (nextKey !== activeRingKey) {
@@ -316,13 +372,21 @@ export function attachMeteorShowerRenderBridge(
         }
       }
       pushToPass();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       takers = Array.isArray(passes) ? passes.filter(takesMeteorShower) : [];
       pushToPass();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

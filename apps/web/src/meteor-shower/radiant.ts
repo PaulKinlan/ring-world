@@ -32,13 +32,50 @@ function unitFloat(seed: number, cellS: number, slot: number, salt: number): num
   return hashCellU32(seed, cellS + salt * 271, slot) / 4294967296;
 }
 
-function safeAbsS(pos: RingPos, circM: number): number {
-  const tilesPerRing = circM / TILE_BASE_M;
-  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return 0;
-  const rawTs0 = Number.isFinite(pos.ts0) ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
-  const total = rawTs0 * TILE_BASE_M + rawS;
-  return Number.isFinite(total) ? floorMod(total, circM) : 0;
+function mulModFinite(a: number, b: number, mod: number): number {
+  const m = Math.abs(mod);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  const sign = a < 0 !== b < 0 ? -1 : 1;
+  const x = Math.abs(a) % m;
+  const y = Math.abs(b) % m;
+  if (x === 0 || y === 0) return 0;
+  if (x * y < 9e15) {
+    const r = (x * y) % m;
+    return r === 0 ? 0 : sign * r;
+  }
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/**
+ * Overflow-safe wrap of `RingPos` into `[0, circM)` using modular `TILE_BASE_M` reduction,
+ * remaining finite even at extreme coordinates (`ts0 = 1e305`, `s = 1e308`) and normalizing `-0 -> 0`.
+ */
+export function wrapMeteorAbsS(pos: RingPos | null | undefined, circM: number): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const rawS = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  let wrapped: number;
+  if (Math.abs(rawTs0) <= 1e10 && Math.abs(rawS) <= 1e12) {
+    wrapped = floorMod(rawTs0 * TILE_BASE_M + rawS, circM);
+  } else {
+    const tileMod = floorMod(TILE_BASE_M, circM);
+    const tsPart = mulModFinite(rawTs0 % circM, tileMod, circM);
+    const sPart = rawS % circM;
+    wrapped = floorMod(tsPart + sPart, circM);
+  }
+  return !Number.isFinite(wrapped) || wrapped === 0 ? 0 : wrapped;
 }
 
 /**
@@ -51,20 +88,30 @@ export function buildMeteorRadiantSample(
   ringTimeS: number,
   reducedMotion = false,
 ): MeteorRadiantSample {
-  const circ = spec && Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
-  const halfW = spec && Number.isFinite(spec.widthM) ? spec.widthM * 0.5 : 0;
-  const airDensity =
-    spec && Number.isFinite(spec.atmosphere?.density) ? spec.atmosphere.density : 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    return { daylight: 1, streaks: [], activeCount: 0 };
+  }
+  const circ = Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
+  const halfW = Number.isFinite(spec.widthM) ? spec.widthM * 0.5 : 0;
+  const airDensity = Number.isFinite(spec.atmosphere?.density) ? spec.atmosphere.density : 0;
   if (circ <= 0 || halfW <= 0 || airDensity <= 0.005) {
     return { daylight: 1, streaks: [], activeCount: 0 };
   }
 
-  const obsAbsS = safeAbsS(observerPos, circ);
+  const obsAbsS = wrapMeteorAbsS(observerPos, circ);
+  const obsU =
+    observerPos &&
+    typeof observerPos === 'object' &&
+    !Array.isArray(observerPos) &&
+    typeof observerPos.u === 'number' &&
+    Number.isFinite(observerPos.u)
+      ? observerPos.u
+      : 0;
   const safeRingTime = Number.isFinite(ringTimeS) ? ringTimeS : 0;
 
   let daylight = 0;
   try {
-    lightAtInto(spec, obsAbsS, observerPos.u, safeRingTime, sharedLightSample);
+    lightAtInto(spec, obsAbsS, obsU, safeRingTime, sharedLightSample);
     daylight = Number.isFinite(sharedLightSample.sunVisible)
       ? Math.min(Math.max(sharedLightSample.sunVisible, 0), 1)
       : 0;

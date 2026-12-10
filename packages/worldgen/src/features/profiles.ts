@@ -14,6 +14,9 @@ import { clamp } from '@arcward/detmath';
 /** Classic Island Three Option B alternating land/window pair count (`6` strips -> `3L+3W`). */
 const DEFAULT_OPTION_B_BAND_PAIRS = 3;
 
+/** Maximum alternating O'Neill Option B land/window pair count honored by feature profiles. */
+export const MAX_FEATURE_OPTION_B_PAIRS = 12;
+
 /**
  * Phase half-width margin around Option B land/window boundaries (`2.5%` of each land+window pair),
  * matching `BAND_MULLION_HALF_PHASE` in `oneill-banded-v1.ts` so zero landmarks/POIs ever spawn
@@ -41,16 +44,47 @@ export interface GeneratorFeatureProfile {
 export function resolveFeatureOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
-  const isBandedGen = spec.generator === 'oneill-banded-v1';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
+  const isBandedGen =
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const n = Math.floor(raw);
     if (n <= 1) return isBandedGen ? DEFAULT_OPTION_B_BAND_PAIRS : 0;
     const pairs = n % 2 === 0 ? n / 2 : n;
-    return Math.min(12, Math.max(1, pairs));
+    return Math.min(MAX_FEATURE_OPTION_B_PAIRS, Math.max(1, pairs));
   }
   return isBandedGen ? DEFAULT_OPTION_B_BAND_PAIRS : 0;
+}
+
+/**
+ * Overflow- and precision-safe wrap of `(ts0, s)` into `[0, circumferenceM)` using `TILE_BASE_M`,
+ * staying exact at extreme `ts0 = 1e305` and normalizing `-0 -> 0`.
+ */
+export function wrapFeatureAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  let wrapped: number;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    wrapped = floorMod(ts0 * TILE_BASE_M + s, circumferenceM);
+  } else {
+    const tilesPerRing = circumferenceM / TILE_BASE_M;
+    const tsPart =
+      Number.isInteger(tilesPerRing) && tilesPerRing > 0
+        ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+        : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+    const sPart = floorMod(s, circumferenceM);
+    wrapped = floorMod(tsPart + sPart, circumferenceM);
+  }
+  if (!Number.isFinite(wrapped) || wrapped === 0) return 0;
+  return wrapped;
 }
 
 /**
@@ -63,7 +97,7 @@ export function isFeaturePhaseInOptionBWindow(
   bandPairs: number,
   seamMarginPhase = FEATURE_ONEILL_SEAM_MARGIN_PHASE,
 ): boolean {
-  if (bandPairs <= 0) return false;
+  if (!Number.isFinite(bandPairs) || bandPairs <= 0) return false;
   if (!Number.isFinite(sNorm)) return true;
   const margin = Number.isFinite(seamMarginPhase) ? clamp(seamMarginPhase, 0, 0.2) : 0;
   const sFrac = floorMod(sNorm, 1);
@@ -89,8 +123,7 @@ export function isFeatureInOneillOptionBWindow(
 }
 
 /**
- * Multi-tile `RingPos` (`ts0 * TILE_BASE_M + s`) Option B window-bay exclusion check,
- * wrapping around `spec.circumferenceM` via `floorMod`.
+ * Multi-tile `RingPos` Option B window-bay exclusion check using precision-safe `wrapFeatureAbsS`.
  */
 export function isFeaturePosInOneillOptionBWindow(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
@@ -99,9 +132,19 @@ export function isFeaturePosInOneillOptionBWindow(
 ): boolean {
   const pairs = resolveFeatureOptionBBandPairs(spec);
   if (pairs <= 0) return false;
-  if (!pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return true;
-  const absSM = pos.ts0 * TILE_BASE_M + pos.s;
-  return isFeatureInOneillOptionBWindow(spec, absSM, seamMarginPhase);
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return true;
+  }
+  const C = spec?.circumferenceM ?? 0;
+  if (!Number.isFinite(C) || C <= 0) return true;
+  const wrappedS = wrapFeatureAbsS(pos.ts0, pos.s, C);
+  return isFeaturePhaseInOptionBWindow(wrappedS / C, pairs, seamMarginPhase);
 }
 
 /**
@@ -115,7 +158,7 @@ export function isFeatureSpanEntirelyInOptionBWindow(
   bandPairs: number,
   seamMarginPhase = FEATURE_ONEILL_SEAM_MARGIN_PHASE,
 ): boolean {
-  if (bandPairs <= 0) return false;
+  if (!Number.isFinite(bandPairs) || bandPairs <= 0) return false;
   if (
     !Number.isFinite(sStartM) ||
     !Number.isFinite(sEndM) ||
@@ -284,9 +327,10 @@ export function getGeneratorFeatureProfile(
   generatorId: string | null | undefined,
 ): GeneratorFeatureProfile | null {
   if (typeof generatorId !== 'string') return null;
-  const trimmed = generatorId.trim();
-  if (trimmed.length === 0 || trimmed === 'ring-v1') return null;
-  return GENERATOR_FEATURE_PROFILES[trimmed] ?? null;
+  const lower = generatorId.trim().toLowerCase();
+  if (lower.length === 0 || lower === 'ring-v1') return null;
+  if (!Object.hasOwn(GENERATOR_FEATURE_PROFILES, lower)) return null;
+  return GENERATOR_FEATURE_PROFILES[lower] ?? null;
 }
 
 /** Lists all registered tailored non-`'ring-v1'` generator feature profiles in sorted id order. */
@@ -302,7 +346,7 @@ export function listGeneratorFeatureProfiles(): readonly GeneratorFeatureProfile
 export function resolveFeatureProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorFeatureProfile | null {
-  if (!spec) return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit.length > 0) return getGeneratorFeatureProfile(explicit);
   if (spec.ends !== 'caps') return null;

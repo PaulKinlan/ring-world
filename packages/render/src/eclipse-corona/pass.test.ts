@@ -7,6 +7,7 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   createEclipseCoronaScratch,
+  eclipseCoronaBandPairCount,
   eclipseCoronaWindowMask,
   isEclipseCoronaInFrustum,
   packEclipseCoronaInto,
@@ -365,6 +366,8 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
       expect(coneIdx).toBeLessThan(depthIdx);
       expect(winMaskIdx).toBeLessThan(depthIdx);
       expect(horizIdx).toBeLessThan(depthIdx);
+      expect(code).toContain('fn clampEclipseCoronaHdr(');
+      expect(code).toContain('r > 1e-4');
     }
     expect(ECLIPSE_CORONA_SHADER_F16_WGSL).toContain('enable f16;');
   });
@@ -564,5 +567,152 @@ describe('EclipseCoronaPass (Node contract, ?flags=eclipse-corona)', () => {
     pendingResolves.shift()?.({ label: 'stale' } as unknown as GPURenderPipeline);
     await pAbort;
     expect(pipeDescs.length).toBe(countBeforeAbort + 1);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('normalizes defaulted Option B cylinders, supports 0-alloc resultOut, wraps huge ts0 safely, deduplicates steady-state reducedMotion uploads (0 bytes), and falls back from f16 compile failure to f32', async () => {
+    const baseOptA = optionARingSpec();
+    const defaultedOptB: RingSpec = {
+      ...baseOptA,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const defaultedOptBTrimmed: RingSpec = {
+      ...baseOptA,
+      bands: Number.NaN,
+      generator: ' ONeill-Banded-V1 ' as RingSpec['generator'],
+    };
+    const explicitOptAOnBandedGen: RingSpec = {
+      ...baseOptA,
+      bands: 1,
+      generator: 'oneill-banded-v1',
+    };
+    const openBanded: RingSpec = {
+      ...openRingSpec(),
+      generator: 'oneill-banded-v1',
+    };
+
+    expect(eclipseCoronaBandPairCount(defaultedOptB)).toBe(3);
+    expect(eclipseCoronaBandPairCount(defaultedOptBTrimmed)).toBe(3);
+    expect(eclipseCoronaBandPairCount(explicitOptAOnBandedGen)).toBe(0);
+    expect(eclipseCoronaBandPairCount(openBanded)).toBe(0);
+
+    const scratch = createEclipseCoronaScratch();
+    const out = new Float32Array(ECLIPSE_CORONA_UNIFORM_FLOATS);
+    const sunAim: readonly [number, number, number] = [Math.cos(0.45), 0, Math.sin(0.45)];
+    const resDef = packEclipseCoronaInto(
+      { ...defaultedOptB, seed: undefined as unknown as bigint },
+      eclipseView({ ts0: 1e12, yaw: 0, pitch: 0.45 }),
+      Number.NaN,
+      1920,
+      1080,
+      false,
+      { sunElevRad: 0.45, sunVisible: 0.08, sunDir: sunAim },
+      scratch,
+      out,
+      scratch.result,
+    );
+    expect(resDef).toBe(scratch.result);
+    expect(resDef.active).toBe(true);
+    expect(resDef.mode).toBe('oneill-option-b');
+    expect(resDef.bandPairs).toBe(3);
+    expect(out[26]).toBeGreaterThanOrEqual(0);
+    expect(out[26]).toBeLessThan(1);
+    for (let i = 0; i < ECLIPSE_CORONA_UNIFORM_FLOATS; i++) {
+      expect(Number.isFinite(out[i])).toBe(true);
+    }
+
+    // 0-byte steady-state reducedMotion upload deduplication
+    let writeCount = 0;
+    const sharedEnc = {
+      setViewport() {},
+      setScissorRect() {},
+      setPipeline() {},
+      setBindGroup() {},
+      draw() {},
+    } as unknown as GPURenderPassEncoder;
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (d: GPURenderPipelineDescriptor) =>
+        ({ label: d.label }) as unknown as GPURenderPipeline,
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer() {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createEclipseCoronaPass({ reducedMotion: true });
+    await pass.init(device);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    pass.setRing(defaultedOptB);
+
+    const ctx = {
+      ring: defaultedOptB,
+      view: eclipseView({ yaw: 0, pitch: 0.45 }),
+      width: 1920,
+      height: 1080,
+      timeS: 100,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.setDebugOverride({ sunElevRad: 0.45, sunVisible: 0.08, sunDir: sunAim, timeS: 100 });
+    pass.encode(ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastHabitatMode).toBe('oneill-option-b');
+    expect(pass.lastBandPairs).toBe(3);
+    expect(pass.lastUploadedBytes).toBe(ECLIPSE_CORONA_UNIFORM_BYTES);
+    expect(writeCount).toBe(1);
+
+    // Advancing override.timeS under reducedMotion skips writeBuffer completely (0 bytes)
+    pass.setDebugOverride({ sunElevRad: 0.45, sunVisible: 0.08, sunDir: sunAim, timeS: 900 });
+    pass.encode(ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCount).toBe(1);
+
+    // Turning reducedMotion off resumes animation and uploads once
+    pass.setReducedMotion(false);
+    pass.encode(ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(ECLIPSE_CORONA_UNIFORM_BYTES);
+    expect(writeCount).toBe(2);
+    pass.destroy();
+
+    // f16 compile failure falls back cleanly to f32
+    let f16Failed = false;
+    const fbDevice = {
+      ...device,
+      createShaderModule(d: GPUShaderModuleDescriptor) {
+        if (d.label === 'eclipse-corona-f16') {
+          f16Failed = true;
+          throw new Error('simulated f16 compile error');
+        }
+        return {} as GPUShaderModule;
+      },
+    } as unknown as GPUDevice;
+
+    const fbPass = createEclipseCoronaPass();
+    await fbPass.init(fbDevice);
+    expect(f16Failed).toBe(true);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    fbPass.setRing(defaultedOptB);
+    fbPass.setDebugOverride({ sunElevRad: 0.45, sunVisible: 0.08, sunDir: sunAim, timeS: 100 });
+    fbPass.encode(ctx);
+    expect(fbPass.lastDrawCalls).toBe(1);
+    fbPass.destroy();
+    expect(fbPass.lastUsedF16).toBe(false);
+    expect(fbPass.lastUploadedBytes).toBe(0);
   });
 });

@@ -205,6 +205,14 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   readonly #options: OverviewSkirtOptions | undefined;
   readonly #uniformData = new Float32Array(SKIRT_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniformData.buffer,
+    this.#uniformData.byteOffset,
+    this.#uniformData.length,
+  );
+  readonly #lastUploadedUniformU32 = new Uint32Array(SKIRT_UNIFORM_FLOATS);
+  #hasUploadedUniform = false;
+  #lastUploadedBytes = 0;
   readonly #terrainOcclusion: MutableTerrainOcclusion = {
     active: false,
     innerMinM: 0,
@@ -295,6 +303,16 @@ export class OverviewSkirtPass implements FrameHookPass {
   /** True when active skirt pipelines compiled with hardware `shader-f16`. */
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** Mirror of `usingF16` matching other core render passes' diagnostic interface. */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Byte count uploaded to the skirt uniform buffer on the most recent uniform sync (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
   }
 
   /** True when `prefers-reduced-motion` is enabled (horizon skirt has zero animated sway). */
@@ -392,85 +410,105 @@ export class OverviewSkirtPass implements FrameHookPass {
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: hasF16 ? 'horizon-skirt wgsl.f16' : 'horizon-skirt wgsl',
-        code: hasF16 ? OVERVIEW_SKIRT_SHADER_F16_WGSL : OVERVIEW_SKIRT_SHADER_WGSL,
-      });
-      this.#pipelineLayout = pipelineLayout;
-      this.#module = module;
       const baseConstants = {
         ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
         RADIAL_RINGS: SKIRT_RADIAL_RINGS,
         SKIRT_USE_SPEC: 0,
-      };
-      const vertexState: GPUVertexState = {
-        module,
-        entryPoint: 'vs',
-        constants: baseConstants,
       };
       const primitiveState: GPUPrimitiveState = {
         topology: 'triangle-list',
         frontFace: 'ccw',
         cullMode: 'none',
       };
-      this.#pipeline = device.createRenderPipeline({
-        label: 'horizon-skirt pipeline',
-        layout: pipelineLayout,
-        vertex: vertexState,
-        fragment: {
+      const buildBasePipelines = (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'horizon-skirt wgsl.f16' : 'horizon-skirt wgsl',
+          code: useF16 ? OVERVIEW_SKIRT_SHADER_F16_WGSL : OVERVIEW_SKIRT_SHADER_WGSL,
+        });
+        const vertexState: GPUVertexState = {
           module,
-          entryPoint: 'fs',
+          entryPoint: 'vs',
           constants: baseConstants,
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      });
-      this.#pipelineEqual = device.createRenderPipeline({
-        label: 'horizon-skirt pipeline.equal',
-        layout: pipelineLayout,
-        vertex: vertexState,
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: baseConstants,
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
-      });
-      this.#prepassPipeline = device.createRenderPipeline({
-        label: 'horizon-skirt pipeline.prepass',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsPrepass',
-          constants: baseConstants,
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsPrepass',
-          constants: baseConstants,
-          targets: [
-            { format: RENDER_TARGETS.normalRoughness.format },
-            { format: RENDER_TARGETS.motion.format },
-          ],
-        },
-        primitive: primitiveState,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      });
+        };
+        const pipeline = device.createRenderPipeline({
+          label: 'horizon-skirt pipeline',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: baseConstants,
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        });
+        const pipelineEqual = device.createRenderPipeline({
+          label: 'horizon-skirt pipeline.equal',
+          layout: pipelineLayout,
+          vertex: vertexState,
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: baseConstants,
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        });
+        const prepassPipeline = device.createRenderPipeline({
+          label: 'horizon-skirt pipeline.prepass',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsPrepass',
+            constants: baseConstants,
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsPrepass',
+            constants: baseConstants,
+            targets: [
+              { format: RENDER_TARGETS.normalRoughness.format },
+              { format: RENDER_TARGETS.motion.format },
+            ],
+          },
+          primitive: primitiveState,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+        });
+        return { module, pipeline, pipelineEqual, prepassPipeline };
+      };
+      let usedF16 = hasF16;
+      let compiled: ReturnType<typeof buildBasePipelines>;
+      if (!hasF16) {
+        compiled = buildBasePipelines(false);
+      } else {
+        try {
+          compiled = buildBasePipelines(true);
+        } catch {
+          usedF16 = false;
+          compiled = buildBasePipelines(false);
+        }
+      }
+      this.#pipelineLayout = pipelineLayout;
+      this.#module = compiled.module;
+      this.#pipeline = compiled.pipeline;
+      this.#pipelineEqual = compiled.pipelineEqual;
+      this.#prepassPipeline = compiled.prepassPipeline;
+      this.#hasUploadedUniform = false;
+      this.#lastUploadedBytes = 0;
       this.#uniformBuffer = device.createBuffer({
         label: 'horizon-skirt uniforms',
         size: SKIRT_UNIFORM_BYTES,
@@ -501,7 +539,7 @@ export class OverviewSkirtPass implements FrameHookPass {
         device.queue.writeBuffer(indexBuffer, 0, indices as Uint16Array<ArrayBuffer>);
       }
       this.#indexBuffer = indexBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usedF16;
       this.#device = device;
     } catch (err) {
       this.destroy();
@@ -704,7 +742,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#uniformData,
       this.#packOptions,
     );
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniformData);
+    this.#flushUniforms(device, uniformBuffer);
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -945,7 +983,7 @@ export class OverviewSkirtPass implements FrameHookPass {
           this.#uniformData,
           this.#packOptions,
         );
-        this.#device.queue.writeBuffer(this.#uniformBuffer, 0, this.#uniformData);
+        this.#flushUniforms(this.#device, this.#uniformBuffer);
       }
     }
     if (!this.#bindGroup || !this.#device) return;
@@ -1045,9 +1083,31 @@ export class OverviewSkirtPass implements FrameHookPass {
     }
   }
 
+  #flushUniforms(device: GPUDevice, uniformBuffer: GPUBuffer): void {
+    let unchanged = this.#hasUploadedUniform;
+    if (unchanged) {
+      for (let i = 0; i < this.#uniformU32.length; i++) {
+        if (this.#uniformU32[i] !== this.#lastUploadedUniformU32[i]) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
+    if (unchanged) {
+      this.#lastUploadedBytes = 0;
+      return;
+    }
+    this.#lastUploadedUniformU32.set(this.#uniformU32);
+    this.#hasUploadedUniform = true;
+    this.#lastUploadedBytes = SKIRT_UNIFORM_BYTES;
+    device.queue.writeBuffer(uniformBuffer, 0, this.#uniformData);
+  }
+
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
+    this.#hasUploadedUniform = false;
+    this.#lastUploadedBytes = 0;
     this.#hasCompleteOverview = false;
     this.#hasWater = true;
     this.#preparedFrameSeq = -1;

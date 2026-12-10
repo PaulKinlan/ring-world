@@ -26,6 +26,7 @@ import {
   computeOneillFlightEnvelope,
   computeThermalCenteringHint,
   computeTotalEnergyClimbMps,
+  createSoaringTracker,
   formatCenteringLabel,
   formatCraftEnvelopeRegimeBadge,
   formatFlightRegimeLabel,
@@ -38,8 +39,11 @@ import {
   resolveSoaringOneillStrip,
   SOARING_CRAFT_ENVELOPE_EVENT,
   SOARING_CYLINDER_CEILING_FRAC,
+  safeSoaringDeltaS,
   shouldHandleSoaringHudEscape,
   shouldToggleSoaringHud,
+  stepSoaringTracker,
+  wrapSoaringAbsS,
 } from './model.ts';
 
 describe('soaring-hud (?flags=soaring-hud)', () => {
@@ -783,5 +787,37 @@ describe('soaring-hud (?flags=soaring-hud)', () => {
     expect(forcedIdx).toBeGreaterThan(mobileIdx);
     const forcedBlock = SOARING_HUD_CSS.slice(forcedIdx);
     expect(forcedBlock).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
+
+    // 6. Extreme ts0 = 1e305 stepSoaringTracker remains finite without deltaPosS overflow
+    const tracker = createSoaringTracker();
+    stepSoaringTracker(tracker, base, { ts0: 1e305, s: 100, u: 0, h: 120 }, 0, 1_000, 0);
+    const extremeStep = stepSoaringTracker(
+      tracker,
+      base,
+      { ts0: 1e305, s: 120, u: 0, h: 124 },
+      0,
+      2_000,
+      0,
+    );
+    expect(Number.isFinite(extremeStep.speedMps)).toBe(true);
+    expect(Number.isFinite(extremeStep.teClimbMps)).toBe(true);
+    expect(Number.isFinite(extremeStep.currentXcDistM)).toBe(true);
+    expect(extremeStep.currentXcDistM).toBeGreaterThan(0);
+    expect(
+      Number.isFinite(
+        safeSoaringDeltaS(
+          { ts0: 1e305, s: 0, u: 0, h: 0 },
+          { ts0: 0, s: 10, u: 0, h: 0 },
+          base.circumferenceM,
+        ),
+      ),
+    ).toBe(true);
+    expect(Object.is(wrapSoaringAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, base.circumferenceM), 0)).toBe(
+      true,
+    );
+
+    // Array spec safely returns fallback without throwing
+    expect(resolveSoaringOneillBandPairs([] as never)).toBe(0);
+    expect(resolveSoaringBiomeThermalContext([] as never).generator).toBe('ring-v1');
   });
 });

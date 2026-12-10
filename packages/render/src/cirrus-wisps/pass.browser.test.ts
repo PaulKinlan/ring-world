@@ -230,6 +230,7 @@ describe('CirrusWispsPass (WebGPU, ?flags=cirrus-wisps)', () => {
     pass.setDebugOverride({ sunElevRad: 0.6, daylight: 0.95, timeS: 410 });
     const rm2 = await captureFrame(renderer);
     expect(maxByteDiff(rm1.rgba, rm2.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 6. Strict 0-draw skips: Option A, airless vacuum, deep night

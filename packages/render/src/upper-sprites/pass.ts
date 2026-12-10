@@ -89,6 +89,13 @@ export class UpperSpritesPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(UPPER_SPRITES_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    UPPER_SPRITES_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(UPPER_SPRITES_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createUpperSpritesScratch();
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -108,6 +115,8 @@ export class UpperSpritesPass implements RenderPass {
   lastHabitatMode: UpperSpritesHabitatMode | null = null;
   lastBandPairs = 0;
   lastSunElevRad = 0;
+  /** Uniform bytes uploaded via `writeBuffer` on the last frame (`0` on skip or steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: UpperSpritesOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -140,11 +149,7 @@ export class UpperSpritesPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'upper-sprites-f16' : 'upper-sprites-f32',
-        code: hasF16 ? UPPER_SPRITES_SHADER_F16_WGSL : UPPER_SPRITES_SHADER_WGSL,
-      });
+      const wantsF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'upper-sprites',
         entries: [
@@ -175,35 +180,63 @@ export class UpperSpritesPass implements RenderPass {
           },
         },
       ];
-      const createPipe = (desc: GPURenderPipelineDescriptor) =>
-        typeof device.createRenderPipelineAsync === 'function'
-          ? device.createRenderPipelineAsync(desc)
-          : Promise.resolve(device.createRenderPipeline(desc));
+      const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
 
-      const depthless = await createPipe({
-        label: 'upper-sprites',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 0 } },
-        fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+      const buildPipelines = async (
+        enableF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'upper-sprites-f16' : 'upper-sprites-f32',
+          code: enableF16 ? UPPER_SPRITES_SHADER_F16_WGSL : UPPER_SPRITES_SHADER_WGSL,
+        });
+        const depthless = await createPipe({
+          label: 'upper-sprites',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 0 } },
+          fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+        if (this.#initToken !== token || this.#destroyed) return null;
+
+        const readOnlyDepth = await createPipe({
+          label: 'upper-sprites (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 1 } },
+          fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#initToken !== token || this.#destroyed) return null;
+        return { depthless, readOnlyDepth };
+      };
+
+      let hasF16 = wantsF16;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      try {
+        built = await buildPipelines(hasF16);
+      } catch (err) {
+        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        hasF16 = false;
+        built = await buildPipelines(false);
       }
-
-      const readOnlyDepth = await createPipe({
-        label: 'upper-sprites (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 1 } },
-        fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!built || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -212,13 +245,19 @@ export class UpperSpritesPass implements RenderPass {
         size: UPPER_SPRITES_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
       this.#usingF16 = hasF16;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -235,6 +274,7 @@ export class UpperSpritesPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -284,6 +324,7 @@ export class UpperSpritesPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#scratch.result,
     );
     this.lastHabitatMode = packed.mode;
     this.lastBandPairs = packed.bandPairs;
@@ -295,13 +336,27 @@ export class UpperSpritesPass implements RenderPass {
 
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      UPPER_SPRITES_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < UPPER_SPRITES_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        UPPER_SPRITES_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = UPPER_SPRITES_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
@@ -363,6 +418,8 @@ export class UpperSpritesPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 }
 

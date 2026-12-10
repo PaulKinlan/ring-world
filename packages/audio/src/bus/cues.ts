@@ -85,7 +85,9 @@ export class AcousticCueBus {
 
   constructor(opts?: AcousticCueBusOptions | null) {
     const safeOpts: AcousticCueBusOptions =
-      opts !== null && opts !== undefined && typeof opts === 'object' ? opts : {};
+      opts !== null && opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+        ? opts
+        : {};
     this.#nowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
     const rawHist = safeOpts.maxHistory;
     this.#maxHistory =
@@ -101,18 +103,20 @@ export class AcousticCueBus {
 
   /** Emits a validated `AcousticCue`, appends to the bounded ring buffer, and notifies subscribers. */
   emit(input: AcousticCueInput): AcousticCue | null {
-    if (
-      !input ||
-      typeof input !== 'object' ||
-      Array.isArray(input) ||
-      !isAcousticCueKind(input.kind)
-    ) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return null;
     }
-    const caption = sanitizeCaption(input.caption);
+    const raw = input as unknown as Record<string, unknown>;
+    const kind = Object.hasOwn(raw, 'kind') ? raw.kind : undefined;
+    if (!isAcousticCueKind(kind)) {
+      return null;
+    }
+    const caption = sanitizeCaption(Object.hasOwn(raw, 'caption') ? raw.caption : undefined);
     if (!caption) return null;
 
-    const intensityRaw = Number.isFinite(input.intensity) ? input.intensity : 0;
+    const rawIntensity = Object.hasOwn(raw, 'intensity') ? raw.intensity : undefined;
+    const intensityRaw =
+      typeof rawIntensity === 'number' && Number.isFinite(rawIntensity) ? rawIntensity : 0;
     const intensity = Math.round(Math.max(0, Math.min(1, intensityRaw)) * 1_000) / 1_000;
     if (intensity <= 0) return null;
 
@@ -124,24 +128,34 @@ export class AcousticCueBus {
       now = 0;
     }
 
+    const rawTtl = Object.hasOwn(raw, 'ttlMs') ? raw.ttlMs : undefined;
     const ttlMs =
-      input.ttlMs !== undefined && Number.isFinite(input.ttlMs)
-        ? Math.max(MIN_CUE_TTL_MS, Math.min(MAX_CUE_TTL_MS, Math.floor(input.ttlMs)))
+      typeof rawTtl === 'number' && Number.isFinite(rawTtl)
+        ? Math.max(MIN_CUE_TTL_MS, Math.min(MAX_CUE_TTL_MS, Math.floor(rawTtl)))
         : this.#defaultTtlMs;
 
     const seq = this.#nextSeq++;
-    const rawId = typeof input.id === 'string' ? stripControlChars(input.id).slice(0, 64) : '';
-    const id = rawId || `${input.kind}:${seq}`;
+    const ownId = Object.hasOwn(raw, 'id') ? raw.id : undefined;
+    const rawId = typeof ownId === 'string' ? stripControlChars(ownId).slice(0, 64) : '';
+    const id = rawId || `${kind}:${seq}`;
+
+    const ownBearing = Object.hasOwn(raw, 'bearingDeg')
+      ? (raw.bearingDeg as number | null | undefined)
+      : undefined;
+    const ownDist = Object.hasOwn(raw, 'distM')
+      ? (raw.distM as number | null | undefined)
+      : undefined;
+    const ownPos = Object.hasOwn(raw, 'pos') ? (raw.pos as RingPos | null | undefined) : undefined;
 
     const cue: AcousticCue = {
       id,
       seq,
-      kind: input.kind,
+      kind,
       caption,
       intensity,
-      bearingDeg: normalizeBearingDeg(input.bearingDeg),
-      distM: sanitizeDistM(input.distM),
-      pos: cloneValidPos(input.pos),
+      bearingDeg: normalizeBearingDeg(ownBearing),
+      distM: sanitizeDistM(ownDist),
+      pos: cloneValidPos(ownPos),
       timestampMs: now,
       expiresAtMs: now + ttlMs,
     };
@@ -196,7 +210,9 @@ export class AcousticCueBus {
     }
 
     const safeQuery: ActiveCueQuery =
-      query !== null && query !== undefined && typeof query === 'object' ? query : {};
+      query !== null && query !== undefined && typeof query === 'object' && !Array.isArray(query)
+        ? query
+        : {};
     const minIntensity =
       safeQuery.minIntensity !== undefined && Number.isFinite(safeQuery.minIntensity)
         ? Math.max(0, safeQuery.minIntensity)

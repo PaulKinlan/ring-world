@@ -75,6 +75,8 @@ export interface SubsunGlitterPassStats {
   lastCoalesced: boolean;
   lastSkipReason: SubsunGlitterSkipReason;
   usingF16: boolean;
+  /** Bytes uploaded via `queue.writeBuffer` on the last frame (`0` when steady-state deduplicated). */
+  lastUploadedBytes: number;
 }
 
 /** Allocates reusable zero-GC scratch state for `packSubsunGlitterInto()`. */

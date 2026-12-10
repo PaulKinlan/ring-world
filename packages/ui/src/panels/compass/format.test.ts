@@ -83,5 +83,7 @@ describe('spinward compass tape math (#301)', () => {
     expect(compassTapeOffsetPx(45, Number.MAX_VALUE, Number.MAX_VALUE)).toBe(
       compassTapeOffsetPx(45),
     );
+    // Exact zero tape offset normalizes away -0.
+    expect(Object.is(compassTapeOffsetPx(0, 1, 360), 0)).toBe(true);
   });
 });

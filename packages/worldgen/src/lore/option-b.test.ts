@@ -1,6 +1,6 @@
 // Tests for O'Neill Option B glass-strip lore exclusion, Land-Strip snapping, 26/26 curated
 // generator lore profiles, and pluggable generator grounding (`packages/worldgen/src/lore/`).
-import { type Feature, TILE_BASE_M } from '@arcward/core';
+import { type Feature, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -15,8 +15,10 @@ import {
   isLorePosInOneillOptionBWindow,
   isLoreRingPosInOneillOptionBWindow,
   LORE_ONEILL_SEAM_MARGIN_PHASE,
+  MAX_LORE_OPTION_B_PAIRS,
   resolveLoreOptionBBandPairs,
   snapLoreAbsSToOneillLandStrip,
+  wrapLoreAbsS,
 } from './option-b.ts';
 import {
   hasCuratedLoreProfile,
@@ -290,5 +292,57 @@ describe("O'Neill Option B lore glass-strip exclusion & Land-Strip grounding", (
       `[worldgen-lore-optionb] check(4096)=${checkM.normalisedMs.toFixed(4)}ms, snap(4096)=${snapM.normalisedMs.toFixed(4)}ms (factor=${snapM.runnerFactor.toFixed(2)})`,
     );
     expect(snapM.normalisedMs).toBeLessThan(8.0);
+  });
+
+  it('blocks prototype-key leaks, caps Option B pairs, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    for (const bad of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      expect(hasCuratedLoreProfile(bad)).toBe(false);
+      const prof = resolveGeneratorLoreProfile(bad);
+      expect(typeof prof).toBe('object');
+      expect(prof.generatorId).toBe(bad);
+      expect(prof.preferredStyleFamily).toBeNull();
+    }
+
+    expect(hasCuratedLoreProfile('  TERRACED-GARDEN-V1  ')).toBe(true);
+    expect(resolveGeneratorLoreProfile('  TERRACED-GARDEN-V1  ').generatorId).toBe(
+      'terraced-garden-v1',
+    );
+    expect(resolveLoreProfileForSpec([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    expect(MAX_LORE_OPTION_B_PAIRS).toBe(12);
+    expect(resolveLoreOptionBBandPairs({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_LORE_OPTION_B_PAIRS,
+    );
+    expect(resolveLoreOptionBBandPairs({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(
+      3,
+    );
+    expect(resolveLoreOptionBBandPairs([] as unknown as RingSpec)).toBe(0);
+    expect(isLorePhaseInOptionBWindow(0.75, Number.NaN)).toBe(false);
+
+    const spec = ringSpecFromName('lore-extreme-ts0', cylinderPresets.islandThreeBanded).spec;
+    const C = spec.circumferenceM;
+    const wrapped = wrapLoreAbsS(1e305, 10, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(Object.is(wrapLoreAbsS(0, -0, C), 0)).toBe(true);
+    expect(isLoreRingPosInOneillOptionBWindow(spec, { ts0: 1e305, s: C / 12 - wrapped + 10 })).toBe(
+      false,
+    );
+    expect(
+      isLoreRingPosInOneillOptionBWindow(spec, { ts0: 1e305, s: (3 * C) / 12 - wrapped + 10 }),
+    ).toBe(true);
+    expect(isLoreRingPosInOneillOptionBWindow(spec, [] as unknown as RingPos)).toBe(true);
+    expect(snapLoreAbsSToOneillLandStrip([] as unknown as RingSpec, 100)).toBe(0);
+
+    const ctx = ringContext(spec);
+    const grounded = groundLoreSitePos(ctx, {
+      ts0: 1e305,
+      s: (3 * C) / 12 - wrapped + 10,
+      u: 0,
+      h: 0,
+    });
+    expect(grounded.snappedFromOptionBWindow).toBe(true);
+    expect(isLorePosInOneillOptionBWindow(spec, grounded.absS)).toBe(false);
   });
 });

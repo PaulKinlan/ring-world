@@ -593,5 +593,64 @@ describe('atlas-store Node guards', () => {
       fn({ snapshot: [] as unknown as AtlasSnapshot });
     }
     expect(() => stop()).not.toThrow();
+
+    // C1 control chars in waypoint labels & sparse array holes in entries/waypoints/visitedSectors rejected.
+    const c1Snap = makeSnapshot(key, 1, 'Camp\u0085West');
+    expect(
+      await validateAtlasRecord(
+        { version: ATLAS_VERSION, ringKey: key, savedAtMs: 100, snapshot: c1Snap },
+        key,
+      ),
+    ).toEqual({ ok: false, info: { reason: 'invalid-waypoint' } });
+
+    const sparseEntries = new Array(1);
+    expect(
+      await validateAtlasRecord(
+        {
+          version: ATLAS_VERSION,
+          ringKey: key,
+          savedAtMs: 100,
+          snapshot: { ...snap, entries: sparseEntries },
+        },
+        key,
+        null as unknown as Parameters<typeof validateAtlasRecord>[2],
+      ),
+    ).toEqual({ ok: false, info: { reason: 'invalid-entry' } });
+
+    // Null/array opts & non-IDBFactory objects do not crash createAtlasStore, bindAtlasChannel, or attachAtlasStore.
+    const nullOptsStore = createAtlasStore(
+      null as unknown as Parameters<typeof createAtlasStore>[0],
+    );
+    expect(await nullOptsStore.load(key)).toBeNull();
+    nullOptsStore.dispose();
+
+    const badIdbStore = createAtlasStore({
+      dbName: 'bad\u0007name',
+      debounceMs: 1e15,
+      indexedDB: {} as unknown as IDBFactory,
+      eventTarget: null,
+    });
+    expect(await badIdbStore.rings()).toEqual([]);
+    badIdbStore.dispose();
+
+    const throwOnAtlasBinding = bindAtlasChannel(
+      {
+        onAtlas() {
+          throw new Error('onAtlas boom');
+        },
+        sendLoadAtlas() {},
+      },
+      keyA,
+      {
+        load: async () => null,
+        save() {},
+        rings: async () => [],
+        flush: async () => {},
+        dispose() {},
+      },
+      null as unknown as Parameters<typeof bindAtlasChannel>[3],
+    );
+    await expect(throwOnAtlasBinding.ready).resolves.toBeNull();
+    expect(() => throwOnAtlasBinding.stop()).not.toThrow();
   });
 });

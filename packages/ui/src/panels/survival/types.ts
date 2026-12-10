@@ -80,52 +80,58 @@ export function formatSurvivalAlertLabel(alert: SurvivalAlertLevel): string {
     : UI_SURVIVAL_ALERT_LABELS.nominal;
 }
 
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const r = obj as Record<string, unknown>;
+  return Object.hasOwn(r, key) ? r[key] : undefined;
+}
+
 export function normalizeSurvivalHudDetail(raw: unknown): SurvivalHudDetail | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const d = raw as Record<string, unknown>;
+  const rawHazards = own(raw, 'hazards');
   const hRaw =
-    d.hazards && typeof d.hazards === 'object' && !Array.isArray(d.hazards)
-      ? (d.hazards as Record<string, unknown>)
-      : {};
+    rawHazards && typeof rawHazards === 'object' && !Array.isArray(rawHazards) ? rawHazards : {};
+  const rawAlert = own(raw, 'alert');
   const alert: SurvivalAlertLevel =
-    typeof d.alert === 'string' && VALID_ALERTS.has(d.alert)
-      ? (d.alert as SurvivalAlertLevel)
+    typeof rawAlert === 'string' && VALID_ALERTS.has(rawAlert)
+      ? (rawAlert as SurvivalAlertLevel)
       : 'nominal';
+  const rawTempIn = own(raw, 'ambientTempC');
   const rawTemp =
-    typeof d.ambientTempC === 'number' && Number.isFinite(d.ambientTempC)
-      ? clamp(d.ambientTempC, -273, 500)
-      : 18;
+    typeof rawTempIn === 'number' && Number.isFinite(rawTempIn) ? clamp(rawTempIn, -273, 500) : 18;
+  const rawRespawnIn = own(raw, 'respawnCount');
   const rawRespawn =
-    typeof d.respawnCount === 'number' && Number.isFinite(d.respawnCount)
-      ? Math.max(0, Math.round(d.respawnCount))
+    typeof rawRespawnIn === 'number' && Number.isFinite(rawRespawnIn)
+      ? Math.max(0, Math.round(rawRespawnIn))
       : 0;
+  const rawVisible = own(raw, 'visible');
   return {
-    active: Boolean(d.active),
-    visible: typeof d.visible === 'boolean' ? d.visible : true,
-    hydration: finiteClamp(d.hydration, 0, 100, 100),
-    nutrition: finiteClamp(d.nutrition, 0, 100, 100),
-    warmth: finiteClamp(d.warmth, 0, 100, 100),
-    air: finiteClamp(d.air, 0, 100, 100),
-    health: finiteClamp(d.health, 0, 100, 100),
+    active: Boolean(own(raw, 'active')),
+    visible: typeof rawVisible === 'boolean' ? rawVisible : true,
+    hydration: finiteClamp(own(raw, 'hydration'), 0, 100, 100),
+    nutrition: finiteClamp(own(raw, 'nutrition'), 0, 100, 100),
+    warmth: finiteClamp(own(raw, 'warmth'), 0, 100, 100),
+    air: finiteClamp(own(raw, 'air'), 0, 100, 100),
+    health: finiteClamp(own(raw, 'health'), 0, 100, 100),
     ambientTempC: rawTemp === 0 ? 0 : rawTemp,
-    airDensity: finiteClamp(d.airDensity, 0, 1, 1),
-    wetness: finiteClamp(d.wetness, 0, 1, 0),
-    sheltered: Boolean(d.sheltered),
-    pressurized: Boolean(d.pressurized),
+    airDensity: finiteClamp(own(raw, 'airDensity'), 0, 1, 1),
+    wetness: finiteClamp(own(raw, 'wetness'), 0, 1, 0),
+    sheltered: Boolean(own(raw, 'sheltered')),
+    pressurized: Boolean(own(raw, 'pressurized')),
     alert,
     hazards: {
-      dehydrated: Boolean(hRaw.dehydrated),
-      hungry: Boolean(hRaw.hungry),
-      chilled: Boolean(hRaw.chilled),
-      hypoxia: Boolean(hRaw.hypoxia),
-      overheated: Boolean(hRaw.overheated),
-      fallImpact: Boolean(hRaw.fallImpact),
-      sheltered: Boolean(hRaw.sheltered),
-      incapacitated: Boolean(hRaw.incapacitated),
+      dehydrated: Boolean(own(hRaw, 'dehydrated')),
+      hungry: Boolean(own(hRaw, 'hungry')),
+      chilled: Boolean(own(hRaw, 'chilled')),
+      hypoxia: Boolean(own(hRaw, 'hypoxia')),
+      overheated: Boolean(own(hRaw, 'overheated')),
+      fallImpact: Boolean(own(hRaw, 'fallImpact')),
+      sheltered: Boolean(own(hRaw, 'sheltered')),
+      incapacitated: Boolean(own(hRaw, 'incapacitated')),
     },
-    needsRespawn: Boolean(d.needsRespawn),
-    lastFallSpeedMps: finiteClamp(d.lastFallSpeedMps, 0, 10_000, 0),
-    lastFallDamage: finiteClamp(d.lastFallDamage, 0, 100, 0),
+    needsRespawn: Boolean(own(raw, 'needsRespawn')),
+    lastFallSpeedMps: finiteClamp(own(raw, 'lastFallSpeedMps'), 0, 10_000, 0),
+    lastFallDamage: finiteClamp(own(raw, 'lastFallDamage'), 0, 100, 0),
     respawnCount: rawRespawn === 0 ? 0 : rawRespawn,
   };
 }

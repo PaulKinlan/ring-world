@@ -12,9 +12,11 @@ import {
   GENERATOR_BIOSPHERE_PROFILES,
   hasCuratedBiosphereProfile,
   isBiospherePosInOneillOptionBWindow,
+  MAX_BIOSPHERE_OPTION_B_PAIRS,
   resolveBiosphereOptionBBandPairs,
   resolveBiosphereProfile,
   resolveBiosphereProfileForSpec,
+  wrapBiosphereAbsS,
 } from './profiles.ts';
 
 function makeSpec(
@@ -145,5 +147,50 @@ describe('tree-of-life 26-generator biosphere profiles & Option B habitat strips
     );
     // Real budget: <= 2.0 ms for 4,000 lookups; Rule-9 CI guard 10x (20 ms).
     expect(budget.normalisedMs).toBeLessThan(20);
+  });
+
+  it('normalizes mixed-case generator ids, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    expect(MAX_BIOSPHERE_OPTION_B_PAIRS).toBe(12);
+    expect(hasCuratedBiosphereProfile('  REDWOOD-CALDERAS-V1  ')).toBe(true);
+    expect(resolveBiosphereProfile('  REDWOOD-CALDERAS-V1  ').generatorId).toBe(
+      'redwood-calderas-v1',
+    );
+    expect(
+      resolveBiosphereOptionBBandPairs({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' }),
+    ).toBe(3);
+    expect(resolveBiosphereOptionBBandPairs({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_BIOSPHERE_OPTION_B_PAIRS,
+    );
+    expect(resolveBiosphereOptionBBandPairs([] as unknown as RingSpec)).toBe(0);
+    expect(resolveBiosphereProfileForSpec([] as unknown as RingSpec).generatorId).toBe(
+      DEFAULT_WORLD_GENERATOR,
+    );
+
+    const bandedSpec = makeSpec('tol-extreme-ts0', presets.oneill, {
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    });
+    const c = bandedSpec.circumferenceM;
+    const wrapped = wrapBiosphereAbsS(1e305, 6, c);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(c);
+    expect(Object.is(wrapBiosphereAbsS(0, -0, c), 0)).toBe(true);
+    expect(
+      isBiospherePosInOneillOptionBWindow(bandedSpec, {
+        ts0: 1e305,
+        s: (1.75 / 3) * c - wrapped + 6,
+      }),
+    ).toBe(true);
+    expect(isBiospherePosInOneillOptionBWindow([] as unknown as RingSpec, { ts0: 0, s: 0 })).toBe(
+      false,
+    );
+    expect(
+      isBiospherePosInOneillOptionBWindow(
+        bandedSpec,
+        [] as unknown as { readonly ts0: number; readonly s: number },
+      ),
+    ).toBe(false);
   });
 });

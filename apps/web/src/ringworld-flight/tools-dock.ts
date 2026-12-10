@@ -171,7 +171,11 @@ export function buildFlightOverlayToggleUrl(
       pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(val)}`);
     }
   }
-  const path = currentPathname || '/';
+  const rawPath = typeof currentPathname === 'string' ? currentPathname.trim() : '/';
+  const path =
+    rawPath.startsWith('/') && !rawPath.startsWith('//') && !rawPath.startsWith('/\\')
+      ? rawPath
+      : '/';
   return pairs.length > 0 ? `${path}?${pairs.join('&')}` : path;
 }
 
@@ -213,7 +217,11 @@ body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap
 html.aw-clean .aw-rf-dock,
 body.aw-clean .aw-rf-dock,
 .aw-clean .aw-rf-dock,
-body:has(.aw-ui.aw-clean) .aw-rf-dock {
+body:has(.aw-ui.aw-clean) .aw-rf-dock,
+html.aw-clean dialog.aw-rf-dialog,
+body.aw-clean dialog.aw-rf-dialog,
+.aw-clean dialog.aw-rf-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-rf-dialog {
   display: none;
 }
 .aw-rf-pill {
@@ -258,8 +266,9 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
 }
 
 .aw-rf-dialog {
-  width: min(520px, calc(100vw - 28px));
-  max-height: min(78vh, 660px);
+  box-sizing: border-box;
+  width: min(520px, calc(100dvw - 28px));
+  max-height: min(78dvh, 660px);
   padding: 0;
   border-radius: 14px;
   border: 1px solid rgba(147, 197, 253, 0.42);
@@ -268,6 +277,7 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.65);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 .aw-rf-dialog::backdrop {
   background: rgba(4, 8, 16, 0.56);
@@ -309,7 +319,8 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
 .aw-rf-body {
   padding: 12px 16px 14px;
   overflow-y: auto;
-  max-height: calc(min(78vh, 660px) - 122px);
+  overscroll-behavior: contain;
+  max-height: calc(min(78dvh, 660px) - 122px);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -360,6 +371,7 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
   font-size: 12px;
   line-height: 1.35;
   color: #e2e8f0;
+  overflow-wrap: anywhere;
 }
 .aw-rf-envelope-advisory[data-warn="true"] {
   color: #fde68a;
@@ -451,6 +463,12 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
   .aw-rf-dock {
     left: 8px;
     top: 416px;
+  }
+  .aw-rf-pill,
+  .aw-rf-close,
+  .aw-rf-btn,
+  .aw-rf-tool-toggle {
+    min-height: 36px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -563,6 +581,21 @@ export interface RingworldFlightHudHandle {
   close(): void;
   isOpen(): boolean;
   stop(): void;
+}
+
+function isCleanViewActive(doc: Document | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+    if (typeof doc.querySelector === 'function') {
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+      if (doc.querySelector('.aw-clean') !== null) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 function hasOtherOpenDialog(doc: Document | undefined, self: HTMLDialogElement): boolean {
@@ -768,7 +801,13 @@ export function mountRingworldFlightHud(
       dialog.removeAttribute('open');
     }
     toggleButton.setAttribute('aria-expanded', 'false');
-    toggleButton.focus();
+    if (!isCleanViewActive(doc) && toggleButton.isConnected !== false) {
+      try {
+        toggleButton.focus();
+      } catch {
+        // Isolate synthetic focus failures.
+      }
+    }
   };
 
   const onToggleClick = (): void => {
@@ -786,6 +825,7 @@ export function mountRingworldFlightHud(
   };
 
   const onDialogClose = (): void => {
+    if (stopped || isOpen()) return;
     toggleButton.setAttribute('aria-expanded', 'false');
   };
 

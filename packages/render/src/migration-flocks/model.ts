@@ -1,7 +1,6 @@
 // Zero-allocation deterministic placement & seasonal corridor coupling for
 // M3 Seasonal Sky-Migration V-Formations & High-Altitude Thermal Flocks.
 import { floorMod, type RingSpec } from '@arcward/core';
-import { windowBandPairCount } from '../sky/oneill.ts';
 import {
   isMigrationFlockInOneillWindow,
   isMigrationFlocksVacuum,
@@ -15,6 +14,7 @@ import {
   type MigrationFlocksPackResult,
   type MigrationFlocksScratch,
   type MigrationFlocksState,
+  migrationFlocksOneillBandPairCount,
   resolveMigrationFlocksAltitudeCeiling,
 } from './types.ts';
 import { packMigrationFlocksWasm } from './wasm/runtime.ts';
@@ -124,12 +124,16 @@ export function packMigrationFlocksInto(
     outResult.skipReason = 'vacuum';
     return outResult;
   }
+  if (!Number.isFinite(camH) || camH > MIGRATION_FLOCKS_MAX_CAM_H_M) {
+    outResult.skipReason = 'space';
+    return outResult;
+  }
   if (camH < MIGRATION_FLOCKS_MIN_CAM_H_M) {
     outResult.skipReason = 'underground';
     return outResult;
   }
-  if (camH > MIGRATION_FLOCKS_MAX_CAM_H_M) {
-    outResult.skipReason = 'space';
+  if (!Number.isFinite(camS) || !Number.isFinite(camU)) {
+    outResult.skipReason = 'zero-intensity';
     return outResult;
   }
 
@@ -192,7 +196,7 @@ export function packMigrationFlocksInto(
   // Drift corridor sectors slowly along the seasonal heading (strictly frozen when safeTime === 0).
   const cruiseSpeedMps = 22.0;
   const hasCirc = Number.isFinite(circM) && circM > 0;
-  const windowPairs = windowBandPairCount(ring);
+  const windowPairs = migrationFlocksOneillBandPairCount(ring);
   if (
     packMigrationFlocksWasm(
       outInstances,

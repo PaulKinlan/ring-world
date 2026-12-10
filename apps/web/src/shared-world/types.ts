@@ -158,7 +158,7 @@ export function normalizeSharedWorldGenerator(raw: string | null | undefined): s
 export function resolveSharedWorldOptionBPairCount(
   spec: Pick<SharedWorldHabitatSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw < 2) return 0;
@@ -176,7 +176,7 @@ export function classifySharedWorldStrip(
   pos: Readonly<RingPos> | null | undefined,
   spec: SharedWorldHabitatSpec | null | undefined,
 ): SharedWorldStripClassification {
-  if (spec?.ends !== 'caps') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') {
     return { surface: 'open-ring', onWindow: false, stripIndex: 0, pairCount: 0 };
   }
   const pairCount = resolveSharedWorldOptionBPairCount(spec);
@@ -184,11 +184,17 @@ export function classifySharedWorldStrip(
     return { surface: 'option-a-cylinder', onWindow: false, stripIndex: 0, pairCount: 0 };
   }
   const circ = spec.circumferenceM;
-  if (!pos || !Number.isFinite(circ) || circ <= 0) {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circ) ||
+    circ <= 0
+  ) {
     return { surface: 'land-strip', onWindow: false, stripIndex: 1, pairCount };
   }
   const stripCount = pairCount * 2;
-  const sWrapped = wrappedAbsS(pos, circ);
+  const sWrapped = wrapSharedWorldAbsS(pos, circ);
   const stripIdx = floorMod(Math.floor((sWrapped / circ) * stripCount), stripCount);
   const onWindow = stripIdx % 2 === 1;
   return {
@@ -201,22 +207,42 @@ export function classifySharedWorldStrip(
 
 function floorMod(n: number, m: number): number {
   const r = n % m;
-  return r < 0 ? r + m : r;
+  return r < 0 ? r + m : r === 0 ? 0 : r;
 }
 
 /**
- * Computes wrapped longitudinal metres in `[0, circumferenceM)` safely even for extreme `ts0`,
- * avoiding `ts0 * TILE_BASE_M` float64 overflow.
+ * Computes wrapped longitudinal metres in `[0, circumferenceM)` safely even for extreme `ts0`/`s`,
+ * avoiding `ts0 * TILE_BASE_M` float64 overflow or precision swallow.
  */
-function wrappedAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+export function wrapSharedWorldAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    typeof circumferenceM !== 'number' ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    const direct = ts0 * TILE_BASE_M + s;
+    if (Number.isFinite(direct)) {
+      const w = floorMod(direct, circumferenceM);
+      return w >= circumferenceM ? 0 : w;
+    }
+  }
   const tilesPerRing = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return 0;
-  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const s = Number.isFinite(pos.s) ? pos.s : 0;
-  const wrappedTile = floorMod(ts0, tilesPerRing);
-  const absM = wrappedTile * TILE_BASE_M + s;
-  const wrapped = floorMod(absM, circumferenceM);
+  const baseMod =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 && Number.isInteger(tilesPerRing)
+      ? floorMod(floorMod(ts0, tilesPerRing) * TILE_BASE_M, circumferenceM)
+      : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const combined = baseMod + sMod;
+  if (!Number.isFinite(combined)) return 0;
+  const wrapped = floorMod(combined, circumferenceM);
   return wrapped >= circumferenceM ? 0 : wrapped;
 }
 
@@ -233,11 +259,18 @@ export function regionCoordForPos(
   pos: Readonly<RingPos> | null | undefined,
   circumferenceM: number,
 ): SharedWorldRegionCoord {
-  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    typeof circumferenceM !== 'number' ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
     return { rs: 0, ru: 0 };
   }
-  const sWrapped = wrappedAbsS(pos, circumferenceM);
-  const u = Number.isFinite(pos.u) ? pos.u : 0;
+  const sWrapped = wrapSharedWorldAbsS(pos, circumferenceM);
+  const u = typeof pos.u === 'number' && Number.isFinite(pos.u) ? pos.u : 0;
   const regionsPerRing = Math.max(1, Math.round(circumferenceM / SHARED_WORLD_REGION_EDGE_M));
   const rawRs = Math.floor(sWrapped / SHARED_WORLD_REGION_EDGE_M);
   const rs = floorMod(rawRs, regionsPerRing);
@@ -255,14 +288,23 @@ export function neighborRegionCoords(
   borderMarginM = SHARED_WORLD_BORDER_MARGIN_M,
 ): SharedWorldRegionCoord[] {
   const base = regionCoordForPos(pos, circumferenceM);
-  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return [base];
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    typeof circumferenceM !== 'number' ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return [base];
+  }
   const margin =
-    Number.isFinite(borderMarginM) && borderMarginM > 0
+    typeof borderMarginM === 'number' && Number.isFinite(borderMarginM) && borderMarginM > 0
       ? Math.min(SHARED_WORLD_REGION_EDGE_M * 0.49, borderMarginM)
       : 0;
   if (margin <= 0) return [base];
 
-  const sWrapped = wrappedAbsS(pos, circumferenceM);
+  const sWrapped = wrapSharedWorldAbsS(pos, circumferenceM);
   const u = Number.isFinite(pos.u) ? pos.u : 0;
   const regionsPerRing = Math.max(1, Math.round(circumferenceM / SHARED_WORLD_REGION_EDGE_M));
   const localS = sWrapped - base.rs * SHARED_WORLD_REGION_EDGE_M;

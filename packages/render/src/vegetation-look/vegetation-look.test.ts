@@ -17,6 +17,7 @@ import {
   windBladeDisplacement,
   windOffset,
   windTreeDisplacement,
+  wrapWindOriginPos,
   wrapWindOriginSU,
 } from './index.ts';
 import { VEGETATION_PREVIEW_WGSL } from './preview-shader.ts';
@@ -559,5 +560,35 @@ describe('foliage translucency, clump detail, and far-forest continuity (#162)',
     expect(WIND_WGSL).toContain('fn windWrapPeriod4(');
     expect(VEGETATION_PREVIEW_WGSL).toContain('if (useBacklit)');
     expect(VEGETATION_PREVIEW_WGSL).toContain('if (nearMask > 0.0)');
+  });
+
+  it('enforces Metal-3 ordered finite WGSL guards and overflow-safe wrapWindOriginPos at extreme ts0', () => {
+    for (const [label, code] of [
+      ['foliage', FOLIAGE_WGSL],
+      ['wind', WIND_WGSL],
+    ] as const) {
+      expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+        /\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+      );
+      expect(code, `${label} must use ordered 1e20 ceiling`).toContain('<= 1e20');
+    }
+    expect(FOLIAGE_WGSL).toContain('len2 > 1e-10 && len2 <= 1e20');
+    expect(FOLIAGE_WGSL).toContain('fn foliageSafeNonNeg3(');
+    expect(WIND_WGSL).toContain('fn windSafeFinite(');
+
+    // Overflow-safe wrapWindOriginPos at extreme ts0 = 5 * 2 ** 1018 (exact multiple of 16 tiles = 1024 m).
+    const hugeTs0 = 5 * 2 ** 1018;
+    const out: [number, number] = [0, 0];
+    wrapWindOriginPos({ ts0: hugeTs0, s: 137.5, u: -0 }, out);
+    expect(out[0]).toBeCloseTo(137.5, 6);
+    expect(Object.is(out[1], -0)).toBe(false);
+    expect(out[1]).toBe(0);
+
+    wrapWindOriginPos({ ts0: 16 * 100_000 + 3, s: 10, u: 1030 }, out);
+    expect(out[0]).toBeCloseTo(3 * 64 + 10, 6);
+    expect(out[1]).toBeCloseTo(6, 6);
+
+    wrapWindOriginPos({ ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: Number.NaN }, out);
+    expect(out).toEqual([0, 0]);
   });
 });

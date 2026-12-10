@@ -8,7 +8,12 @@ import {
 import { listWorldGenerators } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
-import { attachWorldLab, resolveLiveWorldLabGenerators } from './boot.ts';
+import {
+  attachWorldLab,
+  isSafeWorldLabLaunchUrl,
+  MAX_WORLD_LAB_URL_CHARS,
+  resolveLiveWorldLabGenerators,
+} from './boot.ts';
 
 describe('attachWorldLab lifecycle & navigation', () => {
   const origDoc = globalThis.document;
@@ -154,5 +159,85 @@ describe('attachWorldLab lifecycle & navigation', () => {
     // Teardown survives throwing onRingChange disposer and deactivates panel.
     expect(() => detach()).not.toThrow();
     expect(published.at(-1)?.active).toBe(false);
+  });
+
+  it('v11: rejects prototype-inherited details, backslash/control-char/oversized URLs, non-finite specPhysics & isolates throwing hooks', async () => {
+    expect(isSafeWorldLabLaunchUrl('/r/amber-hollow?t=0.5')).toBe(true);
+    expect(isSafeWorldLabLaunchUrl('/\\evil.example/x')).toBe(false);
+    expect(isSafeWorldLabLaunchUrl('/r/amber\x00hollow')).toBe(false);
+    expect(isSafeWorldLabLaunchUrl('/r/amber\u0085hollow')).toBe(false);
+    expect(isSafeWorldLabLaunchUrl(`/${'a'.repeat(MAX_WORLD_LAB_URL_CHARS)}`)).toBe(false);
+
+    const docTarget = new EventTarget();
+    globalThis.document = docTarget as unknown as Document;
+    globalThis.window = {
+      get location() {
+        throw new Error('blocked location');
+      },
+    } as unknown as Window & typeof globalThis;
+
+    const published: WorldLabDetail[] = [];
+    docTarget.addEventListener(WORLD_LAB_EVENT, (e) => {
+      published.push((e as CustomEvent<WorldLabDetail>).detail);
+    });
+
+    const navigate = vi.fn(() => {
+      throw new Error('nav failed');
+    });
+    const app = {
+      spec: {
+        name: 'broken',
+        ends: 'rim',
+        radiusM: Number.NaN,
+        widthM: Number.POSITIVE_INFINITY,
+        gravityG: -0,
+        spinMps: Number.NaN,
+        rotationS: 100,
+      },
+      flags: ['world-lab'],
+      started: Promise.resolve(true),
+      onRingChange: () => {
+        throw new Error('onRingChange failed');
+      },
+    } as unknown as App;
+
+    const detach = attachWorldLab(app, { navigate });
+    await app.started;
+    await Promise.resolve();
+
+    // Throwing window.location falls back cleanly & non-finite specPhysics sanitize to finite zeros.
+    expect(published).toHaveLength(1);
+    expect(published[0]?.currentHref).toBe('/r/amber-hollow?flags=world-lab');
+    expect(published[0]?.specPhysics).toEqual({
+      ends: 'rim',
+      radiusM: 0,
+      widthM: 0,
+      gravityG: 0,
+      spinMps: 0,
+      rotationS: 100,
+    });
+    expect(Object.is(published[0]?.specPhysics?.gravityG, -0)).toBe(false);
+
+    // Prototype-inherited detail.url & backslash/control-char URLs are ignored cleanly.
+    const protoDetail = Object.create({ url: '/r/forged' });
+    docTarget.dispatchEvent(new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: protoDetail }));
+    docTarget.dispatchEvent(
+      new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: { url: '/\\evil.example' } }),
+    );
+    docTarget.dispatchEvent(
+      new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: { url: '/r/bad\r\nheader' } }),
+    );
+    expect(navigate).not.toHaveBeenCalled();
+
+    // Valid URL with throwing navigate hook is isolated cleanly (does not throw).
+    expect(() =>
+      docTarget.dispatchEvent(
+        new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: { url: '/r/amber-hollow?t=0.4' } }),
+      ),
+    ).not.toThrow();
+    expect(navigate).toHaveBeenCalledTimes(1);
+
+    detach();
+    detach();
   });
 });

@@ -19,6 +19,8 @@ import {
 } from './compose.ts';
 import {
   formatRingworldFlightRegime,
+  hasCuratedRingworldFlightGenerator,
+  MAX_RINGWORLD_FLIGHT_WARNING_CHARS,
   RINGWORLD_FLIGHT_ENVELOPE_EVENT,
   RINGWORLD_FLIGHT_ONEILL_CEILING_FRAC,
   RINGWORLD_FLIGHT_READY_GENERATORS,
@@ -27,6 +29,7 @@ import {
   resolveRingworldFlightGeneratorReadiness,
   resolveRingworldFlightHabitatStatus,
   sanitizeRingworldFlightEnvelope,
+  sanitizeRingworldFlightText,
 } from './envelope.ts';
 import {
   buildFlightOverlayToggleUrl,
@@ -463,5 +466,69 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     expect(glassStatus.overOptionBWindow).toBe(true);
     expect(glassStatus.badgeState).toBe('warn');
     expect(glassStatus.advisoryLabel).toContain('glass bay');
+  });
+
+  it('v3: pins 26/26 curated generators with Object.hasOwn safety, defaulted Option B 3L+3W, prototype-safe envelope sanitizer & protocol-relative pathname guard', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    expect(RINGWORLD_FLIGHT_READY_GENERATORS.length).toBeGreaterThanOrEqual(26);
+    for (const id of liveIds) {
+      expect(
+        hasCuratedRingworldFlightGenerator(id),
+        `missing curated ringworld-flight profile for ${id}`,
+      ).toBe(true);
+    }
+    expect(hasCuratedRingworldFlightGenerator('bioluminescent-fjords-v1')).toBe(true);
+    expect(hasCuratedRingworldFlightGenerator('redwood-calderas-v1')).toBe(true);
+
+    // Prototype keys never leak Object.prototype methods.
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedRingworldFlightGenerator(protoKey)).toBe(false);
+      const r = resolveRingworldFlightGeneratorReadiness({
+        ends: 'rim',
+        radiusM: 41_721,
+        generator: protoKey,
+      });
+      expect(typeof r.title).toBe('string');
+      expect(r.title).not.toContain('native code');
+    }
+
+    // Defaulted Option B (`ends: 'caps'` + `oneill-banded-v1` with omitted or NaN bands) -> 3 pairs,
+    // explicit Option A (`bands: 1`) -> 0 pairs.
+    expect(
+      resolveRingworldFlightBandPairs({ ends: 'caps', generator: '  ONeill-Banded-V1 ' }),
+    ).toBe(3);
+    expect(
+      resolveRingworldFlightBandPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(3);
+    expect(
+      resolveRingworldFlightBandPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    // Prototype-inherited or array envelope details are rejected; warnings strip C0/DEL/C1 & cap length.
+    const protoDetail = Object.create({ regime: 'orbital-handoff', orbitalHandoffReady: true });
+    expect(sanitizeRingworldFlightEnvelope(protoDetail)).toBeNull();
+    expect(sanitizeRingworldFlightEnvelope(['orbital-handoff'])).toBeNull();
+    expect(sanitizeRingworldFlightText('Warn\x00\x1b\u0085Line')).toBe('Warn Line');
+    expect(sanitizeRingworldFlightText('a'.repeat(400)).length).toBe(
+      MAX_RINGWORLD_FLIGHT_WARNING_CHARS,
+    );
+    const cleanedEnv = sanitizeRingworldFlightEnvelope({
+      regime: 'surface-aero',
+      landingWarning: 'Glass\x00Bay\u009bAlert',
+    });
+    expect(cleanedEnv?.landingWarning).toBe('Glass Bay Alert');
+
+    // Protocol-relative & backslash pathnames are neutralized to '/'.
+    expect(
+      buildFlightOverlayToggleUrl('flight-deck', '?flags=ringworld-flight', '//evil.example'),
+    ).toMatch(/^\/\?flags=/);
+    expect(
+      buildFlightOverlayToggleUrl('flight-deck', '?flags=ringworld-flight', '/\\evil.example'),
+    ).toMatch(/^\/\?flags=/);
   });
 });

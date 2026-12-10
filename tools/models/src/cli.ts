@@ -30,6 +30,14 @@ function coerceGeneratorArg(raw: string): string | number {
 }
 
 export function parseModelsCliArgs(argv: readonly string[]): ParsedCliArgs {
+  if (!Array.isArray(argv)) {
+    throw new Error('argv must be an array of strings');
+  }
+  for (let i = 0; i < argv.length; i++) {
+    if (typeof argv[i] !== 'string') {
+      throw new Error(`argument at index ${i} must be a string`);
+    }
+  }
   const sub = argv[0];
   if (!sub || sub === '-h' || sub === '--help') {
     return { subcommand: 'help' };
@@ -38,39 +46,60 @@ export function parseModelsCliArgs(argv: readonly string[]): ParsedCliArgs {
     throw new Error(`unknown subcommand '${sub}' (expected 'import' or 'check')`);
   }
 
-  const nextVal = (flag: string, idx: number): string => {
+  const nextVal = (flag: string, idx: number, allowEmpty = false): string => {
     const val = argv[idx];
-    if (val === undefined) throw new Error(`${flag} requires a value`);
+    if (val === undefined || (!allowEmpty && !val.trim())) {
+      throw new Error(`${flag} requires a value`);
+    }
     return val;
+  };
+  const requireSub = (flag: string, expected: 'import' | 'check'): void => {
+    if (sub !== expected) {
+      throw new Error(`option '${flag}' is only valid for '${expected}'`);
+    }
   };
   const out: ParsedCliArgs = { subcommand: sub };
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i] ?? '';
     if (arg === '--id') {
-      out.id = nextVal(arg, ++i);
+      requireSub(arg, 'import');
+      out.id = nextVal(arg, ++i).trim();
     } else if (arg === '--kind') {
-      out.kind = nextVal(arg, ++i);
+      requireSub(arg, 'import');
+      out.kind = nextVal(arg, ++i).trim();
     } else if (arg === '--licence' || arg === '--license') {
+      requireSub(arg, 'import');
       out.licence = nextVal(arg, ++i);
     } else if (arg === '--export') {
-      out.exportName = nextVal(arg, ++i);
+      requireSub(arg, 'import');
+      out.exportName = nextVal(arg, ++i).trim();
     } else if (arg === '--arg') {
-      const val = nextVal(arg, ++i);
+      requireSub(arg, 'import');
+      const val = nextVal(arg, ++i, true);
       out.generatorArgs ??= [];
       out.generatorArgs.push(coerceGeneratorArg(val));
     } else if (arg === '--materials') {
+      requireSub(arg, 'import');
       const raw = nextVal(arg, ++i);
-      out.materials = raw
+      const mats = raw
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+      if (mats.length === 0) {
+        throw new Error('--materials requires at least one material name');
+      }
+      out.materials = mats;
     } else if (arg === '--dir' || arg === '--out') {
-      out.modelsDir = nextVal(arg, ++i);
+      out.modelsDir = nextVal(arg, ++i).trim();
     } else if (arg === '--write') {
+      requireSub(arg, 'check');
       out.write = true;
     } else if (arg.startsWith('-')) {
       throw new Error(`unknown option '${arg}'`);
     } else if (sub === 'import' && !out.sourcePath) {
+      if (!arg.trim()) {
+        throw new Error('models import: source path must not be empty');
+      }
       out.sourcePath = arg;
     } else {
       throw new Error(`unexpected positional argument '${arg}'`);
@@ -86,6 +115,10 @@ export async function runModelsCli(
 ): Promise<{ code: number; stdout: string[]; stderr: string[] }> {
   const stdout: string[] = [];
   const stderr: string[] = [];
+  if (typeof repoRoot !== 'string' || !repoRoot.trim()) {
+    stderr.push('models cli: repoRoot must be a non-empty string');
+    return { code: 1, stdout, stderr };
+  }
   let parsed: ParsedCliArgs;
   try {
     parsed = parseModelsCliArgs(argv);
@@ -132,12 +165,13 @@ export async function runModelsCli(
     );
     return { code: 1, stdout, stderr };
   }
-  if (!parsed.licence) {
+  if (!parsed.licence?.trim()) {
     stderr.push('models import: missing required --licence <licence>');
     return { code: 1, stdout, stderr };
   }
 
   try {
+    const command = `pnpm models ${argv.map((a) => a.replace(/[\r\n\0]+/g, ' ')).join(' ')}`;
     const res = await importModel({
       sourcePath: parsed.sourcePath,
       exportName: parsed.exportName,
@@ -147,7 +181,7 @@ export async function runModelsCli(
       licence: parsed.licence,
       materials: parsed.materials,
       modelsDir,
-      command: `pnpm models ${argv.join(' ')}`,
+      command,
       repoRoot,
       ops,
     });

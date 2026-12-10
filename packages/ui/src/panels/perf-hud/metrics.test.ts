@@ -397,5 +397,20 @@ describe('shared names', () => {
     );
     expect(snap.url).toBe('/r/test');
     expect(snap.counters['mem.jsHeap.main']).toBeUndefined();
+
+    // Prototype-inherited & array records are ignored by MetricStore.add, and array address degrades to '/'.
+    const inheritedHist = Object.create(hist('render', gpuPassMetric('leaked'), 1.0, 1200));
+    const arrayHist = Object.assign([], hist('render', gpuPassMetric('arr'), 1.0, 1200));
+    expect(s.add([inheritedHist, arrayHist as unknown as ObsRecord])).toBe(false);
+    expect(s.hists.has('render\u0000gpu.leaked')).toBe(false);
+    expect(s.hists.has('render\u0000gpu.arr')).toBe(false);
+    const arrayAddrSnap = buildPerfSnapshot(
+      s,
+      { address: [] as unknown as Parameters<typeof buildPerfSnapshot>[1]['address'] },
+      { origin: 'https://arcward.example' },
+      capped,
+      1200,
+    );
+    expect(arrayAddrSnap.url).toBe('https://arcward.example/');
   });
 });

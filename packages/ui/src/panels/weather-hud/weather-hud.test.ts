@@ -103,6 +103,31 @@ describe('ui-weather-hud sanitization & synoptic formatting', () => {
     expect(formatPressureReadout(poisoned)).toBe('1013 hPa →');
     expect(formatWindReadout(poisoned)).toBe('0 m/s N');
     expect(formatStormProximity(poisoned)).not.toContain('NaN');
+    expect(formatStormProximity({ ...negZero, visibilityM: 999.6 })).toContain('Vis 1.0 km');
+    expect(formatForecastBanner(null as never)).toBe('Fair Sky');
+    expect(formatForecastBanner([] as never)).toBe('Fair Sky');
+
+    const protoPayload = Object.create({
+      active: true,
+      frontPhase: 'squall',
+      precipKind: 'rain',
+      windSpeedMps: 40,
+      pressureHpa: 980,
+      forecastSummary: `Storm${String.fromCharCode(0x00, 0x7f, 0x85)}Alert`,
+    });
+    const normProto = normalizeWeatherHudDetail(protoPayload);
+    expect(normProto?.active).toBe(false);
+    expect(normProto?.frontPhase).toBe('clear');
+    expect(deriveStormSeverity(protoPayload)).toBe('calm');
+    expect(formatPressureReadout(protoPayload)).toBe('1013 hPa →');
+    expect(formatWindReadout(protoPayload)).toBe('0 m/s N');
+    expect(formatForecastBanner(protoPayload)).toBe('Fair Sky');
+
+    const ctrlSummary = normalizeWeatherHudDetail({
+      active: true,
+      forecastSummary: `${String.fromCharCode(0x07)}Squall${String.fromCharCode(0x7f, 0x85)}Front\n`,
+    });
+    expect(ctrlSummary?.forecastSummary).toBe('SquallFront');
   });
 
   it('includes zero-!important Clean View, #3053/#3088 HUD-yield, and complete forced-colors hover/disabled CSS rules', () => {
@@ -113,11 +138,14 @@ describe('ui-weather-hud sanitization & synoptic formatting', () => {
     expect(WEATHER_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-weather-hud');
     expect(WEATHER_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-weather-hud');
     expect(WEATHER_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-weather-hud');
+    expect(WEATHER_HUD_CSS).toContain('.aw-clean .aw-panel.aw-p-weather-hud');
+    expect(WEATHER_HUD_CSS).toContain('100dvw');
     expect(WEATHER_HUD_CSS).toContain('calc(100dvh - 328px)');
     const fcBlock = WEATHER_HUD_CSS.slice(
       WEATHER_HUD_CSS.indexOf('@media (forced-colors: active)'),
     );
     expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('forced-color-adjust: none');
     expect(fcBlock).toContain('.aw-ui button.aw-wh-btn:hover:not(:disabled)');
     expect(fcBlock).toContain('.aw-ui button.aw-wh-btn[aria-pressed="true"]:hover:not(:disabled)');
     expect(fcBlock).toContain('.aw-ui button.aw-wh-btn:disabled');

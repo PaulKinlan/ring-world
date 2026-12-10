@@ -1,10 +1,10 @@
 // Pure CPU fast-skip gates, conservative solar-cone frustum check, dual-habitat Option B cylinder
 // window mask, orthonormal solar tangent frame, left-handed Arcward camera basis, and uniform packing
 // for `?flags=tangent-halo`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
-import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder } from '../sky/oneill.ts';
 import {
   TANGENT_HALO_MAX_HDR,
   TANGENT_HALO_MIN_SUN_ELEV_RAD,
@@ -91,6 +91,46 @@ function mixSeedPhase(seed: bigint): number {
 }
 
 /**
+ * Returns the Option B O'Neill window-band pair count for a capped cylinder, matching
+ * `windowBandPairCount` for finite `bands >= 2` (capped at 12) while also honoring a
+ * defaulted/non-finite `bands` on `'oneill-banded-v1'` (`3` pairs).
+ */
+export function tangentHaloOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands)) {
+    const n = Math.floor(bands);
+    if (n < 2) return 0;
+    return Math.min(12, n % 2 === 0 ? n / 2 : n);
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Overflow-safe circumferential `s` wrap (stays finite even when `ts0 = 1e305` would overflow
+ * `ts0 * TILE_BASE_M`).
+ */
+export function wrapTangentHaloAbsS(
+  pos: Readonly<{ ts0?: number; s?: number }>,
+  circM: number,
+): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const direct = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(direct)) {
+    const w = floorMod(direct, circM);
+    return Number.isFinite(w) ? w || 0 : 0;
+  }
+  const tileStep = floorMod(TILE_BASE_M, circM);
+  const tsMod = floorMod(ts0, circM);
+  const sMod = floorMod(s, circM);
+  const w = floorMod(tsMod * tileStep + sMod, circM);
+  return Number.isFinite(w) ? w || 0 : 0;
+}
+
+/**
  * Pure Option B glass window-strip mask matching `tangent-halo.wgsl`'s `thWindowMask(sNorm, bandPairs)` verbatim:
  * - On Option B (`bandPairs >= 1`, normalizing even `6` & odd `3` bands -> `3L+3W`), returns `> 0`
  *   strictly on transparent glass window strips (`fract(sNorm * bandPairs) in (0.515..0.985)`)
@@ -160,7 +200,7 @@ export function packTangentHaloInto(
   }
 
   const capped = isCappedCylinder(ring);
-  const bandPairs = capped ? windowBandPairCount(ring) : 0;
+  const bandPairs = capped ? tangentHaloOneillBandPairCount(ring) : 0;
   if (capped && bandPairs < 1) {
     return writeTangentHaloResult(scratch.result, false, 'option-a', null, 0, 0, 0, 0);
   }
@@ -192,9 +232,10 @@ export function packTangentHaloInto(
     return writeTangentHaloResult(scratch.result, false, 'invalid-view', mode, bandPairs, 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
+  const camAbsS = wrapTangentHaloAbsS(view, ring.circumferenceM);
+  const safeLightTimeS = effectiveReducedMotion || !Number.isFinite(lightTimeS) ? 0 : lightTimeS;
+  lightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);
@@ -303,7 +344,6 @@ export function packTangentHaloInto(
   // Smooth morph from low-sun gull-wing V-cusp (`sunElevRad < 0.50`) to high-sun circumscribed oval (`>= 0.55`).
   const circumMorph = smoothstepTH(0.42, 0.62, sunElevRad);
 
-  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const rawAnimTimeS =
     override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : lightTimeS;
   const animPhase = effectiveReducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600) * 0.6;

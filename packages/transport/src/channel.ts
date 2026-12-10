@@ -73,9 +73,10 @@ export class Channel<In extends Msg, Out extends Msg> {
   #closed = false;
 
   constructor(port: PortLike, opts: ChannelOptions = {}) {
+    const safeOpts = opts ?? {};
     this.#port = port;
-    this.#types = opts.types ? new Set(opts.types) : undefined;
-    this.#onError = opts.onError ?? ((e, d) => console.error('[transport]', e, d));
+    this.#types = safeOpts.types ? new Set(safeOpts.types) : undefined;
+    this.#onError = safeOpts.onError ?? ((e, d) => console.error('[transport]', e, d));
     this.#unlisten = listen(port, this.#onMessage);
   }
 
@@ -105,7 +106,7 @@ export class Channel<In extends Msg, Out extends Msg> {
 
   /** Sends `msg` and waits for the other side to `reply` (or `handle`) it. */
   request<R>(msg: Out, transfer?: Transferable[], opts: RequestOptions = {}): Promise<R> {
-    const { signal, timeoutMs } = opts;
+    const { signal, timeoutMs } = opts ?? {};
     if (this.#closed) return Promise.reject(new Error('channel closed'));
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs < 0)) {
@@ -197,7 +198,11 @@ export class Channel<In extends Msg, Out extends Msg> {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#unlisten();
+    try {
+      this.#unlisten();
+    } catch {
+      // Isolate port unlisten failures so handlers and pending promises still tear down.
+    }
     this.#handlers.clear();
     for (const [id, p] of this.#pending) {
       this.#settle(id);
@@ -221,10 +226,18 @@ export class Channel<In extends Msg, Out extends Msg> {
     }
   }
 
+  #reportError(e: Error, data: unknown): void {
+    try {
+      this.#onError(e, data);
+    } catch {
+      // Error callback failures must never propagate out of message dispatch.
+    }
+  }
+
   #replyError(re: number | undefined, e: unknown): void {
     if (this.#closed) return;
     if (typeof re !== 'number') {
-      this.#onError(e instanceof Error ? e : new Error(String(e)), undefined);
+      this.#reportError(e instanceof Error ? e : new Error(String(e)), undefined);
       return;
     }
     const r: Reply = { v: PROTOCOL_VERSION, type: REPLY_TYPE, re, ok: false, error: errorText(e) };
@@ -240,39 +253,55 @@ export class Channel<In extends Msg, Out extends Msg> {
     if (!p) return undefined;
     this.#pending.delete(id);
     if (p.timer !== undefined) clearTimeout(p.timer);
-    if (p.signal && p.onAbort) p.signal.removeEventListener('abort', p.onAbort);
+    if (p.signal && p.onAbort) {
+      try {
+        p.signal.removeEventListener('abort', p.onAbort);
+      } catch {
+        // Ignore AbortSignal teardown failures.
+      }
+    }
     return p;
   }
 
   readonly #onMessage = (ev: MessageEvent): void => {
     if (this.#closed) return;
-    const m = ev.data as { v?: unknown; type?: unknown } | null;
+    const m = ev?.data as Record<string, unknown> | null;
+    const isObj = typeof m === 'object' && m !== null && !Array.isArray(m);
+    const msgVersion = isObj && Object.hasOwn(m, 'v') ? m.v : undefined;
+    const msgType = isObj && Object.hasOwn(m, 'type') ? m.type : undefined;
     if (import.meta.env.DEV) {
-      if (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION) {
-        this.#onError(new Error(`message without v: ${PROTOCOL_VERSION}`), m);
+      if (!isObj || msgVersion !== PROTOCOL_VERSION) {
+        this.#reportError(new Error(`message without v: ${PROTOCOL_VERSION}`), m);
         return;
       }
-      if (typeof m.type !== 'string') {
-        this.#onError(new Error('message without a string type'), m);
+      if (typeof msgType !== 'string') {
+        this.#reportError(new Error('message without a string type'), m);
         return;
       }
-      if (m.type !== REPLY_TYPE && this.#types && !this.#types.has(m.type)) {
-        this.#onError(new Error(`unknown message type '${m.type}'`), m);
+      if (msgType !== REPLY_TYPE && this.#types && !this.#types.has(msgType)) {
+        this.#reportError(new Error(`unknown message type '${msgType}'`), m);
         return;
       }
     }
-    if (m === null || typeof m !== 'object') return;
-    if (m.type === REPLY_TYPE) {
-      const r = m as Reply;
-      const p = this.#settle(r.re);
+    if (!isObj || typeof msgType !== 'string') return;
+    if (msgType === REPLY_TYPE) {
+      const re = Object.hasOwn(m, 're') ? m.re : undefined;
+      if (typeof re !== 'number') return;
+      const p = this.#settle(re);
       if (!p) return; // timed out, aborted or closed: drop it
-      if (r.ok) p.resolve(r.value);
-      else p.reject(new RemoteError(r.error ?? 'remote error'));
+      const ok = Object.hasOwn(m, 'ok') ? m.ok : false;
+      if (ok) {
+        p.resolve(Object.hasOwn(m, 'value') ? m.value : undefined);
+      } else {
+        const rawErr = Object.hasOwn(m, 'error') ? m.error : undefined;
+        const errMsg = typeof rawErr === 'string' && rawErr.length > 0 ? rawErr : 'remote error';
+        p.reject(new RemoteError(errMsg));
+      }
       return;
     }
-    const list = this.#handlers.get(m.type as string);
+    const list = this.#handlers.get(msgType);
     if (!list || list.length === 0) {
-      if (import.meta.env.DEV) this.#onError(new Error(`no handler for '${String(m.type)}'`), m);
+      if (import.meta.env.DEV) this.#reportError(new Error(`no handler for '${msgType}'`), m);
       return;
     }
     for (let i = 0; i < list.length; i++) {
@@ -280,7 +309,7 @@ export class Channel<In extends Msg, Out extends Msg> {
       try {
         (list[i] as (msg: unknown) => void)(m);
       } catch (e) {
-        this.#onError(e instanceof Error ? e : new Error(String(e)), m);
+        this.#reportError(e instanceof Error ? e : new Error(String(e)), m);
       }
     }
   };

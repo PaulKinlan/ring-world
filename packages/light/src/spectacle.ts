@@ -6,6 +6,7 @@ import { clamp, datan2, dcos, dsin, dsqrt, fract } from '@arcward/detmath';
 import { AXIS_CYCLE_HI, AXIS_CYCLE_LO, TRACK_BEAM_HI, TRACK_BEAM_LO } from './artificial/index.ts';
 import { HALF_PI, MIN_ALPHA_RAD, TWO_PI } from './constants.ts';
 import { dayFractionAt, dayLengthS, duskDurationS } from './light.ts';
+import { isPlainRecord } from './sanitize.ts';
 
 /** Dramatic lighting transitions supported across every Arcward light scheme. */
 export type SpectacleKind = 'dawn' | 'dusk' | 'eclipse';
@@ -67,9 +68,13 @@ export function spectacleLabel(kind: SpectacleKind, lightKind: RingSpec['light']
   }
 }
 
+function isSpectacleKind(kind: unknown): kind is SpectacleKind {
+  return kind === 'dawn' || kind === 'dusk' || kind === 'eclipse';
+}
+
 function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
-  if (!spec?.light) return 0;
-  const rawAlpha = spec.star?.angularRadiusRad;
+  if (!isPlainRecord(spec) || !isPlainRecord(spec.light)) return 0;
+  const rawAlpha = isPlainRecord(spec.star) ? spec.star.angularRadiusRad : undefined;
   const safeAlpha = Number.isFinite(rawAlpha)
     ? Math.max(rawAlpha as number, MIN_ALPHA_RAD)
     : MIN_ALPHA_RAD;
@@ -77,7 +82,7 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
     case 'squares': {
       const plates = spec.light.plates;
       if (
-        !plates ||
+        !isPlainRecord(plates) ||
         !Number.isFinite(plates.count) ||
         !(plates.count > 0) ||
         !Number.isFinite(spec.radiusM) ||
@@ -105,7 +110,7 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
     }
     case 'orbital': {
       const orbit = spec.light.orbit;
-      const tiltRad = orbit && Number.isFinite(orbit.tiltRad) ? orbit.tiltRad : 0;
+      const tiltRad = isPlainRecord(orbit) && Number.isFinite(orbit.tiltRad) ? orbit.tiltRad : 0;
       const cosTilt = Math.max(0, dcos(tiltRad));
       const angleForZ = (z: number): number =>
         cosTilt > 1e-9 ? dacos(clamp(-z / cosTilt, -1, 1)) : HALF_PI;
@@ -115,7 +120,8 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
       return unitFract(1 - angleForZ(-safeAlpha) / TWO_PI);
     }
     case 'artificial': {
-      const isAxis = spec.light.artificial?.kind === 'axis-line';
+      const isAxis =
+        isPlainRecord(spec.light.artificial) && spec.light.artificial.kind === 'axis-line';
       const lo = isAxis ? AXIS_CYCLE_LO : TRACK_BEAM_LO;
       const hi = isAxis ? AXIS_CYCLE_HI : TRACK_BEAM_HI;
       const thetaLo = dacos(-lo);
@@ -152,7 +158,8 @@ export function ringSpectacles(
   const safeLead = sanitizeLeadS(leadS);
   const rawDuration = duskDurationS(spec);
   const durationS = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : 0;
-  const lightKind = spec?.light?.kind ?? 'artificial';
+  const lightKind =
+    isPlainRecord(spec) && isPlainRecord(spec.light) ? spec.light.kind : 'artificial';
   return SPECTACLE_KINDS.map((kind) => ({
     kind,
     label: spectacleLabel(kind, lightKind),
@@ -182,15 +189,18 @@ export function nextSpectacle(
   const durationS = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : 0;
   const rawCurFrac = dayS > 0 ? dayFractionAt(spec, safeAbsS, baseTime) : 0;
   const curFrac = unitFract(rawCurFrac);
-  const candidates = kind === undefined ? SPECTACLE_KINDS : [kind];
+  const candidates = isSpectacleKind(kind) ? [kind] : SPECTACLE_KINDS;
 
-  const lightKind = spec?.light?.kind ?? 'artificial';
+  const lightKind =
+    isPlainRecord(spec) && isPlainRecord(spec.light) ? spec.light.kind : 'artificial';
   let best: SpectacleEvent | null = null;
   for (const candidate of candidates) {
     const targetFrac = spectacleDayFraction(spec, candidate, safeLead);
     const rawDelta = unitFract(targetFrac - curFrac);
     const deltaFrac = dayS > 0 && rawDelta <= 1e-12 ? 1 : rawDelta;
     const waitS = dayS > 0 ? deltaFrac * dayS : 0;
+    const rawTargetTime = baseTime + waitS;
+    const targetTime = Number.isFinite(rawTargetTime) ? rawTargetTime : baseTime;
     if (best === null || waitS < best.waitS) {
       best = {
         kind: candidate,
@@ -198,7 +208,7 @@ export function nextSpectacle(
         dayFraction: targetFrac,
         leadS: safeLead,
         durationS,
-        timeS: baseTime + waitS,
+        timeS: targetTime,
         waitS,
       };
     }

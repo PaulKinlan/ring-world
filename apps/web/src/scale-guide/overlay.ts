@@ -92,25 +92,49 @@ export const SCALE_GUIDE_CSS = `
   font-variant-numeric: tabular-nums;
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.42);
 }
-body:has(.aw-oneill-pill:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-first-light:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-scale-guide-bar {
   top: 108px;
 }
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-scale-guide-bar {
   top: 152px;
 }
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-scale-guide-bar {
   top: 196px;
+}
+body:has(.aw-oneill-pill:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-oneill: 44px;
+}
+body:has(.aw-first-light:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-first-light: 44px;
+}
+body:has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-live-presence: 44px;
+}
+body:has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-mcpc: 44px;
+}
+body:has(.aw-ht-pill:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-ht: 44px;
+}
+body:has(.aw-ra-pill:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-ra: 44px;
+}
+body:has(
+    .aw-oneill-pill:not([hidden]),
+    .aw-first-light:not([hidden]),
+    .aw-live-presence:not([hidden]),
+    .aw-mcpc-trigger:not([hidden]),
+    .aw-ht-pill:not([hidden]),
+    .aw-ra-pill:not([hidden])
+  ) .aw-scale-guide-bar {
+  top: min(
+    calc(
+      64px + var(--aw-sg-oneill, 0px) + var(--aw-sg-first-light, 0px) +
+        var(--aw-sg-live-presence, 0px) + var(--aw-sg-mcpc, 0px) +
+        var(--aw-sg-ht, 0px) + var(--aw-sg-ra, 0px)
+    ),
+    calc(100dvh - 56px)
+  );
 }
 html.aw-clean .aw-scale-guide-svg,
 body.aw-clean .aw-scale-guide-svg,
@@ -156,12 +180,12 @@ body:has(.aw-ui.aw-clean) .aw-scale-guide-bar {
 }
 @media (max-width: 600px) {
   .aw-scale-guide-bar {
-    max-width: calc(100vw - 16px);
+    max-width: calc(100dvw - 16px);
     padding: 4px 8px;
   }
   .aw-scale-guide-btn {
-    min-width: 32px;
-    min-height: 32px;
+    min-width: 36px;
+    min-height: 36px;
     padding: 4px 10px;
   }
 }
@@ -335,7 +359,8 @@ export function createScaleGuideOverlay(
       doc.body?.classList?.contains('aw-clean') === true;
     if (!cleanMode && typeof doc.querySelector === 'function') {
       try {
-        cleanMode = doc.querySelector('.aw-ui.aw-clean') !== null;
+        cleanMode =
+          doc.querySelector('.aw-ui.aw-clean') !== null || doc.querySelector('.aw-clean') !== null;
       } catch {
         cleanMode = false;
       }
@@ -374,7 +399,15 @@ export function createScaleGuideOverlay(
   const pCenter: ProjectedPoint = { x: 0, y: 0, visible: false };
   const pLeft: ProjectedPoint = { x: 0, y: 0, visible: false };
   const pRight: ProjectedPoint = { x: 0, y: 0, visible: false };
-  const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? 0.5 * spec.widthM : 0;
+  const validSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const halfW =
+    validSpec && Number.isFinite(validSpec.widthM) && validSpec.widthM > 0
+      ? 0.5 * validSpec.widthM
+      : 0;
+  const specRadiusM =
+    validSpec && Number.isFinite(validSpec.radiusM) && validSpec.radiusM > 0
+      ? validSpec.radiusM
+      : 0;
 
   const update = (pose: ScaleGuidePose, widthPx: number, heightPx: number) => {
     if (destroyed) return;
@@ -452,15 +485,15 @@ export function createScaleGuideOverlay(
       const node = tickNodes[i];
       if (!node) continue;
       const { tick } = node;
-      const [cx3, cy3, cz3] = archPointVector(spec.radiusM, tick.phiRad, tick.side, -uM);
+      const [cx3, cy3, cz3] = archPointVector(specRadiusM, tick.phiRad, tick.side, -uM);
       projectLocalDir(cx3, cy3, cz3, yawRad, pitchRad, fov, widthPx, heightPx, pCenter);
       if (!pCenter.visible) {
         node.group.setAttribute('visibility', 'hidden');
         continue;
       }
 
-      const [lx3, ly3, lz3] = archPointVector(spec.radiusM, tick.phiRad, tick.side, -halfW - uM);
-      const [rx3, ry3, rz3] = archPointVector(spec.radiusM, tick.phiRad, tick.side, halfW - uM);
+      const [lx3, ly3, lz3] = archPointVector(specRadiusM, tick.phiRad, tick.side, -halfW - uM);
+      const [rx3, ry3, rz3] = archPointVector(specRadiusM, tick.phiRad, tick.side, halfW - uM);
       projectLocalDir(lx3, ly3, lz3, yawRad, pitchRad, fov, widthPx, heightPx, pLeft);
       projectLocalDir(rx3, ry3, rz3, yawRad, pitchRad, fov, widthPx, heightPx, pRight);
 
@@ -495,11 +528,12 @@ export function createScaleGuideOverlay(
       node.capR.setAttribute('x2', (x2 + nx * 4).toFixed(1));
       node.capR.setAttribute('y2', (y2 + ny * 4).toFixed(1));
 
-      const pillW = Math.max(124, tick.label.length * 6.4 + 14);
+      const maxPillW = Math.max(80, widthPx - 24);
+      const pillW = Math.min(maxPillW, Math.max(124, tick.label.length * 6.4 + 14));
       const anchorX = Math.max(x1, x2);
       let pillX = anchorX + 16;
       if (pillX + pillW > widthPx - 12) pillX = Math.min(x1, x2) - 16 - pillW;
-      pillX = Math.max(12, Math.min(widthPx - 12 - pillW, pillX));
+      pillX = Math.max(12, Math.min(Math.max(12, widthPx - 12 - pillW), pillX));
       let pillY = Math.max(88, Math.min(heightPx - 32, pCenter.y - 10));
       if (Math.abs(pillY - lastPillY) < 22) {
         pillY = Math.max(88, Math.min(heightPx - 32, lastPillY + 22));

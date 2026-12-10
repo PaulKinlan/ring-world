@@ -26,13 +26,11 @@ export interface AttachArchSunbeamsOptions {
 }
 
 const STYLE_ID = 'aw-arch-sunbeams-styles';
+const styleRefCounts = new WeakMap<Document, number>();
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const ARCH_SUNBEAMS_HUD_CSS = `
 .aw-sb-hud {
+  box-sizing: border-box;
   position: fixed;
   top: 240px;
   left: 50%;
@@ -41,6 +39,7 @@ function ensureStyles(doc: Document): void {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100dvw - 24px);
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid rgba(255, 206, 108, 0.42);
@@ -54,6 +53,7 @@ function ensureStyles(doc: Document): void {
   border-color: rgba(255, 168, 72, 0.78);
 }
 .aw-sb-btn {
+  box-sizing: border-box;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
@@ -68,8 +68,28 @@ function ensureStyles(doc: Document): void {
   outline-offset: 2px;
 }
 html.aw-clean .aw-sb-hud,
+body.aw-clean .aw-sb-hud,
+.aw-clean .aw-sb-hud,
+[data-aw-clean] .aw-sb-hud,
+.aw-photo-mode .aw-sb-hud,
+[data-aw-photo-mode] .aw-sb-hud,
+.aw-hud-hidden .aw-sb-hud,
 body:has(.aw-ui.aw-clean) .aw-sb-hud {
   display: none;
+}
+@media (max-width: 600px) {
+  .aw-sb-hud {
+    top: auto;
+    bottom: 72px;
+    gap: 8px;
+    padding: 4px 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .aw-sb-btn {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-sb-hud {
@@ -78,11 +98,13 @@ body:has(.aw-ui.aw-clean) .aw-sb-hud {
 }
 @media (forced-colors: active) {
   .aw-sb-hud {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-sb-btn {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -92,14 +114,70 @@ body:has(.aw-ui.aw-clean) .aw-sb-hud {
   }
 }
 `;
+
+function acquireStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
+  if (doc.getElementById?.(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = ARCH_SUNBEAMS_HUD_CSS;
   (doc.head ?? doc.documentElement)?.appendChild(style);
 }
 
+function releaseStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next > 0) {
+    styleRefCounts.set(doc, next);
+    return;
+  }
+  styleRefCounts.delete(doc);
+  try {
+    if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-sb-hud')) {
+      doc.getElementById?.(STYLE_ID)?.remove();
+    }
+  } catch {
+    // Ignore detached style errors.
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): string {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
+  try {
+    return ringKey(spec);
+  } catch {
+    return '';
+  }
+}
+
 function isCleanViewActive(doc: Document): boolean {
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (
+    doc.documentElement?.classList?.contains?.('aw-clean') ||
+    doc.documentElement?.classList?.contains?.('aw-photo-mode') ||
+    doc.documentElement?.classList?.contains?.('aw-hud-hidden') ||
+    doc.documentElement?.hasAttribute?.('data-aw-clean') ||
+    doc.documentElement?.hasAttribute?.('data-aw-photo-mode') ||
+    doc.body?.classList?.contains?.('aw-clean') ||
+    doc.body?.classList?.contains?.('aw-photo-mode') ||
+    doc.body?.classList?.contains?.('aw-hud-hidden') ||
+    doc.body?.hasAttribute?.('data-aw-clean') ||
+    doc.body?.hasAttribute?.('data-aw-photo-mode')
+  ) {
+    return true;
+  }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    return (
+      doc.querySelector(
+        '.aw-clean, [data-aw-clean], .aw-photo-mode, [data-aw-photo-mode], .aw-hud-hidden',
+      ) != null
+    );
   } catch {
     return false;
   }
@@ -124,11 +202,19 @@ export function shouldIgnoreArchSunbeamsKeyEvent(e: KeyboardEvent, doc: Document
       // Fall through to editable target checks if querySelector fails.
     }
   }
-  const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] as EventTarget | null)) return true;
+        }
+      }
+    } catch {
+      // Fall through to e.target / activeElement checks.
+    }
   }
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget(doc.activeElement)) return true;
   return false;
 }
@@ -137,10 +223,14 @@ export function attachArchSunbeams(
   app: App,
   opts: AttachArchSunbeamsOptions = {},
 ): ArchSunbeamsController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachArchSunbeamsOptions = isPlainRecord(opts)
+    ? (opts as AttachArchSunbeamsOptions)
+    : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: ArchSunbeamsSender | null =
-    opts.renderSender ?? (opts.renderPort ? createArchSunbeamsSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createArchSunbeamsSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let visible = true;
@@ -153,7 +243,7 @@ export function attachArchSunbeams(
   let unsubRing: (() => void) | undefined;
   let mql: MediaQueryList | null = null;
 
-  ensureStyles(doc);
+  acquireStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-sb-hud';
 
@@ -190,22 +280,35 @@ export function attachArchSunbeams(
 
   const refresh = (): void => {
     if (stopped || !activeSpec || !activeKey) return;
-    const view = app.readCurrentView?.();
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | null = null;
+    try {
+      view = app?.readCurrentView?.() ?? null;
+    } catch {
+      view = null;
+    }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const timeS = typeof view?.timeS === 'number' && Number.isFinite(view.timeS) ? view.timeS : 0;
     const result = computeArchSunbeamShafts(activeSpec, pos, timeS);
 
-    sender?.send(activeKey, visible ? result.shafts : [], result.lighting, {
-      active: visible,
-      reducedMotion,
-    });
+    try {
+      sender?.send(activeKey, visible ? result.shafts : [], result.lighting, {
+        active: visible,
+        reducedMotion,
+      });
+    } catch {
+      // Ignore sender errors on closed ports.
+    }
 
     if (result.phaseLabel !== lastPhase) {
       lastPhase = result.phaseLabel;
-      obs.event('render.arch_sunbeams.phase', {
-        phase: result.phaseLabel,
-        rayCount: result.rayCount,
-      });
+      try {
+        obs.event('render.arch_sunbeams.phase', {
+          phase: result.phaseLabel,
+          rayCount: result.rayCount,
+        });
+      } catch {
+        // Ignore telemetry errors.
+      }
     }
 
     if (!visible) {
@@ -219,8 +322,10 @@ export function attachArchSunbeams(
 
   const onRing = (spec: RingSpec): void => {
     if (stopped) return;
+    const nextKey = safeRingKey(spec);
+    if (!nextKey) return;
     activeSpec = spec;
-    activeKey = ringKey(spec);
+    activeKey = nextKey;
     lastPhase = 'ZENITH';
     lastRefreshMs = -1000;
     refresh();
@@ -231,7 +336,11 @@ export function attachArchSunbeams(
     const clean = Boolean(next);
     if (visible === clean) return;
     visible = clean;
-    obs.event('render.arch_sunbeams.toggle', { visible });
+    try {
+      obs.event('render.arch_sunbeams.toggle', { visible });
+    } catch {
+      // Ignore telemetry errors.
+    }
     refresh();
   };
 
@@ -294,31 +403,72 @@ export function attachArchSunbeams(
   };
   mql?.addEventListener?.('change', onReducedMotionChange);
 
+  const scheduleTick = (): void => {
+    if (stopped || rafId !== null || doc.hidden === true) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      try {
+        rafId = win.requestAnimationFrame(tick);
+      } catch {
+        rafId = null;
+      }
+    }
+  };
+
+  const cancelTick = (): void => {
+    if (rafId === null) return;
+    const id = rafId;
+    rafId = null;
+    if (typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(id);
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  };
+
   const tick = (frameMs: number): void => {
-    if (stopped) return;
+    rafId = null;
+    if (stopped || doc.hidden === true) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && nowMs - lastRefreshMs >= 500) {
       lastRefreshMs = nowMs;
       refresh();
     }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
+    scheduleTick();
   };
 
-  if (app.spec) {
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (doc.hidden === true) {
+      cancelTick();
+    } else {
+      scheduleTick();
+    }
+  };
+  if (typeof doc.addEventListener === 'function') {
+    try {
+      doc.addEventListener('visibilitychange', onVisibilityChange);
+    } catch {
+      // Ignore stub document listener errors.
+    }
+  }
+
+  if (app?.spec) {
     onRing(app.spec);
   } else {
     renderHud('Calibrating arch sunbeams...', 'ZENITH');
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
-  });
-
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) onRing(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
   }
+
+  scheduleTick();
 
   return {
     get visible() {
@@ -332,33 +482,53 @@ export function attachArchSunbeams(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-        try {
-          win.cancelAnimationFrame(rafId);
-        } catch {
-          // Ignore teardown errors.
-        }
-        rafId = null;
+      cancelTick();
+      try {
+        doc.removeEventListener?.('visibilitychange', onVisibilityChange);
+      } catch {
+        // Ignore teardown errors.
       }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      host.removeEventListener('keydown', onHostKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      toggleBtn.removeEventListener('click', toggleVisible);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        host.removeEventListener('keydown', onHostKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onReducedMotionChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        toggleBtn.removeEventListener('click', toggleVisible);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
       try {
         host.remove();
       } catch {
         // Ignore detached DOM errors.
       }
-      try {
-        if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-sb-hud')) {
-          doc.getElementById(STYLE_ID)?.remove();
-        }
-      } catch {
-        // Ignore detached style errors.
-      }
+      releaseStyles(doc);
     },
   };
 }

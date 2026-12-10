@@ -244,6 +244,7 @@ describe('TangentHaloPass (WebGPU, ?flags=tangent-halo)', () => {
     pass.setDebugOverride({ sunElevRad: 0.14, sunAzimuthRad: 0, sunVisible: 0.95, timeS: 410 });
     const rm2 = await captureFrame(renderer);
     expect(maxByteDiff(rm1.rgba, rm2.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 7. Strict 0-draw skips: Option A, vacuum, night, away

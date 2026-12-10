@@ -3,9 +3,9 @@
 // into depthless `ctx.sharedColorPass`, fast-skips at 0 GPU work when empty/dormant, and reads
 // reversed-Z `depthTex` in both vertex and fragment shaders with zero per-frame allocations.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingPos,
@@ -31,6 +31,7 @@ import {
   SIGNAL_CAIRNS_UNIFORM_BYTES,
   SIGNAL_CAIRNS_UNIFORM_FLOATS,
   type SignalCairnRenderInput,
+  wrapSignalCairnAbsS,
 } from './types.ts';
 
 /** Feature flag gating Signal Cairns & Beacons rendering (`?flags=signal-cairns`). */
@@ -63,6 +64,13 @@ export type SignalCairnsSkipReason =
 const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
 const DEFAULT_SPEC_KEY = 1; // kindMode=0 (mixed), reducedMotion=false, hasCharge=true
 const SPEC_SLOT_COUNT = 12;
+const CAIRN_TIME_WRAP_S = 3600;
+
+// Numeric WebGPU spec bitflags so headless / Node callers without WebGPU globals run cleanly.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x8;
+const GPU_USAGE_UNIFORM = 0x40;
 
 const COLOR_BLEND_STATE: GPUBlendState = {
   color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -117,6 +125,13 @@ export class SignalCairnsPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(SIGNAL_CAIRNS_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    this.#uniforms.length,
+  );
+  readonly #uploadedUniformWords = new Uint32Array(SIGNAL_CAIRNS_UNIFORM_FLOATS);
+  #uploadedWordCount = -1;
   readonly #scratch = createSignalCairnPackScratch();
   readonly #packResult: PackedSignalCairnsResult = { instanceCount: 0 };
   readonly #lightSample = createLightSample();
@@ -131,6 +146,7 @@ export class SignalCairnsPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUploadedBytes = 0;
   lastSkipReason: SignalCairnsSkipReason = 'uninitialized';
 
   constructor() {
@@ -184,58 +200,80 @@ export class SignalCairnsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
-    const hasF16 = device.features?.has('shader-f16') === true;
-    const module = device.createShaderModule({
-      label: hasF16 ? 'signal-cairns-f16' : 'signal-cairns',
-      code: buildSignalCairnsShaderWgsl(hasF16),
-    });
+    const wantsF16 =
+      typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
     const layout = device.createBindGroupLayout({
       label: 'signal-cairns',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
         {
           binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
         {
           binding: 2,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'depth' },
         },
       ],
     });
     const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'signal-cairns',
-      layout: pipeLayout,
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [{ format: SCENE_COLOR_FORMAT, blend: COLOR_BLEND_STATE }],
-      },
-      primitive: PRIMITIVE_STATE,
+
+    const compilePair = async (useF16: boolean) => {
+      const nextModule = device.createShaderModule({
+        label: useF16 ? 'signal-cairns-f16' : 'signal-cairns',
+        code: useF16 ? SIGNAL_CAIRNS_SHADER_F16_WGSL : SIGNAL_CAIRNS_SHADER_WGSL,
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'signal-cairns',
+        layout: pipeLayout,
+        vertex: { module: nextModule, entryPoint: 'vs' },
+        fragment: {
+          module: nextModule,
+          entryPoint: 'fs',
+          targets: [{ format: SCENE_COLOR_FORMAT, blend: COLOR_BLEND_STATE }],
+        },
+        primitive: PRIMITIVE_STATE,
+      };
+      const nextPipes = await createSharedColorPipelines(
+        device,
+        pipelineDesc,
+        () => this.#initToken !== token,
+      );
+      return { module: nextModule, pipes: nextPipes };
     };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    let usingF16 = wantsF16;
+    let compiled: Awaited<ReturnType<typeof compilePair>>;
+    try {
+      compiled = await compilePair(wantsF16);
+    } catch (err) {
+      if (!wantsF16 || this.#initToken !== token) {
+        throw err;
+      }
+      usingF16 = false;
+      compiled = await compilePair(false);
+    }
+    const { module, pipes } = compiled;
+    if (!pipes || this.#initToken !== token) return;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
       paramsBuffer = device.createBuffer({
         label: 'signal-cairns-uniforms',
         size: SIGNAL_CAIRNS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
     } catch (err) {
       safeDestroy(paramsBuffer);
       this.destroy();
       throw err;
+    }
+
+    if (this.#initToken !== token) {
+      safeDestroy(paramsBuffer);
+      return;
     }
 
     const basePair: SpecPipelinePair = {
@@ -252,7 +290,9 @@ export class SignalCairnsPass implements RenderPass {
     this.#specPending.fill(0);
     this.#specPipes[DEFAULT_SPEC_KEY] = basePair;
     this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
-    this.#usingF16 = hasF16;
+    this.#usingF16 = usingF16;
+    this.#uploadedWordCount = -1;
+    this.lastUploadedBytes = 0;
   }
 
   setRing(ring: RingSpec): void {
@@ -263,6 +303,7 @@ export class SignalCairnsPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const basePair = this.#basePair;
@@ -313,19 +354,21 @@ export class SignalCairnsPass implements RenderPass {
       return;
     }
 
-    const rawAbsS = absS(ctx.view);
+    const rawAbsS = wrapSignalCairnAbsS(ctx.view, ring.circumferenceM);
     const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
-    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const wrappedAnimTime = floorMod(rawTimeS, CAIRN_TIME_WRAP_S);
+    const animTimeS = this.#reducedMotion ? 0 : wrappedAnimTime === 0 ? 0 : wrappedAnimTime;
 
     this.#camPos.ts0 = Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0;
     this.#camPos.s = Number.isFinite(ctx.view.s) ? ctx.view.s : 0;
     this.#camPos.u = rawU;
     this.#camPos.h = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
 
-    const light = lightAtInto(ring, camAbsS, camUClamped, safeTimeS, this.#lightSample);
+    const light = lightAtInto(ring, camAbsS, camUClamped, rawTimeS, this.#lightSample);
     const packed = packSignalCairnsInto(
       this.#uniforms,
       this.#scratch,
@@ -333,7 +376,7 @@ export class SignalCairnsPass implements RenderPass {
       this.#camPos,
       ctx.view.yaw,
       ctx.view.pitch,
-      safeTimeS,
+      animTimeS,
       light.sunDirLocal,
       ring.star?.colorRGB ?? DEFAULT_STAR_RGB,
       light.skyLight,
@@ -374,8 +417,24 @@ export class SignalCairnsPass implements RenderPass {
       basePair,
     );
 
-    const uploadBytes = (4 + packed.instanceCount * 2) * 16;
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadBytes / 4);
+    const uploadWords = (4 + packed.instanceCount * 2) * 4;
+    let uniformDirty = this.#uploadedWordCount !== uploadWords;
+    if (!uniformDirty) {
+      for (let i = 0; i < uploadWords; i++) {
+        if (this.#uniformWords[i] !== this.#uploadedUniformWords[i]) {
+          uniformDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformDirty) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadWords);
+      for (let i = 0; i < uploadWords; i++) {
+        this.#uploadedUniformWords[i] = this.#uniformWords[i] as number;
+      }
+      this.#uploadedWordCount = uploadWords;
+      this.lastUploadedBytes = uploadWords * 4;
+    }
 
     if (
       !this.#bindGroup ||
@@ -401,7 +460,7 @@ export class SignalCairnsPass implements RenderPass {
       activePair.readOnlyDepth,
     );
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instanceCount);
@@ -416,7 +475,7 @@ export class SignalCairnsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(activePair.depthless);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instanceCount);
@@ -524,6 +583,7 @@ export class SignalCairnsPass implements RenderPass {
     this.#flushPendingWaiters();
     this.#supportsAsyncPipeline = false;
     this.#usingF16 = false;
+    this.#uploadedWordCount = -1;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
@@ -533,6 +593,7 @@ export class SignalCairnsPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(paramsBuffer);
   }

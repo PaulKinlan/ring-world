@@ -69,29 +69,47 @@ function safeNowMs(clock: () => number): number {
 
 export function isBenchShotSearch(search: string | undefined): boolean {
   if (typeof search !== 'string' || !search) return false;
-  return new URLSearchParams(search).get('benchShot') === '1';
+  try {
+    return new URLSearchParams(search).get('benchShot') === '1';
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Guards `Shift+Y` cleanly against unshifted `KeyY` (physical artifacts), IME composition,
- * Shadow DOM editable controls, open modal `<dialog>` / `[aria-modal="true"]`, and Clean View.
+ * Guards `Shift+Y` cleanly against unshifted `KeyY` (physical artifacts), IME composition
+ * (`isComposing` / `keyCode === 229`), Shadow DOM editable controls, open modal `<dialog>` /
+ * `[aria-modal="true"]`, and Clean View.
  */
 export function shouldIgnoreSkyPatrolHotkey(
   e: KeyboardEvent,
   doc: Document | null | undefined,
 ): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (
+    e.defaultPrevented ||
+    e.repeat ||
+    e.isComposing ||
+    (e as { keyCode?: number }).keyCode === 229
+  ) {
+    return true;
+  }
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== SKY_PATROL_TOGGLE_KEY) return true;
 
-  const composed = typeof e.composedPath === 'function' ? e.composedPath() : [];
-  const primary = composed.length > 0 ? composed[0] : null;
-  if (
-    isEditableKeyTarget(e.target) ||
-    isEditableKeyTarget(primary) ||
-    isEditableKeyTarget(doc.activeElement)
-  ) {
+  if (typeof e.composedPath === 'function') {
+    try {
+      const composed = e.composedPath();
+      if (Array.isArray(composed)) {
+        for (let i = 0; i < composed.length; i++) {
+          if (isEditableKeyTarget(composed[i])) return true;
+        }
+      }
+    } catch {
+      // Ignore synthetic composedPath failures.
+    }
+  }
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) {
     return true;
   }
 
@@ -99,10 +117,12 @@ export function shouldIgnoreSkyPatrolHotkey(
   try {
     if (doc.querySelector?.('[aria-modal="true"]:not([hidden])') != null) return true;
     if (doc.querySelector?.('.aw-ui.aw-clean') != null) return true;
+    if (doc.querySelector?.('.aw-clean') != null) return true;
   } catch {
     return true;
   }
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc.body?.classList?.contains('aw-clean')) return true;
   return false;
 }
 
@@ -149,7 +169,13 @@ export function attachSkyPatrol(
 ): SkyPatrolController {
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = opts.win ?? doc?.defaultView ?? (typeof window !== 'undefined' ? window : undefined);
-  if (!app?.spec || isBenchShotSearch(win?.location?.search)) {
+  let searchStr: string | undefined;
+  try {
+    searchStr = win?.location?.search;
+  } catch {
+    searchStr = undefined;
+  }
+  if (!app?.spec || isBenchShotSearch(searchStr)) {
     return {
       get visible() {
         return false;
@@ -248,8 +274,18 @@ export function attachSkyPatrol(
   };
 
   const resolveObserverPose = (): { observer: SkyPatrolObserverPose; timeS: number } => {
-    const cur = app.readCurrentView?.() ?? null;
-    const live = app.readLiveView?.() ?? null;
+    let cur: ReturnType<NonNullable<App['readCurrentView']>> | null = null;
+    let live: ReturnType<App['readLiveView']> | null = null;
+    try {
+      cur = app.readCurrentView?.() ?? null;
+    } catch {
+      cur = null;
+    }
+    try {
+      live = app.readLiveView?.() ?? null;
+    } catch {
+      live = null;
+    }
     const rawPos = live?.pos ?? cur?.pos ?? fallbackPos;
     const pos = isFinitePos(rawPos) ? rawPos : fallbackPos;
     const yawRad =
@@ -321,17 +357,37 @@ export function attachSkyPatrol(
     ) {
       lastObsFlyerId = lead.id;
       lastObsWallMs = nowWall;
-      obs.event('sky_patrol.sighting', {
-        id: lead.id,
-        kind: lead.kind,
-        archetype: lead.archetype,
-        distanceM: Math.round(lead.distanceM),
-        glintCount: snap.telemetry.glintCount,
-      });
+      try {
+        obs.event('sky_patrol.sighting', {
+          id: lead.id,
+          kind: lead.kind,
+          archetype: lead.archetype,
+          distanceM: Math.round(lead.distanceM),
+          glintCount: snap.telemetry.glintCount,
+        });
+      } catch {
+        // Isolate telemetry failures.
+      }
     }
 
     dispatchEvent(snap);
     return snap;
+  };
+
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
+
+  const cancelFrame = (): void => {
+    const activeRaf = rafId;
+    rafId = 0;
+    if (activeRaf && typeof win?.cancelAnimationFrame === 'function') {
+      safeCall(() => win.cancelAnimationFrame(activeRaf));
+    }
   };
 
   const cycleSighting = (): SkyPatrolFlyerSample | null => {
@@ -345,7 +401,16 @@ export function attachSkyPatrol(
     overlay = createSkyPatrolOverlay(doc, {
       onToggle(nextVisible) {
         visible = nextVisible;
-        obs.event('sky_patrol.toggle', { visible: nextVisible });
+        try {
+          obs.event('sky_patrol.toggle', { visible: nextVisible });
+        } catch {
+          // Isolate telemetry failures.
+        }
+        if (nextVisible) {
+          scheduleFrame();
+        } else {
+          cancelFrame();
+        }
       },
       onCycle() {
         cycleSighting();
@@ -361,59 +426,88 @@ export function attachSkyPatrol(
       visible = overlay.toggle();
     } else {
       visible = !visible;
+      if (visible) scheduleFrame();
+      else cancelFrame();
     }
   };
 
   const scheduleFrame = (): void => {
-    if (stopped || rafId !== 0 || typeof win?.requestAnimationFrame !== 'function') return;
-    rafId = win.requestAnimationFrame(() => {
-      rafId = 0;
-      if (stopped) return;
-      if (!doc?.hidden) {
+    if (
+      stopped ||
+      !visible ||
+      isDocHidden() ||
+      rafId !== 0 ||
+      typeof win?.requestAnimationFrame !== 'function'
+    ) {
+      return;
+    }
+    try {
+      rafId = win.requestAnimationFrame(() => {
+        rafId = 0;
+        if (stopped || !visible || isDocHidden()) return;
         const nowWall = safeNowMs(nowMs);
         if (nowWall - lastStepWallMs >= intervalMs) {
           lastStepWallMs = nowWall;
           stepNow();
         }
-      }
-      scheduleFrame();
-    });
+        scheduleFrame();
+      });
+    } catch {
+      rafId = 0;
+    }
   };
 
   const onVisibilityChange = (): void => {
-    if (stopped || doc?.hidden) return;
-    lastStepWallMs = safeNowMs(nowMs) - intervalMs;
-    stepNow();
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelFrame();
+      return;
+    }
+    if (visible) {
+      lastStepWallMs = safeNowMs(nowMs) - intervalMs;
+      stepNow();
+      scheduleFrame();
+    }
   };
 
-  const unsubView = app.sim?.on('view', (msg) => {
-    if (stopped || !msg || typeof msg !== 'object') return;
-    if (isFinitePos(msg.pos)) fallbackPos = msg.pos;
-    if (Array.isArray(msg.look)) {
-      if (Number.isFinite(msg.look[0])) fallbackYawRad = msg.look[0];
-      if (Number.isFinite(msg.look[1])) fallbackPitchRad = msg.look[1];
-    }
-    if (Number.isFinite(msg.timeS)) {
-      simTimeS = msg.timeS;
-      hasSimTime = true;
-    }
-  });
+  let unsubView: (() => void) | undefined;
+  try {
+    unsubView = app.sim?.on('view', (msg) => {
+      if (stopped || !msg || typeof msg !== 'object') return;
+      if (isFinitePos(msg.pos)) fallbackPos = msg.pos;
+      if (Array.isArray(msg.look)) {
+        if (Number.isFinite(msg.look[0])) fallbackYawRad = msg.look[0];
+        if (Number.isFinite(msg.look[1])) fallbackPitchRad = msg.look[1];
+      }
+      if (Number.isFinite(msg.timeS)) {
+        simTimeS = msg.timeS;
+        hasSimTime = true;
+      }
+    });
+  } catch {
+    unsubView = undefined;
+  }
 
-  const unsubRing = app.onRingChange?.((update: AppRingUpdate) => {
-    if (stopped || !update?.spec) return;
-    activeSpec = update.spec;
-    cachedCtx = null;
-    ctxFailed = false;
-    cachedFeatures = opts.featuresOverride ?? null;
-    lastFeaturePos = null;
-    cachedGroundM = opts.groundElevationM;
-    if (isFinitePos(update.spawn)) fallbackPos = update.spawn;
-    if (Number.isFinite(update.timeS)) {
-      simTimeS = update.timeS;
-      hasSimTime = true;
-    }
-    stepNow();
-  });
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app.onRingChange?.((update: AppRingUpdate) => {
+      if (stopped || !update?.spec) return;
+      activeSpec = update.spec;
+      cachedCtx = null;
+      ctxFailed = false;
+      cachedFeatures = opts.featuresOverride ?? null;
+      lastFeaturePos = null;
+      cachedGroundM = opts.groundElevationM;
+      if (isFinitePos(update.spawn)) fallbackPos = update.spawn;
+      if (Number.isFinite(update.timeS)) {
+        simTimeS = update.timeS;
+        hasSimTime = true;
+      }
+      stepNow();
+    });
+  } catch {
+    unsubRing = undefined;
+  }
 
   const unsubMotion = motion.subscribe((next) => {
     reducedMotion = next;
@@ -434,10 +528,24 @@ export function attachSkyPatrol(
       if (stopped) return;
       visible = Boolean(next);
       overlay?.setVisible(visible);
+      if (visible) {
+        lastStepWallMs = safeNowMs(nowMs) - intervalMs;
+        stepNow();
+        scheduleFrame();
+      } else {
+        cancelFrame();
+      }
     },
     toggleVisible() {
       if (stopped) return false;
       visible = overlay ? overlay.toggle() : !visible;
+      if (visible) {
+        lastStepWallMs = safeNowMs(nowMs) - intervalMs;
+        stepNow();
+        scheduleFrame();
+      } else {
+        cancelFrame();
+      }
       return visible;
     },
     cycleSighting,
@@ -446,10 +554,7 @@ export function attachSkyPatrol(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== 0 && typeof win?.cancelAnimationFrame === 'function') {
-        safeCall(() => win.cancelAnimationFrame(rafId));
-      }
-      rafId = 0;
+      cancelFrame();
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       safeCall(() => doc?.removeEventListener('visibilitychange', onVisibilityChange));
       safeCall(unsubMotion);
