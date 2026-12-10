@@ -251,7 +251,7 @@ fn resolvePrepare(
   inFront: bool,
   centre: hvec3,
   m1: hvec3,
-  m2: vec3<f32>,
+  m2: hvec3,
   lo: hvec3,
   hi: hvec3,
 ) -> ResolveStep {
@@ -271,8 +271,8 @@ fn resolvePrepare(
   var weight = 0.0;
   let resetHistory = select(params.mode.x >= 0.5, R_NEED_RESET, R_USE_SPEC);
   if (onScreen && !resetHistory) {
-    let mean = vec3<f32>(m1) * (1.0 / 9.0);
-    let sigma = hvec3(sqrt(max(m2 * (1.0 / 9.0) - mean * mean, vec3<f32>(0.0))));
+    let mean = m1 * hf(1.0 / 9.0);
+    let sigma = sqrt(max(m2 * hf(1.0 / 9.0) - mean * mean, hvec3(hf(0.0))));
     var h = vec4<f32>(0.0);
     if (distPx < 0.01) {
       let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
@@ -290,9 +290,8 @@ fn resolvePrepare(
     let safeHa = select(0.0, clamp(h.a, 0.0, 1.0), h.a >= 0.0 && h.a <= 1.0);
     weight = min(safeHa * wStore, wMax);
     let width = hf(mix(params.tune.z, params.tune.w, moving));
-    let meanH = hvec3(mean);
-    let boxLo = max(lo, meanH - sigma * width);
-    let boxHi = min(hi, meanH + sigma * width);
+    let boxLo = max(lo, mean - sigma * width);
+    let boxHi = min(hi, mean + sigma * width);
     hist = clamp(toWorkFast(h.rgb, expNow, expInvKnee), boxLo, boxHi);
   }
 
@@ -360,7 +359,7 @@ fn resolveFinish(
   inFront: bool,
   centre: hvec3,
   m1: hvec3,
-  m2: vec3<f32>,
+  m2: hvec3,
   lo: hvec3,
   hi: hvec3,
 ) -> vec4<f32> {
@@ -434,7 +433,7 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
 
   var centre = hvec3(hf(0.0));
   var m1 = hvec3(hf(0.0));
-  var m2 = vec3<f32>(0.0);
+  var m2 = hvec3(hf(0.0));
   var lo = hvec3(hf(10000.0));
   var hi = hvec3(hf(-10000.0));
   for (var y = -1; y <= 1; y++) {
@@ -442,9 +441,8 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
     for (var x = -1; x <= 1; x++) {
       let p = vec2<i32>(clamp(texel.x + x, 0, inDim.x - 1), py);
       let c = toWorkFast(textureLoad(sceneColor, p, 0).rgb, expNow, expInvKnee);
-      let cf = vec3<f32>(c);
       m1 += c;
-      m2 += cf * cf;
+      m2 += c * c;
       lo = min(lo, c);
       hi = max(hi, c);
       if (x == 0 && y == 0) {

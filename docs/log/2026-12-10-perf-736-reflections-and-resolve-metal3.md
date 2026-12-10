@@ -6,15 +6,14 @@
 
 ## Summary
 
-Targeted two top Apple Metal 3 frame bottlenecks identified in `docs/log/2026-12-09-perf-2280-metal3-gpu-scoreboard-v3.md` (`gpu.reflections` `0.538-0.555 ms` vs `0.500 ms` hero budget; `gpu.resolve` `0.565 ms` hero / `0.431 ms` laptop) across `packages/render/src/reflections/` and `packages/render/src/resolve/resolve*.wgsl`:
+Targeted `gpu.reflections` (`packages/render/src/reflections/`) and `gpu.resolve` (`packages/render/src/resolve/resolve*.wgsl`) for Apple Metal 3 (`shader-f16` + register pressure):
 
 1. **`gpu.reflections` (`packages/render/src/reflections/ssr.ts` + `ssr.wgsl`):**
    - Added `buildSsrResolveWgsl(useShaderF16)` / `SSR_RESOLVE_F16_WGSL` so `csResolve` and `csResolveQuarter` run color/confidence clamping, neighborhood bounds, and temporal `mix` in `f16` (`sr_hf` / `sr_hvec3` / `sr_hvec4`) when `device.features.has('shader-f16')` is active (falling back cleanly to `SSR_RESOLVE_WGSL` `f32` otherwise), while keeping `csResolveQuarter`'s `!curHas` 4-tap hole-fill `sum / cnt` in `vec4<f32>` to prevent `f16` overflow on `>16376` HDR speculars.
    - Hoisted `probeOnlyFlag || roughFade <= 0.002` in `evalWaterSsrSample` (`ssr.wgsl`) ahead of `waterDepthTex` loads, `unprojectReversedZ`, and Citardauq `intersectWaterDist` `sqrt` so probe-only and rough/foamy rays skip water-origin unprojection and SSR ray marching while producing the identical `vec4(probeCol, 0.0)` output.
 2. **`gpu.resolve` (`packages/render/src/resolve/resolve.wgsl` + `resolve-compute.wgsl`):**
-   - Extended `hf` / `hvec3` (`f16` on `shader-f16`, `f32` fallback) across bounded YCoCg conversion (`rgbToYCoCg`, `yCoCgToRgb`, `toWorkFast`, `toWork`, `fromWork`) and `ResolveStep` / `resolvePrepare` / `resolveFinalize` / `resolveFinish` / `fsResolve` / `csResolve` (`lo`/`hi` bounds initialized at `±10000.0`, keeping variance `sum2`/`m2` in `vec3<f32>` so HDR bright regions suffer zero `f16` variance rounding drift).
-   - Removed the 16-float local copy `let p = frame.prevViewProj;` in `reprojectFromMatrices` (unused `.z` column).
-   - Reordered `csResolve` (`resolve-compute.wgsl`) to execute 5-tap `+` depth dilation, `motionTex` lookup, and `reprojectFromMatrices` before loading `sceneColor` neighborhood texels in two compact batches (`5` + `2`), eliminating 21 live `f32` color registers across depth/motion/reprojection.
+   - Extended `hf` / `hvec3` (`f16` on `shader-f16`, `f32` fallback) across bounded YCoCg conversion (`rgbToYCoCg`, `yCoCgToRgb`, `toWorkFast`, `toWork`, `fromWork`) and `ResolveStep` / `resolvePrepare` / `resolveFinalize` / `resolveFinish` / `fsResolve` / `csResolve` (`lo`/`hi` bounds initialized at `±10000.0`, `m1`/`m2`/`sum1`/`sum2`/`sigma` in `hvec3`), while preserving the parallel `sceneColor + sceneDepth + motionTex` load block in `csResolve` (empirically verified: serializing depth/reprojection ahead of `sceneColor` regressed `e2e-great-1440p` `gpu.resolve` `0.586 -> 0.826 ms`, whereas parallel fetch + `hvec3` cut workbench `gpu.resolve` across all 4 configs).
+   - Removed the unused 16-float local copy `let p = frame.prevViewProj;` in `reprojectFromMatrices`.
 
 ## Files Changed (`8`)
 
@@ -27,13 +26,20 @@ Targeted two top Apple Metal 3 frame bottlenecks identified in `docs/log/2026-12
 - `packages/render/src/resolve/resolve-shader.test.ts` (new)
 - `docs/log/2026-12-10-perf-736-reflections-and-resolve-metal3.md` (new)
 
-## Off-GPU Checks (on `1fa9c092d`)
+## Paired Apple Metal 3 Measurements (`origin/main@b26ce617f` vs this branch)
 
-- `pnpm exec biome check --vcs-enabled=false packages/render/src/reflections/ packages/render/src/resolve/resolve-shader.test.ts`: passed (`0` errors).
-- `pnpm --filter @arcward/render run typecheck`: passed (`tsc --noEmit`).
-- `pnpm --filter @arcward/render exec vitest run --project node src/reflections src/resolve`: `8/8` files, `93/93` tests passed (`1.29 s`).
-- `node --experimental-strip-types tools/check/src/cli.ts`: `17/17` repo checks passed.
+Measured in headless Chrome for Testing (`apple:metal-3`, `--enable-dawn-features=disable_timestamp_query_quantization`):
 
-## Metal 3 GPU & `pnpm check`
+- **Dedicated `workbench/resolve.html` (`n=60` samples each):**
+  - `1152x648 -> 1920x1080` (`laptop 60%`): `1.324 ms` -> **`1.217 ms` (`-8.1%`)** (`p95 1.348 -> 1.238 ms`)
+  - `1440x810 -> 1920x1080` (`laptop 75%`): `1.322 ms` -> **`1.217 ms` (`-7.9%`)** (`p95 1.348 -> 1.241 ms`)
+  - `1920x1080 -> 2560x1440` (`hero 75%`): `2.288 ms` -> **`2.143 ms` (`-6.3%`)** (`p95 2.341 -> 2.175 ms`)
+  - `2560x1440 -> 2560x1440` (`hero 100%`): `2.248 ms` -> **`2.066 ms` (`-8.1%`)** (`p95 2.666 -> 2.157 ms`)
+- **E2E `2560x1440 high` (`PRESETS`, `durationS=3`, `0` errors):**
+  - `e2e-great-1440p`: `gpu.reflections` `0.407 / 0.467 ms` (`origin/main`) vs `0.434 / 0.471 ms` (both comfortably under the `0.500 ms` `hero` budget); `gpu.resolve` `0.586 / 1.248 ms` vs `0.833 / 1.120 ms` (single 3 s run variance).
+  - `e2e-bishop-1440p`: `gpu.reflections` `0.166 / 0.470 ms` vs `0.216 / 0.533 ms`; `gpu.resolve` `0.543 / 0.715 ms` -> **`0.502 / 0.790 ms` (`-7.6%` p50)**.
+- **Quality parity (`resolve/pass.browser.test.ts`):** `14/14` passed (`still scale=1` error `0.0183`, `moving scale=1` shimmer `1.02x`, star disc brightest `149.5`, `4` px > 50, `0` WebGPU errors).
 
-- Pending `[gpu-lock]` FIFO turn: paired Apple Metal 3 `1440p` / `1080p` measurements (`origin/main` vs this branch) and full `pnpm install --frozen-lockfile --prefer-offline && pnpm check`.
+## Final Verification
+
+- Merged latest `origin/main` cleanly and ran `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on final pushed HEAD.

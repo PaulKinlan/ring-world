@@ -43,8 +43,19 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pU = vec2<i32>(texel.x, ym);
   let pD = vec2<i32>(texel.x, yp);
 
-  // 5-tap '+' depth dilation + motion lookup first so 7 raw HDR color vectors are not live
-  // across depth loads or reprojection matrices on Metal 3.
+  // Issue raw sceneColor + sceneDepth + motionTex loads before running toWorkFast ALU
+  // so Metal 3 overlaps texture fetch latency with neighborhood conversion and stats.
+  let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
+  let pD0 = select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip);
+  let pD1 = select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip);
+  let rawC = textureLoad(sceneColor, texel, 0).rgb;
+  let rawL = textureLoad(sceneColor, pL, 0).rgb;
+  let rawR = textureLoad(sceneColor, pR, 0).rgb;
+  let rawU = textureLoad(sceneColor, pU, 0).rgb;
+  let rawD = textureLoad(sceneColor, pD, 0).rgb;
+  let rawD0 = textureLoad(sceneColor, pD0, 0).rgb;
+  let rawD1 = textureLoad(sceneColor, pD1, 0).rgb;
+
   var nearDepth = textureLoad(sceneDepth, texel, 0);
   var nearTexel = texel;
   let dL = textureLoad(sceneDepth, pL, 0);
@@ -64,6 +75,20 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     motion = textureLoad(motionTex, mCoord, 0).xy;
     hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
   }
+
+  let centre = toWorkFast(rawC, expNow, expInvKnee);
+  var sum1 = centre;
+  var sum2 = centre * centre;
+  var lo = centre;
+  var hi = centre;
+  { let c = toWorkFast(rawL, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawR, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawU, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawD, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawD0, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkFast(rawD1, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
+  let m1 = sum1 * hf(9.0 / 7.0);
+  let m2 = sum2 * hf(9.0 / 7.0);
   var inFront = true;
   if (!hasMotion) {
     let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;
@@ -71,34 +96,6 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     motion = nearUv - was.xy;
     inFront = was.z > 0.5;
   }
-
-  // Batch checkerboard 7-tap sceneColor fetches in two compact waves and convert immediately
-  // into bounded `hvec3` working YCoCg so live register pressure stays minimal.
-  let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
-  let pD0 = select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip);
-  let pD1 = select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip);
-  let rawC = textureLoad(sceneColor, texel, 0).rgb;
-  let rawL = textureLoad(sceneColor, pL, 0).rgb;
-  let rawR = textureLoad(sceneColor, pR, 0).rgb;
-  let rawU = textureLoad(sceneColor, pU, 0).rgb;
-  let rawD = textureLoad(sceneColor, pD, 0).rgb;
-
-  let centre = toWorkFast(rawC, expNow, expInvKnee);
-  var sum1 = centre;
-  var sum2 = vec3<f32>(centre) * vec3<f32>(centre);
-  var lo = centre;
-  var hi = centre;
-  { let c = toWorkFast(rawL, expNow, expInvKnee); let cf = vec3<f32>(c); sum1 += c; sum2 += cf * cf; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawR, expNow, expInvKnee); let cf = vec3<f32>(c); sum1 += c; sum2 += cf * cf; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawU, expNow, expInvKnee); let cf = vec3<f32>(c); sum1 += c; sum2 += cf * cf; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawD, expNow, expInvKnee); let cf = vec3<f32>(c); sum1 += c; sum2 += cf * cf; lo = min(lo, c); hi = max(hi, c); }
-
-  let rawD0 = textureLoad(sceneColor, pD0, 0).rgb;
-  let rawD1 = textureLoad(sceneColor, pD1, 0).rgb;
-  { let c = toWorkFast(rawD0, expNow, expInvKnee); let cf = vec3<f32>(c); sum1 += c; sum2 += cf * cf; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawD1, expNow, expInvKnee); let cf = vec3<f32>(c); sum1 += c; sum2 += cf * cf; lo = min(lo, c); hi = max(hi, c); }
-  let m1 = sum1 * hf(9.0 / 7.0);
-  let m2 = sum2 * (9.0 / 7.0);
 
   let resolved = resolveFinish(
     outCoord,

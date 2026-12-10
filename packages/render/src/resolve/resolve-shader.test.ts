@@ -15,7 +15,7 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       expect(src).toContain('fn fromWork(c: hvec3, invExp: f32) -> vec3<f32>');
       expect(src).toContain('var lo = hvec3(hf(10000.0));');
       expect(src).toContain('var hi = hvec3(hf(-10000.0));');
-      expect(src).toContain('m2: vec3<f32>,');
+      expect(src).toContain('m2: hvec3,');
       expect(src).not.toContain('let p = frame.prevViewProj;');
     }
 
@@ -24,19 +24,19 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
     expect(RESOLVE_COMPUTE_F16_WGSL).not.toContain('alias hvec3 = vec3<f32>;');
   });
 
-  it('orders depth dilation and motion reprojection ahead of sceneColor neighborhood loads in csResolve', () => {
+  it('issues raw sceneColor, sceneDepth, and motionTex fetches before toWorkFast ALU in csResolve', () => {
     for (const src of [RESOLVE_COMPUTE_WGSL, RESOLVE_COMPUTE_F16_WGSL]) {
       const csBody = src.slice(src.indexOf('fn csResolve('));
+      const colorIdx = csBody.indexOf('let rawC = textureLoad(sceneColor');
       const depthIdx = csBody.indexOf('var nearDepth = textureLoad(sceneDepth');
       const motionIdx = csBody.indexOf('textureLoad(motionTex');
-      const reprojectIdx = csBody.indexOf('reprojectFromMatrices(nearUv, nearDepth)');
-      const colorIdx = csBody.indexOf('let rawC = textureLoad(sceneColor');
       const workIdx = csBody.indexOf('let centre = toWorkFast(');
-      expect(depthIdx).toBeGreaterThan(-1);
+      const reprojectIdx = csBody.indexOf('reprojectFromMatrices(nearUv, nearDepth)');
+      expect(colorIdx).toBeGreaterThan(-1);
+      expect(depthIdx).toBeGreaterThan(colorIdx);
       expect(motionIdx).toBeGreaterThan(depthIdx);
-      expect(reprojectIdx).toBeGreaterThan(motionIdx);
-      expect(colorIdx).toBeGreaterThan(reprojectIdx);
-      expect(workIdx).toBeGreaterThan(colorIdx);
+      expect(workIdx).toBeGreaterThan(motionIdx);
+      expect(reprojectIdx).toBeGreaterThan(workIdx);
     }
   });
 });

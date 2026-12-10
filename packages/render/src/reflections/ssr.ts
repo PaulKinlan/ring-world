@@ -467,7 +467,7 @@ fn csResolve(
   let blend = sr_hf(clamp(rp.alpha, 0.0, 0.95));
   let outRgb = mix(cur.rgb, clampedRgb, blend);
   let outConf = mix(cur.a, prev.a, blend);
-  textureStore(dstTex, px, vec4<f32>(outRgb, outConf));
+  textureStore(dstTex, px, vec4<f32>(sr_hvec4(outRgb, outConf)));
 }
 
 // Quarter-trace resolve: one thread per 2x2 output block. The 5-tap cross is read straight from
@@ -656,7 +656,7 @@ fn csResolveQuarter(
       let clampedRgb = clamp(prev.rgb, boxMin, boxMax);
       let outRgb = mix(cur.rgb, clampedRgb, blend);
       let outConf = mix(cur.a, prev.a, blend);
-      textureStore(dstTex, pxi, vec4<f32>(outRgb, outConf));
+      textureStore(dstTex, pxi, vec4<f32>(sr_hvec4(outRgb, outConf)));
     }
   }
 }
