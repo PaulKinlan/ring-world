@@ -2,7 +2,7 @@
 // (`packages/worldgen/src/transit/option-b.ts`, M3/M4/M6 Multi-Habitat Transit).
 // Pure @arcward/detmath + @arcward/core arithmetic, zero per-call heap allocations on hot paths,
 // and 100% identity bypass for open rings & Option A cylinders so golden/WASM parity stays bit-exact.
-import { floorMod, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 
 /** Classic Island Three Option B alternating land/window pair count (`6` strips -> `3L+3W`). */
@@ -73,6 +73,21 @@ export function isTransitPosInOneillOptionBWindow(
   if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return true;
   const sNorm = floorMod(absSM, C) / C;
   return isTransitPhaseInOptionBWindow(sNorm, pairs, seamMarginPhase);
+}
+
+/**
+ * Multi-tile `RingPos` (`ts0 * TILE_BASE_M + s`) Option B window-bay check,
+ * wrapping around `spec.circumferenceM` via `floorMod`.
+ */
+export function isTransitRingPosInOneillOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  seamMarginPhase = TRANSIT_ONEILL_SEAM_MARGIN_PHASE,
+): boolean {
+  const pairs = resolveTransitOptionBBandPairs(spec);
+  if (pairs <= 0) return false;
+  if (!pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return true;
+  return isTransitPosInOneillOptionBWindow(spec, pos.ts0 * TILE_BASE_M + pos.s, seamMarginPhase);
 }
 
 /**

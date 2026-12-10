@@ -1,5 +1,6 @@
-// Tests for O'Neill Option B glass-strip transit exclusion, Land-Strip anchoring, and pluggable
-// generator material honesty (`packages/worldgen/src/transit/option-b.ts`).
+// Tests for O'Neill Option B glass-strip transit exclusion, Land-Strip anchoring, 26/26 curated
+// transit corridor profiles, and pluggable generator material honesty (`packages/worldgen/src/transit/`).
+import { TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -10,10 +11,17 @@ import { getTransitLayout, ringPosAbsS, stationById, stationsNear } from './latt
 import {
   isTransitPhaseInOptionBWindow,
   isTransitPosInOneillOptionBWindow,
+  isTransitRingPosInOneillOptionBWindow,
   resolveTransitOptionBBandPairs,
   snapTransitAbsSToOneillLandStrip,
   TRANSIT_ONEILL_SEAM_MARGIN_PHASE,
 } from './option-b.ts';
+import {
+  hasCuratedTransitProfile,
+  listGeneratorTransitProfiles,
+  resolveGeneratorTransitProfile,
+  resolveTransitProfileForSpec,
+} from './profiles.ts';
 import { findTransitRoute } from './route.ts';
 
 describe("O'Neill Option B transit glass-strip exclusion & Land-Strip anchoring", () => {
@@ -56,10 +64,28 @@ describe("O'Neill Option B transit glass-strip exclusion & Land-Strip anchoring"
 
     expect(isTransitPosInOneillOptionBWindow(optBEven, Number.NaN)).toBe(true);
     expect(isTransitPhaseInOptionBWindow(0.25, 0)).toBe(false);
+
+    // Multi-tile RingPos helper wraps cleanly around circumferenceM.
+    const winAbs = (0.75 / 3) * C;
+    const winTs0 = Math.floor(winAbs / TILE_BASE_M);
+    const winS = winAbs - winTs0 * TILE_BASE_M;
+    const landAbs = (0.25 / 3) * C;
+    const landTs0 = Math.floor(landAbs / TILE_BASE_M);
+    const landS = landAbs - landTs0 * TILE_BASE_M;
+    expect(isTransitRingPosInOneillOptionBWindow(optBEven, { ts0: landTs0, s: landS })).toBe(false);
+    expect(isTransitRingPosInOneillOptionBWindow(optBEven, { ts0: winTs0, s: winS })).toBe(true);
+    expect(
+      isTransitRingPosInOneillOptionBWindow(optBOdd, {
+        ts0: winTs0 + Math.round(C / TILE_BASE_M),
+        s: winS,
+      }),
+    ).toBe(true);
+    expect(isTransitRingPosInOneillOptionBWindow(openRing, { ts0: winTs0, s: winS })).toBe(false);
+    expect(isTransitRingPosInOneillOptionBWindow(optBEven, null)).toBe(true);
   });
 
   it('guarantees zero stations on glass bays or seam margins for ANY generator on Option B and preserves stationsNear & routing', () => {
-    expect(listWorldGenerators().length).toBeGreaterThanOrEqual(22);
+    expect(listWorldGenerators().length).toBeGreaterThanOrEqual(26);
     const baseOptB = ringSpecFromName('tr-optb-base', cylinderPresets.islandThreeBanded).spec;
 
     for (const [label, spec] of [
@@ -69,6 +95,10 @@ describe("O'Neill Option B transit glass-strip exclusion & Land-Strip anchoring"
       [
         'limestone-cenotes-v1 on Option B (odd 3)',
         { ...baseOptB, bands: 3, generator: 'limestone-cenotes-v1' },
+      ],
+      [
+        'bioluminescent-fjords-v1 on Option B (even 6)',
+        { ...baseOptB, generator: 'bioluminescent-fjords-v1' },
       ],
     ] as const) {
       const ctx = ringContext(spec);
@@ -125,8 +155,53 @@ describe("O'Neill Option B transit glass-strip exclusion & Land-Strip anchoring"
     }
   });
 
-  it('keeps surface-hub stations grounded on non-water/non-foundation across newest live pluggable generators', () => {
+  it('exposes 26/26 curated transit corridor profiles across all live generators with deterministic 27+ fallback', () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    expect(listGeneratorTransitProfiles().length).toBeGreaterThanOrEqual(26);
+
+    for (const gen of live) {
+      expect(
+        hasCuratedTransitProfile(gen.id),
+        `missing curated transit profile for live generator ${gen.id}`,
+      ).toBe(true);
+      const prof = resolveGeneratorTransitProfile(gen.id);
+      expect(prof.generatorId).toBe(gen.id);
+      expect(prof.nominalCruiseKph).toBeGreaterThanOrEqual(400);
+      expect(prof.nominalCruiseKph).toBeLessThanOrEqual(1000);
+      expect(prof.corridorName.length).toBeGreaterThan(6);
+      expect(prof.advisoryNote.length).toBeGreaterThan(16);
+    }
+
+    // Spec resolver maps omitted-generator closed cylinders cleanly while keeping open rings neutral.
+    const openRing = ringSpecFromName('tr-prof-open', presets.small).spec;
+    expect(resolveTransitProfileForSpec({ ...openRing, generator: undefined }).generatorId).toBe(
+      'ring-v1',
+    );
+    const optACyl = {
+      ...ringSpecFromName('tr-prof-opta', cylinderPresets.islandThree).spec,
+      generator: undefined,
+    };
+    expect(resolveTransitProfileForSpec(optACyl).generatorId).toBe('oneill-habitat-v1');
+    const optBCyl = {
+      ...ringSpecFromName('tr-prof-optb', cylinderPresets.islandThreeBanded).spec,
+      generator: undefined,
+    };
+    expect(resolveTransitProfileForSpec(optBCyl).generatorId).toBe('oneill-banded-v1');
+
+    // Future unknown 27+ generator falls back cleanly to neutral defaults.
+    expect(hasCuratedTransitProfile('quantum-arch-v99')).toBe(false);
+    const future = resolveGeneratorTransitProfile('quantum-arch-v99');
+    expect(future.generatorId).toBe('quantum-arch-v99');
+    expect(future.networkTier).toBe('maglev-tube');
+  });
+
+  it('keeps surface-hub stations grounded on non-water/non-foundation across all 8 newest live pluggable generators', () => {
     for (const generatorId of [
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
       'sea-stacks-v1',
       'limestone-cenotes-v1',
       'badlands-hoodoos-v1',
