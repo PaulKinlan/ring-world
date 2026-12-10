@@ -223,27 +223,50 @@ button.aw-gear-relay:focus-visible {
 }
 @media (forced-colors: active) {
   dialog.aw-gear-dialog {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-ui button.aw-gear-open,
+  .aw-ui button.aw-gear-open:hover:not(:disabled),
   .aw-ui button.aw-gear-close,
+  .aw-ui button.aw-gear-close:hover:not(:disabled),
   .aw-ui button.aw-gear-btn,
+  .aw-ui button.aw-gear-btn:hover:not(:disabled),
   .aw-ui button.aw-gear-relay,
+  .aw-ui button.aw-gear-relay:hover:not(:disabled),
   button.aw-gear-open,
+  button.aw-gear-open:hover:not(:disabled),
   button.aw-gear-close,
+  button.aw-gear-close:hover:not(:disabled),
   button.aw-gear-btn,
-  button.aw-gear-relay {
+  button.aw-gear-btn:hover:not(:disabled),
+  button.aw-gear-relay,
+  button.aw-gear-relay:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 2px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
+  .aw-ui button.aw-gear-btn:disabled,
+  .aw-ui button.aw-gear-relay:disabled,
+  button.aw-gear-btn:disabled,
+  button.aw-gear-relay:disabled {
+    forced-color-adjust: auto;
+    border: 2px solid GrayText;
+    background: ButtonFace;
+    color: GrayText;
+  }
   .aw-ui button.aw-gear-btn[aria-pressed="true"],
+  .aw-ui button.aw-gear-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-gear-relay[aria-pressed="true"],
+  .aw-ui button.aw-gear-relay[aria-pressed="true"]:hover:not(:disabled),
   button.aw-gear-btn[aria-pressed="true"],
-  button.aw-gear-relay[aria-pressed="true"] {
+  button.aw-gear-btn[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-gear-relay[aria-pressed="true"],
+  button.aw-gear-relay[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
@@ -260,14 +283,20 @@ button.aw-gear-relay:focus-visible {
     outline-offset: 2px;
   }
 }
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-gear-dialog {
+  max-height: calc(100dvh - 8.5rem);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)), body:has(.aw-toast.aw-show)) dialog.aw-gear-dialog {
+  max-height: calc(100dvh - 11.5rem);
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-panel.aw-p-gear,
   .aw-panel.aw-p-gear *,
   dialog.aw-gear-dialog,
   dialog.aw-gear-dialog * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 `;

@@ -341,31 +341,72 @@ button.aw-inv-drop:disabled {
 }
 @media (forced-colors: active) {
   dialog.aw-inv-dialog,
-  .aw-inv-weight-bar {
+  .aw-inv-weight-bar,
+  .aw-inv-recipe-card {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 2px solid ButtonText;
+    border: 2px solid CanvasText;
   }
   .aw-inv-weight-fill {
     background: Highlight;
     forced-color-adjust: none;
   }
   .aw-ui button.aw-inv-open,
+  .aw-ui button.aw-inv-open:hover:not(:disabled),
+  button.aw-inv-open,
+  button.aw-inv-open:hover:not(:disabled),
   .aw-ui button.aw-inv-close,
+  .aw-ui button.aw-inv-close:hover:not(:disabled),
+  button.aw-inv-close,
+  button.aw-inv-close:hover:not(:disabled),
   .aw-ui button.aw-inv-tab,
+  .aw-ui button.aw-inv-tab:hover:not(:disabled),
+  button.aw-inv-tab,
+  button.aw-inv-tab:hover:not(:disabled),
   .aw-ui button.aw-inv-slot,
+  .aw-ui button.aw-inv-slot:hover:not(:disabled),
+  button.aw-inv-slot,
+  button.aw-inv-slot:hover:not(:disabled),
   .aw-ui button.aw-inv-use,
+  .aw-ui button.aw-inv-use:hover:not(:disabled),
+  button.aw-inv-use,
+  button.aw-inv-use:hover:not(:disabled),
   .aw-ui button.aw-inv-craft,
+  .aw-ui button.aw-inv-craft:hover:not(:disabled),
+  button.aw-inv-craft,
+  button.aw-inv-craft:hover:not(:disabled),
   .aw-ui button.aw-inv-drop,
-  .aw-ui button.aw-inv-overflow {
+  .aw-ui button.aw-inv-drop:hover:not(:disabled),
+  button.aw-inv-drop,
+  button.aw-inv-drop:hover:not(:disabled),
+  .aw-ui button.aw-inv-overflow,
+  .aw-ui button.aw-inv-overflow:hover:not(:disabled),
+  button.aw-inv-overflow,
+  button.aw-inv-overflow:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
   }
+  .aw-ui button.aw-inv-use:disabled,
+  button.aw-inv-use:disabled,
+  .aw-ui button.aw-inv-craft:disabled,
+  button.aw-inv-craft:disabled,
+  .aw-ui button.aw-inv-drop:disabled,
+  button.aw-inv-drop:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border: 2px solid GrayText;
+  }
   .aw-ui button.aw-inv-tab[aria-pressed="true"],
-  .aw-ui button.aw-inv-slot[aria-pressed="true"] {
+  .aw-ui button.aw-inv-tab[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-inv-tab[aria-pressed="true"],
+  .aw-ui button.aw-inv-slot[aria-pressed="true"],
+  .aw-ui button.aw-inv-slot[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-inv-slot[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -381,6 +422,12 @@ button.aw-inv-drop:disabled {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+}
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-inv-dialog {
+  max-height: calc(100dvh - 8.5rem);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)), body:has(.aw-toast.aw-show)) dialog.aw-inv-dialog {
+  max-height: calc(100dvh - 11.5rem);
 }
 `;
 
