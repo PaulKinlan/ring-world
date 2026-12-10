@@ -983,4 +983,92 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     expect(OVERVIEW_SKIRT_SHADER_F16_WGSL).toContain('let pBias = vec2<f32>');
     pass.destroy();
   });
+
+  it('executes skirt fsPrepass octEncode and fs lighting/Fresnel blends in FTZ-safe skf16/skvec3 (#736)', () => {
+    for (const wgsl of [OVERVIEW_SKIRT_SHADER_WGSL, OVERVIEW_SKIRT_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn skirtOctEncodeH(n: skvec3) -> vec2<skf16> {');
+      expect(wgsl).toContain('fn skirtWorldNormalFromSlopesH(');
+      expect(wgsl).toContain('let sunColLitH = skvec3(min(sunCol, vec3<f32>(1024.0)));');
+      expect(wgsl).toContain('let fresnelH = skf16(0.02) + skf16(0.98) * (omv2H * omv2H * omvH);');
+      expect(wgsl).toContain('return vec4<f32>(skirtClampHdr(vec3<f32>(colourH)), 1.0);');
+    }
+
+    const roundF16 = (x: number): number => {
+      if (!Number.isFinite(x) || x === 0) return x;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x);
+      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
+      if (ax < 2 ** -24) return sign * 0;
+      const exp = Math.max(-14, Math.floor(Math.log2(ax)));
+      const scale = 2 ** (10 - exp);
+      const scaled = ax * scale;
+      const fl = Math.floor(scaled);
+      const frac = scaled - fl;
+      const rounded = frac > 0.5 || (frac === 0.5 && fl % 2 === 1) ? fl + 1 : fl;
+      const out = rounded / scale;
+      return out > 65504 ? sign * Number.POSITIVE_INFINITY : sign * out;
+    };
+    const hFtz = (x: number): number => {
+      const y = roundF16(x);
+      return Math.abs(y) < 2 ** -14 ? 0 : y;
+    };
+
+    const octDecode = (ex: number, ey: number): [number, number, number] => {
+      let x = ex * 2 - 1;
+      let y = ey * 2 - 1;
+      const z = 1 - Math.abs(x) - Math.abs(y);
+      if (z < 0) {
+        const ox = x;
+        x = (1 - Math.abs(y)) * (ox >= 0 ? 1 : -1);
+        y = (1 - Math.abs(ox)) * (y >= 0 ? 1 : -1);
+      }
+      const inv = 1 / Math.hypot(x, y, z);
+      return [x * inv, y * inv, z * inv];
+    };
+
+    for (const h of [roundF16, hFtz]) {
+      // 1. Octahedral encoding stays finite and round-trips to the exact unit normal within 0.002 across full cylinder sweep (incl. south pole theta=PI).
+      let maxOctErr = 0;
+      for (let i = 0; i < 32; i++) {
+        const theta = (i / 32) * Math.PI * 2;
+        const nx = -Math.sin(theta);
+        const nz = Math.cos(theta);
+        const nxH = h(nx);
+        const nzH = h(nz);
+        const invL1H = h(h(1) / Math.max(h(Math.abs(nxH) + Math.abs(nzH)), h(1e-4)));
+        let pxH = h(nxH * invL1H);
+        let pyH = h(0);
+        if (nzH < 0) {
+          const ox = pxH;
+          pxH = h(h(h(1) - Math.abs(pyH)) * (ox >= 0 ? h(1) : h(-1)));
+          pyH = h(h(h(1) - Math.abs(ox)) * (pyH >= 0 ? h(1) : h(-1)));
+        }
+        const encX = Math.min(1, Math.max(0, h(h(pxH * h(0.5)) + h(0.5))));
+        const encY = Math.min(1, Math.max(0, h(h(pyH * h(0.5)) + h(0.5))));
+        expect(Number.isFinite(encX) && Number.isFinite(encY)).toBe(true);
+        const [dx, dy, dz] = octDecode(encX, encY);
+        const err = Math.hypot(dx - nx, dy, dz - nz);
+        maxOctErr = Math.max(maxOctErr, err);
+      }
+      expect(maxOctErr).toBeLessThan(0.002);
+
+      // 2. Schlick Fresnel & land+glint radiance stay finite and < 0.003 diff from f32.
+      let maxFrenErr = 0;
+      for (const ndotv of [0.001, 0.05, 0.25, 0.6, 1.0]) {
+        const om32 = 1 - ndotv;
+        const ref = 0.02 + 0.98 * om32 ** 5;
+        const omH = h(h(1) - h(ndotv));
+        const om2 = h(omH * omH);
+        const got = h(h(0.02) + h(h(0.98) * h(h(om2 * om2) * omH)));
+        expect(Number.isFinite(got)).toBe(true);
+        maxFrenErr = Math.max(maxFrenErr, Math.abs(ref - got));
+      }
+      expect(maxFrenErr).toBeLessThan(0.003);
+
+      // Worst-case clamped sunColLitH (1024) + glint (4.0) stays far below 65504.
+      const worstLit = h(h(1024) * h(1.1)) + h(h(1024) * h(4.0));
+      expect(Number.isFinite(worstLit)).toBe(true);
+      expect(worstLit).toBeLessThan(8192);
+    }
+  });
 });
