@@ -4,7 +4,11 @@ import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 import {
   AUDIO_CAPTIONS_STORAGE_KEY,
+  AUDIO_MUTE_CHANGE_EVENT,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
   CAPTION_BUILDING_ENCLOSURE_EVENT,
   CAPTION_CRAFT_ENVELOPE_EVENT,
   CAPTION_GEAR_BEACON_EVENT,
@@ -183,6 +187,79 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
     // Clean unmount.
     expect(root.contains(el)).toBe(true);
     ui.destroy();
+  });
+
+  it('mounts accessible Sound mute + Captions toggles via core soundscape activation and persists mute cleanly (#10443)', () => {
+    const storage = memoryStorage();
+    storage.setItem(AUDIO_MUTE_STORAGE_KEY, 'muted');
+    const { panel, ui } = mountFake({
+      storage,
+      initial: fakeState({
+        address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      }),
+    });
+    const el = panel('audio-captions');
+    expect(el.childElementCount).toBe(0);
+
+    // Core default-on audio-soundscape activates the HUD via custom event even when flags=[] in URL.
+    document.dispatchEvent(
+      new CustomEvent(AUDIO_SOUNDSCAPE_STATE_EVENT, { detail: { active: true } }),
+    );
+    const muteBtn = el.querySelector<HTMLButtonElement>('.aw-cap-mute');
+    const toggleBtn = el.querySelector<HTMLButtonElement>('.aw-cap-toggle');
+    expect(muteBtn).not.toBeNull();
+    expect(toggleBtn).not.toBeNull();
+    expect(muteBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(muteBtn?.textContent).toBe('Sound: Muted');
+
+    // WCAG 2.2 AA contrast & target size >= 24x24 over both white and black backdrops.
+    if (!muteBtn) throw new Error('expected mute button');
+    const WHITE: Rgba = { r: 255, g: 255, b: 255, a: 1 };
+    const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 };
+    const fg = parseColor(getComputedStyle(muteBtn).color);
+    if (!fg) throw new Error('expected computed color on mute button');
+    expect(contrastRatio(fg, effectiveBackground(muteBtn, WHITE))).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(fg, effectiveBackground(muteBtn, BLACK))).toBeGreaterThanOrEqual(4.5);
+    const muteRect = muteBtn.getBoundingClientRect();
+    expect(muteRect.width).toBeGreaterThanOrEqual(24);
+    expect(muteRect.height).toBeGreaterThanOrEqual(24);
+
+    // Clicking mute toggles back to Sound: On, persists, and emits AUDIO_MUTE_CHANGE_EVENT.
+    const events: boolean[] = [];
+    const onMuteEv = (e: Event) => {
+      events.push(Boolean((e as CustomEvent<{ muted?: boolean }>).detail?.muted));
+    };
+    document.addEventListener(AUDIO_MUTE_CHANGE_EVENT, onMuteEv);
+    try {
+      muteBtn.click();
+      expect(muteBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(muteBtn.textContent).toBe('Sound: On');
+      expect(storage.getItem(AUDIO_MUTE_STORAGE_KEY)).toBe('on');
+      expect(events).toEqual([false]);
+    } finally {
+      document.removeEventListener(AUDIO_MUTE_CHANGE_EVENT, onMuteEv);
+      document.documentElement.removeAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
+      ui.destroy();
+    }
+  });
+
+  it('hydrates from AUDIO_SOUNDSCAPE_ACTIVE_ATTR when soundscape boots before UI panel (#10443)', () => {
+    const storage = memoryStorage();
+    document.documentElement.setAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR, 'on');
+    const { panel, ui } = mountFake({
+      storage,
+      initial: fakeState({
+        address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      }),
+    });
+    try {
+      const el = panel('audio-captions');
+      expect(el.querySelector('.aw-cap-mute')).not.toBeNull();
+      expect(el.querySelector('.aw-cap-toggle')).not.toBeNull();
+    } finally {
+      document.documentElement.removeAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
+      ui.destroy();
+    }
   });
 
   it('bridges M4/M5/M6 cross-feature events into transition-only WCAG caption pills with doc->win dedup and forced-colors parity', () => {

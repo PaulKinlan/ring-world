@@ -20,7 +20,7 @@ import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
 import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
-import { subscribeAudioA11yPreferences } from './a11y-bridge.ts';
+import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
 import {
   type BuildersHallQueries,
   computeBuildersHallResonance,
@@ -98,12 +98,23 @@ export function attachAudioSoundscape(
   let cachedHallQueries: BuildersHallQueries | null = null;
   const hallCache = createBuildersHallCache();
 
+  const applyOutputGains = () => {
+    const prefs = a11ySub.get();
+    const muteFactor = muteSub.get() ? 0 : 1;
+    handle?.setVolume(SOUNDSCAPE_BASE_VOLUME * prefs.ambienceGain * muteFactor);
+    footstepHandle?.setVolume(FOOTSTEP_BASE_VOLUME * prefs.effectsGain * muteFactor);
+  };
+
   const a11ySub = subscribeAudioA11yPreferences((prefs) => {
     if (disposed) return;
-    handle?.setVolume(SOUNDSCAPE_BASE_VOLUME * prefs.ambienceGain);
+    applyOutputGains();
     handle?.setParams({ mono: prefs.monoAudio });
-    footstepHandle?.setVolume(FOOTSTEP_BASE_VOLUME * prefs.effectsGain);
     footstepHandle?.setParams({ mono: prefs.monoAudio });
+  });
+
+  const muteSub = subscribeAudioMutePreference(() => {
+    if (disposed) return;
+    applyOutputGains();
   });
 
   const releaseAudio = () => {
@@ -364,8 +375,9 @@ export function attachAudioSoundscape(
         const initialH = live && Number.isFinite(live.pos.h) ? live.pos.h : 0;
 
         const a11y = a11ySub.get();
+        const muteFactor = muteSub.get() ? 0 : 1;
         const active = audioMod.startSoundscapeAudio(audioCtx, null, {
-          volume: SOUNDSCAPE_BASE_VOLUME * a11y.ambienceGain,
+          volume: SOUNDSCAPE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
           seed: spec.seed ?? 0x9e37_79b9,
           initialHeightM: initialH,
           initialSpeedMps: 0,
@@ -377,7 +389,7 @@ export function attachAudioSoundscape(
         });
         handle = active;
         const activeSteps = audioMod.startFootstepAudio(audioCtx, {
-          volume: FOOTSTEP_BASE_VOLUME * a11y.effectsGain,
+          volume: FOOTSTEP_BASE_VOLUME * a11y.effectsGain * muteFactor,
           seed: spec.seed ?? 0x9e37_79b9,
           initialParams: {
             airDensity: density,
@@ -427,6 +439,7 @@ export function attachAudioSoundscape(
       cachedQueries = null;
       cachedHallQueries = null;
       a11ySub.stop();
+      muteSub.stop();
       releaseAudio();
     },
   };

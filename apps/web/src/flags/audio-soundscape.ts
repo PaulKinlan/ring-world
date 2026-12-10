@@ -6,6 +6,10 @@
 // user gesture (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute.
 import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
+import {
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
+} from '../audio/a11y-bridge.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import type { SoundscapeBootHandle } from '../audio/soundscape-boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -16,9 +20,28 @@ export {
   type SoundscapePoseInput,
 } from '../audio/soundscape-params.ts';
 
+let activeSoundscapeCount = 0;
+
+function publishSoundscapeState(active: boolean): void {
+  if (typeof document === 'undefined') return;
+  try {
+    if (active) {
+      document.documentElement?.setAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR, 'on');
+    } else {
+      document.documentElement?.removeAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
+    }
+    if (typeof CustomEvent === 'function') {
+      document.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_STATE_EVENT, { detail: { active } }));
+    }
+  } catch {
+    // Ignore restricted/partial document environments cleanly.
+  }
+}
+
 const flag: FeatureFlag = {
   name: 'audio-soundscape',
   task: 'audio-soundscape',
+  defaultEnabled: true,
   turnsOn:
     'procedural AudioWorklet rim shear, upper-slab air, cave & canyon acoustics, spatial water/waterfalls, living canopy/chorus, craft slipstream, shadow-edge stillness, and directional captions',
   apply(app: App) {
@@ -29,6 +52,9 @@ const flag: FeatureFlag = {
     let bufferedTimeS: number | undefined;
     let bufferedRepairedMask: number | undefined;
     let pendingRingUpdate: AppRingUpdate | undefined;
+
+    activeSoundscapeCount += 1;
+    publishSoundscapeState(true);
 
     const gesture = createAudioGestureUnlock('flag.audio-soundscape');
 
@@ -73,6 +99,8 @@ const flag: FeatureFlag = {
     return () => {
       if (stopped) return;
       stopped = true;
+      activeSoundscapeCount = Math.max(0, activeSoundscapeCount - 1);
+      if (activeSoundscapeCount === 0) publishSoundscapeState(false);
       offRing?.();
       offView?.();
       offRepairs?.();

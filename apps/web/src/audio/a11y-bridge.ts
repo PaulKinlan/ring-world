@@ -15,6 +15,18 @@ export const AUDIO_A11Y_CHANGE_EVENT = 'arcward:a11y-settings-change';
 /** Matches `AUDIO_SOUNDSCAPE_CUE_EVENT` in `@arcward/ui` (WCAG directional captions HUD). */
 export const AUDIO_CAPTIONS_CUE_EVENT = 'arcward:audio-soundscape-cue';
 
+/** Matches `AUDIO_MUTE_STORAGE_KEY` in `@arcward/ui` (`'muted'` | `'on'`). */
+export const AUDIO_MUTE_STORAGE_KEY = 'arcward.audio.muted.v1';
+
+/** Matches `AUDIO_MUTE_CHANGE_EVENT` in `@arcward/ui` (`{ detail: { muted: boolean } }`). */
+export const AUDIO_MUTE_CHANGE_EVENT = 'arcward:audio-mute-change';
+
+/** Matches `AUDIO_SOUNDSCAPE_STATE_EVENT` in `@arcward/ui` (`{ detail: { active: boolean } }`). */
+export const AUDIO_SOUNDSCAPE_STATE_EVENT = 'arcward:audio-soundscape-state';
+
+/** Matches `AUDIO_SOUNDSCAPE_ACTIVE_ATTR` in `@arcward/ui` on `document.documentElement`. */
+export const AUDIO_SOUNDSCAPE_ACTIVE_ATTR = 'data-arcward-audio-soundscape';
+
 export interface AudioA11yPreferences {
   readonly monoAudio: boolean;
   readonly ambienceGain: number;
@@ -166,6 +178,95 @@ export function subscribeAudioA11yPreferences(
         doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
       } catch {
         // Isolate teardown errors on cleanup.
+      }
+    },
+  };
+}
+
+function resolveStorage<T extends Pick<Storage, 'getItem'>>(
+  storage?: T | null,
+): T | Storage | null {
+  if (storage !== undefined) return storage;
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads persisted procedural-audio mute preference safely (`false` by default). */
+export function readStoredAudioMuted(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  const target = resolveStorage(storage);
+  if (!target || typeof target.getItem !== 'function') return false;
+  try {
+    const raw = target.getItem(AUDIO_MUTE_STORAGE_KEY);
+    return raw === 'muted' || raw === 'true' || raw === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Persists procedural-audio mute preference safely (never throws in restricted storage). */
+export function writeStoredAudioMuted(
+  muted: boolean,
+  storage?: Pick<Storage, 'setItem'> | null,
+): boolean {
+  const target = storage !== undefined ? storage : resolveStorage<Storage>(undefined);
+  if (!target || typeof target.setItem !== 'function') return false;
+  try {
+    target.setItem(AUDIO_MUTE_STORAGE_KEY, muted ? 'muted' : 'on');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface AudioMuteSubscription {
+  /** Returns whether procedural audio is currently muted. */
+  get(): boolean;
+  /** Unsubscribes idempotently from document mute change events. */
+  stop(): void;
+}
+
+/**
+ * Hydrates initial `arcward.audio.muted.v1` mute state and subscribes to live
+ * `arcward:audio-mute-change` events from the HUD mute toggle.
+ */
+export function subscribeAudioMutePreference(
+  onChange: (muted: boolean) => void,
+  opts: SubscribeAudioA11yOptions = {},
+): AudioMuteSubscription {
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const doc: AudioA11yEventTarget | null =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+
+  let muted = readStoredAudioMuted(safeOpts.storage);
+  let stopped = false;
+
+  const onMuteEvent = (ev: Event) => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<{ muted?: unknown }> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (typeof detail.muted !== 'boolean' || detail.muted === muted) return;
+    muted = detail.muted;
+    try {
+      onChange(muted);
+    } catch {
+      // Isolate subscriber errors cleanly.
+    }
+  };
+
+  doc?.addEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteEvent);
+
+  return {
+    get: () => muted,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      try {
+        doc?.removeEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteEvent);
+      } catch {
+        // Isolate teardown errors cleanly.
       }
     },
   };

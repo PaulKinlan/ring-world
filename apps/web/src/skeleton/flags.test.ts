@@ -182,4 +182,24 @@ describe('skeleton/flags staggered multi-flag apply (#1578)', () => {
     expect(flagsOn(['o1'], null as unknown as FeatureFlag[])).toEqual([]);
     expect(allFlags(null as unknown as Record<string, FeatureFlag | undefined>)).toEqual([]);
   });
+
+  it('activates defaultEnabled flags automatically and honors no-<name> and -<name> opt-outs (#10443)', () => {
+    const flags: FeatureFlag[] = [
+      { name: 'core-audio', task: 't', turnsOn: 'c', defaultEnabled: true },
+      { name: 'core-other', task: 't', turnsOn: 'o', defaultEnabled: true },
+      { name: 'opt-in', task: 't', turnsOn: 'opt' },
+    ];
+
+    expect(flagsOn([], flags).map((f) => f.name)).toEqual(['core-audio', 'core-other']);
+    expect(flagsOn(['opt-in'], flags).map((f) => f.name)).toEqual([
+      'core-audio',
+      'core-other',
+      'opt-in',
+    ]);
+    expect(flagsOn(['no-core-audio'], flags).map((f) => f.name)).toEqual(['core-other']);
+    expect(flagsOn(['-core-other'], flags).map((f) => f.name)).toEqual(['core-audio']);
+    expect(flagsOn(['core-audio', 'no-core-audio'], flags).map((f) => f.name)).toEqual([
+      'core-other',
+    ]);
+  });
 });

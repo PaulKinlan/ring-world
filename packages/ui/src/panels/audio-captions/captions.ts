@@ -7,6 +7,59 @@ export const AUDIO_SOUNDSCAPE_CUE_EVENT = 'arcward:audio-soundscape-cue';
 /** Storage key remembering the user's caption visibility toggle (`'on'` | `'off'`). */
 export const AUDIO_CAPTIONS_STORAGE_KEY = 'arcward.ui.audioCaptions';
 
+/** Storage key remembering the user's HUD audio mute toggle (`'muted'` | `'on'`). */
+export const AUDIO_MUTE_STORAGE_KEY = 'arcward.audio.muted.v1';
+
+/** DOM CustomEvent dispatched on `document` when HUD mute state toggles (`{ detail: { muted } }`). */
+export const AUDIO_MUTE_CHANGE_EVENT = 'arcward:audio-mute-change';
+
+/** DOM CustomEvent dispatched on `document` when `audio-soundscape` activates or tears down. */
+export const AUDIO_SOUNDSCAPE_STATE_EVENT = 'arcward:audio-soundscape-state';
+
+/** `document.documentElement` attribute marking an active `audio-soundscape` runtime. */
+export const AUDIO_SOUNDSCAPE_ACTIVE_ATTR = 'data-arcward-audio-soundscape';
+
+/** Reads persisted procedural-audio mute preference safely (`false` by default). */
+export function readStoredAudioMuted(storage?: Pick<Storage, 'getItem'> | null): boolean {
+  let target = storage;
+  if (target === undefined) {
+    try {
+      target = typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
+    } catch {
+      target = null;
+    }
+  }
+  if (!target || typeof target.getItem !== 'function') return false;
+  try {
+    const raw = target.getItem(AUDIO_MUTE_STORAGE_KEY);
+    return raw === 'muted' || raw === 'true' || raw === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Persists procedural-audio mute preference safely (`'muted'` | `'on'`). */
+export function writeStoredAudioMuted(
+  muted: boolean,
+  storage?: Pick<Storage, 'setItem'> | null,
+): boolean {
+  let target = storage;
+  if (target === undefined) {
+    try {
+      target = typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
+    } catch {
+      target = null;
+    }
+  }
+  if (!target || typeof target.setItem !== 'function') return false;
+  try {
+    target.setItem(AUDIO_MUTE_STORAGE_KEY, muted ? 'muted' : 'on');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Auto-fade lifetime (ms) for each displayed sound caption pill. */
 export const CAPTION_TTL_MS = 3_500;
 
