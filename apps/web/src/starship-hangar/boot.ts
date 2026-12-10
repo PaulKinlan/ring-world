@@ -977,7 +977,8 @@ export function attachStarshipHangar(
   };
 
   const onNativeClose = (): void => {
-    if (stopped || !open) return;
+    // Ignore stale queued 'close' events if the dialog has already been re-opened.
+    if (stopped || !open || dom?.dialog.open) return;
     open = false;
     renderState();
     focusTriggerIfVisible(doc, win, dom?.openBtn ?? null);
