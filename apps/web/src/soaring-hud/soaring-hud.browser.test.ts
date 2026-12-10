@@ -1,10 +1,12 @@
 // Real Chromium browser test for `?flags=soaring-hud`.
 // Verifies WCAG 2.2 AA contrast (>= 4.5:1), right-side zero-overlap placement, Alt+Shift+6 toggle,
 // capture-phase Escape yielding to open <dialog>, Clean View hiding, and idempotent stop() cleanup.
+import type { RingSpec } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import type { App } from '../app.ts';
-import { attachSoaringHud } from './boot.ts';
+import { page } from 'vitest/browser';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachSoaringHud, SOARING_SYSTEM_SPACE_EVENT } from './boot.ts';
 
 function parseRgba(css: string): [number, number, number, number] {
   const m = css.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
@@ -382,6 +384,120 @@ describe('soaring-hud (Chromium)', () => {
     } finally {
       uiWrap.remove();
       fixtureStyle.remove();
+      ctrl.stop();
+    }
+  });
+
+  it('renders 26-gen biome thermal context, defaulted Option B 3L+3W strip, live M6 system-space banner, body.aw-clean & 0 px overlap at 1440x900 (#5304)', async () => {
+    await page.viewport(1440, 900);
+
+    const base = ringSpecFromName('island-three').spec;
+    const { bands: _omit, ...withoutBands } = base;
+    let activeSpec: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    const glassAbsS = activeSpec.circumferenceM * (0.72 / 3);
+    const pos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 350 };
+    const ringCallbacks: Array<(next: AppRingUpdate) => void> = [];
+
+    const app = {
+      get spec() {
+        return activeSpec;
+      },
+      readLiveView: () => ({ pos, look: [0, 0] as [number, number], tick: 1 }),
+      readCurrentView: () => ({
+        pos,
+        look: [0, 0] as [number, number],
+        mode: 'fly' as const,
+        timeS: 10,
+        fov: 1,
+        groundH: 10,
+        underwater: false,
+        inCave: false,
+      }),
+      sim: { on: () => () => {} },
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringCallbacks.push(fn);
+        return () => {
+          const i = ringCallbacks.indexOf(fn);
+          if (i >= 0) ringCallbacks.splice(i, 1);
+        };
+      },
+    } as unknown as App;
+
+    const ctrl = attachSoaringHud(app, { sampleMs: 0 });
+    try {
+      ctrl.setExpanded(true);
+      expect(document.querySelectorAll('.aw-sh-root').length).toBe(1);
+
+      const panel = document.querySelector<HTMLElement>('.aw-sh-panel');
+      const biomeBox = document.querySelector<HTMLElement>('[data-sh-biome="true"]');
+      const stripBanner = document.querySelector<HTMLElement>('.aw-sh-strip-banner');
+      const craftEnvEl = document.querySelector<HTMLElement>('[data-sh-craft-env="true"]');
+      expect(panel?.hidden).toBe(false);
+      expect(biomeBox?.textContent).toContain("O'Neill Banded Cylinder");
+      expect(stripBanner?.hidden).toBe(false);
+      expect(stripBanner?.textContent).toContain('Glass Window Strip 1/3');
+      expect(stripBanner?.textContent).toContain('3L+3W');
+
+      // Live M6 arcward:system-space-render surfaces cleanly inside existing banner
+      window.dispatchEvent(
+        new CustomEvent(SOARING_SYSTEM_SPACE_EVENT, {
+          detail: {
+            active: true,
+            jumpPhase: 'Transit',
+            isOneillOptionB: true,
+            targetRingName: 'amber-reach',
+          },
+        }),
+      );
+      expect(craftEnvEl?.hidden).toBe(false);
+      expect(craftEnvEl?.textContent).toContain('M6 Jump · Transit');
+      expect(craftEnvEl?.textContent).toContain('3L+3W 45° Mirrors');
+
+      // Verify 0 px overlap between craftEnvEl, biomeBox, and vario box at 1440x900
+      const varioBox = document.querySelector<HTMLElement>('.aw-sh-vario-box');
+      if (craftEnvEl && biomeBox && varioBox) {
+        const envRect = craftEnvEl.getBoundingClientRect();
+        const biomeRect = biomeBox.getBoundingClientRect();
+        const varioRect = varioBox.getBoundingClientRect();
+        expect(envRect.bottom).toBeLessThanOrEqual(biomeRect.top + 1);
+        expect(biomeRect.bottom).toBeLessThanOrEqual(varioRect.top + 1);
+      }
+
+      // Clean View body.aw-clean hides the soaring HUD cleanly
+      const root = document.querySelector<HTMLElement>('.aw-sh-root');
+      document.body.classList.add('aw-clean');
+      if (root) expect(getComputedStyle(root).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+
+      // Ring swap to bioluminescent-fjords-v1 updates biome thermal context & clears system-space
+      activeSpec = {
+        ...ringSpecFromName('amber-reach').spec,
+        generator: 'bioluminescent-fjords-v1',
+      };
+      for (const fn of ringCallbacks) {
+        fn({
+          spec: activeSpec,
+          address: { name: activeSpec.name } as unknown as AppRingUpdate['address'],
+          spawn: { ts0: 0, s: 0, u: 0, h: 12 },
+          look: [0, 0],
+          timeS: 10,
+          mode: 'fly',
+          fromClass: 'bishop',
+          toClass: 'bishop',
+          keepView: false,
+        });
+      }
+      expect(ctrl.getSystemSpaceSignal()).toBeNull();
+      expect(biomeBox?.textContent).toContain('Bioluminescent Fjords');
+    } finally {
+      document.body.classList.remove('aw-clean');
       ctrl.stop();
     }
   });

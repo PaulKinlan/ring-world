@@ -4,26 +4,49 @@
 import type { RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
+  resolveSoaringBiomeThermalContext,
+  SOARING_BIOME_GENERATORS,
+  SOARING_BIOME_THERMALS,
+  type SoaringBiomeThermalContext,
+  type SoaringThermalRegimeClass,
+} from './biome-thermals.ts';
+import {
   createSoaringTracker,
   formatCraftEnvelopeRegimeBadge,
   formatSoaringSpeed,
   formatSoaringTelemetrySnapshot,
   formatSoaringVario,
+  formatSystemSpaceBadge,
   formatXcDistanceKm,
   isSoaringCleanViewActive,
   parseCraftEnvelopeEventDetail,
+  parseSystemSpaceRenderDetail,
   resetSoaringTracker,
   SOARING_CRAFT_ENVELOPE_EVENT,
   SOARING_HUD_EVENT,
   SOARING_MPS_TO_KMH,
+  SOARING_SYSTEM_SPACE_EVENT,
   SOARING_VARIO_RANGE_MPS,
   type SoaringCraftEnvelopeSignal,
   type SoaringSnapshot,
   type SoaringSpeedUnit,
+  type SoaringSystemSpaceSignal,
   shouldHandleSoaringHudEscape,
   shouldToggleSoaringHud,
   stepSoaringTracker,
 } from './model.ts';
+
+export {
+  formatSystemSpaceBadge,
+  parseSystemSpaceRenderDetail,
+  resolveSoaringBiomeThermalContext,
+  SOARING_BIOME_GENERATORS,
+  SOARING_BIOME_THERMALS,
+  SOARING_SYSTEM_SPACE_EVENT,
+  type SoaringBiomeThermalContext,
+  type SoaringSystemSpaceSignal,
+  type SoaringThermalRegimeClass,
+};
 
 const STYLE_ID = 'aw-soaring-hud-style';
 const DEFAULT_SAMPLE_MS = 250;
@@ -422,6 +445,37 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
   font-variant-numeric: tabular-nums;
   color: #f4f9ff;
 }
+.aw-sh-biome {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(176, 222, 255, 0.28);
+  background: rgba(16, 36, 58, 0.78);
+  color: #e2f1ff;
+  font-size: 10.5px;
+  line-height: 1.32;
+}
+.aw-sh-biome-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.aw-sh-biome-name {
+  font-weight: 700;
+  color: #93d5ff;
+}
+.aw-sh-biome-bias {
+  font-weight: 600;
+  color: #d1fae5;
+  white-space: nowrap;
+}
+.aw-sh-biome-tip {
+  color: #c8def5;
+  font-size: 10px;
+}
 .aw-sh-foot {
   display: flex;
   align-items: center;
@@ -436,34 +490,65 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
   }
 }
 @media (forced-colors: active) {
-  .aw-sh-pill,
-  .aw-sh-pill:hover,
-  .aw-sh-pill:focus-visible,
   .aw-sh-panel,
-  .aw-sh-close,
-  .aw-sh-close:hover,
-  .aw-sh-close:focus-visible,
-  .aw-sh-reset,
-  .aw-sh-reset:hover,
-  .aw-sh-reset:focus-visible,
-  .aw-sh-copy,
-  .aw-sh-copy:hover,
-  .aw-sh-copy:focus-visible,
   .aw-sh-advisor,
   .aw-sh-craft-env,
+  .aw-sh-biome,
   .aw-sh-cell,
   .aw-sh-envelope,
   .aw-sh-regime-badge,
-  .aw-sh-unit-btn,
-  .aw-sh-unit-btn:hover,
-  .aw-sh-unit-btn:focus-visible,
   .aw-sh-strip-banner {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
+    forced-color-adjust: auto;
+  }
+  .aw-sh-title,
+  .aw-sh-biome-name,
+  .aw-sh-biome-bias,
+  .aw-sh-biome-tip,
+  .aw-sh-label,
+  .aw-sh-val,
+  .aw-sh-foot {
+    color: CanvasText;
+  }
+  .aw-sh-pill,
+  .aw-sh-close,
+  .aw-sh-reset,
+  .aw-sh-copy,
+  .aw-sh-unit-btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+    forced-color-adjust: auto;
+  }
+  .aw-sh-pill:hover:not(:disabled),
+  .aw-sh-pill:focus-visible,
+  .aw-sh-close:hover:not(:disabled),
+  .aw-sh-close:focus-visible,
+  .aw-sh-reset:hover:not(:disabled),
+  .aw-sh-reset:focus-visible,
+  .aw-sh-copy:hover:not(:disabled),
+  .aw-sh-copy:focus-visible,
+  .aw-sh-unit-btn:hover:not(:disabled),
+  .aw-sh-unit-btn:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+  .aw-sh-pill:disabled,
+  .aw-sh-close:disabled,
+  .aw-sh-reset:disabled,
+  .aw-sh-copy:disabled,
+  .aw-sh-unit-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-sh-unit-btn[aria-pressed="true"],
-  .aw-sh-unit-btn[aria-pressed="true"]:hover,
+  .aw-sh-unit-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-sh-unit-btn[aria-pressed="true"]:focus-visible {
     background: Highlight;
     color: HighlightText;
@@ -471,6 +556,8 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
   }
 }
 html.aw-clean .aw-sh-root,
+body.aw-clean .aw-sh-root,
+.aw-ui.aw-clean .aw-sh-root,
 body:has(.aw-ui.aw-clean) .aw-sh-root,
 .aw-clean .aw-sh-root {
   display: none;
@@ -501,6 +588,10 @@ export interface SoaringHudController {
   getSnapshot(): SoaringSnapshot;
   /** Returns latest passive `arcward:craft-flight-envelope` signal, or `null` if none / cleared. */
   getCraftEnvelope(): SoaringCraftEnvelopeSignal | null;
+  /** Returns latest passive `arcward:system-space-render` signal, or `null` if none / cleared. */
+  getSystemSpaceSignal(): SoaringSystemSpaceSignal | null;
+  /** Returns curated 26+ generator soaring/thermal context for the active ring. */
+  getBiomeThermalContext(): SoaringBiomeThermalContext;
   stop(): void;
 }
 
@@ -605,7 +696,13 @@ export function attachSoaringHud(
   let craftEnvLabelEl: HTMLSpanElement | null = null;
   let craftEnvDetailEl: HTMLSpanElement | null = null;
   let latestCraftEnvelope: SoaringCraftEnvelopeSignal | null = null;
+  let latestSystemSpace: SoaringSystemSpaceSignal | null = null;
+  let latestBiomeThermal: SoaringBiomeThermalContext = resolveSoaringBiomeThermalContext(app.spec);
   const seenCraftEnvEvents = new WeakSet<Event>();
+  const seenSystemSpaceEvents = new WeakSet<Event>();
+  let biomeNameEl: HTMLSpanElement | null = null;
+  let biomeBiasEl: HTMLSpanElement | null = null;
+  let biomeTipEl: HTMLSpanElement | null = null;
   let varioCapEl: HTMLSpanElement | null = null;
   let varioValEl: HTMLSpanElement | null = null;
   let barTrackEl: HTMLDivElement | null = null;
@@ -666,8 +763,18 @@ export function attachSoaringHud(
     if (advisorTipEl) {
       advisorTipEl.textContent = snap.liftAdvisor.advice;
     }
+    latestBiomeThermal = resolveSoaringBiomeThermalContext(app.spec);
+    if (biomeNameEl) biomeNameEl.textContent = latestBiomeThermal.biomeName;
+    if (biomeBiasEl) biomeBiasEl.textContent = latestBiomeThermal.liftBiasLabel;
+    if (biomeTipEl) biomeTipEl.textContent = latestBiomeThermal.ridgeTip;
     if (craftEnvEl) {
-      if (!latestCraftEnvelope) {
+      if (latestSystemSpace?.active) {
+        const badge = formatSystemSpaceBadge(latestSystemSpace);
+        craftEnvEl.hidden = false;
+        craftEnvEl.dataset.craftEnvMode = badge.mode;
+        if (craftEnvLabelEl) craftEnvLabelEl.textContent = badge.label;
+        if (craftEnvDetailEl) craftEnvDetailEl.textContent = badge.detail;
+      } else if (!latestCraftEnvelope) {
         craftEnvEl.hidden = true;
       } else {
         const badge = formatCraftEnvelopeRegimeBadge(latestCraftEnvelope);
@@ -1070,10 +1177,27 @@ export function attachSoaringHud(
     copyStatusEl.setAttribute('role', 'status');
     copyStatusEl.setAttribute('aria-live', 'polite');
 
+    const biomeBox = doc.createElement('div');
+    biomeBox.className = 'aw-sh-biome';
+    biomeBox.setAttribute('data-sh-biome', 'true');
+    const biomeHead = doc.createElement('div');
+    biomeHead.className = 'aw-sh-biome-head';
+    biomeNameEl = doc.createElement('span');
+    biomeNameEl.className = 'aw-sh-biome-name';
+    biomeBiasEl = doc.createElement('span');
+    biomeBiasEl.className = 'aw-sh-biome-bias';
+    biomeHead.appendChild(biomeNameEl);
+    biomeHead.appendChild(biomeBiasEl);
+    biomeTipEl = doc.createElement('span');
+    biomeTipEl.className = 'aw-sh-biome-tip';
+    biomeBox.appendChild(biomeHead);
+    biomeBox.appendChild(biomeTipEl);
+
     panelEl.appendChild(head);
     panelEl.appendChild(toolbar);
     panelEl.appendChild(advisorEl);
     panelEl.appendChild(craftEnvEl);
+    panelEl.appendChild(biomeBox);
     panelEl.appendChild(varioBox);
     panelEl.appendChild(envelopeEl);
     panelEl.appendChild(grid);
@@ -1111,8 +1235,19 @@ export function attachSoaringHud(
     latestCraftEnvelope = parsed;
     renderSnapshot(latest);
   };
-  doc?.addEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope);
-  win?.addEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope);
+  doc?.addEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope, { passive: true });
+  win?.addEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope, { passive: true });
+
+  const onSystemSpaceRender = (ev: Event): void => {
+    if (stopped || !ev || seenSystemSpaceEvents.has(ev)) return;
+    seenSystemSpaceEvents.add(ev);
+    const parsed = parseSystemSpaceRenderDetail((ev as CustomEvent<unknown>).detail);
+    if (!parsed) return;
+    latestSystemSpace = parsed.active ? parsed : null;
+    renderSnapshot(latest);
+  };
+  doc?.addEventListener?.(SOARING_SYSTEM_SPACE_EVENT, onSystemSpaceRender, { passive: true });
+  win?.addEventListener?.(SOARING_SYSTEM_SPACE_EVENT, onSystemSpaceRender, { passive: true });
 
   const offView = app.sim?.on('view', () => {
     if (!stopped) sampleNow();
@@ -1121,6 +1256,8 @@ export function attachSoaringHud(
   const offRing = app.onRingChange?.(() => {
     if (stopped) return;
     latestCraftEnvelope = null;
+    latestSystemSpace = null;
+    latestBiomeThermal = resolveSoaringBiomeThermalContext(app.spec);
     resetSoaringTracker(tracker, true);
     sampleNow();
   });
@@ -1149,11 +1286,14 @@ export function attachSoaringHud(
     resetBest,
     getSnapshot: () => latest,
     getCraftEnvelope: () => latestCraftEnvelope,
+    getSystemSpaceSignal: () => latestSystemSpace,
+    getBiomeThermalContext: () => latestBiomeThermal,
     stop(): void {
       if (stopped) return;
       stopped = true;
       expanded = false;
       latestCraftEnvelope = null;
+      latestSystemSpace = null;
       if (copyResetTimer !== null) {
         clearTimeout(copyResetTimer);
         copyResetTimer = null;
@@ -1166,6 +1306,8 @@ export function attachSoaringHud(
       safeCall(offRing);
       safeCall(() => doc?.removeEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope));
       safeCall(() => win?.removeEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope));
+      safeCall(() => doc?.removeEventListener?.(SOARING_SYSTEM_SPACE_EVENT, onSystemSpaceRender));
+      safeCall(() => win?.removeEventListener?.(SOARING_SYSTEM_SPACE_EVENT, onSystemSpaceRender));
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());
@@ -1175,6 +1317,9 @@ export function attachSoaringHud(
       craftEnvEl = null;
       craftEnvLabelEl = null;
       craftEnvDetailEl = null;
+      biomeNameEl = null;
+      biomeBiasEl = null;
+      biomeTipEl = null;
       copyBtnEl = null;
       copyStatusEl = null;
       safeCall(releaseStyle);
