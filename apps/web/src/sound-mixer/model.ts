@@ -271,6 +271,7 @@ export type SoundMixerEngineChipId =
   | 'aurora-choir'
   | 'tidal-estuary'
   | 'redwood-canopy'
+  | 'obsidian-steppe'
   | 'mute';
 
 export interface SoundMixerEngineChip {
@@ -402,6 +403,10 @@ export function extractDirectorTelemetry(
   const redwoodCanopyObj =
     s?.redwoodCanopy && typeof s.redwoodCanopy === 'object'
       ? (s.redwoodCanopy as Record<string, unknown>)
+      : null;
+  const obsidianSteppeObj =
+    s?.obsidianSteppe && typeof s.obsidianSteppe === 'object'
+      ? (s.obsidianSteppe as Record<string, unknown>)
       : null;
 
   const habitatActive = habitatObj?.active === true;
@@ -621,6 +626,31 @@ export function extractDirectorTelemetry(
     ? `${redwoodModeLabel} ${Math.round(redwoodDensity * 100)}%`
     : 'Standby';
 
+  const obsidianPresence =
+    typeof obsidianSteppeObj?.steppePresence === 'number' &&
+    Number.isFinite(obsidianSteppeObj.steppePresence)
+      ? Math.max(0, Math.min(1, obsidianSteppeObj.steppePresence))
+      : 0;
+  const obsidianSilent =
+    obsidianSteppeObj?.vacuumSilent === true ||
+    obsidianSteppeObj?.optionBSilent === true ||
+    obsidianSteppeObj?.inOptionBWindow === true;
+  const obsidianActive =
+    obsidianSteppeObj?.active === true && !obsidianSilent && obsidianPresence > 0.05;
+  const obsidianModeRaw =
+    typeof obsidianSteppeObj?.mode === 'string' ? obsidianSteppeObj.mode : 'basalt-harp';
+  const obsidianModeLabel =
+    obsidianModeRaw === 'obsidian-plain'
+      ? 'Obsidian Plain'
+      : obsidianModeRaw === 'sea-stack'
+        ? 'Sea Stack'
+        : obsidianModeRaw === 'mesa-rim'
+          ? 'Mesa Rim'
+          : 'Basalt Harp';
+  const obsidianDetail = obsidianActive
+    ? `${obsidianModeLabel} ${Math.round(obsidianPresence * 100)}%`
+    : 'Standby';
+
   const isMuted = typeof s?.muted === 'boolean' ? s.muted || mixerMuted : mixerMuted;
 
   return [
@@ -636,6 +666,12 @@ export function extractDirectorTelemetry(
     { id: 'aurora-choir', label: 'Aurora Choir', active: auroraActive, detail: auroraDetail },
     { id: 'tidal-estuary', label: 'Tidal Estuary', active: tidalActive, detail: tidalDetail },
     { id: 'redwood-canopy', label: 'Redwood Canopy', active: redwoodActive, detail: redwoodDetail },
+    {
+      id: 'obsidian-steppe',
+      label: 'Obsidian Steppe',
+      active: obsidianActive,
+      detail: obsidianDetail,
+    },
     {
       id: 'mute',
       label: isMuted ? 'Master Muted' : 'Master Live',
@@ -688,10 +724,13 @@ export function resolveSoundMixerBandPairs(
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (raw === undefined || raw === null) {
-    return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+  const isDefaultedBanded =
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
+  if (raw === undefined || raw === null || (typeof raw === 'number' && !Number.isFinite(raw))) {
+    return isDefaultedBanded ? 3 : 0;
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  if (typeof raw !== 'number' || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? n / 2 : n;
 }
@@ -874,11 +913,11 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'mesa-buttes-v1': {
     label: 'Mesa Canyon Wind',
-    layers: ['desert-canyon', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['obsidian-steppe', 'desert-canyon', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'basalt-columns-v1': {
     label: 'Basalt Sea-Stack Surf',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna'],
+    layers: ['obsidian-steppe', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
   },
   'terraced-garden-v1': {
     label: 'Terraced Garden Breeze',
@@ -898,7 +937,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'sea-stacks-v1': {
     label: 'Sea-Stack Headland Surf',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['obsidian-steppe', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'limestone-cenotes-v1': {
     label: 'Turquoise Cenote Karst',
@@ -918,7 +957,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'obsidian-steppes-v1': {
     label: 'Obsidian Basalt Steppes',
-    layers: ['desert-canyon', 'biome-bed', 'weather', 'beacons'],
+    layers: ['obsidian-steppe', 'desert-canyon', 'biome-bed', 'weather', 'beacons'],
   },
   'bioluminescent-fjords-v1': {
     label: 'Bioluminescent Fjord Surf',
