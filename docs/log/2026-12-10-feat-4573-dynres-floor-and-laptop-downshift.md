@@ -19,5 +19,6 @@
 
 ## Checks & Measurements
 
-- Off-GPU suite + `gpu-timer.test.ts`: pending re-verification on updated `13`-file branch before `[gpu-lock]` turn.
-- `pnpm check` (under `[gpu-lock]`): pending merge with latest `origin/main` and Mac GPU turn.
+- Merged latest `origin/main` (`0b540734b`):
+  - Full uncached `pnpm check` on `b17979c31` (`[gpu-lock]`): **`pnpm check passed on b17979c31 in 80 s`** (`repo checks` `17/17` in `2.8 s`; `typecheck, lint, Node tests, and build` `7/7` in `28.0 s`: `@arcward/render:test:node` `286/286` files `1994/1994` tests in `24.69s`, `@arcward/web:test:node` `245/245` files `1426/1426` tests in `24.83s`; `browser tests` `2/2` in `47.9 s`: `@arcward/render:test:browser` `176 passed | 1 skipped (177)` files / `522 passed | 1 skipped (523)` tests in `18.89s` [1 pre-existing skip in `screenshots.browser.test.ts`], `@arcward/web:test:browser` `chromium-isolated` `90/90` files `238/238` tests in `16.47s` + `vitest.copy.config.ts` `22 passed | 1 skipped (23)` files `71 passed | 2 skipped (73)` tests in `9.60s`).
+  - Cached re-run of `pnpm check` on the final log commit recorded below before pushing.
