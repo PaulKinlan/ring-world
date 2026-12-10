@@ -66,6 +66,17 @@ import {
   MIN_VISTA_COUNT,
   VISTA_FEATURES,
 } from './v8.ts';
+import {
+  assertStrictRingKeyArg,
+  fetchActiveSharedWorlds,
+  fetchOrbitalLaunch,
+  fetchTransitAndCaves,
+  formatActiveSharedWorlds,
+  formatOrbitalLaunch,
+  formatTransitAndCaves,
+  MAX_ACTIVE_WORLDS_LIMIT,
+  type OrbitalLaunchEnds,
+} from './v9.ts';
 
 export type CliCommand =
   | 'explore'
@@ -81,7 +92,10 @@ export type CliCommand =
   | 'circuit'
   | 'party'
   | 'vista'
-  | 'profile';
+  | 'profile'
+  | 'launch'
+  | 'worlds'
+  | 'transit-caves';
 
 export interface CliConfig {
   readonly command: CliCommand;
@@ -103,11 +117,14 @@ export interface CliConfig {
   readonly vistaFeature?: LandmarkVistaFeature;
   readonly vistaCount?: number;
   readonly jumpRank?: number;
+  readonly targetRingKey?: string;
+  readonly includeCuratedFallback: boolean;
   readonly worldMode: 'private' | 'shared';
   readonly explicitWorldMode: boolean;
   readonly ends?: 'rim' | 'caps';
   readonly circuitEnds?: ScenicCircuitEnds;
   readonly vistaEnds?: LandmarkVistaEnds;
+  readonly launchEnds?: OrbitalLaunchEnds;
   readonly bands?: number;
   readonly generator?: string;
   readonly generators?: readonly string[];
@@ -149,6 +166,9 @@ Usage:
   node tools/mcp-explorer/src/cli.ts party --url <endpoint> [--ring <name>] [--party-size 1..8] [--goal <text>] [--json]
   node tools/mcp-explorer/src/cli.ts vista --url <endpoint> [--ring <name>] [--generator <id>] [--feature peak|shoreline|valley|ridge|option-b-seam] [--count 1..5] [--ends open|rim|caps] [--bands <n>] [--jump [1..5]] [--json]
   node tools/mcp-explorer/src/cli.ts profile --url <endpoint> --ring <name> [--json]
+  node tools/mcp-explorer/src/cli.ts launch --url <endpoint> --ring <name> [--target <ringKey>] [--ends open|rim|caps] [--bands <n>] [--json]
+  node tools/mcp-explorer/src/cli.ts worlds --url <endpoint> [--limit 1..30] [--no-fallback] [--json]
+  node tools/mcp-explorer/src/cli.ts transit-caves --url <endpoint> --ring <name> [--json]
   node tools/mcp-explorer/src/cli.ts [explore options]
 
 Commands:
@@ -166,6 +186,9 @@ Commands:
   party                 Bootstrap a shared multi-agent party expedition (activity + plan_multi_agent_expedition)
   vista                 Discover top scenic landmark vistas via find_landmark_vista (optional --jump)
   profile               Fetch compact 12-slice elevation & Option B strip digest (arcward://world/<ring>/terrain-profile)
+  launch                Plan an M6 orbital launch & Builders' Jump Gate bearing via plan_orbital_launch
+  worlds                List active /w/ multiplayer shared worlds via list_active_shared_worlds
+  transit-caves         Fetch Option B-safe transit hubs & cave/starwell entrances (arcward://world/<ring>/transit-and-caves)
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
@@ -184,6 +207,8 @@ Options:
   --feature <kind>      Vista feature for vista command: peak | shoreline | valley | ridge | option-b-seam
   --count <n>           Number of scenic vistas to return (1..5, default: 3)
   --jump [rank]         Jump/observe at chosen vista rank (1..5, default: 1) for vista command
+  --target <ringKey>    Optional destination ring key for launch command Jump Gate alignment
+  --no-fallback         Disable curated fallback list in worlds command when D1 is empty
   --agent <id|name>     Agent ID (agent:<provider>:<slug>) or short slug (default: ${DEFAULT_AGENT_ID})
   --token <bearer>      Optional MCP Bearer token (or env ARCWARD_MCP_TOKEN)
   --steps <n>           Autopilot move_to steps to run (0..20, default: 3)
@@ -234,7 +259,10 @@ export function parseCliArgs(
     argv[0] === 'circuit' ||
     argv[0] === 'party' ||
     argv[0] === 'vista' ||
-    argv[0] === 'profile'
+    argv[0] === 'profile' ||
+    argv[0] === 'launch' ||
+    argv[0] === 'worlds' ||
+    argv[0] === 'transit-caves'
   ) {
     command = argv[0];
     startIdx = 1;
@@ -258,11 +286,14 @@ export function parseCliArgs(
   let vistaFeature: LandmarkVistaFeature | undefined;
   let vistaCount: number | undefined;
   let jumpRank: number | undefined;
+  let targetRingKey: string | undefined;
+  let includeCuratedFallback = true;
   let worldMode: CliConfig['worldMode'] = 'private';
   let explicitWorldMode = false;
   let ends: 'rim' | 'caps' | undefined;
   let circuitEnds: ScenicCircuitEnds | undefined;
   let vistaEnds: LandmarkVistaEnds | undefined;
+  let launchEnds: OrbitalLaunchEnds | undefined;
   let bands: number | undefined;
   let generator: string | undefined;
   let generators: string[] | undefined;
@@ -446,6 +477,13 @@ export function parseCliArgs(
         }
         break;
       }
+      case '--target':
+        targetRingKey = assertStrictRingKeyArg(takeValue(arg, i), '--target');
+        i += 1;
+        break;
+      case '--no-fallback':
+        includeCuratedFallback = false;
+        break;
       case '--world-mode': {
         const v = takeValue(arg, i);
         if (v !== 'private' && v !== 'shared') {
@@ -466,16 +504,21 @@ export function parseCliArgs(
         break;
       case '--ends': {
         const v = takeValue(arg, i);
-        if ((command === 'circuit' || command === 'vista') && v === 'open') {
+        if (
+          (command === 'circuit' || command === 'vista' || command === 'launch') &&
+          v === 'open'
+        ) {
           circuitEnds = 'open';
           vistaEnds = 'open';
+          launchEnds = 'open';
           ends = 'rim';
         } else if (v === 'rim' || v === 'caps') {
           ends = v;
           circuitEnds = v;
           vistaEnds = v;
+          launchEnds = v;
         } else {
-          throw new RangeError('--ends must be rim or caps (or open for circuit/vista)');
+          throw new RangeError('--ends must be rim or caps (or open for circuit/vista/launch)');
         }
         i += 1;
         break;
@@ -539,6 +582,16 @@ export function parseCliArgs(
     throw new RangeError('--jump rank cannot exceed --count');
   }
 
+  if (command === 'worlds' && limit !== undefined && limit > MAX_ACTIVE_WORLDS_LIMIT) {
+    throw new RangeError(
+      `--limit for worlds must be an integer between 1 and ${MAX_ACTIVE_WORLDS_LIMIT}`,
+    );
+  }
+
+  if ((command === 'launch' || command === 'transit-caves') && !help) {
+    assertStrictRingKeyArg(ringKey, '--ring');
+  }
+
   return {
     command,
     url,
@@ -559,11 +612,14 @@ export function parseCliArgs(
     ...(vistaFeature ? { vistaFeature } : {}),
     ...(vistaCount !== undefined ? { vistaCount } : {}),
     ...(jumpRank !== undefined ? { jumpRank } : {}),
+    ...(targetRingKey ? { targetRingKey } : {}),
+    includeCuratedFallback,
     worldMode,
     explicitWorldMode,
     ...(ends ? { ends } : {}),
     ...(circuitEnds ? { circuitEnds } : {}),
     ...(vistaEnds ? { vistaEnds } : {}),
+    ...(launchEnds ? { launchEnds } : {}),
     ...(bands !== undefined ? { bands } : {}),
     ...(generator ? { generator } : {}),
     ...(generators ? { generators } : {}),
@@ -767,6 +823,29 @@ export async function executeCli(
   if (cfg.command === 'profile') {
     const report = await fetchTerrainProfile(client, cfg.ringKey);
     return { output: `${formatTerrainProfile(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'launch') {
+    const report = await fetchOrbitalLaunch(client, {
+      ringKey: cfg.ringKey,
+      ...(cfg.launchEnds ? { ends: cfg.launchEnds } : {}),
+      ...(cfg.bands !== undefined ? { bands: cfg.bands } : {}),
+      ...(cfg.targetRingKey ? { targetRingKey: cfg.targetRingKey } : {}),
+    });
+    return { output: `${formatOrbitalLaunch(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'worlds') {
+    const report = await fetchActiveSharedWorlds(client, {
+      ...(cfg.limit !== undefined ? { limit: cfg.limit } : {}),
+      includeCuratedFallback: cfg.includeCuratedFallback,
+    });
+    return { output: `${formatActiveSharedWorlds(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'transit-caves') {
+    const report = await fetchTransitAndCaves(client, cfg.ringKey);
+    return { output: `${formatTransitAndCaves(report, cfg.jsonOutput)}\n` };
   }
 
   const journal = await runAutonomousExpedition(client, {
