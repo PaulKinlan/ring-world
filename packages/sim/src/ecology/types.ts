@@ -62,6 +62,16 @@ export interface EcologyLocalSample {
   dominantRole: EcologicalRole | null;
   /** Abundance `[0, 1]` of `dominantSpeciesId`. */
   dominantDensity: number;
+  /** Local normalized biomass-health gradient along `+s` (`[-1, 1]`, positive = healthier spinward). */
+  migrationGradS: number;
+  /** Local normalized biomass-health gradient along `+u` (`[-1, 1]`, positive = healthier toward `+W/2`). */
+  migrationGradU: number;
+  /** Deterministic per-seed and seasonal corridor azimuth offset in radians (`[-0.55, 0.55]`). */
+  seedMigrationBiasRad: number;
+  /** Seasonally adjusted local biome temperature in degrees Celsius at the sampled cell. */
+  biomeTempC: number;
+  /** Seasonally scaled local biome moisture fraction in `[0, 1]` at the sampled cell. */
+  biomeWetness: number;
   /** Number of active species slots populated in `densities`. */
   speciesCount: number;
   /** Per-slot normalized abundances in `[0, 1]` (`length >= speciesCount`). */
@@ -83,6 +93,11 @@ export function createEcologyLocalSample(capacity = 32): EcologyLocalSample {
     dominantSpeciesId: null,
     dominantRole: null,
     dominantDensity: 0,
+    migrationGradS: 0,
+    migrationGradU: 0,
+    seedMigrationBiasRad: 0,
+    biomeTempC: 14,
+    biomeWetness: 0.45,
     speciesCount: 0,
     densities: new Float32Array(Math.max(1, capacity)),
   };

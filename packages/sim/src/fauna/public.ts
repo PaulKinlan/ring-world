@@ -12,6 +12,7 @@ export {
   queryNearbyFauna,
   setFaunaEcologyProvider,
   setFaunaGroundProvider,
+  setFaunaWeatherProvider,
   stepFauna,
   triggerFaunaCall,
   triggerFaunaScatter,
@@ -31,6 +32,8 @@ export {
   type FaunaCreatureBuffer,
   type FaunaSeasonQuarter,
   type FaunaStateSnapshot,
+  type FaunaWeatherProvider,
+  type FaunaWeatherSample,
   type NearbyFaunaHerd,
   SIM_FAUNA_FLAG,
 } from './types.ts';
