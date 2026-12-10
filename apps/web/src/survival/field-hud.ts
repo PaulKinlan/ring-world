@@ -21,7 +21,7 @@ export const SURVIVAL_FIELD_HUD_CSS = `
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
-  z-index: 14;
+  z-index: var(--aw-z-hud-pill, 15);
   appearance: none;
   border: 1px solid rgba(148, 163, 184, 0.52);
   border-radius: 999px;
