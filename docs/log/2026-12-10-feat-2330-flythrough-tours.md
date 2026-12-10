@@ -27,4 +27,5 @@
   - `pnpm --filter @arcward/web test:node`: `252/252` files, `1460/1460` tests pass
   - `node tools/check/src/cli.ts`: `17/17` repo checks pass
   - `pnpm --filter @arcward/web build`: built cleanly (`1.32 s`)
-- **`pnpm check`:** pending `[gpu-lock]`
+- **`pnpm check` (on `5ef9c1d11`, merged `origin/main` `d3fb9b0ec` + refreshed `README.md` `243 flags, 31 on by default`):**
+  - `pnpm check passed on 5ef9c1d11 in 53 s` (`repo checks` `17/17` in `2.6 s`; `4/4` affected tasks in `9.1 s`: `@arcward/web:lint` `918` files `0` fixes, `tsc --noEmit`, `@arcward/web:build` `2.33 s`, `@arcward/web:test:node` `254/254` files `1468/1468` tests; `@arcward/web:test:browser` `chromium-isolated` `91/91` files `240/240` tests + `vitest.copy.config.ts` `22 passed | 1 skipped (23)` files `72 passed | 2 skipped (74)` tests in `39.6 s`).
