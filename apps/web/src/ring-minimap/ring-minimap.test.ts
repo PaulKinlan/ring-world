@@ -1172,12 +1172,15 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     expect(pinsLayer?.children).toHaveLength(3);
     expect(pinsSummary?.textContent).toBe('Pins: Shelter 1 · Beacon 1 · Relay 1');
 
-    // Switching rings clears stale pins cleanly and hides summary.
+    // Switching rings even while collapsed clears stale pin DOM & hides summary immediately.
+    ctrl.setOpen(false);
     fake.switchRing(openSpec);
     expect(ctrl.tacticalPins()).toHaveLength(0);
     expect(pinsLayer?.children).toHaveLength(0);
     expect(pinsSummary?.hidden).toBe(true);
+    expect(pinsSummary?.textContent).toBe('');
     expect(shadingLayer?.attrs.display).toBe('none');
+    ctrl.setOpen(true);
 
     // Clean View `body.aw-clean` guard + CSS rules + forced-colors parity (`:disabled`, `[aria-pressed="true"]:focus-visible`, zero `!important`).
     dom.setHasBodyClean(true);

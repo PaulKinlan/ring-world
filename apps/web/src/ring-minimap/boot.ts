@@ -1003,7 +1003,10 @@ export function attachRingMinimap(
           if (stopped || !update?.spec) return;
           activeSpec = update.spec;
           pins = [];
-          refresh();
+          const snap = refresh();
+          if (snap && !open) {
+            applySnapshotToDom(snap);
+          }
           emitState();
         })
       : undefined;
