@@ -29,6 +29,11 @@ export interface A11ySettingsController {
 export const MAX_A11Y_PREFERENCES_BYTES = 16_384;
 
 const FORBIDDEN_PATCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const UTF8_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+
+function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER ? UTF8_ENCODER.encode(text).byteLength : text.length * 3;
+}
 
 function own(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
@@ -65,7 +70,12 @@ function parsePreferencesRawWithOverride(
   win: Window | undefined,
 ): { prefs: A11yPreferences; explicitReducedMotion: boolean } {
   const osReduced = prefersReducedMotion(win);
-  if (typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_A11Y_PREFERENCES_BYTES) {
+  if (
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    raw.length <= MAX_A11Y_PREFERENCES_BYTES &&
+    utf8ByteLength(raw) <= MAX_A11Y_PREFERENCES_BYTES
+  ) {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (isPlainRecord(parsed)) {
@@ -202,7 +212,8 @@ export function attachA11ySettings(
   app: App,
   opts: AttachA11ySettingsOptions = {},
 ): A11ySettingsController {
-  const safeOpts: AttachA11ySettingsOptions = opts ?? {};
+  const safeOpts: AttachA11ySettingsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   let storage: Pick<Storage, 'getItem'> | null | undefined = safeOpts.storage;
@@ -254,22 +265,28 @@ export function attachA11ySettings(
   }
 
   function onStorage(ev: Event): void {
-    if (stopped) return;
-    const storageEvent = ev as Partial<StorageEvent> | undefined;
-    if (storageEvent?.storageArea && storage && storageEvent.storageArea !== storage) {
+    if (stopped || !ev) return;
+    let storageArea: Storage | null | undefined;
+    let key: string | null | undefined;
+    let newValue: string | null | undefined;
+    try {
+      const storageEvent = ev as Partial<StorageEvent>;
+      storageArea = storageEvent.storageArea;
+      key = storageEvent.key;
+      newValue = storageEvent.newValue;
+    } catch {
       return;
     }
-    if (
-      storageEvent?.key !== null &&
-      storageEvent?.key !== undefined &&
-      storageEvent.key !== A11Y_SETTINGS_STORAGE_KEY
-    ) {
+    if (storageArea && storage && storageArea !== storage) {
+      return;
+    }
+    if (key !== null && key !== undefined && key !== A11Y_SETTINGS_STORAGE_KEY) {
       return;
     }
     const resolved =
-      typeof storageEvent?.newValue === 'string'
-        ? parsePreferencesRawWithOverride(storageEvent.newValue, win)
-        : storageEvent?.key === null || storageEvent?.newValue === null
+      typeof newValue === 'string'
+        ? parsePreferencesRawWithOverride(newValue, win)
+        : key === null || newValue === null
           ? parsePreferencesRawWithOverride(null, win)
           : resolveInitialPreferences(win, storage);
     explicitReducedMotion = resolved.explicitReducedMotion;

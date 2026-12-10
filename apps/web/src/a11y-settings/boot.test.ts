@@ -558,5 +558,27 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     expect(() => handler?.(null as unknown as MediaQueryListEvent)).not.toThrow();
     expect(ctrl2.getPreferences().reducedMotion).toBe(false);
     ctrl2.stop();
+
+    // Multi-byte UTF-8 payload exceeding MAX_A11Y_PREFERENCES_BYTES (even when UTF-16 length <= 16384) is rejected safely,
+    // and throwing StorageEvent getters never crash onStorage.
+    const utf8Oversized = JSON.stringify({
+      highContrast: true,
+      pad: '€'.repeat(6_000), // 6,000 chars = 18,000 UTF-8 bytes > 16,384
+    });
+    expect(utf8Oversized.length).toBeLessThanOrEqual(16_384);
+    const ctrl3 = attachA11ySettings(makeStubApp().app, {
+      doc: env.doc,
+      win: env.win as unknown as Window,
+      storage: { getItem: () => utf8Oversized },
+    });
+    expect(ctrl3.getPreferences().highContrast).toBe(false);
+    const throwingStorageEv = {} as Partial<StorageEvent>;
+    Object.defineProperty(throwingStorageEv, 'storageArea', {
+      get() {
+        throw new Error('cross-realm storageArea boom');
+      },
+    });
+    expect(() => env.win.dispatchStorage(throwingStorageEv)).not.toThrow();
+    ctrl3.stop();
   });
 });
