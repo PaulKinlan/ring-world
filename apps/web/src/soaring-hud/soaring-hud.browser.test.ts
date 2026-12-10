@@ -334,6 +334,51 @@ describe('soaring-hud (Chromium)', () => {
       expect(copied[0]).toContain('Arcward Soaring');
       expect(copied[0]).toContain('0.85 R cap');
       expect(copyStatus.textContent).toContain('Copied flight telemetry snapshot');
+
+      // Passive arcward:craft-flight-envelope banner hidden initially, surfaces Orbital Handoff & Glass Bay live
+      const craftEnvEl = document.querySelector<HTMLElement>('[data-sh-craft-env]');
+      const craftEnvLabel = document.querySelector<HTMLElement>('[data-sh-craft-env-label]');
+      expect(craftEnvEl?.hidden).toBe(true);
+
+      document.dispatchEvent(
+        new CustomEvent('arcward:craft-flight-envelope', {
+          bubbles: true,
+          detail: {
+            regime: 'orbital-handoff',
+            aeroAuthority: 0,
+            rcsAuthority: 1,
+            orbitalHandoffReady: true,
+            ceilingExceeded: false,
+            overOptionBWindow: false,
+            landingSafe: true,
+            landingWarning: null,
+            lateralNudgeSM: 0,
+          },
+        }),
+      );
+      expect(craftEnvEl?.hidden).toBe(false);
+      expect(craftEnvEl?.dataset.craftEnvMode).toBe('orbital');
+      expect(craftEnvLabel?.textContent).toBe('Orbital Handoff Ready');
+
+      document.dispatchEvent(
+        new CustomEvent('arcward:craft-flight-envelope', {
+          bubbles: true,
+          detail: {
+            regime: 'surface-aero',
+            aeroAuthority: 0.9,
+            rcsAuthority: 0.1,
+            orbitalHandoffReady: false,
+            ceilingExceeded: false,
+            overOptionBWindow: true,
+            landingSafe: false,
+            landingWarning:
+              "Over O'Neill Option B glass bay — shift 1400 m spinward to Land Strip.",
+            lateralNudgeSM: 1400,
+          },
+        }),
+      );
+      expect(craftEnvEl?.dataset.craftEnvMode).toBe('warn');
+      expect(craftEnvLabel?.textContent).toBe('Glass Bay Warning');
     } finally {
       uiWrap.remove();
       fixtureStyle.remove();

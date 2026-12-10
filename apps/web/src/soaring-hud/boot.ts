@@ -5,15 +5,19 @@ import type { RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
   createSoaringTracker,
+  formatCraftEnvelopeRegimeBadge,
   formatSoaringSpeed,
   formatSoaringTelemetrySnapshot,
   formatSoaringVario,
   formatXcDistanceKm,
   isSoaringCleanViewActive,
+  parseCraftEnvelopeEventDetail,
   resetSoaringTracker,
+  SOARING_CRAFT_ENVELOPE_EVENT,
   SOARING_HUD_EVENT,
   SOARING_MPS_TO_KMH,
   SOARING_VARIO_RANGE_MPS,
+  type SoaringCraftEnvelopeSignal,
   type SoaringSnapshot,
   type SoaringSpeedUnit,
   shouldHandleSoaringHudEscape,
@@ -101,7 +105,8 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
 }
 .aw-sh-panel[hidden],
 .aw-sh-envelope[hidden],
-.aw-sh-strip-banner[hidden] {
+.aw-sh-strip-banner[hidden],
+.aw-sh-craft-env[hidden] {
   display: none;
 }
 .aw-sh-head {
@@ -179,6 +184,44 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
   white-space: nowrap;
 }
 .aw-sh-advisor-tip {
+  font-size: 10px;
+  text-align: right;
+  opacity: 0.95;
+}
+.aw-sh-craft-env {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  background: #102a43;
+  color: #e0f2fe;
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+.aw-sh-craft-env[data-craft-env-mode="orbital"] {
+  background: #3b0764;
+  color: #f3e8ff;
+  border-color: rgba(192, 132, 252, 0.6);
+}
+.aw-sh-craft-env[data-craft-env-mode="rcs"],
+.aw-sh-craft-env[data-craft-env-mode="blend"] {
+  background: #0c4a6e;
+  color: #e0f2fe;
+  border-color: rgba(56, 189, 248, 0.55);
+}
+.aw-sh-craft-env[data-craft-env-mode="warn"] {
+  background: #78350f;
+  color: #fef3c7;
+  border-color: rgba(251, 191, 36, 0.65);
+}
+.aw-sh-craft-env-label {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.aw-sh-craft-env-detail {
   font-size: 10px;
   text-align: right;
   opacity: 0.95;
@@ -407,6 +450,7 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
   .aw-sh-copy:hover,
   .aw-sh-copy:focus-visible,
   .aw-sh-advisor,
+  .aw-sh-craft-env,
   .aw-sh-cell,
   .aw-sh-envelope,
   .aw-sh-regime-badge,
@@ -455,6 +499,8 @@ export interface SoaringHudController {
   sampleNow(): SoaringSnapshot;
   resetBest(): SoaringSnapshot;
   getSnapshot(): SoaringSnapshot;
+  /** Returns latest passive `arcward:craft-flight-envelope` signal, or `null` if none / cleared. */
+  getCraftEnvelope(): SoaringCraftEnvelopeSignal | null;
   stop(): void;
 }
 
@@ -555,6 +601,11 @@ export function attachSoaringHud(
   let advisorEl: HTMLDivElement | null = null;
   let advisorModeEl: HTMLSpanElement | null = null;
   let advisorTipEl: HTMLSpanElement | null = null;
+  let craftEnvEl: HTMLDivElement | null = null;
+  let craftEnvLabelEl: HTMLSpanElement | null = null;
+  let craftEnvDetailEl: HTMLSpanElement | null = null;
+  let latestCraftEnvelope: SoaringCraftEnvelopeSignal | null = null;
+  const seenCraftEnvEvents = new WeakSet<Event>();
   let varioCapEl: HTMLSpanElement | null = null;
   let varioValEl: HTMLSpanElement | null = null;
   let barTrackEl: HTMLDivElement | null = null;
@@ -614,6 +665,17 @@ export function attachSoaringHud(
     }
     if (advisorTipEl) {
       advisorTipEl.textContent = snap.liftAdvisor.advice;
+    }
+    if (craftEnvEl) {
+      if (!latestCraftEnvelope) {
+        craftEnvEl.hidden = true;
+      } else {
+        const badge = formatCraftEnvelopeRegimeBadge(latestCraftEnvelope);
+        craftEnvEl.hidden = false;
+        craftEnvEl.dataset.craftEnvMode = badge.mode;
+        if (craftEnvLabelEl) craftEnvLabelEl.textContent = badge.label;
+        if (craftEnvDetailEl) craftEnvDetailEl.textContent = badge.detail;
+      }
     }
     if (varioCapEl) {
       const rangeVal =
@@ -870,6 +932,22 @@ export function attachSoaringHud(
     advisorEl.appendChild(advisorModeEl);
     advisorEl.appendChild(advisorTipEl);
 
+    craftEnvEl = doc.createElement('div');
+    craftEnvEl.className = 'aw-sh-craft-env';
+    craftEnvEl.dataset.shCraftEnv = 'true';
+    craftEnvEl.dataset.craftEnvMode = 'aero';
+    craftEnvEl.setAttribute('role', 'status');
+    craftEnvEl.setAttribute('aria-live', 'polite');
+    craftEnvEl.hidden = true;
+    craftEnvLabelEl = doc.createElement('span');
+    craftEnvLabelEl.className = 'aw-sh-craft-env-label';
+    craftEnvLabelEl.dataset.shCraftEnvLabel = 'true';
+    craftEnvDetailEl = doc.createElement('span');
+    craftEnvDetailEl.className = 'aw-sh-craft-env-detail';
+    craftEnvDetailEl.dataset.shCraftEnvDetail = 'true';
+    craftEnvEl.appendChild(craftEnvLabelEl);
+    craftEnvEl.appendChild(craftEnvDetailEl);
+
     const varioBox = doc.createElement('div');
     varioBox.className = 'aw-sh-vario-box';
     const varioHead = doc.createElement('div');
@@ -995,6 +1073,7 @@ export function attachSoaringHud(
     panelEl.appendChild(head);
     panelEl.appendChild(toolbar);
     panelEl.appendChild(advisorEl);
+    panelEl.appendChild(craftEnvEl);
     panelEl.appendChild(varioBox);
     panelEl.appendChild(envelopeEl);
     panelEl.appendChild(grid);
@@ -1024,12 +1103,24 @@ export function attachSoaringHud(
   // Capture phase ensures Escape closes the HUD before packages/input/capture.ts intercepts it.
   win?.addEventListener?.('keydown', onWindowKeyDown, true);
 
+  const onCraftEnvelope = (ev: Event): void => {
+    if (stopped || !ev || seenCraftEnvEvents.has(ev)) return;
+    seenCraftEnvEvents.add(ev);
+    const parsed = parseCraftEnvelopeEventDetail((ev as CustomEvent<unknown>).detail);
+    if (!parsed) return;
+    latestCraftEnvelope = parsed;
+    renderSnapshot(latest);
+  };
+  doc?.addEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope);
+  win?.addEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope);
+
   const offView = app.sim?.on('view', () => {
     if (!stopped) sampleNow();
   });
 
   const offRing = app.onRingChange?.(() => {
     if (stopped) return;
+    latestCraftEnvelope = null;
     resetSoaringTracker(tracker, true);
     sampleNow();
   });
@@ -1057,10 +1148,12 @@ export function attachSoaringHud(
     sampleNow,
     resetBest,
     getSnapshot: () => latest,
+    getCraftEnvelope: () => latestCraftEnvelope,
     stop(): void {
       if (stopped) return;
       stopped = true;
       expanded = false;
+      latestCraftEnvelope = null;
       if (copyResetTimer !== null) {
         clearTimeout(copyResetTimer);
         copyResetTimer = null;
@@ -1071,12 +1164,17 @@ export function attachSoaringHud(
       }
       safeCall(offView);
       safeCall(offRing);
+      safeCall(() => doc?.removeEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope));
+      safeCall(() => win?.removeEventListener?.(SOARING_CRAFT_ENVELOPE_EVENT, onCraftEnvelope));
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());
       rootEl = null;
       pillBtn = null;
       panelEl = null;
+      craftEnvEl = null;
+      craftEnvLabelEl = null;
+      craftEnvDetailEl = null;
       copyBtnEl = null;
       copyStatusEl = null;
       safeCall(releaseStyle);
