@@ -1,6 +1,6 @@
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountUi } from '../../mount.ts';
+import { discoverPanels, mountUi } from '../../mount.ts';
 import { mountFlagHubPanel } from './panel.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
@@ -235,40 +235,44 @@ describe('ui/panels/flag-hub Chromium', () => {
   it('meets dormant and active render budgets under mountUi', async () => {
     const overlay = document.createElement('div');
     document.body.appendChild(overlay);
-    const ui = mountUi(overlay, {
-      presets: [{ id: 'standard', name: 'Standard' }],
-      initial: {
-        ring: {
-          id: 'standard',
-          name: 'Standard',
-          seed: '1',
-          ringRadiusM: 1_500_000,
-          ringWidthM: 2_000,
-          floorDepthM: 50,
-          gravityMps2: 9.81,
-          periodS: 86_400,
-          rimWallHeightM: 4_000,
-          bandCount: 1,
-          bandThicknessM: 20,
-          starClass: 'G2',
-          starLuminositySun: 1,
-          condition: 1,
-        } as unknown as Parameters<typeof mountUi>[1]['initial']['ring'],
-        address: {
-          ring: 'standard',
-          overrides: {},
-          flags: [],
-        } as unknown as Parameters<typeof mountUi>[1]['initial']['address'],
-        dayFraction: 0.25,
-        timeScale: 1,
-        mode: 'walk',
-        survey: null,
+    const ui = mountUi(
+      overlay,
+      {
+        presets: [{ id: 'standard', name: 'Standard' }],
+        initial: {
+          ring: {
+            id: 'standard',
+            name: 'Standard',
+            seed: '1',
+            ringRadiusM: 1_500_000,
+            ringWidthM: 2_000,
+            floorDepthM: 50,
+            gravityMps2: 9.81,
+            periodS: 86_400,
+            rimWallHeightM: 4_000,
+            bandCount: 1,
+            bandThicknessM: 20,
+            starClass: 'G2',
+            starLuminositySun: 1,
+            condition: 1,
+          } as unknown as Parameters<typeof mountUi>[1]['initial']['ring'],
+          address: {
+            ring: 'standard',
+            overrides: {},
+            flags: [],
+          } as unknown as Parameters<typeof mountUi>[1]['initial']['address'],
+          dayFraction: 0.25,
+          timeScale: 1,
+          mode: 'walk',
+          survey: null,
+        },
+        setTimeScale: () => {},
+        setTimeOfDay: () => {},
+        setMode: () => {},
+        dev: false,
       },
-      setTimeScale: () => {},
-      setTimeOfDay: () => {},
-      setMode: () => {},
-      dev: false,
-    });
+      { panels: discoverPanels() },
+    );
     cleanups.push(() => {
       ui.destroy();
       overlay.remove();
@@ -317,42 +321,46 @@ describe('ui/panels/flag-hub Chromium', () => {
     const releaseGameInput = vi.fn();
     const overlay = document.createElement('div');
     document.body.appendChild(overlay);
-    const ui = mountUi(overlay, {
-      presets: [{ id: 'standard', name: 'Standard' }],
-      initial: {
-        ring: {
-          id: 'standard',
-          name: 'Standard',
-          seed: '1',
-          ringRadiusM: 1_500_000,
-          ringWidthM: 2_000,
-          floorDepthM: 50,
-          gravityMps2: 9.81,
-          periodS: 86_400,
-          rimWallHeightM: 4_000,
-          bandCount: 1,
-          bandThicknessM: 20,
-          starClass: 'G2',
-          starLuminositySun: 1,
-          condition: 1,
-        } as unknown as Parameters<typeof mountUi>[1]['initial']['ring'],
-        address: {
-          ring: 'standard',
-          overrides: {},
-          flags: [],
-        } as unknown as Parameters<typeof mountUi>[1]['initial']['address'],
-        dayFraction: 0.25,
-        timeScale: 1,
-        mode: 'walk',
-        survey: null,
+    const ui = mountUi(
+      overlay,
+      {
+        presets: [{ id: 'standard', name: 'Standard' }],
+        initial: {
+          ring: {
+            id: 'standard',
+            name: 'Standard',
+            seed: '1',
+            ringRadiusM: 1_500_000,
+            ringWidthM: 2_000,
+            floorDepthM: 50,
+            gravityMps2: 9.81,
+            periodS: 86_400,
+            rimWallHeightM: 4_000,
+            bandCount: 1,
+            bandThicknessM: 20,
+            starClass: 'G2',
+            starLuminositySun: 1,
+            condition: 1,
+          } as unknown as Parameters<typeof mountUi>[1]['initial']['ring'],
+          address: {
+            ring: 'standard',
+            overrides: {},
+            flags: [],
+          } as unknown as Parameters<typeof mountUi>[1]['initial']['address'],
+          dayFraction: 0.25,
+          timeScale: 1,
+          mode: 'walk',
+          survey: null,
+        },
+        setTimeScale: () => {},
+        setTimeOfDay: () => {},
+        setMode: () => {},
+        exitPointerLock,
+        releaseGameInput,
+        dev: false,
       },
-      setTimeScale: () => {},
-      setTimeOfDay: () => {},
-      setMode: () => {},
-      exitPointerLock,
-      releaseGameInput,
-      dev: false,
-    });
+      { panels: discoverPanels() },
+    );
     cleanups.push(() => {
       ui.destroy();
       overlay.remove();

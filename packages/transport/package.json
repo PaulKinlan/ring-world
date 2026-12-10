@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Typed ports, request/response, the job pool, and shared-memory snapshots with a copy fallback.",
   "exports": {
     ".": "./src/index.ts"

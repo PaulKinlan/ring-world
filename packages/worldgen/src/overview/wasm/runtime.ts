@@ -5,7 +5,7 @@
 // `new WebAssembly.Module` compiles synchronously on browser main threads, Web Workers,
 // and Node. Environments that disallow dynamic Wasm compilation (e.g. Cloudflare Workers)
 // fall back transparently to the pure-TypeScript path in `overview.ts`.
-import { dcos, dsin, smoothstep } from '@arcward/detmath';
+import { clamp, dcos, dsin, smoothstep } from '@arcward/detmath';
 import {
   evalBuilderRowTerms,
   PROVINCE_U_CELLS,
@@ -14,9 +14,11 @@ import {
 import { evalRimScale, snowLineForUAbs } from '../../terrain/layers.ts';
 import { OVERVIEW_KERNEL_WASM_B64 } from './bytes.ts';
 
-const CHUNK_TEXELS = 4096;
+const CHUNK_TEXELS = 2048;
 const MAX_PROVINCE_STYLES = 64;
 const MAX_MATERIAL_SLOTS = 16;
+const PROV_STYLE_LUT_LEN = 4096;
+const INV_4096 = 1 / 4096;
 const BUILDER_OCTAVE_COUNT = 3;
 const BUILDER_GAIN = 0.5;
 const RIM_START = 0.78;
@@ -65,6 +67,7 @@ interface OverviewKernelExports {
     xStart: number,
     chunkLen: number,
     widthF: number,
+    invWidthF: number,
     builderPeriodS: number,
     builderSeaOffset: number,
     yB: number,
@@ -75,7 +78,6 @@ interface OverviewKernelExports {
     yP: number,
     provincePeriodS: number,
     provinceSeed: number,
-    styleCount: number,
     waterLevelM: number,
     foundationBandM: number,
     idWater: number,
@@ -90,13 +92,14 @@ interface OverviewKernelExports {
 interface OverviewKernelRuntime {
   readonly exports: OverviewKernelExports;
   readonly octH0Builder: Int32Array;
-  readonly provCdf: Float64Array;
   readonly matBaseR: Float64Array;
   readonly matBaseG: Float64Array;
   readonly matBaseB: Float64Array;
   readonly styleOffR: Float64Array;
   readonly styleOffG: Float64Array;
   readonly styleOffB: Float64Array;
+  readonly provStyleLut: Uint8Array;
+  readonly singleRgba: Uint32Array;
   readonly outHeights: Float32Array;
   readonly outAlbedo: Uint8Array;
   lastRingKey: string | null;
@@ -163,15 +166,16 @@ function getRuntime(): OverviewKernelRuntime | null {
     runtime = {
       exports,
       octH0Builder: new Int32Array(buffer, 4096, 4),
-      provCdf: new Float64Array(buffer, 4112, MAX_PROVINCE_STYLES),
-      matBaseR: new Float64Array(buffer, 4624, MAX_MATERIAL_SLOTS),
-      matBaseG: new Float64Array(buffer, 4752, MAX_MATERIAL_SLOTS),
-      matBaseB: new Float64Array(buffer, 4880, MAX_MATERIAL_SLOTS),
+      matBaseR: new Float64Array(buffer, 4112, MAX_MATERIAL_SLOTS),
+      matBaseG: new Float64Array(buffer, 4240, MAX_MATERIAL_SLOTS),
+      matBaseB: new Float64Array(buffer, 4368, MAX_MATERIAL_SLOTS),
       styleOffR: new Float64Array(buffer, 8192, MAX_PROVINCE_STYLES * MAX_MATERIAL_SLOTS),
       styleOffG: new Float64Array(buffer, 16384, MAX_PROVINCE_STYLES * MAX_MATERIAL_SLOTS),
       styleOffB: new Float64Array(buffer, 24576, MAX_PROVINCE_STYLES * MAX_MATERIAL_SLOTS),
+      provStyleLut: new Uint8Array(buffer, 32768, PROV_STYLE_LUT_LEN),
+      singleRgba: new Uint32Array(buffer, 36864, MAX_PROVINCE_STYLES * MAX_MATERIAL_SLOTS),
       outHeights: new Float32Array(buffer, 98304, CHUNK_TEXELS),
-      outAlbedo: new Uint8Array(buffer, 114688, CHUNK_TEXELS * 4),
+      outAlbedo: new Uint8Array(buffer, 106496, CHUNK_TEXELS * 4),
       lastRingKey: null,
       lastCtxRef: null,
     };
@@ -189,6 +193,7 @@ export function isOverviewWasmAvailable(): boolean {
 
 function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean {
   const styleCount = ctx.provinceStyles.length;
+  const ids = ctx.materialIds;
   if (
     styleCount === 0 ||
     styleCount > MAX_PROVINCE_STYLES ||
@@ -196,7 +201,12 @@ function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean 
     ctx.maxMaterialId >= MAX_MATERIAL_SLOTS ||
     ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT ||
     ctx.builderOctaves.gain !== BUILDER_GAIN ||
-    ctx.builderOctaves.firstPeriodY !== 0
+    ctx.builderOctaves.firstPeriodY !== 0 ||
+    ids.water === ids.sand ||
+    ids.water === ids.grass ||
+    ids.water === ids.rock ||
+    ids.water === ids.snow ||
+    ids.water === ids.foundation
   ) {
     return false;
   }
@@ -218,16 +228,36 @@ function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean 
   const styles = ctx.provinceStyles;
   const cdf = ctx.provinceCdf;
   const maxMat = ctx.maxMaterialId;
+  const waterId = ids.water;
   for (let s = 0; s < styleCount; s++) {
     const entry = styles[s];
     if (!entry) return false;
-    rt.provCdf[s] = cdf[s] as number;
     const baseOff = s * MAX_MATERIAL_SLOTS;
     for (let m = 0; m <= maxMat; m++) {
-      rt.styleOffR[baseOff + m] = entry.offsetR[m] as number;
-      rt.styleOffG[baseOff + m] = entry.offsetG[m] as number;
-      rt.styleOffB[baseOff + m] = entry.offsetB[m] as number;
+      const offR = entry.offsetR[m] as number;
+      const offG = entry.offsetG[m] as number;
+      const offB = entry.offsetB[m] as number;
+      rt.styleOffR[baseOff + m] = offR;
+      rt.styleOffG[baseOff + m] = offG;
+      rt.styleOffB[baseOff + m] = offB;
+      const r = Math.round(clamp((rt.matBaseR[m] as number) + offR, 0, 1) * 255);
+      const g = Math.round(clamp((rt.matBaseG[m] as number) + offG, 0, 1) * 255);
+      const b = Math.round(clamp((rt.matBaseB[m] as number) + offB, 0, 1) * 255);
+      const a = m === waterId ? 255 : 0;
+      rt.singleRgba[baseOff + m] = (r | (g << 8) | (b << 16) | (a << 24)) >>> 0;
     }
+  }
+  const lim = styleCount - 1;
+  for (let i = 0; i < PROV_STYLE_LUT_LEN; i++) {
+    const u = i * INV_4096;
+    let st = lim;
+    for (let s = 0; s < lim; s++) {
+      if (u < (cdf[s] as number)) {
+        st = s;
+        break;
+      }
+    }
+    rt.provStyleLut[i] = st;
   }
   rt.lastRingKey = ctx.ringKey;
   rt.lastCtxRef = ctx;
@@ -284,8 +314,8 @@ export function fillOverviewBandWasm(
     materialIds: ids,
   } = ctx;
   const provinceSeed = ctx.provinceSeed | 0;
-  const styleCount = ctx.provinceStyles.length;
   const provHalfU = PROVINCE_U_CELLS * 0.5;
+  const invWidthF = width <= 0x4000_0000 && (width & (width - 1)) === 0 ? 1 / width : 0;
   const fn = rt.exports.fillOverviewRowChunk;
   const outH = rt.outHeights;
   const outA = rt.outAlbedo;
@@ -307,6 +337,7 @@ export function fillOverviewBandWasm(
           xStart,
           chunkLen,
           width,
+          invWidthF,
           builderPeriodS,
           builderSeaOffset,
           rowBuilderScratch.yB,
@@ -317,7 +348,6 @@ export function fillOverviewBandWasm(
           yP,
           provincePeriodS,
           provinceSeed,
-          styleCount,
           waterLevelM,
           foundationBandM,
           ids.water,

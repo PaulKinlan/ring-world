@@ -50,6 +50,16 @@ export interface Clock {
   scale: number;
 }
 
+/** Live controllable ring spin & simulated gravity state (derived cleanly from RingSpec + setSpin). */
+export interface SpinState {
+  spinMps: number;
+  omegaRadS: number;
+  gravityG: number;
+  rotationS: number;
+  nominalSpinMps: number;
+  effectiveG: number;
+}
+
 /** Fly camera state that outlives a tick. */
 export interface FlyState {
   /** log10 of speed in m/s, 0 (1 m/s) to 6 (1,000 km/s). */
@@ -64,6 +74,7 @@ export interface World {
   /** Null until main sends `setRing`. Systems that need the ring do nothing without it. */
   ring: RingSpec | null;
   clock: Clock;
+  spin: SpinState;
   view: View;
   input: TickInput;
   path: PathState | null;

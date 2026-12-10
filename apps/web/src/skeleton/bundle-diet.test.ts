@@ -188,4 +188,62 @@ describe('cold-boot bundle diet guards', () => {
     g2.dispose();
     expect(contexts[1]?.close).toHaveBeenCalledOnce();
   });
+
+  it('declares tree-shaking sideEffects metadata on pure workspace packages and covers every audio worklet (#4765)', () => {
+    const manifests = import.meta.glob<string>('../../../../packages/*/package.json', {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    });
+    const purePackages = [
+      'address',
+      'content',
+      'detmath',
+      'input',
+      'light',
+      'noise',
+      'obs',
+      'perfkit',
+      'ringspec',
+      'rng',
+      'sim',
+      'transport',
+    ] as const;
+
+    for (const pkg of purePackages) {
+      const raw = manifests[`../../../../packages/${pkg}/package.json`];
+      expect(raw, `missing manifest for packages/${pkg}`).toBeDefined();
+      const manifest = JSON.parse(raw ?? '{}') as { sideEffects?: unknown };
+      expect(manifest.sideEffects, `packages/${pkg}/package.json sideEffects`).toBe(false);
+    }
+
+    const audioRaw = manifests['../../../../packages/audio/package.json'];
+    expect(audioRaw, 'missing manifest for packages/audio').toBeDefined();
+    const audioManifest = JSON.parse(audioRaw ?? '{}') as { sideEffects?: unknown };
+    expect(audioManifest.sideEffects).toEqual(['./src/*/worklet.ts', './src/worklet/*.ts']);
+
+    // Verify every non-test file in packages/audio/src calling registerProcessor matches audio sideEffects globs.
+    const audioSources = import.meta.glob<string>(
+      [
+        '../../../../packages/audio/src/**/*.ts',
+        '!../../../../packages/audio/src/**/*.d.ts',
+        '!../../../../packages/audio/src/**/*.test.ts',
+        '!../../../../packages/audio/src/**/*.bench.ts',
+        '!../../../../packages/audio/src/**/*.spec.ts',
+      ],
+      { eager: true, query: '?raw', import: 'default' },
+    );
+    const prefix = '../../../../packages/audio/';
+    const workletGlobRe = /^\.\/src\/(?:[^/]+\/worklet\.ts|worklet\/[^/]+\.ts)$/;
+    const uncovered: string[] = [];
+    let matchedWorklets = 0;
+    for (const [file, source] of Object.entries(audioSources)) {
+      if (!/\bregisterProcessor\s*\(/.test(source)) continue;
+      const pkgRel = `./${file.slice(prefix.length)}`;
+      if (workletGlobRe.test(pkgRel)) matchedWorklets++;
+      else uncovered.push(pkgRel);
+    }
+    expect(matchedWorklets).toBeGreaterThanOrEqual(35);
+    expect(uncovered).toEqual([]);
+  });
 });

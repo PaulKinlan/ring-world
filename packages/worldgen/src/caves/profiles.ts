@@ -1,6 +1,7 @@
 // M3-D generator-aware cave & Builders' Undercroft profiles and O'Neill Option B glass-window
 // exclusion (`packages/worldgen/src/caves/profiles.ts`). Pure exact arithmetic only.
 import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { hasByLineage, resolveByLineage } from '../generators/lineage.ts';
 import type { CaveTheme } from './types.ts';
 
 /** Default normalized circumferential safety margin around Option B mullion seams (`1.5%`). */
@@ -291,6 +292,16 @@ const GENERATOR_CAVE_PROFILES: Readonly<Record<string, GeneratorCaveProfile>> = 
     verticalStretchScale: 0.95,
     flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
   },
+  'topopolis-v1': {
+    generatorId: 'topopolis-v1',
+    themeOverride: 'undercroft',
+    tunnelScale: 0.9,
+    cavernScale: 0.86,
+    sinkholeScale: 0.84,
+    starwellRadiusScale: 0.9,
+    verticalStretchScale: 0.95,
+    flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
+  },
 };
 
 /**
@@ -304,10 +315,8 @@ export function resolveGeneratorCaveProfile(generatorId?: string): GeneratorCave
   if (trimmed.length === 0) return NEUTRAL_GENERATOR_PROFILE;
   const lower = trimmed.toLowerCase();
   if (lower === 'ring-v1') return NEUTRAL_GENERATOR_PROFILE;
-  if (Object.hasOwn(GENERATOR_CAVE_PROFILES, lower)) {
-    const known = GENERATOR_CAVE_PROFILES[lower];
-    if (known) return known;
-  }
+  const known = resolveByLineage(GENERATOR_CAVE_PROFILES, lower, 'generatorId');
+  if (known) return known;
   return Object.freeze({
     ...NEUTRAL_GENERATOR_PROFILE,
     generatorId: trimmed,
@@ -318,7 +327,7 @@ export function resolveGeneratorCaveProfile(generatorId?: string): GeneratorCave
 export function hasCuratedCaveProfile(generatorId?: string): boolean {
   if (typeof generatorId !== 'string') return false;
   const lower = generatorId.trim().toLowerCase();
-  return lower.length > 0 && Object.hasOwn(GENERATOR_CAVE_PROFILES, lower);
+  return lower.length > 0 && hasByLineage(GENERATOR_CAVE_PROFILES, lower);
 }
 
 /**

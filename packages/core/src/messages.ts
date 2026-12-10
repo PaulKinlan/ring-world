@@ -90,6 +90,8 @@ export type MainToRender =
   | M<'probeShaderDebug', { normX: number; normY: number }>
   /** Update the 24-bit repaired Scheme C artificial-light segment bitmask (#264). */
   | M<'setArtificialRepairs', { repairedMask: number }>
+  /** Update the ring's live spin speed (m/s) without reloading or rebuilding passes. */
+  | M<'setSpin', { spinMps: number }>
   /** Request a one-shot HUD-free frame readback without keeping persistent swapchain `COPY_SRC` (#251). */
   | M<'captureFrame', FrameCaptureRequest>
   /** Forward bounded craft telemetry to the render worker behind `?flags=craft` (#331). */
@@ -124,6 +126,7 @@ export type MainToSim =
   | M<'setRing', { spec: RingSpec; spawn: RingPos; look: [number, number]; altM?: number }>
   | M<'setTimeScale', { x: number }>
   | M<'setTime', { timeS: number }>
+  | M<'setSpin', { spinMps: number }>
   | M<'teleport', { pos: RingPos; look: [number, number] }>
   | M<'setMode', { mode: 'walk' | 'fly' }>
   /** Set fly speed directly to `10 ** speedLog10` m/s (sim clamps to its supported range). */
@@ -204,7 +207,18 @@ export interface SurveyResult {
 // sim -> main
 export type SimToMain =
   | M<'ready'>
-  | M<'view', { pos: RingPos; look: [number, number]; timeS: number; mode: 'walk' | 'fly' }>
+  | M<
+      'view',
+      {
+        pos: RingPos;
+        look: [number, number];
+        timeS: number;
+        mode: 'walk' | 'fly';
+        spinMps?: number;
+        gravityG?: number;
+        effectiveG?: number;
+      }
+    >
   | M<'survey', SurveyResult>
   | M<'pathDone'>
   /** Emitted when sim records a newly discovered notable feature (20). */
@@ -312,6 +326,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   probeShaderDebug: true,
   shaderDebugProbe: true,
   setArtificialRepairs: true,
+  setSpin: true,
   setCraftState: true,
   captureFrame: true,
   capturedFrame: true,

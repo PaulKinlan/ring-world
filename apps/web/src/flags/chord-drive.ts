@@ -1,10 +1,7 @@
-// ?flags=chord-drive (task sim-suborbital-chord-drive, Refs #331):
-// Enables Tier 4 Sub-Orbital Pulse / Ballistic Chord Drive targeting (KeyG) and launch/abort
-// (KeyH) when flying a Personal Ship above the atmosphere slab (`>= craftAirThicknessM`),
-// dynamically loading controller math only when the flag is enabled so default pages pay zero
-// runtime CPU and negligible bundle bytes.
+// ?flags=chord-drive (task sim-suborbital-chord-drive, Refs #331, #4765):
+// Explicit `?flags=chord-drive` loads eagerly; bare `/` defers until Personal Ship tier or Chord Drive actions fire.
 import { obs } from '@arcward/obs';
-import type { ChordDriveController } from '../chord-drive/boot.ts';
+import type { App } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const CHORD_DRIVE_FLAG = 'chord-drive';
@@ -15,25 +12,39 @@ const flag: FeatureFlag = {
   defaultEnabled: true,
   turnsOn:
     'Tier 4 Sub-Orbital Pulse / Ballistic Chord Drive above the air slab (KeyG lock, KeyH launch/abort)',
-  apply(app) {
+  apply(app: App) {
     if (!app.spec) return undefined;
     let stopped = false;
-    let controller: ChordDriveController | undefined;
+    let dispose: (() => void) | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(CHORD_DRIVE_FLAG);
 
-    void import('../chord-drive/boot.ts').then(
-      ({ attachChordDrive }) => {
-        if (stopped) return;
-        controller = attachChordDrive(app);
-      },
-      (err: unknown) => {
-        obs.error(err, { source: 'chord-drive-flag' });
-      },
-    );
+    if (explicit) {
+      void import('../chord-drive/boot.ts')
+        .then(({ attachChordDrive }) => {
+          if (stopped) return;
+          const ctrl = attachChordDrive(app);
+          dispose = () => ctrl.stop();
+        })
+        .catch((err: unknown) => {
+          obs.error(err, { source: 'chord-drive-flag' });
+        });
+    } else {
+      void import('../chord-drive/stub.ts')
+        .then(({ attachChordDriveStub }) => {
+          if (stopped) return;
+          dispose = attachChordDriveStub(app);
+        })
+        .catch((err: unknown) => {
+          obs.error(err, { source: 'chord-drive-flag' });
+        });
+    }
 
     return () => {
+      if (stopped) return;
       stopped = true;
-      controller?.stop();
-      controller = undefined;
+      dispose?.();
+      dispose = undefined;
     };
   },
 };

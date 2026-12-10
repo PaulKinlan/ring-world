@@ -885,8 +885,8 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(styleNode?.textContent).toContain('outline: 2px solid Highlight;');
 
     // v8: 26-generator biome parity, future 27+ fallback, defaulted Option B 3L+3W & body.aw-clean parity.
-    expect(listLivingExploreGeneratorIds().length).toBe(26);
-    expect(Object.keys(LIVING_EXPLORE_GENERATOR_PROFILES).length).toBe(26);
+    expect(listLivingExploreGeneratorIds().length).toBe(27);
+    expect(Object.keys(LIVING_EXPLORE_GENERATOR_PROFILES).length).toBe(27);
     for (const g of listWorldGenerators()) {
       const hab = classifyLivingExploreHabitat({ ends: 'rim', bands: 0, generator: g.id });
       expect(hab.generatorId).toBe(g.id);

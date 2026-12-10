@@ -1558,7 +1558,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     // 1. 100% (26/26) curated coverage of all live registered generators + prototype-safe + 27+ fallback.
     const registered = listWorldGenerators();
     expect(registered.length).toBeGreaterThanOrEqual(26);
-    expect(Object.keys(CURATED_WEBMCP_GENERATOR_PROFILES).length).toBe(26);
+    expect(Object.keys(CURATED_WEBMCP_GENERATOR_PROFILES).length).toBe(27);
     for (const g of registered) {
       expect(hasCuratedWebMcpGeneratorProfile(g.id)).toBe(true);
       const prof = resolveWebMcpGeneratorProfile(g.id);
