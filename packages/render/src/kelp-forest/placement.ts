@@ -4,7 +4,6 @@
 // bathymetry sampler (`bedH in [-14.0 m, -2.0 m]`), strict O'Neill Option B window-strip
 // exclusion, and zero per-frame heap allocations.
 import {
-  absS,
   floorMod,
   PASS_ORDER,
   type RingPos,
@@ -72,6 +71,7 @@ export interface KelpForestPassStats {
   usedF16: boolean;
   cacheHit: boolean;
   probesThisFrame: number;
+  lastUploadedBytes: number;
 }
 
 /** Injectable signed bathymetry height sampler (`< 0` underwater, `>= 0` dry land). */
@@ -145,13 +145,35 @@ export function kelpForestOneillBandPairCount(
   const pairs = windowBandPairCount(ring);
   if (pairs > 0) return pairs;
   const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
   if (
-    ring.generator === 'oneill-banded-v1' &&
+    gen === 'oneill-banded-v1' &&
     (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
   ) {
     return 3;
   }
   return 0;
+}
+
+/**
+ * Overflow-safe modular circumferential coordinate for any `RingPos` (`ts0`, `s`) in `[0, circM)`,
+ * remaining finite even at extreme `ts0 = 1e305` where `absS(pos)` overflows.
+ */
+export function wrapKelpAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const tileMod = floorMod(pos.ts0, circM);
+  return floorMod(tileMod * TILE_BASE_M + pos.s, circM);
 }
 
 function isSNormOnOneillWindowPair(sNorm: number, pairs: number): boolean {
@@ -184,14 +206,14 @@ export function isKelpInOneillWindow(
   return false;
 }
 
-/** Multi-tile `absS(pos)` O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+/** Multi-tile overflow-safe O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
 export function isKelpPosInOneillWindow(
   ring: RingSpec | null | undefined,
-  pos: RingPos | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   canopyRadiusM = 6,
 ): boolean {
   if (!ring || !pos) return false;
-  const sAbs = absS(pos);
+  const sAbs = wrapKelpAbsS(pos, ring.circumferenceM);
   if (!Number.isFinite(sAbs)) return false;
   return isKelpInOneillWindow(ring, sAbs, canopyRadiusM);
 }
@@ -213,7 +235,7 @@ export function kelpForestSkipReason(
   if (!Number.isFinite(oceanFrac) || oceanFrac <= KELP_FOREST_MIN_OCEAN_FRACTION) {
     return 'dry-world';
   }
-  if (Number.isFinite(camH) && camH > KELP_FOREST_MAX_CAM_H_M) {
+  if (!Number.isFinite(camH) || camH > KELP_FOREST_MAX_CAM_H_M) {
     return 'high-altitude';
   }
   return 'ok';
@@ -314,7 +336,8 @@ export function packKelpForestInto(
   const cellS = circM / cellsAround;
   const cellU = KELP_FOREST_CELL_M;
 
-  const camAbsS = floorMod(absS(view), circM);
+  const camAbsS = wrapKelpAbsS(view, circM);
+  if (!Number.isFinite(camAbsS)) return 0;
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const camCellS = Math.floor(camAbsS / cellS);
   const camCellU = Math.floor(camU / cellU);

@@ -5,9 +5,9 @@
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
 // warm-frame 0-probe per-cell cache, zero per-frame allocations, and strict 0-draw fast-skips.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -37,6 +37,7 @@ import {
   type PackKelpForestOptions,
   type PackKelpForestResult,
   packKelpForestInto,
+  wrapKelpAbsS,
 } from './placement.ts';
 
 /** Feature flag gating shallow-coast swaying giant kelp forests (`?flags=kelp-forest`). */
@@ -48,6 +49,8 @@ const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
+
+const KF_TIME_WRAP_S = 8192;
 
 const KF_F32_ALIASES = 'alias kff16 = f32;\nalias kfvec3 = vec3<f32>;\nalias kfvec4 = vec4<f32>;';
 const KF_F16_ALIASES =
@@ -122,7 +125,13 @@ export class KelpForestPass implements RenderPass {
   readonly #packResult: PackKelpForestResult = { count: 0, cacheHit: false, probes: 0 };
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(KELP_FOREST_UNIFORM_FLOATS);
+  readonly #uploadedUniforms = new Float32Array(KELP_FOREST_UNIFORM_FLOATS);
+  #uploadedUniformsValid = false;
   readonly #storage = new Float32Array(KELP_FOREST_MAX_CLUSTERS * KELP_FOREST_INSTANCE_FLOATS);
+  readonly #uploadedStorage = new Float32Array(
+    KELP_FOREST_MAX_CLUSTERS * KELP_FOREST_INSTANCE_FLOATS,
+  );
+  #uploadedStorageCount = -1;
   readonly #stats: KelpForestPassStats = {
     visibleCount: 0,
     drawCalls: 0,
@@ -131,6 +140,7 @@ export class KelpForestPass implements RenderPass {
     usedF16: false,
     cacheHit: false,
     probesThisFrame: 0,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -216,11 +226,14 @@ export class KelpForestPass implements RenderPass {
     this.#usedF16 = false;
     this.lastUsedF16 = false;
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
+    this.#uploadedUniformsValid = false;
+    this.#uploadedStorageCount = -1;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = deviceHasShaderF16(device);
+      const wantsF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'kelp-forest.bgl',
         entries: [
@@ -245,46 +258,66 @@ export class KelpForestPass implements RenderPass {
         label: 'kelp-forest.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: useF16 ? 'kelp-forest.shader-f16' : 'kelp-forest.shader',
-        code: buildKelpForestShaderWgsl(useF16),
-      });
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'kelp-forest.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
+      const buildPipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'kelp-forest.shader-f16' : 'kelp-forest.shader',
+          code: useF16 ? KELP_FOREST_SHADER_F16_WGSL : KELP_FOREST_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: useF16 ? 'kelp-forest.pipeline-f16' : 'kelp-forest.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          return device.createRenderPipelineAsync(pipelineDesc).catch((err) => {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(pipelineDesc);
+            }
+            throw err;
+          });
+        }
+        return device.createRenderPipeline(pipelineDesc);
       };
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+
+      let useF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await buildPipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || token !== this.#initToken) {
+          if (token !== this.#initToken) return;
+          throw err;
+        }
+        useF16 = false;
+        pipeline = await buildPipeline(false);
+      }
 
       uniformBuffer = device.createBuffer({
         label: 'kelp-forest.uniforms',
@@ -403,16 +436,32 @@ export class KelpForestPass implements RenderPass {
       sunVis = this.#sunVisOverride;
       skyLight = this.#skyLightOverride;
     } else {
-      const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-      lightAtInto(ring, absS(ctx.view), ctx.view.u, safeViewTime, this.#lightSample);
+      const safeViewTime = this.#reducedMotion
+        ? 0
+        : Number.isFinite(ctx.view.timeS)
+          ? ctx.view.timeS
+          : 0;
+      const wrappedAbsS = wrapKelpAbsS(ctx.view, ring.circumferenceM);
+      const safeU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+      lightAtInto(
+        ring,
+        Number.isFinite(wrappedAbsS) ? wrappedAbsS : 0,
+        safeU,
+        safeViewTime,
+        this.#lightSample,
+      );
       sunVis =
         this.#sunVisOverride !== null
           ? this.#sunVisOverride
-          : clamp(this.#lightSample.sunVisible, 0, 1);
+          : Number.isFinite(this.#lightSample.sunVisible)
+            ? clamp(this.#lightSample.sunVisible, 0, 1)
+            : 0.85;
       skyLight =
         this.#skyLightOverride !== null
           ? this.#skyLightOverride
-          : clamp(this.#lightSample.skyLight, 0, 1);
+          : Number.isFinite(this.#lightSample.skyLight)
+            ? clamp(this.#lightSample.skyLight, 0, 1)
+            : 0.85;
     }
 
     const starRgb = ring.star?.colorRGB;
@@ -421,7 +470,11 @@ export class KelpForestPass implements RenderPass {
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.6, 1.4) : 1;
 
     const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    const animTimeS = this.#reducedMotion ? 0 : rawTimeS;
+    let animTimeS = 0;
+    if (!this.#reducedMotion && rawTimeS !== 0) {
+      const wrapped = floorMod(rawTimeS, KF_TIME_WRAP_S);
+      animTimeS = wrapped === 0 ? KF_TIME_WRAP_S : wrapped;
+    }
 
     const u = this.#uniforms;
     // params: animTimeS, sunIntensity, ambientIntensity, reserved
@@ -445,14 +498,47 @@ export class KelpForestPass implements RenderPass {
     u[14] = 0.34;
     u[15] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      storageBuf,
-      0,
-      this.#storage.buffer,
-      this.#storage.byteOffset,
-      visible * KELP_FOREST_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#uploadedUniformsValid;
+    if (!uniformsDirty) {
+      for (let i = 0; i < KELP_FOREST_UNIFORM_FLOATS; i++) {
+        if (u[i] !== this.#uploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      this.#uploadedUniforms.set(u);
+      this.#uploadedUniformsValid = true;
+      uploadedBytes += KELP_FOREST_UNIFORM_BYTES;
+    }
+
+    const floatCount = visible * KELP_FOREST_INSTANCE_FLOATS;
+    let storageDirty = this.#uploadedStorageCount !== visible;
+    if (!storageDirty) {
+      for (let i = 0; i < floatCount; i++) {
+        if (this.#storage[i] !== this.#uploadedStorage[i]) {
+          storageDirty = true;
+          break;
+        }
+      }
+    }
+    if (storageDirty) {
+      const storageBytes = visible * KELP_FOREST_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuf,
+        0,
+        this.#storage.buffer,
+        this.#storage.byteOffset,
+        storageBytes,
+      );
+      this.#uploadedStorage.set(this.#storage.subarray(0, floatCount));
+      this.#uploadedStorageCount = visible;
+      uploadedBytes += storageBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -524,6 +610,8 @@ export class KelpForestPass implements RenderPass {
     this.#ring = null;
     this.#usedF16 = false;
     this.lastUsedF16 = false;
+    this.#uploadedUniformsValid = false;
+    this.#uploadedStorageCount = -1;
     this.#stats.visibleCount = 0;
     this.#stats.drawCalls = 0;
     this.#stats.lastCoalesced = false;
@@ -531,6 +619,7 @@ export class KelpForestPass implements RenderPass {
     this.#stats.usedF16 = false;
     this.#stats.cacheHit = false;
     this.#stats.probesThisFrame = 0;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: KelpForestSkipReason): void {
@@ -540,6 +629,7 @@ export class KelpForestPass implements RenderPass {
     this.#stats.lastSkipReason = reason;
     this.#stats.cacheHit = false;
     this.#stats.probesThisFrame = 0;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
