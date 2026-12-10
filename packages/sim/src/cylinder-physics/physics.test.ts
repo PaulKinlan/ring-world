@@ -5,6 +5,7 @@ import {
   axialMicrogravityState,
   CYLINDER_G0_MPS2,
   coriolisAcceleration,
+  coriolisAccelerationInto,
   cylinderAngularVelocityRadS,
   cylinderRimSpeedMps,
   DEFAULT_CORIOLIS_COMFORT_SCALE,
@@ -212,5 +213,54 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
     );
     expect(Number.isFinite(sink)).toBe(true);
     expect(usPerEval).toBeLessThan(10); // real budget < 1 us/eval
+  });
+
+  it('guards nullish/array specs, nullish vel/out/options, and float64 overflow on extreme radius/gravity/velocity/tiny spinMps', () => {
+    expect(isClosedCylinderPhysics(null)).toBe(false);
+    expect(
+      isClosedCylinderPhysics([] as unknown as Parameters<typeof isClosedCylinderPhysics>[0]),
+    ).toBe(false);
+
+    const island = ringSpecFromName('island-overflow', cylinderPresets.islandThree).spec;
+
+    // Nullish vel / options / out never throw.
+    expect(
+      coriolisAcceleration(island, null as unknown as { vs: number; vu: number; vh: number }),
+    ).toEqual({
+      as: 0,
+      au: 0,
+      ah: 0,
+    });
+    const scratch = { as: 99, au: 99, ah: 99 };
+    coriolisAccelerationInto(island, { vs: 20, vu: 5, vh: 10 }, scratch, { comfortScale: 0.5 });
+    expect(scratch).toEqual(
+      coriolisAcceleration(island, { vs: 20, vu: 5, vh: 10 }, { comfortScale: 0.5 }),
+    );
+    expect(() =>
+      coriolisAccelerationInto(island, { vs: 10, vu: 0, vh: 5 }, null as unknown as typeof scratch),
+    ).not.toThrow();
+
+    // Extreme radiusM = 1e308 and gravityG = 1e308 must stay finite (never Infinity/NaN).
+    const hugeCyl = { ends: 'caps' as const, radiusM: 1e308, gravityG: 1e308 };
+    expect(Number.isFinite(cylinderRimSpeedMps(hugeCyl))).toBe(true);
+    expect(cylinderRimSpeedMps(hugeCyl)).toBeGreaterThan(0);
+    expect(Number.isFinite(cylinderAngularVelocityRadS(hugeCyl))).toBe(true);
+    expect(Number.isFinite(effectiveGravityAt(hugeCyl, 0, 1e200))).toBe(true);
+
+    // Huge spinward/vertical speed must not overflow effectiveGravityAt or coriolisAcceleration to Infinity.
+    expect(Number.isFinite(effectiveGravityAt(island, 0, 1e200))).toBe(true);
+    const extremeCor = coriolisAcceleration(
+      island,
+      { vs: 1e308, vu: 0, vh: 1e308 },
+      { comfortScale: 1 },
+    );
+    expect(Number.isFinite(extremeCor.as)).toBe(true);
+    expect(Number.isFinite(extremeCor.ah)).toBe(true);
+
+    // Tiny spinMps = 1e-200 must not overflow weightShiftAt10Mps to Infinity.
+    const tinySpin = { ends: 'caps' as const, radiusM: 3260, gravityG: 1, spinMps: 1e-200 };
+    const micro = axialMicrogravityState(tinySpin, 0, null as unknown as { comfortScale?: number });
+    expect(Number.isFinite(micro.coriolisDeflectionHint.weightShiftAt10Mps)).toBe(true);
+    expect(Number.isFinite(micro.angularVelocityRadS)).toBe(true);
   });
 });
