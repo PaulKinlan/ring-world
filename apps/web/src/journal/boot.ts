@@ -5,10 +5,12 @@
 import { formatAddress } from '@arcward/address';
 import {
   deltaPosS,
+  floorMod,
   PROTOCOL_VERSION,
   type RingPos,
   type RingSpec,
   type SurveyResult,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -56,11 +58,100 @@ const PROVINCE_SAMPLE_STEP_M = 25;
 const SURVEY_DEDUP_TIME_S = 4;
 const SURVEY_DEDUP_DIST_M = 20;
 const LANDMARK_DEDUP_DIST_M = 15;
+const DEFAULT_JOURNAL_ORIGIN = 'https://arcward.app';
+
+function normZero(n: number): number {
+  return !Number.isFinite(n) || n === 0 ? 0 : n;
+}
+
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
+
+/** Validates an `http:` / `https:` origin string without ASCII/C1 control characters. */
+export function parseSafeJournalOrigin(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_JOURNAL_ORIGIN;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 256) return DEFAULT_JOURNAL_ORIGIN;
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) return DEFAULT_JOURNAL_ORIGIN;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return DEFAULT_JOURNAL_ORIGIN;
+    if (!parsed.origin || parsed.origin === 'null') return DEFAULT_JOURNAL_ORIGIN;
+    return parsed.origin;
+  } catch {
+    return DEFAULT_JOURNAL_ORIGIN;
+  }
+}
+
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapFieldJournalAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
+}
+
+/** Overflow-safe shortest signed `s` delta across a ring (finite at `ts0 = 1e305`, `s = 1e308`). */
+export function safeFieldJournalDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !from ||
+    typeof from !== 'object' ||
+    Array.isArray(from) ||
+    !to ||
+    typeof to !== 'object' ||
+    Array.isArray(to) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return 0;
+  }
+  if (
+    Number.isFinite(from.ts0) &&
+    Number.isFinite(to.ts0) &&
+    Number.isFinite(from.s) &&
+    Number.isFinite(to.s) &&
+    Math.abs(from.ts0) <= 1e11 &&
+    Math.abs(to.ts0) <= 1e11 &&
+    Math.abs(from.s) <= circM * 4 &&
+    Math.abs(to.s) <= circM * 4
+  ) {
+    const fast = deltaPosS(from, to, circM);
+    if (Number.isFinite(fast)) return normZero(fast);
+  }
+  const a = wrapFieldJournalAbsS(from, circM);
+  const b = wrapFieldJournalAbsS(to, circM);
+  let d = floorMod(b - a, circM);
+  if (d > circM * 0.5) d -= circM;
+  return normZero(d);
+}
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos !== null &&
     pos !== undefined &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -72,8 +163,26 @@ function isFiniteLook(
   look: readonly [number, number] | null | undefined,
 ): look is readonly [number, number] {
   return (
-    look !== null && look !== undefined && Number.isFinite(look[0]) && Number.isFinite(look[1])
+    Array.isArray(look) && look.length >= 2 && Number.isFinite(look[0]) && Number.isFinite(look[1])
   );
+}
+
+function safeObsEvent(name: string, fields: Record<string, unknown>): void {
+  try {
+    obs.event(name, fields);
+  } catch {
+    // Isolate telemetry failures.
+  }
+}
+
+function safeRingKeyStr(spec: RingSpec | undefined): string {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
+  try {
+    const k = ringKey(spec);
+    return typeof k === 'string' ? k : '';
+  } catch {
+    return '';
+  }
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -113,27 +222,32 @@ export function shouldIgnoreJournalHotkey(
   ) {
     return true;
   }
-  let pathTarget: EventTarget | null | undefined = null;
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] as EventTarget | null | undefined)) return true;
+        }
+      }
     } catch {
-      pathTarget = null;
+      // Ignore restricted composedPath() throws.
     }
   }
-  if (isEditableKeyTarget(pathTarget) || isEditableKeyTarget(e.target)) return true;
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget((doc as Document | undefined)?.activeElement ?? null)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  if ((doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')) {
-    return true;
-  }
-  if (typeof doc?.querySelector === 'function') {
-    try {
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+    const fullDoc = doc as Document | undefined;
+    if (fullDoc?.documentElement?.classList?.contains('aw-clean')) return true;
+    if (fullDoc?.body?.classList?.contains('aw-clean')) return true;
+    if (typeof doc?.querySelector === 'function') {
       if (doc.querySelector('[aria-modal="true"]:not([hidden])')) return true;
       if (doc.querySelector('.aw-ui.aw-clean')) return true;
-    } catch {
-      // Ignore querySelector errors on stub documents.
+      if (doc.querySelector('.aw-clean')) return true;
     }
+  } catch {
+    // Ignore querySelector errors on stub documents.
   }
   return false;
 }
@@ -147,7 +261,7 @@ function horizontalDist(a: RingPos, b: RingPos, circumferenceM: number): number 
   ) {
     return Number.POSITIVE_INFINITY;
   }
-  const ds = deltaPosS(a, b, circumferenceM);
+  const ds = safeFieldJournalDeltaS(a, b, circumferenceM);
   const du = b.u - a.u;
   return Math.hypot(ds, du);
 }
@@ -213,18 +327,22 @@ export function attachFieldJournal(
   app: App,
   opts: AttachFieldJournalOptions = {},
 ): FieldJournalController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const ownsStore = opts.store === undefined;
-  const origin = opts.origin ?? win?.location?.origin ?? 'https://arcward.app';
-  const copyText = opts.copyText ?? defaultCopyText;
+  const safeOpts: AttachFieldJournalOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const ownsStore = safeOpts.store === undefined;
+  const origin = parseSafeJournalOrigin(safeOpts.origin ?? win?.location?.origin);
+  const copyText = typeof safeOpts.copyText === 'function' ? safeOpts.copyText : defaultCopyText;
+  const provinceIdAt =
+    typeof safeOpts.provinceIdAt === 'function' ? safeOpts.provinceIdAt : undefined;
 
   let stopped = false;
   let loadGen = 0;
-  let store: FieldJournalStore | null = opts.store ?? null;
+  let store: FieldJournalStore | null = safeOpts.store ?? null;
   const storePromise: Promise<FieldJournalStore | null> =
-    opts.store !== undefined
-      ? Promise.resolve(opts.store)
+    safeOpts.store !== undefined
+      ? Promise.resolve(safeOpts.store)
       : createFieldJournalStore().then(
           (created) => {
             if (stopped) {
@@ -237,11 +355,11 @@ export function attachFieldJournal(
           () => null,
         );
 
-  let activeSpec: RingSpec | undefined = app.spec;
-  let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
+  let activeSpec: RingSpec | undefined = app?.spec;
+  let activeRingKey = safeRingKeyStr(activeSpec);
   let log = new FieldJournalLog(activeRingKey, activeSpec?.circumferenceM);
   let resolveProvince: (pos: RingPos) => number = activeSpec
-    ? buildProvinceResolver(activeSpec, opts.provinceIdAt)
+    ? buildProvinceResolver(activeSpec, provinceIdAt)
     : () => -1;
 
   let lastPose: { pos: RingPos; look: readonly [number, number] } | null = null;
@@ -426,7 +544,7 @@ export function attachFieldJournal(
           pinned: false,
         });
       }
-      obs.event('journal.entry.add', { kind: 'province', provinceId });
+      safeObsEvent('journal.entry.add', { kind: 'province', provinceId });
       schedulePersist();
       return true;
     }
@@ -435,11 +553,11 @@ export function attachFieldJournal(
 
   const loadRing = async (spec: RingSpec): Promise<void> => {
     const gen = ++loadGen;
-    const key = ringKey(spec);
+    const key = safeRingKeyStr(spec);
     activeSpec = spec;
     activeRingKey = key;
     log = new FieldJournalLog(key, spec.circumferenceM);
-    resolveProvince = buildProvinceResolver(spec, opts.provinceIdAt);
+    resolveProvince = buildProvinceResolver(spec, provinceIdAt);
     lastOdometerPos = null;
     lastProvinceSamplePos = null;
     lastSurveyTimeS = -1_000;
@@ -465,7 +583,7 @@ export function attachFieldJournal(
       if (snap) {
         imported = log.importSnapshot(snap);
         if (!imported) {
-          obs.event('journal.snapshot.rejected', { ringKey: key });
+          safeObsEvent('journal.snapshot.rejected', { ringKey: key });
         }
       }
     }
@@ -510,7 +628,7 @@ export function attachFieldJournal(
       Number.isFinite(activeSpec.circumferenceM) &&
       activeSpec.circumferenceM > 0
     ) {
-      const ds = deltaPosS(lastOdometerPos, msg.pos, activeSpec.circumferenceM);
+      const ds = safeFieldJournalDeltaS(lastOdometerPos, msg.pos, activeSpec.circumferenceM);
       const du = msg.pos.u - lastOdometerPos.u;
       const dh = msg.pos.h - lastOdometerPos.h;
       const stepM = Math.hypot(ds, du, dh);
@@ -562,7 +680,7 @@ export function attachFieldJournal(
       pinned: false,
     });
     if (out.ok) {
-      obs.event('journal.entry.add', { kind: 'survey' });
+      safeObsEvent('journal.entry.add', { kind: 'survey' });
       schedulePersist();
       publish();
     }
@@ -594,7 +712,7 @@ export function attachFieldJournal(
       pinned: false,
     });
     if (out.ok) {
-      obs.event('journal.entry.add', { kind: 'landmark' });
+      safeObsEvent('journal.entry.add', { kind: 'landmark' });
       schedulePersist();
       publish();
     }
@@ -610,8 +728,9 @@ export function attachFieldJournal(
     if (stopped) return;
     const detail = (ev as CustomEvent<FieldJournalActionDetail | undefined>).detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const action = ownProp(detail, 'action');
 
-    if (detail.action === 'clear-status') {
+    if (action === 'clear-status') {
       lastStatus = null;
       publish();
       return;
@@ -624,8 +743,8 @@ export function attachFieldJournal(
       return;
     }
 
-    if (detail.action === 'log-entry') {
-      const rawKind: unknown = detail.kind;
+    if (action === 'log-entry') {
+      const rawKind: unknown = ownProp(detail, 'kind');
       if (!isValidJournalEntryKind(rawKind) || rawKind === 'province') {
         lastStatus = { kind: 'error', text: 'Choose a valid journal entry kind.' };
         publish();
@@ -637,13 +756,14 @@ export function attachFieldJournal(
         publish();
         return;
       }
-      const cleanTags = sanitizeJournalTags(detail.tags);
-      const cleanGlyph: JournalBuilderGlyph | null = isValidJournalBuilderGlyph(detail.glyph)
-        ? detail.glyph
+      const cleanTags = sanitizeJournalTags(ownProp(detail, 'tags'));
+      const rawGlyph = ownProp(detail, 'glyph');
+      const cleanGlyph: JournalBuilderGlyph | null = isValidJournalBuilderGlyph(rawGlyph)
+        ? rawGlyph
         : null;
       const sec = sectorOf(spec, pose.pos);
       const out = recordWithEarlyBuffer({
-        kind: detail.kind,
+        kind: rawKind,
         pos: pose.pos,
         yawRad: pose.look[0],
         pitchRad: pose.look[1],
@@ -654,7 +774,7 @@ export function attachFieldJournal(
         tags: cleanTags,
         glyph: cleanGlyph,
         simTimeS: lastSimTimeS,
-        pinned: Boolean(detail.pinned),
+        pinned: Boolean(ownProp(detail, 'pinned')),
       });
       if (!out.ok) {
         lastStatus = {
@@ -667,8 +787,8 @@ export function attachFieldJournal(
         publish();
         return;
       }
-      obs.event('journal.entry.add', {
-        kind: detail.kind,
+      safeObsEvent('journal.entry.add', {
+        kind: rawKind,
         hasGlyph: cleanGlyph !== null,
       });
       schedulePersist();
@@ -677,8 +797,11 @@ export function attachFieldJournal(
       return;
     }
 
-    if (detail.action === 'toggle-pin') {
-      const updated = log.togglePinned(detail.id);
+    const rawId = ownProp(detail, 'id');
+    if (typeof rawId !== 'string' || rawId.length === 0) return;
+
+    if (action === 'toggle-pin') {
+      const updated = log.togglePinned(rawId);
       if (!updated) return;
       schedulePersist();
       lastStatus = {
@@ -689,20 +812,20 @@ export function attachFieldJournal(
       return;
     }
 
-    if (detail.action === 'remove') {
-      const removed = log.removeEntry(detail.id);
+    if (action === 'remove') {
+      const removed = log.removeEntry(rawId);
       if (!removed) return;
-      obs.event('journal.entry.remove', { id: detail.id });
+      safeObsEvent('journal.entry.remove', { id: rawId });
       schedulePersist();
       lastStatus = { kind: 'info', text: 'Entry removed.' };
       publish();
       return;
     }
 
-    const target = log.get(detail.id);
+    const target = log.get(rawId);
     if (!target) return;
 
-    if (detail.action === 'jump') {
+    if (action === 'jump') {
       safeCall(() =>
         app.sim?.send({
           v: PROTOCOL_VERSION,
@@ -723,7 +846,7 @@ export function attachFieldJournal(
       return;
     }
 
-    if (detail.action === 'copy-link') {
+    if (action === 'copy-link') {
       const path = formatEntryAddress(
         spec,
         target.pos,
@@ -764,9 +887,9 @@ export function attachFieldJournal(
     publish({ openDialog: true });
   };
 
-  doc?.addEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction);
-  doc?.addEventListener(FIELD_JOURNAL_READY_EVENT, onReady);
-  win?.addEventListener('keydown', onKeyDown);
+  safeCall(() => doc?.addEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
+  safeCall(() => doc?.addEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
+  safeCall(() => win?.addEventListener('keydown', onKeyDown));
 
   if (activeSpec) {
     void loadRing(activeSpec);

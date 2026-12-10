@@ -7,6 +7,14 @@ const OPFS_DIR = 'arcward-field-journal';
 const IDB_NAME = 'arcward-field-journal-v1';
 const IDB_STORE = 'journals';
 const DEFAULT_DEBOUNCE_MS = 5_000;
+export const MAX_JOURNAL_DEBOUNCE_MS = 3_600_000;
+export const MAX_JOURNAL_SNAPSHOT_BYTES = 2 * 1024 * 1024;
+export const MAX_JOURNAL_RING_KEY_CHARS = 256;
+
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
 
 export type JournalStorageBackend = 'opfs' | 'idb' | 'memory';
 
@@ -42,12 +50,15 @@ function isNotFoundError(err: unknown): boolean {
 }
 
 function parseSnapshotText(raw: string, expectedRingKey: RingKey): FieldJournalSnapshot | null {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > MAX_JOURNAL_SNAPSHOT_BYTES) {
+    return null;
+  }
   try {
-    const parsed = JSON.parse(raw) as Partial<FieldJournalSnapshot>;
+    const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    if (parsed.version !== FIELD_JOURNAL_SNAPSHOT_VERSION) return null;
-    if (parsed.ringKey !== expectedRingKey) return null;
-    if (!Array.isArray(parsed.entries)) return null;
+    if (ownProp(parsed, 'version') !== FIELD_JOURNAL_SNAPSHOT_VERSION) return null;
+    if (ownProp(parsed, 'ringKey') !== expectedRingKey) return null;
+    if (!Array.isArray(ownProp(parsed, 'entries'))) return null;
     return parsed as FieldJournalSnapshot;
   } catch {
     return null;
@@ -72,8 +83,16 @@ async function resolveOpfsDir(
 }
 
 function openIdb(name: string): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (typeof indexedDB === 'undefined' || typeof indexedDB?.open !== 'function') {
+    return Promise.resolve(null);
+  }
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(db);
+    };
     try {
       const req = indexedDB.open(name, 1);
       req.onupgradeneeded = () => {
@@ -82,37 +101,52 @@ function openIdb(name: string): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => finish(req.result);
+      req.onerror = () => finish(null);
+      req.onblocked = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
 
 function idbGet(db: IDBDatabase, key: string): Promise<string | null> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
     try {
       const tx = db.transaction(IDB_STORE, 'readonly');
       const req = tx.objectStore(IDB_STORE).get(key);
-      req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => finish(typeof req.result === 'string' ? req.result : null);
+      req.onerror = () => finish(null);
+      tx.onerror = () => finish(null);
+      tx.onabort = () => finish(null);
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
 
 function idbPut(db: IDBDatabase, key: string, value: string): Promise<boolean> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
     try {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).put(value, key);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-      tx.onabort = () => resolve(false);
+      tx.oncomplete = () => finish(true);
+      tx.onerror = () => finish(false);
+      tx.onabort = () => finish(false);
     } catch {
-      resolve(false);
+      finish(false);
     }
   });
 }
@@ -120,22 +154,30 @@ function idbPut(db: IDBDatabase, key: string, value: string): Promise<boolean> {
 export async function createFieldJournalStore(
   opts: FieldJournalStoreOptions = {},
 ): Promise<FieldJournalStore> {
+  const safeOpts: FieldJournalStoreOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const debounceMs =
-    opts.debounceMs !== undefined && Number.isFinite(opts.debounceMs) && opts.debounceMs >= 0
-      ? opts.debounceMs
+    safeOpts.debounceMs !== undefined &&
+    Number.isFinite(safeOpts.debounceMs) &&
+    safeOpts.debounceMs >= 0
+      ? Math.min(MAX_JOURNAL_DEBOUNCE_MS, safeOpts.debounceMs)
       : DEFAULT_DEBOUNCE_MS;
   const mem = new Map<string, string>();
   let opfsDir: FileSystemDirectoryHandle | null = null;
   let idb: IDBDatabase | null = null;
   let backend: JournalStorageBackend = 'memory';
 
-  if (opts.forceBackend !== 'memory') {
-    if (opts.forceBackend === undefined || opts.forceBackend === 'opfs') {
-      opfsDir = await resolveOpfsDir(opts.opfsRoot);
+  if (safeOpts.forceBackend !== 'memory') {
+    if (safeOpts.forceBackend === undefined || safeOpts.forceBackend === 'opfs') {
+      opfsDir = await resolveOpfsDir(safeOpts.opfsRoot);
       if (opfsDir) backend = 'opfs';
     }
-    if (!opfsDir && (opts.forceBackend === undefined || opts.forceBackend === 'idb')) {
-      idb = await openIdb(opts.idbName ?? IDB_NAME);
+    if (!opfsDir && (safeOpts.forceBackend === undefined || safeOpts.forceBackend === 'idb')) {
+      const name =
+        typeof safeOpts.idbName === 'string' && safeOpts.idbName.length > 0
+          ? safeOpts.idbName
+          : IDB_NAME;
+      idb = await openIdb(name);
       if (idb) backend = 'idb';
     }
   }
@@ -241,8 +283,12 @@ export async function createFieldJournalStore(
   const onPageHide = (): void => {
     void flush();
   };
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('pagehide', onPageHide);
+  try {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', onPageHide);
+    }
+  } catch {
+    // Isolate partial window mocks.
   }
 
   return {
@@ -250,7 +296,13 @@ export async function createFieldJournalStore(
       return backend;
     },
     async load(ringKey: RingKey): Promise<FieldJournalSnapshot | null> {
-      if (typeof ringKey !== 'string' || ringKey.length === 0) return null;
+      if (
+        typeof ringKey !== 'string' ||
+        ringKey.length === 0 ||
+        ringKey.length > MAX_JOURNAL_RING_KEY_CHARS
+      ) {
+        return null;
+      }
       const raw = await readRaw(ringKey);
       if (!raw) return null;
       return parseSnapshotText(raw, ringKey);
@@ -260,6 +312,7 @@ export async function createFieldJournalStore(
         disposed ||
         typeof ringKey !== 'string' ||
         ringKey.length === 0 ||
+        ringKey.length > MAX_JOURNAL_RING_KEY_CHARS ||
         !snapshot ||
         typeof snapshot !== 'object' ||
         Array.isArray(snapshot)
@@ -268,7 +321,9 @@ export async function createFieldJournalStore(
       }
       try {
         const serialized = JSON.stringify(snapshot);
-        if (typeof serialized !== 'string') return false;
+        if (typeof serialized !== 'string' || serialized.length > MAX_JOURNAL_SNAPSHOT_BYTES) {
+          return false;
+        }
         return await writeRaw(ringKey, serialized);
       } catch {
         return false;
@@ -279,6 +334,7 @@ export async function createFieldJournalStore(
         disposed ||
         typeof ringKey !== 'string' ||
         ringKey.length === 0 ||
+        ringKey.length > MAX_JOURNAL_RING_KEY_CHARS ||
         typeof getSnapshot !== 'function'
       ) {
         return;
@@ -289,6 +345,7 @@ export async function createFieldJournalStore(
         timer = null;
         void flush();
       }, debounceMs);
+      (timer as unknown as { unref?: () => void }).unref?.();
     },
     flush,
     dispose(): void {
@@ -299,8 +356,12 @@ export async function createFieldJournalStore(
         timer = null;
       }
       pending.clear();
-      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('pagehide', onPageHide);
+      try {
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('pagehide', onPageHide);
+        }
+      } catch {
+        // Isolate partial window mocks.
       }
       if (idb) {
         try {

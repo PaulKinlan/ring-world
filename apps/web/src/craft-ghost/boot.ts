@@ -29,19 +29,17 @@ export interface CraftGhostController {
 }
 
 const STYLE_ID = 'aw-craft-ghost-styles';
+const styleRefCount = new WeakMap<Document, number>();
 
-function ensureStyles(doc: Document): HTMLStyleElement | null {
-  const existing = doc.getElementById(STYLE_ID);
-  if (existing) return existing as HTMLStyleElement;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const CRAFT_GHOST_CSS = `
 .aw-cg-pill {
   position: fixed;
   top: 98px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 15;
+  max-width: calc(100dvw - 16px);
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -69,8 +67,16 @@ function ensureStyles(doc: Document): HTMLStyleElement | null {
   outline-offset: 2px;
 }
 html.aw-clean .aw-cg-pill,
+body.aw-clean .aw-cg-pill,
+.aw-clean .aw-cg-pill,
+.aw-ui.aw-clean .aw-cg-pill,
 body:has(.aw-ui.aw-clean) .aw-cg-pill {
   display: none;
+}
+@media (max-width: 680px) {
+  .aw-cg-btn {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-cg-pill {
@@ -79,11 +85,15 @@ body:has(.aw-ui.aw-clean) .aw-cg-pill {
 }
 @media (forced-colors: active) {
   .aw-cg-pill {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
-  .aw-cg-btn {
+  .aw-cg-btn,
+  .aw-cg-btn:hover,
+  .aw-cg-btn:focus-visible {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -93,15 +103,42 @@ body:has(.aw-ui.aw-clean) .aw-cg-pill {
   }
 }
 `;
-  (doc.head ?? doc.documentElement)?.appendChild(style);
-  return style;
+
+function acquireStyles(doc: Document): () => void {
+  const prev = styleRefCount.get(doc) ?? 0;
+  styleRefCount.set(doc, prev + 1);
+  if (!doc.getElementById?.(STYLE_ID)) {
+    const style = doc.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = CRAFT_GHOST_CSS;
+    (doc.head ?? doc.documentElement)?.appendChild(style);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = Math.max(0, (styleRefCount.get(doc) ?? 1) - 1);
+    if (next === 0) {
+      styleRefCount.delete(doc);
+      try {
+        doc.getElementById?.(STYLE_ID)?.remove();
+      } catch {
+        // Ignore detached DOM errors.
+      }
+    } else {
+      styleRefCount.set(doc, next);
+    }
+  };
 }
 
 export function isCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   try {
-    return doc.querySelector?.('.aw-ui.aw-clean') != null;
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+    return (
+      doc.querySelector?.('.aw-ui.aw-clean') != null || doc.querySelector?.('.aw-clean') != null
+    );
   } catch {
     return false;
   }
@@ -111,6 +148,7 @@ export function shouldIgnoreGhostKeyEvent(
   e: KeyboardEvent,
   doc: Document | null | undefined,
 ): boolean {
+  if (!e || typeof e !== 'object') return true;
   if (e.isComposing || e.keyCode === 229) return true;
   if (isCleanViewActive(doc)) return true;
   if (doc) {
@@ -121,11 +159,19 @@ export function shouldIgnoreGhostKeyEvent(
       // Ignore partial stub querySelector errors.
     }
   }
-  const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i])) return true;
+        }
+      }
+    } catch {
+      // Ignore restricted composedPath() throws.
+    }
   }
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget(doc?.activeElement)) return true;
   return false;
 }
@@ -141,10 +187,34 @@ export function attachCraftGhost(
   app: App,
   opts: AttachCraftGhostOptions = {},
 ): CraftGhostController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachCraftGhostOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: CraftGhostSender | null =
-    opts.renderSender ?? (opts.renderPort ? createCraftGhostSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createCraftGhostSender(safeOpts.renderPort) : null);
+
+  if (!doc || typeof doc.createElement !== 'function') {
+    let dormantMode: CraftGhostMode = 'off';
+    return {
+      get mode() {
+        return dormantMode;
+      },
+      cycleMode() {
+        dormantMode = 'off';
+        return dormantMode;
+      },
+      stop() {
+        try {
+          sender?.clear();
+          sender?.close();
+        } catch {
+          // Ignore sender teardown errors.
+        }
+      },
+    };
+  }
 
   let stopped = false;
   let activeSpec: RingSpec | null = null;
@@ -161,7 +231,15 @@ export function attachCraftGhost(
   let reducedMotion = false;
   let lastHudMs = -1000;
 
-  const styleEl = ensureStyles(doc);
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc.hidden);
+    } catch {
+      return false;
+    }
+  };
+
+  const releaseStyles = acquireStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-cg-pill';
 
@@ -199,10 +277,24 @@ export function attachCraftGhost(
   };
 
   const setupRing = (spec: RingSpec): void => {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return;
     activeSpec = spec;
-    activeKey = ringKey(spec);
-    cachedCtx = sharedMainRingContext(spec);
-    const view = app.readCurrentView?.();
+    try {
+      activeKey = ringKey(spec);
+    } catch {
+      activeKey = '';
+    }
+    try {
+      cachedCtx = sharedMainRingContext(spec);
+    } catch {
+      cachedCtx = null;
+    }
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | undefined;
+    try {
+      view = app?.readCurrentView?.();
+    } catch {
+      view = undefined;
+    }
     const origin: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 40 };
     const ctx = cachedCtx;
     championGhost = synthesizeChampionGhost(
@@ -227,10 +319,14 @@ export function attachCraftGhost(
     if (finished.samples.length >= 2) {
       pbGhost = finished;
       savePbGhost(finished);
-      obs.event('craft.ghost.pb_saved', {
-        samples: finished.samples.length,
-        durationMs: finished.durationMs,
-      });
+      try {
+        obs.event('craft.ghost.pb_saved', {
+          samples: finished.samples.length,
+          durationMs: finished.durationMs,
+        });
+      } catch {
+        // Isolate telemetry failures.
+      }
     }
   };
 
@@ -242,14 +338,22 @@ export function attachCraftGhost(
       if (activeSpec && activeKey) {
         recorder = new GhostRecorder(activeKey, activeSpec.circumferenceM);
       }
-      sender?.clear(activeKey || undefined);
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Isolate sender errors.
+      }
       renderHud('Recording 10 Hz flight...');
     } else if (mode === 'record') {
       finishRecordingIfActive();
       mode = pbGhost ? 'pb' : 'off';
       playbackAnchorMs = null;
       if (mode === 'off') {
-        sender?.clear(activeKey || undefined);
+        try {
+          sender?.clear(activeKey || undefined);
+        } catch {
+          // Isolate sender errors.
+        }
         renderHud('Ghost off');
       } else {
         renderHud('Racing PB Ghost');
@@ -257,7 +361,11 @@ export function attachCraftGhost(
     } else if (mode === 'pb') {
       mode = 'off';
       playbackAnchorMs = null;
-      sender?.clear(activeKey || undefined);
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Isolate sender errors.
+      }
       renderHud('Ghost off');
     } else {
       mode = 'champion';
@@ -265,7 +373,11 @@ export function attachCraftGhost(
       renderHud('Racing Ring Champion');
     }
     updateButtonLabel();
-    obs.event('craft.ghost.mode', { mode });
+    try {
+      obs.event('craft.ghost.mode', { mode });
+    } catch {
+      // Isolate telemetry failures.
+    }
     return mode;
   };
 
@@ -281,7 +393,11 @@ export function attachCraftGhost(
     e.preventDefault();
     cycleMode();
   };
-  win?.addEventListener('keydown', onKeyDown);
+  try {
+    win?.addEventListener('keydown', onKeyDown);
+  } catch {
+    // Isolate window listener errors.
+  }
 
   if (typeof win?.matchMedia === 'function') {
     try {
@@ -292,21 +408,53 @@ export function attachCraftGhost(
     }
   }
   const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate sender errors.
+    }
   };
-  mql?.addEventListener?.('change', onReducedMotionChange);
+  try {
+    mql?.addEventListener?.('change', onReducedMotionChange);
+  } catch {
+    // Isolate matchMedia listener errors.
+  }
+
+  const cancelLoop = (): void => {
+    if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(rafId);
+      } catch {
+        // Ignore teardown errors.
+      }
+      rafId = null;
+    }
+  };
+
+  const scheduleLoop = (): void => {
+    if (stopped || isDocHidden() || rafId !== null) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(tick);
+    }
+  };
 
   const tick = (frameMs: number): void => {
-    if (stopped) return;
+    rafId = null;
+    if (stopped || isDocHidden()) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && mode !== 'off') {
-      const view = app.readCurrentView?.();
+      let view: ReturnType<NonNullable<App['readCurrentView']>> | undefined;
+      try {
+        view = app?.readCurrentView?.();
+      } catch {
+        view = undefined;
+      }
       const craft = readLatestCraftTelemetry(app);
       if (mode === 'record' && recorder && view?.pos) {
         recorder.record(nowMs, view.pos, {
-          yaw: view.look[0],
-          pitch: view.look[1],
+          yaw: view.look?.[0] ?? 0,
+          pitch: view.look?.[1] ?? 0,
           roll: craft?.rollRad ?? 0,
           speed: craft?.speedMps ?? 0,
           boostActive: craft?.boostActive ?? false,
@@ -322,10 +470,14 @@ export function attachCraftGhost(
           const elapsed = Math.max(0, nowMs - playbackAnchorMs);
           const sampled = sampleGhostAt(activeRecording, elapsed, activeSpec.circumferenceM);
           if (sampled) {
-            sender?.send(activeKey, toGhostRenderInput(sampled, mode), {
-              active: true,
-              reducedMotion,
-            });
+            try {
+              sender?.send(activeKey, toGhostRenderInput(sampled, mode), {
+                active: true,
+                reducedMotion,
+              });
+            } catch {
+              // Isolate sender errors.
+            }
             if (view?.pos && nowMs - lastHudMs >= 250) {
               lastHudMs = nowMs;
               const leadM = computeSplitLeadM(view.pos, sampled.pos, activeSpec.circumferenceM);
@@ -337,28 +489,42 @@ export function attachCraftGhost(
       }
     }
 
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
+    scheduleLoop();
   };
 
-  if (app.spec) {
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelLoop();
+    } else {
+      scheduleLoop();
+    }
+  };
+  try {
+    doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Isolate partial document mocks.
+  }
+
+  if (app?.spec) {
     setupRing(app.spec);
   } else {
     updateButtonLabel();
     renderHud('Waiting for ring...');
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) {
-      finishRecordingIfActive();
-      setupRing(next.spec);
-    }
-  });
-
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) {
+        finishRecordingIfActive();
+        setupRing(next.spec);
+      }
+    });
+  } catch {
+    unsubRing = undefined;
   }
+
+  scheduleLoop();
 
   return {
     get mode() {
@@ -369,30 +535,24 @@ export function attachCraftGhost(
       if (stopped) return;
       stopped = true;
       finishRecordingIfActive();
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      cancelLoop();
+      for (const cleanup of [
+        () => doc.removeEventListener?.('visibilitychange', onVisibilityChange),
+        () => unsubRing?.(),
+        () => win?.removeEventListener('keydown', onKeyDown),
+        () => mql?.removeEventListener?.('change', onReducedMotionChange),
+        () => host.removeEventListener('keydown', onHostKeyDown),
+        () => modeBtn.removeEventListener('click', onModeClick),
+        () => sender?.clear(activeKey || undefined),
+        () => sender?.close(),
+        () => host.remove(),
+        () => releaseStyles(),
+      ]) {
         try {
-          win.cancelAnimationFrame(rafId);
+          cleanup();
         } catch {
-          // Ignore teardown errors.
+          // Isolate teardown errors.
         }
-        rafId = null;
-      }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      try {
-        host.removeEventListener('keydown', onHostKeyDown);
-        modeBtn.removeEventListener('click', onModeClick);
-      } catch {
-        // Ignore teardown listener removal errors on partial stubs.
-      }
-      sender?.clear(activeKey || undefined);
-      sender?.close();
-      try {
-        host.remove();
-        styleEl?.remove();
-      } catch {
-        // Ignore detached DOM errors.
       }
       cachedCtx = null;
     },

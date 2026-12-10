@@ -1,7 +1,7 @@
 // Pure deterministic Expedition Loop progression state (`?flags=expedition-loop`, Lens 1 #3):
 // Unifies Survey -> Lore sighting -> Discoveries -> Traversal highlights (Glider/Suit/Flycycle/Ship
 // + optional Sandbox toggle) into one cohesive per-ring progress model with zero DOM dependencies.
-import { deltaPosS, type RingPos } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 
 export type ExpeditionStage = 'survey' | 'lore' | 'discover' | 'traverse' | 'mastered';
 
@@ -71,9 +71,78 @@ const MAX_SURVEY_KINDS = 16;
 const MAX_STEP_DELTA_M = 1_500;
 const SHIP_EXPLORE_DIST_M = 500;
 
+function normZero(n: number): number {
+  return !Number.isFinite(n) || n === 0 ? 0 : n;
+}
+
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
+
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapExpeditionAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
+}
+
+/** Overflow-safe shortest signed `s` delta across a ring (finite at `ts0 = 1e305`, `s = 1e308`). */
+export function safeExpeditionDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !from ||
+    typeof from !== 'object' ||
+    Array.isArray(from) ||
+    !to ||
+    typeof to !== 'object' ||
+    Array.isArray(to) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return 0;
+  }
+  if (
+    Number.isFinite(from.ts0) &&
+    Number.isFinite(to.ts0) &&
+    Number.isFinite(from.s) &&
+    Number.isFinite(to.s) &&
+    Math.abs(from.ts0) <= 1e11 &&
+    Math.abs(to.ts0) <= 1e11 &&
+    Math.abs(from.s) <= circM * 4 &&
+    Math.abs(to.s) <= circM * 4
+  ) {
+    const fast = deltaPosS(from, to, circM);
+    if (Number.isFinite(fast)) return normZero(fast);
+  }
+  const a = wrapExpeditionAbsS(from, circM);
+  const b = wrapExpeditionAbsS(to, circM);
+  let d = floorMod(b - a, circM);
+  if (d > circM * 0.5) d -= circM;
+  return normZero(d);
+}
+
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -83,12 +152,12 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
 
 function clampNonNegInt(v: unknown, max = 1_000_000): number {
   if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return 0;
-  return Math.min(max, Math.floor(v));
+  return normZero(Math.min(max, Math.floor(v)));
 }
 
 function clampNonNegFinite(v: unknown, max = 1e9): number {
   if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return 0;
-  return Math.min(max, v);
+  return normZero(Math.min(max, v));
 }
 
 function sanitizeLabel(raw: unknown, maxLen = 64): string | null {
@@ -96,7 +165,7 @@ function sanitizeLabel(raw: unknown, maxLen = 64): string | null {
   let out = '';
   for (let i = 0; i < raw.length && out.length < maxLen; i++) {
     const code = raw.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) out += raw[i];
+    if (code >= 0x20 && code !== 0x7f && (code < 0x80 || code > 0x9f)) out += raw[i];
   }
   const clean = out.trim();
   return clean.length > 0 ? clean : null;
@@ -113,8 +182,9 @@ export function createExpeditionState(
   ringKey: string,
   opts: { readonly sandboxUnlocked?: boolean; readonly collapsed?: boolean } = {},
 ): ExpeditionState {
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   return {
-    ringKey,
+    ringKey: typeof ringKey === 'string' ? ringKey : '',
     surveyCount: 0,
     surveyedKinds: [],
     lastSurveyLabel: null,
@@ -128,8 +198,8 @@ export function createExpeditionState(
     lastPos: null,
     gliderFlights: 0,
     activeTier: null,
-    sandboxUnlocked: Boolean(opts.sandboxUnlocked),
-    collapsed: Boolean(opts.collapsed),
+    sandboxUnlocked: Boolean(safeOpts.sandboxUnlocked),
+    collapsed: Boolean(safeOpts.collapsed),
   };
 }
 
@@ -153,28 +223,28 @@ export function serializeExpeditionState(state: ExpeditionState): SerializedExpe
 export function parseExpeditionState(ringKey: string, raw: unknown): ExpeditionState {
   const base = createExpeditionState(ringKey);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
-  const r = raw as Record<string, unknown>;
-  if (r.v !== 1) return base;
+  if (ownProp(raw, 'v') !== 1) return base;
 
   const kinds: string[] = [];
-  if (Array.isArray(r.surveyedKinds)) {
-    for (let i = 0; i < r.surveyedKinds.length && kinds.length < MAX_SURVEY_KINDS; i++) {
-      const clean = sanitizeLabel(r.surveyedKinds[i], 24);
+  const rawKinds = ownProp(raw, 'surveyedKinds');
+  if (Array.isArray(rawKinds)) {
+    for (let i = 0; i < rawKinds.length && kinds.length < MAX_SURVEY_KINDS; i++) {
+      const clean = sanitizeLabel(rawKinds[i], 24);
       if (clean && !kinds.includes(clean)) kinds.push(clean);
     }
   }
 
   return {
     ...base,
-    surveyCount: clampNonNegInt(r.surveyCount),
+    surveyCount: clampNonNegInt(ownProp(raw, 'surveyCount')),
     surveyedKinds: kinds,
-    loreSightings: clampNonNegInt(r.loreSightings),
-    artifactCount: clampNonNegInt(r.artifactCount),
-    discoveryCount: clampNonNegInt(r.discoveryCount),
-    visitedSectors: clampNonNegInt(r.visitedSectors),
-    travelM: clampNonNegFinite(r.travelM),
-    gliderFlights: clampNonNegInt(r.gliderFlights),
-    sandboxUnlocked: r.sandboxUnlocked === true,
+    loreSightings: clampNonNegInt(ownProp(raw, 'loreSightings')),
+    artifactCount: clampNonNegInt(ownProp(raw, 'artifactCount')),
+    discoveryCount: clampNonNegInt(ownProp(raw, 'discoveryCount')),
+    visitedSectors: clampNonNegInt(ownProp(raw, 'visitedSectors')),
+    travelM: clampNonNegFinite(ownProp(raw, 'travelM')),
+    gliderFlights: clampNonNegInt(ownProp(raw, 'gliderFlights')),
+    sandboxUnlocked: ownProp(raw, 'sandboxUnlocked') === true,
   };
 }
 
@@ -279,7 +349,7 @@ export function recordExpeditionView(
     return { ...state, lastPos: pos };
   }
   const circ = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 1e9;
-  const ds = deltaPosS(state.lastPos, pos, circ);
+  const ds = safeExpeditionDeltaS(state.lastPos, pos, circ);
   const du = pos.u - state.lastPos.u;
   if (!Number.isFinite(ds) || !Number.isFinite(du)) {
     return { ...state, lastPos: pos };
