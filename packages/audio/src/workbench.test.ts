@@ -25,6 +25,7 @@ const NON_ENGINE_DIRS = new Set([
   'excavation-bed',
   'habitat-acoustics',
   'maglev-transit',
+  'redwood-canopy',
   'shelter-hearth',
   'soaring-wind',
   'storm-audio',
