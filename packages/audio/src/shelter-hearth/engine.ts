@@ -20,6 +20,12 @@ import {
   type ShelterHearthTargets,
   sanitizeShelterHearthSample,
 } from './types.ts';
+import {
+  createShelterHearthWasmRuntime,
+  isShelterHearthWasmAvailable,
+  SHELTER_HEARTH_MAX_WASM_BLOCK,
+  type ShelterHearthWasmRuntime,
+} from './wasm/index.ts';
 
 const SILENT_ENV_EPS = 1e-6;
 const SMOOTH_TAU_S = 0.045;
@@ -80,7 +86,16 @@ export class ShelterHearthEngine {
   #emberCount = 0;
   #peakAbs = 0;
 
-  constructor(sampleRate: number, initialSample?: Readonly<ShelterHearthSampleInput>) {
+  readonly #forceTs: boolean;
+  readonly #wasm: ShelterHearthWasmRuntime | null;
+  #wasmMutated = false;
+  #tsMutated = false;
+
+  constructor(
+    sampleRate: number,
+    initialSample?: Readonly<ShelterHearthSampleInput>,
+    options?: { readonly forceTs?: boolean },
+  ) {
     this.#sr = safeSampleRate(sampleRate);
     this.#dt = 1 / this.#sr;
     this.#smoothAlpha = 1 - Math.exp(-this.#dt / SMOOTH_TAU_S);
@@ -92,6 +107,140 @@ export class ShelterHearthEngine {
     this.#stormLpL.set(this.#lastCutoffHz, 0.72, this.#sr);
     this.#stormLpR.set(this.#lastCutoffHz * 0.94, 0.72, this.#sr);
     this.#creakBp.set(290, 4.2, this.#sr);
+
+    this.#forceTs = options?.forceTs === true;
+    this.#wasm = this.#forceTs ? null : createShelterHearthWasmRuntime();
+    if (this.#wasm !== null) {
+      this.#pushTsStateToWasm(this.#wasm);
+    }
+  }
+
+  #syncTargetsToWasm(w: ShelterHearthWasmRuntime): void {
+    const t = this.#targets;
+    const tf = w.targetF64;
+    const hearthHzA = 96 + 18 * this.#sample.hearthWarmth;
+    tf[0] = t.active ? t.emberBed : 0;
+    tf[1] = t.active ? t.muffledStorm : 0;
+    tf[2] = t.active ? t.structureCreak : 0;
+    tf[3] = t.active ? t.beaconResonance : 0;
+    tf[4] = t.active ? t.masterGain : 0;
+    tf[5] = t.masterGain;
+    tf[6] = hearthHzA;
+    tf[7] = hearthHzA * 1.498;
+    tf[8] = t.reducedMotion ? 0.45 : 1;
+    w.flagsI32[0] = t.active ? 1 : 0;
+  }
+
+  #pushTsStateToWasm(w: ShelterHearthWasmRuntime): void {
+    const sf = w.stateF64;
+    sf[0] = this.#dt;
+    sf[1] = this.#smoothAlpha;
+    sf[2] = this.#emberEnv;
+    sf[3] = this.#stormEnv;
+    sf[4] = this.#creakEnv;
+    sf[5] = this.#beaconEnv;
+    sf[6] = this.#gainEnv;
+    sf[7] = this.#hearthPhaseA;
+    sf[8] = this.#hearthPhaseB;
+    sf[9] = this.#creakLfoPhase;
+    sf[10] = this.#beaconPhaseA;
+    sf[11] = this.#beaconPhaseB;
+    sf[12] = this.#beaconLfoPhase;
+    sf[13] = this.#peakAbs;
+
+    sf[14] = this.#emberLp.ic1;
+    sf[15] = this.#emberLp.ic2;
+    sf[16] = this.#emberLp.a1;
+    sf[17] = this.#emberLp.a2;
+    sf[18] = this.#emberLp.a3;
+
+    sf[19] = this.#stormLpL.ic1;
+    sf[20] = this.#stormLpL.ic2;
+    sf[21] = this.#stormLpL.a1;
+    sf[22] = this.#stormLpL.a2;
+    sf[23] = this.#stormLpL.a3;
+
+    sf[24] = this.#stormLpR.ic1;
+    sf[25] = this.#stormLpR.ic2;
+    sf[26] = this.#stormLpR.a1;
+    sf[27] = this.#stormLpR.a2;
+    sf[28] = this.#stormLpR.a3;
+
+    sf[29] = this.#creakBp.ic1;
+    sf[30] = this.#creakBp.ic2;
+    sf[31] = this.#creakBp.a1;
+    sf[32] = this.#creakBp.a2;
+    sf[33] = this.#creakBp.a3;
+
+    w.rngU32[0] = this.#rng.rng;
+
+    w.emberAmp.set(this.#emberAmp);
+    w.emberDecay.set(this.#emberDecay);
+    w.emberPhase.set(this.#emberPhase);
+    w.emberFreq.set(this.#emberFreq);
+    w.emberPanL.set(this.#emberPanL);
+    w.emberPanR.set(this.#emberPanR);
+
+    this.#syncTargetsToWasm(w);
+  }
+
+  #pullWasmStateToTs(w: ShelterHearthWasmRuntime): void {
+    const sf = w.stateF64;
+    this.#emberEnv = sf[2] ?? 0;
+    this.#stormEnv = sf[3] ?? 0;
+    this.#creakEnv = sf[4] ?? 0;
+    this.#beaconEnv = sf[5] ?? 0;
+    this.#gainEnv = sf[6] ?? 0;
+    this.#hearthPhaseA = sf[7] ?? 0;
+    this.#hearthPhaseB = sf[8] ?? 0;
+    this.#creakLfoPhase = sf[9] ?? 0;
+    this.#beaconPhaseA = sf[10] ?? 0;
+    this.#beaconPhaseB = sf[11] ?? 0;
+    this.#beaconLfoPhase = sf[12] ?? 0;
+    this.#peakAbs = sf[13] ?? 0;
+
+    this.#emberLp.ic1 = sf[14] ?? 0;
+    this.#emberLp.ic2 = sf[15] ?? 0;
+    this.#stormLpL.ic1 = sf[19] ?? 0;
+    this.#stormLpL.ic2 = sf[20] ?? 0;
+    this.#stormLpR.ic1 = sf[24] ?? 0;
+    this.#stormLpR.ic2 = sf[25] ?? 0;
+    this.#creakBp.ic1 = sf[29] ?? 0;
+    this.#creakBp.ic2 = sf[30] ?? 0;
+
+    this.#rng.rng = w.rngU32[0] ?? 1;
+
+    this.#emberAmp.set(w.emberAmp);
+    this.#emberDecay.set(w.emberDecay);
+    this.#emberPhase.set(w.emberPhase);
+    this.#emberFreq.set(w.emberFreq);
+    this.#emberPanL.set(w.emberPanL);
+    this.#emberPanR.set(w.emberPanR);
+  }
+
+  #nextRng(): number {
+    const w = !this.#forceTs && isShelterHearthWasmAvailable() ? this.#wasm : null;
+    if (w !== null) {
+      if (this.#tsMutated) {
+        this.#pushTsStateToWasm(w);
+        this.#tsMutated = false;
+      }
+      const rngU32 = w.rngU32;
+      let x = rngU32[0] ?? 1;
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      const next = x >>> 0;
+      rngU32[0] = next;
+      this.#wasmMutated = true;
+      return next / 2147483648 - 1;
+    }
+    if (this.#wasm !== null && this.#wasmMutated) {
+      this.#pullWasmStateToTs(this.#wasm);
+      this.#wasmMutated = false;
+    }
+    this.#tsMutated = true;
+    return this.#rng.next();
   }
 
   get sample(): Readonly<ShelterHearthSample> {
@@ -105,6 +254,9 @@ export class ShelterHearthEngine {
   setSample(patch: Readonly<ShelterHearthSampleInput> | null | undefined): ShelterHearthTargets {
     mergeShelterHearthSample(this.#sample, patch);
     this.#targets = computeShelterHearthTargets(this.#sample);
+    if (this.#wasm !== null) {
+      this.#syncTargetsToWasm(this.#wasm);
+    }
     return this.#targets;
   }
 
@@ -115,17 +267,35 @@ export class ShelterHearthEngine {
     const slot = this.#nextEmberSlot;
     this.#nextEmberSlot = (slot + 1) % SHELTER_HEARTH_MAX_EMBERS;
 
-    const u1 = (this.#rng.next() + 1) * 0.5;
-    const u2 = (this.#rng.next() + 1) * 0.5;
-    this.#emberAmp[slot] = s * 0.24;
+    const u1 = (this.#nextRng() + 1) * 0.5;
+    const u2 = (this.#nextRng() + 1) * 0.5;
+    const amp = s * 0.24;
     // 6–22 ms exponential decay per ember snap.
     const decayS = 0.006 + u1 * 0.016;
-    this.#emberDecay[slot] = Math.exp(-this.#dt / decayS);
-    this.#emberPhase[slot] = 0;
-    this.#emberFreq[slot] = 1_450 + u2 * 2_750;
+    const decay = Math.exp(-this.#dt / decayS);
+    const freq = 1_450 + u2 * 2_750;
     writeConstantPowerPan(p, this.#targets.monoAudio, this.#panScratch, 0);
-    this.#emberPanL[slot] = this.#panScratch[0] ?? Math.SQRT1_2;
-    this.#emberPanR[slot] = this.#panScratch[1] ?? Math.SQRT1_2;
+    const panL = this.#panScratch[0] ?? Math.SQRT1_2;
+    const panR = this.#panScratch[1] ?? Math.SQRT1_2;
+
+    const w = !this.#forceTs && isShelterHearthWasmAvailable() ? this.#wasm : null;
+    if (w !== null) {
+      w.emberAmp[slot] = amp;
+      w.emberDecay[slot] = decay;
+      w.emberPhase[slot] = 0;
+      w.emberFreq[slot] = freq;
+      w.emberPanL[slot] = panL;
+      w.emberPanR[slot] = panR;
+      this.#wasmMutated = true;
+    } else {
+      this.#emberAmp[slot] = amp;
+      this.#emberDecay[slot] = decay;
+      this.#emberPhase[slot] = 0;
+      this.#emberFreq[slot] = freq;
+      this.#emberPanL[slot] = panL;
+      this.#emberPanR[slot] = panR;
+      this.#tsMutated = true;
+    }
     this.#emberCount++;
   }
 
@@ -141,9 +311,49 @@ export class ShelterHearthEngine {
     this.#stormLpR.reset();
     this.#creakBp.reset();
     this.#peakAbs = 0;
+
+    if (this.#wasm !== null) {
+      const sf = this.#wasm.stateF64;
+      sf[2] = 0;
+      sf[3] = 0;
+      sf[4] = 0;
+      sf[5] = 0;
+      sf[6] = 0;
+      sf[13] = 0;
+      sf[14] = 0;
+      sf[15] = 0;
+      sf[19] = 0;
+      sf[20] = 0;
+      sf[24] = 0;
+      sf[25] = 0;
+      sf[29] = 0;
+      sf[30] = 0;
+      this.#wasm.emberAmp.fill(0);
+    }
+    this.#wasmMutated = false;
+    this.#tsMutated = false;
   }
 
   stats(): ShelterHearthStats {
+    if (this.#wasm !== null && this.#wasmMutated) {
+      const w = this.#wasm;
+      const sf = w.stateF64;
+      let activeEmbers = 0;
+      for (let i = 0; i < SHELTER_HEARTH_MAX_EMBERS; i++) {
+        if ((w.emberAmp[i] ?? 0) > SILENT_ENV_EPS) activeEmbers++;
+      }
+      return {
+        blocks: this.#blocks,
+        activeEmbers,
+        emberCount: this.#emberCount,
+        emberEnv: sf[2] ?? 0,
+        stormEnv: sf[3] ?? 0,
+        creakEnv: sf[4] ?? 0,
+        beaconEnv: sf[5] ?? 0,
+        peakAbs: sf[13] ?? 0,
+      };
+    }
+
     let activeEmbers = 0;
     for (let i = 0; i < SHELTER_HEARTH_MAX_EMBERS; i++) {
       if ((this.#emberAmp[i] ?? 0) > SILENT_ENV_EPS) activeEmbers++;
@@ -166,6 +376,106 @@ export class ShelterHearthEngine {
     this.#blocks++;
 
     const t = this.#targets;
+    const w = !this.#forceTs && isShelterHearthWasmAvailable() ? this.#wasm : null;
+
+    if (w !== null) {
+      if (this.#tsMutated) {
+        this.#pushTsStateToWasm(w);
+        this.#tsMutated = false;
+      }
+
+      const ampArr = w.emberAmp;
+      let activeEmbers = 0;
+      for (let k = 0; k < SHELTER_HEARTH_MAX_EMBERS; k++) {
+        if ((ampArr[k] ?? 0) > SILENT_ENV_EPS) activeEmbers++;
+      }
+
+      const sf = w.stateF64;
+      if (
+        !t.active &&
+        activeEmbers === 0 &&
+        (sf[2] ?? 0) <= SILENT_ENV_EPS &&
+        (sf[3] ?? 0) <= SILENT_ENV_EPS &&
+        (sf[4] ?? 0) <= SILENT_ENV_EPS &&
+        (sf[5] ?? 0) <= SILENT_ENV_EPS
+      ) {
+        sf[2] = 0;
+        sf[3] = 0;
+        sf[4] = 0;
+        sf[5] = 0;
+        sf[6] = 0;
+        outL.fill(0, 0, n);
+        if (outR) outR.fill(0, 0, n);
+        this.#wasmMutated = true;
+        return;
+      }
+
+      if (Math.abs(t.stormCutoffHz - this.#lastCutoffHz) > 2) {
+        this.#lastCutoffHz = t.stormCutoffHz;
+        this.#stormLpL.set(t.stormCutoffHz, 0.72, this.#sr);
+        this.#stormLpR.set(Math.max(90, t.stormCutoffHz * 0.94), 0.72, this.#sr);
+        sf[21] = this.#stormLpL.a1;
+        sf[22] = this.#stormLpL.a2;
+        sf[23] = this.#stormLpL.a3;
+        sf[26] = this.#stormLpR.a1;
+        sf[27] = this.#stormLpR.a2;
+        sf[28] = this.#stormLpR.a3;
+      }
+
+      const dt = this.#dt;
+      const mono = t.monoAudio || !outR;
+      const rateScale = t.reducedMotion ? 0.45 : 1;
+
+      if (t.active && t.emberBed > 0.05) {
+        const popProb = t.emberBed * 2.8 * rateScale * (n * dt);
+        const u = (this.#nextRng() + 1) * 0.5;
+        if (u < popProb) {
+          const pan = this.#nextRng() * 0.45;
+          const strength = 0.35 + 0.55 * ((this.#nextRng() + 1) * 0.5) * t.emberBed;
+          this.triggerEmberPop(strength, pan);
+        }
+      }
+
+      w.flagsI32[1] = mono ? 1 : 0;
+      w.flagsI32[2] = activeEmbers;
+
+      if (n <= SHELTER_HEARTH_MAX_WASM_BLOCK) {
+        w.exports.renderBlock(n);
+        if (n === 128 && outL.length === 128 && (!outR || outR.length === 128)) {
+          outL.set(w.outL128);
+          if (outR) outR.set(w.outR128);
+        } else {
+          const wL = w.outL;
+          const wR = w.outR;
+          for (let i = 0; i < n; i++) {
+            outL[i] = wL[i] ?? 0;
+            if (outR) outR[i] = wR[i] ?? 0;
+          }
+        }
+      } else {
+        const wL = w.outL;
+        const wR = w.outR;
+        let offset = 0;
+        while (offset < n) {
+          const chunk = Math.min(SHELTER_HEARTH_MAX_WASM_BLOCK, n - offset);
+          w.exports.renderBlock(chunk);
+          for (let i = 0; i < chunk; i++) {
+            outL[offset + i] = wL[i] ?? 0;
+            if (outR) outR[offset + i] = wR[i] ?? 0;
+          }
+          offset += chunk;
+        }
+      }
+
+      this.#wasmMutated = true;
+      return;
+    }
+
+    if (this.#wasm !== null && this.#wasmMutated) {
+      this.#pullWasmStateToTs(this.#wasm);
+      this.#wasmMutated = false;
+    }
+    this.#tsMutated = true;
     let activeEmbers = 0;
     for (let k = 0; k < SHELTER_HEARTH_MAX_EMBERS; k++) {
       if ((this.#emberAmp[k] ?? 0) > SILENT_ENV_EPS) activeEmbers++;
