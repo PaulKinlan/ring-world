@@ -1,8 +1,8 @@
-// Curated `?flags=ringworld-flight` showcase composite preset (Paul Requests #1 & #17).
+// Curated `?flags=ringworld-flight` showcase composite preset (Paul Requests #1 & #17, Fixes #3050).
 // Strictly opt-in and zero-cost on bare `/`: composes live Niven Ringworld & No Man's Sky
-// aerial render passes, flight physics/craft tiers, HUD modules, and spatial flight audio,
-// strictly honoring `no-<flag>` / `-<flag>` opt-outs, deduplicating against explicit & default
-// flags, and auto-activating sibling modules via dynamic registration as they land on `main`.
+// zero-HUD aerial render passes, flight physics/craft tiers, spatial flight audio, and only
+// clean, non-overlapping collapsed flight HUD pills (`flight-autopilot`, `soaring-hud`), while
+// keeping competing optional flight overlays 1 click away via the collapsed `Flight Tools` dock.
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { AppOptions } from '../app.ts';
@@ -37,34 +37,25 @@ export const RINGWORLD_FLIGHT_WORKER_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Curated ordered showcase bundle enabled by `?flags=ringworld-flight`.
- * Combines 3D craft models/tiers & flight HUDs with live Niven Ringworld & No Man's Sky
- * aerial spectacle passes (`sky-riders`, `craft-sonic-cone`, `warp-streaks`, `rim-spires`,
- * `space-tethers`, `shadow-squares`, `starship-docks`, `boost-overdrive`, etc.).
+ * Curated ordered showcase bundle enabled by `?flags=ringworld-flight` (24 zero-overlap flags).
+ * Combines 22 zero-HUD / dormant-slot flight physics, 3D craft models, Niven Ringworld &
+ * No Man's Sky aerial spectacles, and spatial audio with only 2 clean, collapsed, non-overlapping
+ * flight HUD pills (`flight-autopilot` on the left rail and `soaring-hud` bottom-center).
  */
 export const RINGWORLD_FLIGHT_FLAGS: readonly string[] = [
-  // Craft, flight mechanics & telemetry HUDs
+  // Craft, flight mechanics & dormant/built-in HUD slots (zero competing floating overlays)
   'models',
   'craft',
   'traversal-feel',
   'ring-thermals',
-  'thermal-plumes',
-  'craft-boost-gates',
-  'craft-slipstream',
-  'craft-ghost',
   'chord-arc',
   'chord-drive',
-  'boost-router',
   'boost-overdrive',
-  'flight-deck',
-  'flight-trials',
+  'sky-arch-beacons',
+  // Clean collapsed non-overlapping flight HUD pills
   'flight-autopilot',
   'soaring-hud',
-  'rim-scanner',
-  'landing-beacons',
-  'sky-patrol',
-  'sky-arch-beacons',
-  // Niven Ringworld & No Man's Sky aerial render passes & soundscape
+  // Zero-HUD Niven Ringworld & No Man's Sky aerial render passes & spatial soundscape
   'sky-riders',
   'craft-sonic-cone',
   'warp-streaks',
@@ -74,14 +65,32 @@ export const RINGWORLD_FLIGHT_FLAGS: readonly string[] = [
   'starship-docks',
   'wingtip-trails',
   'wind-ribbons',
-  'sky-trails',
-  'rim-aurora',
-  'starwell-beams',
   'rim-meteors',
   'sky-flocks',
   'sky-delighters',
   'audio-soundscape',
   'audio-stings',
+];
+
+/**
+ * Optional HUD-bearing flight overlays intentionally excluded from default `?flags=ringworld-flight`
+ * boot to prevent 6-way HUD pile-ups (#3050). Every tool stays 1 click away via the collapsed
+ * `Flight Tools` dock or explicit `?flags=ringworld-flight,<flag>`.
+ */
+export const RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_FLAG_NAMES: readonly string[] = [
+  'flight-deck',
+  'rim-scanner',
+  'boost-router',
+  'sky-patrol',
+  'flight-trials',
+  'craft-boost-gates',
+  'craft-slipstream',
+  'craft-ghost',
+  'sky-trails',
+  'landing-beacons',
+  'thermal-plumes',
+  'rim-aurora',
+  'starwell-beams',
 ];
 
 const SELF_AND_UMBRELLA_EXCLUSIONS: ReadonlySet<string> = new Set([

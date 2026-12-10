@@ -12,9 +12,14 @@ import {
   flightFlagByName,
   RINGWORLD_FLIGHT_EVENT,
   RINGWORLD_FLIGHT_FLAGS,
+  RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_FLAG_NAMES,
   RINGWORLD_FLIGHT_WORKER_FLAGS,
   resolveRingworldFlightPlan,
 } from './compose.ts';
+import {
+  buildFlightOverlayToggleUrl,
+  RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_TOOLS,
+} from './tools-dock.ts';
 
 function makeStubFlag(
   name: string,
@@ -63,7 +68,7 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     expect(flightFlagByName('living-explore', registered)).toBeUndefined();
   });
 
-  it('enables all live Niven + NMS render passes and web flight HUD flags currently on main', () => {
+  it('enables all 24 clean flight spectacle + collapsed HUD flags and excludes the 13 competing HUD overlays (#3050)', () => {
     const registered = allFlags();
     const plan = resolveRingworldFlightPlan(
       parseFlags('?flags=ringworld-flight'),
@@ -71,6 +76,8 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
       ['render-terrain', 'sky-delighters'],
       new Set(['render-terrain', 'sky-delighters']),
     );
+
+    expect(RINGWORLD_FLIGHT_FLAGS).toHaveLength(24);
 
     for (const renderFlag of [
       'sky-riders',
@@ -93,33 +100,68 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     for (const webFlag of [
       'models',
       'craft',
-      'craft-boost-gates',
-      'craft-slipstream',
-      'craft-ghost',
-      'flight-deck',
-      'flight-trials',
-      'flight-autopilot',
-      'soaring-hud',
+      'ring-thermals',
       'chord-arc',
       'chord-drive',
-      'boost-router',
-      'rim-scanner',
-      'landing-beacons',
-      'sky-patrol',
-      'sky-trails',
-      'rim-aurora',
-      'starwell-beams',
-      'thermal-plumes',
-      'ring-thermals',
+      'boost-overdrive',
+      'sky-arch-beacons',
+      'flight-autopilot',
+      'soaring-hud',
+      'audio-soundscape',
+      'audio-stings',
     ]) {
       expect(plan.activeNames).toContain(webFlag);
       expect(plan.delegatedWebFlags.some((f) => f.name === webFlag)).toBe(true);
+    }
+
+    // Regression lock (#3050): competing HUD-bearing overlays must NOT auto-activate on boot.
+    for (const competingHudFlag of RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_FLAG_NAMES) {
+      expect(RINGWORLD_FLIGHT_FLAGS).not.toContain(competingHudFlag);
+      expect(plan.activeNames).not.toContain(competingHudFlag);
+      expect(plan.addedWorkerFlags).not.toContain(competingHudFlag);
+      expect(plan.delegatedWebFlags.some((f) => f.name === competingHudFlag)).toBe(false);
     }
 
     // Skeleton defaults like sky-delighters are active in the bundle without double-delegating.
     expect(plan.activeNames).toContain('sky-delighters');
     expect(plan.addedWorkerFlags).not.toContain('sky-delighters');
     expect(plan.delegatedWebFlags.some((f) => f.name === 'sky-delighters')).toBe(false);
+  });
+
+  it('keeps all 13 optional overlay tools 1:1 registered and builds clean toggle URLs', () => {
+    expect(RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_FLAG_NAMES).toHaveLength(13);
+    expect(RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_TOOLS.map((t) => t.flag)).toEqual(
+      RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_FLAG_NAMES,
+    );
+    for (const tool of RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_TOOLS) {
+      expect(tool.label.length).toBeGreaterThan(0);
+      expect(tool.summary.length).toBeGreaterThan(0);
+    }
+
+    const added = buildFlightOverlayToggleUrl(
+      'flight-deck',
+      '?ring=amber-reach&flags=ringworld-flight',
+      '/',
+    );
+    expect(added).toBe('/?ring=amber-reach&flags=ringworld-flight,flight-deck');
+    expect(parseFlags(added.slice(1)).has('flight-deck')).toBe(true);
+
+    const removed = buildFlightOverlayToggleUrl(
+      'flight-deck',
+      '?ring=amber-reach&flags=ringworld-flight,flight-deck,rim-scanner',
+      '/',
+    );
+    expect(removed).toBe('/?ring=amber-reach&flags=ringworld-flight,rim-scanner');
+    expect(parseFlags(removed.slice(1)).has('flight-deck')).toBe(false);
+    expect(parseFlags(removed.slice(1)).has('rim-scanner')).toBe(true);
+
+    // Enabling a previously opted-out flag strips `no-<flag>` / `-<flag>`.
+    const unOpted = buildFlightOverlayToggleUrl(
+      'sky-patrol',
+      '?flags=ringworld-flight,no-sky-patrol',
+      '/ring',
+    );
+    expect(unOpted).toBe('/ring?flags=ringworld-flight,sky-patrol');
   });
 
   it('automatically picks up newly-landed web flags dynamically while safely skipping unmerged entries', () => {
@@ -182,9 +224,9 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
           return () => order.push('stop:craft');
         },
       }),
-      makeStubFlag('rim-aurora', {
+      makeStubFlag('soaring-hud', {
         configure: () => {
-          order.push('cfg:rim-aurora');
+          order.push('cfg:soaring-hud');
           throw badThrow;
         },
       }),
@@ -210,14 +252,14 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     expect(opts.workerFlags).toContain('craft');
     expect(opts.workerFlags).toContain('custom-craft-hook');
     expect(opts.workerFlags).not.toContain('wind-ribbons');
-    expect(order).toEqual(['cfg:craft', 'cfg:chord-arc', 'cfg:rim-aurora']);
+    expect(order).toEqual(['cfg:craft', 'cfg:chord-arc', 'cfg:soaring-hud']);
 
     stopConfigure();
     stopConfigure(); // idempotent
     expect(order).toEqual([
       'cfg:craft',
       'cfg:chord-arc',
-      'cfg:rim-aurora',
+      'cfg:soaring-hud',
       'stop:chord-arc',
       'stop:craft',
     ]);
@@ -253,10 +295,10 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
           return () => events.push('stop:craft');
         },
       }),
-      makeStubFlag('flight-deck', {
+      makeStubFlag('flight-autopilot', {
         apply: () => {
-          events.push('apply:flight-deck');
-          return () => events.push('stop:flight-deck');
+          events.push('apply:flight-autopilot');
+          return () => events.push('stop:flight-autopilot');
         },
       }),
       makeStubFlag('sky-riders', {
@@ -277,6 +319,7 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
       search: '?flags=ringworld-flight',
       registeredFlags: stubs,
       yieldFrame: async () => {},
+      mountHud: false,
     });
 
     const ok = await ctrl.applied;
@@ -284,7 +327,7 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     expect(events).toEqual([
       'apply:craft',
       'apply:boost-overdrive',
-      'apply:flight-deck',
+      'apply:flight-autopilot',
       'apply:sky-riders',
     ]);
 
@@ -294,18 +337,18 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     expect(detail.delegatedFlagNames).toEqual([
       'craft',
       'boost-overdrive',
-      'flight-deck',
+      'flight-autopilot',
       'sky-riders',
     ]);
 
     ctrl.stop();
     ctrl.stop();
-    expect(events.slice(4)).toEqual(['stop:sky-riders', 'stop:flight-deck', 'stop:craft']);
+    expect(events.slice(4)).toEqual(['stop:sky-riders', 'stop:flight-autopilot', 'stop:craft']);
 
     // Stopping the flag handle before lazy boot resolves tears down cleanly without throwing.
     const stopFlag = ringworldFlightFlag.apply?.(makeFakeApp());
     stopFlag?.();
     await Promise.resolve();
-    expect(RINGWORLD_FLIGHT_FLAGS.length).toBeGreaterThanOrEqual(30);
+    expect(RINGWORLD_FLIGHT_FLAGS).toHaveLength(24);
   });
 });
