@@ -1,0 +1,272 @@
+import { type CraftTier, parseFlags } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import type { BuildingBridgeController } from '../building/boot.ts';
+import type { CraftController } from '../craft/controller.ts';
+import type { DiggingController } from '../digging/boot.ts';
+import type { FlightAutopilotController } from '../flight-autopilot/boot.ts';
+import type { WorldMarkingsController } from '../world-markings/boot.ts';
+import {
+  attachBareRootLaunchers,
+  BARE_LAUNCHER_CSS,
+  BARE_ROOT_LAZY_WORKER_FLAGS,
+  BARE_TOOL_HINTS,
+  type BareRenderPortToken,
+} from './bare-launchers.ts';
+import bareLaunchersSrc from './bare-launchers.ts?raw';
+import { resolveBareRootWorkerFlags } from './wire.ts';
+import wireSrc from './wire.ts?raw';
+
+const FORBIDDEN_EAGER_IMPORTS = [
+  '@arcward/audio',
+  '@arcward/render',
+  '@arcward/sim',
+  '@arcward/terrain',
+  '@arcward/ui',
+  '@arcward/worldgen',
+  '../flight-autopilot/boot.ts',
+  '../craft/controller.ts',
+  '../craft/audio.ts',
+  '../digging/boot.ts',
+  '../world-markings/boot.ts',
+  '../building/boot.ts',
+];
+
+function extractStaticValueImports(source: string): string[] {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const out: string[] = [];
+  const re = /^\s*import\s+(?!type\b)([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;/gm;
+  for (const m of stripped.matchAll(re)) {
+    const clause = m[1]?.trim() ?? '';
+    const spec = m[2] ?? '';
+    if (clause.startsWith('{') && clause.endsWith('}')) {
+      const parts = clause
+        .slice(1, -1)
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length > 0 && parts.every((p) => /^type\s+/.test(p))) continue;
+    }
+    out.push(spec);
+  }
+  return out;
+}
+
+describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
+  it('enables idle worker flags on bare / and honors hud:false and individual opt-outs', () => {
+    expect(resolveBareRootWorkerFlags(parseFlags(''))).toEqual([...BARE_ROOT_LAZY_WORKER_FLAGS]);
+    expect(resolveBareRootWorkerFlags(parseFlags('?flags=no-craft,-digging'))).toEqual([
+      'world-markings',
+      'building',
+    ]);
+    expect(resolveBareRootWorkerFlags(parseFlags(''), false)).toEqual([]);
+    expect(resolveBareRootWorkerFlags(parseFlags('?flags=no-ui-onboarding-and-privacy'))).toEqual(
+      [],
+    );
+  });
+
+  it('keeps zero static eager imports of heavy packages or feature boots in bare-launchers.ts and wire.ts', () => {
+    const files: readonly [string, string][] = [
+      ['bare-launchers.ts', bareLaunchersSrc],
+      ['wire.ts', wireSrc],
+    ];
+    for (const [file, src] of files) {
+      const staticImports = extractStaticValueImports(src);
+      for (const forbidden of FORBIDDEN_EAGER_IMPORTS) {
+        expect(staticImports, `${file} must not statically import ${forbidden}`).not.toContain(
+          forbidden,
+        );
+      }
+    }
+  });
+
+  it('lazy-loads Autopilot, Craft, Dig, Draw, and Build on demand with port transfer, dedupe, and clean teardown', async () => {
+    const simMessages: unknown[] = [];
+    const app = {
+      sim: { send: (msg: unknown) => simMessages.push(msg) },
+    } as unknown as App;
+
+    const autopilotState = { open: false, active: false };
+    const autopilotCtrl = {
+      get open() {
+        return autopilotState.open;
+      },
+      get active() {
+        return autopilotState.active;
+      },
+      setOpen: vi.fn((next: boolean) => {
+        autopilotState.open = next;
+      }),
+      setPreset: vi.fn(() => {
+        autopilotState.active = true;
+      }),
+      setContourFollow: vi.fn(),
+      startScenicCircuit: vi.fn(() => {
+        autopilotState.active = true;
+      }),
+      startOrbitalClimb: vi.fn(() => {
+        autopilotState.active = true;
+      }),
+      stop: vi.fn(),
+    } as unknown as FlightAutopilotController;
+
+    const craftTiers: CraftTier[] = [];
+    const craftCtrl = {
+      setCraftTier: vi.fn((t: CraftTier) => craftTiers.push(t)),
+      setCraftReducedMotion: vi.fn(),
+      getFlightEnvelope: () => null,
+      stop: vi.fn(),
+    } as unknown as CraftController;
+    const craftStop = vi.fn();
+
+    let digOpen = false;
+    const diggingCtrl = {
+      get panelOpen() {
+        return digOpen;
+      },
+      setPanelOpen: vi.fn((open: boolean) => {
+        digOpen = open;
+      }),
+      stop: vi.fn(),
+    } as unknown as DiggingController;
+
+    const markingsCtrl = {
+      toggleKit: vi.fn(),
+      stop: vi.fn(),
+    } as unknown as WorldMarkingsController;
+
+    let buildOpen = false;
+    const buildingCtrl = {
+      get panelOpen() {
+        return buildOpen;
+      },
+      setPanelOpen: vi.fn((open: boolean) => {
+        buildOpen = open;
+      }),
+      stop: vi.fn(),
+    } as unknown as BuildingBridgeController;
+
+    const portsOpened: BareRenderPortToken[] = [];
+    const fakePort = () => ({ close: vi.fn() }) as unknown as MessagePort;
+
+    const loadFlightAutopilot = vi.fn(async () => autopilotCtrl);
+    const loadCraft = vi.fn(async () => ({ ctrl: craftCtrl, stop: craftStop }));
+    const loadDigging = vi.fn(async () => diggingCtrl);
+    const loadWorldMarkings = vi.fn(async () => markingsCtrl);
+    const loadBuilding = vi.fn(async () => buildingCtrl);
+
+    const ctrl = attachBareRootLaunchers(app, {
+      openRenderPort: (token) => {
+        portsOpened.push(token);
+        return fakePort();
+      },
+      loaders: {
+        loadFlightAutopilot,
+        loadCraft,
+        loadDigging,
+        loadWorldMarkings,
+        loadBuilding,
+      },
+    });
+
+    // Zero eager loads before user interaction.
+    expect(loadFlightAutopilot).not.toHaveBeenCalled();
+    expect(loadCraft).not.toHaveBeenCalled();
+    expect(loadDigging).not.toHaveBeenCalled();
+    expect(loadWorldMarkings).not.toHaveBeenCalled();
+    expect(loadBuilding).not.toHaveBeenCalled();
+    expect(ctrl.loaded.size).toBe(0);
+
+    // Concurrent clicks on Craft deduplicate into a single lazy load and mount Flycycle immediately.
+    const [c1, c2] = await Promise.all([ctrl.launch('craft'), ctrl.launch('craft')]);
+    expect(c1).toBe(true);
+    expect(c2).toBe(true);
+    expect(loadCraft).toHaveBeenCalledOnce();
+    expect(craftTiers).toEqual(['flycycle']);
+
+    // Explicit tier switch to Ship and Foot.
+    await ctrl.launch('craft', { craftTier: 'ship' });
+    await ctrl.launch('craft', { craftTier: 'none' });
+    expect(craftTiers).toEqual(['flycycle', 'ship', 'none']);
+
+    // Autopilot modes: panel, cruise, tour, terrain-follow, orbital-climb.
+    await ctrl.launch('flight-autopilot', { autopilotMode: 'panel' });
+    expect(loadFlightAutopilot).toHaveBeenCalledOnce();
+    expect(autopilotCtrl.setOpen).toHaveBeenCalledWith(true);
+
+    await ctrl.launch('flight-autopilot', { autopilotMode: 'cruise' });
+    expect(autopilotCtrl.setPreset).toHaveBeenCalledWith('scenic');
+    await ctrl.launch('flight-autopilot', { autopilotMode: 'tour' });
+    expect(autopilotCtrl.startScenicCircuit).toHaveBeenCalledOnce();
+    await ctrl.launch('flight-autopilot', { autopilotMode: 'terrain-follow' });
+    expect(autopilotCtrl.setContourFollow).toHaveBeenCalledWith(true);
+    expect(autopilotCtrl.setPreset).toHaveBeenCalledWith('low-skim');
+    await ctrl.launch('flight-autopilot', { autopilotMode: 'orbital-climb' });
+    expect(autopilotCtrl.startOrbitalClimb).toHaveBeenCalledOnce();
+    expect(simMessages.length).toBeGreaterThan(0);
+
+    // Dig, Draw, Build open dedicated render MessagePorts and surface exact 1-line hints.
+    await ctrl.launch('digging');
+    expect(loadDigging).toHaveBeenCalledOnce();
+    expect(diggingCtrl.setPanelOpen).toHaveBeenCalledWith(true);
+    expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS.digging);
+
+    await ctrl.launch('world-markings');
+    expect(loadWorldMarkings).toHaveBeenCalledOnce();
+    expect(markingsCtrl.toggleKit).toHaveBeenCalledOnce();
+    expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS['world-markings']);
+
+    await ctrl.launch('building');
+    expect(loadBuilding).toHaveBeenCalledOnce();
+    expect(buildingCtrl.setPanelOpen).toHaveBeenCalledWith(true);
+    expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS.building);
+
+    expect(portsOpened).toEqual([
+      '__arcwardDiggingRenderPort',
+      '__arcwardWorldMarkingsPort',
+      '__arcwardBuildingRenderPort',
+    ]);
+    expect(ctrl.loaded.size).toBe(5);
+
+    // Idempotent stop tears down every lazily loaded runtime cleanly.
+    ctrl.stop();
+    ctrl.stop();
+    expect(autopilotCtrl.stop).toHaveBeenCalledOnce();
+    expect(craftStop).toHaveBeenCalledOnce();
+    expect(diggingCtrl.stop).toHaveBeenCalledOnce();
+    expect(markingsCtrl.stop).toHaveBeenCalledOnce();
+    expect(buildingCtrl.stop).toHaveBeenCalledOnce();
+  });
+
+  it('respects already-active URL flags without double-loading a second controller', async () => {
+    const loadDigging = vi.fn();
+    const ctrl = attachBareRootLaunchers({} as App, {
+      activeFlagNames: new Set(['digging']),
+      loaders: { loadDigging },
+    });
+    expect(await ctrl.launch('digging')).toBe(true);
+    expect(loadDigging).not.toHaveBeenCalled();
+    expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS.digging);
+    ctrl.stop();
+  });
+
+  it('meets Clean View, zero-!important, and forced-colors CSS hygiene rules', () => {
+    expect(BARE_LAUNCHER_CSS).not.toMatch(/!important/i);
+    expect(BARE_LAUNCHER_CSS).not.toContain('.aw-ui[hidden]');
+    expect(BARE_LAUNCHER_CSS).toContain('html.aw-clean');
+    expect(BARE_LAUNCHER_CSS).toContain('body.aw-clean');
+    expect(BARE_LAUNCHER_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(BARE_LAUNCHER_CSS).toContain('.aw-ui.aw-clean');
+    expect(BARE_LAUNCHER_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(BARE_LAUNCHER_CSS).toContain('@media (forced-colors: active)');
+    expect(BARE_LAUNCHER_CSS).toContain('background: Canvas');
+    expect(BARE_LAUNCHER_CSS).toContain('color: CanvasText');
+    expect(BARE_LAUNCHER_CSS).toContain('background: ButtonFace');
+    expect(BARE_LAUNCHER_CSS).toContain('color: ButtonText');
+    expect(BARE_LAUNCHER_CSS).toContain('background: Highlight');
+    expect(BARE_LAUNCHER_CSS).toContain('color: HighlightText');
+    expect(BARE_LAUNCHER_CSS).toContain('color: GrayText');
+    expect(BARE_LAUNCHER_CSS).toContain('opacity: 1');
+    expect(BARE_LAUNCHER_CSS).toContain(':hover:not(:disabled)');
+  });
+});
