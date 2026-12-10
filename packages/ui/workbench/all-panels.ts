@@ -27,6 +27,8 @@ import {
   type FieldJournalPanelDetail,
   FLIGHT_OVERDRIVE_EVENT,
   type FlightOverdriveHudDetail,
+  HYDRO_SKIMMER_EVENT,
+  type HydroSkimmerHudDetail,
   mountUi,
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
@@ -111,6 +113,7 @@ export type ExtendedPanelId =
   | 'echo-stones'
   | 'field-journal'
   | 'flight-overdrive'
+  | 'hydro-skimmer'
   | 'presence'
   | 'rim-ascender'
   | 'survey-callouts'
@@ -182,6 +185,12 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     eventName: FLIGHT_OVERDRIVE_EVENT,
   },
   {
+    id: 'hydro-skimmer',
+    label: 'Hydro Skimmer',
+    kind: 'inline',
+    eventName: HYDRO_SKIMMER_EVENT,
+  },
+  {
     id: 'presence',
     label: 'Presence',
     kind: 'inline',
@@ -246,6 +255,7 @@ export interface ExtendedPanelPayloads {
   readonly echoStones: EchoStonesPanelDetail;
   readonly fieldJournal: FieldJournalPanelDetail;
   readonly flightOverdrive: FlightOverdriveHudDetail;
+  readonly hydroSkimmer: HydroSkimmerHudDetail;
   readonly presence: SkyArchBeaconsPanelDetail;
   readonly rimAscender: RimAscenderHudDetail;
   readonly surveyCallouts: SurveyCalloutsDetail;
@@ -513,6 +523,23 @@ export function createExtendedPanelPayloads(
       bestScore: 9_200,
       comboTimerFrac: 0.74,
       lastComboEvent: 'boost-gate',
+    },
+    hydroSkimmer: {
+      active: true,
+      groundSpeedMps: 24.5,
+      waterRelativeSpeedMps: 20.3,
+      currentSpeedMps: 4.2,
+      foilTakeoffSpeedMps: 7.4,
+      cavitationSpeedMps: 38.0,
+      foilFraction: 0.96,
+      foilDragDropRatio: 0.18,
+      rideHeightM: 0.92,
+      waveHeightM: 0.24,
+      gRatio: 0.82,
+      coriolisBankG: 0.14,
+      cascadeUpdraftMps: 6.5,
+      gliderHandoffReady: true,
+      direction: 'anti-spin',
     },
     presence: {
       active: true,
@@ -803,6 +830,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       'echo-stones': () => dispatch(ECHO_STONES_EVENT, { ...ext.echoStones }),
       'field-journal': () => dispatch(FIELD_JOURNAL_EVENT, { ...ext.fieldJournal }),
       'flight-overdrive': () => dispatch(FLIGHT_OVERDRIVE_EVENT, { ...ext.flightOverdrive }),
+      'hydro-skimmer': () => dispatch(HYDRO_SKIMMER_EVENT, { ...ext.hydroSkimmer }),
       presence: () => dispatch(SKY_ARCH_BEACONS_EVENT, { ...ext.presence }),
       'rim-ascender': () => dispatch(RIM_ASCENDER_EVENT, { ...ext.rimAscender }),
       'survey-callouts': () => dispatch(SURVEY_CALLOUTS_EVENT, { ...ext.surveyCallouts }),
