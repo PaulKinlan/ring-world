@@ -9,10 +9,10 @@
 @group(0) @binding(4) var skyViewTex: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read_write> skyLightOut: SkyLightUniforms;
 
-var<workgroup> accUp: array<vec3<f32>, 128>;
-var<workgroup> accSide: array<vec3<f32>, 128>;
+var<workgroup> accUp: array<fvec3, 128>;
+var<workgroup> accSide: array<fvec3, 128>;
 
-fn evalArchAndOwnAirGpu(dir: vec3<f32>) -> vec3<f32> {
+fn evalArchAndOwnAirGpu(dir: vec3<f32>) -> fvec3 {
   let R = u.cam1.z;
   let halfW = 0.5 * u.cam1.w;
   let eh = u.flags.z;
@@ -21,21 +21,21 @@ fn evalArchAndOwnAirGpu(dir: vec3<f32>) -> vec3<f32> {
 
   let a = dir.x * dir.x + dir.z * dir.z;
   if (R <= 0.0 || a <= 1e-12) {
-    return vec3<f32>(0.0);
+    return fvec3(0.0);
   }
   let b = rc * dir.z;
   let disc = b * b + a * cCyl;
   if (disc < 0.0) {
-    return vec3<f32>(0.0);
+    return fvec3(0.0);
   }
   let tFar = ((b + sqrt(disc)) / a) * R;
   if (tFar <= 0.15 * R) {
-    return vec3<f32>(0.0);
+    return fvec3(0.0);
   }
 
   let uHit = u.cam1.y + dir.y * tFar;
   if (abs(uHit) > halfW) {
-    return vec3<f32>(0.0);
+    return fvec3(0.0);
   }
 
   let qx = (tFar / R) * dir.x;
@@ -47,20 +47,21 @@ fn evalArchAndOwnAirGpu(dir: vec3<f32>) -> vec3<f32> {
 
   let hitLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, hitSNorm, hitUNorm);
   let sL = hitLight.sunDirLocal;
-  let hitLit = hitLight.sunVisible * smoothstep(-0.02, 0.08, sL.z);
+  let hitLit = ff16(hitLight.sunVisible * smoothstep(-0.02, 0.08, sL.z));
 
   let cosV = max(0.02, qx * dir.x + qz * dir.z);
   let isVacuum = u.flags.y > 0.5;
-  let archAirDepth = select(1.0 - exp(-0.35 / cosV), 0.0, isVacuum);
-  let avgAlb = vec3<f32>(0.16, 0.16, 0.13);
-  let airLimb = u.cam0.xyz * vec3<f32>(0.25, 0.35, 0.55) * archAirDepth;
+  let archAirDepth = ff16(select(1.0 - exp(-0.35 / cosV), 0.0, isVacuum));
+  let avgAlb = fvec3(0.16, 0.16, 0.13);
+  let airLimb = hifiToF16Rgb(u.cam0.xyz) * fvec3(0.25, 0.35, 0.55) * archAirDepth;
 
-  let ndl = max(0.0, sL.z);
-  let directScale = hitLit * (0.12 + 0.88 * ndl) * (1.0 - archAirDepth * 0.55) * 1.15;
-  let ambFill = 0.015 * hitLight.skyLight;
+  let ndl = ff16(max(0.0, sL.z));
+  let directScale = hitLit * (ff16(0.12) + ff16(0.88) * ndl) * (ff16(1.0) - archAirDepth * ff16(0.55)) * ff16(1.15);
+  let ambFill = ff16(0.015) * ff16(hitLight.skyLight);
   let totalVis = max(0.02, 0.2 + 0.8 * u.sun.w);
+  let baseArch = vec3<f32>(avgAlb * directScale + airLimb * hitLit + fvec3(ambFill));
 
-  return (avgAlb * directScale + airLimb * hitLit + vec3<f32>(ambFill)) * (u.star.xyz * HIFI_INV_SOLAR) * (u.slab1.z * totalVis);
+  return hifiToF16Rgb(baseArch * (u.star.xyz * HIFI_INV_SOLAR) * (max(u.slab1.z, 0.0) * totalVis));
 }
 
 @compute @workgroup_size(128)
@@ -73,23 +74,26 @@ fn integrateSkyLight(@builtin(local_invocation_index) li: u32) {
 
   let sv = hifiSampleSkyView(skyViewTex, lutSampler, dir);
   let arch = evalArchAndOwnAirGpu(dir);
-  let radiance = sv.rgb + sv.a * arch;
+  let svRgb = hifiToF16Rgb(sv.rgb);
+  let svA = hifiToF16Trans(sv.a);
+  let radiance = vec3<f32>(svRgb) + f32(svA) * vec3<f32>(arch);
 
-  let dw = HIFI_TWO_PI / n;
-  accUp[li] = radiance * z * dw;
-  accSide[li] = radiance * max(dir.x, 0.0) * dw;
+  // Hoist constant `dw * invPi = 2 / n` to `li == 0` so threadgroup lanes stay well above f16
+  // subnormals at night and cap each lane at 500.0 so 128-lane sum stays <= 64000 < 65504.
+  accUp[li] = hifiToF16CappedRgb(radiance * z, 500.0);
+  accSide[li] = hifiToF16CappedRgb(radiance * max(dir.x, 0.0), 500.0);
   workgroupBarrier();
 
   if (li == 0u) {
     var upSum = vec3<f32>(0.0);
     var sideSum = vec3<f32>(0.0);
     for (var k = 0; k < 128; k++) {
-      upSum += accUp[k];
-      sideSum += accSide[k];
+      upSum += vec3<f32>(accUp[k]);
+      sideSum += vec3<f32>(accSide[k]);
     }
-    let invPi = 1.0 / HIFI_PI;
-    upSum *= invPi;
-    sideSum *= invPi;
+    let normFactor = 2.0 / n;
+    upSum *= normFactor;
+    sideSum *= normFactor;
     let sunDir = u.sun.xyz;
     let sunGroundT = hifiSampleTrans(transTex, lutSampler, u, 0.0, sunDir.z);
     let groundNdl = max(0.0, sunDir.z);

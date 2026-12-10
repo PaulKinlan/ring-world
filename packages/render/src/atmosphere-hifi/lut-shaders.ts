@@ -1,8 +1,12 @@
 // Split compute shaders for Hillaire (2020) LUT stages so each stage's bind group binds
 // only its own read textures and write-only storage target (zero WebGPU read/write conflicts).
 import commonWgsl from './common.wgsl?raw';
+import { hifiPrecisionHeaderWgsl } from './wgsl-precision.ts';
 
-export const HIFI_TRANS_SHADER_WGSL = /* wgsl */ `
+/** Builds the transmittance LUT compute shader (optical-depth integration stays in `f32`). */
+export function buildHifiTransShaderWgsl(useF16 = false): string {
+  return /* wgsl */ `
+${hifiPrecisionHeaderWgsl(useF16)}
 ${commonWgsl}
 @group(0) @binding(0) var<uniform> u: HifiAtmosUniforms;
 @group(0) @binding(1) var transOut: texture_storage_2d<rgba16float, write>;
@@ -45,16 +49,23 @@ fn buildTransmittance(@builtin(global_invocation_id) id: vec3<u32>) {
   textureStore(transOut, vec2<i32>(id.xy), vec4<f32>(exp2(tauSum * (-1.44269504 * dt)), 1.0));
 }
 `;
+}
 
-export const HIFI_MS_SHADER_WGSL = /* wgsl */ `
+/**
+ * Builds the multiple-scattering LUT compute shader. Keeps optical-depth integration in `f32`
+ * while halving workgroup reduction storage (`msSharedL2`, `msSharedF`) with `shader-f16`.
+ */
+export function buildHifiMsShaderWgsl(useF16 = false): string {
+  return /* wgsl */ `
+${hifiPrecisionHeaderWgsl(useF16)}
 ${commonWgsl}
 @group(0) @binding(0) var<uniform> u: HifiAtmosUniforms;
 @group(0) @binding(1) var lutSampler: sampler;
 @group(0) @binding(2) var transTexIn: texture_2d<f32>;
 @group(0) @binding(3) var msOut: texture_storage_2d<rgba16float, write>;
 
-var<workgroup> msSharedL2: array<vec3<f32>, 64>;
-var<workgroup> msSharedF: array<vec3<f32>, 64>;
+var<workgroup> msSharedL2: array<fvec3, 64>;
+var<workgroup> msSharedF: array<fvec3, 64>;
 
 @compute @workgroup_size(64, 1, 1)
 fn buildMultiScatter(
@@ -129,8 +140,9 @@ fn buildMultiScatter(
     rayF += accT * u.ground.xyz;
   }
 
-  msSharedL2[lid.x] = rayL;
-  msSharedF[lid.x] = rayF;
+  // Cap per-thread reduction inputs so 64-lane sums stay strictly finite in f16 (<= 64000 < 65504).
+  msSharedL2[lid.x] = hifiToF16CappedRgb(rayL, 1000.0);
+  msSharedF[lid.x] = hifiToF16CappedRgb(rayF, 64.0);
   workgroupBarrier();
 
   for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
@@ -143,16 +155,20 @@ fn buildMultiScatter(
 
   if (lid.x == 0u) {
     let invN = 1.0 / 64.0;
-    let avgL2 = msSharedL2[0] * invN;
-    let avgF = clamp(msSharedF[0] * invN, vec3<f32>(0.0), vec3<f32>(0.9999));
+    let avgL2 = vec3<f32>(msSharedL2[0]) * invN;
+    let avgF = clamp(vec3<f32>(msSharedF[0]) * invN, vec3<f32>(0.0), vec3<f32>(0.9999));
     let psiMs = avgL2 / max(vec3<f32>(1.0) - avgF, vec3<f32>(1e-4));
     let fAvg = (avgF.r + avgF.g + avgF.b) / 3.0;
     textureStore(msOut, vec2<i32>(wg.xy), vec4<f32>(psiMs, fAvg));
   }
 }
 `;
+}
 
-export const HIFI_SKYVIEW_SHADER_WGSL = /* wgsl */ `
+/** Builds the Sky-View LUT compute shader with `f16`/`f32` precision header. */
+export function buildHifiSkyViewShaderWgsl(useF16 = false): string {
+  return /* wgsl */ `
+${hifiPrecisionHeaderWgsl(useF16)}
 ${commonWgsl}
 @group(0) @binding(0) var<uniform> u: HifiAtmosUniforms;
 @group(0) @binding(1) var lutSampler: sampler;
@@ -238,7 +254,13 @@ fn buildSkyView(@builtin(global_invocation_id) id: vec3<u32>) {
     dt += twoStepScale;
   }
 
-  let meanT = clamp((accT.r + accT.g + accT.b) / 3.0, 0.0, 1.0);
-  textureStore(skyViewOut, vec2<i32>(id.xy), vec4<f32>(max(accL, vec3<f32>(0.0)), meanT));
+  let safeL = vec3<f32>(hifiToF16Rgb(accL));
+  let meanT = f32(hifiToF16Trans((accT.r + accT.g + accT.b) / 3.0));
+  textureStore(skyViewOut, vec2<i32>(id.xy), vec4<f32>(safeL, meanT));
 }
 `;
+}
+
+export const HIFI_TRANS_SHADER_WGSL = buildHifiTransShaderWgsl(false);
+export const HIFI_MS_SHADER_WGSL = buildHifiMsShaderWgsl(false);
+export const HIFI_SKYVIEW_SHADER_WGSL = buildHifiSkyViewShaderWgsl(false);
