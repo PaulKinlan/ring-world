@@ -289,4 +289,98 @@ describe('GeothermalPlumesPass (Node)', () => {
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
   });
+
+  it('guards missing ctx/encoder/beginRenderPass before writeBuffer, applies 5-arg standalone viewport, and falls back to sync createRenderPipeline', async () => {
+    const ring = debugRing();
+    const writeBuffer = vi.fn();
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const draw = vi.fn();
+    const end = vi.fn();
+    const device = {
+      features: { has: () => true },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBuffer: (desc: GPUBufferDescriptor) => ({ size: desc.size, destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new GeothermalPlumesPass();
+    pass.setGroundSampler(() => 115.0);
+    await pass.init(device, ring);
+
+    const view = emptyViewState();
+    view.h = 135;
+    view.fovRad = 1.2;
+
+    // Missing beginRenderPass on non-coalesced encoder skips BEFORE writeBuffer.
+    pass.encode({
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 10,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+    });
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Missing view / null ctx fast-skips cleanly without throwing.
+    pass.encode(null as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Standalone encode sets 5-arg internal HiFi viewport and ends render pass cleanly.
+    const encoder = {
+      beginRenderPass: () => ({
+        setPipeline() {},
+        setBindGroup() {},
+        setViewport,
+        setScissorRect,
+        draw,
+        end,
+      }),
+    } as unknown as GPUCommandEncoder;
+    const hifiCtx = {
+      device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 10,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      targets: {
+        internalWidth: 960,
+        internalHeight: 540,
+        outputWidth: 1920,
+        outputHeight: 1080,
+        views: {},
+        textures: {},
+        requestDepthCopy() {},
+      },
+    } as unknown as HifiFrameContext;
+    pass.encode(hifiCtx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(draw).toHaveBeenCalledTimes(1);
+    expect(end).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+  });
 });
