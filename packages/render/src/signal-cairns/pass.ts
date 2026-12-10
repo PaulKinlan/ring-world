@@ -429,7 +429,9 @@ export class SignalCairnsPass implements RenderPass {
     }
     if (uniformDirty) {
       device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadWords);
-      this.#uploadedUniformWords.set(this.#uniformWords.subarray(0, uploadWords));
+      for (let i = 0; i < uploadWords; i++) {
+        this.#uploadedUniformWords[i] = this.#uniformWords[i] as number;
+      }
       this.#uploadedWordCount = uploadWords;
       this.lastUploadedBytes = uploadWords * 4;
     }

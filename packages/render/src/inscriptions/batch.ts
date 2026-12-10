@@ -1,6 +1,6 @@
 // Zero-allocation Float64 culling and packing for multi-glyph builders' inscription OBB decals.
 import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   INSCRIPTION_DRAW_DISTANCE_M,
   INSCRIPTION_INSTANCE_FLOATS,
@@ -93,7 +93,7 @@ export function safeInscriptionDeltaS(
  * while preserving explicit finite `bands` (including `0`).
  */
 export function inscriptionOneillBandPairCount(ring: RingSpec | null | undefined): number {
-  if (!ring || typeof ring !== 'object') return 0;
+  if (!ring || typeof ring !== 'object' || !isCappedCylinder(ring)) return 0;
   const base = windowBandPairCount(ring);
   if (base > 0) return base;
   const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
@@ -125,10 +125,9 @@ export function isInscriptionInOneillWindow(
   const safeHalfSpan = Number.isFinite(halfSpanM) ? Math.max(0, halfSpanM) : 0;
   const margin = WINDOW_STRIP_MARGIN + safeHalfSpan / circ;
   const sNorm = wrappedS / circ;
-  const effectiveRing = ring.bands === undefined ? { ...ring, bands: pairs * 2 } : ring;
-  if (isOneillWindowStrip(effectiveRing, sNorm)) return true;
-  if (isOneillWindowStrip(effectiveRing, floorMod(sNorm + margin, 1))) return true;
-  if (isOneillWindowStrip(effectiveRing, floorMod(sNorm - margin, 1))) return true;
+  if (floorMod(sNorm * pairs, 1) >= 0.5) return true;
+  if (floorMod(floorMod(sNorm + margin, 1) * pairs, 1) >= 0.5) return true;
+  if (floorMod(floorMod(sNorm - margin, 1) * pairs, 1) >= 0.5) return true;
   return false;
 }
 

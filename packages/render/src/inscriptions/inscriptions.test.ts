@@ -937,6 +937,7 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
       isInscriptionInOneillWindow(cylDefault, { ts0: 0, s: circ * (3 / 12), u: 0, h: 4 }),
     ).toBe(true);
     expect(inscriptionOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(inscriptionOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
 
     // Headless init (no GPUShaderStage/GPUBufferUsage/GPUTextureUsage) + f16 compile failure -> f32 fallback.
     vi.unstubAllGlobals();
