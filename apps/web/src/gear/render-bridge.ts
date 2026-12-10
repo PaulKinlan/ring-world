@@ -66,8 +66,27 @@ export interface GearRenderSender {
 
 const VALID_MODES = new Set<string>(GEAR_RENDER_MODES);
 const MAX_MARKERS = 4;
+const MAX_GEAR_RING_KEY_CHARS = 256;
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry exceptions from render-worker bridge dispatch.
+  }
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_GEAR_RING_KEY_CHARS;
+}
 
 const takesSurveyLens = (pass: RenderPass): pass is RenderPass & SurveyLensPassTaker =>
+  pass !== null &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<SurveyLensPassTaker>).setLensState === 'function';
 
 function clampOptional(value: unknown, min: number, max: number): number | undefined {
@@ -76,21 +95,25 @@ function clampOptional(value: unknown, min: number, max: number): number | undef
 }
 
 function sanitizeRingPos(raw: unknown): RingPos | undefined {
-  if (typeof raw !== 'object' || raw === null) return undefined;
-  const p = raw as Partial<RingPos>;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  const p = raw as Record<string, unknown>;
+  const ts0 = ownField(p, 'ts0');
+  const s = ownField(p, 's');
+  const u = ownField(p, 'u');
+  const h = ownField(p, 'h');
   if (
-    typeof p.ts0 !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    typeof p.s !== 'number' ||
-    !Number.isFinite(p.s) ||
-    typeof p.u !== 'number' ||
-    !Number.isFinite(p.u) ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h)
   ) {
     return undefined;
   }
-  return { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
+  return { ts0, s, u, h };
 }
 
 function sanitizeCamRelPos(raw: unknown): readonly [number, number, number] | undefined {
@@ -114,17 +137,18 @@ function sanitizeMarkers(raw: unknown): readonly SurveyRuinRenderMarker[] | unde
   const out: SurveyRuinRenderMarker[] = [];
   for (let i = 0; i < raw.length && out.length < MAX_MARKERS; i++) {
     const item = raw[i];
-    if (typeof item !== 'object' || item === null) continue;
-    const rec = item as Partial<SurveyRuinRenderMarker>;
-    if (typeof rec.radiusM !== 'number' || !Number.isFinite(rec.radiusM) || rec.radiusM <= 0) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const rawRadiusM = ownField(rec, 'radiusM');
+    if (typeof rawRadiusM !== 'number' || !Number.isFinite(rawRadiusM) || rawRadiusM <= 0) {
       continue;
     }
-    const radiusM = Math.max(4, Math.min(2_500, rec.radiusM));
-    const strength = clampOptional(rec.strength, 0, 1);
+    const radiusM = Math.max(4, Math.min(2_500, rawRadiusM));
+    const strength = clampOptional(ownField(rec, 'strength'), 0, 1);
     if (strength !== undefined && strength <= 0) continue;
 
-    const ringPos = sanitizeRingPos(rec.ringPos);
-    const camRelPosM = ringPos ? undefined : sanitizeCamRelPos(rec.camRelPosM);
+    const ringPos = sanitizeRingPos(ownField(rec, 'ringPos'));
+    const camRelPosM = ringPos ? undefined : sanitizeCamRelPos(ownField(rec, 'camRelPosM'));
     if (!ringPos && !camRelPosM) continue;
 
     out.push({
@@ -138,24 +162,25 @@ function sanitizeMarkers(raw: unknown): readonly SurveyRuinRenderMarker[] | unde
 
 /** Sanitizes an untrusted MessagePort `SurveyLensRenderState` snapshot into bounded finite values. */
 export function sanitizeSurveyLensRenderState(raw: unknown): SurveyLensRenderState | null {
-  if (typeof raw !== 'object' || raw === null) return null;
-  const src = raw as Partial<SurveyLensRenderState>;
-  if (src.active !== true) return null;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  if (ownField(src, 'active') !== true) return null;
 
-  const intensity = clampOptional(src.intensity, 0, 1);
+  const intensity = clampOptional(ownField(src, 'intensity'), 0, 1);
   if (intensity !== undefined && intensity <= 1e-4) return null;
 
+  const rawMode = ownField(src, 'mode');
   const mode: SurveyLensRenderMode =
-    typeof src.mode === 'string' && VALID_MODES.has(src.mode)
-      ? (src.mode as SurveyLensRenderMode)
+    typeof rawMode === 'string' && VALID_MODES.has(rawMode)
+      ? (rawMode as SurveyLensRenderMode)
       : 'standard';
-  const rangeM = clampOptional(src.rangeM, 10, 50_000);
-  const contourStepM = clampOptional(src.contourStepM, 2, 200);
-  const contourWeight = clampOptional(src.contourWeight, 0, 2);
-  const hydroWeight = clampOptional(src.hydroWeight, 0, 2);
-  const ruinWeight = clampOptional(src.ruinWeight, 0, 2);
-  const vignetteWeight = clampOptional(src.vignetteWeight, 0, 1);
-  const ruinMarkers = sanitizeMarkers(src.ruinMarkers);
+  const rangeM = clampOptional(ownField(src, 'rangeM'), 10, 50_000);
+  const contourStepM = clampOptional(ownField(src, 'contourStepM'), 2, 200);
+  const contourWeight = clampOptional(ownField(src, 'contourWeight'), 0, 2);
+  const hydroWeight = clampOptional(ownField(src, 'hydroWeight'), 0, 2);
+  const ruinWeight = clampOptional(ownField(src, 'ruinWeight'), 0, 2);
+  const vignetteWeight = clampOptional(ownField(src, 'vignetteWeight'), 0, 1);
+  const ruinMarkers = sanitizeMarkers(ownField(src, 'ruinMarkers'));
 
   return {
     active: true,
@@ -173,10 +198,10 @@ export function sanitizeSurveyLensRenderState(raw: unknown): SurveyLensRenderSta
 
 /** Type guard for the private pre/post-init gear SurveyLens MessagePort handoff message. */
 export function isGearPortMessage(value: unknown): value is GearPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
-  if (rec.__arcwardGearPort !== true) return false;
-  const port = rec.port;
+  if (ownField(rec, '__arcwardGearPort') !== true) return false;
+  const port = ownField(rec, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
@@ -186,17 +211,20 @@ export function isGearPortMessage(value: unknown): value is GearPortMessage {
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
 export function createGearRenderSender(port: MessagePort): GearRenderSender {
-  let closed = false;
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
+  let closed = !safePort;
   const post = (payload: GearPortPayload): void => {
-    if (closed) return;
+    if (closed || !safePort) return;
     try {
-      port.postMessage(payload);
+      safePort.postMessage(payload);
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
     }
   };
   return {
     send(rk: RingKey, rawState: SurveyLensRenderState | null, reducedMotion = false): void {
+      if (!isValidRingKey(rk)) return;
       const clean = sanitizeSurveyLensRenderState(rawState);
       if (!clean) {
         post({ type: 'clear', ringKey: rk });
@@ -210,13 +238,14 @@ export function createGearRenderSender(port: MessagePort): GearRenderSender {
       });
     },
     clear(rk?: RingKey): void {
+      if (rk !== undefined && !isValidRingKey(rk)) return;
       post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -233,6 +262,8 @@ export function attachGearRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestBatch: {
@@ -242,6 +273,15 @@ export function attachGearRenderBridge(
   } | null = null;
   let takers: (RenderPass & SurveyLensPassTaker)[] = [];
 
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec || typeof spec !== 'object') return null;
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
   const pushToTakers = (state: SurveyLensRenderState | null, reducedMotion = false): void => {
     for (let i = 0; i < takers.length; i++) {
       const taker = takers[i];
@@ -250,7 +290,7 @@ export function attachGearRenderBridge(
         taker.setReducedMotion?.(reducedMotion);
         taker.setLensState(state);
       } catch (err) {
-        obs.error(err, { kind: 'render.survey-lens.set' });
+        safeObsError(err, { kind: 'render.survey-lens.set' });
       }
     }
   };
@@ -265,39 +305,50 @@ export function attachGearRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<GearPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'clear') {
-      if (data.ringKey === undefined || latestBatch?.ringKey === data.ringKey) {
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const data = raw as Record<string, unknown>;
+    const msgType = ownField(data, 'type');
+    if (msgType === 'clear') {
+      const rk = ownField(data, 'ringKey');
+      if (rk !== undefined && !isValidRingKey(rk)) return;
+      if (rk === undefined || latestBatch?.ringKey === rk) {
         latestBatch = null;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rk === undefined || activeRingKey === null || rk === activeRingKey) {
         pushToTakers(null, latestBatch?.reducedMotion ?? false);
       }
       return;
     }
-    if (data.type === 'setLens' && typeof data.ringKey === 'string' && data.ringKey.length > 0) {
-      const cleanState = sanitizeSurveyLensRenderState(data.state);
-      const reducedMotion = data.reducedMotion === true;
+    if (msgType === 'setLens') {
+      const rk = ownField(data, 'ringKey');
+      if (!isValidRingKey(rk)) return;
+      const cleanState = sanitizeSurveyLensRenderState(ownField(data, 'state'));
+      const reducedMotion = ownField(data, 'reducedMotion') === true;
       if (!cleanState) {
-        if (latestBatch?.ringKey === data.ringKey) {
+        if (latestBatch?.ringKey === rk) {
           latestBatch = null;
         }
-        if (activeRingKey === null || data.ringKey === activeRingKey) {
+        if (activeRingKey === null || rk === activeRingKey) {
           pushToTakers(null, reducedMotion);
         }
         return;
       }
-      latestBatch = { ringKey: data.ringKey, state: cleanState, reducedMotion };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      latestBatch = { ringKey: rk, state: cleanState, reducedMotion };
+      if (activeRingKey === null || rk === activeRingKey) {
         pushToTakers(cleanState, reducedMotion);
       }
     }
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore listener removal errors on stale ports.
+      }
       try {
         activePort.close();
       } catch {
@@ -305,33 +356,53 @@ export function attachGearRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore port attachment errors on closed or stubbed ports.
+    }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isGearPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isGearPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Isolate worker-scope registration failures.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeHooks.onInit?.(init);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.survey-lens.onInit' });
+      }
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
         replayActive();
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeHooks.onRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.survey-lens.onRing' });
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesSurveyLens);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesSurveyLens) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeHooks.onPasses?.(passes, ring);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.survey-lens.onPasses' });
+      }
     },
   };
 }

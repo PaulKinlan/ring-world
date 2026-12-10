@@ -1,5 +1,5 @@
 // Bridge between App lifecycle, `@arcward/sim` gear progression, storage, and `ui-gear`.
-import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey as formatCanonicalRingKey } from '@arcward/ringspec';
 import {
@@ -40,6 +40,7 @@ import {
   type GearBiomeTuning,
   type GearThermalCloakTier,
   type GearTorchOutputMode,
+  hasCuratedGearBiomeTuning,
   resolveGearBiomeTuning,
 } from './biome-tuning.ts';
 import {
@@ -95,6 +96,7 @@ export {
   type GearBiomeTuning,
   type GearThermalCloakTier,
   type GearTorchOutputMode,
+  hasCuratedGearBiomeTuning,
   resolveGearBiomeTuning,
 };
 
@@ -233,6 +235,7 @@ function releaseGearV3Styles(doc: Document | undefined): void {
 
 const NO_ACTIVE_DOC = { activeElement: null } as const;
 const DEFAULT_OPTION_B_STRIP_COUNT = 6;
+const MAX_OPTION_B_STRIP_COUNT = 24;
 const OPTION_B_GLASS_MARGIN_FRAC = 0.015;
 
 export interface GearOptionBBeaconAnchorInfo {
@@ -242,22 +245,58 @@ export interface GearOptionBBeaconAnchorInfo {
   readonly anchorLabel: string;
 }
 
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)` avoiding `ts0 * TILE_BASE_M` overflow. */
+export function wrapGearAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number | null {
+  if (!pos || typeof pos !== 'object' || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    return null;
+  }
+  const ts0 = pos.ts0;
+  const s = pos.s;
+  if (
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s)
+  ) {
+    return null;
+  }
+  const raw = absS({ ts0, s, u: 0, h: 0 });
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    if (!Number.isFinite(w)) return null;
+    return w === 0 ? 0 : w;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return null;
+  const w = floorMod(
+    floorMod(ts0, tilesAround) * TILE_BASE_M + floorMod(s, circumferenceM),
+    circumferenceM,
+  );
+  if (!Number.isFinite(w)) return null;
+  return w === 0 ? 0 : w;
+}
+
 /**
  * Normalizes O'Neill Option B alternating strip count (`6` strips = 3L+3W for even `bands: 6`,
- * odd `bands: 3`, or defaulted/omitted `bands` on `generator === 'oneill-banded-v1'`).
+ * odd `bands: 3`, or defaulted/omitted/non-finite `bands` on trimmed case-insensitive
+ * `generator === 'oneill-banded-v1'`, capped at `24` strips).
  * Returns `0` for open Ringworlds and solid Option A cylinders (`bands < 2`).
  */
 export function resolveGearOptionBStripCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
-  if (spec.bands === undefined || spec.bands === null) {
-    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_STRIP_COUNT : 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const raw = Math.floor(spec.bands);
+    if (raw < 2) return 0;
+    const strips = raw % 2 === 0 ? raw : raw * 2;
+    return Math.min(MAX_OPTION_B_STRIP_COUNT, strips);
   }
-  if (typeof spec.bands !== 'number' || !Number.isFinite(spec.bands)) return 0;
-  const raw = Math.floor(spec.bands);
-  if (raw < 2) return 0;
-  return raw % 2 === 0 ? raw : raw * 2;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? DEFAULT_OPTION_B_STRIP_COUNT : 0;
 }
 
 /** Normalizes O'Neill Option B land/window pair count (`3` for `3L+3W`, `0` for Option A / open rings). */
@@ -270,7 +309,8 @@ export function resolveGearOptionBPairCount(
 
 /**
  * True when `pos` falls over (or within a 1.5% seam margin of) an O'Neill Option B structural
- * glass window strip (handles even `6`, odd `3`, and defaulted `oneill-banded-v1` -> `3L+3W`).
+ * glass window strip (handles even `6`, odd `3`, and defaulted `oneill-banded-v1` -> `3L+3W`,
+ * with overflow-safe multi-tile wrapping).
  */
 export function isGearPosOnOptionBWindow(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
@@ -285,9 +325,9 @@ export function isGearPosOnOptionBWindow(
       ? spec.circumferenceM
       : 0;
   if (circ <= 0) return false;
-  const sAbs = absS(pos);
-  if (!Number.isFinite(sAbs)) return false;
-  const phase = (floorMod(sAbs, circ) / circ) * stripCount;
+  const wrapped = wrapGearAbsS(pos, circ);
+  if (wrapped === null) return false;
+  const phase = (wrapped / circ) * stripCount;
   const stripIdx = Math.floor(phase) % stripCount;
   if (stripIdx % 2 === 1) return true;
   const localFrac = phase - Math.floor(phase);
@@ -296,7 +336,7 @@ export function isGearPosOnOptionBWindow(
 
 /**
  * Classifies shelter-beacon anchoring status across O'Neill Option B `3L+3W` strips using
- * multi-tile `absS(pos)` + `floorMod`.
+ * overflow-safe multi-tile wrapping.
  */
 export function classifyGearBeaconAnchor(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
@@ -320,8 +360,8 @@ export function classifyGearBeaconAnchor(
           : 'Open Ring · Beacon Ready',
     };
   }
-  const sAbs = absS(pos);
-  if (!Number.isFinite(sAbs)) {
+  const wrapped = wrapGearAbsS(pos, circ);
+  if (wrapped === null) {
     return {
       optionBPairs: pairs,
       landStripIndex: 1,
@@ -329,7 +369,6 @@ export function classifyGearBeaconAnchor(
       anchorLabel: `O'Neill ${pairs}L+${pairs}W · Land Strip 1/${pairs} Beacon Ready`,
     };
   }
-  const wrapped = floorMod(sAbs, circ);
   const pairIdx = Math.floor((wrapped / circ) * pairs) % pairs;
   const landStripIndex = pairIdx + 1;
   const onWindow = isGearPosOnOptionBWindow(spec, pos);

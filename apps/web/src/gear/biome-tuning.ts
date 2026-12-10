@@ -234,6 +234,25 @@ export const GEAR_TUNING_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(GEAR_BIOME_TUNINGS),
 );
 
+const MAX_GENERATOR_SLUG_LEN = 128;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+/** True when `generator` has an own curated gear tuning entry (case-insensitive, prototype-safe). */
+export function hasCuratedGearBiomeTuning(generator: string | null | undefined): boolean {
+  if (typeof generator !== 'string') return false;
+  const normalized = stripControlChars(generator).trim().toLowerCase();
+  return normalized.length > 0 && Object.hasOwn(GEAR_BIOME_TUNINGS, normalized);
+}
+
 function titleCaseWord(word: string): string {
   if (!word) return '';
   return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
@@ -256,12 +275,17 @@ function humanizeGeneratorSlug(slug: string): string {
 export function resolveGearBiomeTuning(
   spec: Pick<RingSpec, 'generator'> | null | undefined,
 ): GearBiomeTuning {
-  const raw =
-    typeof spec?.generator === 'string' && spec.generator.trim().length > 0
-      ? spec.generator.trim()
-      : 'ring-v1';
-  const exact = GEAR_BIOME_TUNINGS[raw];
-  if (exact) return exact;
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const cleaned =
+    typeof safeSpec?.generator === 'string'
+      ? stripControlChars(safeSpec.generator).trim().slice(0, MAX_GENERATOR_SLUG_LEN)
+      : '';
+  const raw = cleaned.length > 0 ? cleaned : 'ring-v1';
+  const normalized = raw.toLowerCase();
+  if (Object.hasOwn(GEAR_BIOME_TUNINGS, normalized)) {
+    const exact = GEAR_BIOME_TUNINGS[normalized];
+    if (exact) return exact;
+  }
   const biomeName = humanizeGeneratorSlug(raw);
   return {
     generator: raw,

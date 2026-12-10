@@ -105,11 +105,16 @@ export function computeBuildingPartPan(
   circumferenceM: number,
 ): number {
   if (
+    !partPos ||
+    typeof partPos !== 'object' ||
     !viewPos ||
+    typeof viewPos !== 'object' ||
     !Number.isFinite(circumferenceM) ||
     circumferenceM <= 0 ||
+    !Number.isFinite(partPos.ts0) ||
     !Number.isFinite(partPos.s) ||
     !Number.isFinite(partPos.u) ||
+    !Number.isFinite(viewPos.ts0) ||
     !Number.isFinite(viewPos.s) ||
     !Number.isFinite(viewPos.u)
   ) {
@@ -118,7 +123,7 @@ export function computeBuildingPartPan(
   const ds = deltaPosS(viewPos, partPos, circumferenceM);
   const du = partPos.u - viewPos.u;
   const dist = Math.hypot(ds, du);
-  if (dist < 0.05) return 0;
+  if (!Number.isFinite(dist) || dist < 0.05) return 0;
   const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;
   const rightProj = Math.cos(safeYaw) * du - Math.sin(safeYaw) * ds;
   const pan = clampFinite(rightProj / Math.max(2, dist), -1, 1, 0);
@@ -134,15 +139,26 @@ export function computeBuildingAcoustics(
   mono: boolean,
   out: BuildingAudioParams = emptyBuildingAudioParams(),
 ): BuildingAudioParams {
+  const safeParts = Array.isArray(parts) ? parts : [];
   const rawDensity = spec?.atmosphere?.density;
   const airDensity = clampFinite(rawDensity ?? 1, 0, 1.5, 1);
   const circumferenceM = spec?.circumferenceM ?? 1;
 
+  const sheltered = shelter?.sheltered === true;
+  const safeWalls =
+    typeof shelter?.wallCount === 'number' && Number.isFinite(shelter.wallCount)
+      ? Math.max(0, shelter.wallCount)
+      : 0;
+  const safeRoofs =
+    typeof shelter?.roofCount === 'number' && Number.isFinite(shelter.roofCount)
+      ? Math.max(0, shelter.roofCount)
+      : 0;
+
   let shelterEnclosure = 0;
-  if (shelter.sheltered) {
+  if (sheltered) {
     shelterEnclosure = 1;
-  } else if (parts.length > 0) {
-    shelterEnclosure = clamp01(Math.min(0.7, shelter.wallCount * 0.18 + shelter.roofCount * 0.25));
+  } else if (safeParts.length > 0) {
+    shelterEnclosure = clamp01(Math.min(0.7, safeWalls * 0.18 + safeRoofs * 0.25));
   }
 
   let windStrength = 0;
@@ -156,18 +172,22 @@ export function computeBuildingAcoustics(
   if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
     const validView =
       viewPos !== undefined &&
+      viewPos !== null &&
+      typeof viewPos === 'object' &&
       Number.isFinite(viewPos.ts0) &&
       Number.isFinite(viewPos.s) &&
       Number.isFinite(viewPos.u) &&
       Number.isFinite(viewPos.h);
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i];
+    for (let i = 0; i < safeParts.length; i++) {
+      const p = safeParts[i];
       if (p?.kind !== 'shelter-beacon') continue;
       if (!validView || !viewPos) {
         beaconWarmth = 0.65;
         break;
       }
       if (
+        !p.pos ||
+        typeof p.pos !== 'object' ||
         !Number.isFinite(p.pos.ts0) ||
         !Number.isFinite(p.pos.s) ||
         !Number.isFinite(p.pos.u) ||
@@ -179,6 +199,7 @@ export function computeBuildingAcoustics(
       const du = p.pos.u - viewPos.u;
       const dh = p.pos.h - viewPos.h;
       const d = Math.hypot(ds, du, dh);
+      if (!Number.isFinite(d)) continue;
       const warmth = clamp01(1 - d / BEACON_WARMTH_RANGE_M);
       if (warmth > beaconWarmth) beaconWarmth = warmth;
     }
@@ -356,8 +377,15 @@ export function createBuildingAudioBridge(
   };
 
   const gestureTarget = win ?? doc;
-  gestureTarget?.addEventListener('pointerdown', onUserGesture, { capture: true, passive: true });
-  gestureTarget?.addEventListener('keydown', onUserGesture, { capture: true, passive: true });
+  try {
+    gestureTarget?.addEventListener?.('pointerdown', onUserGesture, {
+      capture: true,
+      passive: true,
+    });
+    gestureTarget?.addEventListener?.('keydown', onUserGesture, { capture: true, passive: true });
+  } catch {
+    // Isolate listener failures on stub host targets.
+  }
 
   return {
     isStarted: () => audioStarted && handle !== null,
@@ -377,8 +405,9 @@ export function createBuildingAudioBridge(
     sync(parts, shelter, spec, viewPos) {
       if (stopped) return currentParams;
       activeSpec = spec;
-      hasParts = parts.length > 0;
-      computeBuildingAcoustics(parts, shelter, spec, viewPos, monoAudio, currentParams);
+      const safeParts = Array.isArray(parts) ? parts : [];
+      hasParts = safeParts.length > 0;
+      computeBuildingAcoustics(safeParts, shelter, spec, viewPos, monoAudio, currentParams);
       if (resumeAfterSwap && spec && gestureUnlocked && !audioStarted) {
         resumeAfterSwap = false;
         ensureStarted();
@@ -427,8 +456,12 @@ export function createBuildingAudioBridge(
       stopped = true;
       resumeAfterSwap = false;
       hasParts = false;
-      gestureTarget?.removeEventListener('pointerdown', onUserGesture, true);
-      gestureTarget?.removeEventListener('keydown', onUserGesture, true);
+      try {
+        gestureTarget?.removeEventListener?.('pointerdown', onUserGesture, true);
+        gestureTarget?.removeEventListener?.('keydown', onUserGesture, true);
+      } catch {
+        // Isolate teardown errors on stub host targets.
+      }
       a11ySub.stop();
       teardownAudio();
     },

@@ -2,118 +2,189 @@
 import { GEAR_SNAPSHOT_VERSION, type GearSnapshot, MAX_DEPLOYED_BEACONS } from '@arcward/sim';
 
 export const GEAR_STORAGE_PREFIX = 'arcward.gear.v1.';
+/** Maximum serialized UTF-8 payload accepted before `JSON.parse` when reading gear saves. */
+export const MAX_GEAR_STORAGE_BYTES = 262_144;
+/** Maximum length of a sanitized gear ringKey segment. */
+export const MAX_GEAR_RING_KEY_LEN = 256;
+/** Maximum number of repaired transit segment ids accepted from untrusted gear storage. */
+export const MAX_REPAIRED_TRANSIT_SEGMENTS = 256;
+
+const MAX_BEACON_LABEL_LEN = 128;
+const MAX_ID_LEN = 128;
+const textEncoder = new TextEncoder();
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+function sanitizeText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return stripControlChars(raw).trim().slice(0, maxLen);
+}
+
+function isWithinByteBudget(raw: string): boolean {
+  if (raw.length > MAX_GEAR_STORAGE_BYTES) return false;
+  return textEncoder.encode(raw).byteLength <= MAX_GEAR_STORAGE_BYTES;
+}
 
 export function gearStorageKey(ringKey: string): string {
-  const safe = ringKey.replace(/[^a-z0-9:_-]/gi, '_');
+  const safe =
+    typeof ringKey === 'string'
+      ? stripControlChars(ringKey)
+          .slice(0, MAX_GEAR_RING_KEY_LEN)
+          .replace(/[^a-z0-9:_-]/gi, '_')
+      : '';
   return `${GEAR_STORAGE_PREFIX}${safe || 'default'}`;
 }
 
 export function gearRingKey(
   spec: { ringClass: string; seed: string | bigint } | undefined,
 ): string {
-  if (!spec) return 'no-ring';
-  return `${spec.ringClass}:${String(spec.seed)}`;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 'no-ring';
+  const ringClass = sanitizeText(spec.ringClass, 64);
+  if (!ringClass) return 'no-ring';
+  const rawSeed = spec.seed;
+  const seedStr =
+    typeof rawSeed === 'bigint'
+      ? rawSeed.toString()
+      : typeof rawSeed === 'number' && Number.isFinite(rawSeed)
+        ? String(rawSeed)
+        : typeof rawSeed === 'string'
+          ? sanitizeText(rawSeed, 128)
+          : '';
+  if (!seedStr) return 'no-ring';
+  return `${ringClass}:${seedStr}`.slice(0, MAX_GEAR_RING_KEY_LEN);
 }
 
 export function normalizeGearSnapshot(raw: unknown): GearSnapshot | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const src = raw as Record<string, unknown>;
-  if (src.version !== GEAR_SNAPSHOT_VERSION) return null;
-  if (typeof src.ringKey !== 'string' || !src.ringKey.trim()) return null;
-  if (typeof src.activeLens !== 'string' || typeof src.equippedSuit !== 'string') return null;
+  if (ownField(src, 'version') !== GEAR_SNAPSHOT_VERSION) return null;
+  const ringKey = sanitizeText(ownField(src, 'ringKey'), MAX_GEAR_RING_KEY_LEN);
+  if (!ringKey) return null;
+  const activeLens = sanitizeText(ownField(src, 'activeLens'), MAX_ID_LEN);
+  const equippedSuit = sanitizeText(ownField(src, 'equippedSuit'), MAX_ID_LEN);
+  if (!activeLens || !equippedSuit) return null;
 
-  const unlockedLensIds = Array.isArray(src.unlockedLensIds)
+  const rawUnlockedLensIds = ownField(src, 'unlockedLensIds');
+  const unlockedLensIds = Array.isArray(rawUnlockedLensIds)
     ? [
         ...new Set(
-          src.unlockedLensIds.filter(
-            (x): x is GearSnapshot['unlockedLensIds'][number] => typeof x === 'string',
-          ),
+          rawUnlockedLensIds
+            .map((x) => sanitizeText(x, MAX_ID_LEN))
+            .filter((x): x is GearSnapshot['unlockedLensIds'][number] => x.length > 0),
         ),
-      ]
+      ].slice(0, 32)
     : (['standard'] as const);
-  const unlockedSuitTiers = Array.isArray(src.unlockedSuitTiers)
+  const rawUnlockedSuitTiers = ownField(src, 'unlockedSuitTiers');
+  const unlockedSuitTiers = Array.isArray(rawUnlockedSuitTiers)
     ? [
         ...new Set(
-          src.unlockedSuitTiers.filter(
-            (x): x is GearSnapshot['unlockedSuitTiers'][number] => typeof x === 'string',
-          ),
+          rawUnlockedSuitTiers
+            .map((x) => sanitizeText(x, MAX_ID_LEN))
+            .filter((x): x is GearSnapshot['unlockedSuitTiers'][number] => x.length > 0),
         ),
-      ]
+      ].slice(0, 32)
     : (['none'] as const);
 
-  const rawBeacons = Array.isArray(src.beacons) ? src.beacons : [];
+  const rawBeaconsVal = ownField(src, 'beacons');
+  const rawBeacons = Array.isArray(rawBeaconsVal) ? rawBeaconsVal : [];
   const beacons: GearSnapshot['beacons'][number][] = [];
   const seenBeaconIds = new Set<string>();
   for (const b of rawBeacons) {
     if (beacons.length >= MAX_DEPLOYED_BEACONS) break;
-    if (!b || typeof b !== 'object') continue;
+    if (!b || typeof b !== 'object' || Array.isArray(b)) continue;
     const item = b as Record<string, unknown>;
-    if (typeof item.id !== 'string' || !item.id.trim()) continue;
-    const id = item.id.trim();
+    const id = sanitizeText(ownField(item, 'id'), MAX_ID_LEN);
+    if (!id) continue;
     if (seenBeaconIds.has(id)) continue;
-    const pos = item.pos as Record<string, unknown> | undefined;
+    const rawPos = ownField(item, 'pos');
+    if (!rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos)) continue;
+    const pos = rawPos as Record<string, unknown>;
+    const ts0 = ownField(pos, 'ts0');
+    const s = ownField(pos, 's');
+    const u = ownField(pos, 'u');
+    const h = ownField(pos, 'h');
     if (
-      !pos ||
-      typeof pos !== 'object' ||
-      typeof pos.ts0 !== 'number' ||
-      typeof pos.s !== 'number' ||
-      typeof pos.u !== 'number' ||
-      typeof pos.h !== 'number'
+      typeof ts0 !== 'number' ||
+      typeof s !== 'number' ||
+      typeof u !== 'number' ||
+      typeof h !== 'number'
     ) {
       continue;
     }
     if (
-      !Number.isFinite(pos.ts0) ||
-      !Number.isFinite(pos.s) ||
-      !Number.isFinite(pos.u) ||
-      !Number.isFinite(pos.h)
+      !Number.isFinite(ts0) ||
+      !Number.isFinite(s) ||
+      !Number.isFinite(u) ||
+      !Number.isFinite(h)
     ) {
       continue;
     }
+    const label = sanitizeText(ownField(item, 'label'), MAX_BEACON_LABEL_LEN);
+    const beaconRingKey = sanitizeText(ownField(item, 'ringKey'), MAX_GEAR_RING_KEY_LEN);
+    const rawRadiusM = ownField(item, 'radiusM');
+    const rawDeployedAtTimeS = ownField(item, 'deployedAtTimeS');
     seenBeaconIds.add(id);
     beacons.push({
       id,
-      label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : id,
-      ringKey: typeof item.ringKey === 'string' ? item.ringKey : src.ringKey,
-      pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
+      label: label || id,
+      ringKey: beaconRingKey || ringKey,
+      pos: { ts0, s, u, h },
       radiusM:
-        typeof item.radiusM === 'number' && Number.isFinite(item.radiusM)
-          ? Math.max(1, item.radiusM)
+        typeof rawRadiusM === 'number' && Number.isFinite(rawRadiusM)
+          ? Math.max(1, Math.min(2_500, rawRadiusM))
           : 28,
       deployedAtTimeS:
-        typeof item.deployedAtTimeS === 'number' && Number.isFinite(item.deployedAtTimeS)
-          ? Math.max(0, item.deployedAtTimeS)
+        typeof rawDeployedAtTimeS === 'number' && Number.isFinite(rawDeployedAtTimeS)
+          ? Math.max(0, rawDeployedAtTimeS)
           : 0,
     });
   }
 
-  const repairedTransitSegments = Array.isArray(src.repairedTransitSegments)
+  const rawRepaired = ownField(src, 'repairedTransitSegments');
+  const repairedTransitSegments = Array.isArray(rawRepaired)
     ? [
         ...new Set(
-          src.repairedTransitSegments.filter(
-            (s): s is string => typeof s === 'string' && s.includes('|'),
-          ),
+          rawRepaired
+            .map((s) => sanitizeText(s, MAX_ID_LEN))
+            .filter((s): s is string => s.length > 0 && s.includes('|')),
         ),
-      ]
+      ].slice(0, MAX_REPAIRED_TRANSIT_SEGMENTS)
     : [];
+
+  const rawActiveBeaconId = ownField(src, 'activeBeaconId');
+  const cleanActiveBeaconId = sanitizeText(rawActiveBeaconId, MAX_ID_LEN);
+  const rawRepairedLightMask = ownField(src, 'repairedLightMask');
+  const rawNextBeaconSeq = ownField(src, 'nextBeaconSeq');
 
   return {
     version: GEAR_SNAPSHOT_VERSION,
-    ringKey: src.ringKey,
-    activeLens: src.activeLens as GearSnapshot['activeLens'],
-    equippedSuit: src.equippedSuit as GearSnapshot['equippedSuit'],
+    ringKey,
+    activeLens: activeLens as GearSnapshot['activeLens'],
+    equippedSuit: equippedSuit as GearSnapshot['equippedSuit'],
     unlockedLensIds: unlockedLensIds.length > 0 ? unlockedLensIds : ['standard'],
     unlockedSuitTiers: unlockedSuitTiers.length > 0 ? unlockedSuitTiers : ['none'],
-    activeBeaconId: typeof src.activeBeaconId === 'string' ? src.activeBeaconId : null,
+    activeBeaconId: cleanActiveBeaconId || null,
     beacons,
     repairedTransitSegments,
     repairedLightMask:
-      typeof src.repairedLightMask === 'number' && Number.isFinite(src.repairedLightMask)
-        ? src.repairedLightMask >>> 0
+      typeof rawRepairedLightMask === 'number' && Number.isFinite(rawRepairedLightMask)
+        ? rawRepairedLightMask >>> 0
         : 0,
     nextBeaconSeq:
-      typeof src.nextBeaconSeq === 'number' && Number.isFinite(src.nextBeaconSeq)
-        ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(src.nextBeaconSeq)))
+      typeof rawNextBeaconSeq === 'number' && Number.isFinite(rawNextBeaconSeq)
+        ? Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(rawNextBeaconSeq)))
         : 1,
   };
 }
@@ -194,7 +265,9 @@ export function createBrowserGearStorage(
       const root = await getDir.call(nav?.storage);
       const handle = await root.getFileHandle(`${key}.json`, { create: false });
       const file = await handle.getFile();
-      return normalizeGearSnapshot(JSON.parse(await file.text()));
+      const text = await file.text();
+      if (!isWithinByteBudget(text)) return null;
+      return normalizeGearSnapshot(JSON.parse(text));
     } catch {
       return null;
     }
@@ -205,13 +278,14 @@ export function createBrowserGearStorage(
       if (!ls) return null;
       try {
         const raw = ls.getItem(gearStorageKey(ringKey));
-        if (!raw) return null;
+        if (!raw || !isWithinByteBudget(raw)) return null;
         return normalizeGearSnapshot(JSON.parse(raw));
       } catch {
         return null;
       }
     },
     write(ringKey: string, snapshot: GearSnapshot): void {
+      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
       const key = gearStorageKey(ringKey);
       let json: string;
       try {
@@ -219,6 +293,7 @@ export function createBrowserGearStorage(
       } catch {
         return;
       }
+      if (!isWithinByteBudget(json)) return;
       if (ls) {
         try {
           ls.setItem(key, json);

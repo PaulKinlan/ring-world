@@ -25,6 +25,7 @@ import {
   type DigOpfsDirectoryHandleLike,
   diggingFileNameForRingKey,
   MAX_DIGGING_SAVE_BYTES,
+  sanitizeDiggingSave,
 } from './store.ts';
 
 function createFakeApp(initialSpec: RingSpec, initialPos: RingPos, groundH = 12) {
@@ -430,5 +431,38 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
     expect(forcedIdx).toBeGreaterThan(mobileIdx);
     const forcedBlock = DIGGING_HUD_CSS.slice(forcedIdx);
     expect(forcedBlock).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
+
+    // 6. Hardening guards: prototype-inherited digging saves, non-string keys/generators, nullish pos & NaN margin
+    expect(diggingFileNameForRingKey(null as unknown as string)).toMatch(/^[0-9a-f]{16}\.json$/);
+    const protoDigSave = Object.create({
+      version: 1,
+      ringKey: 'ring:proto',
+      entries: [],
+    });
+    expect(sanitizeDiggingSave(protoDigSave, 'ring:proto')).toBeNull();
+    expect(sanitizeDiggingSave([], 'ring:proto')).toBeNull();
+    expect(hasCuratedWebDigStrataProfile(123 as unknown as string)).toBe(false);
+    expect(
+      resolveWebDigStrataProfile({ generator: ' \x07Volcanic-Caldera-V1\x1b ' }).generatorId,
+    ).toBe('volcanic-caldera-v1');
+    expect(isWebDigPosOnOptionBWindow(oneillClosed, null as unknown as RingPos, 0)).toBe(false);
+    expect(
+      isWebDigPosOnOptionBWindow(
+        oneillClosed,
+        { ts0: 0, s: (0.75 / 3) * oneillClosed.circumferenceM, u: 0, h: 12 },
+        0,
+        Number.NaN,
+      ),
+    ).toBe(true);
+    const safeYield = evaluateWebDigSalvageYield(
+      null as unknown as Pick<RingSpec, 'generator' | 'condition'>,
+      'ring:safe',
+      null as unknown as RingPos,
+      Number.NaN,
+      Number.NaN,
+      Number.NaN,
+    );
+    expect(Number.isFinite(safeYield.excavatedVolumeM3)).toBe(true);
+    expect(safeYield.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
   });
 });

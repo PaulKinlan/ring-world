@@ -271,4 +271,53 @@ describe('digging render-bridge (#516)', () => {
     sender.close();
     channel.port2.close();
   });
+
+  it('rejects null/non-array passes, prototype-inherited port messages, malformed specs, and nullish sender ports', () => {
+    const scope = new EventTarget();
+    const hooks = attachDiggingRenderBridge(
+      scope as unknown as Pick<WorkerScope, 'addEventListener'>,
+      {
+        onInit() {
+          throw new Error('init boom');
+        },
+        onRing() {
+          throw new Error('ring boom');
+        },
+        onPasses() {
+          throw new Error('passes boom');
+        },
+      },
+    );
+    const channel = new MessageChannel();
+
+    expect(
+      isDiggingRenderPortMessage(
+        Object.create({ __arcwardDiggingRenderPort: true, port: channel.port2 }),
+      ),
+    ).toBe(false);
+    expect(isDiggingRenderPortMessage([])).toBe(false);
+
+    const spec = ringSpecFromName('amber-reach').spec;
+    expect(() => hooks.onInit?.({} as never)).not.toThrow();
+    expect(() => hooks.onRing?.(null as unknown as typeof spec)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.([null as unknown as RenderPass], null as unknown as typeof spec),
+    ).not.toThrow();
+    expect(() => hooks.onPasses?.('not-an-array' as unknown as RenderPass[], spec)).not.toThrow();
+
+    const noopSender = createDiggingRenderSender(null as unknown as MessagePort);
+    expect(() =>
+      noopSender.syncChunks(
+        ringKey(spec),
+        null as unknown as DiggingDensityChunkPayload[],
+        null as unknown as string[],
+      ),
+    ).not.toThrow();
+    expect(() => noopSender.setDebugSeamOverlay(true)).not.toThrow();
+    expect(() => noopSender.clear()).not.toThrow();
+    expect(() => noopSender.close()).not.toThrow();
+
+    channel.port1.close();
+    channel.port2.close();
+  });
 });

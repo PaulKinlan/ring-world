@@ -80,8 +80,18 @@ function sanitizePart(raw: unknown): BuildingPartRecord | null {
   };
 }
 
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 function normalizeRingKey(ringKey: unknown): string {
-  return typeof ringKey === 'string' ? ringKey.slice(0, 256) : '';
+  return typeof ringKey === 'string' ? stripControlChars(ringKey).slice(0, 256) : '';
 }
 
 export function sanitizeBuildingRecord(raw: unknown, ringKey: string): BuildingRingSave {
@@ -120,8 +130,10 @@ export function createMemoryBuildingStore(): BuildingStore {
       return hit ? sanitizeBuildingRecord(hit, safeKey) : emptyBuildingSave(safeKey);
     },
     save(record) {
-      if (!record || typeof record !== 'object') return;
-      const safeKey = normalizeRingKey(record.ringKey);
+      if (!record || typeof record !== 'object' || Array.isArray(record)) return;
+      const safeKey = normalizeRingKey(
+        ownField(record as unknown as Record<string, unknown>, 'ringKey'),
+      );
       if (!safeKey) return;
       map.set(safeKey, sanitizeBuildingRecord(record, safeKey));
     },
@@ -160,13 +172,22 @@ export function createBrowserBuildingStore(storage?: Storage | null): BuildingSt
       }
     },
     save(record) {
-      if (!record || typeof record !== 'object') return;
-      const safeKey = normalizeRingKey(record.ringKey);
+      if (!record || typeof record !== 'object' || Array.isArray(record)) return;
+      const safeKey = normalizeRingKey(
+        ownField(record as unknown as Record<string, unknown>, 'ringKey'),
+      );
       if (!safeKey) return;
       const clean = sanitizeBuildingRecord(record, safeKey);
       mem.save(clean);
       try {
-        backing?.setItem(`${STORAGE_PREFIX}${safeKey}`, JSON.stringify(clean));
+        const serialized = JSON.stringify(clean);
+        if (
+          serialized.length > MAX_BUILDING_SAVE_BYTES ||
+          textEncoder.encode(serialized).byteLength > MAX_BUILDING_SAVE_BYTES
+        ) {
+          return;
+        }
+        backing?.setItem(`${STORAGE_PREFIX}${safeKey}`, serialized);
       } catch {
         // Ignore quota / private browsing errors cleanly.
       }
