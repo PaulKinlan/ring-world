@@ -332,6 +332,8 @@ export const PHONE_CSS = `
 }
 .aw-ui.aw-phone .aw-sheet-body > .aw-panel {
   max-width: none;
+  max-height: none;
+  overflow: visible;
   backdrop-filter: none;
   box-shadow: none;
 }

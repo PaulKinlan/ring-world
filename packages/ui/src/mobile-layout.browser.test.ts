@@ -371,6 +371,68 @@ describe('mobile layout: the menu', () => {
     expect(new URL(path, 'https://x.test').searchParams.get('q')).toBe('low');
   });
 
+  it('stacks menu sheet panels cleanly with 0 px overlap in portrait and landscape', async () => {
+    const viewports: readonly (readonly [number, number])[] = [PORTRAIT, [844, 390]];
+    for (const [w, h] of viewports) {
+      await page.viewport(w, h);
+      const m = mountPhone({
+        shareScreenshot: async () => ({
+          outcome: 'downloaded',
+          filename: 'shot.png',
+          url: 'https://arcward.app/r/test',
+          copiedLink: true,
+        }),
+        shareLiveLocation: async () => ({
+          outcome: 'copied',
+          url: 'https://arcward.app/w/test',
+          liveSyncActivated: true,
+        }),
+      });
+      m.menuButton().click();
+      const body = m.sheet().querySelector<HTMLElement>('.aw-sheet-body');
+      expect(body).not.toBeNull();
+      const panels = Array.from(body?.children ?? []).filter((el): el is HTMLElement => {
+        if (!(el instanceof HTMLElement) || el.hasAttribute('hidden')) return false;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      expect(panels.length).toBeGreaterThanOrEqual(4);
+      const panelNames = panels.map((p) => p.getAttribute('data-panel') ?? p.className);
+      expect(panelNames).toContain('mode');
+      expect(panelNames).toContain('share');
+      expect(panelNames).toContain('perf-hud');
+      for (const p of panels) {
+        const cs = getComputedStyle(p);
+        expect(cs.overflowY, `${p.getAttribute('data-panel')} overflowY`).toBe('visible');
+        expect(cs.maxHeight, `${p.getAttribute('data-panel')} maxHeight`).toBe('none');
+      }
+      const hits: string[] = [];
+      for (let i = 0; i < panels.length; i++) {
+        const a = panels[i] as HTMLElement;
+        const ra = a.getBoundingClientRect();
+        for (let j = i + 1; j < panels.length; j++) {
+          const b = panels[j] as HTMLElement;
+          const rb = b.getBoundingClientRect();
+          if (overlaps(ra, rb)) {
+            const ix = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const iy = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (ix > 1 && iy > 1) {
+              hits.push(
+                `${a.getAttribute('data-panel')} vs ${b.getAttribute('data-panel')} (${Math.round(ix)}x${Math.round(iy)}px)`,
+              );
+            }
+          }
+        }
+      }
+      expect(hits, `sheet panel overlaps at ${w}x${h}`).toEqual([]);
+      m.ui.destroy();
+      m.root.remove();
+      live.pop();
+    }
+  });
+
   it('shows touch wording in the hints', async () => {
     await page.viewport(844, 390);
     const m = mountPhone();
