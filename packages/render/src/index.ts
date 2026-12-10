@@ -79,7 +79,14 @@ export {
   vramTrackerFor,
 } from './device/vram.ts';
 export { NEAR_M } from './frame/camera.ts';
-export { discoverPasses, type PassEntry, type PassModule } from './frame/passes.ts';
+export {
+  CLOSED_CYLINDER_AUTO_FLAGS,
+  discoverPasses,
+  enabledPasses,
+  isClosedCylinderRing,
+  type PassEntry,
+  type PassModule,
+} from './frame/passes.ts';
 export {
   MAX_RECOVERIES,
   Renderer,
