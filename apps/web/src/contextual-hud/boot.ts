@@ -74,7 +74,7 @@ html[data-chud-active="true"][data-chud-flight-deck="hide"] .aw-flight-deck:not(
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 22;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: inline-flex;
   align-items: center;
   justify-content: center;

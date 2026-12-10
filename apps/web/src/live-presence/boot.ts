@@ -100,7 +100,7 @@ export const LIVE_PRESENCE_CSS = `
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
   max-width: calc(100dvw - 24px);
-  z-index: 16;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: inline-flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -114,6 +114,9 @@ export const LIVE_PRESENCE_CSS = `
   color: #f3f7ff;
   font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+}
+.aw-live-presence:has(.aw-live-presence__drawer:not([hidden])) {
+  z-index: 50; /* HUD ladder: open non-modal drawer (#4734) */
 }
 :where(body:has(.aw-oneill-pill:not([hidden]))) .aw-live-presence,
 :where(body:has(.aw-first-light:not([hidden]))) .aw-live-presence,

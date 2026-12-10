@@ -44,7 +44,7 @@ export const FIELD_GUIDE_CSS = `
   position: fixed;
   top: 12px;
   left: 388px;
-  z-index: 36;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;

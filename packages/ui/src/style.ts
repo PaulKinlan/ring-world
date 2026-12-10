@@ -30,8 +30,11 @@ export const UI_CSS = `
   color: var(--aw-text);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
-  z-index: 10;
+  /* HUD ladder (#4734): above resting launcher pills (15), and above open body drawers (50)
+     while a flyout is shown. Hosts that wrap .aw-ui in their own fixed root mirror this. */
+  z-index: 30;
 }
+.aw-ui:has(.aw-presence-flyout:not([hidden]), .aw-p-atlas.aw-atlas-open:not([hidden])) { z-index: 60; }
 .aw-ui *, .aw-ui *::before, .aw-ui *::after { box-sizing: border-box; }
 .aw-ui .aw-sr-only {
   position: absolute;

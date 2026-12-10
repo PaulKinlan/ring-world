@@ -40,7 +40,7 @@ button.aw-cg-trigger {
   position: fixed;
   top: max(14px, env(safe-area-inset-top, 0px));
   left: calc(50% + 132px);
-  z-index: 16;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: inline-flex;
   align-items: center;
   justify-content: center;

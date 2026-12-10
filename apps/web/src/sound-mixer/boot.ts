@@ -49,7 +49,7 @@ export const SOUND_MIXER_CSS = `
   position: fixed;
   bottom: 14px;
   right: 372px;
-  z-index: 37;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: flex;
   flex-direction: column-reverse;
   align-items: flex-end;
