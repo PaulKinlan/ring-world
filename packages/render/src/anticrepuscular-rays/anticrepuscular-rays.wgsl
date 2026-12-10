@@ -2,9 +2,13 @@
 // Fan-like twilight shafts (warm rose-apricot sunlit beams alternating with cool slate-violet cloud-shadow lanes)
 // converging cleanly toward the anti-solar point above the distant horizon.
 // Prepended with optional float16 precision alias + FRAME_UNIFORMS_WGSL in pass.ts.
-// Strictly open-sky reversed-Z depth-gated (sceneDepth <= 1e-6 => 0 bleed onto terrain silhouettes),
-// left-handed Arcward camera basis, zero exponential power calls, zero fragment derivatives,
+// Strictly open-sky reversed-Z depth-gated (hardware Early-Z `greater-equal` at `z = 1e-6` when
+// `AR_HW_DEPTH = true`, `textureLoad(depthTex)` fallback when `false`),
+// left-handed Arcward camera basis, 0-`atan2`/0-`sin`/`cos` complex Chebyshev spokes,
+// zero exponential power calls, zero fragment derivatives,
 // WCAG-calm 0.20 HDR additive cap, and exact 0-byte reducedMotion freeze.
+
+override AR_HW_DEPTH: bool = false;
 
 struct AnticrepuscularRaysUniforms {
   // xyz: camFwd, w: tanHalfY
@@ -29,16 +33,40 @@ struct AnticrepuscularRaysUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) rawDir: vec3<f32>,
+  @location(1) @interpolate(flat) warmCol: vec3<f32>,
+  @location(2) @interpolate(flat) sc12: vec4<f32>,
+  @location(3) @interpolate(flat) sc3: vec2<f32>,
 };
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
   let ndc = p * 2.0 - 1.0;
+  // Query depthTex dims in VS (and clip to z = 2.0 on empty depth) so Metal 3 schedules Early-Z without stalling.
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  let depthMissing = depthDims.x <= 0 || depthDims.y <= 0;
+  let inactive = depthMissing || ar.antiSun.w <= 1e-4;
+  let outZ = select(select(0.0, 1e-6, AR_HW_DEPTH), 2.0, inactive);
+  let lowSun = 1.0 - smoothstep(-0.02, 0.14, ar.params0.x);
+  let animT = ar.antiRight.w;
+  let phase = ar.antiUp.w;
+  let p1 = phase + animT * 0.035;
+  let p2 = -phase * 1.3 - animT * 0.025;
+  let p3 = phase * 0.7 + animT * 0.018;
   var out: VOut;
-  out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ndc = ndc;
+  out.pos = vec4<f32>(ndc, outZ, 1.0);
+  out.rawDir =
+    ar.camFwd.xyz +
+    ar.camRight.xyz * (ndc.x * ar.camRight.w) +
+    ar.camUp.xyz * (ndc.y * ar.camFwd.w);
+  out.warmCol = vec3<f32>(
+    1.00,
+    0.56 + 0.12 * (1.0 - lowSun),
+    0.40 + 0.10 * lowSun,
+  );
+  out.sc12 = vec4<f32>(cos(p1), sin(p1), cos(p2), sin(p2));
+  out.sc3 = vec2<f32>(cos(p3), sin(p3));
   return out;
 }
 
@@ -50,15 +78,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim.
-  let rawDir =
-    ar.camFwd.xyz +
-    ar.camRight.xyz * (in.ndc.x * ar.camRight.w) +
-    ar.camUp.xyz * (in.ndc.y * ar.camFwd.w);
-  let dirLen2 = dot(rawDir, rawDir);
+  let dirLen2 = dot(in.rawDir, in.rawDir);
   if (dirLen2 <= 1e-12) {
     return vec4<f32>(0.0);
   }
-  let dir = rawDir * inverseSqrt(dirLen2);
+  let dir = in.rawDir * inverseSqrt(dirLen2);
 
   // Fast horizon & anti-solar hemisphere early-out BEFORE reading depthTex.
   if (dir.z <= -0.02) {
@@ -69,52 +93,60 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Strictly open-sky reversed-Z depth gate: terrain peaks & ridges keep exact 0 bleed.
-  let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDimsI.x > 0 && depthDimsI.y > 0) {
-    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    if (sceneDepth > 1e-6) {
-      return vec4<f32>(0.0);
+  // Strictly open-sky reversed-Z depth gate: hardware Early-Z handles readOnlyDepth; depthless loads depthTex.
+  if (!AR_HW_DEPTH) {
+    let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDimsI.x > 0 && depthDimsI.y > 0) {
+      let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
+      let sceneDepth = textureLoad(depthTex, px, 0);
+      if (sceneDepth > 1e-6) {
+        return vec4<f32>(0.0);
+      }
     }
   }
 
   // Project onto the orthonormal plane perpendicular to antiSun so every beam converges
-  // along a great circle straight into the anti-solar point.
+  // along a great circle straight into the anti-solar point; unit complex Chebyshev powers replace atan2 + 3x trig.
   let u = dot(dir, ar.antiRight.xyz);
   let v = dot(dir, ar.antiUp.xyz);
-  let fanAngle = atan2(v, u);
-  let thetaRad = acos(clamp(cosAnti, -1.0, 1.0));
-
-  let animT = ar.antiRight.w;
-  let phase = ar.antiUp.w;
+  let uvLen2 = u * u + v * v;
+  let invUv = inverseSqrt(max(uvLen2, 1e-12));
+  let c1 = select(1.0, u * invUv, uvLen2 > 1e-12);
+  let s1 = select(0.0, v * invUv, uvLen2 > 1e-12);
+  let c2 = c1 * c1 - s1 * s1;
+  let s2 = 2.0 * c1 * s1;
+  let c4 = c2 * c2 - s2 * s2;
+  let s4 = 2.0 * c2 * s2;
+  let c6 = c4 * c2 - s4 * s2;
+  let s6 = s4 * c2 + c4 * s2;
+  let c7 = c6 * c1 - s6 * s1;
+  let s7 = s6 * c1 + c6 * s1;
+  let c11 = c7 * c4 - s7 * s4;
+  let s11 = s7 * c4 + c7 * s4;
+  let c17 = c11 * c6 - s11 * s6;
+  let s17 = s11 * c6 + c11 * s6;
 
   // Deterministic integer-harmonic cloud-gap spokes (seamless across +/-pi, 0-byte frozen under reducedMotion).
-  let h1 = sin(fanAngle * 7.0 + phase + animT * 0.035);
-  let h2 = cos(fanAngle * 11.0 - phase * 1.3 - animT * 0.025);
-  let h3 = sin(fanAngle * 17.0 + phase * 0.7 + animT * 0.018);
-  let beamField = 0.5 + 0.5 * (0.48 * h1 + 0.34 * h2 + 0.18 * h3);
+  let h1 = ar_f(s7 * in.sc12.x + c7 * in.sc12.y);
+  let h2 = ar_f(c11 * in.sc12.z - s11 * in.sc12.w);
+  let h3 = ar_f(s17 * in.sc3.x + c17 * in.sc3.y);
+  let beamField = ar_f(0.5) + ar_f(0.5) * (ar_f(0.48) * h1 + ar_f(0.34) * h2 + ar_f(0.18) * h3);
 
-  let warmShaft = smoothstep(0.46, 0.80, beamField);
-  let shadowLane = 1.0 - smoothstep(0.22, 0.54, beamField);
+  let warmShaft = smoothstep(ar_f(0.46), ar_f(0.80), beamField);
+  let shadowLane = ar_f(1.0) - smoothstep(ar_f(0.22), ar_f(0.54), beamField);
 
   // Radial persistence envelope: softly converges near antiSun and tapers smoothly across the upper sky vault.
-  let coreFade = smoothstep(0.03, 0.16, thetaRad);
-  let vaultFade = 1.0 - smoothstep(0.72, 1.34, thetaRad);
-  let horizonMask = smoothstep(-0.01, 0.055, dir.z);
+  let thetaRad = ar_f(acos(clamp(cosAnti, -1.0, 1.0)));
+  let coreFade = smoothstep(ar_f(0.03), ar_f(0.16), thetaRad);
+  let vaultFade = ar_f(1.0) - smoothstep(ar_f(0.72), ar_f(1.34), thetaRad);
+  let horizonMask = ar_f(smoothstep(-0.01, 0.055, dir.z));
   let envelope = coreFade * vaultFade * horizonMask;
 
-  // Warm rose-apricot sunlit beams alternating with delicate cool slate-violet cloud-shadow lanes.
-  let lowSun = 1.0 - smoothstep(-0.02, 0.14, ar.params0.x);
-  let warmCol = ar_vec3(
-    ar_f(1.00),
-    ar_f(0.56 + 0.12 * (1.0 - lowSun)),
-    ar_f(0.40 + 0.10 * lowSun),
-  );
+  let warmCol = ar_vec3(in.warmCol);
   let coolCol = ar_vec3(0.30, 0.34, 0.62);
 
-  let rgb = warmCol * ar_f(warmShaft * 0.86) + coolCol * ar_f(shadowLane * 0.34);
-  let maxHdr = ar.camUp.w;
-  let finalRgb = min(vec3<f32>(rgb) * (strength * envelope * 0.24), vec3<f32>(maxHdr));
-  return vec4<f32>(finalRgb, 0.0);
+  let rgb = warmCol * (warmShaft * ar_f(0.86)) + coolCol * (shadowLane * ar_f(0.34));
+  let maxHdr = ar_vec3(ar_f(ar.camUp.w));
+  let finalRgb = min(rgb * (ar_f(strength * 0.24) * envelope), maxHdr);
+  return vec4<f32>(vec3<f32>(finalRgb), 0.0);
 }
