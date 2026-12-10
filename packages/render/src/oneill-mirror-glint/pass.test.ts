@@ -114,8 +114,16 @@ function makeMockCtx(
   let standaloneDraws = 0;
   let sharedDraws = 0;
   let viewportArgs: number[] | null = null;
+  let standaloneViewportArgs: number[] | null = null;
+  let standaloneScissorArgs: number[] | null = null;
 
   const standaloneEncoder = {
+    setViewport(x: number, y: number, w: number, h: number) {
+      standaloneViewportArgs = [x, y, w, h];
+    },
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      standaloneScissorArgs = [x, y, w, h];
+    },
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -128,6 +136,7 @@ function makeMockCtx(
     setViewport(x: number, y: number, w: number, h: number) {
       viewportArgs = [x, y, w, h];
     },
+    setScissorRect() {},
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -167,7 +176,13 @@ function makeMockCtx(
 
   return {
     ctx,
-    stats: () => ({ standaloneDraws, sharedDraws, viewportArgs }),
+    stats: () => ({
+      standaloneDraws,
+      sharedDraws,
+      viewportArgs,
+      standaloneViewportArgs,
+      standaloneScissorArgs,
+    }),
   };
 }
 
@@ -290,6 +305,9 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(res6.bandPairs).toBe(3);
     expect(res3.active).toBe(true);
     expect(res3.bandPairs).toBe(3);
+    // Zero-allocation scratch result reuse across frames (#3023).
+    expect(res6).toBe(res3);
+    expect(res6).toBe(scratch.result);
 
     // Left-handed Arcward camera basis at yaw=0, pitch=0: fwd=(1,0,0), right=(0,1,0), up=(0,0,1)
     expect(out6[0]).toBeCloseTo(1, 5);
@@ -365,12 +383,23 @@ describe('OneillMirrorGlintPass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
 
-    const rwDepth = makeMockCtx(ring, view, { sharedMode: 'writable-depth' });
+    const rwDepth = makeMockCtx(ring, view, {
+      sharedMode: 'writable-depth',
+      internalWidth: 640,
+      internalHeight: 360,
+    });
     pass.encode(rwDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(rwDepth.stats().sharedDraws).toBe(0);
     expect(rwDepth.stats().standaloneDraws).toBe(1);
+    expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 640, 360]);
+    expect(rwDepth.stats().standaloneScissorArgs).toEqual([0, 0, 640, 360]);
+
+    // Missing frameUniforms returns cleanly without throwing (#3023).
+    pass.encode({ ...depthless.ctx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
 
     // Option A solid cylinder -> 0 draws
     const optACtx = makeMockCtx(islandThreeRing(1), view, { sharedMode: 'depthless' });
