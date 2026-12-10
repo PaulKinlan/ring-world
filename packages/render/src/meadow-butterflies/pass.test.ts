@@ -233,6 +233,7 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
       expect(code).toContain('clampMeadowButterfliesHdr(');
       expect(code).toContain('const MB_HDR_CAP: f32 = 0.55;');
       expect(code).not.toMatch(/\bdiscard\b/);
+      expect(code).not.toMatch(/(\w+(?:\.\w+)*)\s*==\s*\1\b/);
       expect(code).not.toMatch(/\bnormalize\s*\(\s*cross\s*\(/);
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
@@ -382,6 +383,15 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
     };
     expect(meadowButterfliesOneillBandPairCount(defaultBandedRing)).toBe(3);
     expect(
+      meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'caps', bands: 3 }),
+    ).toBe(3);
+    expect(
+      meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'caps', bands: 6 }),
+    ).toBe(3);
+    expect(
+      meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'caps', bands: 100 }),
+    ).toBe(12);
+    expect(
       meadowButterfliesOneillBandPairCount({ ...defaultBandedRing, ends: 'caps', bands: 1 }),
     ).toBe(0);
     expect(
@@ -399,6 +409,12 @@ describe('MeadowButterfliesPass (?flags=meadow-butterflies, order 383)', () => {
         s: defaultBandedRing.circumferenceM / 12,
       }),
     ).toBe(false);
+    expect(
+      isMeadowButterfliesPosInOneillWindow(defaultBandedRing, {
+        ts0: 1e305,
+        s: (3 * defaultBandedRing.circumferenceM) / 12,
+      }),
+    ).toBeTypeOf('boolean');
 
     for (const cylRing of [
       {

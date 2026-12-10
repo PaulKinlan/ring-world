@@ -9,13 +9,18 @@
 const MB_HDR_CAP: f32 = 0.55;
 
 fn clampMeadowButterfliesHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
-  let safeRgb = select(vec3<f32>(0.0), max(rgbIn, vec3<f32>(0.0)), rgbIn == rgbIn);
-  let cap = select(MB_HDR_CAP, clamp(capIn, 0.05, MB_HDR_CAP), capIn == capIn && capIn > 0.0);
+  let ok = (rgbIn >= vec3<f32>(0.0)) & (rgbIn <= vec3<f32>(1e20));
+  let safeRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(MB_HDR_CAP), rgbIn > vec3<f32>(1e20)),
+    rgbIn,
+    ok,
+  );
+  let cap = select(MB_HDR_CAP, clamp(capIn, 0.05, MB_HDR_CAP), capIn > 0.0 && capIn <= 1e20);
   let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
   if (peak <= cap) {
     return safeRgb;
   }
-  return safeRgb * (cap / peak);
+  return safeRgb * (cap / max(peak, 1e-5));
 }
 
 struct MeadowButterfliesParams {
@@ -80,7 +85,7 @@ fn vsMain(
   let heading = inst.style.y;
   let distFade = inst.style.z;
 
-  if (!(distFade == distFade) || distFade <= 0.005 || !(wingspan == wingspan) || wingspan <= 0.0) {
+  if (!(distFade > 0.005) || !(distFade <= 1e20) || !(wingspan > 0.0) || !(wingspan <= 1e20)) {
     out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.wingCoord = mbvec4(mbf16(0.0), mbf16(0.0), mbf16(0.0), mbf16(0.0));
     out.lightInfo = mbvec4(mbf16(0.0), mbf16(0.0), mbf16(0.0), mbf16(0.0));
@@ -227,10 +232,12 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let baseCol = mix(wingCol, bodyCol, bodyMask * (1.0 - wingMask * 0.4));
 
   // Sunlit translucent wing sheen modulated by opening angle and star color
+  let starOk =
+    (params.starRgb.xyz >= vec3<f32>(0.0)) & (params.starRgb.xyz <= vec3<f32>(1e20));
   let safeStar = select(
     vec3<f32>(1.0),
     clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0)),
-    params.starRgb.xyz == params.starRgb.xyz,
+    starOk,
   );
   let sunTint = mix(vec3<f32>(1.0, 0.97, 0.90), vec3<f32>(1.0, 0.80, 0.54), goldenFactor)
     * safeStar;

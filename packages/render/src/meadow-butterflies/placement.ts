@@ -154,16 +154,17 @@ function normalizeGeneratorId(generator: string | undefined): string {
 
 /**
  * Resolves the active O'Neill Option B land/window band-pair count for `ring`.
- * Handles explicit even (`6` -> `3`) and odd (`3` -> `1`) `bands >= 2`, defaulted
- * capped `oneill-banded-v1` (omitted/non-finite `bands` -> `3`), and returns `0`
- * for Option A (`bands <= 1`) or open `'rim'` worlds.
+ * Matches `windowBandPairCount` for explicit even (`6` -> `3`) and odd (`3` -> `3`) `bands >= 2`
+ * (capped at `12`), normalizes defaulted capped `oneill-banded-v1` (omitted/non-finite `bands` -> `3`),
+ * and returns `0` for Option A (`bands <= 1`) or open `'rim'` worlds.
  */
 export function meadowButterfliesOneillBandPairCount(ring: RingSpec): number {
   if (ring?.ends !== 'caps') return 0;
   const rawBands = ring.bands;
   if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
-    if (rawBands <= 1) return 0;
-    return Math.max(1, Math.floor(rawBands / 2));
+    const n = Math.floor(rawBands);
+    if (n < 2) return 0;
+    return Math.min(12, Math.max(1, n % 2 === 0 ? n / 2 : n));
   }
   return normalizeGeneratorId(ring.generator) === 'oneill-banded-v1' ? 3 : 0;
 }
@@ -210,8 +211,9 @@ export function isMeadowButterfliesPosInOneillWindow(
   ) {
     return false;
   }
-  const tileS = floorMod(pos.ts0 * TILE_BASE_M, C);
-  const absSM = floorMod(tileS + pos.s, C);
+  const tiles = C / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  const absSM = floorMod(tileS + floorMod(pos.s, C), C);
   return isMeadowButterfliesInOneillWindow(ring, absSM);
 }
 
