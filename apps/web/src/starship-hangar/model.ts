@@ -32,6 +32,46 @@ import {
 } from './types.ts';
 
 const DEG_TO_RAD = Math.PI / 180;
+/** Maximum O'Neill Option B land+window strip pairs supported by Starship Hangar bookmarks. */
+export const MAX_HANGAR_OPTION_B_PAIRS = 12;
+/** Maximum sanitized character length for dynamic ring/bookmark labels. */
+export const MAX_HANGAR_LABEL_CHARS = 96;
+
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
+export function sanitizeHangarLabel(raw: unknown, maxLen: number = MAX_HANGAR_LABEL_CHARS): string {
+  if (typeof raw !== 'string') return '';
+  let cleaned = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += ' ';
+    } else {
+      cleaned += raw[i];
+    }
+  }
+  const normalized = cleaned.replace(/\s+/g, ' ').trim();
+  return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
+}
+
+/**
+ * Resolves the number of alternating O'Neill Option B land+window strip pairs (`0` for open rings
+ * or Option A `bands < 2`, `3` for defaulted/non-finite `oneill-banded-v1`, capped at `12`).
+ */
+export function resolveHangarOptionBBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const hasExplicit = typeof spec.bands === 'number' && Number.isFinite(spec.bands);
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  const rawBands = hasExplicit
+    ? Math.floor(spec.bands as number)
+    : gen === 'oneill-banded-v1'
+      ? 6
+      : 1;
+  if (rawBands < 2) return 0;
+  const pairCount = rawBands % 2 === 0 ? rawBands / 2 : rawBands;
+  return Math.min(MAX_HANGAR_OPTION_B_PAIRS, Math.max(1, pairCount));
+}
 
 /** Ordered Arcward personal craft tiers exposed on the Starship Hangar deck. */
 export const HANGAR_CRAFT_OPTIONS: readonly HangarCraftOption[] = Object.freeze([
@@ -356,17 +396,15 @@ const BOOKMARK_BLUEPRINTS: readonly BookmarkBlueprint[] = [
 
 /**
  * Resolves a safe circumferential position in `[0, C)` for scenic bookmarks.
- * On Option B banded habitat cylinders (`ends === 'caps' && bands >= 2`), clamps waypoints onto
- * the nearest land strip center so bookmarks never place craft inside transparent window strips.
+ * On Option B banded habitat cylinders (explicit `bands >= 2` or defaulted `oneill-banded-v1`,
+ * capped at `12` pairs), clamps waypoints onto the nearest land strip center so bookmarks never
+ * place craft inside transparent window strips.
  */
 function resolveSafeBookmarkAbsS(spec: RingSpec | null | undefined, sFrac: number): number {
   const C = finiteOr(spec?.circumferenceM, 1_048_576);
   const rawS = floorMod(sFrac * C, C);
-  if (spec?.ends !== 'caps') return rawS;
-  const bands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 0;
-  if (bands < 2) return rawS;
-  const pairCount = bands % 2 === 0 ? bands / 2 : bands;
+  const pairCount = resolveHangarOptionBBandPairs(spec);
+  if (pairCount <= 0) return rawS;
   const stripCount = pairCount * 2;
   const stripLen = C / stripCount;
   const stripIdx = floorMod(Math.floor(rawS / stripLen), stripCount);
@@ -404,7 +442,8 @@ export function buildHangarBookmarks(
   const halfW = finiteOr(spec?.widthM, 32_000) * 0.5;
   const radiusM = finiteOr(spec?.radiusM, C / (Math.PI * 2));
   const isCylinder = spec?.ends === 'caps';
-  const ringName = baseAddress?.ring || spec?.name || 'arcward-prime';
+  const ringName =
+    sanitizeHangarLabel(baseAddress?.ring) || sanitizeHangarLabel(spec?.name) || 'arcward-prime';
   const mergedFlags = mergeFlagsWithHangar(extraFlags ?? baseAddress?.flags);
 
   return BOOKMARK_BLUEPRINTS.map((bp) => {
@@ -415,7 +454,14 @@ export function buildHangarBookmarks(
       : bp.openAltM;
     const pos: RingPos = fromAbsS(absSM, C, uM, altitudeM);
 
-    const sec = spec ? sectorOf(spec, pos) : null;
+    let sec: ReturnType<typeof sectorOf> | null = null;
+    if (spec) {
+      try {
+        sec = sectorOf(spec, pos);
+      } catch {
+        sec = null;
+      }
+    }
     const addr: WorldAddress = {
       ring: ringName,
       shared: false,
@@ -481,6 +527,18 @@ export function bookmarkCategoryLabel(category: HangarBookmarkCategory): string 
   }
 }
 
+/** True when Clean View is active on `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
+export function isHangarCleanViewActive(doc?: KeyboardGuardDocumentLike | null): boolean {
+  if (!doc || typeof doc !== 'object') return false;
+  try {
+    const body = (doc as { body?: { classList?: { contains(c: string): boolean } } }).body;
+    if (body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore body classList errors on minimal stubs.
+  }
+  return isCleanViewActive(doc);
+}
+
 /**
  * Checks whether a foreign modal dialog (distinct from `ownDialog`) is currently open.
  */
@@ -496,18 +554,22 @@ export function hasForeignModalDialog(
       for (const dlg of openDialogs) {
         if (dlg !== ownDialog) return true;
       }
+      const ariaModals = Array.from(fullDoc.querySelectorAll('[aria-modal="true"]:not([hidden])'));
+      for (const modal of ariaModals) {
+        if (modal !== ownDialog) return true;
+      }
+      return false;
     } catch {
       // Fall through to querySelector.
     }
-  } else if (typeof doc.querySelector === 'function') {
+  }
+  if (typeof doc.querySelector === 'function') {
     try {
       const dlg = doc.querySelector('dialog[open]');
       if (dlg && dlg !== ownDialog) return true;
     } catch {
       // Ignore querySelector failures on stubs.
     }
-  }
-  if (typeof doc.querySelector === 'function') {
     try {
       const ariaModal = doc.querySelector('[aria-modal="true"]:not([hidden])');
       if (ariaModal && ariaModal !== ownDialog) return true;
@@ -521,7 +583,7 @@ export function hasForeignModalDialog(
 /**
  * Collision-free `Alt+Shift+;` (`Semicolon`) hotkey guard: rejects bare `Semicolon`, wrong modifiers,
  * key repeats, IME (`isComposing` / `keyCode === 229`), editable inputs / Shadow DOM targets,
- * Clean View, and foreign modal dialogs.
+ * Clean View (`html.aw-clean`, `body.aw-clean`, `.aw-ui.aw-clean`), and foreign modal dialogs.
  */
 export function shouldToggleStarshipHangarHotkey(
   ev: KeyboardEventLike | null | undefined,
@@ -533,7 +595,7 @@ export function shouldToggleStarshipHangarHotkey(
   if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
   if (ev.code !== STARSHIP_HANGAR_HOTKEY_CODE) return false;
   if (isEditableKeyTarget(ev, doc)) return false;
-  if (isCleanViewActive(doc)) return false;
+  if (isHangarCleanViewActive(doc)) return false;
   if (hasForeignModalDialog(doc, ownDialog)) return false;
   return true;
 }

@@ -7,6 +7,7 @@ import type { MainToSim, RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { FLIGHT_OVERDRIVE_EVENT, type FlightOverdriveHudDetail } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachStarshipHangar } from './boot.ts';
 import { STARSHIP_HANGAR_FLAG, type StarshipHangarController } from './types.ts';
@@ -74,6 +75,7 @@ describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & gu
       cleanupEls.pop()?.remove();
     }
     document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
   });
 
   it('mounts non-overlapping collapsible card + native <dialog>, yields via :has(), meets WCAG AA & forced-colors, and enforces all keyboard/dialog/Clean-View guards', async () => {
@@ -334,17 +336,51 @@ describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & gu
     );
     expect(activeCtrl.open).toBe(false);
 
-    // 11. Clean View hides host via CSS and suppresses focus() on close.
+    // 11. Clean View hides host & open dialog via CSS (`body.aw-clean` and `.aw-ui.aw-clean`) and suppresses focus() on close.
     activeCtrl.setOpen(true);
     const hud = document.createElement('div');
     hud.className = 'aw-ui aw-clean';
     document.body.appendChild(hud);
     cleanupEls.push(hud);
     expect(getComputedStyle(host as Element).display).toBe('none');
+    expect(getComputedStyle(dialog as Element).display).toBe('none');
     openBtn?.blur();
     activeCtrl.setOpen(false);
     expect(document.activeElement).not.toBe(openBtn);
     hud.remove();
+
+    activeCtrl.setOpen(true);
+    document.body.classList.add('aw-clean');
+    expect(getComputedStyle(host as Element).display).toBe('none');
+    expect(getComputedStyle(dialog as Element).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+
+    // 11b. Mobile 390x844 clamp: 0px horizontal overflow, >= 36px touch targets, and dynamic audio-caption max-height yield.
+    await page.viewport(390, 844);
+    try {
+      if (dialog) {
+        const mRect = dialog.getBoundingClientRect();
+        expect(mRect.left).toBeGreaterThanOrEqual(0);
+        expect(mRect.right).toBeLessThanOrEqual(390.5);
+        expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
+        const filterBtn = dialog.querySelector<HTMLButtonElement>('.aw-hangar-filter-btn');
+        expect(filterBtn?.getBoundingClientRect().height ?? 0).toBeGreaterThanOrEqual(36);
+
+        const baseMaxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+        const fakeCaptions = document.createElement('div');
+        fakeCaptions.className = 'aw-p-audio-captions';
+        document.body.appendChild(fakeCaptions);
+        try {
+          const yieldedMaxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+          expect(yieldedMaxH).toBeLessThan(baseMaxH);
+        } finally {
+          fakeCaptions.remove();
+        }
+      }
+    } finally {
+      await page.viewport(1440, 900);
+    }
+    activeCtrl.setOpen(false);
 
     // 12. Idempotent stop() removes host, dialog, and injected <style>.
     activeCtrl.stop();
