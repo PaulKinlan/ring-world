@@ -1,7 +1,7 @@
 // `pnpm logs --remote`: the same commands, read from the admin API of the deployed
 // Worker (apps/collector/src/routes/admin-api.ts) instead of a local database. The API
 // returns rows in the shapes of queries.ts, so the same formatters print them.
-import { formatActivityReport, parseActivityReport } from './activity.ts';
+import { filterActivityReport, formatActivityReport, parseActivityReport } from './activity.ts';
 import { ArgError, type LogsArgs } from './args.ts';
 import { formatErrors, formatEvents, formatFrames, formatReports, formatSlow } from './format.ts';
 import {
@@ -248,10 +248,15 @@ export async function runRemote(
       return a.json ? JSON.stringify(summary) : formatWorldSummary(summary);
     }
     case 'activity': {
-      const report = parseActivityReport(body);
-      if (!report) {
+      const parsed = parseActivityReport(body);
+      if (!parsed) {
         throw new RemoteError(`${safeUrl}: unexpected activity payload`);
       }
+      const report = filterActivityReport(parsed, {
+        generator: a.generator,
+        habitat: a.habitat,
+        since: a.since,
+      });
       return a.json ? JSON.stringify(report) : formatActivityReport(report);
     }
     default:

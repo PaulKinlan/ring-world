@@ -1,13 +1,22 @@
 // @arcward/tool-logs: `pnpm logs`: read local telemetry from the dev collector database.
 // Public entry point. Other packages may import only from here.
 export {
+  ACTIVITY_HABITAT_TYPES,
+  type ActivityAgentProviderStat,
+  type ActivityAgentStat,
+  type ActivityAgentSummary,
   type ActivityAuthorFilter,
   type ActivityAuthorType,
   type ActivityEntry,
+  type ActivityFilterOptions,
+  type ActivityGeneratorStat,
+  type ActivityHabitatStat,
+  type ActivityHabitatType,
   type ActivityReport,
   type ActivitySource,
   type ActivitySummary,
   type ActivityWorldRow,
+  filterActivityReport,
   formatActivityReport,
   parseActivityReport,
   queryLocalActivity,

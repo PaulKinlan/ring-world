@@ -57,6 +57,9 @@ export function runOnce(db: DatabaseSync, a: LogsArgs): string {
       const report = queryLocalActivity(db, {
         ring: a.ring,
         author: a.author,
+        generator: a.generator,
+        habitat: a.habitat,
+        since: a.since,
         limit: a.limit,
       });
       return a.json ? JSON.stringify(report) : formatActivityReport(report);
