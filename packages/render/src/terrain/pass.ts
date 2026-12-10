@@ -160,8 +160,8 @@ const TERRAIN_DETAIL_ANCHOR = '  let detailQuality = terrain.detail.x;';
 const TERRAIN_DETAIL_ZERO = '  let detailQuality = 0.0;';
 const TERRAIN_NORMAL_ANCHOR = [
   '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
-  '  let cosTheta = in.cylAndMorph.x;',
-  '  let sinTheta = in.cylAndMorph.y;',
+  '  let cosTheta = f32(in.cylAndMorph.x);',
+  '  let sinTheta = f32(in.cylAndMorph.y);',
   '  let N = normalize(vec3<f32>(',
   '    localN.x * cosTheta - localN.z * sinTheta,',
   '    localN.y,',
@@ -170,8 +170,8 @@ const TERRAIN_NORMAL_ANCHOR = [
 ].join('\n');
 const TERRAIN_NORMAL_HOOKED = [
   '  var localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
-  '  let cosTheta = in.cylAndMorph.x;',
-  '  let sinTheta = in.cylAndMorph.y;',
+  '  let cosTheta = f32(in.cylAndMorph.x);',
+  '  let sinTheta = f32(in.cylAndMorph.y);',
   '  let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);',
   '  let surfDx = dpdx(surfDetailPos);',
   '  let surfDy = dpdy(surfDetailPos);',
@@ -229,8 +229,8 @@ const TERRAIN_NORMAL_HOOKED = [
 ].join('\n');
 const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
   '  var localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
-  '  let cosTheta = in.cylAndMorph.x;',
-  '  let sinTheta = in.cylAndMorph.y;',
+  '  let cosTheta = f32(in.cylAndMorph.x);',
+  '  let sinTheta = f32(in.cylAndMorph.y);',
   '  let surfDetailPos = vec3<f32>(in.detailCoord, in.waterState.x);',
   '  var N: vec3<f32>;',
   '  if (TER_SURFACES_ACTIVE) {',
@@ -575,9 +575,9 @@ struct PrepassVOut {
   @location(1) atlasUv: vec2<f32>,
   @location(2) parentUv: vec2<f32>,
   @location(3) detailCoord: vec2<f32>,
-  // xyz: cosTheta, sinTheta, morph
-  @location(4) cylAndMorph: vec3<f32>,
-  // xy: waterClearanceM, waterMask; z: unwrapped Option B cylinder sBandCoord
+  // xyz: cosTheta, sinTheta, morph — bounded [-1, 1], packed as tv3 (f16 under shader-f16, #4722).
+  @location(4) cylAndMorph: tv3,
+  // xy: waterClearanceM, waterMask; z: unwrapped Option B cylinder sBandCoord (stays f32 for exact cutout)
   @location(5) waterState: vec3<f32>,
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
   @location(7) prevClip: vec4<f32>,
@@ -607,8 +607,10 @@ struct PrepassOut {
 struct PrepassFarVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) prevClip: vec4<f32>,
-  // xy: cylCosSin, z: unwrapped Option B cylinder sBandCoord
-  @location(1) cylCosSin: vec3<f32>,
+  // xy: cylCosSin — bounded [-1, 1], packed as tv2 (f16 under shader-f16, #4722).
+  @location(1) cylCosSin: tv2,
+  // Unwrapped Option B cylinder sBandCoord: stays f32 so fract() keeps exact window cutout edges.
+  @location(2) sBandCoord: f32,
 };
 
 @vertex
@@ -617,7 +619,8 @@ fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOu
   var out: PrepassFarVOut;
   out.pos = base.pos;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
-  out.cylCosSin = vec3<f32>(base.cylAndMorph.xy, base.waterState.w);
+  out.cylCosSin = base.cylAndMorph.xy;
+  out.sBandCoord = base.waterState.w;
   return out;
 }
 
@@ -640,7 +643,7 @@ fn terrainOctEncodeH(n: tv3) -> tv2 {
 @fragment
 fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
   if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
-    let wPhase = fract(in.cylCosSin.z);
+    let wPhase = fract(in.sBandCoord);
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;
     }
@@ -653,7 +656,7 @@ fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
     let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
     motionUv = curUv - prevUv;
   }
-  let cylUp = tv3(-tf(in.cylCosSin.y), tf(0.0), tf(in.cylCosSin.x));
+  let cylUp = tv3(-in.cylCosSin.y, tf(0.0), in.cylCosSin.x);
   var out: PrepassOut;
   out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(cylUp)), 0.85, 1.0 / 255.0);
   out.motion = motionUv;
@@ -687,8 +690,9 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
     motionUv = curUv - prevUv;
   }
 
-  let cosTheta = in.cylAndMorph.x;
-  let sinTheta = in.cylAndMorph.y;
+  // Packed cylinder basis + morph (tv3, f16 under shader-f16): the far and !surfacesOn branches
+  // read it natively in tf/tv3, and only the surfaces path widens to f32 (#4722).
+  let cylH = in.cylAndMorph;
   let dist2 = dot(in.camRelPos, in.camRelPos);
 
   var out: PrepassOut;
@@ -699,7 +703,7 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   if (dist2 >= 225.0 * 225.0) {
     let farWater = in.waterState.y > 0.5 && in.waterState.x < 0.15;
     let flags = select(1.0 / 255.0, 2.0 / 255.0, farWater);
-    let cylUp = tv3(-tf(sinTheta), tf(0.0), tf(cosTheta));
+    let cylUp = tv3(-cylH.y, tf(0.0), cylH.x);
     out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(cylUp)), 0.85, flags);
     return out;
   }
@@ -710,7 +714,8 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
   let layer = in.layerInfo.x;
   let packedParent = in.layerInfo.y;
-  let morph = in.cylAndMorph.z;
+  let morphH = cylH.z;
+  let morph = f32(morphH);
 
   var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
   let waterClearanceM = in.waterState.x;
@@ -724,12 +729,12 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
       let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
       let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
       let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-      slopeH = mix(slopeH, tv2(pSlope), tf(morph));
+      slopeH = mix(slopeH, tv2(pSlope), morphH);
     }
     slopeH = slopeH * tf(1.0 - shoreWater);
     let localNH = normalize(tv3(-slopeH.x, -slopeH.y, tf(1.0)));
-    let cH = tf(cosTheta);
-    let sH = tf(sinTheta);
+    let cH = cylH.x;
+    let sH = cylH.y;
     let NH = tv3(
       localNH.x * cH - localNH.z * sH,
       localNH.y,
@@ -775,7 +780,7 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
     surfMoisture,
     surfMatId,
     distM,
-    vec2<f32>(cosTheta, sinTheta),
+    vec2<f32>(cylH.xy),
   );
   return out;
 }
@@ -787,8 +792,8 @@ const TERRAIN_FS_SURFACES_FAR_ANCHOR =
   '@fragment\nfn fsSurfacesFar(in: VOut) -> @location(0) vec4<f32> {';
 const TERRAIN_NORMAL_M1_ROTATED = [
   '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
-  '  let cosTheta = in.cylAndMorph.x;',
-  '  let sinTheta = in.cylAndMorph.y;',
+  '  let cosTheta = f32(in.cylAndMorph.x);',
+  '  let sinTheta = f32(in.cylAndMorph.y);',
   '  let N = vec3<f32>(',
   '    localN.x * cosTheta - localN.z * sinTheta,',
   '    localN.y,',

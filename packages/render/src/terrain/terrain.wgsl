@@ -70,8 +70,10 @@ struct VOut {
   @location(1) atlasUv: vec2<f32>,
   @location(2) parentUv: vec2<f32>,
   @location(3) detailCoord: vec2<f32>,
-  // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: flat-water suppression factor in [0, 1]
-  @location(4) cylAndMorph: vec4<f32>,
+  // x: cosTheta, y: sinTheta, z: morph in [0, 1], w: flat-water suppression factor in [0, 1].
+  // All four are bounded to [-1, 1], so they ride as `tv4` (half precision under `shader-f16`, #4722):
+  // 16 B -> 8 B per vertex. Readers widen once with `f32(...)` before f32 lighting math.
+  @location(4) cylAndMorph: tv4,
   // x: height above water level (m, clamped when flat water active), y: water-vertex coverage (0..1),
   // z: true unclamped signed height above water level (m) for smooth sub-quad coastline contours,
   // w: unwrapped Option B cylinder strip-pair coordinate `sNorm * bandPairs` (0 on open rings & Option A)
@@ -603,7 +605,10 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   out.parentUv = parentUv;
   out.detailCoord =
     vec2<f32>(tile.atlasUvAndStep.w, tile.morphParams.w) + vec2<f32>(morphedNorm.x, sampleNormU) * edgeM;
-  out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, effectiveSuppress);
+  // Ordered clamp keeps the narrowed varying finite and bounded before the `tv4` conversion.
+  out.cylAndMorph = tv4(
+    clamp(vec4<f32>(cosTheta, sinTheta, morph, effectiveSuppress), vec4<f32>(-1.0), vec4<f32>(1.0)),
+  );
   let sBandCoord = select(0.0, frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w, TER_HAS_WINDOW_CUTOUT);
   out.waterState = vec4<f32>(h - waterLevel, surface.y, surface.z - waterLevel, sBandCoord);
   out.layerInfo = vec2<u32>(layer, packedParent);
@@ -631,7 +636,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let layer = in.layerInfo.x;
   let packedParent = in.layerInfo.y;
-  let morph = in.cylAndMorph.z;
+  let morph = f32(in.cylAndMorph.z);
   let waterClearanceM = in.waterState.x;
   let excludeWater = rawSignedH > 0.05;
 
@@ -646,7 +651,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let distM = dist2 * invDist;
   let waterMask = clamp(in.waterState.y, 0.0, 1.0);
   let farOceanBlend = smoothstep(1600.0, 3600.0, distM);
-  let suppressFrac = clamp(in.cylAndMorph.w, 0.0, 1.0) * (1.0 - farOceanBlend);
+  let suppressFrac = clamp(f32(in.cylAndMorph.w), 0.0, 1.0) * (1.0 - farOceanBlend);
   let closeShoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
   let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
   let farContourBlend = smoothstep(1800.0, 3500.0, distM);
@@ -788,8 +793,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
-  let cosTheta = in.cylAndMorph.x;
-  let sinTheta = in.cylAndMorph.y;
+  let cosTheta = f32(in.cylAndMorph.x);
+  let sinTheta = f32(in.cylAndMorph.y);
   let N = normalize(vec3<f32>(
     localN.x * cosTheta - localN.z * sinTheta,
     localN.y,
