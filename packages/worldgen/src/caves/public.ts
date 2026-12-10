@@ -10,6 +10,7 @@ export {
   caveSampleInto,
   createCaveSample,
   type GeneratorCaveProfile,
+  hasCuratedCaveProfile,
   isCavePosInOneillWindow,
   isOneillOptionBCaveWindow,
   NATURAL_CAVES_FLAG,

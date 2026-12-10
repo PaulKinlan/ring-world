@@ -108,6 +108,26 @@ const GENERATOR_CAVE_PROFILES: Readonly<Record<string, GeneratorCaveProfile>> = 
     verticalStretchScale: 1.15,
     flavor: 'High-Granite Cirque Galleries & Glacial Hollows',
   },
+  'bioluminescent-fjords-v1': {
+    generatorId: 'bioluminescent-fjords-v1',
+    themeOverride: 'sea-cave',
+    tunnelScale: 1.14,
+    cavernScale: 1.18,
+    sinkholeScale: 1.32,
+    starwellRadiusScale: 1.06,
+    verticalStretchScale: 1.12,
+    flavor: 'Bioluminescent Tidal Sea-Caves & Fjord Cliff Grottoes',
+  },
+  'redwood-calderas-v1': {
+    generatorId: 'redwood-calderas-v1',
+    themeOverride: 'root-hall',
+    tunnelScale: 1.1,
+    cavernScale: 1.2,
+    sinkholeScale: 1.42,
+    starwellRadiusScale: 1.12,
+    verticalStretchScale: 1.06,
+    flavor: 'Ancient Redwood Root-Vaults & Geothermal Caldera Grottos',
+  },
   'canyon-rift-v1': {
     generatorId: 'canyon-rift-v1',
     themeOverride: 'slot-cave',
@@ -283,6 +303,12 @@ export function resolveGeneratorCaveProfile(generatorId?: string): GeneratorCave
     ...NEUTRAL_GENERATOR_PROFILE,
     generatorId,
   };
+}
+
+/** Returns `true` when `generatorId` has an explicit curated cave profile entry. */
+export function hasCuratedCaveProfile(generatorId?: string): boolean {
+  if (!generatorId) return false;
+  return Object.hasOwn(GENERATOR_CAVE_PROFILES, generatorId);
 }
 
 /**

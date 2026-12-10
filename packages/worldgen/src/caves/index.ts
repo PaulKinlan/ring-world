@@ -7,6 +7,7 @@ export {
 } from './entrances.ts';
 export {
   type GeneratorCaveProfile,
+  hasCuratedCaveProfile,
   isCavePosInOneillWindow,
   isOneillOptionBCaveWindow,
   ONEILL_CAVE_WINDOW_MARGIN_FRAC,
