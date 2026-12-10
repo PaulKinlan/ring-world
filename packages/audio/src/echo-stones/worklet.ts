@@ -29,11 +29,16 @@ class EchoStoneProcessor extends AudioWorkletProcessor {
   readonly #frame = emptyEchoStoneRenderFrame();
   #stopped = false;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<EchoStoneWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts: Partial<EchoStoneWorkletOptions> =
+      rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts)
+        ? (rawOpts as Partial<EchoStoneWorkletOptions>)
+        : {};
     if (opts.initialParams) sanitizeEchoStoneParams(opts.initialParams, this.#params);
-    this.#voice = new EchoStoneVoice(sampleRate, this.#params);
+    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    this.#voice = new EchoStoneVoice(sr, this.#params);
     if (opts.initialTrigger && typeof opts.initialTrigger === 'object') {
       this.#voice.trigger(
         opts.initialTrigger.timbre,
@@ -42,7 +47,9 @@ class EchoStoneProcessor extends AudioWorkletProcessor {
         opts.initialTrigger.patina,
       );
     }
-    this.port.onmessage = (ev: MessageEvent<EchoStoneWorkletIn>) => this.#onMessage(ev?.data);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<EchoStoneWorkletIn>) => this.#onMessage(ev?.data);
+    }
   }
 
   #onMessage(m: EchoStoneWorkletIn | null | undefined): void {
@@ -65,8 +72,9 @@ class EchoStoneProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
-    const out = outputs[0];
-    const left = out?.[0];
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
+    if (!Array.isArray(out)) return true;
+    const left = out[0];
     if (!left) return true;
     const right = out[1] ?? null;
 
@@ -84,4 +92,6 @@ class EchoStoneProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(ECHO_STONE_PROCESSOR, EchoStoneProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor(ECHO_STONE_PROCESSOR, EchoStoneProcessor);
+}

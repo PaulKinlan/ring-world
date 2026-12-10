@@ -630,4 +630,85 @@ describe('audio/system-space DSP & accessibility (#1441)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('guards nullish opts, throwing createContext, non-Promise resume/close, malformed port replies, click-free cancelAndHoldAtTime & negative currentTime, and throwing obs', async () => {
+    const { obs } = await import('@arcward/obs');
+    let lastNode: {
+      port: {
+        onmessage: ((ev: unknown) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+      };
+    } | null = null;
+    class FakeNode {
+      connect = vi.fn();
+      disconnect = vi.fn();
+      port = {
+        postMessage: vi.fn(),
+        close: vi.fn(),
+        onmessage: null as ((ev: unknown) => void) | null,
+      };
+      onprocessorerror = null;
+      constructor() {
+        lastNode = this;
+      }
+    }
+    vi.stubGlobal('AudioWorkletNode', FakeNode);
+    try {
+      // Throwing / non-function createContext must not crash unlock().
+      const throwingCtrl = createSystemSpaceAudioController(undefined, {
+        createContext: () => {
+          throw new Error('blocked');
+        },
+      });
+      expect(() => throwingCtrl.unlock()).not.toThrow();
+      throwingCtrl.dispose();
+
+      // Non-Promise resume()/close(), negative currentTime, cancelAndHoldAtTime, malformed port messages, throwing obs.
+      const cancelAndHoldAtTime = vi.fn();
+      const setTargetAtTime = vi.fn();
+      const fakeCtx = {
+        state: 'suspended',
+        sampleRate: 48_000,
+        currentTime: -7,
+        destination: {},
+        resume: vi.fn(() => undefined as unknown as Promise<void>),
+        close: vi.fn(() => undefined as unknown as Promise<void>),
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+        createGain: () => ({
+          gain: { value: 0.75, cancelAndHoldAtTime, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+      } as unknown as BaseAudioContext;
+
+      vi.spyOn(obs, 'event').mockImplementation(() => {
+        throw new Error('obs event down');
+      });
+      vi.spyOn(obs, 'error').mockImplementation(() => {
+        throw new Error('obs error down');
+      });
+
+      const ctrl = createSystemSpaceAudioController(undefined, { createContext: () => fakeCtx });
+      ctrl.unlock();
+      ctrl.update({ active: true, phase: 'orbital', cabinPressurized: true, cabinLevel: 0.8 }, 10);
+      await ctrl.ready;
+
+      ctrl.setVolume(0.5);
+      expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+      expect(setTargetAtTime).toHaveBeenCalledWith(0.5, 0, 0.04);
+
+      expect(() => lastNode?.port.onmessage?.(null)).not.toThrow();
+      expect(() => lastNode?.port.onmessage?.({ data: null })).not.toThrow();
+      expect(() => lastNode?.port.onmessage?.({ data: { id: 'bad' } })).not.toThrow();
+      expect(() => ctrl.dispose()).not.toThrow();
+
+      // Nullish opts must never crash.
+      const nullOptsCtrl = createSystemSpaceAudioController(fakeCtx, null);
+      expect(() => nullOptsCtrl.dispose()).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
 });

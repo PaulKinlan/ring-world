@@ -88,6 +88,22 @@ export interface EchoStonePlayer {
   dispose(): void;
 }
 
+function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsError(err: unknown, context?: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
 function defaultNowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
     ? performance.now()
@@ -156,7 +172,7 @@ function paramsDiffer(
  */
 export function createEchoStonePlayer(
   ctx?: BaseAudioContext | null,
-  opts: CreateEchoStonePlayerOptions = {},
+  opts: CreateEchoStonePlayerOptions | null = {},
 ): EchoStonePlayer {
   const safeOpts: CreateEchoStonePlayerOptions = opts && typeof opts === 'object' ? opts : {};
   const nowFn = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : defaultNowMs;
@@ -269,6 +285,11 @@ export function createEchoStonePlayer(
   };
 
   const ensureOutput = (c: BaseAudioContext): GainNode | null => {
+    if (c.state === 'closed') {
+      output = null;
+      outputConnected = false;
+      return null;
+    }
     if (output) return output;
     try {
       const g = c.createGain();
@@ -341,7 +362,7 @@ export function createEchoStonePlayer(
   };
 
   const canUseWorklet = (c: BaseAudioContext): boolean => {
-    if (disableWorklet || workletFailed) return false;
+    if (disableWorklet || workletFailed || c.state === 'closed') return false;
     const aw = (c as { audioWorklet?: { addModule?: unknown } }).audioWorklet;
     return (
       Boolean(aw && typeof aw.addModule === 'function') &&
@@ -361,6 +382,10 @@ export function createEchoStonePlayer(
     const startup = (async () => {
       await c.audioWorklet.addModule(workletUrl);
       if (disposed || workletFailed) return;
+      if (c.state === 'closed') {
+        teardownWorklet(false);
+        return;
+      }
       const initialTrigger = pendingInitialTrigger;
       pendingInitialTrigger = null;
       const processorOptions: EchoStoneWorkletOptions = {
@@ -386,7 +411,7 @@ export function createEchoStonePlayer(
         if (workletFailed || disposed) return;
         workletFailed = true;
         teardownWorklet(true);
-        obs.error(new Error('echo-stones audio processor error'));
+        safeObsError(new Error('echo-stones audio processor error'));
       };
 
       const queued = pending.splice(0, pending.length);
@@ -401,7 +426,7 @@ export function createEchoStonePlayer(
         }
       }
       workletNode.connect(out);
-      obs.event('audio.echo_stones.start', {
+      safeObsEvent('audio.echo_stones.start', {
         sampleRate: c.sampleRate,
         worklet: true,
       });
@@ -411,7 +436,7 @@ export function createEchoStonePlayer(
       if (!workletFailed && !disposed) {
         workletFailed = true;
         teardownWorklet(node !== null);
-        obs.error(err, { where: 'audio.echo_stones.start' });
+        safeObsError(err, { where: 'audio.echo_stones.start' });
       }
     });
     return true;
@@ -465,14 +490,14 @@ export function createEchoStonePlayer(
       src.start();
       if (!startedAudio) {
         startedAudio = true;
-        obs.event('audio.echo_stones.start', {
+        safeObsEvent('audio.echo_stones.start', {
           sampleRate: sr,
           worklet: false,
         });
       }
     } catch (err) {
       stopFallbackSource();
-      obs.error(err, { where: 'audio.echo_stones.fallback' });
+      safeObsError(err, { where: 'audio.echo_stones.fallback' });
     }
   };
 
@@ -652,12 +677,22 @@ export function createEchoStonePlayer(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
-        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
+        const rawTime = audioCtx.currentTime;
+        const t = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+        const param = output.gain as AudioParam & {
+          cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+          cancelScheduledValues?: (cancelTime: number) => AudioParam;
+        };
         try {
-          output.gain.setTargetAtTime(masterVolume, t, 0.05);
+          if (typeof param.cancelAndHoldAtTime === 'function') {
+            param.cancelAndHoldAtTime(t);
+          } else if (typeof param.cancelScheduledValues === 'function') {
+            param.cancelScheduledValues(t);
+          }
+          param.setTargetAtTime(masterVolume, t, 0.05);
         } catch {
           try {
-            output.gain.value = masterVolume;
+            param.value = masterVolume;
           } catch {
             // Ignore closed or immutable AudioParam errors.
           }
@@ -702,7 +737,7 @@ export function createEchoStonePlayer(
       ownsContext = false;
 
       if (startedAudio) {
-        obs.event('audio.echo_stones.stop', { worklet: hadWorklet });
+        safeObsEvent('audio.echo_stones.stop', { worklet: hadWorklet });
       }
     },
   };

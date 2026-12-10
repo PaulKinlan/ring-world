@@ -1,7 +1,7 @@
 // Unit tests, Rule-9 measureBudget compliance, vacuum cutoff, mono collapse,
 // tunnel echo, and dormant lifecycle tests for `packages/audio/src/transit` (#1598).
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AUDIO_TRANSIT_FLAG,
   BUDGET_TRANSIT_AUDIO_BLOCK_MS,
@@ -415,6 +415,88 @@ describe('audio-transit (#1598)', () => {
       handle.stop();
     } finally {
       g.AudioWorkletNode = origNode;
+    }
+  });
+
+  it('guards nullish opts, closed contexts, malformed port replies, click-free cancelAndHoldAtTime & negative currentTime, and throwing obs', async () => {
+    const { obs } = await import('@arcward/obs');
+    const g = globalThis as { AudioWorkletNode?: unknown };
+    const origNode = g.AudioWorkletNode;
+    let lastNode: {
+      port: {
+        onmessage: ((ev: unknown) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+      };
+    } | null = null;
+    let nodesCreated = 0;
+    g.AudioWorkletNode = class {
+      port = {
+        onmessage: null as ((ev: unknown) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodesCreated++;
+        lastNode = this;
+      }
+    };
+
+    try {
+      const createGainClosed = vi.fn();
+      const closedCtx = {
+        state: 'closed',
+        sampleRate: SR,
+        currentTime: 0,
+        destination: {},
+        createGain: createGainClosed,
+        audioWorklet: { addModule: vi.fn() },
+      } as unknown as BaseAudioContext;
+      const closedHandle = startTransitAudio(closedCtx, null);
+      await closedHandle.ready;
+      expect(createGainClosed).not.toHaveBeenCalled();
+      expect(nodesCreated).toBe(0);
+      expect(closedHandle.active).toBe(false);
+
+      const cancelAndHoldAtTime = vi.fn();
+      const setTargetAtTime = vi.fn();
+      const ctx = {
+        state: 'running',
+        sampleRate: SR,
+        currentTime: -4,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.55, cancelAndHoldAtTime, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+      } as unknown as BaseAudioContext;
+
+      vi.spyOn(obs, 'event').mockImplementation(() => {
+        throw new Error('obs event down');
+      });
+      vi.spyOn(obs, 'error').mockImplementation(() => {
+        throw new Error('obs error down');
+      });
+
+      const handle = startTransitAudio(ctx, null);
+      await handle.ready;
+      expect(nodesCreated).toBe(1);
+      handle.setVolume(0.7);
+      expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+      expect(setTargetAtTime).toHaveBeenCalledWith(0.7, 0, 0.04);
+
+      expect(() => lastNode?.port.onmessage?.(null)).not.toThrow();
+      expect(() => lastNode?.port.onmessage?.({ data: null })).not.toThrow();
+      expect(() => lastNode?.port.onmessage?.({ data: { id: 'bad' } })).not.toThrow();
+      expect(() => handle.stop()).not.toThrow();
+    } finally {
+      g.AudioWorkletNode = origNode;
+      vi.restoreAllMocks();
     }
   });
 });

@@ -80,6 +80,30 @@ export interface SystemSpaceAudioController {
   dispose(): void;
 }
 
+function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsCount(name: string, delta: number): void {
+  try {
+    obs.count(name, delta);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsError(err: unknown, context?: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
 function defaultCreateContext(): BaseAudioContext | null {
   const Ctor = (globalThis as { AudioContext?: new () => AudioContext }).AudioContext;
   if (typeof Ctor !== 'function') return null;
@@ -131,16 +155,19 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
  */
 export function createSystemSpaceAudioController(
   ctx?: BaseAudioContext | null,
-  opts: CreateSystemSpaceAudioOptions = {},
+  opts: CreateSystemSpaceAudioOptions | null = {},
 ): SystemSpaceAudioController {
-  const createCtxFn = opts.createContext ?? defaultCreateContext;
-  let seed = ringSeedToAudioSeed(opts.seed ?? 0x9e37_79b9);
+  const safeOpts: CreateSystemSpaceAudioOptions = opts && typeof opts === 'object' ? opts : {};
+  const createCtxFn =
+    typeof safeOpts.createContext === 'function' ? safeOpts.createContext : defaultCreateContext;
+  const onCue = typeof safeOpts.onCue === 'function' ? safeOpts.onCue : undefined;
+  let seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
 
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
   let contextAttempted = Boolean(ctx);
   let unlocked = false;
-  let masterVolume = opts.volume === undefined ? 0.75 : clampFinite(opts.volume, 0, 2, 0);
+  let masterVolume = safeOpts.volume === undefined ? 0.75 : clampFinite(safeOpts.volume, 0, 2, 0);
 
   let output: GainNode | null = null;
   let outputConnected = false;
@@ -204,11 +231,16 @@ export function createSystemSpaceAudioController(
   };
 
   const ensureOutput = (c: BaseAudioContext): GainNode | null => {
+    if (c.state === 'closed') {
+      output = null;
+      outputConnected = false;
+      return null;
+    }
     if (output) return output;
     try {
       const g = c.createGain();
       g.gain.value = masterVolume;
-      g.connect(opts.destination ?? c.destination);
+      g.connect(safeOpts.destination ?? c.destination);
       output = g;
       outputConnected = true;
       return g;
@@ -308,6 +340,10 @@ export function createSystemSpaceAudioController(
     const startup = (async () => {
       await c.audioWorklet.addModule(workletUrl);
       if (disposed || workletFailed || gen !== startGen) return;
+      if (c.state === 'closed') {
+        teardownWorklet(false);
+        return;
+      }
       const processorOptions: SystemSpaceWorkletOptions = {
         seed,
         initialParams: { ...current },
@@ -328,7 +364,8 @@ export function createSystemSpaceAudioController(
       hasSent = true;
 
       workletNode.port.onmessage = (ev: MessageEvent<SystemSpaceWorkletOut>) => {
-        const m = ev.data;
+        const m = ev?.data;
+        if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
         const w = waiting.get(m.id);
         if (!w) return;
         waiting.delete(m.id);
@@ -339,7 +376,7 @@ export function createSystemSpaceAudioController(
         if (workletFailed || disposed || gen !== startGen) return;
         workletFailed = true;
         teardownWorklet(true);
-        obs.error(new Error('system-space audio processor error'));
+        safeObsError(new Error('system-space audio processor error'));
       };
 
       for (const m of pending) {
@@ -360,14 +397,15 @@ export function createSystemSpaceAudioController(
             underruns ?? 0,
           );
           if (delta > 0) {
-            obs.count('audio.underruns', delta);
-            obs.event('audio.underrun', { events: delta, total, source: 'system-space' });
+            safeObsCount('audio.underruns', delta);
+            safeObsEvent('audio.underrun', { events: delta, total, source: 'system-space' });
           }
           underruns = total;
         }, UNDERRUN_POLL_MS);
+        (timer as { unref?: () => void }).unref?.();
       }
 
-      obs.event('audio.systemSpace.start', {
+      safeObsEvent('audio.systemSpace.start', {
         sampleRate: c.sampleRate,
         underrunsMeasured: pStats !== null,
       });
@@ -377,7 +415,7 @@ export function createSystemSpaceAudioController(
       if (!workletFailed && !disposed && gen === startGen) {
         workletFailed = true;
         teardownWorklet(node !== null);
-        obs.error(err, { where: 'audio.systemSpace.start' });
+        safeObsError(err, { where: 'audio.systemSpace.start' });
       }
     });
   };
@@ -387,7 +425,7 @@ export function createSystemSpaceAudioController(
     const resumable = c as { resume?: () => Promise<void> };
     if (typeof resumable.resume !== 'function') return;
     try {
-      void resumable.resume().catch(() => {
+      void Promise.resolve(resumable.resume()).catch(() => {
         // Ignore gesture policy rejections cleanly.
       });
     } catch {
@@ -398,7 +436,12 @@ export function createSystemSpaceAudioController(
   const tryCreateContext = (): void => {
     if (audioCtx || contextAttempted) return;
     contextAttempted = true;
-    const created = createCtxFn();
+    let created: BaseAudioContext | null = null;
+    try {
+      created = createCtxFn();
+    } catch {
+      created = null;
+    }
     if (created) {
       audioCtx = created;
       ownsContext = true;
@@ -423,14 +466,14 @@ export function createSystemSpaceAudioController(
   };
 
   const emitCues = (nowMs?: number): void => {
-    if (!opts.onCue) return;
+    if (!onCue) return;
     const ts = nowMs ?? Date.now();
     evaluateSystemSpaceCues(cueTracker, current, ts, cueBuffer);
     for (let i = 0; i < cueBuffer.length; i++) {
       const ev = cueBuffer[i];
       if (ev) {
         try {
-          opts.onCue(ev);
+          onCue(ev);
         } catch {
           // Isolate UI caption listener errors so audio updates continue cleanly.
         }
@@ -498,9 +541,9 @@ export function createSystemSpaceAudioController(
       if (disposed || !current.active || !isSystemSpaceEventKind(kind)) return;
       const safePan = clampFinite(pan, -1, 1, 0);
       const safeIntensity = clampFinite(intensity, 0.05, 1, 0.85);
-      if (opts.onCue) {
+      if (onCue) {
         try {
-          opts.onCue(formatSystemSpaceEventCue(kind, safePan, safeIntensity, nowMs ?? Date.now()));
+          onCue(formatSystemSpaceEventCue(kind, safePan, safeIntensity, nowMs ?? Date.now()));
         } catch {
           // Isolate UI caption listener errors so audio playback stays intact.
         }
@@ -518,12 +561,22 @@ export function createSystemSpaceAudioController(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
-        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
+        const rawTime = audioCtx.currentTime;
+        const t = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+        const param = output.gain as AudioParam & {
+          cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+          cancelScheduledValues?: (cancelTime: number) => AudioParam;
+        };
         try {
-          output.gain.setTargetAtTime(masterVolume, t, 0.04);
+          if (typeof param.cancelAndHoldAtTime === 'function') {
+            param.cancelAndHoldAtTime(t);
+          } else if (typeof param.cancelScheduledValues === 'function') {
+            param.cancelScheduledValues(t);
+          }
+          param.setTargetAtTime(masterVolume, t, 0.04);
         } catch {
           try {
-            output.gain.value = masterVolume;
+            param.value = masterVolume;
           } catch {
             // Ignore immutable or closed AudioParam errors.
           }
@@ -558,7 +611,7 @@ export function createSystemSpaceAudioController(
         const closable = audioCtx as { close?: () => Promise<void> };
         if (typeof closable.close === 'function') {
           try {
-            void closable.close().catch(() => {
+            void Promise.resolve(closable.close()).catch(() => {
               // Ignore close errors.
             });
           } catch {
@@ -570,7 +623,7 @@ export function createSystemSpaceAudioController(
       ownsContext = false;
 
       if (startedAudio) {
-        obs.event('audio.systemSpace.stop', {});
+        safeObsEvent('audio.systemSpace.stop', {});
       }
     },
   };
