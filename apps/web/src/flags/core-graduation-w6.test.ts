@@ -1,0 +1,96 @@
+// Deterministic unit tests for Flag Graduation Wave 6:
+// World Atlas, Sound Mixer, Shared-World Edits (/w/), Command & Tool Dock, and World Lab
+// (decision 2026-12-09-graduate-flags-to-core-with-options).
+import { describe, expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import { allFlags, flagsOn } from '../skeleton/flags.ts';
+import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+
+const FLAG_SOURCES = import.meta.glob<string>('./*.ts', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
+const WAVE_6_FLAGS = [
+  'ring-atlas',
+  'shared-edits',
+  'sound-mixer',
+  'ui-tool-dock',
+  'world-lab',
+] as const;
+
+describe('flag graduation wave 6: atlas, sound mixer, shared edits, tool dock & world lab defaults', () => {
+  it('marks all 5 Wave 6 flags defaultEnabled: true with configure() undefined, lazy dynamic import(), and slim SKELETON_DEFAULT_FLAGS', () => {
+    const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
+
+    for (const name of WAVE_6_FLAGS) {
+      const flag = byName.get(name);
+      expect(flag, `${name} must be registered by allFlags()`).toBeDefined();
+      expect(flag?.defaultEnabled, `${name} should be defaultEnabled: true`).toBe(true);
+      expect(flag?.configure, `${name} should stay apply()-only`).toBeUndefined();
+      expect(typeof flag?.apply, `${name} should define apply()`).toBe('function');
+      expect(SKELETON_DEFAULT_FLAGS).not.toContain(name);
+
+      const src = FLAG_SOURCES[`./${name}.ts`];
+      expect(src, `${name}.ts raw source must exist`).toBeDefined();
+      expect(src, `${name}.ts must lazy-load its runtime via dynamic import()`).toMatch(
+        /\bimport\(/,
+      );
+      expect(src, `${name}.ts must keep zero eager heavy-package value imports`).not.toMatch(
+        /^\s*import\s+(?!type\b)[^;\n]*['"]@arcward\/(render|sim|worldgen|ui|audio|light)['"]/m,
+      );
+    }
+  });
+
+  it('activates all 5 Wave 6 flags on bare boot and honors independent no-<name> and -<name> opt-outs', () => {
+    const flags = allFlags();
+    const defaultActive = new Set(flagsOn([], flags).map((flag) => flag.name));
+
+    for (const name of WAVE_6_FLAGS) {
+      expect(defaultActive.has(name), `${name} must be active by default`).toBe(true);
+
+      for (const prefix of ['no-', '-'] as const) {
+        const activeAfterOptOut = new Set(
+          flagsOn([`${prefix}${name}`], flags).map((flag) => flag.name),
+        );
+        expect(activeAfterOptOut.has(name)).toBe(false);
+        for (const sibling of WAVE_6_FLAGS) {
+          if (sibling === name) continue;
+          expect(activeAfterOptOut.has(sibling)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('fires zero network fetches and tears down cleanly when applied on an untouched /r/ world', async () => {
+    const fetchSpy = vi.fn(() => Promise.reject(new Error('unexpected network fetch on /r/')));
+    vi.stubGlobal('fetch', fetchSpy);
+    try {
+      const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
+      const fakeApp = {
+        flags: [...WAVE_6_FLAGS],
+        address: { ring: 'tessaly-dawn', overrides: {}, flags: [] },
+        spec: undefined,
+        started: Promise.resolve(true),
+        onRingChange: () => () => {},
+        sim: { on: () => () => {}, send: () => {} },
+        render: { on: () => () => {}, send: () => {} },
+      } as unknown as App;
+
+      const cleanups: Array<() => void> = [];
+      for (const name of WAVE_6_FLAGS) {
+        const cleanup = byName.get(name)?.apply?.(fakeApp);
+        if (typeof cleanup === 'function') cleanups.push(cleanup);
+      }
+
+      // Immediately stop all 5 flags (exercises pre-await cancellation) and flush microtasks.
+      for (const stop of cleanups) stop();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
