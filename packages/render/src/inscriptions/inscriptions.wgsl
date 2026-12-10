@@ -5,6 +5,8 @@
 alias insf16 = f32;
 alias insvec3 = vec3<f32>;
 
+const INSC_HDR_CAP: f32 = 1.65;
+
 override INSC_USE_SPEC: bool = false;
 override INSC_HAS_NR: bool = true;
 override INSC_HAS_DECODED: bool = true;
@@ -182,6 +184,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   var sunVis: insf16 = insf16(0.0);
+  var specCatch: insf16 = insf16(0.0);
   var irr = insvec3(frame.sunColor.rgb) * (insf16(0.24) * insf16(in.ringLight.y));
   if (!INSC_USE_SPEC || INSC_SUN_LIT) {
     // Approximate chisel bevel gradient cleanly from 2 SDF offsets inside the cell (keep f32 for exact diff).
@@ -222,13 +225,26 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     sunVis = clamp(insf16(frame.sunDir.w) * insf16(in.ringLight.x), insf16(0.0), insf16(1.0));
     let ndl = max(dot(chiselN, L), insf16(0.0));
     irr = insvec3(frame.sunColor.rgb) * (ndl * insf16(1.65) * sunVis) + irr;
+
+    // Power-free Blinn-Phong star-lit rim glint along freshly chiselled builder-alloy bevels.
+    let viewVec = -posCam * inverseSqrt(max(camDistSq, 1e-4));
+    let halfRaw = L + insvec3(viewVec);
+    let halfLen2 = dot(halfRaw, halfRaw);
+    let H = select(L, halfRaw * inverseSqrt(max(halfLen2, insf16(1e-4))), halfLen2 > insf16(1e-4));
+    let ndh = max(dot(chiselN, H), insf16(0.0));
+    let ndh2 = ndh * ndh;
+    let ndh4 = ndh2 * ndh2;
+    let ndh8 = ndh4 * ndh4;
+    let alloyFactor = insf16(1.0 - d.glyphMeta.z * 0.6);
+    specCatch = ndh8 * sunVis * alloyFactor * insf16(0.42);
   }
 
-  // Darkened carved stone recess + subtle warm builder-alloy inlay when concept bit is decoded.
+  // Darkened carved stone recess + star-lit chisel bevel rim + warm builder-alloy inlay when decoded.
   let g16 = insf16(grooveMask);
   let b16 = insf16(bevelRing);
   let carvedStone = insvec3(0.055, 0.06, 0.068) * mix(insf16(1.0), insf16(0.42), g16);
-  var hdr = carvedStone * irr + insvec3(0.012, 0.014, 0.016) * b16;
+  let bevelGlint = insvec3(frame.sunColor.rgb) * (specCatch * b16);
+  var hdr = carvedStone * irr + insvec3(0.012, 0.014, 0.016) * b16 + bevelGlint;
   if (!INSC_USE_SPEC || INSC_HAS_DECODED) {
     let maskInt = u32(max(d.glyphMeta.y + 0.5, 0.0));
     let isDecoded = ((maskInt >> cellIdx) & 1u) != 0u;
@@ -238,10 +254,15 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       if ((!INSC_USE_SPEC || !INSC_REDUCED_MOTION) && d.glyphMeta.w != 0.0) {
         pulse = insf16(1.0) + insf16(0.18) * insf16(d.glyphMeta.w) * insf16(passParams.pulseTrig[cellIdx]);
       }
-      let inlay = insvec3(d.inlayTone.rgb) * (insf16(0.48) * g16 * pulse);
-      hdr += inlay * (insf16(0.55) + insf16(0.45) * sunVis);
+      let core16 = insf16(smoothstep(0.54, 0.66, sdf));
+      let inlayBase = insvec3(d.inlayTone.rgb) * (insf16(0.48) * g16 + insf16(0.16) * b16);
+      let inlayCore = mix(insvec3(d.inlayTone.rgb), insvec3(1.0, 0.94, 0.80), insf16(0.35)) * (insf16(0.28) * core16);
+      hdr += (inlayBase + inlayCore) * (pulse * (insf16(0.55) + insf16(0.45) * sunVis));
     }
   }
 
-  return vec4<f32>(vec3<f32>(max(hdr, insvec3(0.0))), alpha);
+  let outRgb = vec3<f32>(max(hdr, insvec3(0.0)));
+  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
+  let clampedRgb = select(outRgb, outRgb * (INSC_HDR_CAP / peak), peak > INSC_HDR_CAP);
+  return vec4<f32>(clampedRgb, alpha);
 }

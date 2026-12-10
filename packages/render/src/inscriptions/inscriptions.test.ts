@@ -10,10 +10,13 @@ import { buildFallbackGlyphScript, GLYPH_SDF_SURFACE, rasterizeGlyphAtlasInto } 
 import {
   createInscriptionPackScratch,
   generateProceduralInscriptions,
+  isInscriptionInOneillWindow,
   packVisibleInscriptionsInto,
 } from './batch.ts';
 import createInscriptionPass, {
   buildInscriptionsShaderWgsl,
+  INSCRIPTIONS_HDR_CAP,
+  INSCRIPTIONS_SHADER_F16_WGSL,
   INSCRIPTIONS_SHADER_WGSL,
   type InscriptionPass,
 } from './pass.ts';
@@ -772,6 +775,133 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
       void prevUsage;
       void prevBufUsage;
       void prevStage;
+    }
+  });
+
+  it('excludes O’Neill Option B glass strips (even 6 & odd 3 bands), enforces WGSL hygiene, exposes usingF16, and settles waitForPendingPipelines()', async () => {
+    expect(INSCRIPTIONS_HDR_CAP).toBeLessThanOrEqual(1.65);
+    expect(INSCRIPTIONS_SHADER_F16_WGSL).toContain('enable f16;');
+    for (const wgsl of [INSCRIPTIONS_SHADER_WGSL, INSCRIPTIONS_SHADER_F16_WGSL]) {
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
+      for (const m of wgsl.matchAll(
+        /\bsmoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // O'Neill Option B glass window exclusion for BOTH even (6) and odd (3) bands.
+    for (const bands of [6, 3]) {
+      const cyl = {
+        ...debugRing(),
+        radiusM: 3200,
+        circumferenceM: 20_480,
+        widthM: 24_000,
+        ends: 'caps' as const,
+        bands,
+      };
+      const landPos = { ts0: 0, s: cyl.circumferenceM * (1 / 12), u: 0, h: 4 };
+      const winPos = { ts0: 0, s: cyl.circumferenceM * (3 / 12), u: 0, h: 4 };
+      expect(isInscriptionInOneillWindow(cyl, landPos, 2)).toBe(false);
+      expect(isInscriptionInOneillWindow(cyl, winPos, 2)).toBe(true);
+
+      const scratch = createInscriptionPackScratch(16);
+      const count = packVisibleInscriptionsInto(
+        [
+          { siteId: 'land', pos: landPos, concepts: ['station', 'rim'] },
+          { siteId: 'glass', pos: winPos, concepts: ['gate', 'sun'] },
+        ],
+        landPos,
+        cyl.circumferenceM,
+        new Set(['station']),
+        scratch,
+        1,
+        10_000,
+        cyl,
+      );
+      expect(count).toBe(1);
+
+      const generated = generateProceduralInscriptions(cyl, landPos, 8, 2500);
+      for (const item of generated) {
+        expect(isInscriptionInOneillWindow(cyl, item.pos, 0)).toBe(false);
+      }
+    }
+
+    // waitForPendingPipelines() settles normal async compilation and unblocks cleanly on destroy().
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    try {
+      let resolveSpec!: (pipe: unknown) => void;
+      let calls = 0;
+      const device = {
+        features: new Set(['shader-f16']),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => {
+          calls++;
+          if (calls === 1) return Promise.resolve({ id: 'base' });
+          return new Promise((resolve) => {
+            resolveSpec = resolve;
+          });
+        },
+        createBuffer: () => ({ destroy: () => {} }),
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {}, writeTexture: () => {} },
+      } as unknown as GPUDevice;
+
+      const pass = createInscriptionPass() as InscriptionPass;
+      const ring = skyPresetById('orbital').spec;
+      await pass.init(device, ring);
+      expect(pass.usingF16).toBe(true);
+      pass.setInscriptions([
+        { siteId: 's1', pos: { ts0: 0, s: 6, u: 0, h: 0 }, concepts: ['station'] },
+      ]);
+      const ctx = {
+        device,
+        encoder: {
+          beginRenderPass: () => ({
+            setViewport: () => {},
+            setScissorRect: () => {},
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          }),
+        } as unknown as GPUCommandEncoder,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), s: 0, u: 0, h: 0 },
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        width: 1280,
+        height: 720,
+        timeS: 1,
+        quality: 'high',
+      } as unknown as HifiFrameContext;
+
+      pass.encode(ctx);
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      const waitP = pass.waitForPendingPipelines();
+      resolveSpec({ id: 'spec' });
+      await waitP;
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      // Destroying while a new specialization is pending resolves waitForPendingPipelines() immediately.
+      pass.setDecodedConcepts(['station']);
+      pass.encode(ctx);
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      const waitDestroyP = pass.waitForPendingPipelines();
+      pass.destroy();
+      await waitDestroyP;
+      expect(pass.usingF16).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
