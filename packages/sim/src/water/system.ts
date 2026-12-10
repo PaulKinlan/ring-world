@@ -4,10 +4,13 @@
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
 import type { System } from '../core/types.ts';
+import { isCraftControllingView, isGliderControllingView } from '../craft/control.ts';
 import { isFiniteRingPos, isValidCircumference } from '../player/capsule.ts';
 import {
   activeWater,
   dryWaterState,
+  isSimWaterPosInOneillWindow,
+  isSimWaterVacuumRing,
   isSurfaceWater,
   resetWaterIfPresent,
   syncWaterStateForRing,
@@ -18,20 +21,26 @@ export const system: System = {
   name: 'water',
   order: 50,
   tick(world) {
-    // Fly mode and scripted paths ignore water; so does a world without the flag or a valid ring.
+    // Fly mode, scripted paths, mounted craft/glider flight, and invalid/disabled rings ignore surface water.
     if (
       !waterEnabled(world) ||
       !world.ring ||
       !isValidCircumference(world.ring.circumferenceM) ||
       world.path ||
-      world.view.mode !== 'walk'
+      world.view.mode !== 'walk' ||
+      isCraftControllingView(world) ||
+      isGliderControllingView(world)
     ) {
       resetWaterIfPresent(world);
       return;
     }
     const state = syncWaterStateForRing(world, world.ring);
     const pos = world.view.pos;
-    if (!isFiniteRingPos(pos)) {
+    if (
+      !isFiniteRingPos(pos) ||
+      isSimWaterVacuumRing(world.ring) ||
+      isSimWaterPosInOneillWindow(world.ring, pos)
+    ) {
       dryWaterState(state);
       return;
     }

@@ -2,9 +2,90 @@
 // the water system writes each tick, and the `Water` source it samples.
 //
 // On by default; `?flags=no-sim-water` turns it off.
-import type { RingSpec, Water, WaterKind } from '@arcward/core';
+import {
+  floorMod,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  type Water,
+  type WaterKind,
+} from '@arcward/core';
 import { createWater, type RingContext, ringContext } from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
+import { isFiniteRingPos } from '../player/capsule.ts';
+
+const DEFAULT_OPTION_B_PAIR_COUNT = 3;
+
+/** Seam margin fraction (`1.5%`) around O'Neill Option B alternating glass strips. */
+export const SIM_WATER_OPTION_B_MARGIN_FRAC = 0.015;
+
+/**
+ * Normalizes O'Neill Option B land/window pair count (`3` for `3L+3W` on explicit `bands: 6`,
+ * odd `bands: 3`, or omitted/non-finite `bands` on `ends === 'caps'` + `generator === 'oneill-banded-v1'`;
+ * `0` on solid Option A cylinders `bands < 2` and open rings).
+ */
+export function resolveSimWaterOptionBBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  if (spec.bands === undefined || spec.bands === null) {
+    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+  }
+  if (typeof spec.bands !== 'number' || !Number.isFinite(spec.bands)) {
+    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+  }
+  const raw = Math.floor(spec.bands);
+  if (raw < 2) return 0;
+  return raw % 2 === 0 ? Math.floor(raw / 2) : raw;
+}
+
+/**
+ * Zero-alloc multi-tile wrap-safe check returning `true` when `pos` sits over (or within
+ * `SIM_WATER_OPTION_B_MARGIN_FRAC` of) an O'Neill Option B transparent glass skylight bay.
+ */
+export function isSimWaterPosInOneillWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  const pairs = resolveSimWaterOptionBBandPairs(spec);
+  if (pairs <= 0 || !spec || !pos || !isFiniteRingPos(pos)) return false;
+  const C = spec.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const tilesPerRing = C / TILE_BASE_M;
+  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return false;
+  const wrappedTs0 = floorMod(pos.ts0, tilesPerRing);
+  const absSM = floorMod(wrappedTs0 * TILE_BASE_M + pos.s, C);
+  if (!Number.isFinite(absSM)) return false;
+  const stripCount = pairs * 2;
+  const phase = (absSM / C) * stripCount;
+  const idx = Math.floor(phase) % stripCount;
+  if (idx % 2 === 1) return true;
+  const localFrac = phase - Math.floor(phase);
+  return (
+    localFrac < SIM_WATER_OPTION_B_MARGIN_FRAC || localFrac > 1 - SIM_WATER_OPTION_B_MARGIN_FRAC
+  );
+}
+
+/**
+ * True when `spec` explicitly declares an airless vacuum atmosphere (`atmosphere.density <= 0`),
+ * where open liquid surface water cannot persist. Partial test fixtures omitting `atmosphere`
+ * return `false`.
+ */
+export function isSimWaterVacuumRing(
+  spec: Partial<Pick<RingSpec, 'atmosphere'>> | null | undefined,
+): boolean {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    !spec.atmosphere ||
+    typeof spec.atmosphere !== 'object'
+  ) {
+    return false;
+  }
+  const density = spec.atmosphere.density;
+  if (typeof density !== 'number') return false;
+  return !Number.isFinite(density) || density <= 0;
+}
 
 /** The flag that used to switch water on (`?flags=sim-water`). Water is on by default now. */
 export const SIM_WATER_FLAG = 'sim-water';
