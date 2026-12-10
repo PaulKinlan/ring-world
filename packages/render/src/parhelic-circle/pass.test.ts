@@ -184,7 +184,7 @@ function makeFakeContext(opts: {
         ? undefined
         : {
             encoder: sharedEncoder as unknown as GPURenderPassEncoder,
-            hasDepth: mode === 'writable-depth',
+            hasDepth: mode === 'writable-depth' || mode === 'readonly-depth',
             hasReadOnlyDepth: mode === 'readonly-depth',
           },
     targets:
@@ -477,5 +477,89 @@ describe('ParhelicCirclePass', () => {
     await pending;
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(destroyedBuffers.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('declares PC_HW_DEPTH override + VS depthTex Early-Z, binds depthTex to VERTEX|FRAGMENT, and switches between ro-depth and depthless pipelines', async () => {
+    for (const isF16 of [false, true]) {
+      const src = buildParhelicCircleShaderWgsl(isF16);
+      expect(src).toContain('override PC_HW_DEPTH: bool = false;');
+      const vsBody = src.slice(src.indexOf('fn vs('), src.indexOf('fn fs('));
+      expect(vsBody).toContain('textureDimensions(depthTex, 0)');
+      expect(src.slice(src.indexOf('fn fs('))).toContain('if (!PC_HW_DEPTH)');
+    }
+
+    const { device } = makeFakeDevice({ f16: true });
+    const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+    const origBgl = device.createBindGroupLayout.bind(device);
+    device.createBindGroupLayout = ((desc: GPUBindGroupLayoutDescriptor) => {
+      bglEntries.push([...desc.entries]);
+      return origBgl(desc);
+    }) as GPUDevice['createBindGroupLayout'];
+
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const pipelines: GPURenderPipeline[] = [];
+    const origPipe = device.createRenderPipelineAsync.bind(device);
+    device.createRenderPipelineAsync = (async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      await origPipe(desc);
+      const pipe = {
+        label: desc.label ?? `pc-${pipelineDescs.length}`,
+      } as unknown as GPURenderPipeline;
+      pipelines.push(pipe);
+      return pipe;
+    }) as GPUDevice['createRenderPipelineAsync'];
+
+    const pass = new ParhelicCirclePass();
+    await pass.init(device, makeOpenRing());
+
+    expect(bglEntries[0]?.find((e) => e.binding === 1)?.visibility).toBe(0x3);
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(Boolean(pipelineDescs[0]?.fragment?.constants?.PC_HW_DEPTH)).toBe(false);
+    expect(pipelineDescs[1]?.depthStencil).toMatchObject({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+    expect(pipelineDescs[1]?.fragment?.constants?.PC_HW_DEPTH).toBe(1);
+
+    const sunDir: readonly [number, number, number] = [Math.cos(0.32), 0, Math.sin(0.32)];
+    pass.setDebugOverride({ sunDir, sunVisible: 1.0 });
+
+    const roUsed: GPURenderPipeline[] = [];
+    const roFake = makeFakeContext({ sharedMode: 'readonly-depth', view: { pitch: 0.32 } });
+    const roEnc = (roFake.ctx as { sharedColorPass?: { encoder: GPURenderPassEncoder } })
+      .sharedColorPass?.encoder;
+    expect(roEnc).toBeDefined();
+    if (roEnc) {
+      const origSet = roEnc.setPipeline.bind(roEnc);
+      roEnc.setPipeline = ((p: GPURenderPipeline) => {
+        roUsed.push(p);
+        origSet(p);
+      }) as GPURenderPassEncoder['setPipeline'];
+    }
+    pass.encode(roFake.ctx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(roUsed[0]).toBe(pipelines[1]);
+
+    const dlUsed: GPURenderPipeline[] = [];
+    const dlFake = makeFakeContext({ sharedMode: 'depthless', view: { pitch: 0.32 } });
+    const dlEnc = (dlFake.ctx as { sharedColorPass?: { encoder: GPURenderPassEncoder } })
+      .sharedColorPass?.encoder;
+    expect(dlEnc).toBeDefined();
+    if (dlEnc) {
+      const origSet = dlEnc.setPipeline.bind(dlEnc);
+      dlEnc.setPipeline = ((p: GPURenderPipeline) => {
+        dlUsed.push(p);
+        origSet(p);
+      }) as GPURenderPassEncoder['setPipeline'];
+    }
+    pass.encode(dlFake.ctx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(dlUsed[0]).toBe(pipelines[0]);
+
+    pass.destroy();
   });
 });
