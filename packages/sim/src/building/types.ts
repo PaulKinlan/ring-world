@@ -65,6 +65,8 @@ export interface BuildingPartRecord {
   readonly scaleZ: number;
   enclosed: boolean;
   patina: number;
+  /** Optional additive weathering/repair offset persisted across 600-tick `syncToBuffer` refreshes. */
+  patinaOffset?: number;
   readonly seed: number;
   readonly createdTick: number;
   /** Optional author identifier (`'local'` in single-player, design 22). */

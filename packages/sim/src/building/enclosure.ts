@@ -333,6 +333,7 @@ export function advanceBuildingWeathering(
   const buf = getBuildingInstanceBuffer(world);
   const gravityScale = 0.85 + safeGravityG(world.ring) * 0.15;
 
+  const safeTick = Number.isFinite(world.tick) ? world.tick : 0;
   let patinaSum = 0;
   let maxPatina = 0;
   let updatedCount = 0;
@@ -340,11 +341,19 @@ export function advanceBuildingWeathering(
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
     if (!rec) continue;
+    const created = Number.isFinite(rec.createdTick) ? rec.createdTick : 0;
+    const baseAgePatina = Math.min(1, Math.max(0, safeTick - created) / 216_000);
+    const curOffset =
+      typeof rec.patinaOffset === 'number' && Number.isFinite(rec.patinaOffset)
+        ? rec.patinaOffset
+        : 0;
+    const currentPatina = clamp(baseAgePatina + curOffset, 0, 1);
     const matFactor = BUILDING_PART_WEAR_FACTOR[rec.kind] ?? 1.0;
     const shelterShield = rec.enclosed ? 0.45 : 1.0;
     const delta = baseRate * dtHours * matFactor * shelterShield * gravityScale;
-    const next = clamp(rec.patina + delta, 0, 1);
-    if (next !== rec.patina) {
+    const next = clamp(currentPatina + delta, 0, 1);
+    if (next !== currentPatina || rec.patina !== next) {
+      rec.patinaOffset = next - baseAgePatina;
       rec.patina = next;
       updatedCount++;
     }
@@ -376,6 +385,7 @@ export function repairBuildingWeathering(
   const records = log.parts;
   const buf = getBuildingInstanceBuffer(world);
   const safeRepair = clamp(Number.isFinite(repairAmount) ? repairAmount : 1.0, 0, 1);
+  const safeTick = Number.isFinite(world.tick) ? world.tick : 0;
   const circM = world.ring?.circumferenceM ?? 0;
   const rSq =
     Number.isFinite(radiusM) && radiusM > 0
@@ -388,15 +398,26 @@ export function repairBuildingWeathering(
   for (let i = 0; i < records.length; i++) {
     const rec = records[i];
     if (!rec) continue;
+    const created = Number.isFinite(rec.createdTick) ? rec.createdTick : 0;
+    const baseAgePatina = Math.min(1, Math.max(0, safeTick - created) / 216_000);
+    const curOffset =
+      typeof rec.patinaOffset === 'number' && Number.isFinite(rec.patinaOffset)
+        ? rec.patinaOffset
+        : 0;
+    const currentPatina = clamp(baseAgePatina + curOffset, 0, 1);
     let inRange = true;
     if (centerPos) {
       const ds = wrapDeltaS(centerPos.ts0, centerPos.s, rec.pos.ts0, rec.pos.s, circM);
       const du = rec.pos.u - centerPos.u;
       inRange = ds * ds + du * du <= rSq;
     }
-    if (inRange && rec.patina > 0 && safeRepair > 0) {
-      rec.patina = clamp(rec.patina - safeRepair, 0, 1);
+    if (inRange && currentPatina > 0 && safeRepair > 0) {
+      const next = clamp(currentPatina - safeRepair, 0, 1);
+      rec.patinaOffset = next - baseAgePatina;
+      rec.patina = next;
       repairedCount++;
+    } else {
+      rec.patina = currentPatina;
     }
     if (i < buf.count) {
       buf.patina[i] = rec.patina;

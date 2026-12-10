@@ -813,7 +813,10 @@ export class RingBuildingLog {
       buf.scaleZ[i] = p.scaleZ;
       const created = Number.isFinite(p.createdTick) ? p.createdTick : 0;
       const ageTicks = Math.max(0, safeTick - created);
-      p.patina = Math.min(1, ageTicks / 216_000);
+      const baseAgePatina = Math.min(1, ageTicks / 216_000);
+      const offset =
+        typeof p.patinaOffset === 'number' && Number.isFinite(p.patinaOffset) ? p.patinaOffset : 0;
+      p.patina = Math.max(0, Math.min(1, baseAgePatina + offset));
       buf.patina[i] = p.patina;
       buf.seed[i] = p.seed;
     }

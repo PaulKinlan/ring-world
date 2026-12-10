@@ -10,6 +10,7 @@ import {
   BUILDING_FLAG,
   BUILDING_STEP_H_M,
   BUILDING_WEATHER_WEAR_PER_HOUR,
+  system as buildingSystem,
   createShelterEnclosureSample,
   evaluateBuildingSiteSafety,
   evaluateShelterEnclosureInto,
@@ -159,13 +160,22 @@ describe('sim-building M5 Thermal Enclosure, Option B Guard, Gravity Stability &
     expect(sample.meanPatina).toBeGreaterThan(0.35);
     const wornStability = sample.stabilityFactor;
 
-    // Salvage repair resets patina -> 0 and restores stability
+    // Storm wear MUST persist across 600-tick patina sync AND subsequent part placement (#4742)
+    world.tick += 650;
+    buildingSystem.tick(world, 1 / 60);
+    expect(place('timber-beam', 4, 2, 0).placed).toBe(true);
+    evaluateShelterEnclosureInto(buf, ring, origin, { windIntensity: 0.8 }, sample);
+    expect(sample.meanPatina).toBeGreaterThan(0.35);
+
+    // Salvage repair resets patina -> 0 and persists across subsequent 600-tick sync
     const repaired = repairBuildingWeathering(world, origin, 16, 1.0);
     expect(repaired.repairedCount).toBeGreaterThan(0);
     expect(repaired.meanPatinaAfter).toBe(0);
 
+    world.tick += 650;
+    buildingSystem.tick(world, 1 / 60);
     evaluateShelterEnclosureInto(buf, ring, origin, { windIntensity: 0.8 }, sample);
-    expect(sample.meanPatina).toBe(0);
+    expect(sample.meanPatina).toBeLessThan(0.01);
     expect(sample.stabilityFactor).toBeGreaterThan(wornStability);
 
     // Rule-9 zero-alloc hot-path budget (< 0.05 ms real / < 0.50 ms 10x CI cap)
