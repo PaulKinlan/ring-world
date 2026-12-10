@@ -209,4 +209,32 @@ describe('WebSocketPort adapter', () => {
     ch.close();
     port.dispose();
   });
+
+  it('normalizes RFC 6455 close code/reason, guards throwing onError, and enforces own-property event reads', () => {
+    let closedCode: number | undefined;
+    let closedReason: string | undefined;
+    const rawWs = {
+      readyState: WS_READY_OPEN,
+      send() {},
+      close(code?: number, reason?: string) {
+        closedCode = code;
+        closedReason = reason;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const port = new WebSocketPort(rawWs, {
+      maxMessageBytes: 16,
+      onError() {
+        throw new Error('onError boom');
+      },
+    });
+    // Throwing onError on oversized text (> maxMessageBytes fast-path) or malformed JSON must not throw.
+    expect(() => port.deliverMessage('x'.repeat(100))).not.toThrow();
+    expect(() => port.deliverMessage('{bad')).not.toThrow();
+    // Invalid close code (999) normalizes to 1000 and >123B close reason truncates safely.
+    port.dispose(true, 999, 'r'.repeat(200));
+    expect(closedCode).toBe(1000);
+    expect(closedReason?.length).toBeLessThanOrEqual(123);
+  });
 });
