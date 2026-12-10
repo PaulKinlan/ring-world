@@ -479,4 +479,106 @@ describe('arch-sunbeams rays, render-bridge, and HUD (#5106)', () => {
       p.close();
     }
   });
+
+  it('hardens extreme ts0/s wrapping, prototype payloads, 5-selector Clean View, mobile/forced-colors CSS & visibilitychange rAF', async () => {
+    const { wrapArchSunbeamsAbsS } = await import('./rays.ts');
+    const {
+      isArchSunbeamsPortMessage,
+      MAX_ARCH_SUNBEAMS_RING_KEY_CHARS,
+      sanitizeSunbeamLighting,
+      sanitizeSunbeamShaftItem,
+    } = await import('./render-bridge.ts');
+    const { ARCH_SUNBEAMS_HUD_CSS } = await import('./boot.ts');
+
+    const { spec } = ringSpecFromName('amber-hollow', {});
+    const wrappedHuge = wrapArchSunbeamsAbsS(
+      { ts0: 1e305, s: 1e308, u: 0, h: 45 },
+      spec.circumferenceM,
+    );
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(spec.circumferenceM);
+
+    // Prototype-inherited shaft, lighting & port handoff objects are rejected/defaulted cleanly.
+    expect(
+      sanitizeSunbeamShaftItem(Object.create({ pos: { ts0: 0, s: 0, u: 0, h: 10 } })),
+    ).toBeNull();
+    const inheritedLighting = sanitizeSunbeamLighting(
+      Object.create({ skyLight: 0.99, sunVisible: false, penumbraFactor: 1.4 }),
+    );
+    expect(inheritedLighting.skyLight).toBe(0.5);
+    expect(inheritedLighting.sunVisible).toBe(true);
+
+    const ch = new MessageChannel();
+    try {
+      expect(
+        isArchSunbeamsPortMessage(
+          Object.create({ __arcwardArchSunbeamsPort: true, port: ch.port2 }),
+        ),
+      ).toBe(false);
+      expect(isArchSunbeamsPortMessage({ __arcwardArchSunbeamsPort: true, port: [] })).toBe(false);
+
+      const posted: unknown[] = [];
+      const sender = createArchSunbeamsSender({
+        postMessage: (m: unknown) => posted.push(m),
+        close: () => {},
+      } as unknown as MessagePort);
+      sender.send('r'.repeat(MAX_ARCH_SUNBEAMS_RING_KEY_CHARS + 1), [], inheritedLighting);
+      expect(posted).toHaveLength(0);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+
+    // Complete 5-selector Clean View, mobile clamp, touch target & forced-color-adjust CSS invariants.
+    expect(ARCH_SUNBEAMS_HUD_CSS).toContain('.aw-clean .aw-sb-hud');
+    expect(ARCH_SUNBEAMS_HUD_CSS).toContain('[data-aw-clean] .aw-sb-hud');
+    expect(ARCH_SUNBEAMS_HUD_CSS).toContain('.aw-photo-mode .aw-sb-hud');
+    expect(ARCH_SUNBEAMS_HUD_CSS).toContain('[data-aw-photo-mode] .aw-sb-hud');
+    expect(ARCH_SUNBEAMS_HUD_CSS).toContain('.aw-hud-hidden .aw-sb-hud');
+    expect(ARCH_SUNBEAMS_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(ARCH_SUNBEAMS_HUD_CSS).toContain('min-height: 36px');
+    expect(ARCH_SUNBEAMS_HUD_CSS).toContain('forced-color-adjust: auto');
+    expect(ARCH_SUNBEAMS_HUD_CSS).not.toContain('!important');
+
+    // Deep composedPath editable target & data-aw-photo-mode suppress Alt+Shift+B.
+    expect(
+      shouldIgnoreArchSunbeamsKeyEvent(
+        {
+          code: 'KeyB',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: false,
+          composedPath: () => [
+            { tagName: 'DIV', isContentEditable: false },
+            { tagName: 'INPUT', type: 'text', isContentEditable: false },
+          ],
+          target: null,
+        } as unknown as KeyboardEvent,
+        { documentElement: { classList: { contains: () => false } } } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreArchSunbeamsKeyEvent(
+        {
+          code: 'KeyB',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: false,
+          target: null,
+        } as unknown as KeyboardEvent,
+        {
+          body: { hasAttribute: (name: string) => name === 'data-aw-photo-mode' },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+  });
 });

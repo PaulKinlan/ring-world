@@ -6,6 +6,29 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const ARCH_SUNBEAMS_MAX_BRIDGE_ITEMS = 16;
+export const MAX_ARCH_SUNBEAMS_RING_KEY_CHARS = 256;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function sanitizeRingKey(value: unknown): RingKey | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_ARCH_SUNBEAMS_RING_KEY_CHARS) return null;
+  return value;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Never let telemetry throw inside render-worker hooks.
+  }
+}
 
 export type SunbeamPaletteId = 'amber-gold' | 'zenith-crisp';
 
@@ -85,7 +108,8 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
   return clamped === 0 ? 0 : clamped;
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -93,44 +117,57 @@ function safeRingKey(spec: RingSpec): RingKey | null {
   }
 }
 
+export function isArchSunbeamsPortMessage(raw: unknown): raw is ArchSunbeamsPortMessage {
+  if (!isPlainRecord(raw)) return false;
+  if (ownProp(raw, '__arcwardArchSunbeamsPort') !== true) return false;
+  const port = ownProp(raw, 'port');
+  return (
+    typeof port === 'object' &&
+    port !== null &&
+    !Array.isArray(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
+  );
+}
+
 export function sanitizeSunbeamShaftItem(raw: unknown): SunbeamShaftRenderInput | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Partial<SunbeamShaftRenderInput>;
-  const p = item.pos;
+  if (!isPlainRecord(raw)) return null;
+  const p = ownProp(raw, 'pos');
+  if (!isPlainRecord(p)) return null;
+  const ts0 = ownProp(p, 'ts0');
+  const s = ownProp(p, 's');
+  const u = ownProp(p, 'u');
+  const h = ownProp(p, 'h');
   if (
-    !p ||
-    typeof p !== 'object' ||
-    Array.isArray(p) ||
-    typeof p.ts0 !== 'number' ||
-    typeof p.s !== 'number' ||
-    typeof p.u !== 'number' ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    !Number.isFinite(p.s) ||
-    !Number.isFinite(p.u) ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
+  const rawPalette = ownProp(raw, 'palette');
   const palette: SunbeamPaletteId =
-    typeof item.palette === 'string' && Object.hasOwn(VALID_PALETTES, item.palette)
-      ? (item.palette as SunbeamPaletteId)
+    typeof rawPalette === 'string' && Object.hasOwn(VALID_PALETTES, rawPalette)
+      ? (rawPalette as SunbeamPaletteId)
       : 'amber-gold';
+  const rawPhaseOffset = ownProp(raw, 'phaseOffset');
 
   return {
     pos: {
-      ts0: p.ts0 === 0 ? 0 : p.ts0,
-      s: p.s === 0 ? 0 : p.s,
-      u: p.u === 0 ? 0 : p.u,
-      h: p.h === 0 ? 0 : p.h,
+      ts0: ts0 === 0 ? 0 : ts0,
+      s: s === 0 ? 0 : s,
+      u: u === 0 ? 0 : u,
+      h: h === 0 ? 0 : h,
     },
-    radiusM: clampFinite(item.radiusM, 6, 480, 42),
-    lengthM: clampFinite(item.lengthM, 40, 6000, 900),
-    intensity: clampFinite(item.intensity, 0, 1.5, 0.75),
+    radiusM: clampFinite(ownProp(raw, 'radiusM'), 6, 480, 42),
+    lengthM: clampFinite(ownProp(raw, 'lengthM'), 40, 6000, 900),
+    intensity: clampFinite(ownProp(raw, 'intensity'), 0, 1.5, 0.75),
     palette,
-    ...(item.phaseOffset !== undefined
-      ? { phaseOffset: clampFinite(item.phaseOffset, 0, 1, 0) }
-      : {}),
+    ...(rawPhaseOffset !== undefined ? { phaseOffset: clampFinite(rawPhaseOffset, 0, 1, 0) } : {}),
   };
 }
 
@@ -145,7 +182,7 @@ export function sanitizeSunbeamShaftItems(raw: unknown): readonly SunbeamShaftRe
 }
 
 export function sanitizeSunbeamLighting(raw: unknown): SunbeamLightingInput {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainRecord(raw)) {
     return {
       skyLight: 0.5,
       sunVisible: true,
@@ -153,8 +190,7 @@ export function sanitizeSunbeamLighting(raw: unknown): SunbeamLightingInput {
       penumbraFactor: 0.5,
     };
   }
-  const r = raw as Partial<SunbeamLightingInput>;
-  const rawDir = r.sunDirLocal;
+  const rawDir = ownProp(raw, 'sunDirLocal');
   const sunDirLocal: readonly [number, number, number] =
     Array.isArray(rawDir) && rawDir.length >= 3
       ? [
@@ -163,11 +199,12 @@ export function sanitizeSunbeamLighting(raw: unknown): SunbeamLightingInput {
           clampFinite(rawDir[2], 0.12, 1, 0.96),
         ]
       : [0.2, 0.08, 0.96];
+  const rawSunVisible = ownProp(raw, 'sunVisible');
   return {
-    skyLight: clampFinite(r.skyLight, 0, 1, 0.5),
-    sunVisible: typeof r.sunVisible === 'boolean' ? r.sunVisible : true,
+    skyLight: clampFinite(ownProp(raw, 'skyLight'), 0, 1, 0.5),
+    sunVisible: typeof rawSunVisible === 'boolean' ? rawSunVisible : true,
     sunDirLocal,
-    penumbraFactor: clampFinite(r.penumbraFactor, 0, 1.5, 0.5),
+    penumbraFactor: clampFinite(ownProp(raw, 'penumbraFactor'), 0, 1.5, 0.5),
   };
 }
 
@@ -176,6 +213,9 @@ export function attachArchSunbeamsRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBaseHooks: RenderWorkerHooks = isPlainRecord(baseHooks)
+    ? (baseHooks as RenderWorkerHooks)
+    : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestReducedMotion = false;
@@ -202,7 +242,7 @@ export function attachArchSunbeamsRenderBridge(
         taker.setActive?.(active);
         taker.setShafts(shafts);
       } catch (err) {
-        obs.error(err, { kind: 'render.arch-sunbeams.set' });
+        safeObsError(err, { kind: 'render.arch-sunbeams.set' });
       }
     }
   };
@@ -229,24 +269,24 @@ export function attachArchSunbeamsRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev?.data as Partial<ArchSunbeamsPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
+    const data = ev?.data;
+    if (!isPlainRecord(data)) return;
+    const type = ownProp(data, 'type');
+    if (type === 'clear') {
+      const rawKey = ownProp(data, 'ringKey');
+      if (rawKey !== undefined && typeof rawKey !== 'string') return;
+      if (typeof rawKey !== 'string' || latestBatch?.ringKey === rawKey) {
         latestBatch = null;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
+      if (typeof rawKey !== 'string' || activeRingKey === null || rawKey === activeRingKey) {
         pushToTakers([], defaultLighting, false, latestReducedMotion);
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (type === 'setReducedMotion') {
+      const rawReduced = ownProp(data, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(latestReducedMotion);
@@ -257,21 +297,20 @@ export function attachArchSunbeamsRenderBridge(
       }
       return;
     }
-    if (
-      data.type === 'setSunbeams' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      Array.isArray(data.shafts)
-    ) {
-      if (activeRingKey !== null && data.ringKey !== activeRingKey) return;
-      const cleanShafts = sanitizeSunbeamShaftItems(data.shafts);
-      const cleanLighting = sanitizeSunbeamLighting(data.lighting);
-      const cleanActive = data.active !== false;
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (type === 'setSunbeams') {
+      const cleanKey = sanitizeRingKey(ownProp(data, 'ringKey'));
+      const rawShafts = ownProp(data, 'shafts');
+      if (!cleanKey || !Array.isArray(rawShafts)) return;
+      if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+      const cleanShafts = sanitizeSunbeamShaftItems(rawShafts);
+      const cleanLighting = sanitizeSunbeamLighting(ownProp(data, 'lighting'));
+      const cleanActive = ownProp(data, 'active') !== false;
+      const rawReduced = ownProp(data, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
       }
       latestBatch = {
-        ringKey: data.ringKey,
+        ringKey: cleanKey,
         shafts: cleanShafts,
         lighting: cleanLighting,
         active: cleanActive,
@@ -299,38 +338,49 @@ export function attachArchSunbeamsRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev?.data as Partial<ArchSunbeamsPortMessage> | null | undefined;
-    if (
-      msg &&
-      typeof msg === 'object' &&
-      !Array.isArray(msg) &&
-      Object.hasOwn(msg, '__arcwardArchSunbeamsPort') &&
-      msg.__arcwardArchSunbeamsPort === true &&
-      msg.port &&
-      typeof (msg.port as MessagePort).addEventListener === 'function'
-    ) {
-      bindPort(msg.port);
-    }
-  });
+  if (scope && typeof scope.addEventListener === 'function') {
+    scope.addEventListener('message', (ev: MessageEvent) => {
+      if (isArchSunbeamsPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBaseHooks.onInit;
+  const baseOnRing = safeBaseHooks.onRing;
+  const baseOnPasses = safeBaseHooks.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBaseHooks,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch (err) {
+              safeObsError(err, { kind: 'render.arch-sunbeams.base-init' });
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       replayActive();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.arch-sunbeams.base-ring' });
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       takers = Array.isArray(passes) ? passes.filter(takesArchSunbeams) : [];
       replayActive();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.arch-sunbeams.base-passes' });
+      }
     },
   };
 }
@@ -347,20 +397,26 @@ export function createArchSunbeamsSender(port: MessagePort | null | undefined): 
   };
   return {
     send(key, shafts, lighting, opts) {
+      const cleanKey = sanitizeRingKey(key);
+      if (!cleanKey) return;
+      const safeOpts = isPlainRecord(opts) ? opts : null;
+      const rawActive = safeOpts ? ownProp(safeOpts, 'active') : undefined;
+      const rawReduced = safeOpts ? ownProp(safeOpts, 'reducedMotion') : undefined;
       post({
         type: 'setSunbeams',
-        ringKey: key,
-        shafts,
-        lighting,
-        active: opts?.active ?? true,
-        ...(opts?.reducedMotion !== undefined ? { reducedMotion: opts.reducedMotion } : {}),
+        ringKey: cleanKey,
+        shafts: sanitizeSunbeamShaftItems(shafts),
+        lighting: sanitizeSunbeamLighting(lighting),
+        active: typeof rawActive === 'boolean' ? rawActive : true,
+        ...(typeof rawReduced === 'boolean' ? { reducedMotion: rawReduced } : {}),
       });
     },
     setReducedMotion(reduced) {
-      post({ type: 'setReducedMotion', reducedMotion: reduced });
+      post({ type: 'setReducedMotion', reducedMotion: Boolean(reduced) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = sanitizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;
