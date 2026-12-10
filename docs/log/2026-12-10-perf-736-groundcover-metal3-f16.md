@@ -28,14 +28,17 @@
 
 ## Verification
 
-- **Off-GPU checks (verified before `[gpu-lock]`):**
+- **Off-GPU checks (`cf196d2d8`):**
   - `biome check src/groundcover/`: `13` files, `0` issues.
   - `@arcward/render` `tsc --noEmit`: `0` errors.
-  - `vitest run --project node --repeats 10 src/groundcover/{pass,cell,culling,species}.test.ts`: `4/4` files, `32/32` tests x10 PASS.
-  - `pnpm --filter @arcward/render run test:node`: `294/294` files, `2043/2043` tests PASS.
+  - `vitest run --project node --repeats 10 src/groundcover/{pass,cell,culling,species}.test.ts`: `4/4` files, `32/32` tests x10 PASS in `413 ms`.
+  - `pnpm --filter @arcward/render run test:node`: `294/294` files, `2045/2045` tests PASS.
   - `node tools/check/src/cli.ts`: `17/17` repo checks PASS (including `wgsl`).
-  - `pnpm check --browser=none --no-shared-browser`: PASS (exact clean-SHA time recorded below on push).
-- **Pending `[gpu-lock]` (real Apple Metal 3):**
-  - Targeted `packages/render/src/groundcover/pass.browser.test.ts` (`shader-f16` WebGPU compilation + `depthCompare: 'equal'` rock/grass parity + `1e6` star radiance).
-  - Paired Apple Metal 3 `pnpm bench` comparison (`macbook-great-bare-high`, `macbook-coastal-high`, `macbook-into-the-ground-high`, `gpu.terrain` & `gpu.frame` baseline vs branch).
-  - Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on final pushed SHA.
+  - `pnpm check --browser=none --no-shared-browser`: `pnpm check passed on cf196d2d8 in 26 s` (`7/7` turbo tasks).
+- **Real Apple Metal 3 verification (`apple · metal-3`, Chrome `159.0.8154.6`, `0` WebGPU/console errors):**
+  - Targeted `src/groundcover/pass.browser.test.ts` (`--project chromium-isolated`): **`11/11` PASS in `6.41 s`** (`groundcover cull.f16`, `render.f16`, `rock render.f16`, `rock prepass.f16` all compiled cleanly with `usingF16 === true`; `rockCount=575`, `clumps=4991`, `pebbles=198`, `mossyStones=233`; `1080p high gpu.groundcover p50=1.4320 ms p95=1.4320 ms`; `depthCompare: 'equal'` & `[1e6, 1e5, 1e3]` star radiance PASS).
+  - Paired ABA `pnpm bench` (`--headless --duration 4`, `after1 -> before [origin/main groundcover] -> after2`, `2880x1800 -> 2429x1518` settled, `0/0/0` errors):
+    - `macbook-great-bare-high`: `gpu.prepass/gpu.resolve` DVFS-norm **p50 `-3.4%`** (`1.4263 -> 1.3781`), **p95 `-3.2%`** (`1.4497 -> 1.4035`); `gpu.terrain/gpu.resolve` DVFS-norm **p50 `-0.6%`** (`2.5064 -> 2.4924`); raw `gpu.prepass` p99 `1.948 -> 1.416 ms` (`-27.3%`), `gpu.terrain` p99 `3.099 -> 2.481 ms` (`-20.0%`), `gpu.frame` p95 `6.776 -> 6.693 ms` (`-1.2%`) / p99 `8.971 -> 7.094 ms` (`-20.9%`).
+    - `macbook-coastal-high`: `gpu.terrain/gpu.resolve` DVFS-norm **p95 `-2.9%`** (`4.2326 -> 4.1102`); raw `gpu.terrain` p50 `4.061 -> 3.177 ms` (`-21.8%`), p95 `5.041 -> 3.527 ms` (`-30.0%`), `gpu.frame` p50 `8.691 -> 7.061 ms` (`-18.8%`), p95 `10.639 -> 8.044 ms` (`-24.4%`; unmodified `gpu.resolve` also scaled `-22.8%` from DVFS clock state).
+    - `macbook-into-the-ground-high` (rocky hillside close-up): `gpu.terrain/gpu.resolve` DVFS-norm **p50 `-4.2%`** (`6.8857 -> 6.5954`); `gpu.prepass/gpu.resolve` DVFS-norm **p50 `-0.2%`**, **p95 `-2.4%`** (`2.4261 -> 2.3672`); settled A2 vs B `gpu.frame` p50 `7.916` vs `7.905 ms` / `gpu.prepass` p95 `1.621` vs `1.657 ms` (`-2.2%`).
+  - Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` executed on the committed SHA below.
