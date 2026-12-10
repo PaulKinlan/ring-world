@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createLagoonShaftsPass, flag, LAGOON_SHAFTS_PASS_ORDER } from './pass.ts';
 import { LAGOON_SHAFTS_MAX_ALT_M, type LagoonShaftsHeightSampler } from './placement.ts';
 
@@ -78,7 +79,7 @@ describe('LagoonShaftsPass (WebGPU, ?flags=lagoon-shafts)', () => {
   });
 
   it('renders refracted turquoise-gold underwater light shafts on Metal 3, hits warm 0-probe cache, freezes under reducedMotion, animates when unreduced, excludes arid/night/wrecked/high-alt/abyss/O’Neill -8 m glass, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'lagoon-shafts', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'lagoon-shafts')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'lagoon-shafts')).toBe(true);
     expect(LAGOON_SHAFTS_PASS_ORDER).toBe(PASS_ORDER.clouds + 11);

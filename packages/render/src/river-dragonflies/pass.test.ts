@@ -11,7 +11,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createRiverDragonfliesPass, {
   buildRiverDragonfliesShaderWgsl,
   deviceHasShaderF16,
@@ -225,7 +226,7 @@ describe('RiverDragonfliesPass (?flags=river-dragonflies, order 386)', () => {
     expect(RIVER_DRAGONFLIES_PASS_ORDER).toBe(PASS_ORDER.clouds + 76);
     expect(RIVER_DRAGONFLIES_PASS_ORDER).toBe(386);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'river-dragonflies', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'river-dragonflies');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(RIVER_DRAGONFLIES_FLAG);

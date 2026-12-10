@@ -63,7 +63,7 @@ import {
 } from './hifi-hooks.ts';
 import { HifiTargets } from './hifi-targets.ts';
 import { CanvasOutput, type Output, TextureOutput } from './output.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
+import { enabledPasses, type PassEntry } from './pass-filter.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
 import { FrameUniformWriter, type UniformInputs } from './uniforms.ts';
@@ -167,7 +167,7 @@ export class Renderer {
   /** Last known good camera, after interpolation and look prediction. */
   readonly view: ViewState = emptyViewState();
   readonly #opts: RendererOptions;
-  readonly #entries: readonly PassEntry[];
+  #entries: readonly PassEntry[] | null;
   readonly #targets = new SceneTargets();
   readonly #coalescer = new ColorPassCoalescer();
   #latestGpuTotalMs = -1;
@@ -239,7 +239,7 @@ export class Renderer {
     const rawH = opts.size?.height ?? 360;
     this.#width = opts.canvas ? 0 : Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 640;
     this.#height = opts.canvas ? 0 : Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 360;
-    this.#entries = enabledPasses(opts.passes ?? discoverPasses(), opts.flags);
+    this.#entries = opts.passes ? enabledPasses(opts.passes, opts.flags) : null;
     this.#hifiActive = opts.flags.has('render-hifi');
     this.#capInternalPixels = !opts.flags.has(NO_INTERNAL_PIXEL_CAP_FLAG);
     if (opts.artDials) this.setArtDials(opts.artDials);
@@ -877,10 +877,21 @@ export class Renderer {
 
   async #setup(): Promise<Gpu> {
     const gen = ++this.#setupGen;
+    const entriesPromise =
+      this.#entries === null ? import('./passes.ts').then((m) => m.discoverPasses()) : null;
+    entriesPromise?.catch(() => {});
     const gpu = await createGpu(this.#opts.gpu ?? globalThis.navigator?.gpu);
     if (this.#destroyed) {
       gpu.device.destroy();
       throw new Error('renderer destroyed during start');
+    }
+    if (entriesPromise && this.#entries === null) {
+      const discovered = await entriesPromise;
+      if (this.#destroyed) {
+        gpu.device.destroy();
+        throw new Error('renderer destroyed during start');
+      }
+      this.#entries = enabledPasses(discovered, this.#opts.flags);
     }
     const device = gpu.device;
     let out: Output | null = null;
@@ -982,8 +993,15 @@ export class Renderer {
     const gpu = this.#gpu;
     const ring = this.#ring;
     if (!gpu || !ring) return;
+    let entries = this.#entries;
+    if (!entries) {
+      const { discoverPasses } = await import('./passes.ts');
+      if (gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0) return;
+      entries = enabledPasses(discoverPasses(), this.#opts.flags);
+      this.#entries = entries;
+    }
     const made: RenderPass[] = [];
-    for (const e of this.#entries) {
+    for (const e of entries) {
       let p: RenderPass | undefined;
       try {
         p = e.module.default();

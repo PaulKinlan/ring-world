@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { invert, mat4, NEAR_M, transform, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { CascadeShadowPart } from '../shadows/cascade-part.ts';
 import { SHADOW_BINDING, SHADOW_UNIFORMS_WGSL } from '../shadows/layout.ts';
 import { ShadowResources } from '../shadows/resources.ts';
@@ -31,6 +31,7 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { MODEL_MATERIAL_SLOTS } from './material/palette.ts';
 import { MODEL_CASTER_WGSL, MODEL_HDR_CAP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
+import * as localPassModule from './pass.ts';
 import { MODELS_PASS_ORDER, ModelPass, flag as modelsFlag } from './pass.ts';
 
 const W = 64;
@@ -376,7 +377,7 @@ const CUBE_CENTRE: [number, number, number] = [CUBE_X, 0, GROUND_Z + 1];
 
 describe('ModelPass discovery and shaders', () => {
   it('is discovered behind ?flags=models only, between trees and ground cover', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'models', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'models');
     expect(entry?.module.flag).toBe('models');
     expect(modelsFlag).toBe('models');

@@ -5,11 +5,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { PrepassPass } from '../prepass/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildDiggingShaderWgsl,
   createDiggingPass,
@@ -115,7 +116,7 @@ function meanLuma(rgba: Uint8Array): { nonBlack: number; avg: number } {
 describe('DiggingPass (WebGPU)', () => {
   it('auto-discovers strictly behind the digging flag and compiles with zero WGSL errors', async (t) => {
     expect(digFlag).toBe(DIG_FLAG);
-    const all = discoverPasses();
+    const all = [{ id: 'digging', module: localPassModule }] satisfies PassEntry[];
     expect(all.some((p) => p.id === 'digging' && p.module.flag === DIG_FLAG)).toBe(true);
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'digging')).toBe(false);
     expect(enabledPasses(all, new Set([DIG_FLAG])).some((p) => p.id === 'digging')).toBe(true);

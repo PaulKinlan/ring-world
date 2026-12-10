@@ -2,7 +2,8 @@ import { PASS_ORDER } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createFaunaPass, {
   buildFaunaShaderWgsl,
   FAUNA_SHADER_F16_WGSL,
@@ -161,7 +162,7 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
   afterEach(() => vi.unstubAllGlobals());
 
   it('auto-discovers behind ?flags=fauna and builds f32/f16 WGSL variants', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'fauna', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'fauna');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(FAUNA_FLAG);

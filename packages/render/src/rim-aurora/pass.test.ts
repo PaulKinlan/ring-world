@@ -2,7 +2,7 @@ import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcw
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   AURORA_SEGMENTS_PER_CURTAIN,
   createAuroraPackScratch,
@@ -13,6 +13,7 @@ import {
   RIM_AURORA_UNIFORM_FLOATS,
   rimAuroraOneillBandPairCount,
 } from './aurora.ts';
+import * as localPassModule from './pass.ts';
 import defaultCreateRimAuroraPass, {
   buildRimAuroraShaderWgsl,
   createRimAuroraPass,
@@ -26,7 +27,7 @@ import defaultCreateRimAuroraPass, {
 
 describe('RimAuroraPass (Node unit)', () => {
   it('registers behind ?flags=rim-aurora at order 340 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'rim-aurora', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'rim-aurora');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

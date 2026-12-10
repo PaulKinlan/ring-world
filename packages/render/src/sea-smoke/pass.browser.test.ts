@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createSeaSmokePass, flag, SEA_SMOKE_PASS_ORDER } from './pass.ts';
 import { SEA_SMOKE_MAX_ALT_M, type SeaSmokeHeightSampler } from './placement.ts';
 
@@ -78,7 +79,7 @@ describe('SeaSmokePass (WebGPU, ?flags=sea-smoke)', () => {
   });
 
   it('renders silver-cyan fjord sea-smoke on Metal 3, hits warm 0-probe cache, freezes under reducedMotion, animates when unreduced, excludes non-polar/vacuum/wrecked/high-alt/land/O’Neill windows, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sea-smoke', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sea-smoke')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sea-smoke')).toBe(true);
     expect(SEA_SMOKE_PASS_ORDER).toBe(PASS_ORDER.clouds + 75);

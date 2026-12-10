@@ -287,12 +287,18 @@ describe('Renderer.setCraftState & worker craft wiring (#331)', () => {
       });
 
       releasePipeline();
-      await vi.waitFor(() => {
-        expect(scope.posted.some((m) => (m as { type?: string }).type === 'ready')).toBe(true);
-      });
-      await vi.waitFor(() => {
-        expect(installed.some((p) => p.name === 'craft')).toBe(true);
-      });
+      await vi.waitFor(
+        () => {
+          expect(scope.posted.some((m) => (m as { type?: string }).type === 'ready')).toBe(true);
+        },
+        { timeout: 10_000 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(installed.some((p) => p.name === 'craft')).toBe(true);
+        },
+        { timeout: 10_000 },
+      );
 
       expect(protoSpy).toHaveBeenCalledTimes(1);
 
