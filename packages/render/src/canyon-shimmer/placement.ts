@@ -18,6 +18,12 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  CANYON_SHIMMER_F64_STRIDE,
+  CANYON_SHIMMER_MAX_WASM_CELLS,
+  type CanyonShimmerWasmKernel,
+  getCanyonShimmerWasmKernel,
+} from './wasm/index.ts';
 
 /** Feature flag enabling badlands & desert thermal heat-haze shimmer (`?flags=canyon-shimmer`). */
 export const CANYON_SHIMMER_FLAG = 'canyon-shimmer';
@@ -314,6 +320,124 @@ function probeHeight(
   return sampler(ring, ts0, sOffsetM, worldU);
 }
 
+interface VeilWasmBacking {
+  veilsSnapshotF64: Float64Array;
+  veilCount: number;
+  veilsDirty: boolean;
+  tsVeilsStale: boolean;
+}
+
+const veilBacking = new WeakMap<CanyonShimmerScratch, VeilWasmBacking>();
+let activeVeilOwner: CanyonShimmerScratch | null = null;
+let activeVeilKernel: CanyonShimmerWasmKernel | null = null;
+
+function getVeilBacking(scratch: CanyonShimmerScratch): VeilWasmBacking {
+  let b = veilBacking.get(scratch);
+  if (!b) {
+    b = {
+      veilsSnapshotF64: new Float64Array(CANYON_SHIMMER_MAX_HIGH * CANYON_SHIMMER_F64_STRIDE),
+      veilCount: 0,
+      veilsDirty: true,
+      tsVeilsStale: false,
+    };
+    veilBacking.set(scratch, b);
+  }
+  return b;
+}
+
+function snapshotVeilsToFlat(
+  scratch: CanyonShimmerScratch,
+  count: number,
+  dst: Float64Array,
+): void {
+  for (let i = 0; i < count; i++) {
+    const v = scratch.veils[i];
+    if (!v) break;
+    const base = i * CANYON_SHIMMER_F64_STRIDE;
+    dst[base + 0] = v.worldS;
+    dst[base + 1] = v.worldU;
+    dst[base + 2] = v.baseH;
+    dst[base + 3] = v.halfWidthM;
+    dst[base + 4] = v.heightM;
+    dst[base + 5] = v.warmthBias;
+    dst[base + 6] = v.phase;
+    dst[base + 7] = v.riseRate;
+  }
+}
+
+function syncVeilsObjectsFromFlat(
+  scratch: CanyonShimmerScratch,
+  count: number,
+  src: Float64Array,
+): void {
+  for (let i = 0; i < count; i++) {
+    const v = scratch.veils[i];
+    if (!v) break;
+    const base = i * CANYON_SHIMMER_F64_STRIDE;
+    v.worldS = src[base + 0] ?? 0;
+    v.worldU = src[base + 1] ?? 0;
+    v.baseH = src[base + 2] ?? 0;
+    v.halfWidthM = src[base + 3] ?? 0;
+    v.heightM = src[base + 4] ?? 0;
+    v.warmthBias = src[base + 5] ?? 0;
+    v.phase = src[base + 6] ?? 0;
+    v.riseRate = src[base + 7] ?? 0;
+  }
+}
+
+function ensureVeilResidentInWasm(
+  scratch: CanyonShimmerScratch,
+  count: number,
+  k: CanyonShimmerWasmKernel,
+): void {
+  if (activeVeilOwner === scratch && activeVeilKernel === k) {
+    return;
+  }
+  const b = getVeilBacking(scratch);
+  const floatsNeeded = count * CANYON_SHIMMER_F64_STRIDE;
+  if (b.veilsDirty || b.veilCount !== count) {
+    snapshotVeilsToFlat(scratch, count, b.veilsSnapshotF64);
+    b.veilCount = count;
+    b.veilsDirty = false;
+  }
+  k.veilsF64.set(b.veilsSnapshotF64.subarray(0, floatsNeeded));
+  activeVeilOwner = scratch;
+  activeVeilKernel = k;
+}
+
+/**
+ * Pure TypeScript reference implementation of `packCanyonShimmerInto` for parity tests
+ * and fallback verification.
+ */
+export function packCanyonShimmerIntoTs(
+  ring: Readonly<RingSpec>,
+  view: CanyonShimmerViewInput,
+  timeS: number,
+  viewportW: number,
+  viewportH: number,
+  activeFlag: boolean,
+  reducedMotion: boolean,
+  qualityHigh: boolean,
+  heightSampler: CanyonShimmerHeightSampler | null,
+  override: CanyonShimmerDebugOverride | null,
+  scratch: CanyonShimmerScratch,
+): CanyonShimmerPackResult {
+  return packCanyonShimmerIntoImpl(
+    ring,
+    view,
+    timeS,
+    viewportW,
+    viewportH,
+    activeFlag,
+    reducedMotion,
+    qualityHigh,
+    heightSampler,
+    override,
+    scratch,
+    true,
+  );
+}
+
 /**
  * Packs sunlit badlands & desert thermal heat-haze shimmer uniforms + visible veil instances
  * into `scratch.uniforms` and `scratch.instances` with zero per-frame heap allocations.
@@ -330,6 +454,36 @@ export function packCanyonShimmerInto(
   heightSampler: CanyonShimmerHeightSampler | null,
   override: CanyonShimmerDebugOverride | null,
   scratch: CanyonShimmerScratch,
+): CanyonShimmerPackResult {
+  return packCanyonShimmerIntoImpl(
+    ring,
+    view,
+    timeS,
+    viewportW,
+    viewportH,
+    activeFlag,
+    reducedMotion,
+    qualityHigh,
+    heightSampler,
+    override,
+    scratch,
+    false,
+  );
+}
+
+function packCanyonShimmerIntoImpl(
+  ring: Readonly<RingSpec>,
+  view: CanyonShimmerViewInput,
+  timeS: number,
+  viewportW: number,
+  viewportH: number,
+  activeFlag: boolean,
+  reducedMotion: boolean,
+  qualityHigh: boolean,
+  heightSampler: CanyonShimmerHeightSampler | null,
+  override: CanyonShimmerDebugOverride | null,
+  scratch: CanyonShimmerScratch,
+  forceTs: boolean,
 ): CanyonShimmerPackResult {
   const res = scratch.result;
   res.active = false;
@@ -465,56 +619,148 @@ export function packCanyonShimmerInto(
     scratch.cachedCellS === cellS &&
     scratch.cachedCellU === cellU;
 
+  const k = forceTs ? null : getCanyonShimmerWasmKernel();
+  const useWasm =
+    k !== null &&
+    totalCellsS <= 0x7fffffff &&
+    Math.abs(cellU) < 0x3fffffff &&
+    CONCENTRIC_OFFSETS.length <= CANYON_SHIMMER_MAX_WASM_CELLS;
+
   if (canReuseCache) {
     res.cacheHit = true;
   } else {
     let count = 0;
     const selectChance = 0.56;
     const mutableRing = ring as RingSpec;
+    const maxVeils = Math.min(cap, scratch.veils.length, CANYON_SHIMMER_MAX_WASM_CELLS);
 
-    for (let i = 0; i < CONCENTRIC_OFFSETS.length && count < cap; i++) {
-      const off = CONCENTRIC_OFFSETS[i];
-      if (!off) continue;
-      const gS = floorMod(cellS + off.ds, totalCellsS);
-      const gU = cellU + off.du;
-
-      const uCenter = (gU + 0.5) * CANYON_SHIMMER_CELL_M;
-      if (Math.abs(uCenter) > halfW) continue;
-
-      const h0 = hash2u(gS, gU, seedLow);
-      if (h0 > selectChance) continue;
-
-      const jS = (hash2u(gS + 19, gU - 37, seedLow ^ 0x9e3779b9) - 0.5) * 0.74;
-      const jU = (hash2u(gS - 41, gU + 23, seedLow ^ 0x7f4a7c15) - 0.5) * 0.74;
-      const worldS = floorMod((gS + 0.5 + jS) * CANYON_SHIMMER_CELL_M, circ);
-      const worldU = clamp(uCenter + jU * CANYON_SHIMMER_CELL_M, -halfW, halfW);
-
-      const sizeHash = hash2u(gS + 67, gU + 29, seedLow ^ 0x243f6a88);
-      const halfWidthM = 12 + sizeHash * 16; // 24..56 m baked canyon-floor heat veil
-
-      // Strict pre-probe O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands, 1.5% + halfWidthM margin).
-      if (bands > 0 && isCanyonShimmerInOneillWindow(ring, worldS, halfWidthM)) {
-        continue;
+    if (useWasm && k) {
+      if (!k.offsetsLoaded) {
+        const offsets = k.offsetsI32;
+        for (let i = 0; i < CONCENTRIC_OFFSETS.length; i++) {
+          const off = CONCENTRIC_OFFSETS[i];
+          const base = i * 2;
+          offsets[base] = off?.ds ?? 0;
+          offsets[base + 1] = off?.du ?? 0;
+        }
+        k.offsetsLoaded = true;
       }
 
-      const hC = probeHeight(sampler, mutableRing, worldS, worldU);
-      probes++;
-      if (!Number.isFinite(hC) || hC < CANYON_SHIMMER_MIN_GROUND_H_M) continue;
+      const candTs0 = k.candTs0;
+      const candSOff = k.candSOff;
+      const candU = k.candU;
+      const candH = k.candH;
+      const nextOffI32 = k.nextOffI32;
+      const totalOffsets = CONCENTRIC_OFFSETS.length;
+      let offCursor = 0;
+      let probed = 0;
+      let valid = 0;
 
-      const v = scratch.veils[count];
-      if (!v) break;
-      const hPhase = hash2u(gS - 13, gU + 53, seedLow ^ 0x85ebca6b);
-      const hWarm = hash2u(gS + 83, gU - 47, seedLow ^ 0xc2b2ae35);
-      v.worldS = worldS;
-      v.worldU = worldU;
-      v.baseH = hC + 0.4;
-      v.halfWidthM = halfWidthM;
-      v.heightM = 10 + sizeHash * 14; // 10..24 m rising convective shimmer veil
-      v.warmthBias = hWarm;
-      v.phase = hPhase * Math.PI * 2;
-      // Calm heat-shimmer rise cadence (0.18..0.34 Hz).
-      v.riseRate = 0.18 + hWarm * 0.16;
-      count++;
+      while (
+        valid < maxVeils &&
+        offCursor < totalOffsets &&
+        probed < CANYON_SHIMMER_MAX_WASM_CELLS
+      ) {
+        const needed = Math.min(maxVeils - valid, CANYON_SHIMMER_MAX_WASM_CELLS - probed);
+        const batchCount = k.exports.prepCanyonCells(
+          offCursor,
+          totalOffsets,
+          probed,
+          needed,
+          cellS,
+          cellU,
+          totalCellsS,
+          halfW,
+          circ,
+          seedLow,
+          selectChance,
+          bands,
+          TILE_BASE_M,
+        );
+        offCursor = nextOffI32[0] ?? totalOffsets;
+        const batchEnd = probed + batchCount;
+        for (; probed < batchEnd && valid < maxVeils; probed++) {
+          const hC = sampler(
+            mutableRing,
+            candTs0[probed] ?? 0,
+            candSOff[probed] ?? 0,
+            candU[probed] ?? 0,
+          );
+          candH[probed] = hC;
+          probes++;
+          if (Number.isFinite(hC) && hC >= CANYON_SHIMMER_MIN_GROUND_H_M) {
+            valid++;
+          }
+        }
+      }
+
+      count = k.exports.evalCanyonVeils(probed, maxVeils, seedLow);
+      const b = getVeilBacking(scratch);
+      if (count > 0) {
+        const srcSlice = k.veilSlices[count];
+        if (srcSlice) {
+          b.veilsSnapshotF64.set(srcSlice);
+        }
+      }
+      b.veilCount = count;
+      b.veilsDirty = false;
+      b.tsVeilsStale = count > 0;
+      activeVeilOwner = scratch;
+      activeVeilKernel = k;
+    } else {
+      for (let i = 0; i < CONCENTRIC_OFFSETS.length && count < maxVeils; i++) {
+        const off = CONCENTRIC_OFFSETS[i];
+        if (!off) continue;
+        const gS = floorMod(cellS + off.ds, totalCellsS);
+        const gU = cellU + off.du;
+
+        const uCenter = (gU + 0.5) * CANYON_SHIMMER_CELL_M;
+        if (Math.abs(uCenter) > halfW) continue;
+
+        const h0 = hash2u(gS, gU, seedLow);
+        if (h0 > selectChance) continue;
+
+        const jS = (hash2u(gS + 19, gU - 37, seedLow ^ 0x9e3779b9) - 0.5) * 0.74;
+        const jU = (hash2u(gS - 41, gU + 23, seedLow ^ 0x7f4a7c15) - 0.5) * 0.74;
+        const worldS = floorMod((gS + 0.5 + jS) * CANYON_SHIMMER_CELL_M, circ);
+        const worldU = clamp(uCenter + jU * CANYON_SHIMMER_CELL_M, -halfW, halfW);
+
+        const sizeHash = hash2u(gS + 67, gU + 29, seedLow ^ 0x243f6a88);
+        const halfWidthM = 12 + sizeHash * 16; // 24..56 m baked canyon-floor heat veil
+
+        // Strict pre-probe O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands, 1.5% + halfWidthM margin).
+        if (bands > 0 && isCanyonShimmerInOneillWindow(ring, worldS, halfWidthM)) {
+          continue;
+        }
+
+        const hC = probeHeight(sampler, mutableRing, worldS, worldU);
+        probes++;
+        if (!Number.isFinite(hC) || hC < CANYON_SHIMMER_MIN_GROUND_H_M) continue;
+
+        const v = scratch.veils[count];
+        if (!v) break;
+        const hPhase = hash2u(gS - 13, gU + 53, seedLow ^ 0x85ebca6b);
+        const hWarm = hash2u(gS + 83, gU - 47, seedLow ^ 0xc2b2ae35);
+        v.worldS = worldS;
+        v.worldU = worldU;
+        v.baseH = hC + 0.4;
+        v.halfWidthM = halfWidthM;
+        v.heightM = 10 + sizeHash * 14; // 10..24 m rising convective shimmer veil
+        v.warmthBias = hWarm;
+        v.phase = hPhase * Math.PI * 2;
+        // Calm heat-shimmer rise cadence (0.18..0.34 Hz).
+        v.riseRate = 0.18 + hWarm * 0.16;
+        count++;
+      }
+
+      const b = veilBacking.get(scratch);
+      if (b) {
+        b.veilsDirty = true;
+        b.tsVeilsStale = false;
+      }
+      if (activeVeilOwner === scratch) {
+        activeVeilOwner = null;
+      }
     }
 
     scratch.veilCount = count;
@@ -586,18 +832,32 @@ export function packCanyonShimmerInto(
 
   const inst = scratch.instances;
   const count = scratch.veilCount;
-  for (let i = 0; i < count; i++) {
-    const v = scratch.veils[i];
-    if (!v) continue;
-    const base = i * CANYON_SHIMMER_INSTANCE_FLOATS;
-    inst[base + 0] = wrapDeltaS(camS, v.worldS, circ);
-    inst[base + 1] = v.worldU - view.u;
-    inst[base + 2] = v.baseH;
-    inst[base + 3] = v.halfWidthM;
-    inst[base + 4] = v.heightM;
-    inst[base + 5] = v.warmthBias;
-    inst[base + 6] = v.phase;
-    inst[base + 7] = v.riseRate;
+  if (!forceTs && k && count <= CANYON_SHIMMER_MAX_WASM_CELLS) {
+    ensureVeilResidentInWasm(scratch, count, k);
+    k.exports.packCanyonVeils(count, camS, view.u, circ);
+    const slice = k.outSlices[count];
+    if (slice) {
+      inst.set(slice);
+    }
+  } else {
+    const bFallback = veilBacking.get(scratch);
+    if (bFallback?.tsVeilsStale) {
+      syncVeilsObjectsFromFlat(scratch, count, bFallback.veilsSnapshotF64);
+      bFallback.tsVeilsStale = false;
+    }
+    for (let i = 0; i < count; i++) {
+      const v = scratch.veils[i];
+      if (!v) continue;
+      const base = i * CANYON_SHIMMER_INSTANCE_FLOATS;
+      inst[base + 0] = wrapDeltaS(camS, v.worldS, circ);
+      inst[base + 1] = v.worldU - view.u;
+      inst[base + 2] = v.baseH;
+      inst[base + 3] = v.halfWidthM;
+      inst[base + 4] = v.heightM;
+      inst[base + 5] = v.warmthBias;
+      inst[base + 6] = v.phase;
+      inst[base + 7] = v.riseRate;
+    }
   }
 
   res.active = true;
