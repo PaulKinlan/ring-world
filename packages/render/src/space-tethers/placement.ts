@@ -11,8 +11,10 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
 
 /** Feature flag gating this pass (`?flags=space-tethers`). */
 export const SPACE_TETHERS_FLAG = 'space-tethers';
@@ -239,8 +241,39 @@ export function spaceTethersSkipReason(
 }
 
 /**
+ * Returns the number of alternating Land/Window band pairs on an O'Neill Option B cylinder
+ * (normalizes explicit even/odd `bands >= 2` and omitted `bands` on `generator: 'oneill-banded-v1'`
+ * to `3` pairs; returns `0` for Option A `bands: 1` and open rings).
+ */
+export function spaceTethersOneillBandPairCount(
+  ring: Readonly<RingSpec> | null | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/** True when circumferential fraction `sNorm` falls on an O'Neill Option B glass bay or seam margin. */
+export function isSpaceTetherSNormInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  sNorm: number,
+): boolean {
+  if (!Number.isFinite(sNorm)) return false;
+  const pairs = spaceTethersOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const phase = floorMod(sNorm * pairs, 1);
+  return (
+    phase >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    phase < ONEILL_WINDOW_SEAM_MARGIN ||
+    phase > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
+
+/**
  * Returns `true` when world circumferential coordinate `worldS` falls inside (or within
- * `marginM` of) an O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
+ * `marginM` of) an O'Neill Option B glass window strip (`ends === 'caps'` with Option B bands).
  */
 export function isExcludedSpaceTetherWindow(
   ring: Readonly<RingSpec>,
@@ -249,21 +282,35 @@ export function isExcludedSpaceTetherWindow(
 ): boolean {
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(worldS)) return true;
+  if (spaceTethersOneillBandPairCount(ring) <= 0) return false;
   const sNorm = floorMod(worldS, C) / C;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (marginM > 0 && isCappedCylinder(ring) && (ring.bands ?? 1) >= 2) {
+  if (isSpaceTetherSNormInOneillWindow(ring, sNorm)) return true;
+  if (marginM > 0) {
     const dHalf = (marginM * 0.5) / C;
     const dFull = marginM / C;
     if (
-      isOneillWindowStrip(ring, sNorm + dHalf) ||
-      isOneillWindowStrip(ring, sNorm - dHalf) ||
-      isOneillWindowStrip(ring, sNorm + dFull) ||
-      isOneillWindowStrip(ring, sNorm - dFull)
+      isSpaceTetherSNormInOneillWindow(ring, sNorm + dHalf) ||
+      isSpaceTetherSNormInOneillWindow(ring, sNorm - dHalf) ||
+      isSpaceTetherSNormInOneillWindow(ring, sNorm + dFull) ||
+      isSpaceTetherSNormInOneillWindow(ring, sNorm - dFull)
     ) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * Multi-tile wrap-safe `RingPos` helper (`ts0 * TILE_BASE_M + s`) checking whether an orbital
+ * space-elevator anchor falls on an O'Neill Option B glass window strip or seam margin.
+ */
+export function isSpaceTetherPosInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  marginM = SPACE_TETHER_WINDOW_MARGIN_M,
+): boolean {
+  if (!ring || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  return isExcludedSpaceTetherWindow(ring, pos.ts0 * TILE_BASE_M + pos.s, marginM);
 }
 
 function sampleDryGround(

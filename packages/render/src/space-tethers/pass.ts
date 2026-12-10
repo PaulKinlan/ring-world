@@ -63,6 +63,18 @@ export function buildSpaceTethersShaderWgsl(useF16 = false): string {
 /** Full composed `f32` WGSL source for `SpaceTethersPass`. */
 export const SPACE_TETHERS_SHADER_WGSL = buildSpaceTethersShaderWgsl(false);
 
+/** Full composed `shader-f16` WGSL source for hardware `shader-f16` devices. */
+export const SPACE_TETHERS_SHADER_F16_WGSL = buildSpaceTethersShaderWgsl(true);
+
+// Safe numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_INDEX = 0x10;
+const GPU_USAGE_VERTEX = 0x20;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
 export { SPACE_TETHERS_PASS_ORDER };
 
 const DEPTH_STENCIL_READONLY: GPUDepthStencilState = {
@@ -180,6 +192,11 @@ export class SpaceTethersPass implements RenderPass {
     return this.#useF16;
   }
 
+  /** Standard alias for `useF16` (true when compiled with hardware `shader-f16`). */
+  get usingF16(): boolean {
+    return this.#useF16;
+  }
+
   setUnderground(underground: boolean): void {
     this.#underground = Boolean(underground);
   }
@@ -241,24 +258,24 @@ export class SpaceTethersPass implements RenderPass {
     try {
       const module = device.createShaderModule({
         label: useF16 ? 'space-tethers-f16' : 'space-tethers-f32',
-        code: buildSpaceTethersShaderWgsl(useF16),
+        code: useF16 ? SPACE_TETHERS_SHADER_F16_WGSL : SPACE_TETHERS_SHADER_WGSL,
       });
       layout = device.createBindGroupLayout({
         label: 'space-tethers',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -295,22 +312,22 @@ export class SpaceTethersPass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'space-tethers-uniforms',
         size: SPACE_TETHER_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
       instanceBuffer = device.createBuffer({
         label: 'space-tethers-instances',
         size: MAX_SPACE_TETHERS * SPACE_TETHER_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
       vertexBuffer = device.createBuffer({
         label: 'space-tethers-vertices',
         size: mesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_VERTEX | GPU_USAGE_COPY_DST,
       });
       indexBuffer = device.createBuffer({
         label: 'space-tethers-indices',
         size: indexBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
       });
 
       device.queue.writeBuffer(

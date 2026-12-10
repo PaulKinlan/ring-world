@@ -458,6 +458,7 @@ describe('SpaceTethersPass (WebGPU / Metal 3, ?flags=space-tethers)', () => {
         }
 
         await device.queue.onSubmittedWorkDone();
+        expect(pass.usingF16).toBe(hasF16);
         expect(pass.lastDrawCalls).toBe(1);
         expect(pass.lastVisibleCount).toBeGreaterThan(0);
         if (samplesMs.length > 0) {
