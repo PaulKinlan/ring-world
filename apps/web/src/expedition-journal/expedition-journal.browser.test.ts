@@ -435,7 +435,11 @@ describe('expedition-journal browser UI', () => {
       for (const el of wideChrome) el.remove();
     }
 
-    // Mobile 390x844 clamp: host trigger (>= 32px) and open dialog stay strictly on-screen with 0 horizontal overflow.
+    // Mobile 390x844 clamp: host trigger (>= 36px touch target) and open dialog stay strictly on-screen with 0 horizontal overflow,
+    // even after rapid Escape -> synchronous setOpen(true) across an async macrotask (regression test for stale <dialog> 'close' flake).
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(activeCtrl.open).toBe(true);
+    expect(dialog?.open).toBe(true);
     await page.viewport(390, 844);
     if (host && trigger && dialog) {
       const hr = host.getBoundingClientRect();
@@ -443,7 +447,7 @@ describe('expedition-journal browser UI', () => {
       const dr = dialog.getBoundingClientRect();
       expect(hr.left).toBeGreaterThanOrEqual(8);
       expect(hr.right).toBeLessThanOrEqual(382);
-      expect(tr.height).toBeGreaterThanOrEqual(31.5);
+      expect(tr.height).toBeGreaterThanOrEqual(35.5);
       expect(dr.width).toBeGreaterThan(200);
       expect(dr.left).toBeGreaterThanOrEqual(8);
       expect(dr.right).toBeLessThanOrEqual(382);
