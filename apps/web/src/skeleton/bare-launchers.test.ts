@@ -12,6 +12,7 @@ import {
   BARE_ROOT_LAZY_WORKER_FLAGS,
   BARE_TOOL_HINTS,
   type BareRenderPortToken,
+  type BareSimPortToken,
 } from './bare-launchers.ts';
 import bareLaunchersSrc from './bare-launchers.ts?raw';
 import { resolveBareRootWorkerFlags } from './wire.ts';
@@ -147,17 +148,25 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     } as unknown as BuildingBridgeController;
 
     const portsOpened: BareRenderPortToken[] = [];
+    const simPortsOpened: BareSimPortToken[] = [];
     const fakePort = () => ({ close: vi.fn() }) as unknown as MessagePort;
 
     const loadFlightAutopilot = vi.fn(async () => autopilotCtrl);
     const loadCraft = vi.fn(async () => ({ ctrl: craftCtrl, stop: craftStop }));
-    const loadDigging = vi.fn(async () => diggingCtrl);
+    const loadDigging = vi.fn(
+      async (_app: App, _renderPort: MessagePort | null, _simPort?: MessagePort | null) =>
+        diggingCtrl,
+    );
     const loadWorldMarkings = vi.fn(async () => markingsCtrl);
     const loadBuilding = vi.fn(async () => buildingCtrl);
 
     const ctrl = attachBareRootLaunchers(app, {
       openRenderPort: (token) => {
         portsOpened.push(token);
+        return fakePort();
+      },
+      openSimPort: (token) => {
+        simPortsOpened.push(token);
         return fakePort();
       },
       loaders: {
@@ -205,9 +214,12 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(autopilotCtrl.startOrbitalClimb).toHaveBeenCalledOnce();
     expect(simMessages.length).toBeGreaterThan(0);
 
-    // Dig, Draw, Build open dedicated render MessagePorts and surface exact 1-line hints.
+    // Dig, Draw, Build open dedicated render/sim MessagePorts and surface exact 1-line hints.
     await ctrl.launch('digging');
     expect(loadDigging).toHaveBeenCalledOnce();
+    expect(loadDigging.mock.calls[0]?.[1]).toBeTruthy();
+    expect(loadDigging.mock.calls[0]?.[2]).toBeTruthy();
+    expect(simPortsOpened).toEqual(['__arcwardDiggingSimPort']);
     expect(diggingCtrl.setPanelOpen).toHaveBeenCalledWith(true);
     expect(ctrl.getActiveHint()).toBe(BARE_TOOL_HINTS.digging);
 
@@ -300,6 +312,23 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(await ctrl.launch('world-markings')).toBe(false);
     expect(ctrl.isLoaded('world-markings')).toBe(true);
     ctrl.stop();
+
+    // If loadDigging rejects, both opened render & sim ports are closed cleanly without leaks.
+    const leakedRender = { close: vi.fn() } as unknown as MessagePort;
+    const leakedSim = { close: vi.fn() } as unknown as MessagePort;
+    const failDigCtrl = attachBareRootLaunchers({} as App, {
+      openRenderPort: () => leakedRender,
+      openSimPort: () => leakedSim,
+      loaders: {
+        loadDigging: async () => {
+          throw new Error('dig load boom');
+        },
+      },
+    });
+    expect(await failDigCtrl.launch('digging')).toBe(false);
+    expect(leakedRender.close).toHaveBeenCalledOnce();
+    expect(leakedSim.close).toHaveBeenCalledOnce();
+    failDigCtrl.stop();
 
     // Nullish opts bag degrades cleanly.
     const fallback = attachBareRootLaunchers(

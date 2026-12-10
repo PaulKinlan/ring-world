@@ -230,7 +230,7 @@ function posToNorm(
 
 export const ECOLOGY_HUD_CSS = [
   '.aw-eco-pill {',
-  '  position: fixed; left: 16px; bottom: 64px; z-index: 25;',
+  '  position: fixed; left: 16px; bottom: 64px; z-index: var(--aw-z-hud-pill, 15);',
   '  box-sizing: border-box;',
   '  min-width: 224px; max-width: min(280px, calc(100vw - 24px)); padding: 10px 12px;',
   '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.28);',

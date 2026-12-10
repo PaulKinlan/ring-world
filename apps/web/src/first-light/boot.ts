@@ -66,7 +66,7 @@ export const FIRST_LIGHT_STYLE_ID = 'aw-first-light-style';
 
 export const FIRST_LIGHT_CSS = [
   '.aw-first-light {',
-  '  position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 23;',
+  '  position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: var(--aw-z-hud-pill, 15);',
   '  box-sizing: border-box;',
   '  display: inline-flex; align-items: center; gap: 10px;',
   '  max-width: min(560px, calc(100dvw - 32px)); padding: 7px 12px 7px 14px;',

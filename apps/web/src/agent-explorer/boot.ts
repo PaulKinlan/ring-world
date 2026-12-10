@@ -240,7 +240,7 @@ export const AGENT_EXPLORER_CSS = `
   left: 50%;
   bottom: 14px;
   transform: translateX(-50%);
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -248,6 +248,11 @@ export const AGENT_EXPLORER_CSS = `
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
   pointer-events: none;
+}
+.aw-ae-root[data-open="true"],
+.aw-ae-root:has([data-open="true"]),
+.aw-ae-root:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ae-root {
   bottom: 64px;

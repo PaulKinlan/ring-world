@@ -541,6 +541,13 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
   }
   let Nh = vec3<hf>(N);
 
+  // Match TerrainPass bright-albedo trim and 2.2x sun diffuse irradiance so untouched chunk
+  // perimeters blend seamlessly with the surrounding TerrainPass heightfield.
+  let digRawLuma = dot(albedoH, vec3<hf>(0.2126, 0.7152, 0.0722));
+  let digBrightTrim = mix(hf(1.0), hf(0.70), hf(smoothstep(0.28, 0.52, f32(digRawLuma))));
+  let shadedAlbedoH = albedoH * mix(digBrightTrim, hf(1.0), hf(foundationMask));
+  let diffuseGainH = mix(hf(2.2), hf(1.1), hf(foundationMask));
+
   let safeSunVis = select(
     0.0,
     clamp(frame.sunDir.w, 0.0, 1.0),
@@ -573,7 +580,7 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
       let specLobeH = ndhH / max(specDenomH * specDenomH, hf(1e-4));
       let specNormH = (shininessH + 2.0) * hf(1.0 / 25.132741);
       let shadowH = hf(shadowAt(in.camRelPos, baseWorldN));
-      directH = (albedoH * ndlH + vec3<hf>(f0H * specLobeH * specNormH)) * sunRadH * shadowH;
+      directH = (shadedAlbedoH * (ndlH * diffuseGainH) + vec3<hf>(f0H * specLobeH * specNormH)) * sunRadH * shadowH;
     }
   }
 
@@ -594,7 +601,7 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
     aoH *= hf(ambientAt(screenUv, 1.0, distM));
   }
 
-  return clampDigHdr(vec3<f32>(albedoH * hemiH * aoH + directH));
+  return clampDigHdr(vec3<f32>(shadedAlbedoH * hemiH * aoH + directH));
 }
 
 @fragment

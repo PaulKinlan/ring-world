@@ -10,6 +10,7 @@ import {
   type DiggingDensityChunkPayload,
   type DiggingDensityViewLike,
   isDiggingRenderPortMessage,
+  type TerrainDigCutoutRect,
 } from './render-bridge.ts';
 
 class FakeScope extends EventTarget {}
@@ -318,6 +319,107 @@ describe('digging render-bridge (#516)', () => {
     expect(() => noopSender.close()).not.toThrow();
 
     channel.port1.close();
+    channel.port2.close();
+  });
+
+  it('forwards active chunk footprints to TerrainPass.setDigCutouts, preserves early chunks across initial onRing, deduplicates stacked columns, and clears on removal/clear/ring swap', async () => {
+    const specA = ringSpecFromName('amber-reach').spec;
+    const specB = ringSpecFromName('pale-ash').spec;
+    const rkA = ringKey(specA);
+
+    const channel = new MessageChannel();
+    const scope = new FakeScope();
+    const hooks = attachDiggingRenderBridge(
+      scope as unknown as Pick<WorkerScope, 'addEventListener'>,
+    );
+    scope.dispatchEvent(
+      Object.assign(new Event('message'), {
+        data: { __arcwardDiggingRenderPort: true, port: channel.port2 },
+      }),
+    );
+
+    const enqueuedKeys: string[] = [];
+    const cutoutSnapshots: Array<readonly TerrainDigCutoutRect[]> = [];
+
+    const mockDigPass = {
+      name: 'digging',
+      order: 205,
+      init: async () => {},
+      encode: () => {},
+      destroy: () => {},
+      enqueueDensityChunk(key: string) {
+        enqueuedKeys.push(key);
+      },
+      removeChunk() {
+        return true;
+      },
+      setDebugSeamOverlay() {},
+      clearChunks() {},
+    } as unknown as RenderPass;
+
+    const mockTerrainPass = {
+      name: 'terrain',
+      order: 200,
+      init: async () => {},
+      encode: () => {},
+      destroy: () => {},
+      setDigCutouts(rects: readonly TerrainDigCutoutRect[]) {
+        cutoutSnapshots.push(rects.slice());
+      },
+    } as unknown as RenderPass;
+
+    const sender = createDiggingRenderSender(channel.port1);
+
+    // Send a chunk BEFORE initial onRing(specA) and onPasses — must NOT be wiped on first ring init!
+    const earlyChunk = makeChunkPayload('2:3:0', 2, 3, 0, 18);
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.syncChunks(rkA, [earlyChunk], []);
+    });
+
+    hooks.onRing?.(specA);
+    hooks.onPasses?.([mockTerrainPass, mockDigPass], specA);
+
+    expect(enqueuedKeys).toEqual(['2:3:0']);
+    expect(cutoutSnapshots.at(-1)).toEqual([
+      {
+        key: '2:3:0',
+        origin: { ts0: 0, s: 32, u: 48, h: 0 },
+        spanM: 16,
+      },
+    ]);
+
+    // Vertically stacked chunk in the same (cs=2, cu=3) column deduplicates horizontally;
+    // horizontally adjacent chunk (cs=3, cu=3) adds a second rect.
+    const stackedChunk = makeChunkPayload('2:3:-1', 2, 3, -1, 18);
+    const neighborChunk = makeChunkPayload('3:3:0', 3, 3, 0, 18);
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.syncChunks(rkA, [stackedChunk, neighborChunk], []);
+    });
+    expect(cutoutSnapshots.at(-1)).toHaveLength(2);
+    expect(cutoutSnapshots.at(-1)?.map((r) => r.spanM)).toEqual([16, 16]);
+
+    // Removing the neighbor leaves only the (2, 3) column footprint.
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.syncChunks(rkA, [], ['3:3:0']);
+    });
+    expect(cutoutSnapshots.at(-1)).toHaveLength(1);
+    expect(cutoutSnapshots.at(-1)?.[0]?.origin.s).toBe(32);
+
+    // Clear resets TerrainPass cutouts to [].
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.clear(rkA);
+    });
+    expect(cutoutSnapshots.at(-1)).toEqual([]);
+
+    // Re-add then switch ring -> onRing(specB) clears TerrainPass cutouts to [].
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.syncChunks(rkA, [earlyChunk], []);
+    });
+    expect(cutoutSnapshots.at(-1)).toHaveLength(1);
+    hooks.onRing?.(specB);
+    expect(cutoutSnapshots.at(-1)).toEqual([]);
+
+    sender.close();
     channel.port2.close();
   });
 });

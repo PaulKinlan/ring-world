@@ -72,9 +72,14 @@ function ensureStyles(doc: Document): void {
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
-  z-index: 22;
+  z-index: var(--aw-z-hud-pill, 15);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
+}
+.aw-sd-host[data-open="true"],
+.aw-sd-host:has([data-open="true"]),
+.aw-sd-host:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 body:has(.aw-oneill-pill:not([hidden])) .aw-sd-host,
 body:has(.aw-first-light:not([hidden])) .aw-sd-host,
