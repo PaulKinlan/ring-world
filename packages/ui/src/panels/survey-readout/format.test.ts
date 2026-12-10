@@ -5,6 +5,7 @@ import {
   formatSurveyDistance,
   formatSurveyKind,
   formatSurveyReadout,
+  MAX_SURVEY_TEXT_LEN,
 } from './format.ts';
 
 describe('survey readout formatting', () => {
@@ -176,5 +177,41 @@ describe('survey readout formatting', () => {
     });
     expect(repaired.material).toBe('Nominal (Repaired) · 25% ring');
     expect(repaired.announcement).toContain('Nominal (Repaired)');
+  });
+
+  it('guards prototype keys, non-finite ids/metrics, and control-char/oversized sector strings', () => {
+    expect(formatMaterial('toString' as unknown as number)).toBe('Unknown');
+    expect(formatMaterial(Number.NaN)).toBe('Unknown');
+    expect(formatMaterial(Number.POSITIVE_INFINITY)).toBe('Unknown');
+
+    const pollutedFault = formatSurveyReadout({
+      kind: 'sky',
+      artificial: {
+        segmentIndex: 0,
+        segmentNumber: Number.NaN,
+        fault: 'toString' as unknown as 'nominal',
+        health: 0,
+        conditionPct: Number.POSITIVE_INFINITY,
+        offAxisM: 0,
+        repaired: false,
+      },
+    });
+    expect(pollutedFault.title).toBe('Relay Segment ?/24');
+    expect(pollutedFault.material).toBe('toString');
+    expect(pollutedFault.announcement).toBe('Survey (Light Spine): Relay Segment ?/24, toString');
+
+    const ctrlSector = formatSurveyReadout({
+      kind: 'ground',
+      sector: `  tavu\u0000-mirel\n\u007f${'x'.repeat(200)}  `,
+      water: { kind: 'river\u0007\n' as unknown as 'river', depthM: 1.5 },
+    });
+    expect(ctrlSector.title.length).toBeLessThanOrEqual(MAX_SURVEY_TEXT_LEN);
+    expect(
+      [...ctrlSector.title].every((ch) => {
+        const code = ch.charCodeAt(0);
+        return code >= 0x20 && (code < 0x7f || code > 0x9f);
+      }),
+    ).toBe(true);
+    expect(ctrlSector.kindLabel).toBe('Water (river)');
   });
 });
