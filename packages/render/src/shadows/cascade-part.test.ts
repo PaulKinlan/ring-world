@@ -3,6 +3,7 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { CascadeShadowPart } from './cascade-part.ts';
 import { registerShadowCaster } from './casters.ts';
+import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 
 // Minimal WebGPU constants so unit tests run in Node without a browser.
@@ -289,6 +290,72 @@ describe('CascadeShadowPart per-layer clear tracking and activeCascadeMask', () 
     expect(drawn).toEqual([0, 1, 2, 3]);
 
     unregisterExtra();
+    unregister();
+    part.destroy();
+    resources.release();
+  });
+
+  it('locks stationary far cascades across frames when reducedMotion is enabled and invalidates on motion', () => {
+    const mock = createMockDevice();
+    const resources = ShadowResources.acquire(mock.device);
+    let sunX = 0.2;
+    const part = new CascadeShadowPart({
+      reducedMotion: true,
+      star: (_ctx, out) => {
+        out.x = sunX;
+        out.y = 0.1;
+        out.z = 0.95;
+        out.visible = 1;
+        out.angularRadius = 0.0047;
+      },
+    });
+    const shadowsPass = new ShadowsPass(undefined, part);
+    expect(shadowsPass.reducedMotion).toBe(true);
+    part.init(mock.device, smallRing, resources);
+
+    const drawn: number[] = [];
+    const unregister = registerShadowCaster(mock.device, {
+      name: 'forest',
+      drawShadow(_pass, cascade) {
+        drawn.push(cascade);
+      },
+    });
+    const view = emptyViewState();
+    view.s = 100;
+    view.h = 5;
+    const ctx = {
+      device: mock.device,
+      encoder: createMockEncoder(),
+      view,
+      ring: smallRing,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<CascadeShadowPart['encode']>[0];
+
+    // Frame 1 draws all 4 cascades.
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1, 2, 3]);
+
+    // Frames 2..9 stationary: far cascades 2 & 3 stay locked without periodic cadence churn.
+    for (let f = 0; f < 8; f++) {
+      drawn.length = 0;
+      part.encode(ctx, resources);
+      expect(drawn).toEqual([0, 1]);
+    }
+
+    // Moving the star immediately invalidates and re-draws far cascades.
+    drawn.length = 0;
+    sunX = 0.35;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1, 2, 3]);
+
+    // Toggling reducedMotion via ShadowsPass propagates to CascadeShadowPart.
+    shadowsPass.setReducedMotion(false);
+    expect(shadowsPass.reducedMotion).toBe(false);
+    expect(part.reducedMotion).toBe(false);
+
     unregister();
     part.destroy();
     resources.release();
