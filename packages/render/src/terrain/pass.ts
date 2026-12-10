@@ -47,7 +47,7 @@ import {
   defaultCraftTelemetry,
   type MutableCraftTelemetry,
 } from '../craft/pass.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { deltaAlong } from '../frame/view.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -104,6 +104,9 @@ import {
 import terrainWgsl from './terrain.wgsl?raw';
 
 export const flag = 'render-terrain';
+
+/** Hue-preserving finite HDR output ceiling matching `TERRAIN_HDR_CAP` in `terrain.wgsl`. */
+export const TERRAIN_HDR_CAP = 32;
 
 /** Maximum tile instances drawn in a single frame (storage buffer capacity). */
 export const MAX_DRAW_TILES = 1024;
@@ -199,9 +202,10 @@ const TERRAIN_NORMAL_HOOKED = [
   '        let shoreNoise = surfaceNoiseValH(surfDetailPos.xy * 0.125, 511);',
   '        let wetCrestM = 1.65 + f32(shoreNoise) * 0.55;',
   '        let wetRamp = 1.0 - smoothstep(0.0, wetCrestM, max(landClearanceM, 0.0));',
+  '        let safeWetRamp = max(wetRamp, 0.0);',
   '        let surfWetShore = tf(',
   '          (1.0 - shoreWater) *',
-  '          pow(max(wetRamp, 0.0), 0.75) *',
+  '          sqrt(safeWetRamp * sqrt(safeWetRamp)) *',
   '          smoothstep(-0.08, 0.0, landClearanceM) *',
   '          (1.0 - smoothstep(0.18, 0.48, 1.0 - localN.z)) *',
   '          clamp(surfaceMat.flags.x, 0.0, 1.0));',
@@ -249,9 +253,10 @@ const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
   '      N = surfRes.normal;',
   '      if (landClearanceM > -0.08 && landClearanceM < 1.95) {',
   '        let wetRamp = 1.0 - smoothstep(0.0, 1.925, max(landClearanceM, 0.0));',
+  '        let safeWetRamp = max(wetRamp, 0.0);',
   '        let surfWetShore = tf(',
   '          (1.0 - shoreWater) *',
-  '          pow(max(wetRamp, 0.0), 0.75) *',
+  '          sqrt(safeWetRamp * sqrt(safeWetRamp)) *',
   '          smoothstep(-0.08, 0.0, landClearanceM) *',
   '          (1.0 - smoothstep(0.18, 0.48, 1.0 - localN.z)) *',
   '          clamp(surfaceMat.flags.x, 0.0, 1.0));',
@@ -944,6 +949,12 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
   return composed;
 }
 
+/** Standard `f32` composed terrain render/prepass WGSL. */
+export const TERRAIN_SHADER_WGSL = buildTerrainShaderWgsl(false);
+
+/** `shader-f16` bounded shading/albedo composed terrain render/prepass WGSL. */
+export const TERRAIN_SHADER_F16_WGSL = buildTerrainShaderWgsl(true);
+
 const MAX_SUPPRESS_FLAT_WATER_M = 1e20;
 
 function sanitizeSuppressFlatWaterM(distanceM: number | undefined): number {
@@ -1100,6 +1111,7 @@ export class TerrainPass implements RenderPass {
   #pipelineLayout: GPUPipelineLayout | null = null;
   #vertexState: GPUVertexState | null = null;
   #prepassVertexState: GPUVertexState | null = null;
+  #prepassFarVertexState: GPUVertexState | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
   #pipelineSurfaces: GPURenderPipeline | null = null;
@@ -1235,6 +1247,11 @@ export class TerrainPass implements RenderPass {
   }
 
   get shaderF16Enabled(): boolean {
+    return this.#useShaderF16;
+  }
+
+  /** Standardized cross-pass alias for `shaderF16Enabled` (reset in `init()` and `destroy()`). */
+  get usingF16(): boolean {
     return this.#useShaderF16;
   }
 
@@ -1509,10 +1526,9 @@ export class TerrainPass implements RenderPass {
       });
 
       const useF16 = Boolean(device.features?.has('shader-f16'));
-      this.#useShaderF16 = useF16;
       const module = device.createShaderModule({
         label: 'terrain',
-        code: buildTerrainShaderWgsl(useF16),
+        code: useF16 ? TERRAIN_SHADER_F16_WGSL : TERRAIN_SHADER_WGSL,
       });
       const prevShadows = this.#shadows;
       const shadows = ShadowResources.acquire(device);
@@ -1551,6 +1567,7 @@ export class TerrainPass implements RenderPass {
         ],
       };
       const prepassVertexState: GPUVertexState = { ...vertexState, entryPoint: 'vsPrepass' };
+      const prepassFarVertexState: GPUVertexState = { ...vertexState, entryPoint: 'vsPrepassFar' };
       const primitiveState = TERRAIN_PRIMITIVE_STATE;
 
       const [
@@ -1650,7 +1667,7 @@ export class TerrainPass implements RenderPass {
         device.createRenderPipelineAsync({
           label: 'terrain.prepass.far',
           layout: pipelineLayout,
-          vertex: { ...vertexState, entryPoint: 'vsPrepassFar' },
+          vertex: prepassFarVertexState,
           fragment: {
             module,
             entryPoint: 'fsPrepassFar',
@@ -1661,10 +1678,12 @@ export class TerrainPass implements RenderPass {
         }),
       ]);
       if (token !== this.#initToken) return;
+      this.#useShaderF16 = useF16;
       this.#shaderModule = module;
       this.#pipelineLayout = pipelineLayout;
       this.#vertexState = vertexState;
       this.#prepassVertexState = prepassVertexState;
+      this.#prepassFarVertexState = prepassFarVertexState;
       this.#pipeline = pipeline;
       this.#pipelineEqual = pipelineEqual;
       this.#pipelineSurfaces = pipelineSurfaces;
@@ -1761,7 +1780,7 @@ export class TerrainPass implements RenderPass {
             'terrain.prepass.far',
             'fsPrepassFar',
             TERRAIN_PREPASS_TARGETS,
-            this.#vertexState ? { ...this.#vertexState, entryPoint: 'vsPrepassFar' } : null,
+            this.#prepassFarVertexState,
             TERRAIN_DEPTH_GREATER,
             buildPrepassFarSpecConstants,
           )
@@ -2038,20 +2057,30 @@ export class TerrainPass implements RenderPass {
     } else {
       this.#depth.view = ctx.depthView;
     }
-    let pass: GPURenderPassEncoder | null = null;
+    const targets = (ctx as HifiFrameContext).targets;
     try {
-      pass = ctx.encoder.beginRenderPass(desc);
-      this.#drawGeometry(
-        pass,
-        activePipeline,
-        vertexBuffer,
-        indexBuffer,
-        false,
-        null,
-        useBucketPipes ? this.#colorBucketPipes : null,
-      );
+      const pass = ctx.encoder.beginRenderPass(desc);
+      try {
+        applySharedColorViewport(
+          pass,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        this.#drawGeometry(
+          pass,
+          activePipeline,
+          vertexBuffer,
+          indexBuffer,
+          false,
+          null,
+          useBucketPipes ? this.#colorBucketPipes : null,
+        );
+      } finally {
+        pass.end();
+      }
     } finally {
-      pass?.end();
       const none = undefined as unknown as GPUTextureView;
       this.#color.view = none;
       this.#depth.view = none;
@@ -2572,6 +2601,7 @@ export class TerrainPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#vertexState = null;
     this.#prepassVertexState = null;
+    this.#prepassFarVertexState = null;
     this.#specM1.clear();
     this.#specM1Pending.clear();
     this.#specSurf.clear();
