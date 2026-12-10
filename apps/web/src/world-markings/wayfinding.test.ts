@@ -13,15 +13,20 @@ import { attachWorldMarkings, shouldIgnoreMarkingsHotkey } from './boot.ts';
 import { createWorldMarkingStore } from './store.ts';
 import {
   classifyMarkingsHabitatStrip,
+  formatMarkingsDrawGuide,
   formatMarkingsGlassBayRejectMessage,
+  formatMarkingsInitialDrawHint,
+  hasCuratedMarkingsBiomeFlavor,
   isMarkingsCleanViewActive,
   isMarkingsOnOptionBGlassBay,
+  MARKINGS_CURATED_GENERATORS,
   NO_ACTIVE_DOC,
   resolveMarkingsBiomeFlavor,
   resolveMarkingsOptionBPairCount,
   resolveMarkingsOptionBStripCount,
   resolveMarkingsSafeAbsS,
   shouldCloseMarkingsDialogOnEscape,
+  shouldUndoLastMarking,
   WORLD_MARKINGS_HYGIENE_CSS,
   WORLD_MARKINGS_WAYFINDING_EVENT,
   type WorldMarkingsWayfindingSnapshot,
@@ -350,12 +355,125 @@ describe('apps/web/src/world-markings/wayfinding (M4 v3)', () => {
     expect(panelEvents.at(-1)?.statusMessage?.text).toContain('land-strip parapet stone');
     expect(panelEvents.at(-1)?.counts?.ringCount).toBe(1);
     expect(wayfindingEvents.at(-1)?.ringCount).toBe(1);
+    expect(wayfindingEvents.at(-1)?.undoDepth).toBe(1);
+    expect(wayfindingEvents.at(-1)?.drawGuideText).toContain('How to draw:');
 
-    // Teardown detaches both bubble KeyX and capture Escape listeners cleanly
+    // Session undo removes the last stamped marking cleanly and updates undoDepth
+    expect(ctrl.undoLast()).toBe(true);
+    expect(panelEvents.at(-1)?.counts?.ringCount).toBe(0);
+    expect(panelEvents.at(-1)?.statusMessage?.text).toContain('Undid');
+    expect(wayfindingEvents.at(-1)?.undoDepth).toBe(0);
+    expect(ctrl.undoLast()).toBe(false);
+
+    // Teardown detaches bubble KeyX/Ctrl+Z and capture Escape listeners cleanly
     ctrl.stop();
     expect(win.counts.get('keydown:false') ?? 0).toBe(0);
     expect(win.counts.get('keydown:true') ?? 0).toBe(0);
     expect(wayfindingEvents.at(-1)?.active).toBe(false);
     store.dispose();
+  });
+
+  it('pins 26/26 live curated generator coverage, prototype safety, Draw guide copy, and guarded Ctrl+Z undo', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    expect(MARKINGS_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(liveIds.length);
+    for (const id of liveIds) {
+      expect(hasCuratedMarkingsBiomeFlavor(id), `missing curated markings flavor for ${id}`).toBe(
+        true,
+      );
+      const flavor = resolveMarkingsBiomeFlavor(makeSpec({ generator: id }));
+      expect(isValidUiMarkingPigmentId(flavor.recommendedPigment)).toBe(true);
+      expect(isValidUiMarkingStampId(flavor.recommendedStamp)).toBe(true);
+    }
+
+    // Prototype-safe lookup & deterministic 27+ fallback
+    expect(hasCuratedMarkingsBiomeFlavor('toString')).toBe(false);
+    expect(hasCuratedMarkingsBiomeFlavor('constructor')).toBe(false);
+    const future = resolveMarkingsBiomeFlavor(makeSpec({ generator: 'crystal-spires-v1' }));
+    expect(future.label).toBe('Crystal Spires');
+
+    // Actionable first-time Draw guide & initial hint on land vs O'Neill Option B glass bay
+    const landSpec = makeSpec({ generator: 'redwood-calderas-v1' });
+    expect(formatMarkingsDrawGuide(landSpec, { ts0: 0, s: 100, u: 0, h: 4 })).toContain(
+      'mossy caldera cliffstone',
+    );
+    expect(formatMarkingsInitialDrawHint(landSpec, { ts0: 0, s: 100, u: 0, h: 4 })).toContain(
+      'Ready to draw',
+    );
+
+    const bandedSpec = makeSpec({ ends: 'caps', bands: undefined, generator: 'oneill-banded-v1' });
+    expect(formatMarkingsDrawGuide(bandedSpec, { ts0: 0, s: 3_000, u: 0, h: 4 })).toContain(
+      'glass window',
+    );
+
+    // Guarded Ctrl+Z / Cmd+Z undo checks
+    const fakeDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      activeElement: null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    expect(
+      shouldUndoLastMarking(
+        { code: 'KeyZ', key: 'z', ctrlKey: true } as unknown as KeyboardEvent,
+        fakeDoc,
+        fakeDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldUndoLastMarking(
+        { code: 'KeyZ', key: 'z', metaKey: true } as unknown as KeyboardEvent,
+        fakeDoc,
+        fakeDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldUndoLastMarking(
+        { code: 'KeyZ', key: 'z', ctrlKey: true, shiftKey: true } as unknown as KeyboardEvent,
+        fakeDoc,
+        fakeDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldUndoLastMarking(
+        { code: 'KeyZ', key: 'z', ctrlKey: true, repeat: true } as unknown as KeyboardEvent,
+        fakeDoc,
+        fakeDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldUndoLastMarking(
+        { code: 'KeyZ', key: 'z', ctrlKey: true, keyCode: 229 } as unknown as KeyboardEvent,
+        fakeDoc,
+        fakeDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldUndoLastMarking(
+        {
+          code: 'KeyZ',
+          key: 'z',
+          ctrlKey: true,
+          target: { tagName: 'INPUT' },
+        } as unknown as KeyboardEvent,
+        fakeDoc,
+        fakeDoc,
+      ),
+    ).toBe(false);
+    expect(
+      shouldUndoLastMarking(
+        { code: 'KeyZ', key: 'z', ctrlKey: true } as unknown as KeyboardEvent,
+        fakeDoc,
+        NO_ACTIVE_DOC,
+      ),
+    ).toBe(false);
+
+    // Hygiene stylesheet checks
+    expect(WORLD_MARKINGS_HYGIENE_CSS).not.toContain('!important');
+    expect(WORLD_MARKINGS_HYGIENE_CSS).toContain('@media (max-width: 600px)');
+    expect(WORLD_MARKINGS_HYGIENE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(WORLD_MARKINGS_HYGIENE_CSS).toContain('@media (forced-colors: active)');
   });
 });
