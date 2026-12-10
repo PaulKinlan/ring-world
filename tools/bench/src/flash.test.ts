@@ -297,5 +297,26 @@ describe('WCAG 2.2 SC 2.3.1 3 Hz flash-rate gate (#184)', () => {
     expect(messyTable).toContain('unknown');
     expect(messyTable).not.toContain('NaN');
     expect(messyTable).not.toContain('Infinity');
+
+    // Huge width*height*4 overflow in summarizeRgbaFrameGrid must safely return zeros.
+    const overflowFrame = summarizeRgbaFrameGrid({
+      atMs: 50,
+      width: 1e9,
+      height: 1e9,
+      data: new Uint8Array(16),
+    });
+    expect(overflowFrame.frameLuminance).toBe(0);
+
+    // Regional red flashes are still detected when cellRedValues is populated with empty cellLuminance.
+    const redOnlyFrames = Array.from({ length: 10 }, (_, i) => ({
+      atMs: i * 100,
+      frameLuminance: 0.2,
+      cellLuminance: [],
+      frameRedValue: 0,
+      cellRedValues: i % 2 === 0 ? [0, 0, 0, 0] : [200, 200, 0, 0],
+    }));
+    const redOnlyRes = analyzeFlashSequence(redOnlyFrames);
+    expect(redOnlyRes.passed).toBe(false);
+    expect(redOnlyRes.maxRegionalRedFlashesPerS).toBeGreaterThan(3);
   });
 });

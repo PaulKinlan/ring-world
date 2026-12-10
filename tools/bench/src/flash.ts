@@ -138,12 +138,14 @@ export function summarizeRgbaFrameGrid(
   let totalRed = 0;
   let totalPx = 0;
 
+  const byteLen = safeW * safeH * 4;
   const hasPixels =
     safeW > 0 &&
     safeH > 0 &&
+    Number.isSafeInteger(byteLen) &&
     data != null &&
     typeof data.length === 'number' &&
-    data.length >= safeW * safeH * 4;
+    data.length >= byteLen;
   if (hasPixels) {
     for (let y = 0; y < safeH; y++) {
       const cy = Math.min(safeRows - 1, Math.floor((y * safeRows) / safeH));
@@ -401,7 +403,11 @@ export function analyzeFlashSequence(
     if (Array.isArray(f.cellLuminance) && f.cellLuminance.length > cellCount) {
       cellCount = f.cellLuminance.length;
     }
+    if (Array.isArray(f.cellRedValues) && f.cellRedValues.length > cellCount) {
+      cellCount = f.cellRedValues.length;
+    }
   }
+  if (cellCount > MAX_FLASH_GRID_CELLS) cellCount = MAX_FLASH_GRID_CELLS;
   const cellGenTimes: number[][] = [];
   let maxDeltaL = frameGeneral.maxDelta;
   for (let c = 0; c < cellCount; c++) {

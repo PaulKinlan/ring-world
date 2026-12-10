@@ -178,5 +178,21 @@ describe('measureBudget', () => {
     expect(Number.isFinite(mNanClock.ms)).toBe(true);
     expect(Number.isFinite(mNanClock.normalisedMs)).toBe(true);
     expect(mNanClock.runnerFactor).toBe(1);
+
+    // Array options and prototype-inherited option keys must be ignored safely.
+    const protoOpts = Object.assign(
+      Object.create({
+        rounds: 999,
+        warmups: 999,
+        pauseMs: 999_999,
+      }),
+      { now: r1.now, cpuRef: r1.cpuRef, pause: r1.pause },
+    ) as Parameters<typeof measureBudget>[1];
+    let protoCalls = 0;
+    const mProto = await measureBudget(() => {
+      protoCalls++;
+    }, protoOpts);
+    expect(protoCalls).toBe(6); // 1 default warmup + 5 default rounds
+    expect(Number.isFinite(mProto.normalisedMs)).toBe(true);
   });
 });

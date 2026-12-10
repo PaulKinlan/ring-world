@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { runVisualCli } from '../visual/cli.ts';
 import { parseBenchArgs, USAGE } from './args.ts';
 import { compareReports, formatMarkdownSummary, formatTable } from './compare.ts';
@@ -13,10 +13,28 @@ import type { BenchRunReport, CompareResult } from './types.ts';
 const DEFAULT_OUT_DIR = join(REPO_ROOT, '.logs', 'bench');
 
 export function resolveBaselinePath(nameOrPath: string, outDir = DEFAULT_OUT_DIR): string {
-  if (nameOrPath.endsWith('.json') || existsSync(nameOrPath)) {
-    return resolve(nameOrPath);
+  if (
+    typeof nameOrPath !== 'string' ||
+    nameOrPath.trim().length === 0 ||
+    nameOrPath.includes('\0')
+  ) {
+    throw new Error(`invalid baseline name or path: "${String(nameOrPath)}"`);
   }
-  return join(outDir, `${nameOrPath}.json`);
+  const trimmed = nameOrPath.trim();
+  if (trimmed.endsWith('.json') || existsSync(trimmed)) {
+    return resolve(trimmed);
+  }
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+    throw new Error(
+      `invalid baseline name "${trimmed}": pass a plain name or an explicit .json path`,
+    );
+  }
+  const root = resolve(outDir);
+  const resolved = resolve(root, `${trimmed}.json`);
+  if (!resolved.startsWith(`${root}${sep}`)) {
+    throw new Error(`invalid baseline name "${trimmed}": path escapes ${root}`);
+  }
+  return resolved;
 }
 
 /**
@@ -30,7 +48,14 @@ export async function readBaselineBeforeSave(
   if (!compareArg) return null;
   const basePath = resolveBaselinePath(compareArg, outDir);
   if (!existsSync(basePath)) return null;
-  const raw: unknown = JSON.parse(await readFile(basePath, 'utf8'));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(basePath, 'utf8'));
+  } catch (err) {
+    throw new Error(
+      `invalid JSON in benchmark baseline ${basePath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   const report = normalizeBaselineReport(raw, basePath);
   return { path: basePath, report };
 }

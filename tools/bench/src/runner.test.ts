@@ -2,10 +2,11 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { readBaselineBeforeSave } from './cli.ts';
+import { readBaselineBeforeSave, resolveBaselinePath } from './cli.ts';
 import {
   assertHealthySceneReport,
   awaitShotReady,
+  awaitWithTimeout,
   browserLaunchOptions,
   buildRunnerUrl,
   HEADED_GPU_ARGS,
@@ -329,5 +330,63 @@ describe('runner validation helpers', () => {
         durationS: Number.POSITIVE_INFINITY,
       }),
     ).toEqual(['tools/bench/gpu-checks/render-sky.ts', '--headless']);
+  });
+
+  it('guards baseline traversal, malformed JSON, whitespace executablePath, invalid durationS, timeout overflow, and malformed reports', async () => {
+    // resolveBaselinePath rejects path-traversal bare names and empty/NUL strings.
+    expect(() => resolveBaselinePath('../escape')).toThrow(/invalid baseline name/);
+    expect(() => resolveBaselinePath('sub/name')).toThrow(/invalid baseline name/);
+    expect(() => resolveBaselinePath('   ')).toThrow(/invalid baseline name/);
+
+    // readBaselineBeforeSave wraps corrupt JSON with file path context.
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-bench-badjson-'));
+    try {
+      writeFileSync(join(dir, 'corrupt.json'), '{not-valid-json');
+      await expect(readBaselineBeforeSave('corrupt', dir)).rejects.toThrow(
+        /invalid JSON in benchmark baseline/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    // Whitespace-only executablePath falls back to native channel on macOS.
+    expect(browserLaunchOptions(true, [], '   ', 'darwin')).toEqual({
+      headless: true,
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+
+    // Non-finite/non-positive durationS is omitted from buildRunnerUrl.
+    expect(
+      buildRunnerUrl('http://localhost:5173', sampleScene, { durationS: Number.NaN }),
+    ).not.toContain('benchDuration=');
+    expect(buildRunnerUrl('http://localhost:5173', sampleScene, { durationS: -2 })).not.toContain(
+      'benchDuration=',
+    );
+
+    // awaitWithTimeout clamps huge finite timeouts (> 2^31-1 ms) so setTimeout never overflows and fires immediately.
+    await expect(
+      awaitWithTimeout(
+        new Promise<string>((resolve) => setTimeout(() => resolve('ok'), 15)),
+        1e12,
+        'huge-timeout',
+      ),
+    ).resolves.toBe('ok');
+
+    // Malformed / null reports and non-array errors throw structured errors instead of TypeError.
+    expect(() => assertHealthySceneReport(null as unknown as SceneReport)).toThrow(
+      /missing benchmark report/,
+    );
+    expect(() =>
+      assertHealthySceneReport(makeSceneReport({ errors: null as unknown as string[] })),
+    ).not.toThrow();
+    expect(() =>
+      validateShotReady('noon', {
+        adapter: { vendor: 'apple', architecture: 'metal-3', description: 'Apple M3 Pro' },
+        isSoftwareAdapter: false,
+        firstFrameMs: Number.NaN,
+        errors: null as unknown as string[],
+      }),
+    ).toThrow(/before first frame/);
   });
 });

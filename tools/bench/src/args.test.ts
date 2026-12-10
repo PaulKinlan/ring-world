@@ -146,5 +146,7 @@ describe('parseBenchArgs', () => {
     expect(visualMixed.visual).toBe(true);
     expect(visualMixed.visualArgs).toEqual(['--hardware']);
     expect(() => parseBenchArgs(['--out', null as never])).toThrow(/requires a value/);
+    expect(() => parseBenchArgs(['--compare', '   '])).toThrow(/requires a value/);
+    expect(() => parseBenchArgs(['--save', ''])).toThrow(/requires a value/);
   });
 });

@@ -125,7 +125,7 @@ export function parseBenchArgs(
 
   const takeValue = (flag: string, allowDash = false): string => {
     const v = list[++i];
-    if (typeof v !== 'string' || (!allowDash && v.startsWith('-'))) {
+    if (typeof v !== 'string' || v.trim().length === 0 || (!allowDash && v.startsWith('-'))) {
       throw new Error(`${flag} requires a value`);
     }
     return v;
