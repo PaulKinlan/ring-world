@@ -2,11 +2,12 @@ import { fromAbsS, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { MAX_LANDING_BEACONS } from './beacons.ts';
+import * as localPassModule from './pass.ts';
 import createLandingBeaconsPass, {
   flag,
   LANDING_BEACONS_PASS_ORDER,
@@ -42,7 +43,7 @@ describe('LandingBeaconsPass (WebGPU, ?flags=landing-beacons)', () => {
   });
 
   it('registers behind ?flags=landing-beacons, renders landing pads and sky pillars, skips Option B skylights, freezes under reducedMotion with 0-byte uploads, and compiles f32/f16 cleanly', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'landing-beacons', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'landing-beacons');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

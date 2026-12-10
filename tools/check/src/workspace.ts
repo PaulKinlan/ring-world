@@ -1,6 +1,7 @@
 // Reads the workspace: every package.json under apps/, packages/ and tools/.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
+import { getActiveRepoSnapshot } from './snapshot.ts';
 
 export interface Pkg {
   name: string;
@@ -85,6 +86,13 @@ export function readWorkspace(root: string): Pkg[] {
 
 /** Every .ts file under dir, recursively, skipping node_modules and fixtures. */
 export function listTs(dir: string): string[] {
+  const snap = getActiveRepoSnapshot();
+  if (snap) {
+    const absDir = resolve(dir);
+    if (absDir === snap.root || absDir.startsWith(`${snap.root}${sep}`)) {
+      return snap.listTs(absDir);
+    }
+  }
   const out: string[] = [];
   if (!existsSync(dir)) return out;
   for (const e of readdirSync(dir, { withFileTypes: true })) {

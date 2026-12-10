@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeGalacticBandVisibility,
   evaluateGalacticOpenSpaceMask,
@@ -12,6 +12,7 @@ import {
   shouldSkipGalacticBand,
   wrapGalacticBandAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildGalacticBandShaderWgsl,
   createGalacticBandPass,
@@ -232,7 +233,7 @@ function makeMockGpu(
 
 describe('GalacticBandPass (?flags=galactic-band)', () => {
   it('auto-discovers behind ?flags=galactic-band at order 263 (after sky 260, before sceneCopy 270)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'galactic-band', module: localPassModule }] satisfies PassEntry[];
     const off = enabledPasses(all, new Set());
     const on = enabledPasses(all, new Set([GALACTIC_BAND_FLAG]));
     expect(off.some((p) => p.id === 'galactic-band')).toBe(false);

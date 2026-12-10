@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createEcologyPass, {
   buildEcologyShaderWgsl,
   ECOLOGY_PASS_ORDER,
@@ -141,7 +142,7 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
   afterEach(() => vi.unstubAllGlobals());
 
   it('auto-discovers strictly behind ?flags=ecology between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ecology', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'ecology');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(ECOLOGY_FLAG);

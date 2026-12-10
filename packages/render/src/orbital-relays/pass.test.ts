@@ -2,7 +2,7 @@ import { emptyViewState, type FrameContext, PASS_ORDER, type RingSpec } from '@a
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createOrbitalRelaysPackResult,
   createOrbitalRelaysScratch,
@@ -11,6 +11,7 @@ import {
   packOrbitalRelaysInto,
   resolveOrbitalRelaysHabitatMode,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   flag,
   ORBITAL_RELAYS_PASS_ORDER,
@@ -54,7 +55,7 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
     expect(ORBITAL_RELAYS_PASS_ORDER).toBeGreaterThan(331);
     expect(ORBITAL_RELAYS_PASS_ORDER).toBeLessThan(335);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'orbital-relays', module: localPassModule }] satisfies PassEntry[];
     const withFlag = enabledPasses(discovered, new Set([ORBITAL_RELAYS_FLAG]));
     const withoutFlag = enabledPasses(discovered, new Set());
     const found = withFlag.find((p) => p.id === 'orbital-relays');

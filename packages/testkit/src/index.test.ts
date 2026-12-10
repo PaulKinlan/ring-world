@@ -3,9 +3,11 @@ import {
   BROWSER_CONNECT_TIMEOUT_MS,
   BROWSER_LAUNCH_TIMEOUT_MS,
   BROWSER_MAX_WORKERS,
+  BROWSER_WS_ENDPOINT_ENV,
   browserTest,
   CI_BROWSER_MAX_WORKERS,
   defaultBrowserMaxWorkers,
+  resolveBrowserWsEndpoint,
   webgpuLaunchArgs,
   webgpuLaunchOptions,
 } from './index.ts';
@@ -125,5 +127,53 @@ describe('browserTest', () => {
       (p) => (p as { test?: { name?: string } }).test?.name,
     );
     expect(names).toEqual(['node']);
+  });
+
+  it('validates ARCWARD_BROWSER_WS_ENDPOINT, wires connectOptions, and isolates Vite cacheDirs', () => {
+    expect(resolveBrowserWsEndpoint({})).toBeUndefined();
+    expect(resolveBrowserWsEndpoint({ [BROWSER_WS_ENDPOINT_ENV]: '   ' })).toBeUndefined();
+    expect(
+      resolveBrowserWsEndpoint({ [BROWSER_WS_ENDPOINT_ENV]: 'http://127.0.0.1:9222' }),
+    ).toBeUndefined();
+    expect(
+      resolveBrowserWsEndpoint(
+        Object.create({ [BROWSER_WS_ENDPOINT_ENV]: 'ws://127.0.0.1:9222/proto' }),
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveBrowserWsEndpoint({ [BROWSER_WS_ENDPOINT_ENV]: '  ws://127.0.0.1:9222/abc  ' }),
+    ).toBe('ws://127.0.0.1:9222/abc');
+    expect(
+      resolveBrowserWsEndpoint({ [BROWSER_WS_ENDPOINT_ENV]: 'wss://127.0.0.1:9222/secure' }),
+    ).toBe('wss://127.0.0.1:9222/secure');
+
+    vi.stubEnv(BROWSER_WS_ENDPOINT_ENV, 'ws://127.0.0.1:43210/shared');
+    const isolatedCfg = browserTest();
+    const copyCfg = browserTest({ isolated: false });
+    const customCacheCfg = browserTest({ cacheDir: 'node_modules/.vite-custom' });
+
+    expect(isolatedCfg.cacheDir).toBe('node_modules/.vite-vitest-isolated');
+    expect(copyCfg.cacheDir).toBe('node_modules/.vite-vitest-copy');
+    expect(customCacheCfg.cacheDir).toBe('node_modules/.vite-custom');
+    expect(isolatedCfg.optimizeDeps?.holdUntilCrawlEnd).toBe(false);
+
+    const browserProject = (isolatedCfg.test?.projects ?? [])[1] as {
+      test?: {
+        browser?: {
+          provider?: { options?: { connectOptions?: { wsEndpoint?: string } } };
+        };
+      };
+    };
+    expect(browserProject.test?.browser?.provider?.options?.connectOptions).toEqual({
+      wsEndpoint: 'ws://127.0.0.1:43210/shared',
+    });
+
+    // nodeIsolate defaults to true (safe default) and supports explicit opt-in to false.
+    const defaultNode = (isolatedCfg.test?.projects ?? [])[0] as { test?: { isolate?: boolean } };
+    expect(defaultNode.test?.isolate).toBe(true);
+    const fastNode = (browserTest({ nodeIsolate: false }).test?.projects ?? [])[0] as {
+      test?: { isolate?: boolean };
+    };
+    expect(fastNode.test?.isolate).toBe(false);
   });
 });

@@ -33,7 +33,8 @@ interface Env {
 }
 
 let app: App | undefined;
-afterEach(() => {
+afterEach(async () => {
+  await app?.stopAsync?.();
   app?.stop();
   app = undefined;
   document.body.replaceChildren();
@@ -175,7 +176,7 @@ describe('startApp', () => {
   }
 
   it('shows an error for a bad address and falls back to a random ring', async () => {
-    const e = env();
+    const e = env(makeProtocolWorkers());
     let n = 0;
     const a = boot(e, '/r/amber-hollow/not-a-sector', '', {
       random: () => (n++ * 0.37) % 1,
@@ -197,7 +198,7 @@ describe('startApp', () => {
   });
 
   it('opens / on a random small ring without an error', async () => {
-    const e = env();
+    const e = env(makeProtocolWorkers());
     const a = boot(e, '/', '', { genWorkers: 1, quality: 'low' });
     expect(e.message.hidden).toBe(true);
     expect(await a.started).toBe(true);
