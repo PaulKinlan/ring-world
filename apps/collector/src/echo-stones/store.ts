@@ -651,33 +651,35 @@ export async function reportEchoStone(
 
   const duplicate = Number(insertRes.meta?.changes ?? 0) === 0;
 
-  const countRow = await db
-    .prepare('SELECT COUNT(*) AS cnt FROM echo_stone_reports WHERE ring_key = ? AND object_id = ?')
-    .bind(ringKey, objectId)
-    .first<{ cnt: number }>();
-  const reportCount = Number(countRow?.cnt ?? 0);
-  const shouldHide = reportCount >= ECHO_STONE_GLOBAL_HIDE_REPORTS ? 1 : 0;
-
-  await db
+  // Atomically recompute report_count & auto-hide threshold in a single SQL statement
+  // so concurrent reports can never overwrite report_count downward with a stale read.
+  const updated = await db
     .prepare(
       `UPDATE echo_stones
-          SET report_count = ?,
-              hidden = CASE WHEN ? = 1 THEN 1 ELSE hidden END
-        WHERE ring_key = ? AND object_id = ?`,
+          SET report_count = (
+                SELECT COUNT(*)
+                  FROM echo_stone_reports
+                 WHERE ring_key = ?1 AND object_id = ?2
+              ),
+              hidden = CASE
+                WHEN (
+                  SELECT COUNT(*)
+                    FROM echo_stone_reports
+                   WHERE ring_key = ?1 AND object_id = ?2
+                ) >= ?3 THEN 1
+                ELSE hidden
+              END
+        WHERE ring_key = ?1 AND object_id = ?2
+       RETURNING hidden, report_count`,
     )
-    .bind(reportCount, shouldHide, ringKey, objectId)
-    .run();
-
-  const updated = await db
-    .prepare('SELECT hidden FROM echo_stones WHERE ring_key = ? AND object_id = ?')
-    .bind(ringKey, objectId)
-    .first<{ hidden: number }>();
+    .bind(ringKey, objectId, ECHO_STONE_GLOBAL_HIDE_REPORTS)
+    .first<{ hidden: number; report_count: number }>();
 
   return {
     ok: true,
     reported: true,
     duplicate,
-    reportCount,
+    reportCount: Number(updated?.report_count ?? existing.report_count),
     hiddenForReporter: true,
     hiddenGlobally: Number(updated?.hidden ?? existing.hidden) === 1,
   };

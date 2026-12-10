@@ -394,8 +394,8 @@ describe('world-lab panel', () => {
     expect(showcaseEmpty.hidden).toBe(true);
     expect(showcaseCount.textContent).toBe(`${totalShowcases} showcases`);
 
-    // #3053 / #3088 HUD-yield bounding-box check on 1440x900: open button clears top-center pills,
-    // and open dialog respects max-height shrinkage when active captions + toast are present.
+    // Open button clears top-center pills, and top-layer dialog stays full calc(100dvh - 36px) height
+    // without shrinking by 328px when captions + toast are present.
     const oneillPill = document.createElement('div');
     oneillPill.className = 'aw-oneill-pill';
     oneillPill.style.cssText =
@@ -418,7 +418,9 @@ describe('world-lab panel', () => {
       openRect.top < pillRect.bottom &&
       openRect.bottom > pillRect.top;
     expect(overlapsPill).toBe(false);
-    expect(dialog.getBoundingClientRect().height).toBeLessThanOrEqual(900 - 320);
+    const dialogHeight = dialog.getBoundingClientRect().height;
+    expect(dialogHeight).toBeLessThanOrEqual(900 - 35);
+    expect(dialogHeight).toBeGreaterThanOrEqual(840);
     oneillPill.remove();
     captions.remove();
     toast.remove();
@@ -645,5 +647,58 @@ describe('world-lab panel', () => {
     expect(el.hidden).toBe(true);
     expect(el.childElementCount).toBe(0);
     expect(document.getElementById(WORLD_LAB_STYLE_ID)).toBeNull();
+  });
+
+  it('keeps dialog.aw-worldlab-dialog full calc(100dvh - 36px) height at 844x390 landscape even with captions, toast, and banners', async () => {
+    await page.viewport(844, 390);
+    const extras: HTMLElement[] = [];
+    const { panel, root, ui } = mountFake();
+    try {
+      const toastEl = root.querySelector<HTMLElement>('.aw-toast');
+      if (toastEl) {
+        toastEl.textContent = 'Preset loaded';
+        toastEl.classList.add('aw-show');
+      }
+      const captions = root.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+      if (captions) {
+        captions.hidden = false;
+        for (const text of ['Arch horizon chord', 'Canopy breeze']) {
+          const pill = document.createElement('div');
+          pill.className = 'aw-cap-pill';
+          pill.textContent = text;
+          captions.append(pill);
+          extras.push(pill);
+        }
+      }
+      for (const cls of ['aw-oneill-pill', 'aw-first-light']) {
+        const extra = document.createElement('div');
+        extra.className = cls;
+        document.body.append(extra);
+        extras.push(extra);
+      }
+
+      document.dispatchEvent(
+        new CustomEvent<WorldLabDetail>(WORLD_LAB_EVENT, {
+          detail: {
+            active: true,
+            open: true,
+            currentHref: 'https://arcward.app/w/brightwater?flags=world-lab',
+            selection: { preset: 'open-ring', ends: 'rim', bands: 1, generator: 'ring-v1' },
+          },
+        }),
+      );
+
+      const dialog = panel('world-lab').querySelector<HTMLDialogElement>(
+        'dialog.aw-worldlab-dialog',
+      );
+      expect(dialog?.open).toBe(true);
+      expect(getComputedStyle(dialog as Element).maxHeight).toBe('354px');
+      const rect = dialog?.getBoundingClientRect();
+      expect(Math.round(rect?.height ?? 0)).toBeGreaterThanOrEqual(340);
+    } finally {
+      ui.destroy();
+      for (const extra of extras) extra.remove();
+      await page.viewport(1280, 720);
+    }
   });
 });

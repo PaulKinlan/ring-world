@@ -173,6 +173,63 @@ function rowToOpRecord(row: OpDbRow): SharedEditOpRecord {
   };
 }
 
+function rowToSnapshotRecord(row: SnapshotDbRow): SharedChunkSnapshotRecord {
+  return {
+    ringKey: row.ring_key,
+    chunk: { chunkX: row.chunk_x, chunkY: row.chunk_y, chunkZ: row.chunk_z },
+    upToSeq: row.up_to_seq,
+    opCount: row.op_count,
+    snapshotHash: row.snapshot_hash,
+    r2Key: row.r2_key,
+    updatedAt: row.updated_at,
+    payload: decodeJsonObj(row.payload_json) as SharedChunkSnapshotRecord['payload'],
+  };
+}
+
+/**
+ * Computes active chunk op count and whether uncompacted delta ops since the latest snapshot
+ * cross `threshold` (avoids re-compacting on every single op past `#256`).
+ */
+async function readChunkCompactionState(
+  db: D1Database,
+  ringKey: string,
+  chunk: SharedEditChunkCoord,
+  threshold: number,
+  fallbackCount: number,
+): Promise<{ readonly chunkOpCount: number; readonly needsCompaction: boolean }> {
+  const countRow = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM shared_edit_ops
+       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4 AND hidden = 0`,
+    )
+    .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
+    .first<{ cnt: number }>();
+  const chunkOpCount = countRow?.cnt ?? fallbackCount;
+
+  const snapHeader = await db
+    .prepare(
+      `SELECT up_to_seq FROM shared_chunk_snapshots
+       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4`,
+    )
+    .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
+    .first<{ up_to_seq: number }>();
+
+  if (!snapHeader) {
+    return { chunkOpCount, needsCompaction: chunkOpCount > threshold };
+  }
+
+  const deltaRow = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM shared_edit_ops
+       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4
+         AND hidden = 0 AND seq > ?5`,
+    )
+    .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ, snapHeader.up_to_seq)
+    .first<{ cnt: number }>();
+  const uncompactedCount = deltaRow?.cnt ?? 0;
+  return { chunkOpCount, needsCompaction: uncompactedCount > threshold };
+}
+
 /**
  * Validates, rate-limits, checks 35 m protected zones, deduplicates by `clientOpId`,
  * and persists one authoritative digging or building op into D1 `shared_edit_ops`.
@@ -239,21 +296,20 @@ export async function submitSharedEditOp(
         error: 'clientOpId already used with a different op payload',
       };
     }
-    const countRow = await db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM shared_edit_ops
-         WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4 AND hidden = 0`,
-      )
-      .bind(ringKey, existing.chunk_x, existing.chunk_y, existing.chunk_z)
-      .first<{ cnt: number }>();
-    const chunkOpCount = countRow?.cnt ?? 0;
     const threshold = opts.compactionThreshold ?? SHARED_EDIT_COMPACTION_THRESHOLD;
+    const { chunkOpCount, needsCompaction } = await readChunkCompactionState(
+      db,
+      ringKey,
+      { chunkX: existing.chunk_x, chunkY: existing.chunk_y, chunkZ: existing.chunk_z },
+      threshold,
+      0,
+    );
     return {
       ok: true,
       duplicate: true,
       seq: existing.seq,
       chunkOpCount,
-      needsCompaction: chunkOpCount > threshold,
+      needsCompaction,
       op: rowToOpRecord(existing),
     };
   }
@@ -338,22 +394,21 @@ export async function submitSharedEditOp(
     .first<{ seq: number }>();
 
   const seq = inserted?.seq ?? 0;
-  const countRow = await db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM shared_edit_ops
-       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4 AND hidden = 0`,
-    )
-    .bind(ringKey, op.chunk.chunkX, op.chunk.chunkY, op.chunk.chunkZ)
-    .first<{ cnt: number }>();
-  const chunkOpCount = countRow?.cnt ?? 1;
   const threshold = opts.compactionThreshold ?? SHARED_EDIT_COMPACTION_THRESHOLD;
+  const { chunkOpCount, needsCompaction } = await readChunkCompactionState(
+    db,
+    ringKey,
+    op.chunk,
+    threshold,
+    1,
+  );
 
   return {
     ok: true,
     duplicate: false,
     seq,
     chunkOpCount,
-    needsCompaction: chunkOpCount > threshold,
+    needsCompaction,
     op: {
       seq,
       ringKey,
@@ -437,7 +492,7 @@ export async function compactChunkSnapshot(
   const snapshotHash = fnv1aHex(`${ringKey}:${upToSeq}:${rows.length}:${payloadJson}`);
   const r2Key = opts.r2Key ?? null;
 
-  await db
+  const upsertRes = await db
     .prepare(
       `INSERT INTO shared_chunk_snapshots (
          ring_key, chunk_x, chunk_y, chunk_z, up_to_seq, op_count,
@@ -449,7 +504,8 @@ export async function compactChunkSnapshot(
          snapshot_hash = excluded.snapshot_hash,
          r2_key = excluded.r2_key,
          payload_json = excluded.payload_json,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at
+       WHERE excluded.up_to_seq >= shared_chunk_snapshots.up_to_seq`,
     )
     .bind(
       ringKey,
@@ -464,6 +520,19 @@ export async function compactChunkSnapshot(
       nowMs,
     )
     .run();
+
+  if (Number(upsertRes.meta?.changes ?? 1) === 0) {
+    const winningRow = await db
+      .prepare(
+        `SELECT ring_key, chunk_x, chunk_y, chunk_z, up_to_seq, op_count,
+                snapshot_hash, r2_key, payload_json, updated_at
+         FROM shared_chunk_snapshots
+         WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4`,
+      )
+      .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
+      .first<SnapshotDbRow>();
+    if (winningRow) return rowToSnapshotRecord(winningRow);
+  }
 
   return {
     ringKey,
@@ -516,16 +585,7 @@ export async function queryChunkEdits(
       .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
       .first<SnapshotDbRow>();
     if (snapRow) {
-      snapshot = {
-        ringKey: snapRow.ring_key,
-        chunk: { chunkX: snapRow.chunk_x, chunkY: snapRow.chunk_y, chunkZ: snapRow.chunk_z },
-        upToSeq: snapRow.up_to_seq,
-        opCount: snapRow.op_count,
-        snapshotHash: snapRow.snapshot_hash,
-        r2Key: snapRow.r2_key,
-        updatedAt: snapRow.updated_at,
-        payload: decodeJsonObj(snapRow.payload_json) as SharedChunkSnapshotRecord['payload'],
-      };
+      snapshot = rowToSnapshotRecord(snapRow);
       effectiveSince = Math.max(effectiveSince, snapRow.up_to_seq);
     }
   }
