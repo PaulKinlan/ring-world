@@ -4,15 +4,22 @@ import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachEcologyHud, ECOLOGY_HUD_EVENT, type EcologyHudSnapshot } from './boot.ts';
+import {
+  attachEcologyHud,
+  ECOLOGY_HUD_CSS,
+  ECOLOGY_HUD_EVENT,
+  type EcologyHudSnapshot,
+} from './boot.ts';
 import {
   classifyEcologyOptionBStrip,
   ECOLOGY_GENERATOR_FLAVORS,
   formatMigrationBearing,
+  hasCuratedEcologyGenerator,
   isOneillOptionBEcologyWindow,
   listEcologyFlavorGeneratorIds,
   optionBEcologyBandPairs,
   resolveEcologyMigrationFlavor,
+  resolveEcologyOptionBPairCount,
 } from './migration-bridge.ts';
 import type { EcologyPortPayload } from './render-bridge.ts';
 
@@ -343,5 +350,60 @@ describe('M3 Live Seasonal Migration Corridors & Option B Ecology Bridge (apps/w
     expect(glassSnap?.stripKind).toBe('window');
     expect(glassSnap?.onOptionBGlass).toBe(true);
     ctrl.stop();
+  });
+
+  it('v4: honors explicit Option A bands<=1 & open rings on oneill-banded-v1, case-insensitive/NaN bands, Object.hasOwn prototype safety & mobile/caption CSS', () => {
+    const baseBanded = makeOptionBSpec(6);
+
+    // Explicit Option A (bands: 1 or 0) on oneill-banded-v1 must return 0 (never falsely trigger Option B).
+    expect(resolveEcologyOptionBPairCount({ ...baseBanded, bands: 1 })).toBe(0);
+    expect(resolveEcologyOptionBPairCount({ ...baseBanded, bands: 0 })).toBe(0);
+    expect(optionBEcologyBandPairs({ ...baseBanded, bands: 1 })).toBe(0);
+    expect(
+      classifyEcologyOptionBStrip({ ...baseBanded, bands: 1 }, { ts0: 80, s: 0 }).isOptionB,
+    ).toBe(false);
+
+    // Open ring (ends !== 'caps') with oneill-banded-v1 must return 0.
+    expect(
+      resolveEcologyOptionBPairCount({
+        ends: 'rim',
+        bands: undefined,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+
+    // Non-finite bands + trimmed uppercase oneill-banded-v1 on ends === 'caps' defaults to 3 pairs (3L+3W).
+    expect(
+      resolveEcologyOptionBPairCount({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+
+    // Case-insensitive curated generator lookup + Object.hasOwn prototype safety.
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedEcologyGenerator(protoKey)).toBe(false);
+    }
+    expect(hasCuratedEcologyGenerator(' REDWOOD-CALDERAS-V1 ')).toBe(true);
+    expect(
+      resolveEcologyMigrationFlavor({ ends: 'rim', bands: 0, generator: ' REDWOOD-CALDERAS-V1 ' })
+        .generatorId,
+    ).toBe('redwood-calderas-v1');
+    expect(
+      resolveEcologyMigrationFlavor({
+        ends: 'rim',
+        bands: 0,
+        generator: 'BIOLUMINESCENT-FJORDS-V1',
+      }).biomeLabel,
+    ).toBe('Bioluminescent Fjords');
+
+    // v4 CSS contracts: caption/toast standalone yields, mobile clamp, reduced-motion, zero !important.
+    expect(ECOLOGY_HUD_CSS).not.toContain('!important');
+    expect(ECOLOGY_HUD_CSS).toContain('box-sizing: border-box;');
+    expect(ECOLOGY_HUD_CSS).toContain('.aw-p-audio-captions:not([hidden]):not(:empty)');
+    expect(ECOLOGY_HUD_CSS).toContain('.aw-toast.aw-show');
+    expect(ECOLOGY_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(ECOLOGY_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
   });
 });
