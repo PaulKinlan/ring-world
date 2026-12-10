@@ -9,6 +9,19 @@ const WS_TWO_PI: f32 = 6.283185307179586;
 const WS_HARD_EXCLUSION_R: f32 = 0.42;
 const WS_FINE_COUNT: u32 = 64u;
 const WS_TOTAL_COUNT: u32 = 96u;
+const WS_MAX_HDR: f32 = 2.6;
+
+// Metal 3 -ffast-math-safe hue-preserving HDR cap using ordered comparisons (no self-equality).
+fn clampWarpStreaksHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, min(rgb.r, 65504.0), rgb.r >= 0.0),
+    select(0.0, min(rgb.g, 65504.0), rgb.g >= 0.0),
+    select(0.0, min(rgb.b, 65504.0), rgb.b >= 0.0),
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, maxHdr / max(peak, 1e-5), peak > maxHdr);
+  return safe * scale;
+}
 
 struct WarpStreaksUniforms {
   // x: intensity, y: overdriveMix, z: animPhase, w: aspect
@@ -47,7 +60,8 @@ fn vsWarpStreaks(
   out.uv = wsvec2(0.0, 0.0);
   out.colorGain = wsvec3(0.0, 0.0, 0.0);
 
-  let intensity = ws.params0.x;
+  let rawIntensity = ws.params0.x;
+  let intensity = select(0.0, min(rawIntensity, 4.0), rawIntensity >= 0.0);
   if (intensity <= 0.005 || iid >= WS_TOTAL_COUNT) {
     return out;
   }
@@ -101,25 +115,31 @@ fn vsWarpStreaks(
   let layerGain = select(0.72 + 0.40 * h0, (0.35 + 1.05 * overdrive) * (0.85 + 0.35 * h0), isOverdriveStar);
   let totalGain = intensity * perim * cycleEnv * layerGain;
 
-  let starTint = vec3<f32>(ws.focus.z, ws.focus.w, ws.tint.x);
+  let starTint = vec3<f32>(
+    select(1.0, clamp(ws.focus.z, 0.0, 4.0), ws.focus.z >= 0.0),
+    select(0.96, clamp(ws.focus.w, 0.0, 4.0), ws.focus.w >= 0.0),
+    select(0.92, clamp(ws.tint.x, 0.0, 4.0), ws.tint.x >= 0.0),
+  );
   let cyanCol = vec3<f32>(0.26, 0.92, 1.00);
   let whiteCore = vec3<f32>(0.90, 0.97, 1.00) * mix(vec3<f32>(1.0), starTint, 0.22);
   let amberCol = vec3<f32>(1.00, 0.72, 0.26);
 
   let fineCol = mix(cyanCol, amberCol, overdrive * (0.45 * h0));
   let starCol = mix(mix(cyanCol, amberCol, (0.35 + 0.55 * h2) * overdrive), whiteCore, 0.45);
-  let col = select(fineCol, starCol, isOverdriveStar) * totalGain;
+  let col = clampWarpStreaksHdr(select(fineCol, starCol, isOverdriveStar) * totalGain, WS_MAX_HDR);
   out.colorGain = wsvec3(col);
   return out;
 }
 
 @fragment
 fn fsWarpStreaks(in: VOut) -> @location(0) vec4<f32> {
-  let cross = abs(f32(in.uv.x));
-  let along = clamp(f32(in.uv.y), 0.0, 1.0);
+  let rawCross = abs(f32(in.uv.x));
+  let cross = select(1.0, min(rawCross, 2.0), rawCross >= 0.0);
+  let rawAlong = f32(in.uv.y);
+  let along = select(0.0, clamp(rawAlong, 0.0, 1.0), rawAlong >= 0.0);
   let core = wsf16(1.0 - smoothstep(0.0, 0.42, cross));
   let halo = wsf16(1.0 - smoothstep(0.0, 1.0, cross));
   let taper = wsf16(smoothstep(0.0, 0.24, along) * (1.0 - smoothstep(0.76, 1.0, along)));
   let profile = (core * core * wsf16(1.30) + halo * wsf16(0.35)) * taper;
-  return vec4<f32>(vec3<f32>(in.colorGain * profile), 0.0);
+  return vec4<f32>(clampWarpStreaksHdr(vec3<f32>(in.colorGain * profile), WS_MAX_HDR), 0.0);
 }
