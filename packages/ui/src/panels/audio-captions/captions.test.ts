@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   AUDIO_SOUNDSCAPE_CUE_EVENT,
+  CAPTION_BUILDING_ENCLOSURE_EVENT,
+  CAPTION_CRAFT_ENVELOPE_EVENT,
+  CAPTION_GEAR_BEACON_EVENT,
+  CAPTION_TRANSIT_RELAY_EVENT,
+  CAPTION_TRANSITION_COOLDOWN_MS,
   CAPTION_TTL_MS,
+  createCrossFeatureCaptionTracker,
   directionIndicator,
+  evaluateCrossFeatureCaption,
   MAX_CAPTIONS,
   pruneCaptions,
+  resetCrossFeatureCaptionTracker,
   upsertCaption,
 } from './captions.ts';
+import { AUDIO_CAPTIONS_CSS } from './panel.ts';
 
 describe('audio-captions state and direction formatting', () => {
   it('exposes the custom event contract and distinct directional indicators', () => {
@@ -81,5 +90,136 @@ describe('audio-captions state and direction formatting', () => {
         Number.NaN,
       )[0]?.direction,
     ).toBe('center');
+  });
+
+  it('emits rate-limited transition-only M4/M5/M6 cross-feature captions and resets cleanly on ring swap', () => {
+    const tracker = createCrossFeatureCaptionTracker();
+
+    // 1. M5 shelter hearth transition fires once, ignores steady polls, and respects cooldown on re-entry.
+    const hearth1 = evaluateCrossFeatureCaption(
+      tracker,
+      CAPTION_BUILDING_ENCLOSURE_EVENT,
+      { enclosure: 0.85, hearthWarmth: 0.9, dominantMaterial: 'timber' },
+      1_000,
+    );
+    expect(hearth1?.kind).toBe('shelter-hearth');
+    expect(hearth1?.label).toBe('Shelter hearth crackling — exterior wind muffled');
+    // Steady poll inside shelter emits nothing.
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_BUILDING_ENCLOSURE_EVENT,
+        { enclosure: 0.85, hearthWarmth: 0.9 },
+        2_000,
+      ),
+    ).toBeNull();
+    // Exiting and re-entering within cooldown emits nothing; after cooldown fires again.
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_BUILDING_ENCLOSURE_EVENT,
+        { enclosure: 0, hearthWarmth: 0 },
+        3_000,
+      ),
+    ).toBeNull();
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_BUILDING_ENCLOSURE_EVENT,
+        { enclosure: 0.8, hearthWarmth: 0.8 },
+        4_000,
+      ),
+    ).toBeNull();
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_BUILDING_ENCLOSURE_EVENT,
+        { enclosure: 0, hearthWarmth: 0 },
+        4_500,
+      ),
+    ).toBeNull();
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_BUILDING_ENCLOSURE_EVENT,
+        { enclosure: 0.8, hearthWarmth: 0.8 },
+        1_000 + CAPTION_TRANSITION_COOLDOWN_MS + 50,
+      )?.kind,
+    ).toBe('shelter-hearth');
+
+    // 2. M5 beacon deployed & M4/M5 transit relay online transitions.
+    expect(
+      evaluateCrossFeatureCaption(tracker, CAPTION_GEAR_BEACON_EVENT, { active: true }, 10_000)
+        ?.label,
+    ).toBe('Shelter beacon pulsing');
+    expect(
+      evaluateCrossFeatureCaption(tracker, CAPTION_GEAR_BEACON_EVENT, { active: true }, 11_000),
+    ).toBeNull();
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_TRANSIT_RELAY_EVENT,
+        { stage: 'salvaged', stationId: 'hub-a' },
+        12_000,
+      ),
+    ).toBeNull();
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_TRANSIT_RELAY_EVENT,
+        { stage: 'online', stationId: 'hub-a' },
+        12_500,
+      )?.label,
+    ).toBe('Transit relay chime online');
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_TRANSIT_RELAY_EVENT,
+        { stage: 'online', stationId: 'hub-a' },
+        25_000,
+      ),
+    ).toBeNull();
+
+    // 3. M6 craft orbital vacuum boundary transition + ring-change reset.
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_CRAFT_ENVELOPE_EVENT,
+        { aeroAuthority: 0.8, rcsAuthority: 0.2, orbitalHandoffReady: false },
+        30_000,
+      ),
+    ).toBeNull();
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_CRAFT_ENVELOPE_EVENT,
+        { aeroAuthority: 0.02, rcsAuthority: 0.98, orbitalHandoffReady: true },
+        31_000,
+      )?.label,
+    ).toBe('Vacuum boundary reached — exterior silent');
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_CRAFT_ENVELOPE_EVENT,
+        { aeroAuthority: 0, rcsAuthority: 1, orbitalHandoffReady: true },
+        40_000,
+      ),
+    ).toBeNull();
+
+    resetCrossFeatureCaptionTracker(tracker);
+    expect(
+      evaluateCrossFeatureCaption(
+        tracker,
+        CAPTION_TRANSIT_RELAY_EVENT,
+        { stage: 'online', stationId: 'hub-a' },
+        50_000,
+      )?.label,
+    ).toBe('Transit relay chime online');
+
+    // 4. Forced-colors ButtonFace/ButtonText & Highlight focus-visible parity + Clean View rules.
+    expect(AUDIO_CAPTIONS_CSS).toContain('background: ButtonFace;');
+    expect(AUDIO_CAPTIONS_CSS).toContain('color: ButtonText;');
+    expect(AUDIO_CAPTIONS_CSS).toContain('.aw-cap-toggle:focus-visible');
+    expect(AUDIO_CAPTIONS_CSS).toContain('body.aw-clean .aw-panel.aw-p-audio-captions');
   });
 });
