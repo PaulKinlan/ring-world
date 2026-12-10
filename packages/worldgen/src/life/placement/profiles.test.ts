@@ -6,6 +6,8 @@ import {
   PLANT_FIELD,
   PLANT_INSTANCE_FLOATS,
   PLANT_TILE_LEVEL,
+  type RingPos,
+  type RingSpec,
   TILE_BASE_M,
   tilesAround,
 } from '@arcward/core';
@@ -24,9 +26,11 @@ import {
   isPlantPosInOneillOptionBWindow,
   isPlantTileEntirelyInOptionBWindow,
   listGeneratorCanopyProfiles,
+  MAX_PLANT_OPTION_B_PAIRS,
   PLANT_ONEILL_SEAM_MARGIN_PHASE,
   resolveGeneratorCanopyProfileForSpec,
   resolvePlantOptionBBandPairs,
+  wrapPlantAbsS,
 } from './profiles.ts';
 
 describe("O'Neill Option B flora glass-strip & seam-margin exclusion", () => {
@@ -392,5 +396,44 @@ describe('tailored non-ring-v1 generator canopy & biome-flora profiles', () => {
       `[worldgen-life-profiles] optionB(4096)=${checkM.normalisedMs.toFixed(4)}ms (factor=${checkM.runnerFactor.toFixed(2)}), glassTileSkip=${perTileMs.toFixed(5)}ms/tile`,
     );
     expect(perTileMs).toBeLessThan(0.5);
+  });
+
+  it('blocks prototype-key leaks, guards non-finite bandPairs, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    for (const bad of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      expect(getGeneratorCanopyProfile(bad)).toBeNull();
+    }
+    expect(getGeneratorCanopyProfile('  REDWOOD-CALDERAS-V1  ')?.id).toBe('redwood-calderas-v1');
+    expect(resolveGeneratorCanopyProfileForSpec([] as unknown as RingSpec)).toBeNull();
+
+    expect(MAX_PLANT_OPTION_B_PAIRS).toBe(12);
+    expect(resolvePlantOptionBBandPairs({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_PLANT_OPTION_B_PAIRS,
+    );
+    expect(resolvePlantOptionBBandPairs({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(
+      3,
+    );
+    expect(resolvePlantOptionBBandPairs([] as unknown as RingSpec)).toBe(0);
+    expect(isOptionBPhaseInWindow(0.75, Number.NaN)).toBe(false);
+    expect(isOptionBPhaseInWindow(0.75, Number.POSITIVE_INFINITY)).toBe(false);
+
+    const spec = ringSpecFromName('optb-extreme-ts0', cylinderPresets.islandThreeBanded).spec;
+    const C = spec.circumferenceM;
+    const wrapped = wrapPlantAbsS(1e305, 8, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(Object.is(wrapPlantAbsS(0, -0, C), 0)).toBe(true);
+    // Land center at extreme ts0 must NOT falsely flag as window due to absS Infinity overflow!
+    expect(isPlantPosInOneillOptionBWindow(spec, { ts0: 1e305, s: C / 12 - wrapped + 8 })).toBe(
+      false,
+    );
+    // Window center at extreme ts0 must accurately flag as window.
+    expect(
+      isPlantPosInOneillOptionBWindow(spec, { ts0: 1e305, s: (3 * C) / 12 - wrapped + 8 }),
+    ).toBe(true);
+    expect(isPlantPosInOneillOptionBWindow([] as unknown as RingSpec, { ts0: 0, s: 0 })).toBe(
+      false,
+    );
+    expect(isPlantPosInOneillOptionBWindow(spec, [] as unknown as RingPos)).toBe(false);
   });
 });

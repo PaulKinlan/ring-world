@@ -2,7 +2,7 @@
 // ecology profiles for `packages/worldgen/src/ecology/` (M3 Living Ring Ecosystem, design 12).
 // Pure @arcward/core arithmetic (zero host Math.sin/cos/atan2/sqrt), zero per-call allocations
 // on hot paths, and 100% neutral passthrough on canonical open `'ring-v1'`.
-import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { Habitat } from '../life/tree-of-life/index.ts';
 
 /**
@@ -10,6 +10,9 @@ import type { Habitat } from '../life/tree-of-life/index.ts';
  * (`0.015` = 1.5% of circumference, matching structural mullion transitions).
  */
 export const ONEILL_ECOLOGY_WINDOW_MARGIN_FRAC = 0.015;
+
+/** Maximum alternating O'Neill Option B land/window pair count honored by ecology profiles. */
+export const MAX_ECOLOGY_OPTION_B_PAIRS = 12;
 
 /** Per-generator ecological productivity, migration vigor, seasonality, and habitat profile. */
 export interface GeneratorEcologyProfile {
@@ -223,14 +226,47 @@ const GENERATOR_ECOLOGY_PROFILES: Readonly<Record<string, GeneratorEcologyProfil
 export function oneillEcologyBandPairCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const rawBands = spec.bands;
   if (rawBands === undefined) {
-    return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+    return typeof spec.generator === 'string' &&
+      spec.generator.trim().toLowerCase() === 'oneill-banded-v1'
+      ? 3
+      : 0;
   }
-  if (!Number.isFinite(rawBands) || rawBands < 2) return 0;
+  if (typeof rawBands !== 'number' || !Number.isFinite(rawBands) || rawBands < 2) return 0;
   const b = Math.floor(rawBands);
-  return b % 2 === 0 ? b / 2 : b;
+  const pairs = b % 2 === 0 ? b / 2 : b;
+  return Math.min(MAX_ECOLOGY_OPTION_B_PAIRS, Math.max(1, pairs));
+}
+
+/**
+ * Overflow-safe wrap of `(ts0, s)` into `[0, circumferenceM)` using `TILE_BASE_M`, staying finite
+ * at extreme `ts0 = 1e305` and normalizing `-0 -> 0`.
+ */
+export function wrapEcologyAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  let wrapped: number;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    wrapped = floorMod(ts0 * TILE_BASE_M + s, circumferenceM);
+  } else {
+    const tilesPerRing = circumferenceM / TILE_BASE_M;
+    const tsPart =
+      Number.isInteger(tilesPerRing) && tilesPerRing > 0
+        ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+        : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+    const sPart = floorMod(s, circumferenceM);
+    wrapped = floorMod(tsPart + sPart, circumferenceM);
+  }
+  if (!Number.isFinite(wrapped) || wrapped === 0) return 0;
+  return wrapped;
 }
 
 /**
@@ -246,7 +282,9 @@ export function isOneillOptionBWindowAtS(
   if (pairs <= 0 || !spec) return false;
   const c = spec.circumferenceM;
   if (!Number.isFinite(c) || c <= 0 || !Number.isFinite(sM)) return false;
-  const sNorm = floorMod(sM / c, 1);
+  const rawNorm = sM / c;
+  const sNorm = Number.isFinite(rawNorm) ? floorMod(rawNorm, 1) : floorMod(sM, c) / c;
+  if (!Number.isFinite(sNorm)) return false;
   const m = Number.isFinite(marginFrac) && marginFrac > 0 ? Math.min(0.2, marginFrac) : 0;
   const check = (u: number): boolean => floorMod(floorMod(u, 1) * pairs, 1) >= 0.5;
   return check(sNorm) || check(sNorm - m) || check(sNorm + m);
@@ -254,34 +292,49 @@ export function isOneillOptionBWindowAtS(
 
 /**
  * Multi-tile precision helper returning `true` when `RingPos` sits inside an O'Neill Option B
- * structural glass window bay (or mullion margin) using exact `absS(pos)` + `floorMod`.
+ * structural glass window bay (or mullion margin) using overflow-safe `wrapEcologyAbsS`.
  */
 export function isEcologyPosInOneillWindow(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
   pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   marginFrac = ONEILL_ECOLOGY_WINDOW_MARGIN_FRAC,
 ): boolean {
-  if (!spec || !pos) return false;
-  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
-  return isOneillOptionBWindowAtS(spec, absS(pos as RingPos), marginFrac);
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos)
+  ) {
+    return false;
+  }
+  const c = spec.circumferenceM;
+  if (!Number.isFinite(c) || c <= 0 || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    return false;
+  }
+  return isOneillOptionBWindowAtS(spec, wrapEcologyAbsS(pos.ts0, pos.s, c), marginFrac);
 }
 
-/** Resolves the tailored `GeneratorEcologyProfile` for a generator ID (neutral fallback for unknown slugs). */
+/** Resolves the tailored `GeneratorEcologyProfile` for a generator ID (prototype-safe, neutral fallback). */
 export function resolveGeneratorEcologyProfile(
   generatorId: string | null | undefined,
 ): GeneratorEcologyProfile {
   if (typeof generatorId !== 'string') return NEUTRAL_ECOLOGY_PROFILE;
   const key = generatorId.trim();
   if (key.length === 0) return NEUTRAL_ECOLOGY_PROFILE;
-  const found = GENERATOR_ECOLOGY_PROFILES[key];
-  if (found) return found;
-  return {
+  const lower = key.toLowerCase();
+  if (Object.hasOwn(GENERATOR_ECOLOGY_PROFILES, lower)) {
+    const found = GENERATOR_ECOLOGY_PROFILES[lower];
+    if (found) return found;
+  }
+  return Object.freeze({
     generatorId: key,
     productivityScale: 1,
     migrationScale: 1,
     seasonalityScale: 1,
     preferredHabitat: 'land',
-  };
+  });
 }
 
 /**
@@ -291,13 +344,13 @@ export function resolveGeneratorEcologyProfile(
 export function resolveEcologyProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorEcologyProfile {
-  if (!spec) return NEUTRAL_ECOLOGY_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_ECOLOGY_PROFILE;
   if (typeof spec.generator === 'string' && spec.generator.trim().length > 0) {
     return resolveGeneratorEcologyProfile(spec.generator);
   }
   if (spec.ends === 'caps') {
     const rawBands = spec.bands;
-    const hasBands = rawBands !== undefined && Number.isFinite(rawBands) && rawBands >= 2;
+    const hasBands = typeof rawBands === 'number' && Number.isFinite(rawBands) && rawBands >= 2;
     return resolveGeneratorEcologyProfile(hasBands ? 'oneill-banded-v1' : 'oneill-habitat-v1');
   }
   return NEUTRAL_ECOLOGY_PROFILE;

@@ -1,7 +1,7 @@
 // Unit, O'Neill Option B 3L+3W glass/mullion exclusion (even/odd/defaulted + multi-tile absS),
 // 24+ generator fauna profiles, determinism, and @arcward/perfkit measureBudget tests for
 // `packages/worldgen/src/fauna/`.
-import { TILE_BASE_M } from '@arcward/core';
+import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -14,10 +14,12 @@ import {
   isFaunaPosInOneillWindow,
   isFaunaRingPosInOneillWindow,
   isOneillOptionBFaunaWindow,
+  MAX_FAUNA_OPTION_B_PAIRS,
   ONEILL_FAUNA_WINDOW_MARGIN_FRAC,
   oneillFaunaBandPairCount,
   resolveFaunaProfileForSpec,
   resolveGeneratorFaunaProfile,
+  wrapFaunaAbsS,
 } from './profiles.ts';
 
 describe('M3 Fauna O’Neill Option B 3L+3W exclusion & 24+ generator profiles', () => {
@@ -192,5 +194,41 @@ describe('M3 Fauna O’Neill Option B 3L+3W exclusion & 24+ generator profiles',
     );
     // Real budget: 0.5 ms / 4096 checks -> Rule-9 10x cap 5.0 ms.
     expect(m.normalisedMs).toBeLessThan(5.0);
+  });
+
+  it('blocks prototype-key leaks, caps Option B pairs, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    for (const bad of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      const prof = resolveGeneratorFaunaProfile(bad);
+      expect(typeof prof).toBe('object');
+      expect(prof.generatorId).toBe(bad);
+      expect(prof.landScale).toBe(1);
+    }
+
+    expect(resolveGeneratorFaunaProfile('  CORAL-ATOLL-V1  ').generatorId).toBe('coral-atoll-v1');
+    expect(resolveFaunaProfileForSpec([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    expect(MAX_FAUNA_OPTION_B_PAIRS).toBe(12);
+    expect(oneillFaunaBandPairCount({ ends: 'caps', bands: 1e12 })).toBe(MAX_FAUNA_OPTION_B_PAIRS);
+    expect(oneillFaunaBandPairCount({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(3);
+    expect(oneillFaunaBandPairCount([] as unknown as RingSpec)).toBe(0);
+
+    const spec = {
+      ...ringSpecFromName('fauna-extreme-ts0', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const C = spec.circumferenceM;
+    const wrapped = wrapFaunaAbsS(1e305, 12, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(Object.is(wrapFaunaAbsS(0, -0, C), 0)).toBe(true);
+    expect(isFaunaPosInOneillWindow(spec, 1e305, (3 * C) / 12 - wrapped + 12)).toBe(true);
+    expect(isFaunaRingPosInOneillWindow(spec, { ts0: 1e305, s: (3 * C) / 12 - wrapped + 12 })).toBe(
+      true,
+    );
+    expect(isFaunaPosInOneillWindow([] as unknown as RingSpec, 0, 0)).toBe(false);
+    expect(isFaunaRingPosInOneillWindow(spec, [] as unknown as RingPos)).toBe(false);
   });
 });

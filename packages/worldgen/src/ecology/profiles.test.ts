@@ -1,7 +1,7 @@
 // Unit, O'Neill Option B 3L+3W glass-bay exclusion (even/odd/defaulted + multi-tile absS),
 // 24+ generator ecology profiles, WASM vs pure-TS bit-exact parity, and @arcward/perfkit
 // measureBudget tests for `packages/worldgen/src/ecology/`.
-import { TILE_BASE_M } from '@arcward/core';
+import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -18,10 +18,13 @@ import {
 } from './migration.ts';
 import {
   isEcologyPosInOneillWindow,
+  isOneillOptionBWindowAtS,
+  MAX_ECOLOGY_OPTION_B_PAIRS,
   ONEILL_ECOLOGY_WINDOW_MARGIN_FRAC,
   oneillEcologyBandPairCount,
   resolveEcologyProfileForSpec,
   resolveGeneratorEcologyProfile,
+  wrapEcologyAbsS,
 } from './profiles.ts';
 
 describe('M3 Ecology O’Neill Option B 3L+3W exclusion & 24+ generator profiles', () => {
@@ -245,5 +248,47 @@ describe('M3 Ecology O’Neill Option B 3L+3W exclusion & 24+ generator profiles
     );
     // Real budget: 0.5 ms / 4096 checks -> Rule-9 10x cap 5.0 ms.
     expect(m.normalisedMs).toBeLessThan(5.0);
+  });
+
+  it('blocks prototype-key leaks, caps Option B pairs, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    for (const bad of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      const prof = resolveGeneratorEcologyProfile(bad);
+      expect(typeof prof).toBe('object');
+      expect(prof.generatorId).toBe(bad);
+      expect(prof.productivityScale).toBe(1);
+    }
+
+    expect(resolveGeneratorEcologyProfile('  MANGROVE-DELTAS-V1  ').generatorId).toBe(
+      'mangrove-deltas-v1',
+    );
+    expect(resolveEcologyProfileForSpec([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    expect(MAX_ECOLOGY_OPTION_B_PAIRS).toBe(12);
+    expect(oneillEcologyBandPairCount({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_ECOLOGY_OPTION_B_PAIRS,
+    );
+    expect(oneillEcologyBandPairCount({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(3);
+    expect(oneillEcologyBandPairCount([] as unknown as RingSpec)).toBe(0);
+
+    const spec = {
+      ...ringSpecFromName('eco-extreme-ts0', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const C = spec.circumferenceM;
+    const wrapped = wrapEcologyAbsS(1e305, 10, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(Object.is(wrapEcologyAbsS(0, -0, C), 0)).toBe(true);
+    expect(isEcologyPosInOneillWindow(spec, { ts0: 1e305, s: (3 * C) / 12 - wrapped + 10 })).toBe(
+      true,
+    );
+    expect(isEcologyPosInOneillWindow([] as unknown as RingSpec, { ts0: 0, s: 0 })).toBe(false);
+    expect(isEcologyPosInOneillWindow(spec, [] as unknown as RingPos)).toBe(false);
+    expect(isOneillOptionBWindowAtS({ ...spec, circumferenceM: Number.MIN_VALUE }, 10, 0)).toBe(
+      false,
+    );
   });
 });
