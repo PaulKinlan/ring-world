@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createAirglowLimbScratch, packAirglowLimbInto } from './model.ts';
+import { createAirglowLimbScratch, packAirglowLimbInto, wrapAirglowLimbAbsS } from './model.ts';
 import {
   AIRGLOW_LIMB_PASS_ORDER,
   AIRGLOW_LIMB_SHADER_F16_WGSL,
@@ -11,7 +11,11 @@ import {
   createAirglowLimbPass,
   flag,
 } from './pass.ts';
-import { AIRGLOW_LIMB_MAX_HDR, AIRGLOW_LIMB_UNIFORM_FLOATS } from './types.ts';
+import {
+  AIRGLOW_LIMB_MAX_HDR,
+  AIRGLOW_LIMB_UNIFORM_BYTES,
+  AIRGLOW_LIMB_UNIFORM_FLOATS,
+} from './types.ts';
 
 function openRing(overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -351,10 +355,15 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       ['f16', AIRGLOW_LIMB_SHADER_F16_WGSL],
     ] as const) {
       expect(wgsl).toContain('sceneDepth > 1e-6');
+      expect(wgsl).toContain('clampAirglowLimbHdr');
+      expect(wgsl).toContain('out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);');
+      expect(wgsl).not.toContain('out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);');
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');
       expect(wgsl).not.toContain('fwidth(');
+      expect(wgsl).not.toMatch(/\bdiscard\b/);
+      expect(wgsl).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
       expect(wgsl).toContain('@vertex');
       expect(wgsl).toContain('@fragment');
       if (label === 'f16') {
@@ -624,6 +633,78 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       (descAfterThrow?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
     ).toBeUndefined();
     expect(descAfterThrow?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
+  });
+
+  it('handles overflow-safe ts0 wrap, mixed-case wrecked, 0-byte steady-state uniform dedup, and async-to-sync + shader-f16 fallback', async () => {
+    const ring = openRing();
+    const wrapped = wrapAirglowLimbAbsS({ ts0: 1e305, s: 17.75 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapAirglowLimbAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    const scratch = createAirglowLimbScratch();
+    const out = new Float32Array(AIRGLOW_LIMB_UNIFORM_FLOATS);
+    expect(
+      packAirglowLimbInto(
+        { ...ring, condition: '  WRECKED ' } as unknown as RingSpec,
+        baseView(),
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.35 },
+        scratch,
+        out,
+      ),
+    ).toMatchObject({ active: false, reason: 'wrecked' });
+
+    const shaderLabels: string[] = [];
+    let writeCount = 0;
+    let syncAttempts = 0;
+    const fbDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (desc: { label?: string }) => {
+        shaderLabels.push(desc.label ?? '');
+        return {} as GPUShaderModule;
+      },
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async () => {
+        throw new Error('async failed');
+      },
+      createRenderPipeline: () => {
+        syncAttempts += 1;
+        if (syncAttempts === 1) throw new Error('f16 rejected');
+        return {} as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCount += 1;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createAirglowLimbPass({ reducedMotion: true });
+    await pass.init(fbDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderLabels).toEqual(['airglow-limb.f16', 'airglow-limb']);
+
+    pass.setDebugOverride({ sunElevRad: -0.35 });
+    const ctxA = makeMockCtx(ring, baseView({ timeS: 10 }), { sharedMode: 'readonly-depth' });
+    pass.encode(ctxA.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(AIRGLOW_LIMB_UNIFORM_BYTES);
+    expect(writeCount).toBe(1);
+
+    const ctxB = makeMockCtx(ring, baseView({ timeS: 600 }), { sharedMode: 'readonly-depth' });
+    pass.encode(ctxB.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCount).toBe(1);
     pass.destroy();
   });
 });

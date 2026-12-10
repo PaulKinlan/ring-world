@@ -144,13 +144,14 @@ describe('AirglowLimbPass (WebGPU, ?flags=airglow-limb)', () => {
       (lowerEmerald.r / Math.max(1, lowerEmerald.g)) * 1.4,
     );
 
-    // 2. reducedMotion: exact 0-byte freeze across +60 s time advance
+    // 2. reducedMotion: exact 0-byte freeze across +60 s time advance with 0-byte upload dedup
     pass.setReducedMotion(true);
     pass.setDebugOverride({ sunElevRad: -0.35, strength: 1.0, timeS: 10 });
     const rmA = await captureFrame(renderer);
     pass.setDebugOverride({ sunElevRad: -0.35, strength: 1.0, timeS: 70 });
     const rmB = await captureFrame(renderer);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Daylight fast-skip: 0 draws, 0 lit pixels
