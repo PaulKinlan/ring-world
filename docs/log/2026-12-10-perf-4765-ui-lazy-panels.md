@@ -37,4 +37,7 @@ Measured on `origin/main` (`68ddc56d2` baseline) vs branch (`antigravity/perf-47
 
 - `pnpm --filter @arcward/ui typecheck` + `lint` + `vitest run --project node --repeats 10 src/lazy.test.ts` (`2/2` x 10): PASS.
 - Targeted Chromium suites (`src/lazy.browser.test.ts` `3/3`, `src/mobile-layout.browser.test.ts` `22/22`, `src/flags/audio-soundscape.browser.test.ts` `3/3`, `src/mobile/integration.browser.test.ts` `2/2`): ALL PASS.
-- Full uncached `pnpm install --frozen-lockfile --prefer-offline && pnpm check` running next on latest pushed commit under `[chromium-slot]`.
+- Full uncached `[chromium-slot]` `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on `49247b5c7`: **`pnpm check passed on 49247b5c7 in 112 s`**:
+  - `19/19` repo checks in `2.1 s` (incl. `ui-hygiene`, `hud-z-ladder`, `ip-hygiene`, `test-hygiene`).
+  - Affected `typecheck`, `lint`, Node tests, and build (`7/7` tasks, `10.9 s`): `@arcward/ui:test:node` **`66/66` files / `324/324` tests**; `@arcward/web:test:node` **`273/273` files / `1,549/1,549` tests**; `@arcward/web:build` PASS.
+  - Uncached Chromium browser tests (`87.3 s`): `@arcward/ui:test:browser` **`54/54` files / `292/292` tests**; `@arcward/web:test:browser` `chromium-isolated` **`96/96` files / `257/257` tests**, `vitest.copy.config.ts` **`22/23` files / `72/74` tests** (pre-existing `skeleton-shared.browser.test.ts` skip).
