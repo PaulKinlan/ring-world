@@ -3,6 +3,7 @@
 import { emptyViewState, type FrameContext } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext, HifiFrameTargets } from '../frame/hifi-hooks.ts';
+import { ShadowResources } from '../shadows/resources.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { CloudNoise } from './noise.ts';
 import {
@@ -671,7 +672,12 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
       expect(code, `${label} must be derivative-free`).not.toMatch(
         /\b(dpdx|dpdy|fwidth)(Fine|Coarse)?\s*\(/,
       );
-      expect(code, `${label} must clamp HDR`).toContain('fn clampCloudHdr(');
+      expect(code, `${label} must clamp HDR`).toContain(
+        'fn clampCloudHdr(rgb: vec3<f32>) -> vec3<f32>',
+      );
+      expect(code, `${label} must strip NaN with Metal-3-safe ordered comparison`).toContain(
+        'rgb >= vec3<f32>(0.0)',
+      );
       const ssMatches = code.matchAll(
         /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
       );
@@ -688,6 +694,8 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     // Bilateral weight accumulation stays strictly f32 to prevent f16 1/wSum +Inf/NaN on sharp depth edges.
     expect(CLOUD_COMPOSITE_F16_WGSL).toContain('var acc = vec4<f32>(0.0);');
     expect(CLOUD_COMPOSITE_F16_WGSL).toContain('result = acc / wSum;');
+    expect(CLOUD_REPROJECT_WGSL).toContain('fn sanitizeCloudRgba(c: vec4<f32>) -> vec4<f32>');
+    expect(CLOUD_REPROJECT_WGSL).toContain('c.rgb >= vec3<f32>(0.0)');
 
     // 1. Hardware shader-f16 detection + destroy() reset + standalone viewport & end()-throw view cleanup.
     const gpu = makeMockGpu();
@@ -723,9 +731,12 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
       reducedMotion: true,
     });
     expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(pass.reducedMotion).toBe(true);
     await pass.init(gpu.device, RING);
     expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
     expect(
       shaderSources.some((s) => s.includes('enable f16;') && s.includes('cloudSilverLining')),
     ).toBe(true);
@@ -745,6 +756,7 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     ctx1.timeS = 43_200;
     pass.encode(ctx1);
     expect(gpu.viewports.at(-1)).toEqual([0, 0, 128, 72, 0, 1]);
+    expect(pass.lastUploadedBytes).toBe(256);
 
     const ctx2 = gpu.makeCtx({
       width: 256,
@@ -756,13 +768,14 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     });
     ctx2.timeS = 43_260;
     pass.encode(ctx2);
-    const u1 = uniformSnapshots.at(-2) as Float32Array;
-    const u2 = uniformSnapshots.at(-1) as Float32Array;
-    // Frozen noiseOffset (indices 32..35), historyFrames = 1 (48), frameSlot = 0 (51), jitter = 0 (54).
-    expect(Array.from(u2.slice(32, 36))).toEqual(Array.from(u1.slice(32, 36)));
-    expect(u2[48]).toBe(1);
-    expect(u2[51]).toBe(0);
-    expect(u2[54]).toBe(0);
+    // Exact 0-byte steady-state upload under reducedMotion proves all 64 uniform floats stayed frozen!
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(uniformSnapshots.length).toBe(1);
+    const u1 = uniformSnapshots[0] as Float32Array;
+    // Frozen historyFrames = 1 (48), frameSlot = 0 (51), jitter = 0 (54).
+    expect(u1[48]).toBe(1);
+    expect(u1[51]).toBe(0);
+    expect(u1[54]).toBe(0);
 
     // Disabling reducedMotion resumes wind drift and temporal jitter cleanly.
     pass.setReducedMotion(false);
@@ -777,6 +790,7 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     });
     ctx3.timeS = 43_260;
     pass.encode(ctx3);
+    expect(pass.lastUploadedBytes).toBe(256);
     const u3 = uniformSnapshots.at(-1) as Float32Array;
     expect(u3[32]).not.toBe(u1[32]);
     expect(u3[54]).toBe(1);
@@ -826,6 +840,95 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
+  });
+
+  it('runs without global WebGPU enum stubs, falls back cleanly from rejected shader-f16 pipelines to f32, sanitizes tintRGB, and performs 0 total writeBuffer uploads on steady-state reducedMotion frames', async () => {
+    const gpu = makeMockGpu();
+    // Pre-initialize shared ShadowResources (owned by src/shadows/) before unstubbing globals so
+    // this test strictly verifies zero bare GPU* globals across all src/clouds/ modules.
+    ShadowResources.for(gpu.device);
+    vi.unstubAllGlobals();
+    let totalWrites = 0;
+    let lastPassUniforms: Float32Array | null = null;
+    gpu.device.queue.writeBuffer = ((
+      buf: GPUBuffer,
+      _offset: number,
+      data: ArrayBufferView | ArrayBuffer,
+      dataOffset = 0,
+      size?: number,
+    ) => {
+      totalWrites++;
+      if ((buf as unknown as { label?: string }).label === 'clouds pass uniforms') {
+        const ab = data instanceof ArrayBuffer ? data : data.buffer;
+        const byteOffset = data instanceof ArrayBuffer ? dataOffset : data.byteOffset + dataOffset;
+        const byteLen = size ?? (data instanceof ArrayBuffer ? data.byteLength : data.byteLength);
+        lastPassUniforms = new Float32Array(ab.slice(byteOffset, byteOffset + byteLen));
+      }
+    }) as typeof gpu.device.queue.writeBuffer;
+    Object.defineProperty(gpu.device, 'features', {
+      value: new Set<string>(['shader-f16']),
+      configurable: true,
+    });
+    gpu.device.createShaderModule = ((desc: GPUShaderModuleDescriptor) =>
+      ({
+        label: desc.label ?? '',
+      }) as unknown as GPUShaderModule) as typeof gpu.device.createShaderModule;
+    const origCreateCompute = gpu.device.createComputePipelineAsync;
+    gpu.device.createComputePipelineAsync = ((desc: GPUComputePipelineDescriptor) => {
+      const mod = desc.compute.module as unknown as { label?: string };
+      if (mod.label?.includes('(f16)')) {
+        return Promise.reject(new Error('simulated f16 compile error'));
+      }
+      return origCreateCompute(desc);
+    }) as typeof gpu.device.createComputePipelineAsync;
+
+    const poisonedRing = {
+      ...RING,
+      atmosphere: {
+        ...RING.atmosphere,
+        tintRGB: [Number.NaN, -5, Number.POSITIVE_INFINITY] as [number, number, number],
+      },
+    };
+    const pass = new CloudsPass({
+      noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 },
+      reducedMotion: true,
+    });
+    await pass.init(gpu.device, poisonedRing);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    // Frame 1 populates uniforms, weather, and shadow map.
+    const ctx1 = gpu.makeCtx({ width: 128, height: 72, shared: false, frameSeq: 1 });
+    ctx1.ring = poisonedRing;
+    ctx1.timeS = 43_200;
+    pass.encode(ctx1);
+    expect(pass.lastUploadedBytes).toBe(256);
+    expect(lastPassUniforms).not.toBeNull();
+    // Sanitized tintRGB (indices 44..46): NaN -> 1, -5 -> 0, +Inf -> 1.
+    expect(lastPassUniforms?.[44]).toBe(1);
+    expect(lastPassUniforms?.[45]).toBe(0);
+    expect(lastPassUniforms?.[46]).toBe(1);
+
+    // Frame 2 clears history reset (u[49] 1 -> 0) and caches steady-state shadow read uniforms.
+    const ctx2 = gpu.makeCtx({ width: 128, height: 72, shared: false, frameSeq: 2 });
+    ctx2.ring = poisonedRing;
+    ctx2.timeS = 43_200.016;
+    pass.encode(ctx2);
+
+    // Frame 3 is steady-state under reducedMotion: 0 total writeBuffer calls across pass + shadow + weather!
+    const writesBeforeSteady = totalWrites;
+    const ctx3 = gpu.makeCtx({ width: 128, height: 72, shared: false, frameSeq: 3 });
+    ctx3.ring = poisonedRing;
+    ctx3.timeS = 43_200.032;
+    pass.encode(ctx3);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(totalWrites - writesBeforeSteady).toBe(0);
+
+    pass.destroy();
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

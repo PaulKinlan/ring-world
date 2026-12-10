@@ -27,6 +27,18 @@ const CLOUD_SHADOW_ALT_EPS_M = 2;
 const SHADOW_COMPUTE_UNIFORM_BYTES = 80; // 5 * vec4
 const SHADOW_READ_UNIFORM_BYTES = 80; // mat4x4 + vec4
 
+// Numeric WebGPU bitflag fallbacks so headless Node environments without DOM GPU globals work cleanly.
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x02;
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x04;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
+const GPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+const GPU_TEX_STORAGE =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
+
 export const CLOUD_SHADOW_COMPUTE_WGSL = /* wgsl */ `
 ${CLOUD_MATH_WGSL}
 
@@ -198,6 +210,8 @@ export class CloudShadowResources {
   readonly #fallbackTex: GPUTexture;
   readonly #fallbackView: GPUTextureView;
   readonly #data = new Float32Array(SHADOW_READ_UNIFORM_BYTES / 4);
+  readonly #lastPublished = new Float32Array(SHADOW_READ_UNIFORM_BYTES / 4);
+  #hasPublished = false;
   #attachedView: GPUTextureView;
   #bindGroup: GPUBindGroup;
 
@@ -208,17 +222,17 @@ export class CloudShadowResources {
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_FRAGMENT | GPU_STAGE_COMPUTE,
           buffer: { type: 'uniform' },
         },
         {
           binding: 1,
-          visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_FRAGMENT | GPU_STAGE_COMPUTE,
           texture: { sampleType: 'float' },
         },
         {
           binding: 2,
-          visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_FRAGMENT | GPU_STAGE_COMPUTE,
           sampler: { type: 'filtering' },
         },
       ],
@@ -233,13 +247,13 @@ export class CloudShadowResources {
     this.#uniform = device.createBuffer({
       label: 'cloud shadow read uniforms',
       size: SHADOW_READ_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
     });
     this.#fallbackTex = device.createTexture({
       label: 'cloud shadow neutral 1x1',
       size: { width: 1, height: 1 },
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
     });
     device.queue.writeTexture(
       { texture: this.#fallbackTex },
@@ -257,6 +271,30 @@ export class CloudShadowResources {
     return this.#bindGroup;
   }
 
+  #uploadIfChanged(): void {
+    const data = this.#data;
+    const prev = this.#lastPublished;
+    let changed = !this.#hasPublished;
+    if (!changed) {
+      for (let i = 0; i < data.length; i++) {
+        if (data[i] !== prev[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    prev.set(data);
+    this.#hasPublished = true;
+    this.#device.queue.writeBuffer(
+      this.#uniform,
+      0,
+      data.buffer,
+      data.byteOffset,
+      SHADOW_READ_UNIFORM_BYTES,
+    );
+  }
+
   publish(view: GPUTextureView, matrix: Float32Array, enabled: boolean): void {
     if (view !== this.#attachedView) {
       this.#attachedView = view;
@@ -267,13 +305,7 @@ export class CloudShadowResources {
     this.#data[17] = CLOUD_SHADOW_EDGE_FADE;
     this.#data[18] = 0;
     this.#data[19] = 0;
-    this.#device.queue.writeBuffer(
-      this.#uniform,
-      0,
-      this.#data.buffer,
-      this.#data.byteOffset,
-      SHADOW_READ_UNIFORM_BYTES,
-    );
+    this.#uploadIfChanged();
   }
 
   reset(onlyIfView?: GPUTextureView): void {
@@ -288,13 +320,7 @@ export class CloudShadowResources {
     this.#data[10] = 1;
     this.#data[15] = 1;
     this.#data[17] = CLOUD_SHADOW_EDGE_FADE;
-    this.#device.queue.writeBuffer(
-      this.#uniform,
-      0,
-      this.#data.buffer,
-      this.#data.byteOffset,
-      SHADOW_READ_UNIFORM_BYTES,
-    );
+    this.#uploadIfChanged();
   }
 
   #makeBindGroup(view: GPUTextureView): GPUBindGroup {
@@ -386,7 +412,7 @@ export class CloudShadowMap {
       uniform = device.createBuffer({
         label: 'clouds shadow compute uniforms',
         size: SHADOW_COMPUTE_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#uniform = uniform;
       const module = device.createShaderModule({
@@ -396,14 +422,14 @@ export class CloudShadowMap {
       this.#layout = device.createBindGroupLayout({
         label: 'clouds shadow compute layout',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '3d' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { viewDimension: '2d' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '3d' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { viewDimension: '2d' } },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 4, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
           {
             binding: 5,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: GPU_STAGE_COMPUTE,
             storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' },
           },
         ],
@@ -457,10 +483,7 @@ export class CloudShadowMap {
         label: `clouds shadow map ${size}`,
         size: { width: size, height: size },
         format: 'rgba16float',
-        usage:
-          GPUTextureUsage.STORAGE_BINDING |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC,
+        usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
       });
       let nextView: GPUTextureView;
       try {
