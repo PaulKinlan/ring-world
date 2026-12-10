@@ -631,7 +631,10 @@ export function attachPerfProfiler(
     },
   };
   const g = globalThis as { __arcwardPerfProfiler?: PerfProfilerGlobalApi };
-  const prevGlobal = g.__arcwardPerfProfiler;
+  if (activeGlobalApis.length === 0) {
+    savedExternalGlobal = g.__arcwardPerfProfiler;
+  }
+  activeGlobalApis.push(globalApi);
   g.__arcwardPerfProfiler = globalApi;
 
   return {
@@ -658,10 +661,24 @@ export function attachPerfProfiler(
         }
       }
       longTaskObs = null;
+      const idx = activeGlobalApis.lastIndexOf(globalApi);
+      if (idx !== -1) activeGlobalApis.splice(idx, 1);
       if (g.__arcwardPerfProfiler === globalApi) {
-        if (prevGlobal === undefined) delete g.__arcwardPerfProfiler;
-        else g.__arcwardPerfProfiler = prevGlobal;
+        const nextLive = activeGlobalApis[activeGlobalApis.length - 1];
+        if (nextLive) {
+          g.__arcwardPerfProfiler = nextLive;
+        } else if (savedExternalGlobal === undefined) {
+          delete g.__arcwardPerfProfiler;
+        } else {
+          g.__arcwardPerfProfiler = savedExternalGlobal;
+        }
+      }
+      if (activeGlobalApis.length === 0) {
+        savedExternalGlobal = undefined;
       }
     },
   };
 }
+
+const activeGlobalApis: PerfProfilerGlobalApi[] = [];
+let savedExternalGlobal: PerfProfilerGlobalApi | undefined;

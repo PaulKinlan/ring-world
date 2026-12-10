@@ -5,7 +5,7 @@ import {
   computeRimWallProximity,
 } from '@arcward/audio';
 import { type CraftTelemetry, parseFlags, type RingSpec } from '@arcward/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import {
   AUDIO_A11Y_CHANGE_EVENT,
@@ -145,7 +145,33 @@ function fakeApp(spec: RingSpec, getView: () => LiveViewPose | null): App {
 }
 
 describe('audio-soundscape flag math and lifecycle', () => {
+  const activeDisposers: Array<() => void> = [];
+  const applyTracked = (app: App): (() => void) | undefined => {
+    const dispose = flag.apply?.(app);
+    if (typeof dispose === 'function') activeDisposers.push(dispose);
+    return dispose;
+  };
+
+  // Pre-warm lazy modules once before fake-timer tests run so `vi.advanceTimersByTimeAsync()`
+  // never races against first-load Vite disk/transform I/O under parallel load or shuffled order.
+  beforeAll(async () => {
+    await Promise.all([
+      import('../audio/soundscape-boot.ts'),
+      import('../audio/world-probe-fallback.ts'),
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/ui'),
+    ]);
+  });
+
   afterEach(() => {
+    while (activeDisposers.length > 0) {
+      try {
+        activeDisposers.pop()?.();
+      } catch {
+        // Ensure leaked timers/refcounts always clean up even if an assertion failed mid-test.
+      }
+    }
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -230,7 +256,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     expect(typeof dispose).toBe('function');
     // Before any click/key gesture: AudioContext MUST NOT be constructed (31-onboarding.md).
     expect(contexts).toHaveLength(0);
@@ -276,7 +302,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       },
     } as unknown as App;
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     expect(ringListeners.size).toBe(1);
 
     await vi.advanceTimersByTimeAsync(150);
@@ -360,7 +386,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(50);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -406,7 +432,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(150);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -523,7 +549,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(150);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -626,7 +652,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(100);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -751,7 +777,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     await vi.advanceTimersByTimeAsync(100);
     win.dispatch('pointerdown');
     await vi.advanceTimersByTimeAsync(150);
@@ -825,7 +851,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
       look: [0, 0],
     }));
 
-    const dispose = flag.apply?.(app);
+    const dispose = applyTracked(app);
     expect(docAttrs.get(AUDIO_SOUNDSCAPE_ACTIVE_ATTR)).toBe('on');
     expect(
       docEvents.some(
