@@ -409,4 +409,82 @@ describe('ShelterHearthPass (?flags=shelter-hearth, order 311)', () => {
       expect(destroyed).toContain('shelter-hearth.instances');
     }
   });
+
+  it('coalesces without standalone colorView/depthView, skips non-callable beginRenderPass before writeBuffer, and supports sync pipeline creation', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice(false);
+    const syncDevice = {
+      ...mock.device,
+      createRenderPipelineAsync: undefined,
+      createRenderPipeline: vi.fn(() => ({ label: 'sync-rp' })),
+    } as unknown as GPUDevice;
+    const pass = createShelterHearthPass({
+      heightSampler: flatGround,
+      hearths: [{ s: 1040, u: 0, h: 10, warmth: 0.9, beaconLit: true }],
+    });
+    await pass.init(syncDevice, ring);
+    expect(mock.writtenBuffers.length).toBe(0);
+
+    // Non-callable beginRenderPass skips before any writeBuffer.
+    pass.encode({
+      device: syncDevice,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: { label: 'c' } as unknown as GPUTextureView,
+      depthView: { label: 'd' } as unknown as GPUTextureView,
+      frameUniforms: { label: 'fu' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: {
+        ts0: 0,
+        s: 1000,
+        u: 0,
+        h: 22,
+        yaw: 0,
+        pitch: -0.1,
+        fovRad: 1.15,
+        timeS: 10,
+      } as unknown as HifiFrameContext['view'],
+    } as HifiFrameContext);
+    expect(mock.writtenBuffers.length).toBe(0);
+    expect(pass.getStats().drawCalls).toBe(0);
+
+    // Valid sharedColorPass coalesces even when standalone colorView/depthView are omitted.
+    const sharedDraw = vi.fn();
+    pass.encode({
+      device: syncDevice,
+      encoder: {} as unknown as GPUCommandEncoder,
+      frameUniforms: { label: 'fu' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: {
+        ts0: 0,
+        s: 1000,
+        u: 0,
+        h: 22,
+        yaw: 0,
+        pitch: -0.1,
+        fovRad: 1.15,
+        timeS: 10,
+      } as unknown as HifiFrameContext['view'],
+      sharedColorPass: {
+        encoder: {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: sharedDraw,
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext);
+    expect(sharedDraw).toHaveBeenCalledTimes(1);
+    expect(pass.getStats().lastCoalesced).toBe(true);
+    expect(pass.getStats().drawCalls).toBe(1);
+    pass.destroy();
+  });
 });

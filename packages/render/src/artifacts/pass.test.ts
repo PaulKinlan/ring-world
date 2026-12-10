@@ -422,4 +422,51 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     expect(pass.usingF16).toBe(false);
   });
+
+  it('guards non-callable beginRenderPass, zero-width viewport, and missing sharedColorPass.encoder before writeBuffer', async () => {
+    const ring = debugRing();
+    const { device, writeCalls } = makeFakeDevice({ hasF16: false });
+    const pass = new ArtifactsPass();
+    await pass.init(device, ring);
+    pass.setArtifacts([
+      {
+        kind: 'chime',
+        pos: { ts0: 0, s: 12, u: 0, h: 1 },
+        material: 'brass',
+      },
+    ]);
+    const writesBefore = writeCalls.length;
+    const baseCtx = {
+      encoder: { beginRenderPass: vi.fn() },
+      colorView: { label: 'c' },
+      depthView: { label: 'd' },
+      frameUniforms: { label: 'fu' },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 2,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.1,
+        timeS: 10,
+        tileBaseM: TILE_BASE_M,
+      },
+    } as unknown as FrameContext;
+
+    pass.encode({ ...baseCtx, width: 0 });
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    pass.encode({
+      ...baseCtx,
+      encoder: {} as unknown as GPUCommandEncoder,
+      sharedColorPass: { hasDepth: true },
+    } as unknown as FrameContext);
+    expect(writeCalls.length).toBe(writesBefore);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.destroy();
+  });
 });

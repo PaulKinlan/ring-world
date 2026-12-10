@@ -82,6 +82,32 @@ const DEFAULT_SPEC_KEY = 15;
 // Any OBB inside radiusM <= 4.0 has half-diagonal <= sqrt(16 + 16 + 9) = 6.403 m < 7.0 m.
 const FADE_GUARD_DIST_M = Math.max(0, MARKING_FADE_START_M - 7);
 const FADE_GUARD_DIST_SQ = FADE_GUARD_DIST_M * FADE_GUARD_DIST_M;
+// Numeric WebGPU bitflags so pure Node tests run cleanly without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_UNIFORM = 0x40;
+const BUFFER_USAGE_STORAGE = 0x80;
+const TEXTURE_USAGE_COPY_DST = 0x2;
+const TEXTURE_USAGE_TEXTURE_BINDING = 0x4;
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore secondary GPU teardown errors (e.g., lost device).
+  }
+}
+
+function safeRelease(resource: { release(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.release();
+  } catch {
+    // Ignore secondary shared-resource teardown errors.
+  }
+}
 
 const COLOR_TARGETS: (GPUColorTargetState | null)[] = [
   {
@@ -482,40 +508,40 @@ export class WorldMarkingsPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'read-only-storage' },
           },
           {
             binding: 2,
             // VERTEX | FRAGMENT visibility allows the #5060 TBDR vertex fence to order vs
             // cleanly behind upstream opaque/prepass writes to depthTex.
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
           {
             binding: 3,
             // VERTEX | FRAGMENT visibility orders vs behind normalRoughTex when WM_HAS_NR = true.
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 4,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 5,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_FRAGMENT,
             sampler: { type: 'filtering' },
           },
           {
             binding: 6,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
         ],
@@ -532,25 +558,21 @@ export class WorldMarkingsPass implements RenderPass {
           : device.createRenderPipeline(desc);
 
       if (this.#initToken !== token || this.#destroyed) {
-        try {
-          shadows.release();
-        } catch {}
-        try {
-          ambient.release();
-        } catch {}
+        safeRelease(shadows);
+        safeRelease(ambient);
         return;
       }
 
       decalBuffer = device.createBuffer({
         label: 'world-markings-decals',
         size: DECAL_STORAGE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'world-markings-params',
         size: PASS_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
 
       const atlas = buildStampAtlasTexture(MARKING_ATLAS_SIZE);
@@ -558,7 +580,7 @@ export class WorldMarkingsPass implements RenderPass {
         label: 'world-markings-atlas',
         size: { width: atlas.width, height: atlas.height },
         format: 'r8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST,
       });
       device.queue.writeTexture(
         { texture: atlasTex },
@@ -571,7 +593,7 @@ export class WorldMarkingsPass implements RenderPass {
         label: 'world-markings-fallback-nr',
         size: { width: 1, height: 1 },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: TEXTURE_USAGE_TEXTURE_BINDING | TEXTURE_USAGE_COPY_DST,
       });
       device.queue.writeTexture(
         { texture: fallbackNrTex },
@@ -591,24 +613,12 @@ export class WorldMarkingsPass implements RenderPass {
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        try {
-          decalBuffer.destroy();
-        } catch {}
-        try {
-          paramsBuffer.destroy();
-        } catch {}
-        try {
-          atlasTex.destroy();
-        } catch {}
-        try {
-          fallbackNrTex.destroy();
-        } catch {}
-        try {
-          shadows.release();
-        } catch {}
-        try {
-          ambient.release();
-        } catch {}
+        safeDestroy(decalBuffer);
+        safeDestroy(paramsBuffer);
+        safeDestroy(atlasTex);
+        safeDestroy(fallbackNrTex);
+        safeRelease(shadows);
+        safeRelease(ambient);
         return;
       }
 
@@ -634,24 +644,12 @@ export class WorldMarkingsPass implements RenderPass {
       this.#boundNrView = null;
       this.#lastHasNr = -1;
     } catch (err) {
-      try {
-        decalBuffer?.destroy();
-      } catch {}
-      try {
-        paramsBuffer?.destroy();
-      } catch {}
-      try {
-        atlasTex?.destroy();
-      } catch {}
-      try {
-        fallbackNrTex?.destroy();
-      } catch {}
-      try {
-        shadows?.release();
-      } catch {}
-      try {
-        ambient?.release();
-      } catch {}
+      safeDestroy(decalBuffer);
+      safeDestroy(paramsBuffer);
+      safeDestroy(atlasTex);
+      safeDestroy(fallbackNrTex);
+      safeRelease(shadows);
+      safeRelease(ambient);
       throw err;
     }
   }
@@ -664,7 +662,7 @@ export class WorldMarkingsPass implements RenderPass {
     this.lastVisibleCount = 0;
     this.lastDrawCalls = 0;
 
-    const ring = this.#ring ?? ctx.ring;
+    const ring = this.#ring ?? ctx?.ring;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -678,8 +676,10 @@ export class WorldMarkingsPass implements RenderPass {
       !this.#shadows ||
       !this.#ambient ||
       !ring ||
+      !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.encoder ||
+      typeof ctx.encoder.beginRenderPass !== 'function' ||
       !ctx.colorView ||
       !ctx.depthView ||
       this.#items.length === 0
@@ -901,24 +901,12 @@ export class WorldMarkingsPass implements RenderPass {
     this.#initToken++;
     this.#destroyed = true;
     this.#usingF16 = false;
-    try {
-      this.#decalBuffer?.destroy();
-    } catch {}
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {}
-    try {
-      this.#atlasTex?.destroy();
-    } catch {}
-    try {
-      this.#fallbackNrTex?.destroy();
-    } catch {}
-    try {
-      this.#shadows?.release();
-    } catch {}
-    try {
-      this.#ambient?.release();
-    } catch {}
+    safeDestroy(this.#decalBuffer);
+    safeDestroy(this.#paramsBuffer);
+    safeDestroy(this.#atlasTex);
+    safeDestroy(this.#fallbackNrTex);
+    safeRelease(this.#shadows);
+    safeRelease(this.#ambient);
     this.#decalBuffer = null;
     this.#paramsBuffer = null;
     this.#atlasTex = null;

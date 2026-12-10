@@ -720,4 +720,27 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     pass.destroy();
     expect(pass.usingF16).toBe(false);
   });
+
+  it('guards missing ctx.view, non-callable beginRenderPass, and missing sharedColorPass.encoder before writeBuffer', async () => {
+    const fake = makeFakeDevice();
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, fakeRing());
+    pass.setEchoStones([
+      { pos: { ts0: 0, s: 12, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+    ]);
+    const writesAfterInit = fake.metrics().writeBufferCalls;
+    const base = fake.makeCtx();
+
+    pass.encode({ ...base, view: undefined as unknown as ViewState });
+    pass.encode({ ...base, encoder: {} as unknown as GPUCommandEncoder });
+    pass.encode({
+      ...base,
+      encoder: {} as unknown as GPUCommandEncoder,
+      sharedColorPass: { hasDepth: true },
+    } as unknown as HifiFrameContext);
+
+    expect(fake.metrics().writeBufferCalls).toBe(writesAfterInit);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.destroy();
+  });
 });

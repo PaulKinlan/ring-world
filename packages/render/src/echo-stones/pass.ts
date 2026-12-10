@@ -59,6 +59,14 @@ export const ECHO_STONES_SHADER_WGSL = buildEchoStonesShaderWgsl(false);
 export const ECHO_STONES_SHADER_F16_WGSL = buildEchoStonesShaderWgsl(true);
 
 const ECHO_PARAMS_BYTES = 32;
+// Numeric WebGPU bitflags so pure Node tests run cleanly without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_INDEX = 0x10;
+const BUFFER_USAGE_VERTEX = 0x20;
+const BUFFER_USAGE_UNIFORM = 0x40;
+const BUFFER_USAGE_STORAGE = 0x80;
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
@@ -215,17 +223,17 @@ export class EchoStonesPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -259,7 +267,7 @@ export class EchoStonesPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'echo-stones-vertices',
         size: vBytes,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(
         vertexBuffer,
@@ -272,7 +280,7 @@ export class EchoStonesPass implements RenderPass {
       indexBuffer = device.createBuffer({
         label: 'echo-stones-indices',
         size: iBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(
         indexBuffer,
@@ -285,13 +293,13 @@ export class EchoStonesPass implements RenderPass {
       instanceBuffer = device.createBuffer({
         label: 'echo-stones-instances',
         size: MAX_VISIBLE_ECHO_STONES * ECHO_STONE_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'echo-stones-params',
         size: ECHO_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
 
       if (this.#initToken !== token || this.#destroyed) {
@@ -527,7 +535,8 @@ export class EchoStonesPass implements RenderPass {
       !this.#shadows ||
       !this.#ambient ||
       !ring ||
-      !ctx?.frameUniforms ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
       this.#items.length === 0 ||
       this.#indexCount <= 0
     ) {
@@ -539,6 +548,21 @@ export class EchoStonesPass implements RenderPass {
       !Number.isFinite(ctx.height) ||
       ctx.width < 1 ||
       ctx.height < 1
+    ) {
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.encoder && hifi.sharedColorPass.hasDepth
+        ? hifi.sharedColorPass
+        : undefined;
+    if (
+      !shared &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
     ) {
       return;
     }
@@ -591,13 +615,6 @@ export class EchoStonesPass implements RenderPass {
     this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
 
     this.#shadows.flush();
-
-    const hifi = ctx as HifiFrameContext;
-    const shared =
-      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
-    if (!shared && (!ctx.encoder || !ctx.colorView || !ctx.depthView)) {
-      return;
-    }
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (shared) {
@@ -664,24 +681,12 @@ export class EchoStonesPass implements RenderPass {
     this.#pendingSpecCount = 0;
     this.#flushPendingWaiters();
     this.#usingF16 = false;
-    try {
-      this.#vertexBuffer?.destroy();
-    } catch {}
-    try {
-      this.#indexBuffer?.destroy();
-    } catch {}
-    try {
-      this.#instanceBuffer?.destroy();
-    } catch {}
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {}
-    try {
-      this.#shadows?.release();
-    } catch {}
-    try {
-      this.#ambient?.release();
-    } catch {}
+    safeDestroy(this.#vertexBuffer);
+    safeDestroy(this.#indexBuffer);
+    safeDestroy(this.#instanceBuffer);
+    safeDestroy(this.#paramsBuffer);
+    safeRelease(this.#shadows);
+    safeRelease(this.#ambient);
     this.#vertexBuffer = null;
     this.#indexBuffer = null;
     this.#indexCount = 0;

@@ -270,7 +270,6 @@ export class ShelterHearthPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
     this.#destroyResources();
-    this.#device = device;
 
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
@@ -360,6 +359,7 @@ export class ShelterHearthPass implements RenderPass {
         return;
       }
 
+      this.#device = device;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
@@ -384,6 +384,8 @@ export class ShelterHearthPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx?.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
       !pipeline ||
@@ -391,10 +393,12 @@ export class ShelterHearthPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!coalesced &&
+        (!ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function' ||
+          !ctx.colorView ||
+          !ctx.depthView))
     ) {
       this.#recordSkip('uninitialized', false, 0, 0, false);
       return;
@@ -535,8 +539,7 @@ export class ShelterHearthPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (coalesced && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -644,6 +647,8 @@ export class ShelterHearthPass implements RenderPass {
     this.#boundFrameBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

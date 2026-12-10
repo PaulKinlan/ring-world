@@ -951,4 +951,44 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     await destroyWaiter;
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
   });
+
+  it('guards missing ctx.view and non-callable beginRenderPass before packing or writeBuffer', async () => {
+    const fake = makeFakeDevice();
+    const pass = createWorldMarkingsPass();
+    const ring = fakeRing();
+    await pass.init(fake.device, ring);
+    pass.setMarkings([
+      {
+        id: 'near',
+        pos: { ts0: 0, s: 10, u: 0, h: 2 },
+        normal: [0, 0, 1],
+        tangent: [1, 0, 0],
+        radiusM: 0.75,
+        stampId: 'arrow',
+        pigment: 'ochre',
+        weathering: 0.1,
+      },
+    ]);
+    const writesBefore = fake.stats().writeBufferCalls;
+    const baseCtx: FrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      view: fakeView(),
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      quality: 'high',
+      timeS: 10,
+    };
+
+    pass.encode({ ...baseCtx, view: undefined as unknown as ViewState });
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    expect(fake.stats().writeBufferCalls).toBe(writesBefore);
+    expect(pass.lastDrawCalls).toBe(0);
+    pass.destroy();
+  });
 });

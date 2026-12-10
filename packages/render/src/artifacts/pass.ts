@@ -433,6 +433,7 @@ export class ArtifactsPass implements RenderPass {
       this.#destroyed ||
       !this.#device ||
       !this.#pipeline ||
+      !this.#layout ||
       !this.#vertexBuffer ||
       !this.#indexBuffer ||
       !this.#instanceBuffer ||
@@ -446,7 +447,32 @@ export class ArtifactsPass implements RenderPass {
     }
 
     const ring = ctx.ring ?? this.#ring;
-    if (!ring || !ctx.view || !ctx.frameUniforms) return;
+    if (
+      !ring ||
+      !ctx.view ||
+      !ctx.frameUniforms ||
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width < 1 ||
+      ctx.height < 1
+    ) {
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.encoder && hifi.sharedColorPass.hasDepth
+        ? hifi.sharedColorPass
+        : undefined;
+    if (
+      !shared &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    ) {
+      return;
+    }
 
     this.#camPos.ts0 = ctx.view.ts0;
     this.#camPos.s = ctx.view.s;
@@ -467,11 +493,6 @@ export class ArtifactsPass implements RenderPass {
 
     const bg = this.#ensureBindGroup(ctx.frameUniforms);
     if (!bg) return;
-
-    const hifi = ctx as HifiFrameContext;
-    const shared =
-      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
-    if (!shared && (!ctx.encoder || !ctx.colorView || !ctx.depthView)) return;
 
     this.#device.queue.writeBuffer(
       this.#instanceBuffer,
