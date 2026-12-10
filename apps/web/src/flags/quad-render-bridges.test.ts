@@ -123,6 +123,7 @@ function makeFakeDoc() {
 function makeFakeWin(initialReduced = false) {
   let matches = initialReduced;
   const listeners = new Set<(ev: MediaQueryListEvent) => void>();
+  const eventMap = new Map<string, Set<(ev: Event) => void>>();
   const win = {
     matchMedia: () =>
       ({
@@ -136,12 +137,33 @@ function makeFakeWin(initialReduced = false) {
           if (type === 'change') listeners.delete(fn);
         },
       }) as unknown as MediaQueryList,
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      let set = eventMap.get(type);
+      if (!set) {
+        set = new Set();
+        eventMap.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      eventMap.get(type)?.delete(fn);
+    },
   };
   return {
     win,
     setReduced(next: boolean) {
       matches = next;
       for (const fn of [...listeners]) fn({ matches: next } as MediaQueryListEvent);
+    },
+    dispatchEvent(type: string, detail: unknown) {
+      const set = eventMap.get(type);
+      if (!set) return;
+      const ev = { detail } as CustomEvent;
+      for (const fn of [...set]) fn(ev);
+      return ev;
+    },
+    winListenerCount(type: string): number {
+      return eventMap.get(type)?.size ?? 0;
     },
     mqlListenerCount: () => listeners.size,
   };
@@ -305,12 +327,13 @@ describe('Quad M3/M4/M6 live render flags & MessagePort bridges', () => {
     expect(doc.listenerCount('arcward:system-space-render')).toBe(0);
   });
 
-  it('routes migration-flocks ecology seasonKind, state, reducedMotion, ringKey guard & stop() teardown', () => {
+  it('routes migration-flocks live window ecology EcologyHudSnapshot, state, reducedMotion, ringKey guard & stop() teardown', () => {
     const pair = makePair();
     const { scope, deliver } = makeFakeScope();
     const { app, switchRing, ringListenerCount } = makeFakeApp(RING_A);
     const doc = makeFakeDoc();
-    const { win, setReduced, mqlListenerCount } = makeFakeWin(false);
+    const { win, setReduced, dispatchEvent, winListenerCount, mqlListenerCount } =
+      makeFakeWin(false);
 
     const states: unknown[] = [];
     const pass = new MigrationFlocksPass();
@@ -328,19 +351,45 @@ describe('Quad M3/M4/M6 live render flags & MessagePort bridges', () => {
     expect(pass.active).toBe(true);
     expect(pass.reducedMotion).toBe(false);
 
-    // Live EcologyHudSnapshot uses `seasonKind`.
-    doc.dispatch('arcward:ecology', { seasonKind: 'autumn' });
-    expect(states.at(-1)).toEqual({ seasonQuarter: 2 });
+    // Live Ecology HUD dispatches `arcward:ecology` on `window` with real `EcologyHudSnapshot` schema.
+    dispatchEvent('arcward:ecology', {
+      seasonKind: 'orbital',
+      seasonQuarter: 'autumn-drift',
+      seasonPhaseDeg: 215,
+      migrationHeadingRad: 0.75,
+      migrationIntensity: 0.82,
+    });
+    expect(states.at(-1)).toEqual({
+      headingRad: 0.75,
+      intensity: 0.82,
+      seasonQuarter: 2,
+    });
 
-    // Custom state event sets heading & intensity.
-    doc.dispatch(MIGRATION_FLOCKS_STATE_EVENT, { headingRad: 1.2, intensity: 0.8 });
-    expect(states.at(-1)).toEqual({ headingRad: 1.2, intensity: 0.8, seasonQuarter: 2 });
+    // `seasonPhaseDeg` fallback works when string quarter is omitted.
+    dispatchEvent('arcward:ecology', {
+      seasonKind: 'squares',
+      seasonPhaseDeg: 295,
+    });
+    expect(states.at(-1)).toEqual({
+      headingRad: 0.75,
+      intensity: 0.82,
+      seasonQuarter: 3,
+    });
 
-    // prefers-reduced-motion propagates to MigrationFlocksPass.
-    setReduced(true);
+    // Custom state event overrides heading, intensity & reducedMotion cleanly.
+    doc.dispatch(MIGRATION_FLOCKS_STATE_EVENT, {
+      headingRad: 1.2,
+      intensity: 0.8,
+      reducedMotion: true,
+    });
+    expect(states.at(-1)).toEqual({ headingRad: 1.2, intensity: 0.8, seasonQuarter: 3 });
     expect(pass.reducedMotion).toBe(true);
 
-    // Ring switch mismatch disables pass, then re-enables with ecologyQuarter reset.
+    // prefers-reduced-motion propagates to MigrationFlocksPass.
+    setReduced(false);
+    expect(pass.reducedMotion).toBe(false);
+
+    // Ring switch mismatch disables pass, then re-enables with ecology fields reset.
     hooks.onRing?.(RING_B);
     expect(pass.active).toBe(false);
     switchRing(RING_B);
@@ -352,6 +401,7 @@ describe('Quad M3/M4/M6 live render flags & MessagePort bridges', () => {
     expect(pair.isClosed1()).toBe(true);
     expect(ringListenerCount()).toBe(0);
     expect(mqlListenerCount()).toBe(0);
+    expect(winListenerCount('arcward:ecology')).toBe(0);
     expect(doc.listenerCount('arcward:ecology')).toBe(0);
     expect(doc.listenerCount(MIGRATION_FLOCKS_STATE_EVENT)).toBe(0);
   });
@@ -389,10 +439,12 @@ describe('Quad M3/M4/M6 live render flags & MessagePort bridges', () => {
       expect(entry.pass.active, entry.name).toBe(true);
       expect(entry.pass.reducedMotion, entry.name).toBe(true);
 
-      doc.dispatch(entry.stateEvent, { active: false });
+      doc.dispatch(entry.stateEvent, { active: false, reducedMotion: false });
       expect(entry.pass.active, entry.name).toBe(false);
+      expect(entry.pass.reducedMotion, entry.name).toBe(false);
       doc.dispatch(entry.stateEvent, { active: true });
       expect(entry.pass.active, entry.name).toBe(true);
+      expect(entry.pass.reducedMotion, entry.name).toBe(false);
 
       setReduced(false);
       expect(entry.pass.reducedMotion, entry.name).toBe(false);

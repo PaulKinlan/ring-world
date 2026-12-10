@@ -90,6 +90,9 @@ export function attachRimWallPlumes(
     const detail = (ev as CustomEvent<Partial<RimWallPlumesConfigInput>>)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
     plumesConfig = sanitizeRimWallPlumesConfig({ ...plumesConfig, ...detail });
+    if (typeof detail.reducedMotion === 'boolean') {
+      reducedMotion = detail.reducedMotion;
+    }
     pushState();
   };
 

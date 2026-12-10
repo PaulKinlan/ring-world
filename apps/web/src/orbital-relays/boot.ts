@@ -112,6 +112,9 @@ export function attachOrbitalRelays(
     const detail = (ev as CustomEvent<Partial<OrbitalRelaysConfigInput>>)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
     relaysConfig = sanitizeOrbitalRelaysConfig({ ...relaysConfig, ...detail });
+    if (typeof detail.reducedMotion === 'boolean') {
+      reducedMotion = detail.reducedMotion;
+    }
     pushState();
   };
 

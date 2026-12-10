@@ -99,9 +99,17 @@ describe('Quad M3/M4/M6 live flags (Chromium)', () => {
           gloriesPass.active,
       );
 
-      // Dispatch real browser CustomEvents for live ecology & system-space coupling.
-      document.dispatchEvent(
-        new CustomEvent('arcward:ecology', { detail: { seasonKind: 'winter' } }),
+      // Dispatch real browser CustomEvents matching live Ecology HUD (`window`) & System Space (`document`).
+      window.dispatchEvent(
+        new CustomEvent('arcward:ecology', {
+          detail: {
+            seasonKind: 'orbital',
+            seasonQuarter: 'winter-refuge',
+            seasonPhaseDeg: 310,
+            migrationHeadingRad: 0.9,
+            migrationIntensity: 0.77,
+          },
+        }),
       );
       document.dispatchEvent(
         new CustomEvent('arcward:system-space-render', {
@@ -110,7 +118,9 @@ describe('Quad M3/M4/M6 live flags (Chromium)', () => {
       );
       await waitFor(
         () =>
-          (flocksLastState as { seasonQuarter?: number } | null)?.seasonQuarter === 3 &&
+          (flocksLastState as { seasonQuarter?: number; headingRad?: number } | null)
+            ?.seasonQuarter === 3 &&
+          (flocksLastState as { headingRad?: number } | null)?.headingRad === 0.9 &&
           (orbitalLastOverride as { intensity?: number } | null)?.intensity === 1,
       );
 

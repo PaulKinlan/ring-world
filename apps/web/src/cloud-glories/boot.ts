@@ -90,6 +90,9 @@ export function attachCloudGlories(
     const detail = (ev as CustomEvent<Partial<CloudGloriesConfigInput>>)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
     gloriesConfig = sanitizeCloudGloriesConfig({ ...gloriesConfig, ...detail });
+    if (typeof detail.reducedMotion === 'boolean') {
+      reducedMotion = detail.reducedMotion;
+    }
     pushState();
   };
 
