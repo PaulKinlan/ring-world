@@ -29,12 +29,17 @@ import {
   type MusicBloomKind,
   type MusicCaptionEvent,
   type PrecipitationKind,
+  type ShelterHearthHandle,
+  type ShelterHearthSample,
+  type ShelterHearthTargets,
+  type ShelterMaterialKind,
   type StartAlpineGlacierOptions,
   type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
   type StartCylinderResonanceOptions,
   type StartDesertCanyonOptions,
   type StartHabitatAcousticsOptions,
+  type StartShelterHearthOptions,
   type StartStormFrontAudioOptions,
   type StartTraversalAudioOptions,
   type StartVolcanicGeothermalOptions,
@@ -46,6 +51,7 @@ import {
   startCylinderResonance,
   startDesertCanyon,
   startHabitatAcoustics,
+  startShelterHearth,
   startStormFrontAudio,
   startTraversalAudio,
   startVolcanicGeothermal,
@@ -89,6 +95,7 @@ import {
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
+  AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
   AUDIO_DIRECTOR_STATUS_EVENT,
   AUDIO_DIRECTOR_STORM_BASE_GAIN,
   AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
@@ -104,6 +111,7 @@ import {
   buildBiomeAmbienceSample,
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
+  buildShelterHearthSample,
   buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
   clamp01,
@@ -118,6 +126,7 @@ import {
   resolveAudioDirectorCylinderStatus,
   resolveAudioDirectorDesertStatus,
   resolveAudioDirectorGlacierStatus,
+  resolveAudioDirectorShelterStatus,
   resolveAudioDirectorVolcanicStatus,
   resolveAudioDirectorWaterStatus,
   resolveTraversalSurfaceForPose,
@@ -140,6 +149,12 @@ const WEATHER_FLASH_EVENT_NAME = 'arcward:weather-flash';
 
 /** Matches `UNDERGROUND_CAVE_ACOUSTICS_EVENT` in `apps/web/src/flags/underground-caves.ts`. */
 const CAVE_ACOUSTICS_EVENT_NAME = 'arcward:underground-cave-acoustics';
+
+/** Matches `BUILDING_ENCLOSURE_EVENT` in `apps/web/src/building/enclosure.ts`. */
+const BUILDING_ENCLOSURE_EVENT_NAME = 'arcward:building-enclosure';
+
+/** Matches `GEAR_BEACON_DEPLOYED_EVENT` in `apps/web/src/gear/survival-bridge.ts`. */
+const GEAR_BEACON_DEPLOYED_EVENT_NAME = 'arcward:gear-beacon-deployed';
 
 export interface LightModuleLike {
   readonly createLightSample: () => LightSample;
@@ -266,6 +281,14 @@ export interface AttachAudioDirectorOptions {
         options: StartDesertCanyonOptions,
       ) => DesertCanyonHandle)
     | null;
+  /** Optional injected `startShelterHearth` factory (defaults to `@arcward/audio` `startShelterHearth`). */
+  readonly startShelter?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartShelterHearthOptions,
+      ) => ShelterHearthHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -337,6 +360,15 @@ export function attachAudioDirector(
   let stormDuck = 0;
   let stormIntensity = 0;
   let enclosure = 0;
+  let caveEnclosure = 0;
+  let shelterEnclosure = 0;
+  let shelterHearthLit = false;
+  let shelterHearthWarmth = 0;
+  let shelterMaterial: ShelterMaterialKind = 'timber';
+  let shelterBeaconLit = false;
+  let shelterPressurized = false;
+  let lastHandledShelterEv: Event | null = null;
+  let lastHandledBeaconEv: Event | null = null;
   let daylight = 0.85;
   let eclipse = 0;
   let lastAglM = 2;
@@ -409,6 +441,9 @@ export function attachAudioDirector(
   let desertHandle: DesertCanyonHandle | null = null;
   let desertActive = false;
   let lastDesertTargets: DesertCanyonTargets | null = null;
+  let shelterHandle: ShelterHearthHandle | null = null;
+  let shelterActive = false;
+  let lastShelterTargets: ShelterHearthTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -1356,6 +1391,91 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentShelterSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): ShelterHearthSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_SHELTER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildShelterHearthSample({
+      spec: app.spec,
+      pos: lastPos,
+      altitudeM: lastHeightM,
+      enclosure: shelterEnclosure,
+      hearthLit: shelterHearthLit,
+      hearthWarmth: shelterHearthWarmth,
+      material: shelterMaterial,
+      beaconLit: shelterBeaconLit,
+      pressurized: shelterPressurized,
+      exteriorWindMps: Math.max(stormWindMps, windIntensity * WIND_INTENSITY_FULL_MPS),
+      exteriorRain: stormPrecipIntensity,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncShelterParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !shelterHandle) return;
+    const sample = computeCurrentShelterSample(prefs);
+    try {
+      lastShelterTargets = shelterHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureShelterStarted = (): void => {
+    if (disposed || shelterHandle || opts.startShelter === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startShelter === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startShelter ?? startShelterHearth;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentShelterSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      shelterHandle = created;
+      shelterActive = true;
+      lastShelterTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (shelterHandle === created) {
+            shelterActive = true;
+            syncShelterParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (shelterHandle === created) {
+            shelterHandle = null;
+            shelterActive = false;
+            lastShelterTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      shelterHandle = null;
+      shelterActive = false;
+      lastShelterTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -1381,6 +1501,7 @@ export function attachAudioDirector(
     syncVolcanicParams(prefs);
     syncGlacierParams(prefs);
     syncDesertParams(prefs);
+    syncShelterParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -1455,6 +1576,11 @@ export function attachAudioDirector(
         computeCurrentDesertSample(),
         lastDesertTargets,
       ),
+      shelter: resolveAudioDirectorShelterStatus(
+        shelterActive && !disposed,
+        computeCurrentShelterSample(),
+        lastShelterTargets,
+      ),
     };
   };
 
@@ -1500,6 +1626,7 @@ export function attachAudioDirector(
     ensureVolcanicStarted();
     ensureGlacierStarted();
     ensureDesertStarted();
+    ensureShelterStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -1633,6 +1760,7 @@ export function attachAudioDirector(
       syncVolcanicParams();
       syncGlacierParams();
       syncDesertParams();
+      syncShelterParams();
     }
   };
 
@@ -1683,6 +1811,7 @@ export function attachAudioDirector(
       syncVolcanicParams();
       syncGlacierParams();
       syncDesertParams();
+      syncShelterParams();
       emitStatus();
     }
   };
@@ -1709,6 +1838,7 @@ export function attachAudioDirector(
       syncVolcanicParams();
       syncGlacierParams();
       syncDesertParams();
+      syncShelterParams();
       emitStatus();
     }
   };
@@ -1723,13 +1853,90 @@ export function attachAudioDirector(
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
     if (typeof detail.enclosure === 'number' && Number.isFinite(detail.enclosure)) {
-      const nextEnc = clamp01(detail.enclosure);
+      caveEnclosure = clamp01(detail.enclosure);
+      const nextEnc = Math.max(caveEnclosure, shelterEnclosure);
       if (Math.abs(nextEnc - enclosure) >= 0.005) {
         enclosure = nextEnc;
         music.setParams({ enclosure });
         syncStormParams();
       }
     }
+  };
+
+  const onBuildingEnclosure = (ev: Event): void => {
+    if (disposed || ev === lastHandledShelterEv) return;
+    lastHandledShelterEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const nextShelterEnc =
+      typeof detail.enclosure === 'number' && Number.isFinite(detail.enclosure)
+        ? clamp01(detail.enclosure)
+        : 0;
+    const nextWarmth =
+      typeof detail.hearthWarmth === 'number' && Number.isFinite(detail.hearthWarmth)
+        ? clamp01(detail.hearthWarmth)
+        : 0;
+    const nextHearthLit =
+      typeof detail.hearthLit === 'boolean'
+        ? detail.hearthLit
+        : nextShelterEnc > 0.02 && nextWarmth > 0.05;
+    const rawMat = detail.dominantMaterial ?? detail.material;
+    const nextMat: ShelterMaterialKind =
+      rawMat === 'stone' || rawMat === 'composite' || rawMat === 'timber'
+        ? rawMat
+        : shelterMaterial;
+    const nextBeaconLit =
+      typeof detail.beaconLit === 'boolean' ? detail.beaconLit : shelterBeaconLit;
+    const nextPressurized =
+      typeof detail.pressurized === 'boolean' ? detail.pressurized : shelterPressurized;
+
+    shelterEnclosure = nextShelterEnc;
+    shelterHearthWarmth = nextWarmth;
+    shelterHearthLit = nextHearthLit;
+    shelterMaterial = nextMat;
+    shelterBeaconLit = nextBeaconLit;
+    shelterPressurized = nextPressurized;
+
+    const nextEnc = Math.max(caveEnclosure, shelterEnclosure);
+    if (Math.abs(nextEnc - enclosure) >= 0.005) {
+      enclosure = nextEnc;
+      music.setParams({ enclosure });
+      syncStormParams();
+    }
+    syncShelterParams();
+    emitStatus();
+  };
+
+  const onGearBeaconDeployed = (ev: Event): void => {
+    if (disposed || ev === lastHandledBeaconEv) return;
+    lastHandledBeaconEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    const nextLit =
+      detail && typeof detail === 'object' && typeof detail.active === 'boolean'
+        ? detail.active
+        : true;
+    if (nextLit !== shelterBeaconLit) {
+      shelterBeaconLit = nextLit;
+      syncShelterParams();
+      emitStatus();
+    }
+  };
+
+  const attachShelterListeners = (
+    target: Pick<EventTarget, 'addEventListener'> | null | undefined,
+  ): void => {
+    target?.addEventListener?.(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure);
+    target?.addEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed);
+  };
+  const detachShelterListeners = (
+    target: Pick<EventTarget, 'removeEventListener'> | null | undefined,
+  ): void => {
+    safeCall(() =>
+      target?.removeEventListener?.(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure),
+    );
+    safeCall(() =>
+      target?.removeEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed),
+    );
   };
 
   const attachWeatherListeners = (
@@ -1748,8 +1955,10 @@ export function attachAudioDirector(
   };
 
   attachWeatherListeners(win);
+  attachShelterListeners(win);
   if ((doc as unknown) !== (win as unknown)) {
     attachWeatherListeners(doc);
+    attachShelterListeners(doc);
   }
   doc?.addEventListener?.(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics);
   doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion);
@@ -1806,6 +2015,7 @@ export function attachAudioDirector(
         syncVolcanicParams();
         syncGlacierParams();
         syncDesertParams();
+        syncShelterParams();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
@@ -1815,12 +2025,14 @@ export function attachAudioDirector(
         syncVolcanicParams();
         syncGlacierParams();
         syncDesertParams();
+        syncShelterParams();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
         syncWaterParams();
         syncCylinderParams();
         syncVolcanicParams();
         syncGlacierParams();
         syncDesertParams();
+        syncShelterParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -2071,6 +2283,22 @@ export function attachAudioDirector(
       }
       syncDesertParams();
     }
+    shelterEnclosure = 0;
+    shelterHearthLit = false;
+    shelterHearthWarmth = 0;
+    shelterMaterial = 'timber';
+    shelterBeaconLit = false;
+    shelterPressurized = false;
+    enclosure = caveEnclosure;
+    if (shelterHandle) {
+      lastShelterTargets = null;
+      try {
+        shelterHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncShelterParams();
+    }
     emitStatus();
   });
 
@@ -2135,6 +2363,7 @@ export function attachAudioDirector(
     syncVolcanicParams();
     syncGlacierParams();
     syncDesertParams();
+    syncShelterParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -2219,6 +2448,9 @@ export function attachAudioDirector(
     get desert(): DesertCanyonHandle | null {
       return disposed ? null : desertHandle;
     },
+    get shelter(): ShelterHearthHandle | null {
+      return disposed ? null : shelterHandle;
+    },
     get muted(): boolean {
       return director.getMixState().muted;
     },
@@ -2248,8 +2480,10 @@ export function attachAudioDirector(
       removeGestureListeners();
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
       detachWeatherListeners(win);
+      detachShelterListeners(win);
       if ((doc as unknown) !== (win as unknown)) {
         detachWeatherListeners(doc);
+        detachShelterListeners(doc);
       }
       safeCall(() => doc?.removeEventListener?.(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics));
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion));
@@ -2320,6 +2554,13 @@ export function attachAudioDirector(
         desertHandle = null;
         desertActive = false;
         lastDesertTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (shelterHandle) {
+        const toStop = shelterHandle;
+        shelterHandle = null;
+        shelterActive = false;
+        lastShelterTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
