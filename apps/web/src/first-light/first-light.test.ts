@@ -4,7 +4,7 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachFirstLight, FIRST_LIGHT_EVENT } from './boot.ts';
+import { attachFirstLight, FIRST_LIGHT_CSS, FIRST_LIGHT_EVENT } from './boot.ts';
 import {
   advanceFirstLightOnDiscovery,
   advanceFirstLightOnSurvey,
@@ -407,5 +407,13 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     );
     // Real budget <= 0.10 ms/view; Rule-9 10x CI cap = 1.0 ms.
     expect(perViewMs).toBeLessThan(1.0);
+  });
+
+  it('yields .aw-first-light below visible .aw-oneill-pill via #5106-clean CSS (#3088)', () => {
+    expect(FIRST_LIGHT_CSS).toContain('top: 64px;');
+    expect(FIRST_LIGHT_CSS).toContain(
+      'body:has(.aw-oneill-pill:not([hidden])) .aw-first-light { top: 108px; }',
+    );
+    expect(FIRST_LIGHT_CSS).toContain('html.aw-clean .aw-first-light');
   });
 });

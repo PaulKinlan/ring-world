@@ -1,0 +1,567 @@
+// Auto-discovered dawn & dusk mountain-valley radiation fog sea pass
+// (`?flags=valley-inversion`, unused order 378 = PASS_ORDER.clouds + 68).
+// Coalesces directly into any depth-attached `ctx.sharedColorPass` using HiFi-TAA-safe
+// `applySharedColorViewport(shared.encoder, targets?.internalWidth, targets?.internalHeight, ctx.width, ctx.height)`,
+// `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
+// warm-frame 0-probe per-cell cache, zero per-frame allocations, and strict 0-draw fast-skips.
+import {
+  absS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
+import { composeWgsl } from '../wgsl/index.ts';
+import {
+  defaultValleyInversionHeightSampler,
+  type PackValleyInversionOptions,
+  packValleyInversionInto,
+  VALLEY_INVERSION_FLAG,
+  VALLEY_INVERSION_HDR_CAP,
+  VALLEY_INVERSION_INSTANCE_BYTES,
+  VALLEY_INVERSION_INSTANCE_FLOATS,
+  VALLEY_INVERSION_LOW_INSTANCES,
+  VALLEY_INVERSION_MAX_INSTANCES,
+  VALLEY_INVERSION_PASS_ORDER,
+  VALLEY_INVERSION_UNIFORM_BYTES,
+  VALLEY_INVERSION_UNIFORM_FLOATS,
+  VALLEY_INVERSION_VERTS_PER_INSTANCE,
+  ValleyInversionCellCache,
+  type ValleyInversionHeightSampler,
+  type ValleyInversionPassStats,
+  type ValleyInversionSkipReason,
+} from './placement.ts';
+import valleyInversionBodyWgsl from './valley-inversion.wgsl?raw';
+
+/** Feature flag gating dawn & dusk mountain-valley radiation fog sea (`?flags=valley-inversion`). */
+export const flag = VALLEY_INVERSION_FLAG;
+export { VALLEY_INVERSION_PASS_ORDER };
+
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
+const VI_F32_ALIASES = 'alias vif16 = f32;\nalias vivec3 = vec3<f32>;\nalias vivec4 = vec4<f32>;';
+const VI_F16_ALIASES =
+  'enable f16;\nalias vif16 = f16;\nalias vivec3 = vec3<f16>;\nalias vivec4 = vec4<f16>;';
+
+/** Composes WGSL for `ValleyInversionPass` (`shader-f16` packed varyings or `f32` fallback). */
+export function buildValleyInversionShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? VI_F16_ALIASES : VI_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    valleyInversionBodyWgsl,
+  );
+}
+
+/** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
+export const VALLEY_INVERSION_SHADER_WGSL = buildValleyInversionShaderWgsl(false);
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+export interface ValleyInversionPassOptions {
+  readonly active?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: ValleyInversionHeightSampler;
+  readonly packOptions?: PackValleyInversionOptions;
+}
+
+export interface ValleyInversionDebugOverride {
+  readonly sunDir?: readonly [number, number, number] | null;
+  readonly sunVisible?: number | null;
+  readonly skyLight?: number | null;
+}
+
+export class ValleyInversionPass implements RenderPass {
+  readonly name = 'valley-inversion';
+  readonly order = VALLEY_INVERSION_PASS_ORDER;
+
+  #initToken = 0;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #uniformBuffer: GPUBuffer | null = null;
+  #instanceBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameBuffer: GPUBuffer | null = null;
+  #ring: RingSpec | null = null;
+
+  #active: boolean;
+  #reducedMotion: boolean;
+  #heightSampler: ValleyInversionHeightSampler;
+  readonly #packOptsHigh: PackValleyInversionOptions;
+  readonly #packOptsLow: PackValleyInversionOptions;
+  #sunDirOverride: readonly [number, number, number] | null = null;
+  #sunVisOverride: number | null = null;
+  #skyLightOverride: number | null = null;
+  #usedF16 = false;
+
+  readonly #cache = new ValleyInversionCellCache();
+  readonly #lightSample = createLightSample();
+  readonly #uniforms = new Float32Array(VALLEY_INVERSION_UNIFORM_FLOATS);
+  readonly #instances = new Float32Array(
+    VALLEY_INVERSION_MAX_INSTANCES * VALLEY_INVERSION_INSTANCE_FLOATS,
+  );
+  readonly #stats: ValleyInversionPassStats = {
+    drawCalls: 0,
+    visibleCount: 0,
+    cacheHit: false,
+    probesThisFrame: 0,
+    lastCoalesced: false,
+    lastSkipReason: 'uninitialized',
+    lastTwilightStrength: 0,
+    usedF16: false,
+  };
+
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor;
+
+  constructor(opts: ValleyInversionPassOptions = {}) {
+    this.#active = opts.active ?? true;
+    this.#reducedMotion = opts.reducedMotion ?? false;
+    this.#heightSampler = opts.heightSampler ?? defaultValleyInversionHeightSampler;
+    const baseOpts = opts.packOptions ?? {};
+    const requestedMax = baseOpts.maxInstances ?? VALLEY_INVERSION_MAX_INSTANCES;
+    this.#packOptsHigh = {
+      ...baseOpts,
+      maxInstances: Math.min(requestedMax, VALLEY_INVERSION_MAX_INSTANCES),
+    };
+    this.#packOptsLow = {
+      ...baseOpts,
+      maxInstances: Math.min(requestedMax, VALLEY_INVERSION_LOW_INSTANCES),
+    };
+    this.#passDesc = {
+      label: 'valley-inversion',
+      colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthAttachment,
+    };
+  }
+
+  get stats(): Readonly<ValleyInversionPassStats> {
+    return this.#stats;
+  }
+
+  get active(): boolean {
+    return this.#active;
+  }
+
+  setActive(active: boolean): void {
+    this.#active = !!active;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = !!reduced;
+  }
+
+  setHeightSampler(sampler: ValleyInversionHeightSampler): void {
+    this.#heightSampler = sampler;
+    this.#cache.clear();
+  }
+
+  setDebugOverride(override: ValleyInversionDebugOverride): void {
+    if ('sunDir' in override) {
+      const sd = override.sunDir;
+      if (sd && sd.length === 3 && sd.every((n) => Number.isFinite(n))) {
+        const len = Math.hypot(sd[0], sd[1], sd[2]);
+        this.#sunDirOverride = len > 1e-5 ? [sd[0] / len, sd[1] / len, sd[2] / len] : null;
+      } else {
+        this.#sunDirOverride = null;
+      }
+    }
+    if ('sunVisible' in override) {
+      const sv = override.sunVisible;
+      this.#sunVisOverride =
+        sv !== null && sv !== undefined && Number.isFinite(sv) ? clamp(sv, 0, 1) : null;
+    }
+    if ('skyLight' in override) {
+      const sl = override.skyLight;
+      this.#skyLightOverride =
+        sl !== null && sl !== undefined && Number.isFinite(sl) ? clamp(sl, 0, 1) : null;
+    }
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const token = ++this.#initToken;
+    this.#ring = ring;
+    this.#cache.clear();
+    this.#destroyResources();
+    this.#device = device;
+
+    let uniformBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      const useF16 = device.features?.has('shader-f16') === true;
+      const layout = device.createBindGroupLayout({
+        label: 'valley-inversion.bgl',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'valley-inversion.layout',
+        bindGroupLayouts: [layout],
+      });
+      const module = device.createShaderModule({
+        label: 'valley-inversion.shader',
+        code: buildValleyInversionShaderWgsl(useF16),
+      });
+      const desc: GPURenderPipelineDescriptor = {
+        label: 'valley-inversion.pipeline',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  operation: 'add',
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                },
+                alpha: {
+                  operation: 'add',
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
+      if (token !== this.#initToken) return;
+
+      uniformBuffer = device.createBuffer({
+        label: 'valley-inversion.uniforms',
+        size: VALLEY_INVERSION_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      instanceBuffer = device.createBuffer({
+        label: 'valley-inversion.instances',
+        size: VALLEY_INVERSION_MAX_INSTANCES * VALLEY_INVERSION_INSTANCE_BYTES,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
+      });
+
+      if (token !== this.#initToken) {
+        safeDestroy(uniformBuffer);
+        safeDestroy(instanceBuffer);
+        return;
+      }
+
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#usedF16 = useF16;
+      this.#stats.usedF16 = useF16;
+      this.#stats.lastSkipReason = 'ok';
+    } catch (err) {
+      safeDestroy(uniformBuffer);
+      safeDestroy(instanceBuffer);
+      throw err;
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    if (this.#ring !== ring) {
+      this.#ring = ring;
+      this.#cache.clear();
+    }
+  }
+
+  encode(baseCtx: FrameContext): void {
+    const ctx = baseCtx as HifiFrameContext;
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const uniformBuf = this.#uniformBuffer;
+    const instanceBuf = this.#instanceBuffer;
+    if (
+      !device ||
+      !pipeline ||
+      !uniformBuf ||
+      !instanceBuf ||
+      !this.#layout ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
+    ) {
+      this.#recordSkip('uninitialized', false, 0);
+      return;
+    }
+
+    const targets = ctx.targets;
+    const rawW =
+      targets?.internalWidth !== undefined &&
+      Number.isFinite(targets.internalWidth) &&
+      targets.internalWidth >= 1
+        ? targets.internalWidth
+        : ctx.width;
+    const rawH =
+      targets?.internalHeight !== undefined &&
+      Number.isFinite(targets.internalHeight) &&
+      targets.internalHeight >= 1
+        ? targets.internalHeight
+        : ctx.height;
+    if (!(rawW > 0) || !(rawH > 0)) {
+      this.#recordSkip('zero-viewport', false, 0);
+      return;
+    }
+
+    const ring = ctx.ring ?? this.#ring;
+    if (!ring) {
+      this.#recordSkip('inactive', false, 0);
+      return;
+    }
+
+    const camS = absS(ctx.view);
+    const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+
+    const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
+    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
+    const sx = sunDir[0] ?? 1;
+    const sy = sunDir[1] ?? 0;
+    const sz = sunDir[2] ?? 0.12;
+    const sLen = Math.hypot(sx, sy, sz);
+    const sunElevRad = sLen > 1e-5 ? Math.asin(clamp(sz / sLen, -1, 1)) : -1;
+
+    const isLow = ctx.quality === 'low';
+    const packed = packValleyInversionInto(
+      ring,
+      camS,
+      camU,
+      camH,
+      sunElevRad,
+      this.#active,
+      this.#heightSampler,
+      this.#cache,
+      this.#instances,
+      isLow ? this.#packOptsLow : this.#packOptsHigh,
+    );
+    if (packed.skipReason !== 'ok' || packed.visibleCount <= 0) {
+      this.#recordSkip(packed.skipReason, packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+
+    const sunVis =
+      this.#sunVisOverride !== null
+        ? this.#sunVisOverride
+        : clamp(this.#lightSample.sunVisible, 0, 1);
+    const skyLight =
+      this.#skyLightOverride !== null
+        ? this.#skyLightOverride
+        : clamp(this.#lightSample.skyLight, 0, 1);
+
+    const starRgb = ring.star?.colorRGB;
+    const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;
+    const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.7, 1.3) : 1;
+    const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.7, 1.3) : 1;
+    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+
+    // vec4[0]: animTimeS, sunIntensity, skyLight, hdrCap
+    this.#uniforms[0] = animTimeS;
+    this.#uniforms[1] = sunVis;
+    this.#uniforms[2] = skyLight;
+    this.#uniforms[3] = VALLEY_INVERSION_HDR_CAP;
+    // vec4[1]: golden-hour sunlit warm amber-peach radiation mist glow
+    this.#uniforms[4] = 0.54 * starR;
+    this.#uniforms[5] = 0.43 * starG;
+    this.#uniforms[6] = 0.3 * starB;
+    this.#uniforms[7] = 0;
+    // vec4[2]: cool silver-blue twilight valley mist base
+    this.#uniforms[8] = 0.24;
+    this.#uniforms[9] = 0.31;
+    this.#uniforms[10] = 0.42;
+    this.#uniforms[11] = 0;
+    // vec4[3]: unit sunDir, twilightStrength
+    this.#uniforms[12] = sLen > 1e-5 ? sx / sLen : 1;
+    this.#uniforms[13] = sLen > 1e-5 ? sy / sLen : 0;
+    this.#uniforms[14] = sLen > 1e-5 ? sz / sLen : 0.12;
+    this.#uniforms[15] = packed.twilightStrength;
+
+    device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+    device.queue.writeBuffer(
+      instanceBuf,
+      0,
+      this.#instances.buffer,
+      this.#instances.byteOffset,
+      packed.visibleCount * VALLEY_INVERSION_INSTANCE_BYTES,
+    );
+
+    if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
+      this.#bindGroup = device.createBindGroup({
+        label: 'valley-inversion.bg',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: uniformBuf } },
+          { binding: 2, resource: { buffer: instanceBuf } },
+        ],
+      });
+      this.#boundFrameBuffer = ctx.frameUniforms;
+    }
+
+    const shared = ctx.sharedColorPass;
+    if (shared?.encoder && shared.hasDepth) {
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(VALLEY_INVERSION_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
+      this.#stats.drawCalls = 1;
+      this.#stats.visibleCount = packed.visibleCount;
+      this.#stats.cacheHit = packed.cacheHit;
+      this.#stats.probesThisFrame = packed.probesThisFrame;
+      this.#stats.lastCoalesced = true;
+      this.#stats.lastSkipReason = 'ok';
+      this.#stats.lastTwilightStrength = packed.twilightStrength;
+      this.#stats.usedF16 = this.#usedF16;
+      return;
+    }
+
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      try {
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.draw(VALLEY_INVERSION_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
+      } finally {
+        pass.end();
+      }
+    } finally {
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+    }
+
+    this.#stats.drawCalls = 1;
+    this.#stats.visibleCount = packed.visibleCount;
+    this.#stats.cacheHit = packed.cacheHit;
+    this.#stats.probesThisFrame = packed.probesThisFrame;
+    this.#stats.lastCoalesced = false;
+    this.#stats.lastSkipReason = 'ok';
+    this.#stats.lastTwilightStrength = packed.twilightStrength;
+    this.#stats.usedF16 = this.#usedF16;
+  }
+
+  destroy(): void {
+    this.#initToken++;
+    this.#cache.clear();
+    this.#destroyResources();
+    this.#device = null;
+    this.#ring = null;
+    this.#usedF16 = false;
+    this.#stats.drawCalls = 0;
+    this.#stats.visibleCount = 0;
+    this.#stats.cacheHit = false;
+    this.#stats.probesThisFrame = 0;
+    this.#stats.lastCoalesced = false;
+    this.#stats.lastSkipReason = 'uninitialized';
+    this.#stats.lastTwilightStrength = 0;
+    this.#stats.usedF16 = false;
+  }
+
+  #recordSkip(reason: ValleyInversionSkipReason, cacheHit: boolean, probes: number): void {
+    this.#stats.drawCalls = 0;
+    this.#stats.visibleCount = 0;
+    this.#stats.cacheHit = cacheHit;
+    this.#stats.probesThisFrame = probes;
+    this.#stats.lastCoalesced = false;
+    this.#stats.lastSkipReason = reason;
+    this.#stats.lastTwilightStrength = 0;
+  }
+
+  #destroyResources(): void {
+    safeDestroy(this.#uniformBuffer);
+    safeDestroy(this.#instanceBuffer);
+    this.#uniformBuffer = null;
+    this.#instanceBuffer = null;
+    this.#bindGroup = null;
+    this.#boundFrameBuffer = null;
+    this.#pipeline = null;
+    this.#layout = null;
+  }
+}
+
+export function createValleyInversionPass(
+  opts: ValleyInversionPassOptions = {},
+): ValleyInversionPass {
+  return new ValleyInversionPass(opts);
+}
+
+const factory: RenderPassFactory = () => createValleyInversionPass();
+export default factory;

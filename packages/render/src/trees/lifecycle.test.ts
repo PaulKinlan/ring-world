@@ -355,7 +355,12 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
   it('TreePass splits lit vs and prepass vsPrepass pipelines and hoists prevClip out of prepass fragments', async () => {
     stubGpuGlobals();
     try {
-      const created: Array<{ label?: string; vs?: string; fs?: string }> = [];
+      const created: Array<{
+        label?: string;
+        vs?: string;
+        fs?: string;
+        fsConstants?: Record<string, number>;
+      }> = [];
       const mock = makeMockDevice();
       (
         mock.device as unknown as {
@@ -368,6 +373,7 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
           label: desc.label,
           vs: desc.vertex.entryPoint,
           fs: desc.fragment?.entryPoint,
+          fsConstants: desc.fragment?.constants as Record<string, number> | undefined,
         });
         return Promise.resolve({});
       };
@@ -387,10 +393,12 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
           !p.label.includes('bake') &&
           !p.label.includes('shadow'),
       );
-      expect(prepassPipes).toHaveLength(3);
+      expect(prepassPipes).toHaveLength(4);
       for (const p of prepassPipes) {
         expect(p.vs).toBe('vsPrepass');
       }
+      const impPrepassFar = prepassPipes.find((p) => p.label === 'trees impostor prepass far');
+      expect(impPrepassFar?.fsConstants).toEqual({ IMP_ALLOW_CLOSE_NORMAL: 0 });
       expect(shadowPipes).toHaveLength(1);
       expect(shadowPipes[0]?.vs).toBe('vsShadow');
       expect(shadowPipes[0]?.fs).toBeUndefined();
@@ -413,6 +421,12 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
         expect(litVsSection).not.toContain('prevFrameWind');
         expect(litVsSection).not.toContain('prevCamRelPos');
         expect(litVsSection).not.toContain('prevWindDelta');
+        const prepassVsSection = wgsl.slice(
+          wgsl.indexOf('fn vsPrepass('),
+          wgsl.indexOf('@fragment'),
+        );
+        expect(prepassVsSection).not.toContain('prevSharedWind');
+        expect(prepassVsSection).not.toContain('prevWorldSharedWind');
         const prepassFsIdx = wgsl.includes('fn buildTreeMeshPrepass(')
           ? wgsl.indexOf('fn buildTreeMeshPrepass(')
           : wgsl.indexOf('fn fsPrepass(');
