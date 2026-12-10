@@ -1,7 +1,7 @@
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { ECOLOGY_Q_MAX } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachEcologyHud, ECOLOGY_HUD_EVENT, shouldIgnoreEcologyHotkey } from './boot.ts';
 import type { EcologyPortPayload } from './render-bridge.ts';
@@ -227,8 +227,10 @@ describe('ecology/boot (#1261)', () => {
       renderPort: channel.port1,
     });
 
-    await new Promise((r) => setTimeout(r, 25));
-    expect(received.length).toBeGreaterThanOrEqual(1);
+    await vi.waitFor(() => expect(received.length).toBeGreaterThanOrEqual(1), {
+      interval: 1,
+      timeout: 5_000,
+    });
     const first = received[0];
     expect(first?.type).toBe('setState');
     if (first?.type === 'setState') {
@@ -237,9 +239,13 @@ describe('ecology/boot (#1261)', () => {
     }
 
     // Reduced-motion media query flip propagates immediately.
+    const beforeMotion = received.length;
     const fireMotion = motionListener as ((ev: MediaQueryListEvent) => void) | null;
     fireMotion?.({ matches: false } as MediaQueryListEvent);
-    await new Promise((r) => setTimeout(r, 25));
+    await vi.waitFor(() => expect(received.length).toBeGreaterThan(beforeMotion), {
+      interval: 1,
+      timeout: 5_000,
+    });
     const toggled = received.at(-1);
     expect(toggled?.type).toBe('setState');
     if (toggled?.type === 'setState') {
@@ -249,9 +255,14 @@ describe('ecology/boot (#1261)', () => {
     // Ring hot-swap clears prior ring state before streaming the new ring.
     const oldKey = ringKey(app.spec as NonNullable<App['spec']>);
     swapRing('lapis-reef');
-    await new Promise((r) => setTimeout(r, 25));
-    expect(received.some((m) => m.type === 'clear' && m.ringKey === oldKey && !m.deactivate)).toBe(
-      true,
+    await vi.waitFor(
+      () => {
+        expect(
+          received.some((m) => m.type === 'clear' && m.ringKey === oldKey && !m.deactivate),
+        ).toBe(true);
+        expect(received.at(-1)?.type).toBe('setState');
+      },
+      { interval: 1, timeout: 5_000 },
     );
     const afterSwap = received.at(-1);
     expect(afterSwap?.type).toBe('setState');
@@ -261,8 +272,10 @@ describe('ecology/boot (#1261)', () => {
 
     // Teardown clears and deactivates the render pass cleanly.
     ctrl.stop();
-    await new Promise((r) => setTimeout(r, 25));
-    expect(received.at(-1)).toEqual({ type: 'clear', deactivate: true });
+    await vi.waitFor(() => expect(received.at(-1)).toEqual({ type: 'clear', deactivate: true }), {
+      interval: 1,
+      timeout: 5_000,
+    });
     expect(motionListener).toBeNull();
     channel.port2.close();
   });

@@ -1,6 +1,6 @@
 import type { RenderPass, RingSpec, WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import skyTrailsFlag, { SKY_TRAILS_FLAG } from '../flags/sky-trails.ts';
 import { attachSkyTrails, shouldIgnoreSkyTrailsKeyEvent } from './boot.ts';
@@ -163,53 +163,66 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     hooks.onPasses?.([fakePass as RenderPass], specA);
 
     const channel = new MessageChannel();
+    const sendAndWait = async (emit: () => void): Promise<void> => {
+      let delivered = false;
+      const onMessage = (): void => {
+        delivered = true;
+      };
+      channel.port2.addEventListener('message', onMessage, { once: true });
+      try {
+        emit();
+        await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+      } finally {
+        channel.port2.removeEventListener('message', onMessage);
+      }
+    };
     for (const fn of listeners) {
       fn({ data: { __arcwardSkyTrailsPort: true, port: channel.port2 } } as MessageEvent);
     }
 
-    channel.port1.postMessage({
-      type: 'setSkyTrails',
-      ringKey: keyB, // Stale ringKey must be ignored!
-      nodes: [
-        {
-          pos: { ts0: 0, s: 100, u: 0, h: 2000 },
-          tanS: 1,
-          tanU: 0,
-          tanH: 0,
-          lengthM: 8000,
-          widthM: 30,
-          curveU: 100,
-          intensity: 1,
-          kind: 'cargo',
-        },
-      ],
-      active: true,
+    await sendAndWait(() => {
+      channel.port1.postMessage({
+        type: 'setSkyTrails',
+        ringKey: keyB, // Stale ringKey must be ignored!
+        nodes: [
+          {
+            pos: { ts0: 0, s: 100, u: 0, h: 2000 },
+            tanS: 1,
+            tanU: 0,
+            tanH: 0,
+            lengthM: 8000,
+            widthM: 30,
+            curveU: 100,
+            intensity: 1,
+            kind: 'cargo',
+          },
+        ],
+        active: true,
+      });
     });
-
-    await new Promise((r) => setTimeout(r, 20));
     expect(receivedNodes.length).toBe(0);
 
-    channel.port1.postMessage({
-      type: 'setSkyTrails',
-      ringKey: keyA,
-      nodes: [
-        {
-          pos: { ts0: 0, s: 2500, u: 120, h: 4800 },
-          tanS: 0.9,
-          tanU: 0.3,
-          tanH: 0,
-          lengthM: 18000,
-          widthM: 55,
-          curveU: 400,
-          intensity: 1.1,
-          kind: 'cargo',
-        },
-      ],
-      active: true,
-      reducedMotion: true,
+    await sendAndWait(() => {
+      channel.port1.postMessage({
+        type: 'setSkyTrails',
+        ringKey: keyA,
+        nodes: [
+          {
+            pos: { ts0: 0, s: 2500, u: 120, h: 4800 },
+            tanS: 0.9,
+            tanU: 0.3,
+            tanH: 0,
+            lengthM: 18000,
+            widthM: 55,
+            curveU: 400,
+            intensity: 1.1,
+            kind: 'cargo',
+          },
+        ],
+        active: true,
+        reducedMotion: true,
+      });
     });
-
-    await new Promise((r) => setTimeout(r, 20));
     expect(receivedNodes.length).toBe(1);
     expect(receivedActive).toBe(true);
     expect(receivedReduced).toBe(true);

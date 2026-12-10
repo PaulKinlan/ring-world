@@ -7,7 +7,7 @@ import type {
 import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import {
@@ -355,46 +355,62 @@ describe('weather/boot (#1369)', () => {
     expect(received).toEqual([null]);
 
     const channel = new MessageChannel();
+    let portDeliveries = 0;
+    const onPortMsg = (): void => {
+      portDeliveries++;
+    };
     scope.dispatchEvent(
       new MessageEvent('message', {
         data: { [WEATHER_PORT_FLAG]: true, port: channel.port2 },
       }),
     );
+    channel.port2.addEventListener('message', onPortMsg);
 
-    const ctrl = attachWeatherHud(app, {
-      intervalMs: 0,
-      enableAudio: false,
-      renderPort: channel.port1,
-    });
-    const flush = () => new Promise((r) => setTimeout(r, 15));
-    await flush();
-    const s1 = ctrl.sampleNow();
-    await flush();
-    expect(received.at(-1)).toMatchObject({
-      precipKind: s1?.precipKind,
-      airDensity: s1?.airDensity,
-    });
+    const runAndWaitPort = async <T>(emit: () => T): Promise<T> => {
+      const target = portDeliveries + 1;
+      const res = emit();
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThanOrEqual(target), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      return res;
+    };
 
-    setTimeS(2400);
-    const snap2 = ctrl.sampleNow();
-    await flush();
-    expect(received.at(-1)?.precipRate).toBeCloseTo(snap2?.precipRate ?? 0, 5);
-    expect(received.at(-1)?.tempC).toBeCloseTo(snap2?.tempC ?? 0, 5);
+    try {
+      const ctrl = await runAndWaitPort(() =>
+        attachWeatherHud(app, {
+          intervalMs: 0,
+          enableAudio: false,
+          renderPort: channel.port1,
+        }),
+      );
+      const s1 = await runAndWaitPort(() => ctrl.sampleNow());
+      expect(received.at(-1)).toMatchObject({
+        precipKind: s1?.precipKind,
+        airDensity: s1?.airDensity,
+      });
 
-    swapRing('lapis-reef');
-    if (app.spec) hooks.onRing?.(app.spec);
-    await flush();
-    const s3 = ctrl.sampleNow();
-    await flush();
-    expect(received.at(-1)).toMatchObject({
-      precipKind: s3?.precipKind,
-      airDensity: s3?.airDensity,
-    });
+      setTimeS(2400);
+      const snap2 = await runAndWaitPort(() => ctrl.sampleNow());
+      expect(received.at(-1)?.precipRate).toBeCloseTo(snap2?.precipRate ?? 0, 5);
+      expect(received.at(-1)?.tempC).toBeCloseTo(snap2?.tempC ?? 0, 5);
 
-    ctrl.stop();
-    await flush();
-    expect(received.at(-1)).toBeNull();
-    channel.port2.close();
+      await runAndWaitPort(() => {
+        swapRing('lapis-reef');
+        if (app.spec) hooks.onRing?.(app.spec);
+      });
+      const s3 = await runAndWaitPort(() => ctrl.sampleNow());
+      expect(received.at(-1)).toMatchObject({
+        precipKind: s3?.precipKind,
+        airDensity: s3?.airDensity,
+      });
+
+      await runAndWaitPort(() => ctrl.stop());
+      expect(received.at(-1)).toBeNull();
+    } finally {
+      channel.port2.removeEventListener('message', onPortMsg);
+      channel.port2.close();
+    }
   });
 
   it('publishes unified synoptic barometer telemetry and fires a clear-sky render + visual flash on Trigger Distant Strike (#2835)', () => {
