@@ -17,6 +17,14 @@ export interface AudioGestureUnlock {
   dispose(): void;
 }
 
+function safeObsError(err: unknown, where: string): void {
+  try {
+    obs.error(err, { where });
+  } catch {
+    // Telemetry errors must never break gesture unlock or teardown.
+  }
+}
+
 export function createAudioGestureUnlock(where: string, enabled = true): AudioGestureUnlock {
   let disposed = false;
   let triggered = false;
@@ -26,40 +34,71 @@ export function createAudioGestureUnlock(where: string, enabled = true): AudioGe
 
   const removeListeners = () => {
     if (typeof window === 'undefined') return;
-    window.removeEventListener('pointerdown', onGesture);
-    window.removeEventListener('keydown', onGesture);
+    try {
+      window.removeEventListener('pointerdown', onGesture);
+    } catch {
+      // Ignore host listener removal errors.
+    }
+    try {
+      window.removeEventListener('keydown', onGesture);
+    } catch {
+      // Ignore host listener removal errors.
+    }
   };
 
   const onGesture = () => {
-    if (disposed || triggered || typeof AudioContext === 'undefined') return;
+    if (disposed || triggered) return;
+    const AudioContextCtor = (globalThis as { AudioContext?: typeof AudioContext }).AudioContext;
+    if (typeof AudioContextCtor !== 'function') return;
     triggered = true;
     removeListeners();
     let audioCtx: AudioContext;
     try {
-      audioCtx = new AudioContext();
+      audioCtx = new AudioContextCtor();
     } catch (err: unknown) {
-      obs.error(err, { where });
+      safeObsError(err, where);
       return;
     }
-    const resumePromise = audioCtx.resume().catch(() => {});
+    let resumePromise: Promise<void>;
+    try {
+      resumePromise = Promise.resolve(audioCtx.resume()).catch(() => {});
+    } catch {
+      resumePromise = Promise.resolve();
+    }
     unlocked = { ctx: audioCtx, resumePromise };
     const cb = listener;
     if (cb) {
       listener = null;
-      cb(unlocked);
+      try {
+        cb(unlocked);
+      } catch {
+        // Isolate subscriber callback errors from the browser gesture handler.
+      }
     }
   };
 
   if (enabled && typeof window !== 'undefined') {
-    window.addEventListener('pointerdown', onGesture, { passive: true });
-    window.addEventListener('keydown', onGesture, { passive: true });
+    try {
+      window.addEventListener('pointerdown', onGesture, { passive: true });
+    } catch {
+      // Ignore host listener attach errors.
+    }
+    try {
+      window.addEventListener('keydown', onGesture, { passive: true });
+    } catch {
+      // Ignore host listener attach errors.
+    }
   }
 
   return {
     onUnlock(cb) {
-      if (disposed) return;
+      if (disposed || typeof cb !== 'function') return;
       if (unlocked) {
-        cb(unlocked);
+        try {
+          cb(unlocked);
+        } catch {
+          // Isolate immediate consumer callback errors.
+        }
       } else {
         listener = cb;
       }
@@ -76,7 +115,12 @@ export function createAudioGestureUnlock(where: string, enabled = true): AudioGe
       removeListeners();
       if (unlocked && !claimed) {
         claimed = true;
-        void unlocked.ctx.close().catch(() => {});
+        const closing = unlocked.ctx;
+        try {
+          void Promise.resolve(closing.close()).catch(() => {});
+        } catch {
+          // Ignore synchronous close() errors on teardown.
+        }
       }
     },
   };
