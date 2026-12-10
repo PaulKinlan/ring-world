@@ -6,8 +6,63 @@
 // allocations, reducedMotion freeze-safe, and strict 0-draw fast-skip when underground/wrecked.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
+
+/**
+ * Returns the number of alternating Land/Window band pairs on an O'Neill Option B cylinder
+ * (normalizes explicit even/odd `bands >= 2` and omitted `bands` on `generator: 'oneill-banded-v1'`
+ * to `3` pairs; returns `0` for Option A `bands: 1` and open rings).
+ */
+export function starshipDocksOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/** True when circumferential fraction `sNorm` falls on an O'Neill Option B glass bay or seam margin. */
+export function isStarshipDockSNormInOneillWindow(
+  ring: RingSpec | null | undefined,
+  sNorm: number,
+): boolean {
+  if (!Number.isFinite(sNorm)) return false;
+  const pairs = starshipDocksOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const phase = floorMod(sNorm * pairs, 1);
+  return (
+    phase >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    phase < ONEILL_WINDOW_SEAM_MARGIN ||
+    phase > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
+
+/**
+ * Multi-tile wrap-safe `RingPos` helper (`ts0 * TILE_BASE_M + s`) checking whether a landing pad
+ * center or its `±marginM` footprint overlaps an O'Neill Option B glass window strip or seam.
+ */
+export function isStarshipDockPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  marginM = 28,
+): boolean {
+  if (!ring || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const pairs = starshipDocksOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const safeMargin = Number.isFinite(marginM) ? Math.max(0, marginM) : 0;
+  const centerS = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
+  return (
+    isStarshipDockSNormInOneillWindow(ring, centerS / C) ||
+    (safeMargin > 0 &&
+      (isStarshipDockSNormInOneillWindow(ring, floorMod(centerS - safeMargin, C) / C) ||
+        isStarshipDockSNormInOneillWindow(ring, floorMod(centerS + safeMargin, C) / C)))
+  );
+}
 
 export const STARSHIP_DOCKS_FLAG = 'starship-docks';
 /** Runs after models (230), before hero-landmarks (234), sky-riders (236) & groundcover (240). */
@@ -245,11 +300,11 @@ export function packStarshipDocksInto(
       const radiusM = 14.0 + hashDockToUnit(hashDockCell(seedU32, cs, cu, 79)) * 4.5; // 14..18.5 m
       const winMarginM = radiusM + 14.0;
 
-      // Exclude O'Neill Option B glass window strips (center + full pad footprint margin).
+      // Exclude O'Neill Option B glass window strips (center + full pad footprint + seam margin).
       if (
-        isOneillWindowStrip(ring, centerS / C) ||
-        isOneillWindowStrip(ring, floorMod(centerS - winMarginM, C) / C) ||
-        isOneillWindowStrip(ring, floorMod(centerS + winMarginM, C) / C)
+        isStarshipDockSNormInOneillWindow(ring, centerS / C) ||
+        isStarshipDockSNormInOneillWindow(ring, floorMod(centerS - winMarginM, C) / C) ||
+        isStarshipDockSNormInOneillWindow(ring, floorMod(centerS + winMarginM, C) / C)
       ) {
         continue;
       }
