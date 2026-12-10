@@ -59,10 +59,19 @@ export {
   isAvatarPosInOneillWindow,
 };
 
-const AVATAR_F32_ALIASES = ['alias avf16 = f32;', 'alias avvec3 = vec3<f32>;'].join('\n');
-const AVATAR_F16_ALIASES = ['enable f16;', 'alias avf16 = f16;', 'alias avvec3 = vec3<f16>;'].join(
-  '\n',
-);
+const AVATAR_F32_ALIASES = [
+  'alias avf16 = f32;',
+  'alias avvec2 = vec2<f32>;',
+  'alias avvec3 = vec3<f32>;',
+  'alias avvec4 = vec4<f32>;',
+].join('\n');
+const AVATAR_F16_ALIASES = [
+  'enable f16;',
+  'alias avf16 = f16;',
+  'alias avvec2 = vec2<f16>;',
+  'alias avvec3 = vec3<f16>;',
+  'alias avvec4 = vec4<f16>;',
+].join('\n');
 
 /** Builds composed `ExplorerAvatarsPass` WGSL with optional hardware `shader-f16` ALU. */
 export function buildExplorerAvatarsShaderWgsl(useF16 = false): string {
@@ -195,11 +204,6 @@ export class ExplorerAvatarsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
-    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-    const module = device.createShaderModule({
-      label: hasF16 ? 'explorer-avatars.f16' : 'explorer-avatars',
-      code: hasF16 ? EXPLORER_AVATARS_SHADER_F16_WGSL : EXPLORER_AVATARS_SHADER_WGSL,
-    });
     const layout = device.createBindGroupLayout({
       label: 'explorer-avatars',
       entries: [
@@ -228,39 +232,60 @@ export class ExplorerAvatarsPass implements RenderPass {
         },
       },
     ];
-    const depthlessDesc: GPURenderPipelineDescriptor = {
-      label: 'explorer-avatars',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 0 } },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        constants: { AV_HW_DEPTH: 0 },
-        targets,
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+
+    const compilePair = async (
+      tryF16: boolean,
+    ): Promise<[GPURenderPipeline, GPURenderPipeline]> => {
+      const module = device.createShaderModule({
+        label: tryF16 ? 'explorer-avatars.f16' : 'explorer-avatars',
+        code: tryF16 ? EXPLORER_AVATARS_SHADER_F16_WGSL : EXPLORER_AVATARS_SHADER_WGSL,
+      });
+      const depthlessDesc: GPURenderPipelineDescriptor = {
+        label: tryF16 ? 'explorer-avatars.f16' : 'explorer-avatars',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 0 } },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { AV_HW_DEPTH: 0 },
+          targets,
+        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      };
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...depthlessDesc,
+        label: tryF16
+          ? 'explorer-avatars.f16 (ro-depth, hw-z)'
+          : 'explorer-avatars (ro-depth, hw-z)',
+        vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 1 } },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { AV_HW_DEPTH: 1 },
+          targets,
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      return await Promise.all([
+        compileAvatarPipeline(device, depthlessDesc),
+        compileAvatarPipeline(device, roDesc),
+      ]);
     };
 
-    const roDesc: GPURenderPipelineDescriptor = {
-      ...depthlessDesc,
-      label: 'explorer-avatars (ro-depth, hw-z)',
-      vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 1 } },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        constants: { AV_HW_DEPTH: 1 },
-        targets,
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    };
-    const [depthless, readOnlyDepth] = await Promise.all([
-      compileAvatarPipeline(device, depthlessDesc),
-      compileAvatarPipeline(device, roDesc),
-    ]);
+    let useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
+    let depthless: GPURenderPipeline;
+    let readOnlyDepth: GPURenderPipeline;
+    try {
+      [depthless, readOnlyDepth] = await compilePair(useF16);
+    } catch (err) {
+      if (!useF16 || this.#initToken !== token) throw err;
+      useF16 = false;
+      [depthless, readOnlyDepth] = await compilePair(false);
+    }
     if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
@@ -284,8 +309,8 @@ export class ExplorerAvatarsPass implements RenderPass {
     }
 
     this.#device = device;
-    this.#usingF16 = hasF16;
-    this.#lastUsedF16 = hasF16;
+    this.#usingF16 = useF16;
+    this.#lastUsedF16 = useF16;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
