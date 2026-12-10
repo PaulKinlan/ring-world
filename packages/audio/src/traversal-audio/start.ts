@@ -15,7 +15,8 @@ import {
 } from './types.ts';
 
 const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
-const loadedContexts = new WeakMap<BaseAudioContext, Promise<void>>();
+const loadedModules = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
+const STATS_TIMEOUT_MS = 500;
 
 export interface StartTraversalAudioOptions {
   readonly initialParams?: Readonly<Partial<TraversalAudioParams>>;
@@ -40,10 +41,12 @@ export interface TraversalAudioHandle {
 export function startTraversalAudio(
   ctx: BaseAudioContext,
   destination?: AudioNode | null,
-  opts: StartTraversalAudioOptions = {},
+  opts: StartTraversalAudioOptions | null = {},
 ): TraversalAudioHandle {
+  const safeOpts: StartTraversalAudioOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const params: TraversalAudioParams = sanitizeTraversalAudioParams(
-    opts.initialParams,
+    safeOpts.initialParams,
     emptyTraversalAudioParams(),
   );
   const cadence = createTraversalCadence();
@@ -52,20 +55,69 @@ export function startTraversalAudio(
   let nextStatsId = 1;
   const statsWaiters = new Map<number, (s: TraversalAudioStats) => void>();
 
-  const url = opts.workletUrl ?? WORKLET_URL;
+  const isClosed = (): boolean => ctx.state === 'closed';
+  const emptyStats = (): TraversalAudioStats => ({
+    blocks: 0,
+    activeVoices: 0,
+    aeroEnvelope: 0,
+    peakAbs: 0,
+  });
+
+  const url =
+    typeof safeOpts.workletUrl === 'string' && safeOpts.workletUrl.length > 0
+      ? safeOpts.workletUrl
+      : WORKLET_URL;
   const loadModule = (): Promise<void> => {
+    if (isClosed()) {
+      return Promise.reject(new Error('AudioContext is closed'));
+    }
     if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       return Promise.reject(new Error('AudioWorklet unavailable on AudioContext'));
     }
-    let promise = loadedContexts.get(ctx);
+    let byUrl = loadedModules.get(ctx);
+    if (!byUrl) {
+      byUrl = new Map<string, Promise<void>>();
+      loadedModules.set(ctx, byUrl);
+    }
+    let promise = byUrl.get(url);
     if (!promise) {
-      promise = ctx.audioWorklet.addModule(url).catch((err: unknown) => {
-        loadedContexts.delete(ctx);
-        throw err;
-      });
-      loadedContexts.set(ctx, promise);
+      promise = Promise.resolve()
+        .then(() => ctx.audioWorklet.addModule(url))
+        .catch((err: unknown) => {
+          byUrl?.delete(url);
+          throw err;
+        });
+      byUrl.set(url, promise);
     }
     return promise;
+  };
+
+  const teardownNode = (active: AudioWorkletNode): void => {
+    try {
+      active.onprocessorerror = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.onmessage = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.postMessage({ type: 'stop' });
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.port.close?.();
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.disconnect();
+    } catch {
+      // Ignore already-disconnected node.
+    }
   };
 
   const postQuietly = (msg: Record<string, unknown>): void => {
@@ -79,7 +131,7 @@ export function startTraversalAudio(
 
   const ready = loadModule()
     .then(() => {
-      if (stopped) return;
+      if (stopped || isClosed()) return;
       const WorkletCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
         .AudioWorkletNode;
       if (typeof WorkletCtor !== 'function') {
@@ -93,18 +145,40 @@ export function startTraversalAudio(
           initialParams: { ...params },
         },
       });
+      created.onprocessorerror = (ev: Event) => {
+        try {
+          obs.error(ev, { where: 'audio.traversal.processor' });
+        } catch {
+          // Isolate telemetry errors.
+        }
+        if (node === created) {
+          node = null;
+          for (const resolve of statsWaiters.values()) {
+            resolve(emptyStats());
+          }
+          statsWaiters.clear();
+          teardownNode(created);
+        }
+      };
       created.port.onmessage = (ev: MessageEvent<Record<string, unknown> | null>) => {
         const msg = ev?.data;
         if (!msg || typeof msg !== 'object' || msg.type !== 'stats') return;
-        const id = typeof msg.id === 'number' ? msg.id : 0;
+        const id = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : 0;
         const resolve = statsWaiters.get(id);
         if (!resolve) return;
         statsWaiters.delete(id);
         resolve({
-          blocks: typeof msg.blocks === 'number' ? msg.blocks : 0,
-          activeVoices: typeof msg.activeVoices === 'number' ? msg.activeVoices : 0,
-          aeroEnvelope: typeof msg.aeroEnvelope === 'number' ? msg.aeroEnvelope : 0,
-          peakAbs: typeof msg.peakAbs === 'number' ? msg.peakAbs : 0,
+          blocks: typeof msg.blocks === 'number' && Number.isFinite(msg.blocks) ? msg.blocks : 0,
+          activeVoices:
+            typeof msg.activeVoices === 'number' && Number.isFinite(msg.activeVoices)
+              ? msg.activeVoices
+              : 0,
+          aeroEnvelope:
+            typeof msg.aeroEnvelope === 'number' && Number.isFinite(msg.aeroEnvelope)
+              ? msg.aeroEnvelope
+              : 0,
+          peakAbs:
+            typeof msg.peakAbs === 'number' && Number.isFinite(msg.peakAbs) ? msg.peakAbs : 0,
         });
       };
 
@@ -112,12 +186,13 @@ export function startTraversalAudio(
       try {
         created.connect(target);
       } catch (err: unknown) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore close error.
-        }
+        teardownNode(created);
         throw err;
+      }
+
+      if (stopped || isClosed()) {
+        teardownNode(created);
+        return;
       }
 
       node = created;
@@ -148,7 +223,7 @@ export function startTraversalAudio(
       return params;
     },
     setParams(patch): void {
-      if (stopped) return;
+      if (stopped || !patch || typeof patch !== 'object') return;
       mergeTraversalAudioParams(params, patch);
       postQuietly({ type: 'params', patch: { ...params } });
     },
@@ -173,16 +248,25 @@ export function startTraversalAudio(
     },
     stats(): Promise<TraversalAudioStats> {
       if (stopped || !node) {
-        return Promise.resolve({ blocks: 0, activeVoices: 0, aeroEnvelope: 0, peakAbs: 0 });
+        return Promise.resolve(emptyStats());
       }
       const id = nextStatsId++;
       return new Promise<TraversalAudioStats>((resolve) => {
-        statsWaiters.set(id, resolve);
+        const timeout = setTimeout(() => {
+          if (!statsWaiters.delete(id)) return;
+          resolve(emptyStats());
+        }, STATS_TIMEOUT_MS);
+        (timeout as { unref?: () => void }).unref?.();
+        statsWaiters.set(id, (res) => {
+          clearTimeout(timeout);
+          resolve(res);
+        });
         try {
           node?.port.postMessage({ type: 'stats', id });
         } catch {
+          clearTimeout(timeout);
           statsWaiters.delete(id);
-          resolve({ blocks: 0, activeVoices: 0, aeroEnvelope: 0, peakAbs: 0 });
+          resolve(emptyStats());
         }
       });
     },
@@ -190,21 +274,13 @@ export function startTraversalAudio(
       if (stopped) return;
       stopped = true;
       for (const resolve of statsWaiters.values()) {
-        resolve({ blocks: 0, activeVoices: 0, aeroEnvelope: 0, peakAbs: 0 });
+        resolve(emptyStats());
       }
       statsWaiters.clear();
-      if (node) {
-        try {
-          node.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore already-closed port.
-        }
-        try {
-          node.disconnect();
-        } catch {
-          // Ignore already-disconnected node.
-        }
-        node = null;
+      const active = node;
+      node = null;
+      if (active) {
+        teardownNode(active);
       }
     },
   };

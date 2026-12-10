@@ -12,7 +12,8 @@ import {
 } from './types.ts';
 
 const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
-const loadedContexts = new WeakMap<BaseAudioContext, Promise<void>>();
+const loadedModules = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
+const STATS_TIMEOUT_MS = 500;
 
 export interface StartHabitatAcousticsOptions {
   readonly ring?: HabitatRingInput | null;
@@ -36,11 +37,13 @@ export interface HabitatAcousticsHandle {
 export function startHabitatAcoustics(
   ctx: BaseAudioContext,
   destination?: AudioNode | null,
-  opts: StartHabitatAcousticsOptions = {},
+  opts: StartHabitatAcousticsOptions | null = {},
 ): HabitatAcousticsHandle {
-  let profile: HabitatAcousticProfile = habitatProfileFromRing(opts.ring);
+  const safeOpts: StartHabitatAcousticsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  let profile: HabitatAcousticProfile = habitatProfileFromRing(safeOpts.ring);
   let params: HabitatAcousticsParams = sanitizeHabitatAcousticsParams(
-    opts.initialParams,
+    safeOpts.initialParams,
     emptyHabitatAcousticsParams(),
   );
   let stopped = false;
@@ -48,25 +51,75 @@ export function startHabitatAcoustics(
   let nextStatsId = 1;
   const statsWaiters = new Map<number, (s: HabitatAcousticsStats) => void>();
 
-  const url = opts.workletUrl ?? WORKLET_URL;
+  const isClosed = (): boolean => ctx.state === 'closed';
+  const emptyStats = (): HabitatAcousticsStats => ({
+    blocks: 0,
+    isEnclosedCylinder: profile.isEnclosedCylinder,
+    rt60S: profile.rt60S,
+    activeChirps: 0,
+    peakAbs: 0,
+  });
+
+  const url =
+    typeof safeOpts.workletUrl === 'string' && safeOpts.workletUrl.length > 0
+      ? safeOpts.workletUrl
+      : WORKLET_URL;
   const loadModule = (): Promise<void> => {
+    if (isClosed()) {
+      return Promise.reject(new Error('AudioContext is closed'));
+    }
     if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       return Promise.reject(new Error('AudioWorklet unavailable on AudioContext'));
     }
-    let promise = loadedContexts.get(ctx);
+    let byUrl = loadedModules.get(ctx);
+    if (!byUrl) {
+      byUrl = new Map<string, Promise<void>>();
+      loadedModules.set(ctx, byUrl);
+    }
+    let promise = byUrl.get(url);
     if (!promise) {
-      promise = ctx.audioWorklet.addModule(url).catch((err: unknown) => {
-        loadedContexts.delete(ctx);
-        throw err;
-      });
-      loadedContexts.set(ctx, promise);
+      promise = Promise.resolve()
+        .then(() => ctx.audioWorklet.addModule(url))
+        .catch((err: unknown) => {
+          byUrl?.delete(url);
+          throw err;
+        });
+      byUrl.set(url, promise);
     }
     return promise;
   };
 
+  const teardownNode = (active: AudioWorkletNode): void => {
+    try {
+      active.onprocessorerror = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.onmessage = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.postMessage({ type: 'stop' });
+    } catch {
+      // Ignore closed port.
+    }
+    try {
+      active.port.close?.();
+    } catch {
+      // Ignore closed port.
+    }
+    try {
+      active.disconnect();
+    } catch {
+      // Ignore already-disconnected node.
+    }
+  };
+
   const ready = loadModule()
     .then(() => {
-      if (stopped) return;
+      if (stopped || isClosed()) return;
       const WorkletCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
         .AudioWorkletNode;
       if (typeof WorkletCtor !== 'function') {
@@ -81,19 +134,39 @@ export function startHabitatAcoustics(
           initialParams: params,
         },
       });
+      created.onprocessorerror = (ev: Event) => {
+        try {
+          obs.error(ev, { where: 'audio.habitat-acoustics.processor' });
+        } catch {
+          // Isolate telemetry errors.
+        }
+        if (node === created) {
+          node = null;
+          for (const [, resolve] of statsWaiters) {
+            resolve(emptyStats());
+          }
+          statsWaiters.clear();
+          teardownNode(created);
+        }
+      };
       created.port.onmessage = (ev: MessageEvent<Record<string, unknown> | null>) => {
         const msg = ev?.data;
         if (!msg || typeof msg !== 'object' || msg.type !== 'stats') return;
-        const id = typeof msg.id === 'number' ? msg.id : 0;
+        const id = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : 0;
         const resolve = statsWaiters.get(id);
         if (!resolve) return;
         statsWaiters.delete(id);
         resolve({
-          blocks: typeof msg.blocks === 'number' ? msg.blocks : 0,
+          blocks: typeof msg.blocks === 'number' && Number.isFinite(msg.blocks) ? msg.blocks : 0,
           isEnclosedCylinder: Boolean(msg.isEnclosedCylinder),
-          rt60S: typeof msg.rt60S === 'number' ? msg.rt60S : profile.rt60S,
-          activeChirps: typeof msg.activeChirps === 'number' ? msg.activeChirps : 0,
-          peakAbs: typeof msg.peakAbs === 'number' ? msg.peakAbs : 0,
+          rt60S:
+            typeof msg.rt60S === 'number' && Number.isFinite(msg.rt60S) ? msg.rt60S : profile.rt60S,
+          activeChirps:
+            typeof msg.activeChirps === 'number' && Number.isFinite(msg.activeChirps)
+              ? msg.activeChirps
+              : 0,
+          peakAbs:
+            typeof msg.peakAbs === 'number' && Number.isFinite(msg.peakAbs) ? msg.peakAbs : 0,
         });
       };
 
@@ -101,12 +174,13 @@ export function startHabitatAcoustics(
       try {
         created.connect(target);
       } catch (err: unknown) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore close error.
-        }
+        teardownNode(created);
         throw err;
+      }
+
+      if (stopped || isClosed()) {
+        teardownNode(created);
+        return;
       }
 
       node = created;
@@ -160,26 +234,15 @@ export function startHabitatAcoustics(
     },
     stats() {
       if (stopped || !node) {
-        return Promise.resolve({
-          blocks: 0,
-          isEnclosedCylinder: profile.isEnclosedCylinder,
-          rt60S: profile.rt60S,
-          activeChirps: 0,
-          peakAbs: 0,
-        });
+        return Promise.resolve(emptyStats());
       }
       const id = nextStatsId++;
       return new Promise<HabitatAcousticsStats>((resolve) => {
         const timeout = setTimeout(() => {
           if (!statsWaiters.delete(id)) return;
-          resolve({
-            blocks: 0,
-            isEnclosedCylinder: profile.isEnclosedCylinder,
-            rt60S: profile.rt60S,
-            activeChirps: 0,
-            peakAbs: 0,
-          });
-        }, 500);
+          resolve(emptyStats());
+        }, STATS_TIMEOUT_MS);
+        (timeout as { unref?: () => void }).unref?.();
         statsWaiters.set(id, (res) => {
           clearTimeout(timeout);
           resolve(res);
@@ -189,13 +252,7 @@ export function startHabitatAcoustics(
         } catch {
           clearTimeout(timeout);
           statsWaiters.delete(id);
-          resolve({
-            blocks: 0,
-            isEnclosedCylinder: profile.isEnclosedCylinder,
-            rt60S: profile.rt60S,
-            activeChirps: 0,
-            peakAbs: 0,
-          });
+          resolve(emptyStats());
         }
       });
     },
@@ -203,28 +260,13 @@ export function startHabitatAcoustics(
       if (stopped) return;
       stopped = true;
       for (const [, resolve] of statsWaiters) {
-        resolve({
-          blocks: 0,
-          isEnclosedCylinder: profile.isEnclosedCylinder,
-          rt60S: profile.rt60S,
-          activeChirps: 0,
-          peakAbs: 0,
-        });
+        resolve(emptyStats());
       }
       statsWaiters.clear();
       const active = node;
       node = null;
       if (active) {
-        try {
-          active.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore closed port.
-        }
-        try {
-          active.disconnect();
-        } catch {
-          // Ignore already-disconnected node.
-        }
+        teardownNode(active);
       }
     },
   };

@@ -455,4 +455,59 @@ describe('habitat-acoustics — AudioDirector-compatible worklet host lifecycle'
       expect(Number.isFinite(outMono512[i])).toBe(true);
     }
   });
+
+  it('guards nullish opts, closed AudioContext, per-URL addModule cache, onprocessorerror & malformed worklet outputs', async () => {
+    const closedCtx = {
+      state: 'closed',
+      audioWorklet: { addModule: vi.fn(async () => {}) },
+      destination: {},
+    } as unknown as BaseAudioContext;
+    const closedHandle = startHabitatAcoustics(closedCtx, null, null);
+    await expect(closedHandle.ready).rejects.toThrow(/closed/i);
+    expect(closedCtx.audioWorklet.addModule).not.toHaveBeenCalled();
+
+    const addModule = vi.fn(async () => {});
+    const closePort = vi.fn();
+    const capturedNodes: Array<{
+      onprocessorerror: ((ev: Event) => void) | null;
+      port: { onmessage: ((ev: MessageEvent) => void) | null };
+    }> = [];
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class FakeNode {
+        onprocessorerror: ((ev: Event) => void) | null = null;
+        readonly port = {
+          onmessage: null as ((ev: MessageEvent) => void) | null,
+          postMessage: vi.fn(),
+          close: closePort,
+        };
+        constructor() {
+          capturedNodes.push(this);
+        }
+        connect() {}
+        disconnect() {}
+      },
+    );
+
+    const ctx = {
+      state: 'running',
+      audioWorklet: { addModule },
+      destination: {},
+    } as unknown as BaseAudioContext;
+    const h1 = startHabitatAcoustics(ctx, null, { workletUrl: 'https://example.test/hab-a.js' });
+    await h1.ready;
+    const h2 = startHabitatAcoustics(ctx, null, { workletUrl: 'https://example.test/hab-b.js' });
+    await h2.ready;
+    expect(addModule).toHaveBeenCalledTimes(2);
+
+    const pendingStats = h2.stats();
+    const lastNode = capturedNodes[capturedNodes.length - 1];
+    lastNode?.onprocessorerror?.(new Event('processorerror'));
+    const st = await pendingStats;
+    expect(st.blocks).toBe(0);
+    expect(closePort).toHaveBeenCalled();
+    expect(lastNode?.port.onmessage).toBeNull();
+    h1.stop();
+    h2.stop();
+  });
 });

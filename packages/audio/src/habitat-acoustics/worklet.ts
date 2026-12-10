@@ -40,8 +40,15 @@ class HabitatAcousticsProcessor extends AudioWorkletProcessor {
 
   constructor(options?: AudioWorkletNodeOptions) {
     super();
-    const rawOpts = (options?.processorOptions ?? {}) as HabitatProcessorOptions;
-    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    const maybeOpts = options?.processorOptions;
+    const rawOpts: HabitatProcessorOptions =
+      maybeOpts && typeof maybeOpts === 'object' && !Array.isArray(maybeOpts)
+        ? (maybeOpts as HabitatProcessorOptions)
+        : {};
+    const sr =
+      typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate >= 8_000
+        ? sampleRate
+        : 48_000;
     this.#engine = new HabitatAcousticsEngine({
       sampleRate: sr,
       ring: rawOpts.ring,
@@ -49,64 +56,68 @@ class HabitatAcousticsProcessor extends AudioWorkletProcessor {
       initialParams: rawOpts.initialParams,
     });
 
-    this.port.onmessage = (ev: MessageEvent<HabitatAcousticsWorkletMessage | null>) => {
-      const msg = ev?.data;
-      if (!msg || typeof msg !== 'object') return;
-      switch (msg.type) {
-        case 'params':
-          if (msg.patch && typeof msg.patch === 'object') {
-            this.#engine.setParams(msg.patch);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<HabitatAcousticsWorkletMessage | null>) => {
+        const msg = ev?.data;
+        if (!msg || typeof msg !== 'object') return;
+        switch (msg.type) {
+          case 'params':
+            if (msg.patch && typeof msg.patch === 'object') {
+              this.#engine.setParams(msg.patch);
+            }
+            break;
+          case 'profile':
+            if (msg.profile && typeof msg.profile === 'object') {
+              this.#engine.setProfile(msg.profile);
+            }
+            break;
+          case 'reset':
+            this.#engine.reset();
+            break;
+          case 'stats': {
+            const id = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : 0;
+            try {
+              this.port.postMessage({
+                type: 'stats',
+                id,
+                blocks: this.#blocks,
+                isEnclosedCylinder: this.#engine.profile.isEnclosedCylinder,
+                rt60S: this.#engine.profile.rt60S,
+                activeChirps: this.#engine.activeChirps,
+                peakAbs: this.#engine.peakAbs,
+              });
+            } catch {
+              // Ignore closed port during teardown.
+            }
+            break;
           }
-          break;
-        case 'profile':
-          if (msg.profile && typeof msg.profile === 'object') {
-            this.#engine.setProfile(msg.profile);
-          }
-          break;
-        case 'reset':
-          this.#engine.reset();
-          break;
-        case 'stats': {
-          const id = typeof msg.id === 'number' ? msg.id : 0;
-          try {
-            this.port.postMessage({
-              type: 'stats',
-              id,
-              blocks: this.#blocks,
-              isEnclosedCylinder: this.#engine.profile.isEnclosedCylinder,
-              rt60S: this.#engine.profile.rt60S,
-              activeChirps: this.#engine.activeChirps,
-              peakAbs: this.#engine.peakAbs,
-            });
-          } catch {
-            // Ignore closed port during teardown.
-          }
-          break;
+          case 'stop':
+            this.#stopped = true;
+            this.#engine.reset();
+            break;
         }
-        case 'stop':
-          this.#stopped = true;
-          this.#engine.reset();
-          break;
-      }
-    };
+      };
+    }
   }
 
   override process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
+    if (!Array.isArray(outputs)) return true;
     const out = outputs[0];
-    if (!out || out.length === 0) return true;
+    if (!Array.isArray(out) || out.length === 0) return true;
     const outL = out[0];
     if (!outL || outL.length === 0) return true;
     const n = outL.length;
 
     const outR = out.length >= 2 ? out[1] : undefined;
-    if (outR) {
-      this.#engine.processBlock(outL, outR, n);
+    if (outR && outR.length > 0) {
+      const frames = Math.min(n, outR.length);
+      this.#engine.processBlock(outL, outR, frames);
       if (out.length > 2) {
         for (let ch = 2; ch < out.length; ch++) {
           const dst = out[ch];
           if (!dst) continue;
-          const len = Math.min(n, dst.length);
+          const len = Math.min(frames, dst.length);
           for (let i = 0; i < len; i++) {
             dst[i] = outL[i] ?? 0;
           }
@@ -134,5 +145,9 @@ class HabitatAcousticsProcessor extends AudioWorkletProcessor {
 }
 
 if (typeof registerProcessor === 'function') {
-  registerProcessor(HABITAT_ACOUSTICS_PROCESSOR_NAME, HabitatAcousticsProcessor);
+  try {
+    registerProcessor(HABITAT_ACOUSTICS_PROCESSOR_NAME, HabitatAcousticsProcessor);
+  } catch {
+    // Already registered in this AudioWorkletGlobalScope.
+  }
 }
