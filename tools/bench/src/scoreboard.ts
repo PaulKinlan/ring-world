@@ -70,6 +70,27 @@ export const SCOREBOARD_PASS_BUDGETS_MS: Readonly<
 
 export type ScoreboardBudgetVerdict = 'pass' | 'over' | 'software-untrusted' | 'unknown';
 
+/**
+ * Group budgets (ms) mirrored from `GPU_PASS_BUDGETS_MS` in `packages/core/src/budgets.ts`
+ * for passes the renderer may merge or that share one ceiling (#4731).
+ */
+export const SCOREBOARD_GROUP_BUDGETS_MS: Readonly<
+  Record<
+    'laptop' | 'hero',
+    Readonly<{ terrain: number; treesAndGroundCover: number; resolveAndPost: number }>
+  >
+> = {
+  laptop: { terrain: 1.8, treesAndGroundCover: 1.3, resolveAndPost: 0.7 },
+  hero: { terrain: 2.2, treesAndGroundCover: 2.2, resolveAndPost: 0.6 },
+};
+
+/** Metrics that share the `resolveAndPost` ceiling; their p50s are summed for the group verdict. */
+export const RESOLVE_AND_POST_METRICS: readonly string[] = ['gpu.resolve', 'gpu.post'];
+
+/** Note attached to `gpu.terrain` when it also draws trees and ground cover in the same pass. */
+export const COALESCED_TERRAIN_NOTE =
+  'coalesced terrain + trees + groundcover color pass: budget = terrain + treesAndGroundCover';
+
 export interface ScoreboardPassRow {
   rank: number;
   metric: string;
@@ -81,6 +102,19 @@ export interface ScoreboardPassRow {
   sharePct: number;
   budgetMs: number | null;
   budgetDeltaMs: number | null;
+  verdict: ScoreboardBudgetVerdict;
+  /** Why this row uses a group budget instead of its own line, or `null`. */
+  budgetNote: string | null;
+}
+
+/** A budget group verdict computed from the summed p50 of its member passes. */
+export interface ScoreboardGroupRow {
+  group: 'resolveAndPost';
+  /** Members present in this scene, in `RESOLVE_AND_POST_METRICS` order. */
+  metrics: string[];
+  p50Ms: number;
+  budgetMs: number;
+  budgetDeltaMs: number;
   verdict: ScoreboardBudgetVerdict;
 }
 
@@ -96,6 +130,8 @@ export interface SceneGpuScoreboard {
   frameDeltaMs: number;
   frameVerdict: ScoreboardBudgetVerdict;
   passes: ScoreboardPassRow[];
+  /** Group budget verdicts (`resolveAndPost`), alongside the individual pass rows. */
+  groups: ScoreboardGroupRow[];
 }
 
 export interface ScoreboardBottleneck {
@@ -204,14 +240,35 @@ function collectSceneGpuPasses(scene: SceneReport): Array<[string, HistSummary]>
   });
 }
 
+function verdictFor(sw: boolean, p50: number, budgetMs: number | null): ScoreboardBudgetVerdict {
+  if (sw) return 'software-untrusted';
+  if (budgetMs === null) return 'unknown';
+  return p50 <= budgetMs ? 'pass' : 'over';
+}
+
+/**
+ * True when `gpu.terrain` also shades trees and ground cover: neither `gpu.trees` nor
+ * `gpu.groundcover` reports its own color pass time (absent or `p50 === 0`).
+ */
+function isCoalescedTerrain(entries: ReadonlyArray<[string, HistSummary]>): boolean {
+  let hasTerrain = false;
+  for (const [metric, h] of entries) {
+    if (metric === 'gpu.terrain') hasTerrain = true;
+    if ((metric === 'gpu.trees' || metric === 'gpu.groundcover') && h.p50 > 0) return false;
+  }
+  return hasTerrain;
+}
+
 function scoreScene(
   scene: SceneReport,
   overrideBudgets?: Readonly<Record<string, number>>,
 ): SceneGpuScoreboard {
   const quality: BenchQuality = scene.quality === 'low' ? 'low' : 'high';
+  const tier = quality === 'low' ? 'laptop' : 'hero';
   const sw =
     Boolean(scene.isSoftwareAdapter) || (scene.adapter ? isSoftwareAdapter(scene.adapter) : false);
   const tierDefaults = defaultScoreboardBudgets(quality);
+  const groupBudgets = SCOREBOARD_GROUP_BUDGETS_MS[tier];
   const frameBudgetMs =
     quality === 'low' ? SCOREBOARD_FRAME_BUDGET_MS.laptop : SCOREBOARD_FRAME_BUDGET_MS.hero;
 
@@ -223,18 +280,22 @@ function scoreScene(
     totalGpuP95Raw += h.p95;
   }
 
+  // An explicit override for `gpu.terrain` always wins over the coalesced group budget.
+  const terrainOverridden = Boolean(
+    overrideBudgets && Object.hasOwn(overrideBudgets, 'gpu.terrain'),
+  );
+  const coalescedTerrain = !terrainOverridden && isCoalescedTerrain(entries);
+  const coalescedTerrainBudgetMs = roundMs(groupBudgets.terrain + groupBudgets.treesAndGroundCover);
+
   const passes: ScoreboardPassRow[] = entries.map(([metric, h], index) => {
     const sharePct = totalGpuP50Raw > 0 ? roundPct((h.p50 / totalGpuP50Raw) * 100) : 0;
-    const budgetMs = resolvePassBudget(metric, tierDefaults, overrideBudgets);
-    const budgetDeltaMs = budgetMs !== null ? roundMs(h.p50 - budgetMs) : null;
-    let verdict: ScoreboardBudgetVerdict;
-    if (sw) {
-      verdict = 'software-untrusted';
-    } else if (budgetMs === null) {
-      verdict = 'unknown';
-    } else {
-      verdict = h.p50 <= budgetMs ? 'pass' : 'over';
+    let budgetMs = resolvePassBudget(metric, tierDefaults, overrideBudgets);
+    let budgetNote: string | null = null;
+    if (metric === 'gpu.terrain' && coalescedTerrain) {
+      budgetMs = coalescedTerrainBudgetMs;
+      budgetNote = COALESCED_TERRAIN_NOTE;
     }
+    const budgetDeltaMs = budgetMs !== null ? roundMs(h.p50 - budgetMs) : null;
     return {
       rank: index + 1,
       metric,
@@ -246,9 +307,26 @@ function scoreScene(
       sharePct,
       budgetMs,
       budgetDeltaMs,
-      verdict,
+      verdict: verdictFor(sw, h.p50, budgetMs),
+      budgetNote,
     };
   });
+
+  const groups: ScoreboardGroupRow[] = [];
+  const rpMembers = entries.filter(([metric]) => RESOLVE_AND_POST_METRICS.includes(metric));
+  if (rpMembers.length > 0) {
+    const order = (m: string) => RESOLVE_AND_POST_METRICS.indexOf(m);
+    let rpP50Raw = 0;
+    for (const [, h] of rpMembers) rpP50Raw += h.p50;
+    groups.push({
+      group: 'resolveAndPost',
+      metrics: rpMembers.map(([metric]) => metric).sort((a, b) => order(a) - order(b)),
+      p50Ms: roundMs(rpP50Raw),
+      budgetMs: groupBudgets.resolveAndPost,
+      budgetDeltaMs: roundMs(rpP50Raw - groupBudgets.resolveAndPost),
+      verdict: verdictFor(sw, rpP50Raw, groupBudgets.resolveAndPost),
+    });
+  }
 
   const totalGpuP50Ms = roundMs(totalGpuP50Raw);
   const totalGpuP95SumMs = roundMs(totalGpuP95Raw);
@@ -271,6 +349,7 @@ function scoreScene(
     frameDeltaMs,
     frameVerdict,
     passes,
+    groups,
   };
 }
 
@@ -385,6 +464,23 @@ export function formatScoreboardMarkdown(scoreboard: GpuScoreboard): string {
       lines.push(
         `| ${p.rank} | \`${p.metric}\` | ${p.count} | ${fmtMs(p.p50Ms)} | ${fmtMs(p.p95Ms)} | ${fmtMs(p.p99Ms)} | ${fmtMs(p.maxMs)} | ${p.sharePct.toFixed(1)}% | ${fmtMs(p.budgetMs)} | ${fmtSignedMs(p.budgetDeltaMs)} | ${p.verdict} |`,
       );
+    }
+    for (const p of s.passes) {
+      if (p.budgetNote) {
+        lines.push('');
+        lines.push(`_\`${p.metric}\`: ${p.budgetNote} = ${fmtMs(p.budgetMs)} ms._`);
+      }
+    }
+    const groups = Array.isArray(s.groups) ? s.groups : [];
+    if (groups.length > 0) {
+      lines.push('');
+      lines.push('| Group | Passes | p50 (ms) | Budget (ms) | Delta (ms) | Verdict |');
+      lines.push('| --- | --- | ---: | ---: | ---: | --- |');
+      for (const g of groups) {
+        lines.push(
+          `| \`${g.group}\` | ${g.metrics.map((m) => `\`${m}\``).join(' + ')} | ${fmtMs(g.p50Ms)} | ${fmtMs(g.budgetMs)} | ${fmtSignedMs(g.budgetDeltaMs)} | ${g.verdict} |`,
+        );
+      }
     }
   }
 
