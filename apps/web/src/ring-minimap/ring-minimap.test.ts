@@ -1,6 +1,7 @@
 // Deterministic Node tests for `?flags=ring-minimap` (Live Ringworld Orbital & O'Neill Cross-Section Mini-Map, #3377).
 import type { RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import ringMinimapFlag, { RING_MINIMAP_FLAG } from '../flags/ring-minimap.ts';
@@ -10,16 +11,21 @@ import { attachRingMinimap } from './boot.ts';
 import {
   buildArcPathD,
   buildHeadingConePathD,
+  buildMinimapShareUrl,
   classifyDayZone,
   computeCylinderStripSegments,
   computeMinimapSnapshot,
+  computeMinimapViewBox,
+  computeNearestStripSeamDistanceM,
   computeNextWindowDistanceM,
   computeOrbitalTerminatorSegments,
   createMinimapDiagram,
   formatAltitudeGravityCaption,
   formatAltitudeLabel,
   isRingMinimapCleanViewActive,
+  MINIMAP_ZOOM_SCALES,
   resolveCylinderBandPairs,
+  resolveGeneratorDisplayName,
   shouldHandleRingMinimapEscape,
   shouldIgnoreRingMinimapHotkey,
 } from './diagram.ts';
@@ -771,5 +777,144 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
         }
       }
     }
+  });
+
+  it('supports all 18+ live worldgen generators, Option A/B habitat classes, strip seam distances, scale zoom viewBoxes & canonical Copy Position Link (v3)', async () => {
+    const generators = listWorldGenerators();
+    expect(generators.length).toBeGreaterThanOrEqual(18);
+    for (const g of generators) {
+      const label = resolveGeneratorDisplayName(g.id);
+      expect(label.length).toBeGreaterThan(0);
+    }
+    expect(resolveGeneratorDisplayName('custom-mesa-v2')).toBe('Custom Mesa');
+
+    const openSpec = makeRingSpec({
+      ends: 'rim',
+      generator: 'salt-flats-v1',
+      circumferenceM: 1_000_000,
+      widthM: 20_000,
+    });
+    const openSnap = computeMinimapSnapshot(openSpec, { ts0: 0, s: 1000, u: 2500, h: 42 }, 0, 0.5);
+    expect(openSnap.habitatClass).toBe('Open Ring');
+    expect(openSnap.stripKind).toBe('open');
+    expect(openSnap.stripStatusLabel).toBe('Open Ring');
+    expect(openSnap.nearestSeamDistanceM).toBeNull();
+    expect(openSnap.generatorLabel).toBe(resolveGeneratorDisplayName('salt-flats-v1'));
+
+    const optASpec = makeRingSpec({
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-habitat-v1',
+      circumferenceM: 20_480,
+      radiusM: 3200,
+      widthM: 32_000,
+    });
+    const optASnap = computeMinimapSnapshot(optASpec, { ts0: 0, s: 100, u: 0, h: 120 }, 0, 0);
+    expect(optASnap.habitatClass).toBe("O'Neill Option A");
+    expect(optASnap.stripKind).toBe('land');
+    expect(optASnap.stripStatusLabel).toBe('Continuous Land');
+    expect(optASnap.nearestSeamDistanceM).toBeNull();
+
+    // Option B even `bands: 6` and odd `bands: 3` both normalize to 3+3 strips with identical seam distance.
+    for (const bands of [6, 3]) {
+      const optBSpec = makeRingSpec({
+        ends: 'caps',
+        bands,
+        generator: 'oneill-banded-v1',
+        circumferenceM: 24_000,
+        radiusM: 3200,
+        widthM: 32_000,
+      });
+      // Band width = 24_000 / 6 = 4_000 m. At s = 1_200 m (Land 1/3), nearest seam is 1_200 m (to 0 m).
+      const landSnap = computeMinimapSnapshot(optBSpec, { ts0: 0, s: 1200, u: 0, h: 80 }, 0, 0);
+      expect(landSnap.habitatClass).toBe("O'Neill Option B");
+      expect(landSnap.stripKind).toBe('land');
+      expect(landSnap.stripStatusLabel).toBe('Land Strip');
+      expect(landSnap.nearestSeamDistanceM).toBeCloseTo(1200, 1);
+      expect(landSnap.nearestSeamLabel).toBe('Seam 1.2 km');
+
+      // At s = 5_000 m (Window 1/3 spans 4_000..8_000 m), nearest seam is 1_000 m (to 4_000 m).
+      const winSnap = computeMinimapSnapshot(optBSpec, { ts0: 0, s: 5000, u: 0, h: 80 }, 0, 0);
+      expect(winSnap.stripKind).toBe('window');
+      expect(winSnap.stripStatusLabel).toBe('Window Strip');
+      expect(winSnap.nearestSeamDistanceM).toBeCloseTo(1000, 1);
+      expect(computeNearestStripSeamDistanceM(5000 / 24000, 24000, 3)).toBeCloseTo(1000, 1);
+    }
+
+    // Scale zoom viewBox math (`Local | Regional | Full Ring`).
+    expect(MINIMAP_ZOOM_SCALES.map((z) => z.id)).toEqual(['local', 'regional', 'full']);
+    expect(computeMinimapViewBox(openSnap, 'full')).toBe('0 0 160 160');
+    const regVb = computeMinimapViewBox(openSnap, 'regional').split(' ').map(Number);
+    const locVb = computeMinimapViewBox(openSnap, 'local').split(' ').map(Number);
+    expect(regVb[2]).toBe(92);
+    expect(regVb[3]).toBe(92);
+    expect(locVb[2]).toBe(52);
+    expect(locVb[3]).toBe(52);
+
+    // Canonical Copy Position Link builder + controller copyPositionLink seam + stop() cleanup.
+    const optBUrl = buildMinimapShareUrl({
+      ringKey: 'island-three',
+      pathname: '/r/island-three',
+      search: '?flags=oneill-cylinder',
+      origin: 'https://arcward.app',
+      spec: makeRingSpec({
+        ends: 'caps',
+        bands: 3,
+        generator: 'oneill-banded-v1',
+        circumferenceM: 20_480,
+        radiusM: 3200,
+        widthM: 32_000,
+      }),
+      pos: { ts0: 0, s: 1234.56, u: -400.25, h: 85.5 },
+      yawRad: 1.2345,
+    });
+    expect(optBUrl).toContain('https://arcward.app/r/island-three?');
+    expect(optBUrl).toContain('flags=oneill-cylinder,ring-minimap');
+    expect(optBUrl).toContain('gen=oneill-banded-v1');
+    expect(optBUrl).toContain('ends=caps');
+    expect(optBUrl).toContain('bands=6');
+    expect(optBUrl).toContain('s=1234.56');
+    expect(optBUrl).toContain('u=-400.25');
+    expect(optBUrl).toContain('h=85.5');
+    expect(optBUrl).toContain('yaw=1.235');
+
+    const dom = makeStubDom();
+    const copied: string[] = [];
+    const app = {
+      spec: openSpec,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [RING_MINIMAP_FLAG] },
+      flags: [RING_MINIMAP_FLAG],
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 500, u: 100, h: 42 }, look: [0.5, 0] }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 500, u: 100, h: 42 },
+        look: [0.5, 0],
+        timeS: 0,
+        mode: 'fly' as const,
+      }),
+    } as unknown as App;
+    const ctrl = attachRingMinimap(app, {
+      doc: dom.doc as unknown as Document,
+      win: {
+        location: {
+          origin: 'https://arcward.app',
+          pathname: '/r/amber-hollow',
+          search: '?flags=ring-minimap',
+        },
+        addEventListener() {},
+        removeEventListener() {},
+      } as unknown as Window,
+      refreshMs: 60_000,
+      copyText: async (text) => {
+        copied.push(text);
+      },
+    });
+    expect(ctrl.zoom).toBe('full');
+    ctrl.setZoom('local');
+    expect(ctrl.zoom).toBe('local');
+    expect(await ctrl.copyPositionLink()).toBe(true);
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain('gen=salt-flats-v1');
+    expect(copied[0]).toContain('s=500');
+    ctrl.stop();
   });
 });

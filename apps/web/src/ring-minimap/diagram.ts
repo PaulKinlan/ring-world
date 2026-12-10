@@ -1,12 +1,31 @@
 // Pure orbital & O'Neill cylinder cross-section math + zero-`innerHTML` SVG diagram renderer
-// for `?flags=ring-minimap` (#3377, v2 #3872).
+// for `?flags=ring-minimap` (#3377, v2 #3872, v3 Wave 700).
 import { absS, floorMod, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 
 export const RING_MINIMAP_FLAG = 'ring-minimap';
 export const RING_MINIMAP_HOTKEY = 'Alt+Shift+5';
 export const RING_MINIMAP_EVENT = 'arcward:ring-minimap';
+
+export type MinimapZoomScale = 'local' | 'regional' | 'full';
+
+export interface MinimapZoomDef {
+  readonly id: MinimapZoomScale;
+  readonly label: string;
+  readonly viewSpan: number;
+}
+
+/** Three interactive scale zoom presets (`Local | Regional | Full Ring`) for Ring Mini-Map v3. */
+export const MINIMAP_ZOOM_SCALES: readonly MinimapZoomDef[] = [
+  { id: 'local', label: 'Local', viewSpan: 52 },
+  { id: 'regional', label: 'Regional', viewSpan: 92 },
+  { id: 'full', label: 'Full Ring', viewSpan: 160 },
+];
+
+export type MinimapHabitatClass = 'Open Ring' | "O'Neill Option A" | "O'Neill Option B";
+export type MinimapStripKind = 'open' | 'land' | 'window';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TWO_PI = Math.PI * 2;
@@ -40,9 +59,11 @@ export interface CylinderStripSegment extends ArcSegment {
 export interface MinimapSnapshot {
   readonly mode: MinimapMode;
   readonly isCylinder: boolean;
+  readonly habitatClass: MinimapHabitatClass;
   readonly bandPairs: number;
   readonly totalBands: number;
   readonly generatorId: string;
+  readonly generatorLabel: string;
   readonly azimuthFraction: number;
   readonly azimuthDeg: number;
   /** Live camera heading yaw in radians (`0` = spinward `+s`, `+π/2` = `+u`). */
@@ -65,11 +86,16 @@ export interface MinimapSnapshot {
   readonly altitudeM: number;
   readonly altitudeLabel: string;
   readonly effectiveGravityG: number;
+  readonly stripKind: MinimapStripKind;
+  readonly stripStatusLabel: string;
   readonly stripLabel: string;
   /** Active Option B strip index (`0..totalBands-1`), or `-1` on Open Ring / Option A cylinder. */
   readonly activeStripIndex: number;
   /** True when the explorer is currently inside an O'Neill Option B 60° Glass Window strip. */
   readonly onWindowStrip: boolean;
+  /** Distance (m) to the nearest Option B Land/Window strip seam (`null` on non-Option-B). */
+  readonly nearestSeamDistanceM: number | null;
+  readonly nearestSeamLabel: string | null;
   /** Forward spinward distance (m) to the next Glass Window strip (`0` if inside one, `null` if non-Option-B). */
   readonly nextWindowDistanceM: number | null;
   readonly nextWindowLabel: string | null;
@@ -243,6 +269,148 @@ export function formatAltitudeGravityCaption(
   return `${alt} AGL`;
 }
 
+/** Resolves a human-friendly generator label across all live `@arcward/worldgen` generators. */
+export function resolveGeneratorDisplayName(generatorId: string): string {
+  const clean =
+    typeof generatorId === 'string' && generatorId.trim().length > 0
+      ? generatorId.trim()
+      : 'ring-v1';
+  try {
+    for (const g of listWorldGenerators()) {
+      if (g.id === clean && typeof g.label === 'string' && g.label.trim().length > 0) {
+        return g.label.trim();
+      }
+    }
+  } catch {
+    // Fallback cleanly if generator registry is unavailable.
+  }
+  return clean
+    .replace(/-v\d+$/i, '')
+    .split(/[-_]+/)
+    .filter((p) => p.length > 0)
+    .map((p) => `${p.slice(0, 1).toUpperCase()}${p.slice(1)}`)
+    .join(' ');
+}
+
+/** Computes nearest spinward/antispinward distance (m) to an Option B Land/Window strip seam. */
+export function computeNearestStripSeamDistanceM(
+  azimuthFraction: number,
+  circumferenceM: number,
+  bandPairs: number,
+): number | null {
+  if (bandPairs <= 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return null;
+  const totalBands = bandPairs * 2;
+  const scaled = floorMod(Number.isFinite(azimuthFraction) ? azimuthFraction : 0, 1) * totalBands;
+  const fracInBand = scaled - Math.floor(scaled);
+  const nearestFrac = Math.min(fracInBand, 1 - fracInBand) / totalBands;
+  return Math.max(0, nearestFrac * circumferenceM);
+}
+
+/** Computes the SVG `viewBox` for `Local | Regional | Full Ring` scale zoom around `(dotX, dotY)`. */
+export function computeMinimapViewBox(
+  snap: Pick<MinimapSnapshot, 'dotX' | 'dotY'>,
+  zoom: MinimapZoomScale,
+): string {
+  const def = MINIMAP_ZOOM_SCALES.find((z) => z.id === zoom);
+  if (!def || def.id === 'full') return `0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`;
+  const span = def.viewSpan;
+  const half = span * 0.5;
+  const cx = Number.isFinite(snap.dotX) ? snap.dotX : CENTER;
+  const cy = Number.isFinite(snap.dotY) ? snap.dotY : CENTER;
+  const minX = clamp(cx - half, -12, VIEWBOX_SIZE - span + 12);
+  const minY = clamp(cy - half, -12, VIEWBOX_SIZE - span + 12);
+  return `${minX.toFixed(2)} ${minY.toFixed(2)} ${span.toFixed(2)} ${span.toFixed(2)}`;
+}
+
+/** Builds a canonical shareable Arcward position deep-link URL preserving active flags & habitat spec. */
+export function buildMinimapShareUrl(input: {
+  readonly ringKey?: string;
+  readonly pathname?: string;
+  readonly search?: string;
+  readonly origin?: string;
+  readonly spec: RingSpec;
+  readonly pos: RingPos;
+  readonly yawRad?: number;
+}): string {
+  const rawPath =
+    typeof input.pathname === 'string' && input.pathname.trim().length > 0
+      ? input.pathname.trim()
+      : input.ringKey
+        ? `/r/${input.ringKey
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '-')}`
+        : '/';
+  const rawSearch =
+    typeof input.search === 'string'
+      ? input.search.startsWith('?')
+        ? input.search.slice(1)
+        : input.search
+      : '';
+  const params = new URLSearchParams(rawSearch);
+
+  const existingFlags = (params.get('flags') ?? '')
+    .split(',')
+    .map((f) => f.trim())
+    .filter((f) => f.length > 0);
+  if (!existingFlags.includes(RING_MINIMAP_FLAG)) {
+    existingFlags.push(RING_MINIMAP_FLAG);
+  }
+  params.set('flags', existingFlags.join(','));
+
+  const gen =
+    typeof input.spec.generator === 'string' && input.spec.generator.trim().length > 0
+      ? input.spec.generator.trim()
+      : 'ring-v1';
+  if (gen !== 'ring-v1') {
+    params.set('gen', gen);
+  } else {
+    params.delete('gen');
+  }
+
+  if (input.spec.ends === 'caps') {
+    params.set('ends', 'caps');
+    const pairs = resolveCylinderBandPairs(input.spec);
+    if (pairs > 0) {
+      params.set('bands', String(pairs * 2));
+    } else {
+      params.delete('bands');
+    }
+  } else {
+    params.delete('ends');
+    params.delete('bands');
+  }
+
+  const sAbs = absS(input.pos);
+  const safeS = Number.isFinite(sAbs) ? Math.round(sAbs * 100) / 100 : 0;
+  const safeU = Number.isFinite(input.pos.u) ? Math.round(input.pos.u * 100) / 100 : 0;
+  const safeH = Number.isFinite(input.pos.h) ? Math.round(input.pos.h * 100) / 100 : 0;
+  params.set('s', String(safeS));
+  params.set('u', String(safeU));
+  params.set('h', String(safeH));
+  if (typeof input.yawRad === 'number' && Number.isFinite(input.yawRad)) {
+    params.set('yaw', String(Math.round(input.yawRad * 1000) / 1000));
+  }
+
+  const pairsOut: string[] = [];
+  for (const [k, v] of params.entries()) {
+    if (k === 'flags') {
+      pairsOut.push(`flags=${existingFlags.map((t) => encodeURIComponent(t)).join(',')}`);
+    } else {
+      pairsOut.push(`${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+    }
+  }
+  const rel = `${rawPath}?${pairsOut.join('&')}`;
+  if (
+    typeof input.origin === 'string' &&
+    input.origin.trim().length > 0 &&
+    input.origin.trim() !== 'null'
+  ) {
+    return `${input.origin.trim().replace(/\/+$/, '')}${rel}`;
+  }
+  return rel;
+}
+
 /** Computes forward spinward distance (m) to the next Option B Glass Window strip (`0` if already inside one). */
 export function computeNextWindowDistanceM(
   azimuthFraction: number,
@@ -316,10 +484,20 @@ export function computeMinimapSnapshot(
 
   const bandPairs = resolveCylinderBandPairs(spec);
   const totalBands = bandPairs * 2;
+  const habitatClass: MinimapHabitatClass = isCylinder
+    ? bandPairs > 0
+      ? "O'Neill Option B"
+      : "O'Neill Option A"
+    : 'Open Ring';
+  const generatorLabel = resolveGeneratorDisplayName(generatorId);
 
+  let stripKind: MinimapStripKind = isCylinder ? 'land' : 'open';
+  let stripStatusLabel = isCylinder ? 'Continuous Land' : 'Open Ring';
   let stripLabel = 'Continuous Land';
   let activeStripIndex = -1;
   let onWindowStrip = false;
+  let nearestSeamDistanceM: number | null = null;
+  let nearestSeamLabel: string | null = null;
   let nextWindowDistanceM: number | null = null;
   let nextWindowLabel: string | null = null;
   if (isCylinder && bandPairs > 0) {
@@ -327,8 +505,12 @@ export function computeMinimapSnapshot(
     activeStripIndex = bandIdx;
     const isLand = bandIdx % 2 === 0;
     onWindowStrip = !isLand;
+    stripKind = isLand ? 'land' : 'window';
+    stripStatusLabel = isLand ? 'Land Strip' : 'Window Strip';
     const num = Math.floor(bandIdx / 2) + 1;
     stripLabel = isLand ? `Land ${num}/${bandPairs}` : `Window ${num}/${bandPairs}`;
+    nearestSeamDistanceM = computeNearestStripSeamDistanceM(azimuthFraction, circ, bandPairs);
+    nearestSeamLabel = `Seam ${formatDistanceLabel(nearestSeamDistanceM ?? 0)}`;
     nextWindowDistanceM = computeNextWindowDistanceM(azimuthFraction, circ, bandPairs);
     nextWindowLabel = onWindowStrip
       ? 'On Glass Window'
@@ -351,9 +533,11 @@ export function computeMinimapSnapshot(
   return {
     mode,
     isCylinder,
+    habitatClass,
     bandPairs,
     totalBands,
     generatorId,
+    generatorLabel,
     azimuthFraction,
     azimuthDeg,
     headingYawRad,
@@ -369,9 +553,13 @@ export function computeMinimapSnapshot(
     altitudeM,
     altitudeLabel,
     effectiveGravityG,
+    stripKind,
+    stripStatusLabel,
     stripLabel,
     activeStripIndex,
     onWindowStrip,
+    nearestSeamDistanceM,
+    nearestSeamLabel,
     nextWindowDistanceM,
     nextWindowLabel,
     lightingZone,
@@ -397,7 +585,7 @@ function createSvgNode(
 
 export interface MinimapDiagramDom {
   readonly svg: Element;
-  readonly update: (snap: MinimapSnapshot) => void;
+  readonly update: (snap: MinimapSnapshot, zoom?: MinimapZoomScale) => void;
 }
 
 function zoneStroke(zone: TerminatorZone): string {
@@ -534,7 +722,9 @@ export function createMinimapDiagram(doc: Document): MinimapDiagramDom {
     }
   };
 
-  const update = (snap: MinimapSnapshot): void => {
+  const update = (snap: MinimapSnapshot, zoom: MinimapZoomScale = 'full'): void => {
+    svg.setAttribute('viewBox', computeMinimapViewBox(snap, zoom));
+    svg.setAttribute('data-zoom', zoom);
     const key = snap.isCylinder
       ? `cyl:${snap.bandPairs}`
       : `orb:${snap.orbitalSegments.map((s) => s.zone[0]).join('')}`;

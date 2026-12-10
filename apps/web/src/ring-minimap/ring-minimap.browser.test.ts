@@ -47,10 +47,15 @@ describe('ring-minimap browser UI', () => {
     activeCtrl?.stop();
     activeCtrl = null;
     document.documentElement.classList.remove('aw-clean');
-    for (const el of document.querySelectorAll('.aw-ui, dialog')) el.remove();
+    for (const el of document.querySelectorAll(
+      '.aw-ui, .aw-oneill-pill, .aw-first-light, dialog',
+    )) {
+      el.remove();
+    }
+    document.getElementById('aw-rm-yield-fixture-style')?.remove();
   });
 
-  it('renders Orbital & O’Neill 3+3 SVG cross-sections, radial 0g dot, WCAG 2.2 AA contrast, Escape & clean teardown', () => {
+  it('renders Orbital & O’Neill 3+3 SVG cross-sections, radial 0g dot, v3 zoom/copy/habitat readouts, HUD yield, WCAG 2.2 AA contrast, Escape & clean teardown', async () => {
     const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
     let currentSpec: RingSpec = { ...baseSpec, ends: 'rim' };
     let currentPos = { ts0: 0, s: 0, u: 0, h: 25 };
@@ -76,7 +81,15 @@ describe('ring-minimap browser UI', () => {
       },
     } as unknown as App;
 
-    activeCtrl = attachRingMinimap(app, { doc: document, win: window, refreshMs: 10000 });
+    const copiedUrls: string[] = [];
+    activeCtrl = attachRingMinimap(app, {
+      doc: document,
+      win: window,
+      refreshMs: 10000,
+      copyText: async (text) => {
+        copiedUrls.push(text);
+      },
+    });
 
     const root = document.querySelector<HTMLElement>('.aw-rm-root');
     const trigger = document.querySelector<HTMLButtonElement>('.aw-rm-trigger');
@@ -151,7 +164,7 @@ describe('ring-minimap browser UI', () => {
     expect(dot?.getAttribute('cx')).toBe('80.00');
     expect(dot?.getAttribute('cy')).toBe('80.00');
 
-    // Odd Option B spec (`bands: 3`) on Land 1/3 renders identical 3+3 strips & next-window caption.
+    // Odd Option B spec (`bands: 3`) on Land 1/3 renders identical 3+3 strips, habitat readout & next-window caption.
     currentSpec = { ...currentSpec, bands: 3 };
     currentPos = { ts0: 0, s: (20480 * 1) / 12, u: 0, h: 1600 };
     for (const cb of ringCbs) cb({ spec: currentSpec });
@@ -159,10 +172,74 @@ describe('ring-minimap browser UI', () => {
     expect(document.querySelectorAll('[data-strip="window"]').length).toBe(3);
     expect(activeStrip?.getAttribute('data-active-kind')).toBe('land');
     expect(altCaption?.textContent).toBe('1.60 km · 0.50g');
+    expect(
+      document.querySelector<HTMLElement>('[data-minimap-caption="habitat-class"]')?.textContent,
+    ).toBe("O'Neill Option B");
+    expect(
+      document.querySelector<HTMLElement>('[data-minimap-caption="strip-status"]')?.textContent,
+    ).toContain('Land Strip');
     const nextWindowEl = document.querySelector<HTMLElement>(
       '[data-minimap-caption="next-window"]',
     );
     expect(nextWindowEl?.textContent).toBe('Next Window 1.7 km');
+
+    // v3 Interactive Scale Zoom (`Local | Regional | Full Ring`) updates SVG viewBox & aria-pressed.
+    const svgEl = document.querySelector<SVGSVGElement>('.aw-rm-svg');
+    const localBtn = document.querySelector<HTMLButtonElement>('button[data-minimap-zoom="local"]');
+    const regionalBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-minimap-zoom="regional"]',
+    );
+    const fullBtn = document.querySelector<HTMLButtonElement>('button[data-minimap-zoom="full"]');
+    expect(svgEl?.getAttribute('viewBox')).toBe('0 0 160 160');
+    localBtn?.click();
+    expect(activeCtrl.zoom).toBe('local');
+    expect(localBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(svgEl?.getAttribute('viewBox')).toContain('52.00 52.00');
+    regionalBtn?.click();
+    expect(activeCtrl.zoom).toBe('regional');
+    expect(svgEl?.getAttribute('viewBox')).toContain('92.00 92.00');
+    fullBtn?.click();
+    expect(activeCtrl.zoom).toBe('full');
+    expect(svgEl?.getAttribute('viewBox')).toBe('0 0 160 160');
+
+    // v3 1-click Copy Position Link copies canonical deep-link URL & updates polite aria-live status.
+    const copyBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-position-link"]',
+    );
+    const copyStatus = document.querySelector<HTMLElement>('[data-minimap-copy-status="true"]');
+    expect(copyBtn).not.toBeNull();
+    expect(copyStatus?.getAttribute('aria-live')).toBe('polite');
+    copyBtn?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(copiedUrls).toHaveLength(1);
+    expect(copiedUrls[0]).toContain('ends=caps');
+    expect(copiedUrls[0]).toContain('bands=6');
+    expect(copiedUrls[0]).toContain('gen=oneill-banded-v1');
+    expect(copyStatus?.textContent).toContain('Position link copied');
+
+    // v3 #3088 HUD yield: yields to top 156px when BOTH .aw-oneill-pill and .aw-first-light are visible, 0 bounding-box overlap.
+    const fixtureStyle = document.createElement('style');
+    fixtureStyle.id = 'aw-rm-yield-fixture-style';
+    fixtureStyle.textContent = `
+      .aw-oneill-pill { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); width: 220px; height: 36px; }
+      .aw-first-light { position: fixed; top: 108px; left: 50%; transform: translateX(-50%); width: 220px; height: 38px; }
+    `;
+    document.head.appendChild(fixtureStyle);
+    const p1 = document.createElement('div');
+    p1.className = 'aw-oneill-pill';
+    const p2 = document.createElement('div');
+    p2.className = 'aw-first-light';
+    document.body.append(p1, p2);
+    if (root) {
+      expect(getComputedStyle(root).top).toBe('156px');
+      expect(root.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        p2.getBoundingClientRect().bottom + 4,
+      );
+    }
+    p1.remove();
+    p2.remove();
+    fixtureStyle.remove();
+    if (root) expect(getComputedStyle(root).top).toBe('112px');
 
     // Missing heading yaw hides heading cone cleanly (`display: none` + `hidden`).
     currentLook = undefined;
@@ -184,12 +261,25 @@ describe('ring-minimap browser UI', () => {
         '.aw-rm-sub',
         '.aw-rm-next-window',
         '.aw-rm-alt',
+        '.aw-rm-habitat-class',
+        '.aw-rm-strip-status',
       ]) {
         const el = card.querySelector<HTMLElement>(sel);
         if (el) {
           expect(
             contrastRatio(getComputedStyle(el).color, cardCs.backgroundColor),
           ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      for (const btnSel of [
+        'button[data-minimap-zoom="full"]',
+        'button[data-minimap-zoom="local"]',
+        'button[data-action="copy-position-link"]',
+      ]) {
+        const el = card.querySelector<HTMLElement>(btnSel);
+        if (el) {
+          const cs = getComputedStyle(el);
+          expect(contrastRatio(cs.color, cs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
         }
       }
       if (genCaption) {
