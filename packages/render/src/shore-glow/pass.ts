@@ -275,6 +275,15 @@ export class ShoreGlowPass implements RenderPass {
     const rawWindS = (ctx as FrameContext & { windS?: number }).windS;
     const rawWindU = (ctx as FrameContext & { windU?: number }).windU;
 
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared?.encoder && sharedPipe);
+    const canStandalone = typeof ctx.encoder.beginRenderPass === 'function';
+    const layout = this.#layout;
+    if (!layout || (!canCoalesce && !canStandalone)) {
+      return;
+    }
+
     packShoreGlowUniforms(this.#uniforms, {
       camAbsS,
       camU,
@@ -295,10 +304,6 @@ export class ShoreGlowPass implements RenderPass {
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'shore-glow',
         layout,
@@ -312,9 +317,7 @@ export class ShoreGlowPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (canCoalesce && shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,

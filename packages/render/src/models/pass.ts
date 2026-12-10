@@ -589,8 +589,12 @@ export class ModelPass implements FrameHookPass {
         { format: RENDER_TARGETS.motion.format },
       ];
       const litTargets: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+      const compilePipeline = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
       const lit = (label: string, entryPoint: string, depthStencil: GPUDepthStencilState) =>
-        device.createRenderPipelineAsync({
+        compilePipeline({
           label,
           layout,
           vertex,
@@ -599,7 +603,7 @@ export class ModelPass implements FrameHookPass {
           depthStencil,
         });
       const pre = (label: string, entryPoint: string) =>
-        device.createRenderPipelineAsync({
+        compilePipeline({
           label,
           layout,
           vertex,
@@ -629,14 +633,14 @@ export class ModelPass implements FrameHookPass {
             depthWriteEnabled: false,
             depthCompare: 'equal',
           }),
-          device.createRenderPipelineAsync({
+          compilePipeline({
             label: 'models.shadow',
             layout: casterLayout,
             vertex: casterVertex,
             primitive: casterPrimitive,
             depthStencil: SHADOW_DEPTH_STENCIL,
           }),
-          device.createRenderPipelineAsync({
+          compilePipeline({
             label: 'models.shadow.fade',
             layout: casterLayout,
             vertex: casterVertex,
@@ -959,6 +963,19 @@ export class ModelPass implements FrameHookPass {
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
     if (!ctx.frameUniforms) return;
+    const useEqual = ctx.prepassRan === true;
+    const shared = ctx.sharedColorPass;
+    const canCoalesce = Boolean(useEqual && shared?.encoder && shared.hasDepth);
+    const canStandalone = Boolean(
+      ctx.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
+    const seq = ctx.frameSeq;
+    const preparedAlready = this.#preparedFor === ctx.encoder && this.#preparedSeq === seq;
+    if (!preparedAlready && !canCoalesce && !canStandalone) return;
+
     this.#prepare(ctx);
     if (this.#visibleEntries === 0) return;
     const shadows = this.#shadows;
@@ -967,7 +984,6 @@ export class ModelPass implements FrameHookPass {
     const materialBindGroup = this.#materialBindGroup;
     if (!shadows || !ambient || !bindGroup || !materialBindGroup) return;
     const spec = this.#specPipes.get(this.#materialSpecMask);
-    const useEqual = ctx.prepassRan === true;
     const solid = useEqual ? (spec?.pLitEqual ?? this.#pLitEqual) : (spec?.pLit ?? this.#pLit);
     // After the prepass dithered the depth, 'equal' keeps exactly its pixels: no discard.
     const fade = useEqual
@@ -977,9 +993,10 @@ export class ModelPass implements FrameHookPass {
     const solidMacro = useEqual ? (spec?.pLitMacroEqual ?? null) : (spec?.pLitMacro ?? null);
     const fadeMacro = useEqual ? (spec?.pLitMacroEqual ?? null) : (spec?.pLitMacroFade ?? null);
 
+    if (!canCoalesce && !canStandalone) return;
+
     shadows.flush();
-    const shared = ctx.sharedColorPass;
-    if (useEqual && shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -1001,7 +1018,7 @@ export class ModelPass implements FrameHookPass {
       return;
     }
 
-    if (!ctx.colorView || !ctx.encoder || !ctx.depthView) return;
+    if (!canStandalone) return;
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#color.view = ctx.colorView;
