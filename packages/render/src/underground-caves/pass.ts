@@ -37,8 +37,19 @@ export const flag = UNDERGROUND_CAVES_FLAG;
 /** Runs after `clouds` (310) & `micro-life` (320), before `resolve` (800) / `post` (850). */
 export const UNDERGROUND_CAVES_PASS_ORDER = PASS_ORDER.clouds + 12;
 
-const UC_F32_ALIASES = ['alias uc_f = f32;', 'alias uc_v3 = vec3<f32>;'].join('\n');
-const UC_F16_ALIASES = ['enable f16;', 'alias uc_f = f16;', 'alias uc_v3 = vec3<f16>;'].join('\n');
+const UC_F32_ALIASES = [
+  'alias uc_f = f32;',
+  'alias uc_v2 = vec2<f32>;',
+  'alias uc_v3 = vec3<f32>;',
+  'alias uc_v4 = vec4<f32>;',
+].join('\n');
+const UC_F16_ALIASES = [
+  'enable f16;',
+  'alias uc_f = f16;',
+  'alias uc_v2 = vec2<f16>;',
+  'alias uc_v3 = vec3<f16>;',
+  'alias uc_v4 = vec4<f16>;',
+].join('\n');
 
 // Numeric WebGPU spec bitflags so headless Node unit tests never require DOM globals.
 const GPU_STAGE_VERTEX = 0x1;

@@ -44,31 +44,51 @@ struct SlipstreamNodeData {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-  @location(1) color: vec3<f32>,
-  @location(2) @interpolate(flat) mode: f32, // 0=wingtip ribbon, 1=mach ring
+  @location(0) uv: cs_vec2,
+  @location(1) color: cs_vec3,
+  @location(2) @interpolate(flat) mode: cs_f, // 0=wingtip ribbon, 1=mach ring
 };
 
-fn csPalette(tierId: f32, isBoostRing: bool, axialFrac: f32) -> vec3<f32> {
+fn csSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> cs_vec3 {
+  let finite = select(vec3<f32>(0.0), rgb, (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)));
+  let bounded = select(finite, vec3<f32>(maxVal), rgb > vec3<f32>(1e20));
+  let peak = max(bounded.r, max(bounded.g, bounded.b));
+  let scale = select(1.0, maxVal / max(peak, maxVal), peak > maxVal);
+  return cs_vec3(bounded * scale);
+}
+
+fn csPalette(tierId: f32, isBoostRing: bool, axialFrac: cs_f) -> cs_vec3 {
   if (isBoostRing) {
     // Ionized Mach shock halo: hot white-gold ring shifting to cyan/cobalt.
-    return mix(vec3<f32>(1.00, 0.88, 0.44), vec3<f32>(0.36, 0.90, 1.00), axialFrac);
+    return mix(
+      cs_vec3(cs_f(1.00), cs_f(0.88), cs_f(0.44)),
+      cs_vec3(cs_f(0.36), cs_f(0.90), cs_f(1.00)),
+      axialFrac,
+    );
   }
   if (tierId < 2.5) {
     // Flycycle: twin cyan-gold ionized wingtip trails.
-    return mix(vec3<f32>(0.24, 0.96, 1.00), vec3<f32>(1.00, 0.80, 0.32), axialFrac);
+    return mix(
+      cs_vec3(cs_f(0.24), cs_f(0.96), cs_f(1.00)),
+      cs_vec3(cs_f(1.00), cs_f(0.80), cs_f(0.32)),
+      axialFrac,
+    );
   }
   // Ship: wide cobalt-amber hypersonic engine slipstream wake.
-  return mix(vec3<f32>(0.28, 0.62, 1.00), vec3<f32>(1.00, 0.72, 0.28), axialFrac);
+  return mix(
+    cs_vec3(cs_f(0.28), cs_f(0.62), cs_f(1.00)),
+    cs_vec3(cs_f(1.00), cs_f(0.72), cs_f(0.28)),
+    axialFrac,
+  );
 }
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
   out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
-  out.uv = vec2<f32>(0.0);
-  out.color = vec3<f32>(0.0);
-  out.mode = 0.0;
+  out.uv = cs_vec2(cs_f(0.0));
+  out.color = cs_vec3(cs_f(0.0));
+  out.mode = cs_f(0.0);
 
   let elemCount = max(u32(cs.craftMeta.w + 0.5), 1u);
   let nodeIdx = iid / elemCount;
@@ -145,11 +165,12 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     if (clip.w <= 1e-4) {
       return out;
     }
-    let fade = (1.0 - smoothstep(0.45, 1.0, ringPhase)) * intensity * pulse;
+    let fadeH = cs_f((1.0 - smoothstep(0.45, 1.0, ringPhase)) * intensity * pulse * 0.95);
+    let starH = csSafeF16Vec3(cs.tint.rgb, 64.0);
     out.pos = clip;
-    out.uv = vec2<f32>(uCoord, vCoord * 2.0 - 1.0);
-    out.color = csPalette(cs.craftMeta.x, true, ringPhase) * cs.tint.rgb * (fade * 0.95);
-    out.mode = 1.0;
+    out.uv = cs_vec2(cs_f(uCoord), cs_f(vCoord * 2.0 - 1.0));
+    out.color = csPalette(cs.craftMeta.x, true, cs_f(ringPhase)) * starH * fadeH;
+    out.mode = cs_f(1.0);
     return out;
   }
 
@@ -181,11 +202,12 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
-  let col = csPalette(cs.craftMeta.x, false, vCoord) * cs.tint.rgb;
+  let starH = csSafeF16Vec3(cs.tint.rgb, 64.0);
+  let colH = csPalette(cs.craftMeta.x, false, cs_f(vCoord)) * starH;
   out.pos = clip;
-  out.uv = vec2<f32>(uCoord, vCoord);
-  out.color = col * (intensity * pulse * 0.92);
-  out.mode = 0.0;
+  out.uv = cs_vec2(cs_f(uCoord), cs_f(vCoord));
+  out.color = colH * cs_f(intensity * pulse * 0.92);
+  out.mode = cs_f(0.0);
   return out;
 }
 
@@ -203,32 +225,30 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let colR = select(0.0, min(in.color.r, 64.0), in.color.r >= 0.0);
-  let colG = select(0.0, min(in.color.g, 64.0), in.color.g >= 0.0);
-  let colB = select(0.0, min(in.color.b, 64.0), in.color.b >= 0.0);
-  let safeCol = cs_vec3(cs_f(colR), cs_f(colG), cs_f(colB));
+  let safeCol = in.color;
 
-  if (in.mode > 0.5) {
+  if (in.mode > cs_f(0.5)) {
     let r2 = dot(in.uv, in.uv);
-    if (r2 >= 1.0 || r2 <= 0.16) {
+    if (!(r2 > cs_f(0.16) && r2 < cs_f(1.0))) {
       return vec4<f32>(0.0);
     }
-    let band = cs_f(clamp(1.0 - abs(sqrt(r2) - 0.72) * 3.8, 0.0, 1.0));
+    let band = clamp(cs_f(1.0) - abs(sqrt(r2) - cs_f(0.72)) * cs_f(3.8), cs_f(0.0), cs_f(1.0));
     let rgb = clampCraftSlipstreamHdr(vec3<f32>(safeCol * (band * band * band)), CS_MAX_HDR);
     return vec4<f32>(rgb, 0.0);
   }
 
   let u2 = in.uv.x * in.uv.x;
-  if (u2 >= 1.0) {
+  if (!(u2 < cs_f(1.0))) {
     return vec4<f32>(0.0);
   }
   let v = in.uv.y;
-  let crossFall = cs_f((1.0 - u2) * (1.0 - u2));
+  let oneMinusU2 = cs_f(1.0) - u2;
+  let crossFall = oneMinusU2 * oneMinusU2;
   // Pre-inverted reciprocal smoothstep intervals avoiding per-fragment divisions on `0.08` and `0.75`.
-  let t0 = clamp(v * 12.5, 0.0, 1.0);
-  let s0 = cs_f(t0 * t0 * (3.0 - 2.0 * t0));
-  let t1 = clamp((v - 0.25) * 1.3333334, 0.0, 1.0);
-  let s1 = cs_f(1.0 - t1 * t1 * (3.0 - 2.0 * t1));
+  let t0 = clamp(v * cs_f(12.5), cs_f(0.0), cs_f(1.0));
+  let s0 = t0 * t0 * (cs_f(3.0) - cs_f(2.0) * t0);
+  let t1 = clamp((v - cs_f(0.25)) * cs_f(1.3333334), cs_f(0.0), cs_f(1.0));
+  let s1 = cs_f(1.0) - t1 * t1 * (cs_f(3.0) - cs_f(2.0) * t1);
   let rgb = clampCraftSlipstreamHdr(vec3<f32>(safeCol * (crossFall * s0 * s1)), CS_MAX_HDR);
   return vec4<f32>(rgb, 0.0);
 }
