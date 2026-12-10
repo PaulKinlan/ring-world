@@ -685,6 +685,9 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     expect(CLOUD_MARCH_F16_WGSL).toContain('fn cloudSilverLining(');
     expect(CLOUD_COMPOSITE_WGSL).not.toContain('enable f16;');
     expect(CLOUD_COMPOSITE_F16_WGSL).toContain('enable f16;');
+    // Bilateral weight accumulation stays strictly f32 to prevent f16 1/wSum +Inf/NaN on sharp depth edges.
+    expect(CLOUD_COMPOSITE_F16_WGSL).toContain('var acc = vec4<f32>(0.0);');
+    expect(CLOUD_COMPOSITE_F16_WGSL).toContain('result = acc / wSum;');
 
     // 1. Hardware shader-f16 detection + destroy() reset + standalone viewport & end()-throw view cleanup.
     const gpu = makeMockGpu();

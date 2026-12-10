@@ -1442,7 +1442,7 @@ fn main() {
       console.log(
         `render-clouds silver-lining polish: f16=${pass.usingF16}, sw=${software}, maxChan=${maxChan.toFixed(3)}, frozenDiffs=${frozenDiffs}, encodeMs=${bench.normalisedMs.toFixed(3)} (raw=${bench.ms.toFixed(3)})`,
       );
-      expect(bench.normalisedMs).toBeLessThan(30);
+      expect(bench.normalisedMs).toBeLessThan(software ? 150 : 30);
 
       const validationErr = await device.popErrorScope();
       expect(validationErr).toBeNull();

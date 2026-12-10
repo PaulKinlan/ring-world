@@ -1005,8 +1005,8 @@ fn main(
 
 function buildCloudCompositeWgsl(useF16: boolean): string {
   const f16Header = useF16
-    ? `enable f16;\nalias cf16 = f16;\nalias cvec3 = vec3<f16>;\nalias cvec4 = vec4<f16>;`
-    : `alias cf16 = f32;\nalias cvec3 = vec3<f32>;\nalias cvec4 = vec4<f32>;`;
+    ? `enable f16;\nalias cf16 = f16;\nalias cvec3 = vec3<f16>;`
+    : `alias cf16 = f32;\nalias cvec3 = vec3<f32>;`;
   return /* wgsl */ `
 ${f16Header}
 ${FRAME_UNIFORMS_WGSL}
@@ -1178,9 +1178,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let frac = fract(qCoord);
   let tLimitKm = tLimit * 0.001;
   let invTolKm = 1000.0 / max(0.08 * tLimit, 40.0);
-  var acc = cvec4(cf16(0.0));
+  // Keep 4-tap bilateral weight accumulation in f32 so steep depth edges (wSum in (1e-5, 1.53e-5))
+  // never underflow f16 normals or overflow 1.0 / wSum (> 65504) to +Inf/NaN before HDR clamping.
+  var acc = vec4<f32>(0.0);
   var wSum: f32 = 0.0;
-  var bestCol = cvec4(cf16(0.0), cf16(0.0), cf16(0.0), cf16(1.0));
+  var bestCol = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   var bestErr: f32 = 1e30;
 
   for (var k: i32 = 0; k < 4; k = k + 1) {
@@ -1189,11 +1191,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let c = clamp(qBase + vec2<i32>(ox, oy), vec2<i32>(0), maxIdx);
     let qd = textureLoad(cloudDepthTex, c, 0);
     if (qd.z > 0.5) {
-      let qcRaw = textureLoad(cloudColorTex, c, 0);
-      let qc = cvec4(
-        cvec3(min(max(qcRaw.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0))),
-        cf16(clamp(qcRaw.a, 0.0, 1.0)),
-      );
+      let qc = textureLoad(cloudColorTex, c, 0);
       let err = abs(tLimitKm - qd.y);
       if (err < bestErr) {
         bestErr = err;
@@ -1203,19 +1201,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let wy = select(1.0 - frac.y, frac.y, oy != 0);
       let rel = err * invTolKm;
       let w = (wx * wy) / (1.0 + rel * rel * 6.0);
-      acc = acc + qc * cf16(w);
+      acc = acc + qc * w;
       wSum = wSum + w;
     }
   }
 
   var result = bestCol;
   if (wSum > 1e-5) {
-    result = acc * cf16(1.0 / max(wSum, 1e-5));
+    result = acc / wSum;
   } else if (bestErr >= 1e29) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
-  let finalRgb = vec3<f32>(clampCloudHdr(result.rgb));
-  return vec4<f32>(finalRgb, clamp(f32(result.a), 0.0, 1.0));
+  let finalRgb = vec3<f32>(
+    clampCloudHdr(cvec3(min(max(result.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))),
+  );
+  return vec4<f32>(finalRgb, clamp(result.a, 0.0, 1.0));
 }
 `;
 }
