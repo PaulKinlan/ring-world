@@ -29,6 +29,7 @@ const COPY_FALLBACK_BROWSER_TESTS = [
   'src/flags/ui-onboarding-and-privacy.browser.test.ts',
   'src/flags/world-markings.browser.test.ts',
   'src/flags/worldgen-notable-features.browser.test.ts',
+  'src/live-presence/net-worker.browser.test.ts',
   'src/mobile/integration.browser.test.ts',
   'src/mobile/quality/tier.browser.test.ts',
 ];
