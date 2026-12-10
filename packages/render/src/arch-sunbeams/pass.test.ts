@@ -242,4 +242,104 @@ describe('ArchSunbeamsPass (Node unit)', () => {
     expect(standaloneScissors).toEqual([[0, 0, 960, 540]]);
     pass.destroy();
   });
+
+  it('guards pre-writeBuffer standalone encoders, coalesces ro-depth without colorView, and clears attachment on end() throw', async () => {
+    const ring = debugRing();
+    let writeCount = 0;
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label }) as unknown as GPURenderPipeline,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      createBuffer: () => ({ destroy: () => {} }),
+      queue: {
+        writeBuffer: () => {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createArchSunbeamsPass() as ArchSunbeamsPass;
+    await pass.init(device, ring);
+    pass.setShafts([
+      {
+        pos: { ts0: 0, s: 120, u: 0, h: 10 },
+        radiusM: 45,
+        lengthM: 600,
+        intensity: 1.0,
+        palette: 'amber-gold',
+      },
+    ]);
+    pass.setLighting({
+      skyLight: 0.8,
+      sunVisible: true,
+      sunDirLocal: [0.2, 0.05, 0.97],
+      penumbraFactor: 0.7,
+    });
+
+    const missingColorCtx = {
+      device,
+      encoder: { beginRenderPass: () => ({}) },
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.05, fovRad: 1.1 },
+    };
+    pass.encode(missingColorCtx as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(0);
+
+    pass.encode({ ...missingColorCtx, colorView: {} as GPUTextureView, encoder: {} } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(0);
+
+    const sharedPipes: unknown[] = [];
+    pass.encode({
+      ...missingColorCtx,
+      sharedColorPass: {
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: (p: unknown) => sharedPipes.push(p),
+          setBindGroup: () => {},
+          draw: () => {},
+        },
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(writeCount).toBe(2);
+    expect((sharedPipes[0] as { label?: string } | undefined)?.label).toContain('ro-depth');
+
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    expect(() =>
+      pass.encode({
+        ...missingColorCtx,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setViewport: () => {},
+              setScissorRect: () => {},
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {
+                throw new Error('simulated sb end throw');
+              },
+            };
+          },
+        },
+      } as never),
+    ).toThrow(/simulated sb end throw/);
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    pass.destroy();
+  });
 });

@@ -301,6 +301,16 @@ export class CraftSlipstreamPass implements RenderPass {
       return;
     }
 
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !(shared && sharedPipe) &&
+      (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
     device.queue.writeBuffer(storageBuffer, 0, this.#storage);
 
@@ -325,8 +335,6 @@ export class CraftSlipstreamPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
@@ -339,14 +347,9 @@ export class CraftSlipstreamPass implements RenderPass {
       return;
     }
 
-    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
-
     let rp: GPURenderPassEncoder | null = null;
     try {
-      this.#colorAttachment.view = ctx.colorView;
+      this.#colorAttachment.view = ctx.colorView as GPUTextureView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
       applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
