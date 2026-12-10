@@ -78,11 +78,17 @@ function safeSampleH(synced: SyncedShadowWorld, pos: Readonly<RingPos>): number 
   return 0;
 }
 
+function circularDistanceM(a: number, b: number, circumferenceM: number): number {
+  const diff = Math.abs(floorMod(a, circumferenceM) - floorMod(b, circumferenceM));
+  return Math.min(diff, circumferenceM - diff);
+}
+
 function snapOffWindowStrip(
   pos: Readonly<RingPos>,
   circumferenceM: number,
   stripIndex: number,
   windowPairCount: number,
+  preferredLandStripIndex?: number,
 ): RingPos {
   const stripCount = windowPairCount * 2;
   if (stripCount <= 0 || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
@@ -91,14 +97,28 @@ function snapOffWindowStrip(
   const stripLenM = circumferenceM / stripCount;
   const insetM = Math.min(LAND_STRIP_INSET_M, stripLenM * 0.25);
   const absS = safeWebMcpAbsS(pos, circumferenceM);
-  const startM = stripIndex * stripLenM;
-  const endM = (stripIndex + 1) * stripLenM;
-  const distToPrevLand = absS - startM;
-  const distToNextLand = endM - absS;
-  const snappedAbsS = floorMod(
-    distToPrevLand <= distToNextLand ? startM - insetM : endM + insetM,
-    circumferenceM,
-  );
+  let snappedAbsS: number;
+  if (preferredLandStripIndex !== undefined) {
+    const prefStartEdgeM = floorMod(preferredLandStripIndex * stripLenM + insetM, circumferenceM);
+    const prefEndEdgeM = floorMod(
+      (preferredLandStripIndex + 1) * stripLenM - insetM,
+      circumferenceM,
+    );
+    snappedAbsS =
+      circularDistanceM(absS, prefStartEdgeM, circumferenceM) <=
+      circularDistanceM(absS, prefEndEdgeM, circumferenceM)
+        ? prefStartEdgeM
+        : prefEndEdgeM;
+  } else {
+    const startM = stripIndex * stripLenM;
+    const endM = (stripIndex + 1) * stripLenM;
+    const distToPrevLand = absS - startM;
+    const distToNextLand = endM - absS;
+    snappedAbsS = floorMod(
+      distToPrevLand <= distToNextLand ? startM - insetM : endM + insetM,
+      circumferenceM,
+    );
+  }
   const ts0 = Math.floor(snappedAbsS / TILE_BASE_M);
   const s = snappedAbsS - ts0 * TILE_BASE_M;
   return { ts0, s, u: pos.u, h: pos.h };
@@ -159,6 +179,9 @@ export function planWebMcpRoute(
   let reroutedAroundWindowStrip = false;
 
   const startStrip = classifyWebMcpHabitatStrip(spec, prevPos);
+  const preferredLandStripIndex =
+    startStrip.stripStatus === 'land' ? startStrip.stripIndex : undefined;
+  let prevStripIndex = startStrip.stripIndex;
   waypoints.push({
     index: 0,
     pos: { ts0: prevPos.ts0, s: prevPos.s, u: prevPos.u, h: round1(prevH) },
@@ -174,26 +197,60 @@ export function planWebMcpRoute(
     const stepped = wrapStepPos(origin, dsTotal * frac, duTotal * frac, C, spec.widthM);
     let candidatePos = stepped.pos;
     let strip = classifyWebMcpHabitatStrip(spec, candidatePos);
+    let emittedWindowWarning = false;
 
-    if (strip.stripStatus === 'window') {
+    const crossedOffPreferredLand =
+      avoidWindowStrips &&
+      preferredLandStripIndex !== undefined &&
+      isCylinder &&
+      strip.windowPairCount >= 1 &&
+      strip.stripIndex !== preferredLandStripIndex;
+
+    if (strip.stripStatus === 'window' || crossedOffPreferredLand) {
       if (avoidWindowStrips) {
         reroutedAroundWindowStrip = true;
+        const originalStatus = strip.stripStatus;
         const originalIndex = strip.stripIndex;
-        candidatePos = snapOffWindowStrip(candidatePos, C, strip.stripIndex, strip.windowPairCount);
+        candidatePos = snapOffWindowStrip(
+          candidatePos,
+          C,
+          strip.stripIndex,
+          strip.windowPairCount,
+          preferredLandStripIndex,
+        );
         strip = classifyWebMcpHabitatStrip(spec, candidatePos);
+        emittedWindowWarning = true;
         warnings.push({
           waypointIndex: i,
           code: 'window_strip',
-          detail: `detoured ground waypoint off O'Neill window strip #${originalIndex} onto adjacent land strip`,
+          detail:
+            originalStatus === 'window'
+              ? `detoured ground waypoint off O'Neill window strip #${originalIndex} onto adjacent land strip`
+              : `detoured ground waypoint before O'Neill window strip to remain on land strip #${preferredLandStripIndex}`,
         });
       } else {
         crossesWindowStrip = true;
+        emittedWindowWarning = true;
         warnings.push({
           waypointIndex: i,
           code: 'window_strip',
           detail: `waypoint crosses O'Neill window strip #${strip.stripIndex} (fly/glider required)`,
         });
       }
+    }
+
+    if (
+      !emittedWindowWarning &&
+      isCylinder &&
+      strip.windowPairCount >= 1 &&
+      strip.stripIndex !== prevStripIndex
+    ) {
+      crossesWindowStrip = true;
+      warnings.push({
+        waypointIndex: i,
+        code: 'window_strip',
+        detail: `waypoint crosses O'Neill window strip between strip #${prevStripIndex} and #${strip.stripIndex} (fly/glider required)`,
+      });
     }
 
     const h = safeSampleH(synced, candidatePos);
@@ -251,6 +308,7 @@ export function planWebMcpRoute(
 
     prevH = h;
     prevPos = wpPos;
+    prevStripIndex = strip.stripIndex;
   }
 
   const directBearingDeg = normDeg(Math.atan2(duTotal, dsTotal) * RAD_TO_DEG);

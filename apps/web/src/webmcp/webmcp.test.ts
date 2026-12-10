@@ -2,6 +2,7 @@
 // Verifies W3C `navigator.modelContext` registration, all 9 perception/catalog/route/navigation/render tools,
 // O'Neill cylinder habitat geometry & g(h), rate limits, Human Sovereignty Pause / Take Over, `#5106` DOM hygiene, and zero `/` overhead.
 import {
+  absS,
   type MainToRender,
   type MainToSim,
   PROTOCOL_VERSION,
@@ -756,6 +757,21 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(cylPreview.launchUrl).toContain('oneill-cylinder');
     expect(cylPreview.launchUrl).toContain('ends=caps');
     expect(cylPreview.launchUrl).toContain('bands=6');
+    expect(cylPreview.launchUrl).toContain('cylinder=island-three-banded');
+
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const singleBandPreviewRes = await ctrl.invoke('arcward_preview_world_generator', {
+      generator: 'oneill-habitat-v1',
+      ends: 'caps',
+      bands: 1,
+    });
+    expect(singleBandPreviewRes.isError).toBeUndefined();
+    const singleBandPreview =
+      singleBandPreviewRes.structuredContent as WebMcpPreviewWorldGeneratorResponse;
+    expect(singleBandPreview.launchUrl).toContain('ends=caps');
+    expect(singleBandPreview.launchUrl).toContain('bands=1');
+    expect(singleBandPreview.launchUrl).toContain('cylinder=island-three');
+    expect(singleBandPreview.launchUrl).not.toContain('cylinder=island-three-banded');
 
     clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
     const unknownGenRes = await ctrl.invoke('arcward_preview_world_generator', {
@@ -1515,5 +1531,93 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       expect(docListeners.get(evName)?.size ?? 0).toBe(0);
       expect(winListeners.get(evName)?.size ?? 0).toBe(0);
     }
+  });
+
+  it('#2762: arcward_plan_route decomposes absolute targetS, keeps avoidWindowStrips on starting land strip past midpoint, and flags cross-strip jumps as fly', async () => {
+    const baseBanded = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const bandedSpec: RingSpec = {
+      ...baseBanded,
+      circumferenceM: 24_576, // 6 * 4096 -> strips of 4,096 m: [0,4096)=land0, [4096,8192)=window1
+      bands: 6,
+    };
+    const { app, setPos } = makeFakeApp('island-three-banded', {
+      specOverride: bandedSpec,
+      initialPos: { ts0: 10, s: 0, u: 0, h: 10 }, // absS = 640 m (origin.ts0 !== 0)
+    });
+    const dom = makeStubDom();
+    let clockMs = 30_000;
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      modelContext: null,
+      now: () => clockMs,
+    });
+
+    // 1. targetS must be treated as absolute s from ring origin even when origin.ts0 !== 0.
+    const absTargetRes = await ctrl.invoke('arcward_plan_route', {
+      targetS: 1_280,
+      targetU: 0,
+      steps: 4,
+    });
+    expect(absTargetRes.isError).toBeUndefined();
+    const absTargetRoute = absTargetRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(absTargetRoute.totalDistanceM).toBeCloseTo(640, 0);
+    const lastWp = absTargetRoute.waypoints[absTargetRoute.waypoints.length - 1];
+    expect(lastWp).toBeDefined();
+    if (!lastWp) return;
+    expect(absS(lastWp.pos)).toBeCloseTo(1_280, 1);
+    expect(absTargetRoute.habitat.stripStatus).toBe('land');
+    expect(absTargetRoute.habitat.stripIndex).toBe(0);
+
+    // 2. avoidWindowStrips: true with targetS past window strip midpoint (6,500 m > 6,144 m) clamps back onto strip #0.
+    setPos({ ts0: 0, s: 3_000, u: 0, h: 10 });
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const pastMidRes = await ctrl.invoke('arcward_plan_route', {
+      targetS: 6_500,
+      targetU: 100,
+      steps: 8,
+      avoidWindowStrips: true,
+    });
+    expect(pastMidRes.isError).toBeUndefined();
+    const pastMidRoute = pastMidRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(pastMidRoute.reroutedAroundWindowStrip).toBe(true);
+    expect(pastMidRoute.habitat.stripStatus).toBe('land');
+    expect(pastMidRoute.habitat.stripIndex).toBe(0);
+    expect(pastMidRoute.waypoints.every((w) => w.stripStatus === 'land')).toBe(true);
+    expect(pastMidRoute.waypoints.every((w) => absS(w.pos) < 4_096)).toBe(true);
+
+    // 3. Cross-strip jump where every sampled waypoint happens to land on even land strips (0 -> 2 -> 4 -> 6 -> 8).
+    const narrowSpec: RingSpec = {
+      ...bandedSpec,
+      circumferenceM: 12_288, // 3 * 4096
+      bands: 12, // 12 strips * 1,024 m on 12,288 m circumference -> even strips every 2,048 m
+    };
+    const { app: narrowApp } = makeFakeApp('island-three-banded', {
+      specOverride: narrowSpec,
+      initialPos: { ts0: 0, s: 512, u: 0, h: 10 },
+    });
+    const narrowDom = makeStubDom();
+    const narrowCtrl = attachWebMcp(narrowApp, {
+      doc: narrowDom.doc as unknown as Document,
+      win: narrowDom.win as unknown as Window,
+      modelContext: null,
+      now: () => 40_000,
+    });
+    const jumpRes = await narrowCtrl.invoke('arcward_plan_route', {
+      bearingDeg: 0,
+      distM: 8_192,
+      steps: 4,
+    });
+    expect(jumpRes.isError).toBeUndefined();
+    const jumpRoute = jumpRes.structuredContent as WebMcpPlanRouteResponse;
+    expect(jumpRoute.waypoints.every((w) => w.stripStatus === 'land')).toBe(true);
+    expect(jumpRoute.recommendedMode).toBe('fly');
+    expect(jumpRoute.warnings.some((w) => w.code === 'window_strip')).toBe(true);
+
+    narrowCtrl.stop();
+    ctrl.stop();
   });
 });
