@@ -3,15 +3,18 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { baseHeightAt, ringContext } from '@arcward/worldgen';
+import { baseHeightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachDiggingBridge,
   DIG_SALVAGE_YIELD_EVENT,
+  DIG_STRATA_GENERATORS,
+  DIGGING_HUD_CSS,
   type DigSalvageYieldDetail,
   isWebDigPosOnOptionBWindow,
   resolveWebDigOptionBBandPairs,
+  resolveWebDigStrataProfile,
   shouldCloseDiggingOnEscape,
 } from './boot.ts';
 import { classifyWebDigStratum, evaluateWebDigSalvageYield } from './excavation-bridge.ts';
@@ -244,5 +247,71 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
     expect(ctrl.panelOpen).toBe(false);
 
     ctrl.stop();
+  });
+
+  it('supports v3 24/24 generator-honest strata, defaulted oneill-banded-v1 multi-tile glass hull refusal & forced-colors/Clean View CSS', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(24);
+    expect(DIG_STRATA_GENERATORS.length).toBeGreaterThanOrEqual(24);
+
+    // Every live built-in generator + future unknown slug resolves a valid strata profile
+    for (const id of new Set([...liveIds, 'future-crater-v9'])) {
+      const profile = resolveWebDigStrataProfile({ generator: id });
+      expect(profile.generatorId).toBe(id);
+      expect(profile.flavorLabel.length).toBeGreaterThan(4);
+      expect(profile.soilDepthM).toBeGreaterThan(0);
+    }
+
+    // Generator-honest mid-depth strata across the 4 newest generators
+    expect(classifyWebDigStratum({ generator: 'sea-stacks-v1' }, 4.0)).toBe('calcite');
+    expect(classifyWebDigStratum({ generator: 'limestone-cenotes-v1' }, 4.0)).toBe('calcite');
+    expect(classifyWebDigStratum({ generator: 'mangrove-deltas-v1' }, 3.5)).toBe('soil');
+    expect(classifyWebDigStratum({ generator: 'obsidian-steppes-v1' }, 3.5)).toBe('basalt');
+
+    // Defaulted oneill-banded-v1 (omitted bands) normalizes -> 3 pairs (3L+3W) & refuses multi-tile window bay
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const oneillOmitted: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    expect(resolveWebDigOptionBBandPairs(oneillOmitted)).toBe(3);
+
+    // Multi-tile ts0 > 0 position wrapping cleanly onto Glass Window Strip 2/3
+    const wrapGlassAbsS = oneillOmitted.circumferenceM * (1 + 1.72 / 3);
+    const wrapGlassPos: RingPos = {
+      ts0: Math.floor(wrapGlassAbsS / 64),
+      s: wrapGlassAbsS % 64,
+      u: 0,
+      h: 12,
+    };
+    expect(wrapGlassPos.ts0).toBeGreaterThan(300);
+    expect(isWebDigPosOnOptionBWindow(oneillOmitted, wrapGlassPos, 2)).toBe(true);
+
+    const { app } = createFakeApp(oneillOmitted, wrapGlassPos, 12);
+    const doc = new EventTarget() as unknown as Document;
+    const win = new EventTarget() as unknown as Window;
+    const ctrl = attachDiggingBridge(app, { doc, win, mountHud: false });
+    const refused = ctrl.applyOp(
+      { kind: 'dig', centre: wrapGlassPos, radiusM: 2, strength: 0.75 },
+      { ignoreCadence: true },
+    );
+    expect(refused.applied).toBe(false);
+    expect(ctrl.getStats().lastReason).toBe('option-b-window');
+    expect(ctrl.getStats().lastMessage).toContain(
+      'Hull Glass Protected — Cannot Excavate Window Bay',
+    );
+    ctrl.stop();
+
+    // CSS hygiene: zero !important, html/body.aw-clean, forced-colors button/container/disabled separation
+    expect(DIGGING_HUD_CSS).not.toContain('!important');
+    expect(DIGGING_HUD_CSS).toContain('body.aw-clean .aw-digging-hud');
+    expect(DIGGING_HUD_CSS).toContain('ButtonFace');
+    expect(DIGGING_HUD_CSS).toContain('GrayText');
+    expect(DIGGING_HUD_CSS).toContain('.aw-digging-btn[aria-pressed="true"]:hover:not(:disabled)');
   });
 });

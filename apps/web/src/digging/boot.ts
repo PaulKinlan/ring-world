@@ -46,10 +46,13 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
   DIG_SALVAGE_YIELD_EVENT,
+  DIG_STRATA_GENERATORS,
+  type DigGeneratorStrataProfile,
   type DigSalvageYieldDetail,
   evaluateWebDigSalvageYield,
   isWebDigPosOnOptionBWindow,
   resolveWebDigOptionBBandPairs,
+  resolveWebDigStrataProfile,
   shouldCloseDiggingOnEscape,
   type WebDigStratum,
 } from './excavation-bridge.ts';
@@ -61,9 +64,12 @@ import {
 
 export {
   DIG_SALVAGE_YIELD_EVENT,
+  DIG_STRATA_GENERATORS,
+  type DigGeneratorStrataProfile,
   type DigSalvageYieldDetail,
   isWebDigPosOnOptionBWindow,
   resolveWebDigOptionBBandPairs,
+  resolveWebDigStrataProfile,
   shouldCloseDiggingOnEscape,
   type WebDigStratum,
 };
@@ -80,6 +86,186 @@ import {
 export const DIG_HOTKEY_CODE = 'KeyQ';
 /** CustomEvent dispatched on `doc` whenever digging state or ARIA status updates. */
 export const DIGGING_STATE_EVENT = 'arcward:digging-state';
+/** Stylesheet element ID for the ref-counted Terrain Digging HUD rules. */
+export const DIGGING_HUD_STYLE_ID = 'aw-digging-hud-styles';
+
+export const DIGGING_HUD_CSS = `
+html.aw-clean .aw-digging-hud,
+body.aw-clean .aw-digging-hud,
+body:has(.aw-ui.aw-clean) .aw-digging-hud {
+  display: none;
+}
+.aw-digging-live {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.aw-digging-hud {
+  position: fixed;
+  left: 14px;
+  bottom: 64px;
+  z-index: 12;
+  min-width: 230px;
+  max-width: 300px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(12, 18, 28, 0.94);
+  color: #f0f6fc;
+  font: 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  border: 1px solid rgba(147, 197, 253, 0.36);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(6px);
+}
+.aw-digging-hud[hidden] {
+  display: none;
+}
+.aw-digging-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.aw-digging-shortcut {
+  font-size: 11px;
+  color: #cbd5e1;
+}
+.aw-digging-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.aw-digging-btn {
+  appearance: none;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(147, 197, 253, 0.42);
+  background: rgba(20, 34, 56, 0.94);
+  color: #f0f6fc;
+  font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.aw-digging-btn:hover:not(:disabled) {
+  background: rgba(30, 52, 86, 0.96);
+  border-color: rgba(125, 211, 252, 0.85);
+}
+.aw-digging-btn[aria-pressed="true"] {
+  background: #0e6f8c;
+  border-color: #7ee7ff;
+  color: #ffffff;
+}
+.aw-digging-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.aw-digging-btn:focus-visible {
+  outline: 2px solid #7ee7ff;
+  outline-offset: 2px;
+}
+.aw-digging-radius {
+  align-self: center;
+  min-width: 3.4em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: #e2e8f0;
+}
+.aw-digging-strata {
+  font: 600 11px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #bae6fd;
+  margin-bottom: 4px;
+}
+.aw-digging-counts {
+  font-size: 11px;
+  color: #cbd5e1;
+  margin-bottom: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.aw-digging-status {
+  font-size: 11.5px;
+  color: #f8fafc;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-digging-btn {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-digging-hud,
+  .aw-digging-strata {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-digging-shortcut,
+  .aw-digging-radius,
+  .aw-digging-counts,
+  .aw-digging-status {
+    color: CanvasText;
+  }
+  .aw-digging-btn,
+  .aw-digging-btn:hover:not(:disabled) {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-digging-btn[aria-pressed="true"],
+  .aw-digging-btn[aria-pressed="true"]:hover:not(:disabled) {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-digging-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-digging-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const diggingStyleRefCounts = new WeakMap<Document, number>();
+
+function acquireDiggingStyles(doc: Document | undefined): boolean {
+  if (!doc || typeof doc.createElement !== 'function') return false;
+  const target = doc.head ?? doc.documentElement;
+  if (!target || typeof target.appendChild !== 'function') return false;
+  const prev = diggingStyleRefCounts.get(doc) ?? 0;
+  diggingStyleRefCounts.set(doc, prev + 1);
+  if (
+    prev === 0 &&
+    (typeof doc.getElementById !== 'function' || !doc.getElementById(DIGGING_HUD_STYLE_ID))
+  ) {
+    const style = doc.createElement('style');
+    style.id = DIGGING_HUD_STYLE_ID;
+    style.textContent = DIGGING_HUD_CSS;
+    target.appendChild(style);
+  }
+  return true;
+}
+
+function releaseDiggingStyles(doc: Document | undefined): void {
+  if (!doc) return;
+  const count = diggingStyleRefCounts.get(doc) ?? 0;
+  if (count <= 0) return;
+  if (count === 1) {
+    diggingStyleRefCounts.delete(doc);
+    if (typeof doc.getElementById === 'function') {
+      doc.getElementById(DIGGING_HUD_STYLE_ID)?.remove();
+    }
+  } else {
+    diggingStyleRefCounts.set(doc, count - 1);
+  }
+}
 
 const BRUSH_KINDS: readonly DigBrushKind[] = ['dig', 'fill', 'flatten', 'smooth'];
 const RADIUS_STEP_M = 0.5;
@@ -285,11 +471,13 @@ export function attachDiggingBridge(
   // DOM handles (only mounted when `mountHud !== false` and real/capable Document is present).
   let liveRegionEl: HTMLElement | null = null;
   let hudRootEl: HTMLElement | null = null;
+  let hudStrataEl: HTMLElement | null = null;
   let hudStatusEl: HTMLElement | null = null;
   let hudKindEl: HTMLElement | null = null;
   let hudRadiusEl: HTMLElement | null = null;
   let hudCountsEl: HTMLElement | null = null;
   let hudSeamBtn: HTMLButtonElement | null = null;
+  let hasHudStyles = false;
   let mountObserver: MutationObserver | null = null;
 
   const getContext = (spec: RingSpec): RingContext | null => {
@@ -351,6 +539,12 @@ export function attachDiggingBridge(
     }
     if (hudCountsEl) {
       hudCountsEl.textContent = `${stats.editCount} edits · ${stats.editedChunkCount} chunks`;
+    }
+    if (hudStrataEl) {
+      const profile = resolveWebDigStrataProfile(activeSpec);
+      const pairs = resolveWebDigOptionBBandPairs(activeSpec);
+      const guardSuffix = pairs > 0 ? ` · Option B ${pairs}L+${pairs}W Glass Guard` : '';
+      hudStrataEl.textContent = `Strata: ${profile.flavorLabel}${guardSuffix}`;
     }
     if (hudSeamBtn) {
       hudSeamBtn.setAttribute('aria-pressed', seamOverlay ? 'true' : 'false');
@@ -619,7 +813,9 @@ export function attachDiggingBridge(
     if (isWebDigPosOnOptionBWindow(activeSpec, world.view.pos, rt.tool.radiusM)) {
       lastReason = 'option-b-window';
       obs.count('dig.web.option_b_blocked', 1);
-      announce("Cannot excavate O'Neill Option B glass window strip.");
+      announce(
+        "Hull Glass Protected — Cannot Excavate Window Bay (O'Neill Option B glass window strip).",
+      );
       return {
         applied: false,
         reason: 'invalid-op',
@@ -646,7 +842,9 @@ export function attachDiggingBridge(
     if (op?.centre && isWebDigPosOnOptionBWindow(activeSpec, op.centre, op.radiusM)) {
       lastReason = 'option-b-window';
       obs.count('dig.web.option_b_blocked', 1);
-      announce("Cannot excavate O'Neill Option B glass window strip.");
+      announce(
+        "Hull Glass Protected — Cannot Excavate Window Bay (O'Neill Option B glass window strip).",
+      );
       return {
         applied: false,
         reason: 'invalid-op',
@@ -727,13 +925,12 @@ export function attachDiggingBridge(
     doc.body &&
     typeof doc.body.append === 'function'
   ) {
+    hasHudStyles = acquireDiggingStyles(doc);
     const liveEl = doc.createElement('div');
     liveEl.className = 'aw-digging-live';
     liveEl.setAttribute('role', 'status');
     liveEl.setAttribute('aria-live', 'polite');
     liveEl.setAttribute('aria-atomic', 'true');
-    liveEl.style.cssText =
-      'position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;';
     doc.body.append(liveEl);
     liveRegionEl = liveEl;
 
@@ -741,27 +938,23 @@ export function attachDiggingBridge(
     pill.className = 'aw-digging-hud';
     pill.setAttribute('aria-label', 'Terrain Digging Controls');
     pill.hidden = !panelOpen;
-    pill.style.cssText =
-      'position:fixed;left:0.75rem;bottom:2.75rem;z-index:12;min-width:220px;max-width:290px;' +
-      'padding:0.55rem 0.7rem;border-radius:8px;background:rgba(12,16,22,0.88);color:#e9eef5;' +
-      'font:12px/1.35 system-ui,sans-serif;border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(6px);';
 
     const header = doc.createElement('div');
-    header.style.cssText =
-      'display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.35rem;';
+    header.className = 'aw-digging-head';
     const title = doc.createElement('strong');
     title.textContent = 'Terrain Digging';
     const shortcut = doc.createElement('span');
+    shortcut.className = 'aw-digging-shortcut';
     shortcut.textContent = 'Q carve · Shift+Q panel';
-    shortcut.style.opacity = '0.72';
     header.append(title, shortcut);
     pill.append(header);
 
     const row = doc.createElement('div');
-    row.style.cssText = 'display:flex;gap:0.35rem;flex-wrap:wrap;margin-bottom:0.35rem;';
+    row.className = 'aw-digging-row';
 
     const kindBtn = doc.createElement('button');
     kindBtn.type = 'button';
+    kindBtn.className = 'aw-digging-btn';
     kindBtn.textContent = 'dig';
     kindBtn.addEventListener('click', () => {
       const cur = getDiggingState(world).tool.kind;
@@ -773,6 +966,7 @@ export function attachDiggingBridge(
 
     const radDownBtn = doc.createElement('button');
     radDownBtn.type = 'button';
+    radDownBtn.className = 'aw-digging-btn';
     radDownBtn.textContent = '-';
     radDownBtn.setAttribute('aria-label', 'Decrease brush radius');
     radDownBtn.addEventListener('click', () => {
@@ -781,11 +975,12 @@ export function attachDiggingBridge(
     });
 
     const radSpan = doc.createElement('span');
-    radSpan.style.cssText = 'align-self:center;min-width:3.2em;text-align:center;';
+    radSpan.className = 'aw-digging-radius';
     hudRadiusEl = radSpan;
 
     const radUpBtn = doc.createElement('button');
     radUpBtn.type = 'button';
+    radUpBtn.className = 'aw-digging-btn';
     radUpBtn.textContent = '+';
     radUpBtn.setAttribute('aria-label', 'Increase brush radius');
     radUpBtn.addEventListener('click', () => {
@@ -797,10 +992,11 @@ export function attachDiggingBridge(
     pill.append(row);
 
     const actions = doc.createElement('div');
-    actions.style.cssText = 'display:flex;gap:0.35rem;flex-wrap:wrap;margin-bottom:0.35rem;';
+    actions.className = 'aw-digging-row';
 
     const applyBtn = doc.createElement('button');
     applyBtn.type = 'button';
+    applyBtn.className = 'aw-digging-btn';
     applyBtn.textContent = 'Apply (Q)';
     applyBtn.addEventListener('click', () => {
       digAtView({ ignoreCadence: true });
@@ -808,6 +1004,7 @@ export function attachDiggingBridge(
 
     const undoBtn = doc.createElement('button');
     undoBtn.type = 'button';
+    undoBtn.className = 'aw-digging-btn';
     undoBtn.textContent = 'Undo';
     undoBtn.addEventListener('click', () => {
       undo();
@@ -815,6 +1012,7 @@ export function attachDiggingBridge(
 
     const seamBtn = doc.createElement('button');
     seamBtn.type = 'button';
+    seamBtn.className = 'aw-digging-btn';
     seamBtn.textContent = 'Seam Grid: Off';
     seamBtn.setAttribute('aria-pressed', 'false');
     seamBtn.addEventListener('click', () => {
@@ -824,6 +1022,7 @@ export function attachDiggingBridge(
 
     const clearBtn = doc.createElement('button');
     clearBtn.type = 'button';
+    clearBtn.className = 'aw-digging-btn';
     clearBtn.textContent = 'Reset';
     clearBtn.addEventListener('click', () => {
       clearAll();
@@ -832,15 +1031,20 @@ export function attachDiggingBridge(
     actions.append(applyBtn, undoBtn, seamBtn, clearBtn);
     pill.append(actions);
 
+    const strataEl = doc.createElement('div');
+    strataEl.className = 'aw-digging-strata';
+    strataEl.setAttribute('data-dig-strata', 'true');
+    hudStrataEl = strataEl;
+
     const countsEl = doc.createElement('div');
-    countsEl.style.cssText = 'font-size:11px;opacity:0.8;margin-bottom:0.2rem;';
+    countsEl.className = 'aw-digging-counts';
     hudCountsEl = countsEl;
 
     const statusEl = doc.createElement('div');
-    statusEl.style.cssText = 'font-size:11px;opacity:0.95;';
+    statusEl.className = 'aw-digging-status';
     hudStatusEl = statusEl;
 
-    pill.append(countsEl, statusEl);
+    pill.append(strataEl, countsEl, statusEl);
 
     const attachToArea = (): boolean => {
       const area =
@@ -892,6 +1096,7 @@ export function attachDiggingBridge(
   const onEscapeKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !shouldCloseDiggingOnEscape(ev, doc, panelOpen)) return;
     ev.preventDefault();
+    ev.stopPropagation();
     setPanelOpen(false);
   };
   win?.addEventListener('keydown', onKeyDown as EventListener);
@@ -973,6 +1178,7 @@ export function attachDiggingBridge(
       mountObserver = null;
       hudRootEl?.remove();
       hudRootEl = null;
+      hudStrataEl = null;
       liveRegionEl?.remove();
       liveRegionEl = null;
       hudStatusEl = null;
@@ -980,6 +1186,10 @@ export function attachDiggingBridge(
       hudRadiusEl = null;
       hudCountsEl = null;
       hudSeamBtn = null;
+      if (hasHudStyles) {
+        hasHudStyles = false;
+        releaseDiggingStyles(doc);
+      }
       renderSender?.clear(activeRingKey || undefined);
       if (ownsSender) {
         renderSender?.close();
