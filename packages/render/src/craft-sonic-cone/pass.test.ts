@@ -404,4 +404,29 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
     // Real budget: <= 0.20 ms for 64 frames (CI 10x cap = 2.0 ms per AGENTS.md rule 9).
     expect(m.normalisedMs).toBeLessThan(2.0);
   });
+
+  it('guards non-coalesced missing beginRenderPass before uniform buffer writes', async () => {
+    const dev = makeFakeDevice({ hasF16: true });
+    const pass = createCraftSonicConePass() as CraftSonicConePass;
+    await pass.init(dev.device, debugRing());
+    vi.mocked(dev.device.queue.writeBuffer).mockClear();
+    pass.setCraftState(makeBoostingShip());
+
+    pass.encode({
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ts0: 0, s: 0, u: 0, h: 60, yaw: 0, pitch: 0 },
+      width: 1280,
+      height: 720,
+      timeS: 4,
+      sharedColorPass: { encoder: undefined as unknown as GPURenderPassEncoder, hasDepth: true },
+    } as unknown as Parameters<CraftSonicConePass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(dev.device.queue.writeBuffer).not.toHaveBeenCalled();
+    expect(pass.lastUniformUploads).toBe(0);
+
+    pass.destroy();
+  });
 });

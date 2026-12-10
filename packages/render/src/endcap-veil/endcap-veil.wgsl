@@ -21,9 +21,15 @@ struct EndcapVeilUniforms {
 @group(0) @binding(1) var<uniform> ev: EndcapVeilUniforms;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
 
+override EV_HW_DEPTH: bool = false;
+const EV_LOG2E: f32 = 1.4426950408889634;
+const EV_INV_TWO_PI: f32 = 0.15915494309189535;
+const EV_TWO_PI: f32 = 6.283185307179586;
+
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) ray: vec3<f32>,
+  @location(1) @interpolate(flat) animData: vec4<ev_f>,
 }
 
 @vertex
@@ -36,30 +42,45 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   }
   var out: VsOut;
   out.pos = vec4<f32>(p, 0.0, 1.0);
-  out.ndc = p;
+  out.ray = ev.camFwd.xyz
+    + ev.camRight.xyz * (p.x * ev.camRight.w)
+    + ev.camUp.xyz * (p.y * ev.camFwd.w);
+  let animPhase = ev.params.x;
+  let seedPhase = ev.params.y;
+  let spokeOff = animPhase * 0.25 + seedPhase;
+  let mistOff = fract((-animPhase * 0.35 + seedPhase) * EV_INV_TWO_PI) * EV_TWO_PI;
+  out.animData = vec4<ev_f>(
+    ev_f(cos(spokeOff)),
+    ev_f(sin(spokeOff)),
+    ev_f(mistOff),
+    ev_f(ev.sunDir.w),
+  );
   return out;
 }
 
 struct EvEndcapHit {
   valid: bool,
   rNorm: f32,
-  phiRad: f32,
   tRadius: f32,
   qx: f32,
   qz: f32,
+  invQ: f32,
+  qZero: bool,
 }
 
-fn evIntersectEndcap(dir: vec3<f32>) -> EvEndcapHit {
+fn evIntersectEndcap(rawDir: vec3<f32>) -> EvEndcapHit {
   var hit: EvEndcapHit;
   hit.valid = false;
   hit.rNorm = 1.0;
-  hit.phiRad = 0.0;
   hit.tRadius = 0.0;
   hit.qx = 0.0;
   hit.qz = 0.0;
+  hit.invQ = 1.0;
+  hit.qZero = true;
 
-  let dy = dir.y;
-  if (abs(dy) <= 1e-6) {
+  let dy = rawDir.y;
+  let rayLen2 = dot(rawDir, rawDir);
+  if (dy * dy <= 1e-12 * rayLen2) {
     return hit;
   }
 
@@ -67,51 +88,69 @@ fn evIntersectEndcap(dir: vec3<f32>) -> EvEndcapHit {
   let cCyl = ev.cyl0.y;
   let u0Norm = ev.cyl0.z;
   let halfWOverR = ev.cyl0.w;
-  let a = dir.x * dir.x + dir.z * dir.z;
-  let b = rc * dir.z;
+  let a = rawDir.x * rawDir.x + rawDir.z * rawDir.z;
+  let b = rc * rawDir.z;
 
-  // Inside the cylinder length (`|u0Norm| <= 1`), only the end-cap along `sign(dy)` is ahead of camera.
-  // Outside the cylinder length (`|u0Norm| > 1`), test both caps and take the nearer valid hit.
-  let insideLen = abs(u0Norm) <= 1.0;
-  var bestT = 1e30;
-
-  for (var i = 0; i < 2; i = i + 1) {
-    var sideSign = 1.0;
-    if (insideLen) {
-      if (i == 1) {
-        break;
-      }
-      sideSign = select(-1.0, 1.0, dy > 0.0);
-    } else {
-      sideSign = select(-1.0, 1.0, i == 1);
+  // Inside cylinder length (`|u0Norm| <= 1`), only the end-cap along `sign(dy)` is ahead of camera.
+  if (abs(u0Norm) <= 1.0) {
+    let sideSign = select(-1.0, 1.0, dy > 0.0);
+    let t = ((sideSign - u0Norm) * halfWOverR) / dy;
+    if (t <= 0.0) {
+      return hit;
     }
+    if (cCyl + t * (2.0 * b - a * t) < 0.0) {
+      return hit;
+    }
+    let qx = t * rawDir.x;
+    let qz = t * rawDir.z - rc;
+    let q2 = qx * qx + qz * qz;
+    if (q2 > 1.00020001) {
+      return hit;
+    }
+    let qZero = q2 <= 1e-12;
+    let invQ = select(inverseSqrt(max(q2, 1e-12)), 1.0, qZero);
+    let rq = select(q2 * invQ, 0.0, qZero);
+    if (rq > 1.0001) {
+      return hit;
+    }
+    hit.valid = true;
+    hit.rNorm = clamp(rq, 0.0, 1.0);
+    hit.tRadius = t * sqrt(rayLen2);
+    hit.qx = qx;
+    hit.qz = qz;
+    hit.invQ = invQ;
+    hit.qZero = qZero;
+    return hit;
+  }
 
+  // Outside cylinder length (`|u0Norm| > 1`), test both caps and take the nearer valid hit.
+  var bestT = 1e30;
+  for (var i = 0; i < 2; i = i + 1) {
+    let sideSign = select(-1.0, 1.0, i == 1);
     let t = ((sideSign - u0Norm) * halfWOverR) / dy;
     if (t <= 0.0 || t >= bestT) {
       continue;
     }
-
-    // Cancellation-free barrel-vs-cap check: `1 - rq^2 = cCyl + t * (2*b - a*t)`.
-    // Negative means the ray hit the cylinder barrel wall BEFORE reaching the end-cap plane.
-    let oneMinusRq2 = cCyl + t * (2.0 * b - a * t);
-    if (oneMinusRq2 < 0.0) {
+    if (cCyl + t * (2.0 * b - a * t) < 0.0) {
       continue;
     }
-
-    let qx = t * dir.x;
-    let qz = t * dir.z - rc;
-    let rq = length(vec2<f32>(qx, qz));
+    let qx = t * rawDir.x;
+    let qz = t * rawDir.z - rc;
+    let q2 = qx * qx + qz * qz;
+    let qZero = q2 <= 1e-12;
+    let invQ = select(inverseSqrt(max(q2, 1e-12)), 1.0, qZero);
+    let rq = select(q2 * invQ, 0.0, qZero);
     if (rq > 1.0001) {
       continue;
     }
-
     bestT = t;
     hit.valid = true;
     hit.rNorm = clamp(rq, 0.0, 1.0);
-    hit.phiRad = atan2(qx, -qz);
-    hit.tRadius = t;
+    hit.tRadius = t * sqrt(rayLen2);
     hit.qx = qx;
     hit.qz = qz;
+    hit.invQ = invQ;
+    hit.qZero = qZero;
   }
 
   return hit;
@@ -119,28 +158,22 @@ fn evIntersectEndcap(dir: vec3<f32>) -> EvEndcapHit {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  // Reconstruct unit view ray in Arcward left-handed camera-local frame.
-  let ray = normalize(
-    ev.camFwd.xyz
-      + ev.camRight.xyz * (in.ndc.x * ev.camRight.w)
-      + ev.camUp.xyz * (in.ndc.y * ev.camFwd.w)
-  );
-
-  // Fast analytic early-out BEFORE reading `depthTex`: barrel-wall pixels emit exact 0.
-  let hit = evIntersectEndcap(ray);
+  // Fast analytic early-out before reading depthTex: barrel-wall pixels emit exact 0.
+  let hit = evIntersectEndcap(in.ray);
   if (!hit.valid) {
     return vec4<f32>(0.0);
   }
 
-  // Strictly open-sky reversed-Z depth gate: opaque foreground terrain/water (`depth > 1e-6`) gets exact 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex));
-  let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
-  let sceneDepth = textureLoad(depthTex, coord, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0);
+  // Strictly open-sky reversed-Z depth gate (skipped when HW greater-equal depth culling is active).
+  if (!EV_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex));
+    let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
+    let sceneDepth = textureLoad(depthTex, coord, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
-  // Soft rim fade so there is zero hard seam where the end-cap meets the cylinder barrel at rNorm = 1.
   let edgeFade = 1.0 - smoothstep(0.955, 1.0, hit.rNorm);
   if (edgeFade <= 1e-5) {
     return vec4<f32>(0.0);
@@ -148,56 +181,63 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   let atmoDensity = ev.cyl1.y;
   let goldenFactor = ev.cyl1.w;
-  let strength = ev.sunDir.w;
-  let animPhase = ev.params.x;
-  let seedPhase = ev.params.y;
   let maxHdr = ev.params.z;
-  let hubHaloGain = ev.screen.z;
+  let hubGain = ev.screen.z;
 
   // 1. Long-axis Rayleigh/Mie atmospheric depth veil across the end-cap hemisphere.
-  // Thicker cerulean air column near the lower curved rim (`rNorm -> 1`) and clearer mist near the spin axis.
-  let rimBias = smoothstep(0.12, 0.96, hit.rNorm);
-  let opticalDepth = clamp(hit.tRadius * (0.14 + 0.24 * rimBias) * atmoDensity, 0.0, 5.5);
-  let veilTrans = 1.0 - exp(-opticalDepth);
+  let rimBias = ev_f(smoothstep(0.12, 0.96, hit.rNorm));
+  let opticalDepth = clamp(ev_f(hit.tRadius * atmoDensity) * (ev_f(0.14) + ev_f(0.24) * rimBias), ev_f(0.0), ev_f(5.5));
+  let veilTrans = ev_f(1.0) - exp2(-opticalDepth * ev_f(EV_LOG2E));
+  let strata = ev_f(0.91 + 0.09 * sin(hit.rNorm * 16.0 + f32(in.animData.z)));
 
-  // Layered hemispheric atmospheric mist strata (gentle static/drifting depth relief, 0 drift under reducedMotion).
-  let strata = 0.91 + 0.09 * sin(hit.rNorm * 16.0 - animPhase * 0.35 + seedPhase);
-
-  // Subtle azimuthal solar scattering across the end-cap plane.
-  let invR = 1.0 / max(hit.rNorm, 1e-3);
+  let invR = select(hit.invQ, 1.0 / max(hit.rNorm, 1e-3), hit.rNorm < 0.04);
   let capDir = vec2<f32>(hit.qx * invR, hit.qz * invR);
   let sunAlign = clamp(dot(capDir, ev.sunDir.xy), -1.0, 1.0);
-  let sunSideBoost = 0.85 + 0.28 * smoothstep(-0.35, 0.95, sunAlign) * smoothstep(0.04, 0.35, hit.rNorm);
-
-  let dayRayleigh = ev_vec3(ev_f(0.38), ev_f(0.66), ev_f(0.98));
-  let duskRayleigh = ev_vec3(ev_f(0.28), ev_f(0.46), ev_f(0.84));
-  let dayMieGold = ev_vec3(ev_f(1.00), ev_f(0.86), ev_f(0.60));
-  let duskMieGold = ev_vec3(ev_f(1.00), ev_f(0.62), ev_f(0.32));
+  let sunSideBoost = ev_f(0.85) + ev_f(0.28 * smoothstep(-0.35, 0.95, sunAlign) * smoothstep(0.04, 0.35, hit.rNorm));
 
   let gf16 = ev_f(goldenFactor);
-  let rayleighTint = mix(dayRayleigh, duskRayleigh, gf16);
-  let mieTint = mix(dayMieGold, duskMieGold, gf16);
-
-  let warmMix = ev_f(clamp(0.18 + 0.36 * goldenFactor + 0.24 * (1.0 - rimBias), 0.0, 0.85));
+  let rayleighTint = mix(ev_vec3(ev_f(0.38), ev_f(0.66), ev_f(0.98)), ev_vec3(ev_f(0.28), ev_f(0.46), ev_f(0.84)), gf16);
+  let mieTint = mix(ev_vec3(ev_f(1.00), ev_f(0.86), ev_f(0.60)), ev_vec3(ev_f(1.00), ev_f(0.62), ev_f(0.32)), gf16);
+  let warmMix = clamp(ev_f(0.18) + ev_f(0.36) * gf16 + ev_f(0.24) * (ev_f(1.0) - rimBias), ev_f(0.0), ev_f(0.85));
   let veilTint = mix(rayleighTint, mieTint, warmMix);
-  let veilLum = 0.105 * veilTrans * strata * sunSideBoost;
+  let veilLum = ev_f(0.105) * veilTrans * strata * sunSideBoost;
 
-  // 2. Concentric axial-hub sunlight halo centered on the spin axis (`rNorm = 0`).
-  let r2 = hit.rNorm * hit.rNorm;
-  let hubCore = exp(-r2 * 30.0);
-  let hubAureole = exp(-r2 * 5.0);
-  let dr1 = hit.rNorm - 0.14;
-  let dr2 = hit.rNorm - 0.26;
-  let hubRing1 = exp(-(dr1 * dr1) * 850.0);
-  let hubRing2 = exp(-(dr2 * dr2) * 380.0);
-  // Subtle 6-fold crepuscular structural diffraction rays radiating from the axial hub.
-  let hubSpokes = 0.84 + 0.16 * cos(hit.phiRad * 6.0 + animPhase * 0.25 + seedPhase);
-  let hubPathFactor = 0.45 + 0.55 * (1.0 - exp(-hit.tRadius * 0.32 * atmoDensity));
+  // 2. Concentric axial-hub sunlight glow centered on the spin axis (`rNorm = 0`).
+  let r16 = ev_f(hit.rNorm);
+  let r2 = r16 * r16;
+  let hubAureole = exp2(-r2 * ev_f(5.0 * EV_LOG2E));
+  var hubCore: ev_f = ev_f(0.0);
+  if (r2 < ev_f(0.48)) {
+    hubCore = exp2(-r2 * ev_f(30.0 * EV_LOG2E));
+  }
+  let dr1 = r16 - ev_f(0.14);
+  var hubRing1: ev_f = ev_f(0.0);
+  if (abs(dr1) < ev_f(0.13)) {
+    hubRing1 = exp2(-(dr1 * dr1) * ev_f(850.0 * EV_LOG2E));
+  }
+  let dr2 = r16 - ev_f(0.26);
+  var hubRing2: ev_f = ev_f(0.0);
+  if (abs(dr2) < ev_f(0.20)) {
+    hubRing2 = exp2(-(dr2 * dr2) * ev_f(380.0 * EV_LOG2E));
+  }
 
+  // Exact cos(6 * atan2(qx, -qz) + off) via complex 6th power (eliminates atan2 and FS cos).
+  let c1 = ev_f(select(-hit.qz * hit.invQ, 1.0, hit.qZero));
+  let s1 = ev_f(select(hit.qx * hit.invQ, 0.0, hit.qZero));
+  let c2 = c1 * c1 - s1 * s1;
+  let s2 = ev_f(2.0) * c1 * s1;
+  let c3 = c2 * c1 - s2 * s1;
+  let s3 = s2 * c1 + c2 * s1;
+  let c6 = c3 * c3 - s3 * s3;
+  let s6 = ev_f(2.0) * c3 * s3;
+  let spokeCos = c6 * in.animData.x - s6 * in.animData.y;
+  let hubSpokes = ev_f(0.84) + ev_f(0.16) * spokeCos;
+
+  let hubPathFactor = ev_f(0.45) + ev_f(0.55) * (ev_f(1.0) - exp2(ev_f(-hit.tRadius * (0.32 * EV_LOG2E * atmoDensity))));
   let hubLum =
-    hubHaloGain *
+    ev_f(hubGain) *
     hubPathFactor *
-    (0.13 * hubCore + 0.068 * hubAureole * hubSpokes + 0.032 * hubRing1 + 0.018 * hubRing2);
+    (ev_f(0.13) * hubCore + ev_f(0.068) * hubAureole * hubSpokes + ev_f(0.032) * hubRing1 + ev_f(0.018) * hubRing2);
 
   let hubTint = mix(
     ev_vec3(ev_f(1.00), ev_f(0.93), ev_f(0.76)),
@@ -205,8 +245,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     gf16
   );
 
-  let combined16 = veilTint * ev_f(veilLum) + hubTint * ev_f(hubLum);
-  let combined = vec3<f32>(combined16) * (strength * edgeFade);
-  let capped = min(max(combined, vec3<f32>(0.0)), vec3<f32>(maxHdr));
-  return vec4<f32>(capped, 0.0);
+  let combined16 = veilTint * veilLum + hubTint * hubLum;
+  let scaled = combined16 * (in.animData.w * ev_f(edgeFade));
+  let capped = min(max(scaled, ev_vec3(ev_f(0.0))), ev_vec3(ev_f(maxHdr)));
+  return vec4<f32>(vec3<f32>(capped), 0.0);
 }

@@ -63,6 +63,8 @@ export class CraftBoostGatesPass implements RenderPass {
   readonly order = CRAFT_BOOST_GATES_PASS_ORDER;
 
   #initToken = 0;
+  #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
@@ -106,6 +108,10 @@ export class CraftBoostGatesPass implements RenderPass {
     return this.#active;
   }
 
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
   get reducedMotion(): boolean {
     return this.#reducedMotion;
   }
@@ -131,6 +137,7 @@ export class CraftBoostGatesPass implements RenderPass {
       throw new TypeError('CraftBoostGatesPass.init requires a GPUDevice');
     }
     const token = ++this.#initToken;
+    this.#destroyed = false;
     this.#ring = ring;
 
     let paramsBuffer: GPUBuffer | null = null;
@@ -179,9 +186,9 @@ export class CraftBoostGatesPass implements RenderPass {
       const pipes = await createSharedColorPipelines(
         device,
         pipelineDesc,
-        () => this.#initToken !== token,
+        () => this.#initToken !== token || this.#destroyed,
       );
-      if (!pipes || this.#initToken !== token) return;
+      if (!pipes || this.#initToken !== token || this.#destroyed) return;
 
       paramsBuffer = device.createBuffer({
         label: 'craft-boost-gates-uniforms',
@@ -194,6 +201,7 @@ export class CraftBoostGatesPass implements RenderPass {
       this.#paramsBuffer = paramsBuffer;
       this.#pipeline = pipes.depthless;
       this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+      this.#usingF16 = useF16;
     } catch (err) {
       try {
         paramsBuffer?.destroy();
@@ -224,6 +232,7 @@ export class CraftBoostGatesPass implements RenderPass {
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
     if (
+      this.#destroyed ||
       !device ||
       !pipeline ||
       !paramsBuffer ||
@@ -233,6 +242,13 @@ export class CraftBoostGatesPass implements RenderPass {
       !ctx.frameUniforms ||
       !ctx.depthView
     ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (!sharedPipe && (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function')) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -316,8 +332,6 @@ export class CraftBoostGatesPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, w, h, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
@@ -330,7 +344,7 @@ export class CraftBoostGatesPass implements RenderPass {
       return;
     }
 
-    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
+    if (!ctx.colorView) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -357,6 +371,7 @@ export class CraftBoostGatesPass implements RenderPass {
 
   destroy(): void {
     this.#initToken++;
+    this.#destroyed = true;
     try {
       this.#paramsBuffer?.destroy();
     } catch {
@@ -371,6 +386,7 @@ export class CraftBoostGatesPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;

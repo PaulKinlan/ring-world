@@ -252,6 +252,7 @@ export class AxialBeamsPass implements RenderPass {
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
+      !ctx.frameUniforms ||
       !ctx.colorView ||
       !ctx.depthView ||
       !ctx.encoder
@@ -261,6 +262,23 @@ export class AxialBeamsPass implements RenderPass {
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const hasCoalescedDepthless = Boolean(shared?.encoder && !shared.hasDepth);
+    const hasCoalescedRo = Boolean(
+      shared?.encoder &&
+        shared.hasDepth &&
+        shared.hasReadOnlyDepth &&
+        this.#readOnlyDepthOptB &&
+        this.#readOnlyDepthOptA,
+    );
+    if (
+      !hasCoalescedDepthless &&
+      !hasCoalescedRo &&
+      typeof ctx.encoder.beginRenderPass !== 'function'
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -329,7 +347,6 @@ export class AxialBeamsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, roPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);

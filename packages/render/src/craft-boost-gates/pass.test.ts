@@ -158,4 +158,38 @@ describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('guards missing colorView or beginRenderPass before writeBuffer and tracks usingF16 cleanup', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 0x40, COPY_DST: 0x08 });
+    try {
+      const { device, writeBuffer } = makeFakeDevice();
+      (device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+      const pass = createCraftBoostGatesPass() as CraftBoostGatesPass;
+      await pass.init(device, debugRing());
+      expect(pass.usingF16).toBe(true);
+      pass.setBoostGates([{ pos: { ts0: 0, s: 120, u: 0, h: 65 }, radiusM: 18, state: 'next' }]);
+
+      const incompleteCtx = {
+        device,
+        encoder: {} as unknown as GPUCommandEncoder,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'fly' },
+      } as unknown as FrameContext;
+
+      pass.encode(incompleteCtx);
+      expect(pass.lastSkipReason).toBe('uninitialized');
+      expect(writeBuffer).not.toHaveBeenCalled();
+
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

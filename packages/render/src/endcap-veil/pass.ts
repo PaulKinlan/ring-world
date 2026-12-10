@@ -13,11 +13,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import endcapVeilBodyWgsl from './endcap-veil.wgsl?raw';
 import { createEndcapVeilScratch, packEndcapVeilInto } from './model.ts';
@@ -163,6 +162,13 @@ export class EndcapVeilPass implements RenderPass {
           },
         ],
       });
+      const colorTarget: GPUColorTargetState = {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      };
       const baseDesc: GPURenderPipelineDescriptor = {
         label: 'endcap-veil',
         layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
@@ -170,25 +176,39 @@ export class EndcapVeilPass implements RenderPass {
         fragment: {
           module,
           entryPoint: 'fs_main',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          constants: { EV_HW_DEPTH: 0 },
+          targets: [colorTarget],
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const createPipeline = (desc: GPURenderPipelineDescriptor) =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
+
+      const depthless = await createPipeline(baseDesc);
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: 'endcap-veil (ro-depth)',
+        fragment: {
+          module,
+          entryPoint: 'fs_main',
+          constants: { EV_HW_DEPTH: 1 },
+          targets: [colorTarget],
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      const readOnlyDepth = await createPipeline(roDesc);
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -200,8 +220,8 @@ export class EndcapVeilPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -234,6 +254,7 @@ export class EndcapVeilPass implements RenderPass {
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
+      !ctx.frameUniforms ||
       !ctx.colorView ||
       !ctx.depthView ||
       !ctx.encoder
@@ -243,6 +264,13 @@ export class EndcapVeilPass implements RenderPass {
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (!sharedPipe && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -303,8 +331,6 @@ export class EndcapVeilPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);

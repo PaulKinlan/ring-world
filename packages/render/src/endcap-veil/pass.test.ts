@@ -320,6 +320,9 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
       const depthIdx = src.indexOf('textureLoad(depthTex');
       expect(barrelIdx).toBeGreaterThan(0);
       expect(depthIdx).toBeGreaterThan(barrelIdx);
+      expect(src).toContain('override EV_HW_DEPTH: bool = false');
+      expect(src).toContain('exp2(');
+      expect(codeOnly).not.toContain('atan2(');
 
       const smoothstepMatches = src.matchAll(/smoothstep\(\s*([-0-9.]+)\s*,\s*([-0-9.]+)/g);
       let count = 0;
@@ -448,5 +451,54 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
     );
     // Real budget: 0.05 ms/frame; CI threshold 10x = 0.5 ms/frame per AGENTS.md rule 9.
     expect(sample.normalisedMs).toBeLessThan(0.5);
+  });
+
+  it('specializes HW greater-equal depth pipeline for ro-depth, supports sync fallback, and guards incomplete contexts before writeBuffer', async () => {
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const writeBuffer = vi.fn();
+    const syncDevice = {
+      features: new Set(['shader-f16']),
+      createBindGroupLayout: vi.fn(() => ({}) as unknown as GPUBindGroupLayout),
+      createShaderModule: vi.fn(() => ({}) as unknown as GPUShaderModule),
+      createPipelineLayout: vi.fn(() => ({}) as unknown as GPUPipelineLayout),
+      createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => {
+        pipelineDescs.push(desc);
+        return { label: desc.label ?? 'pipe' } as unknown as GPURenderPipeline;
+      }),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+      createBindGroup: vi.fn(() => ({ label: 'bg' }) as unknown as GPUBindGroup),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = createEndcapVeilPass();
+    await pass.init(syncDevice);
+    pass.setRing(islandThreeRing(6));
+    expect(pass.usingF16).toBe(true);
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.fragment?.constants).toEqual({ EV_HW_DEPTH: 0 });
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipelineDescs[1]?.fragment?.constants).toEqual({ EV_HW_DEPTH: 1 });
+    expect(pipelineDescs[1]?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(pipelineDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+
+    const baseCtx = {
+      width: 1280,
+      height: 720,
+      timeS: 43_200,
+      view: baseView({ yaw: Math.PI / 2, pitch: 0.1 }),
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext;
+
+    pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode(baseCtx);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
   });
 });
