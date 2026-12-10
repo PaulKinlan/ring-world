@@ -1209,7 +1209,8 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     // #5106-clean CSS: zero !important, zero nested :has(), :where(body:has(...)) + :not(:empty)
     expect(FAST_TRAVEL_CSS).not.toContain('!important');
     expect(FAST_TRAVEL_CSS).not.toMatch(/:has\([^)]*:has\(/);
-    expect(FAST_TRAVEL_CSS).toContain(':where(body:has(.aw-oneill-pill))');
+    expect(FAST_TRAVEL_CSS).toContain(':where(body:has(.aw-oneill-pill:not([hidden])))');
+    expect(FAST_TRAVEL_CSS).toContain(':where(body:has(.aw-first-light:not([hidden])))');
     expect(FAST_TRAVEL_CSS).toContain(
       ':where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)))',
     );

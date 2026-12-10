@@ -159,11 +159,11 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   overflow-y: auto;
 }
-:where(body:has(.aw-oneill-pill)) .aw-ft-dialog,
-:where(body:has(.aw-first-light)) .aw-ft-dialog {
+:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-first-light:not([hidden]))) .aw-ft-dialog {
   max-height: min(540px, calc(100vh - 240px));
 }
-:where(body:has(.aw-oneill-pill):has(.aw-first-light)) .aw-ft-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ft-dialog,
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ft-dialog,
 :where(body:has(.aw-toast.aw-show)) .aw-ft-dialog {
   max-height: min(500px, calc(100vh - 340px));
