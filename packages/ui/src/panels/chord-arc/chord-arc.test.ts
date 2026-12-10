@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CHORD_ARC_CSS } from './panel.ts';
 import {
   buildChordArcSvgPath,
   CHORD_DRIVE_ACTION_EVENT,
@@ -200,5 +201,22 @@ describe('ui/panels/chord-arc types (#331)', () => {
     expect(path).toBe('M4.0,28.0 L116.0,28.0');
     expect(path).not.toContain('NaN');
     expect(buildChordArcSvgPath([{ x: 0, y: 0 }, null as never])).toBe('');
+  });
+
+  it('includes zero-!important Clean View, #3053/#3088 HUD-yield, and complete forced-colors hover/disabled CSS rules', () => {
+    expect(CHORD_ARC_CSS).not.toContain('!important');
+    expect(CHORD_ARC_CSS).toContain(':focus-visible');
+    expect(CHORD_ARC_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(CHORD_ARC_CSS).toContain('html.aw-clean .aw-panel.aw-p-chord-arc');
+    expect(CHORD_ARC_CSS).toContain('body.aw-clean .aw-panel.aw-p-chord-arc');
+    expect(CHORD_ARC_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-chord-arc');
+    expect(CHORD_ARC_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-chord-arc');
+    expect(CHORD_ARC_CSS).toContain('calc(100dvh - 328px)');
+    const fcBlock = CHORD_ARC_CSS.slice(CHORD_ARC_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('.aw-p-chord-arc button.aw-ca-btn:hover');
+    expect(fcBlock).toContain('.aw-p-chord-arc button.aw-ca-btn:disabled');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

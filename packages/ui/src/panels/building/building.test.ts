@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BUILDING_CSS } from './panel.ts';
 import {
   BUILDING_ACTION_EVENT,
   BUILDING_FLAG,
@@ -84,5 +85,27 @@ describe('ui/panels/building pure helpers', () => {
 
     const zeroMax = normalizeBuildingHudDetail({ active: true, maxParts: -0 });
     expect(zeroMax?.maxParts).toBe(1);
+  });
+
+  it('includes zero-!important Clean View, #3053/#3088 HUD-yield, and complete forced-colors hover/disabled CSS rules', () => {
+    expect(BUILDING_CSS).not.toContain('!important');
+    expect(BUILDING_CSS).toContain(':focus-visible');
+    expect(BUILDING_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(BUILDING_CSS).toContain('html.aw-clean .aw-panel.aw-p-building');
+    expect(BUILDING_CSS).toContain('body.aw-clean .aw-panel.aw-p-building');
+    expect(BUILDING_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-building');
+    expect(BUILDING_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-building');
+    expect(BUILDING_CSS).toContain('calc(100dvh - 328px)');
+    const fcBlock = BUILDING_CSS.slice(BUILDING_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('.aw-ui button.aw-bld-part:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-bld-place:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-bld-part[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-bld-part:disabled');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('.aw-bld-shelter[data-sheltered="true"]');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });
