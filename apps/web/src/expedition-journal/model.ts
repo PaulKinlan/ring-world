@@ -774,6 +774,29 @@ export function formatJournalEntriesMarkdown(input: {
   return lines.join('\n');
 }
 
+/** True when Clean View is active on `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
+export function isExpeditionJournalCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors on minimal stubs.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore body classList errors on minimal stubs.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector failures on minimal stubs.
+    }
+  }
+  return false;
+}
+
 /**
  * Guards collision-free `Alt+Shift+1` (`Digit1`, explicitly rejecting bare `Digit1` ring-class
  * switch and `Shift+1`) against IME, repeat, editable/Shadow DOM targets, open modals, and `.aw-clean`.
@@ -792,13 +815,10 @@ export function shouldIgnoreExpeditionJournalHotkey(e: KeyboardEvent, doc: Docum
     return true;
   }
   if (hasOpenModalDialog(doc)) return true;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (isExpeditionJournalCleanViewActive(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      if (
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
-      ) {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) {
         return true;
       }
     } catch {
@@ -806,4 +826,47 @@ export function shouldIgnoreExpeditionJournalHotkey(e: KeyboardEvent, doc: Docum
     }
   }
   return false;
+}
+
+/**
+ * Guards capture-phase `Escape` closing the Expedition Journal dialog against IME composition,
+ * repeat, modifiers, editable inputs inside the dialog, higher modal dialogs, and Clean View.
+ */
+export function shouldHandleExpeditionJournalEscape(
+  e: KeyboardEvent,
+  doc: Document | null | undefined,
+  ownDialog: HTMLDialogElement | null = null,
+): boolean {
+  if (!e || !doc) return false;
+  if (e.code !== 'Escape') return false;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
+  if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return false;
+  let rawTarget: unknown = null;
+  try {
+    rawTarget = typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
+  } catch {
+    rawTarget = null;
+  }
+  try {
+    if (
+      isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
+      isEditableKeyTarget(doc.activeElement)
+    ) {
+      return false;
+    }
+  } catch {
+    // Ignore editable check failures on minimal stubs.
+  }
+  if (isExpeditionJournalCleanViewActive(doc)) return false;
+  if (ownDialog && typeof doc.querySelectorAll === 'function') {
+    try {
+      const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
+      if (openDialogs.length > 0 && openDialogs[openDialogs.length - 1] !== ownDialog) {
+        return false;
+      }
+    } catch {
+      // Ignore querySelectorAll failures on minimal stubs.
+    }
+  }
+  return true;
 }

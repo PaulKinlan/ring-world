@@ -5,6 +5,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { addressFromView } from '../world.ts';
+import { createJournalLiveEventTracker, JOURNAL_LIVE_EVENTS } from './live-hooks.ts';
 import {
   createEmptyExpeditionRecord,
   createJournalEntry,
@@ -22,6 +23,7 @@ import {
   formatExpeditionTravelogue,
   formatJournalEntriesMarkdown,
   formatJournalGeneratorName,
+  isExpeditionJournalCleanViewActive,
   JOURNAL_FILTER_MODES,
   type JournalFilterMode,
   loadJournalStore,
@@ -33,6 +35,7 @@ import {
   resolveJournalStripLabel,
   ringJournalKey,
   saveJournalStore,
+  shouldHandleExpeditionJournalEscape,
   shouldIgnoreExpeditionJournalHotkey,
   stepExpeditionRecord,
 } from './model.ts';
@@ -520,6 +523,7 @@ dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible {
   color: #c4dcf2;
 }
 html.aw-clean .aw-ej-host,
+body.aw-clean .aw-ej-host,
 body:has(.aw-ui.aw-clean) .aw-ej-host,
 .aw-clean .aw-ej-host {
   display: none;
@@ -542,11 +546,32 @@ body:has(.aw-ui.aw-clean) .aw-ej-host,
   dialog.aw-ej-dialog,
   .aw-ej-stat,
   .aw-ej-milestone,
-  .aw-ej-entry-item {
+  .aw-ej-entry-item,
+  .aw-ej-empty,
+  .aw-ej-badge,
+  .aw-ej-entry-tag {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 1px solid ButtonBorder;
+    border: 1px solid CanvasText;
+  }
+  .aw-ej-title,
+  .aw-ej-stat-k,
+  .aw-ej-stat-v,
+  .aw-ej-section-title,
+  .aw-ej-ms-name,
+  .aw-ej-ms-desc,
+  .aw-ej-entry-note,
+  .aw-ej-entry-meta,
+  .aw-ej-filter-count,
+  .aw-ej-status {
+    color: inherit;
+  }
+  .aw-ej-badge--on {
+    forced-color-adjust: auto;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
   .aw-ej-stamp-chip {
     forced-color-adjust: auto;
@@ -559,30 +584,79 @@ body:has(.aw-ui.aw-clean) .aw-ej-host,
     color: FieldText;
     border: 1px solid ButtonText;
   }
+  dialog.aw-ej-dialog input.aw-ej-note-input::placeholder,
+  dialog.aw-ej-dialog input.aw-ej-search-input::placeholder {
+    color: GrayText;
+  }
   .aw-ej-trigger,
-  .aw-ej-trigger:hover,
+  .aw-ej-trigger:hover:not(:disabled),
   dialog.aw-ej-dialog button.aw-ej-search-clear,
-  dialog.aw-ej-dialog button.aw-ej-search-clear:hover,
+  dialog.aw-ej-dialog button.aw-ej-search-clear:hover:not(:disabled),
   dialog.aw-ej-dialog button.aw-ej-filter-btn,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:hover:not(:disabled),
   dialog.aw-ej-dialog button.aw-ej-pin-btn,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:hover:not(:disabled),
   dialog.aw-ej-dialog button.aw-ej-del-btn,
+  dialog.aw-ej-dialog button.aw-ej-del-btn:hover:not(:disabled),
   dialog.aw-ej-dialog button.aw-ej-log-btn,
-  dialog.aw-ej-dialog button.aw-ej-log-btn:hover,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:hover:not(:disabled),
   dialog.aw-ej-dialog button.aw-ej-copy-log-btn,
-  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:hover,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:hover:not(:disabled),
   .aw-ej-primary,
-  .aw-ej-primary:hover,
+  .aw-ej-primary:hover:not(:disabled),
   .aw-ej-secondary,
-  .aw-ej-secondary:hover,
+  .aw-ej-secondary:hover:not(:disabled),
   .aw-ej-close,
-  .aw-ej-close:hover {
+  .aw-ej-close:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
+  .aw-ej-trigger:hover:not(:disabled),
+  dialog.aw-ej-dialog button.aw-ej-search-clear:hover:not(:disabled),
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:hover:not(:disabled),
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:hover:not(:disabled),
+  dialog.aw-ej-dialog button.aw-ej-del-btn:hover:not(:disabled),
+  dialog.aw-ej-dialog button.aw-ej-log-btn:hover:not(:disabled),
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:hover:not(:disabled),
+  .aw-ej-primary:hover:not(:disabled),
+  .aw-ej-secondary:hover:not(:disabled),
+  .aw-ej-close:hover:not(:disabled) {
+    border-color: Highlight;
+  }
+  .aw-ej-trigger:disabled,
+  .aw-ej-trigger:disabled:hover,
+  dialog.aw-ej-dialog button.aw-ej-search-clear:disabled,
+  dialog.aw-ej-dialog button.aw-ej-search-clear:disabled:hover,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:disabled,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:disabled:hover,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:disabled,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:disabled:hover,
+  dialog.aw-ej-dialog button.aw-ej-del-btn:disabled,
+  dialog.aw-ej-dialog button.aw-ej-del-btn:disabled:hover,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:disabled,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:disabled:hover,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:disabled,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:disabled:hover,
+  .aw-ej-primary:disabled,
+  .aw-ej-primary:disabled:hover,
+  .aw-ej-secondary:disabled,
+  .aw-ej-secondary:disabled:hover,
+  .aw-ej-close:disabled,
+  .aw-ej-close:disabled:hover {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"],
-  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"] {
+  dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"]:hover:not(:disabled),
+  dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"]:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"],
+  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"]:hover:not(:disabled),
+  dialog.aw-ej-dialog button.aw-ej-pin-btn[aria-pressed="true"]:focus-visible {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -690,17 +764,6 @@ function acquireStyle(doc: Document): () => void {
       // Ignore cleanup failures.
     }
   };
-}
-
-function hasHigherOpenDialog(doc: Document, ownDialog: HTMLDialogElement | null): boolean {
-  if (!ownDialog || typeof doc.querySelectorAll !== 'function') return false;
-  try {
-    const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
-    if (openDialogs.length === 0) return false;
-    return openDialogs[openDialogs.length - 1] !== ownDialog;
-  } catch {
-    return false;
-  }
 }
 
 function readPoseSample(app: App): {
@@ -1163,6 +1226,8 @@ export function attachExpeditionJournal(
   let dirty = false;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  const liveEventTracker = createJournalLiveEventTracker();
+  const seenLiveEvents = new WeakSet<Event>();
   let dom: JournalDom | null = null;
 
   const flushStorage = (): void => {
@@ -1367,7 +1432,9 @@ export function attachExpeditionJournal(
           if (typeof dom.dialog.close === 'function') dom.dialog.close();
           else dom.dialog.removeAttribute('open');
         }
-        safeCall(() => dom?.trigger.focus?.());
+        if (!isExpeditionJournalCleanViewActive(doc)) {
+          safeCall(() => dom?.trigger.focus?.());
+        }
       }
       dom.trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
@@ -1659,11 +1726,33 @@ export function attachExpeditionJournal(
     });
   }
 
+  const onLiveWorldEvent = (ev: Event): void => {
+    if (stopped || !ev) return;
+    if (seenLiveEvents.has(ev)) return;
+    seenLiveEvents.add(ev);
+    const now = nowFn();
+    const detail = (ev as CustomEvent<unknown>).detail;
+    const milestone = liveEventTracker.evaluate(ev.type, detail, now);
+    if (!milestone) return;
+    addEntry(milestone.note, now);
+    safeCall(() =>
+      obs.event('expedition-journal.live_milestone', {
+        category: milestone.category,
+        key: milestone.key,
+      }),
+    );
+  };
+  for (const eventName of JOURNAL_LIVE_EVENTS) {
+    doc?.addEventListener?.(eventName, onLiveWorldEvent as EventListener);
+    win?.addEventListener?.(eventName, onLiveWorldEvent as EventListener);
+  }
+
   const offRingChange =
     typeof app?.onRingChange === 'function'
       ? app.onRingChange((update) => {
           if (stopped || !update?.spec) return;
           flushStorage();
+          liveEventTracker.reset();
           activeSpec = update.spec;
           currentKey = ringJournalKey(activeSpec);
           store = loadJournalStore(storage);
@@ -1705,8 +1794,7 @@ export function attachExpeditionJournal(
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
-    if (open && ev.code === 'Escape' && !ev.defaultPrevented) {
-      if (hasHigherOpenDialog(doc, dom?.dialog ?? null)) return;
+    if (open && shouldHandleExpeditionJournalEscape(ev, doc, dom?.dialog ?? null)) {
       ev.preventDefault();
       setOpen(false);
       return;
@@ -1769,6 +1857,11 @@ export function attachExpeditionJournal(
         safeCall(() => clearTimeout(pendingCopyTimer));
       }
       flushStorage();
+      liveEventTracker.reset();
+      for (const eventName of JOURNAL_LIVE_EVENTS) {
+        safeCall(() => doc?.removeEventListener?.(eventName, onLiveWorldEvent as EventListener));
+        safeCall(() => win?.removeEventListener?.(eventName, onLiveWorldEvent as EventListener));
+      }
       safeCall(offRingChange);
       safeCall(() => win?.removeEventListener('storage', onStorage as EventListener));
       safeCall(() => win?.removeEventListener('pagehide', onPageHide));

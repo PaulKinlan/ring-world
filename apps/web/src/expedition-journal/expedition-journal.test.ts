@@ -9,6 +9,20 @@ import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { attachExpeditionJournal, EXPEDITION_JOURNAL_CSS } from './boot.ts';
 import {
+  createJournalLiveEventTracker,
+  JOURNAL_BEACON_EVENT,
+  JOURNAL_DEFAULT_LIVE_COOLDOWN_MS,
+  JOURNAL_DIG_SALVAGE_EVENT,
+  JOURNAL_ECOLOGY_EVENT,
+  JOURNAL_FAUNA_CALL_EVENT,
+  JOURNAL_FLIGHT_ENVELOPE_EVENT,
+  JOURNAL_LIVE_EVENTS,
+  JOURNAL_SHELTER_EVENT,
+  JOURNAL_SYSTEM_SPACE_EVENT,
+  JOURNAL_TRANSIT_RELAY_EVENT,
+  parseJournalLiveEvent,
+} from './live-hooks.ts';
+import {
   computeCylinderGravityG,
   createEmptyExpeditionRecord,
   createJournalEntry,
@@ -21,6 +35,7 @@ import {
   formatExpeditionTravelogue,
   formatJournalEntriesMarkdown,
   formatJournalGeneratorName,
+  isExpeditionJournalCleanViewActive,
   isJournalOneillHabitat,
   isTwilightDayFraction,
   JOURNAL_FILTER_MODES,
@@ -36,6 +51,7 @@ import {
   resolveJournalStripLabel,
   ringJournalKey,
   saveJournalStore,
+  shouldHandleExpeditionJournalEscape,
   shouldIgnoreExpeditionJournalHotkey,
   stepExpeditionRecord,
 } from './model.ts';
@@ -613,5 +629,350 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     );
     expect(EXPEDITION_JOURNAL_CSS).toContain('#075985');
     expect(EXPEDITION_JOURNAL_CSS).toContain('#f8fafc');
+  });
+
+  it('v4: handles all 8 live M3/M4/M5/M6 passive hooks with #3410 flight regimes, cooldown/dedup, >=24 generators, multi-tile Option B strips & Clean View/Escape/forced-colors hygiene', () => {
+    // >= 24 live built-in generators + synthetic unknown fallback.
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(24);
+    expect(formatJournalGeneratorName('sea-stacks-v1')).toBe('Sea Stacks');
+    expect(formatJournalGeneratorName('limestone-cenotes-v1')).toBe('Limestone Cenotes');
+    expect(formatJournalGeneratorName('mangrove-deltas-v1')).toBe('Mangrove Deltas');
+    expect(formatJournalGeneratorName('obsidian-steppes-v1')).toBe('Obsidian Steppes');
+    expect(formatJournalGeneratorName('unregistered-future-biome-v9')).toBe(
+      'Unregistered Future Biome',
+    );
+
+    // Multi-tile `absS(pos)` (`ts0 > 0`) O'Neill Option B even 6 & odd 3 strip classification.
+    // TILE_BASE_M = 64 -> ts0 = 100 -> 6,400 m. For C = 24,000 m, band width = 4,000 m:
+    // 6,400 m lies inside [4,000, 8,000) -> Window Strip 1/3; ts0 = 150 -> 9,600 m -> Land Strip 2/3.
+    for (const bands of [6, 3]) {
+      const optB = makeRingSpec({
+        ends: 'caps',
+        bands,
+        circumferenceM: 24_000,
+        radiusM: 3200,
+        widthM: 32_000,
+      });
+      expect(resolveJournalBandPairs(optB)).toBe(3);
+      expect(resolveJournalStripLabel(optB, { ts0: 100, s: 0, u: 0, h: 40 })).toBe(
+        'Window Strip 1/3',
+      );
+      expect(resolveJournalStripLabel(optB, { ts0: 150, s: 0, u: 0, h: 40 })).toBe(
+        'Land Strip 2/3',
+      );
+    }
+
+    // Pure live event parsers across all 8 M3/M4/M5/M6 hooks + all 5 #3410 flight regimes.
+    expect(
+      parseJournalLiveEvent(JOURNAL_FAUNA_CALL_EVENT, {
+        speciesId: 'sky-heron',
+        callKind: 'chorus',
+      }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: {
+        category: 'M3',
+        key: 'fauna:sky-heron',
+        note: 'M3 Fauna: Heard Sky Heron (chorus)',
+      },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_ECOLOGY_EVENT, { season: 'spring', migrationActive: true }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: { category: 'M3', note: 'M3 Ecology: Spring · Seasonal Migration' },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_TRANSIT_RELAY_EVENT, {
+        stationId: 'rim-north',
+        stage: 'online',
+      }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: { category: 'M4', key: 'transit:rim-north', oncePerRing: true },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_SHELTER_EVENT, { enclosureFactor: 0.9, hearthActive: true }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: {
+        category: 'M5',
+        key: 'shelter:hearth',
+        note: 'M5 Shelter: Hearth shelter enclosed (90%)',
+      },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_BEACON_EVENT, { beaconId: 'camp-1', label: 'Ridge Beacon' }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: { category: 'M5', key: 'beacon:camp-1', oncePerRing: true },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_DIG_SALVAGE_EVENT, { resource: 'builder-alloy', amount: 4 }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: { category: 'M5', note: 'M5 Salvage: Recovered 4 Builder Alloy' },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'surface-aero' }),
+    ).toEqual({ action: 'clear-flight' });
+    expect(
+      parseJournalLiveEvent(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'stratosphere-blend' }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: { category: 'M6', key: 'flight:stratosphere-blend' },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'exosphere-rcs' }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: { category: 'M6', key: 'flight:exosphere-rcs' },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_FLIGHT_ENVELOPE_EVENT, {
+        regime: 'orbital-handoff',
+        orbitalHandoffReady: true,
+      }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: { category: 'M6', key: 'flight:orbital-handoff' },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'oneill-axial-lowg' }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: { category: 'M6', key: 'flight:oneill-axial-lowg' },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_SYSTEM_SPACE_EVENT, {
+        active: true,
+        landmark: 'builders-gate',
+      }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: {
+        category: 'M6',
+        key: 'space:builders-gate',
+        note: 'M6 System Space: Builders Gate',
+      },
+    });
+
+    // Malformed / non-noteworthy payloads return null cleanly.
+    expect(parseJournalLiveEvent(JOURNAL_FAUNA_CALL_EVENT, null)).toBeNull();
+    expect(
+      parseJournalLiveEvent(JOURNAL_SHELTER_EVENT, { enclosed: false, enclosureFactor: 0 }),
+    ).toBeNull();
+    expect(parseJournalLiveEvent(JOURNAL_SYSTEM_SPACE_EVENT, { active: false })).toBeNull();
+
+    // Tracker cooldown throttling, oncePerRing dedup, surface-aero flight reset & reset().
+    const tracker = createJournalLiveEventTracker();
+    expect(tracker.evaluate(JOURNAL_FAUNA_CALL_EVENT, { speciesId: 'heron' }, 1000)).not.toBeNull();
+    expect(tracker.evaluate(JOURNAL_FAUNA_CALL_EVENT, { speciesId: 'heron' }, 5000)).toBeNull();
+    expect(
+      tracker.evaluate(
+        JOURNAL_FAUNA_CALL_EVENT,
+        { speciesId: 'heron' },
+        1000 + JOURNAL_DEFAULT_LIVE_COOLDOWN_MS,
+      ),
+    ).not.toBeNull();
+    expect(tracker.evaluate(JOURNAL_BEACON_EVENT, { beaconId: 'b1' }, 2000)).not.toBeNull();
+    expect(tracker.evaluate(JOURNAL_BEACON_EVENT, { beaconId: 'b1' }, 999_000)).toBeNull();
+    expect(
+      tracker.evaluate(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'orbital-handoff' }, 3000),
+    ).not.toBeNull();
+    expect(tracker.activeFlightRegimeKey).toBe('flight:orbital-handoff');
+    expect(
+      tracker.evaluate(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'orbital-handoff' }, 900_000),
+    ).toBeNull();
+    expect(
+      tracker.evaluate(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'surface-aero' }, 901_000),
+    ).toBeNull();
+    expect(tracker.activeFlightRegimeKey).toBeNull();
+    expect(
+      tracker.evaluate(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'orbital-handoff' }, 902_000),
+    ).not.toBeNull();
+    tracker.reset();
+    expect(tracker.loggedCount).toBe(0);
+    expect(tracker.evaluate(JOURNAL_BEACON_EVENT, { beaconId: 'b1' }, 1_000_000)).not.toBeNull();
+
+    // Live controller integration: doc -> win WeakSet dedup, onRingChange reset & stop() detach.
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    let bodyClean = false;
+    const stubDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' && bodyClean } },
+      activeElement: null as unknown,
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let s = docListeners.get(type);
+        if (!s) {
+          s = new Set();
+          docListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: () => true,
+    };
+    const stubWin = {
+      location: { origin: 'https://arcward.app', pathname: '/r/amber-hollow', search: '' },
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        winListeners.get(type)?.delete(fn);
+      },
+    };
+    const dispatchBubbling = (type: string, detail: unknown) => {
+      const ev = { type, detail };
+      for (const fn of docListeners.get(type) ?? []) fn(ev);
+      for (const fn of winListeners.get(type) ?? []) fn(ev);
+    };
+
+    const storage = makeMemoryStorage();
+    let activeSpec = makeRingSpec({
+      name: 'mangrove-run',
+      ends: 'caps',
+      bands: 3,
+      generator: 'mangrove-deltas-v1',
+    });
+    const ringListeners = new Set<(u: { spec: RingSpec }) => void>();
+    let nowMs = 10_000;
+    const app = {
+      get spec() {
+        return activeSpec;
+      },
+      address: { ring: 'mangrove-run', overrides: {}, flags: [EXPEDITION_JOURNAL_FLAG] },
+      flags: [EXPEDITION_JOURNAL_FLAG],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange(cb: (u: { spec: RingSpec }) => void) {
+        ringListeners.add(cb);
+        return () => ringListeners.delete(cb);
+      },
+    } as unknown as App;
+
+    const ctrl = attachExpeditionJournal(app, {
+      doc: stubDoc as unknown as Document,
+      win: stubWin as unknown as Window,
+      storage,
+      sampleMs: 60_000,
+      now: () => nowMs,
+    });
+
+    // Bubbling doc -> win events each record exactly ONCE via WeakSet<Event> dedup.
+    dispatchBubbling(JOURNAL_FAUNA_CALL_EVENT, { speciesId: 'sky-heron', callKind: 'call' });
+    dispatchBubbling(JOURNAL_TRANSIT_RELAY_EVENT, { stationId: 'relay-1', stage: 'online' });
+    dispatchBubbling(JOURNAL_BEACON_EVENT, { beaconId: 'b-1', label: 'Base Beacon' });
+    dispatchBubbling(JOURNAL_FLIGHT_ENVELOPE_EVENT, { regime: 'surface-aero' });
+    dispatchBubbling(JOURNAL_FLIGHT_ENVELOPE_EVENT, {
+      regime: 'orbital-handoff',
+      orbitalHandoffReady: true,
+    });
+    expect(ctrl.entries).toHaveLength(4);
+    expect(ctrl.entries.map((e) => e.note)).toEqual([
+      'M6 Flight: Reached Orbital Handoff envelope',
+      'M5 Beacon: Deployed Base Beacon',
+      'M4 Transit: Repaired Relay 1 (online)',
+      'M3 Fauna: Heard Sky Heron (call)',
+    ]);
+
+    // Ring switch resets tracker so the same beacon ID on a new world logs cleanly.
+    activeSpec = makeRingSpec({
+      name: 'obsidian-run',
+      ends: 'rim',
+      generator: 'obsidian-steppes-v1',
+    });
+    nowMs += 5000;
+    for (const fn of ringListeners) fn({ spec: activeSpec });
+    dispatchBubbling(JOURNAL_BEACON_EVENT, { beaconId: 'b-1', label: 'Outpost Beacon' });
+    expect(ctrl.entries).toHaveLength(5);
+    expect(ctrl.entries[0]?.note).toBe('M5 Beacon: Deployed Outpost Beacon');
+
+    // Clean View `body.aw-clean` + Escape guard (IME, repeat, modifiers, editable, Clean View) + forced-colors CSS.
+    bodyClean = true;
+    expect(isExpeditionJournalCleanViewActive(stubDoc as unknown as Document)).toBe(true);
+    expect(
+      shouldHandleExpeditionJournalEscape(
+        {
+          code: 'Escape',
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 27,
+        } as unknown as KeyboardEvent,
+        stubDoc as unknown as Document,
+      ),
+    ).toBe(false);
+    bodyClean = false;
+    expect(
+      shouldHandleExpeditionJournalEscape(
+        {
+          code: 'Escape',
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 229,
+        } as unknown as KeyboardEvent,
+        stubDoc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleExpeditionJournalEscape(
+        {
+          code: 'Escape',
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 27,
+          target: { tagName: 'INPUT', type: 'text' },
+        } as unknown as KeyboardEvent,
+        stubDoc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleExpeditionJournalEscape(
+        {
+          code: 'Escape',
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 27,
+        } as unknown as KeyboardEvent,
+        stubDoc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    expect(EXPEDITION_JOURNAL_CSS).toContain('body.aw-clean .aw-ej-host');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('.aw-ej-trigger:disabled');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('GrayText');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('opacity: 1;');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('[aria-pressed="true"]:focus-visible');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('color: inherit;');
+    expect(EXPEDITION_JOURNAL_CSS).not.toContain('!important');
+
+    // Full stop() detaches ALL 8 live listeners from BOTH doc and win cleanly.
+    ctrl.stop();
+    for (const evType of JOURNAL_LIVE_EVENTS) {
+      expect(docListeners.get(evType)?.size ?? 0).toBe(0);
+      expect(winListeners.get(evType)?.size ?? 0).toBe(0);
+    }
   });
 });
