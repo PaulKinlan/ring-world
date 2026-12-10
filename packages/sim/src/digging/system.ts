@@ -19,6 +19,7 @@ import {
   exportDigSnapshot,
   stageDigSnapshot,
 } from './edit-log.ts';
+import { isDigPosOnOptionBWindow } from './excavation.ts';
 import { DIG_ANCHOR_OFFSET_M, type DigRayHit, digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
 import {
   diggingEnabled,
@@ -60,6 +61,7 @@ export interface ApplyDigOutcome {
     | 'cadence'
     | 'invalid-op'
     | 'out-of-reach'
+    | 'option-b-window'
     | 'no-hit'
     | 'no-change';
   readonly hit?: DigRayHit;
@@ -190,6 +192,9 @@ function applyDigOpInternal(
   }
 
   const clampedRadius = Math.max(MIN_DIG_RADIUS_M, Math.min(MAX_DIG_RADIUS_M, radiusM));
+  if (isDigPosOnOptionBWindow(ctx.spec, centre, clampedRadius)) {
+    return { ...empty, reason: 'option-b-window' };
+  }
   const clampedStrength = Math.max(
     MIN_DIG_STRENGTH,
     Math.min(MAX_DIG_STRENGTH, op.strength ?? rt.tool.strength),

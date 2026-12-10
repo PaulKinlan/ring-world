@@ -19,6 +19,27 @@ export {
   sanitizeDigAuthorKind,
 } from './edit-log.ts';
 export {
+  classifyDigStratum,
+  createDigStabilitySample,
+  DIG_BEDROCK_FLOOR_H_M,
+  DIG_MAX_GRAVITY_G,
+  DIG_MIN_GRAVITY_G,
+  DIG_RIM_EDGE_CLEARANCE_M,
+  DIG_STRATUM_YIELD_TABLE,
+  type DigExcavationYieldResult,
+  type DigSiteRejectReason,
+  type DigSiteSafetyResult,
+  type DigStabilityRisk,
+  type DigStabilitySample,
+  type DigStratumBaseYield,
+  type DigStratumKind,
+  evaluateDigExcavationYield,
+  evaluateDigSiteSafety,
+  evaluateDigStabilityInto,
+  isDigPosOnOptionBWindow,
+  resolveDigOptionBBandPairs,
+} from './excavation.ts';
+export {
   DIG_ANCHOR_OFFSET_M,
   type DigRayHit,
   digRaycastView,
