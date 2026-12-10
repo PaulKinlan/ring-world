@@ -135,7 +135,34 @@ node tools/mcp-explorer/src/cli.ts profile --url https://arcward.app/mcp --ring 
 node tools/mcp-explorer/src/cli.ts profile --url https://arcward.app/mcp --ring amber-hollow --json
 ```
 
-### 14. Run an autonomous multi-step expedition journal
+### 14. Plan an M6 orbital launch & Jump Gate bearing (`launch`)
+
+Invoke Remote MCP v9's 19th tool `plan_orbital_launch` to locate the nearest Rim Launch Port or O'Neill Axial Docking Hub (`<= 0.85 * R`, Option B `3L+3W` Land-Strip safe), solar-mirror geometry, and Builders' Jump Gate bearing:
+
+```bash
+node tools/mcp-explorer/src/cli.ts launch --url https://arcward.app/mcp --ring island-three-banded --ends caps --bands 6 --target amber-hollow
+node tools/mcp-explorer/src/cli.ts launch --url https://arcward.app/mcp --ring amber-hollow --json
+```
+
+### 15. Discover active `/w/` shared worlds (`worlds`)
+
+Invoke Remote MCP v9's 20th tool `list_active_shared_worlds` for live multiplayer `/w/` worlds (or curated starter seeds) with canonical `/w/<ringKey>?flags=shared-edits,live-presence` join URLs:
+
+```bash
+node tools/mcp-explorer/src/cli.ts worlds --url https://arcward.app/mcp --limit 10
+node tools/mcp-explorer/src/cli.ts worlds --url https://arcward.app/mcp --no-fallback --json
+```
+
+### 16. Inspect Option B–safe transit hubs & caves/starwells (`transit-caves`)
+
+Read Remote MCP v9's 7th resource `arcward://world/{ringKey}/transit-and-caves` for Option B–safe transit stations and cave/starwell entrance coordinates:
+
+```bash
+node tools/mcp-explorer/src/cli.ts transit-caves --url https://arcward.app/mcp --ring island-three-banded
+node tools/mcp-explorer/src/cli.ts transit-caves --url https://arcward.app/mcp --ring amber-hollow --json
+```
+
+### 17. Run an autonomous multi-step expedition journal
 
 Explore an O'Neill Island Three banded cylinder (`3+3` land/window strips) with Option B ground-safe window-strip detouring (`--avoid-windows`) and print a Markdown Expedition Journal with elevation profile, biomes visited, landmarks reached, and an ASCII topographic mini-map:
 
@@ -182,5 +209,5 @@ node tools/mcp-explorer/src/cli.ts explore \
 ## Running Tests
 
 ```bash
-node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts tools/mcp-explorer/src/v4.test.ts tools/mcp-explorer/src/resources-prompts.test.ts tools/mcp-explorer/src/activity.test.ts tools/mcp-explorer/src/v6.test.ts tools/mcp-explorer/src/v7.test.ts tools/mcp-explorer/src/v8.test.ts
+node --test tools/mcp-explorer/src/client.test.ts tools/mcp-explorer/src/expedition.test.ts tools/mcp-explorer/src/v4.test.ts tools/mcp-explorer/src/resources-prompts.test.ts tools/mcp-explorer/src/activity.test.ts tools/mcp-explorer/src/v6.test.ts tools/mcp-explorer/src/v7.test.ts tools/mcp-explorer/src/v8.test.ts tools/mcp-explorer/src/v9.test.ts
 ```
