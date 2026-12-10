@@ -13,25 +13,35 @@ import {
 const STYLE_ID = 'aw-postcard-style';
 const TOAST_MS = 4500;
 
-const CSS = `
+/** Scoped zero-`!important` stylesheet for `?flags=postcard` (desktop + 390×844 mobile + 4-selector Clean View + forced-colors). */
+export const POSTCARD_OVERLAY_CSS = `
 .aw-postcard-host {
   position: fixed;
-  top: 12px;
-  right: 184px;
+  top: 104px;
+  right: 12px;
   z-index: 15;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
   pointer-events: none;
+  box-sizing: border-box;
   font: 13px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: rgb(242 245 250 / 0.95);
 }
-.aw-postcard-host[hidden] { display: none; }
+.aw-postcard-host[hidden],
+html.aw-clean .aw-postcard-host,
+body.aw-clean .aw-postcard-host,
+.aw-clean .aw-postcard-host,
+.aw-ui.aw-clean .aw-postcard-host,
+body:has(.aw-ui.aw-clean) .aw-postcard-host {
+  display: none;
+}
 .aw-postcard-pill,
 .aw-postcard-popover,
 .aw-postcard-toast {
   pointer-events: auto;
+  box-sizing: border-box;
   background: rgb(10 13 20 / 0.78);
   border: 1px solid rgb(255 255 255 / 0.14);
   backdrop-filter: blur(12px);
@@ -59,6 +69,7 @@ const CSS = `
 }
 .aw-postcard-popover {
   width: min(272px, calc(100dvw - 24px));
+  max-width: calc(100vw - 24px);
   padding: 12px 14px;
   border-radius: 12px;
   background: rgb(10 13 20 / 0.92);
@@ -150,9 +161,74 @@ const CSS = `
 }
 .aw-postcard-thumb[hidden] { display: none; }
 @media (max-width: 600px) {
-  .aw-postcard-host { top: 52px; right: 8px; }
+  .aw-postcard-host {
+    top: 104px;
+    right: 12px;
+    left: 12px;
+    max-width: calc(100vw - 24px);
+  }
+  .aw-postcard-popover {
+    width: 100%;
+    max-width: calc(100vw - 24px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-postcard-pill,
+  .aw-postcard-action {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-postcard-host,
+  .aw-postcard-pill,
+  .aw-postcard-popover,
+  .aw-postcard-preview-line,
+  .aw-postcard-action,
+  .aw-postcard-link,
+  .aw-postcard-toast {
+    forced-color-adjust: auto;
+  }
+  .aw-postcard-popover,
+  .aw-postcard-preview-line,
+  .aw-postcard-link,
+  .aw-postcard-toast {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-postcard-hint,
+  .aw-postcard-kbd {
+    color: CanvasText;
+  }
+  .aw-postcard-pill,
+  .aw-postcard-pill:hover:not(:disabled),
+  .aw-postcard-action,
+  .aw-postcard-action:hover:not(:disabled) {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-postcard-pill:hover:not(:disabled),
+  .aw-postcard-action:hover:not(:disabled) {
+    border-color: Highlight;
+  }
+  .aw-postcard-pill:disabled,
+  .aw-postcard-action:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-postcard-pill:focus-visible,
+  .aw-postcard-action:focus-visible,
+  .aw-postcard-link:focus-visible,
+  .aw-postcard-check input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+const CSS = POSTCARD_OVERLAY_CSS;
 
 export interface PostcardCaptureResult {
   readonly blob: Blob;
@@ -398,12 +474,23 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
   let shareResizeObserver: ResizeObserver | undefined;
   let observedShare: HTMLElement | undefined;
 
+  const isPostcardCleanView = (): boolean => {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+    const uiRoot = doc.querySelector('#arcward-ui .aw-ui');
+    if (uiRoot?.classList.contains('aw-clean')) return true;
+    return doc.querySelector('.aw-ui.aw-clean') !== null;
+  };
+
   const syncPosition = () => {
     if (!win || win.innerWidth <= 600) {
+      host.style.top = '';
       host.style.right = '';
       return;
     }
-    const shareEl = doc.querySelector<HTMLElement>('#arcward-ui .aw-p-share');
+    const shareEl =
+      doc.querySelector<HTMLElement>('#arcward-ui .aw-p-share') ??
+      doc.querySelector<HTMLElement>('[data-panel="share"]');
     if (shareEl && shareEl !== observedShare) {
       shareResizeObserver?.disconnect();
       observedShare = shareEl;
@@ -412,20 +499,42 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
         shareResizeObserver.observe(shareEl);
       }
     }
-    if (shareEl && !shareEl.hidden) {
-      const rect = shareEl.getBoundingClientRect();
-      if (rect.width > 0) {
-        const rightPx = Math.max(12, Math.ceil(win.innerWidth - rect.left + 8));
+    // Find the leftmost edge of any visible top-right top-row controls (Share, Help, Options).
+    const topRightEls = doc.querySelectorAll<HTMLElement>(
+      '#arcward-ui .aw-p-share, #arcward-ui .aw-p-help, #arcward-ui .aw-p-options, [data-panel="share"], [data-panel="help"], [data-panel="options"]',
+    );
+    let topRowLeft = Number.POSITIVE_INFINITY;
+    for (const el of topRightEls) {
+      if (el.hidden) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.top < 52) {
+        topRowLeft = Math.min(topRowLeft, r.left);
+      }
+    }
+    if (Number.isFinite(topRowLeft)) {
+      const rightPx = Math.max(12, Math.ceil(win.innerWidth - topRowLeft + 8));
+      const pillW = Math.max(112, Math.ceil(trigger.getBoundingClientRect().width));
+      const candidateLeft = win.innerWidth - rightPx - pillW;
+      const compassEl =
+        doc.querySelector<HTMLElement>('#arcward-ui .aw-p-compass') ??
+        doc.querySelector<HTMLElement>('[data-panel="compass"]');
+      const compassRect = compassEl && !compassEl.hidden ? compassEl.getBoundingClientRect() : null;
+      const compassClear =
+        !compassRect || compassRect.width <= 0 || candidateLeft >= compassRect.right + 8;
+      if (candidateLeft >= 12 && compassClear && topRowLeft >= win.innerWidth - 320) {
+        host.style.top = '12px';
         host.style.right = `${rightPx}px`;
         return;
       }
     }
+    // Wide Share/Help/Options bar or tight Compass: drop cleanly below top-right Share + Tools stack.
+    host.style.top = '';
     host.style.right = '';
   };
 
   const syncVisibility = () => {
     const uiRoot = doc.querySelector('#arcward-ui .aw-ui');
-    const clean = uiRoot?.classList.contains('aw-clean') ?? false;
+    const clean = isPostcardCleanView();
     const locked =
       (uiRoot?.classList.contains('aw-locked') ?? false) || doc.pointerLockElement != null;
     host.hidden = clean || locked;
@@ -560,9 +669,11 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     setOpen(false);
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.defaultPrevented) return;
-    if (doc.querySelector('dialog[open]')) return;
-    if (e.code === 'Escape' && open) {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (isPostcardCleanView()) return;
+    if (doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])')) return;
+    if ((e.code === 'Escape' || e.key === 'Escape') && open) {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       e.preventDefault();
       setOpen(false, true);
       return;

@@ -49,6 +49,8 @@ describe('postcard overlay (#251)', () => {
   const elements: HTMLElement[] = [];
 
   afterEach(() => {
+    document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
     while (handles.length > 0) handles.pop()?.dispose();
     while (elements.length > 0) elements.pop()?.remove();
   });
@@ -573,5 +575,110 @@ describe('postcard overlay (#251)', () => {
     secondHandle.dispose();
     handles.pop();
     expect(document.getElementById('aw-postcard-style')).toBeNull();
+  });
+
+  it('clears wider Share/Help/Options/Tools/Compass at 1440×900, stays strictly on-screen at 390×844 mobile, and respects body.aw-clean + aria-modal Escape guards', async () => {
+    const rectsOverlap = (a: DOMRect, b: DOMRect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+    await page.viewport(1440, 900);
+    const uiWrap = document.createElement('div');
+    uiWrap.id = 'arcward-ui';
+    const uiRoot = document.createElement('div');
+    uiRoot.className = 'aw-ui';
+
+    const sharePanel = document.createElement('section');
+    sharePanel.className = 'aw-panel aw-p-share';
+    sharePanel.setAttribute('data-panel', 'share');
+    sharePanel.style.cssText = 'position:fixed;top:12px;right:12px;width:360px;height:36px;';
+    sharePanel.textContent = 'Share | Photo | Live | Saved | ? | Options';
+
+    const toolsPanel = document.createElement('section');
+    toolsPanel.className = 'aw-panel aw-p-tools';
+    toolsPanel.setAttribute('data-panel', 'tools');
+    toolsPanel.style.cssText = 'position:fixed;top:56px;right:12px;width:220px;height:36px;';
+    toolsPanel.textContent = 'Tools · Dig | Draw | Build';
+
+    const compassPanel = document.createElement('section');
+    compassPanel.className = 'aw-panel aw-p-compass';
+    compassPanel.setAttribute('data-panel', 'compass');
+    compassPanel.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:320px;height:36px;';
+    compassPanel.textContent = 'N 0° · Spinward';
+
+    uiRoot.append(sharePanel, toolsPanel, compassPanel);
+    uiWrap.append(uiRoot);
+    const source = makePaintedCanvas(320, 180, '#223344');
+    document.body.append(uiWrap, source);
+    elements.push(uiWrap, source);
+
+    const handle = mountPostcardOverlay({
+      canvas: source,
+      readCaptionInput: () => ({
+        address: ADDRESS,
+        ringClass: 'orbital',
+        generator: 'bioluminescent-fjords-v1',
+        optionBStrip: 'Land Strip 1/3',
+        dayFraction: 0.5,
+        origin: 'https://arcward.app',
+      }),
+    });
+    handles.push(handle);
+
+    const pill = handle.element.querySelector<HTMLButtonElement>(
+      '.aw-postcard-pill',
+    ) as HTMLButtonElement;
+    const popover = handle.element.querySelector<HTMLElement>(
+      '.aw-postcard-popover',
+    ) as HTMLElement;
+    pill.click();
+    expect(popover.hidden).toBe(false);
+    expect(handle.element.querySelector('.aw-postcard-preview-line')?.textContent).toContain(
+      'Bioluminescent Fjords',
+    );
+
+    const pillRect1440 = pill.getBoundingClientRect();
+    const popRect1440 = popover.getBoundingClientRect();
+    expect(rectsOverlap(pillRect1440, sharePanel.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(pillRect1440, toolsPanel.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(pillRect1440, compassPanel.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(popRect1440, sharePanel.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(popRect1440, toolsPanel.getBoundingClientRect())).toBe(false);
+
+    // Mobile 390×844: pill & open full-width popover stay strictly on-screen with 0 px overlap vs Share & Tools
+    await page.viewport(390, 844);
+    window.dispatchEvent(new Event('resize'));
+    const pillRect390 = pill.getBoundingClientRect();
+    const popRect390 = popover.getBoundingClientRect();
+    expect(pillRect390.left).toBeGreaterThanOrEqual(0);
+    expect(pillRect390.right).toBeLessThanOrEqual(390.5);
+    expect(popRect390.left).toBeGreaterThanOrEqual(0);
+    expect(popRect390.right).toBeLessThanOrEqual(390.5);
+    expect(popRect390.width).toBeGreaterThan(340);
+    expect(rectsOverlap(pillRect390, sharePanel.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(pillRect390, toolsPanel.getBoundingClientRect())).toBe(false);
+    await page.viewport(1440, 900);
+
+    // body.aw-clean hides host cleanly via 4-selector Clean View CSS
+    document.body.classList.add('aw-clean');
+    expect(window.getComputedStyle(handle.element).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+
+    // Foreign [aria-modal="true"] blocks Escape from closing popover
+    const ariaModal = document.createElement('div');
+    ariaModal.setAttribute('aria-modal', 'true');
+    document.body.append(ariaModal);
+    elements.push(ariaModal);
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(popover.hidden).toBe(false);
+    ariaModal.remove();
+
+    // Modified Escape (Ctrl+Escape) does not close popover; clean Escape does
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', ctrlKey: true, bubbles: true }),
+    );
+    expect(popover.hidden).toBe(false);
+    document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(popover.hidden).toBe(true);
   });
 });
