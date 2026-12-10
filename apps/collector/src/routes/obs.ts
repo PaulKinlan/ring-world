@@ -225,6 +225,7 @@ export function ringClass(address: string): string {
 }
 
 const ALLOWED_TABLES = new Set<string>(['errors', 'events', 'spans', 'hists', 'counts']);
+const ACCEPTED_OBS_TYPES = new Set<string>(['', 'application/json', 'text/plain']);
 const IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/;
 
 export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
@@ -267,8 +268,8 @@ export function devLog(rows: Row[]): void {
 export async function handleObs(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST');
   if (hasOptedOut(request)) return noContent();
-  const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
-  if (ct !== 'application/json') {
+  const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (!ACCEPTED_OBS_TYPES.has(ct)) {
     return json({ error: 'unsupported content type' }, 415);
   }
   let text: string;

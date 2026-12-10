@@ -16,7 +16,7 @@ Audited and hardened the Cloudflare Worker ingestion, reporting, shared-world op
 2. **Prototype-Key, Control-Char & UTF-8 Byte Cap Hardening (`lib/validate.ts`, `routes/obs.ts`, `routes/reports.ts`):**
    - Replaced bare property reads in `checkBatch`, `checkRecord`, and `checkReports` with `Object.hasOwn` lookups.
    - Rejected control characters (`\r`, `\n`, ANSI `\x1b`, etc.) in `ctx.{build,gen,gpu,session,address}`, metric/event/span `n`, and `reports[].{url,user_agent}`, plus whitespace-only `ctx.session` and metric/event/span names.
-   - Enforced `Content-Type: application/json` (`415`) on `POST /_/obs` (matching `packages/obs` `fetch` + `sendBeacon` JSON blobs).
+   - Enforced `Content-Type` allowlist (`application/json`, `text/plain` for `navigator.sendBeacon`, or omitted header; other types return `415`) on `POST /_/obs`.
    - Fixed `boundedJson` (`obs.ts`) and `scrubBody` (`reports.ts`) to cap true **UTF-8 byte length** (`TextEncoder`) instead of UTF-16 `.length` before writing to D1.
    - Blocked prototype-polluting column identifiers (`__proto__`, `constructor`, `prototype`) in `insertStatement`.
 3. **World Ops Strict Agent Format, `int32` Bounds & Admin Rollback `415` (`routes/world-validate.ts`, `routes/world.ts`):**
@@ -29,4 +29,4 @@ Audited and hardened the Cloudflare Worker ingestion, reporting, shared-world op
 - `biome check` on all edited collector files: PASS (0 issues)
 - `tsc -p apps/collector/tsconfig.json --noEmit`: PASS (0 errors)
 - `node tools/check/src/cli.ts`: 17/17 PASS
-- `@arcward/collector` Vitest (`src/lib/validate.test.ts`, `src/lib/lib.test.ts`, `src/routes/obs.test.ts`, `src/routes/reports.test.ts`, `src/routes/world.test.ts`, `src/admin-access.test.ts`, `src/admin-worker.test.ts`, `src/worker.test.ts`): PASS (incl. live `workerd` + real D1 E2E!)
+- FULL `@arcward/collector` Vitest (`34/34` files, `268/268` tests — incl. live `workerd` + real D1 E2E in `worker.test.ts`, `worker-prod.test.ts`, and `admin-worker.test.ts`): PASS

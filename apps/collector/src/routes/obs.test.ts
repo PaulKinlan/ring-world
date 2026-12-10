@@ -180,11 +180,31 @@ describe('planBatch privacy and limits', () => {
     expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(res.headers.get('Cache-Control')).toBe('no-store');
 
-    // Non-JSON Content-Type rejected with 415 + no-store + nosniff.
+    // sendBeacon text/plain;charset=UTF-8 and omitted Content-Type are accepted alongside application/json.
+    const beaconRes = await handleObs(
+      new Request('https://arcward.test/_/obs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify(batch([{ k: 'count', n: 'c2', th: 'main', t: 2, v: 4 }])),
+      }),
+      env,
+    );
+    expect(beaconRes.status).toBe(204);
+
+    const noCtRes = await handleObs(
+      new Request('https://arcward.test/_/obs', {
+        method: 'POST',
+        body: JSON.stringify(batch([{ k: 'count', n: 'c3', th: 'main', t: 3, v: 5 }])),
+      }),
+      env,
+    );
+    expect(noCtRes.status).toBe(204);
+
+    // Unsupported Content-Type (e.g. text/html, form-urlencoded) rejected with 415 + no-store + nosniff.
     const badCt = await handleObs(
       new Request('https://arcward.test/_/obs', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
+        headers: { 'Content-Type': 'text/html' },
         body: '{}',
       }),
       env,
