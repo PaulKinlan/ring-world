@@ -9,3 +9,11 @@ export {
   speciesDensity,
 } from './density.ts';
 export { placePlants } from './place.ts';
+export {
+  type GeneratorCanopyProfile,
+  getGeneratorCanopyProfile,
+  isPlantInOneillOptionBWindow,
+  listGeneratorCanopyProfiles,
+  PLANT_ONEILL_SEAM_MARGIN_PHASE,
+  resolvePlantOptionBBandPairs,
+} from './profiles.ts';
