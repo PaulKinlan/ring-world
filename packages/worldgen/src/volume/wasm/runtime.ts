@@ -8,8 +8,10 @@
 import type { MaterialId } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
 import { LOCAL_GAIN, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../../terrain/layers.ts';
 import { carvePoint, emptyWaterInfo, type WaterInfo } from '../../water/carve/valley.ts';
+import { resolveVolumeOptionBBandPairs } from '../profiles.ts';
 import { normaliseSU } from '../types.ts';
 import { BASE_KERNEL_WASM_B64, VOLUME_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -482,6 +484,8 @@ export function evalHeightNormalisedFast(
   nS: number,
   u: number,
 ): number {
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom !== null) return custom.heightAt(ctx, nTs0, nS, u);
   const base =
     evalBaseHeightWasm(ctx, nTs0, nS, u, TERRAIN_OCTAVES) ??
     evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
@@ -490,6 +494,8 @@ export function evalHeightNormalisedFast(
 
 /** Evaluates carved ground elevation at arbitrary `(ts0, s, u)` via Wasm base height. */
 export function evalHeightFast(ctx: RingContext, ts0: number, s: number, u: number): number {
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom !== null) return custom.heightAt(ctx, ts0, s, u);
   const norm = normaliseSU(ctx.tilesAround0, ts0, s);
   const base =
     evalBaseHeightWasm(ctx, norm.ts0, norm.s, u, TERRAIN_OCTAVES) ??
@@ -499,6 +505,8 @@ export function evalHeightFast(ctx: RingContext, ts0: number, s: number, u: numb
 
 /** Evaluates full-detail surface material at `(ts0, s, u)` matching `materialAt` bit-for-bit. */
 export function evalMaterialFast(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom !== null) return custom.materialAt(ctx, ts0, s, u);
   const norm = normaliseSU(ctx.tilesAround0, ts0, s);
   const base =
     evalBaseHeightWasm(ctx, norm.ts0, norm.s, u, TERRAIN_OCTAVES) ??
@@ -535,9 +543,9 @@ export function evalBaseFoundationWasm(
   ) {
     return null;
   }
+  const optionB = resolveVolumeOptionBBandPairs(ctx.spec) > 0;
   if (
-    ctx.foundationBandM > 0 &&
-    groundH <= ctx.foundationBandM &&
+    (optionB || (ctx.foundationBandM > 0 && groundH <= ctx.foundationBandM)) &&
     (rawSurfaceMat ?? evalMaterialFast(ctx, ts0, s, u)) === ctx.materialIds.foundation
   ) {
     return groundH;

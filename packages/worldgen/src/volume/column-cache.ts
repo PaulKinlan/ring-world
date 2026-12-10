@@ -3,9 +3,11 @@
 // Populated strictly lazily on volume edit or padded block bake; untouched worlds allocate nothing.
 import { TILE_BASE_M } from '@arcward/core';
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../terrain/layers.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import { baseFoundationHeightAt, solidSurfaceMaterial } from './foundation.ts';
+import { resolveVolumeOptionBBandPairs } from './profiles.ts';
 import {
   chunkOriginS,
   columnKeyId,
@@ -99,54 +101,73 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
   const ts0 = originScratch[0];
   const baseS = originScratch[1];
   const baseU = cu * VOLUME_CHUNK_VOXELS;
-  gatherRegion(
-    ctx,
-    ts0 * TILE_BASE_M + baseS + HALF_CHUNK_M,
-    HALF_CHUNK_M,
-    baseU,
-    baseU + LAST_LOCAL,
-    carveSet,
-  );
-
   const ground = new Float64Array(COL_CELLS);
   const waterSurface = new Float64Array(COL_CELLS);
-  if (
-    fillBaseGridRectWasm(
-      ctx,
-      ts0,
-      baseS,
-      baseU,
-      VOLUME_CHUNK_VOXELS,
-      VOLUME_CHUNK_VOXELS,
-      1,
-      ground,
-    )
-  ) {
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom !== null) {
+    waterSurface.fill(Number.NaN);
     for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
       const vu = baseU + lu;
       const row = lu * VOLUME_CHUNK_VOXELS;
       for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-        const sc = baseS + ls;
-        ground[row + ls] = carveInSet(
-          carveSet,
-          ts0 * TILE_BASE_M + sc,
-          vu,
-          ground[row + ls] as number,
-          true,
-          waterInfo,
-        );
-        waterSurface[row + ls] = waterInfo.surfaceM;
+        ground[row + ls] = custom.heightAt(ctx, ts0, baseS + ls, vu);
       }
     }
   } else {
-    for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
-      const vu = baseU + lu;
-      const row = lu * VOLUME_CHUNK_VOXELS;
-      for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-        const sc = baseS + ls;
-        const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
-        ground[row + ls] = carveInSet(carveSet, ts0 * TILE_BASE_M + sc, vu, base, true, waterInfo);
-        waterSurface[row + ls] = waterInfo.surfaceM;
+    gatherRegion(
+      ctx,
+      ts0 * TILE_BASE_M + baseS + HALF_CHUNK_M,
+      HALF_CHUNK_M,
+      baseU,
+      baseU + LAST_LOCAL,
+      carveSet,
+    );
+
+    if (
+      fillBaseGridRectWasm(
+        ctx,
+        ts0,
+        baseS,
+        baseU,
+        VOLUME_CHUNK_VOXELS,
+        VOLUME_CHUNK_VOXELS,
+        1,
+        ground,
+      )
+    ) {
+      for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+        const vu = baseU + lu;
+        const row = lu * VOLUME_CHUNK_VOXELS;
+        for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+          const sc = baseS + ls;
+          ground[row + ls] = carveInSet(
+            carveSet,
+            ts0 * TILE_BASE_M + sc,
+            vu,
+            ground[row + ls] as number,
+            true,
+            waterInfo,
+          );
+          waterSurface[row + ls] = waterInfo.surfaceM;
+        }
+      }
+    } else {
+      for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+        const vu = baseU + lu;
+        const row = lu * VOLUME_CHUNK_VOXELS;
+        for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+          const sc = baseS + ls;
+          const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
+          ground[row + ls] = carveInSet(
+            carveSet,
+            ts0 * TILE_BASE_M + sc,
+            vu,
+            base,
+            true,
+            waterInfo,
+          );
+          waterSurface[row + ls] = waterInfo.surfaceM;
+        }
       }
     }
   }
@@ -181,17 +202,21 @@ export function ensureColumnFoundation(ctx: RingContext, slice: VolumeColumnSlic
   const baseS = originScratch[1];
   const baseU = slice.cu * VOLUME_CHUNK_VOXELS;
   const ground = slice.ground;
+  const surfaceMats =
+    resolveVolumeOptionBBandPairs(ctx.spec) > 0 ? ensureColumnSurfaceMat(ctx, slice) : null;
   const foundation = new Float64Array(COL_CELLS);
   for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
     const vu = baseU + lu;
     const row = lu * VOLUME_CHUNK_VOXELS;
     for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-      foundation[row + ls] = baseFoundationHeightAt(
+      const ci = row + ls;
+      foundation[ci] = baseFoundationHeightAt(
         ctx,
         ts0,
         baseS + ls,
         vu,
-        ground[row + ls] as number,
+        ground[ci] as number,
+        surfaceMats !== null ? (surfaceMats[ci] as number) : undefined,
       );
     }
   }
@@ -210,6 +235,24 @@ export function ensureColumnSurfaceMat(ctx: RingContext, slice: VolumeColumnSlic
   const baseS = originScratch[1];
   const baseVs = slice.cs * VOLUME_CHUNK_VOXELS;
   const baseU = slice.cu * VOLUME_CHUNK_VOXELS;
+  const ground = slice.ground;
+  const mat = new Uint8Array(COL_CELLS);
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  if (custom !== null) {
+    for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+      const vu = baseU + lu;
+      const row = lu * VOLUME_CHUNK_VOXELS;
+      for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+        const ci = row + ls;
+        mat[ci] = solidSurfaceMaterial(
+          ctx,
+          custom.materialAt(ctx, ts0, baseS + ls, vu, ground[ci] as number),
+        );
+      }
+    }
+    slice.surfaceMat = mat;
+    return mat;
+  }
   const totalVoxels = voxelsAround0(ctx);
   gatherRegion(
     ctx,
@@ -220,12 +263,10 @@ export function ensureColumnSurfaceMat(ctx: RingContext, slice: VolumeColumnSlic
     carveSet,
   );
 
-  const ground = slice.ground;
   const waterSurface = slice.waterSurface;
   const waterLevelM = ctx.waterLevelM;
   const sandId = ctx.materialIds.sand;
   const invHalfW = ctx.invHalfWidthM;
-  const mat = new Uint8Array(COL_CELLS);
 
   for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
     const vu = baseU + lu;

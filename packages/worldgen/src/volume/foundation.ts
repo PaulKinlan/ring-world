@@ -6,6 +6,7 @@ import { clamp, smoothstep } from '@arcward/detmath';
 import { fbm2 } from '@arcward/noise';
 import { LOCAL_CELL0_M, LOCAL_TILES_PER_CELL0, type RingContext } from '../context/ring-context.ts';
 import { evalBaseHeightNormalised, materialAt } from '../terrain/layers.ts';
+import { resolveVolumeOptionBBandPairs } from './profiles.ts';
 import { normaliseSU } from './types.ts';
 import { evalBaseFoundationWasm, evalHeightFast, evalMaterialFast } from './wasm/index.ts';
 
@@ -86,9 +87,9 @@ export function baseFoundationHeightAt(
   const norm = normaliseSU(ctx.tilesAround0, safeTs0, safeS);
   const nTs0 = norm.ts0;
   const nS = norm.s;
+  const optionB = resolveVolumeOptionBBandPairs(ctx.spec) > 0;
   if (
-    ctx.foundationBandM > 0 &&
-    safeGroundH <= ctx.foundationBandM &&
+    (optionB || (ctx.foundationBandM > 0 && safeGroundH <= ctx.foundationBandM)) &&
     (rawSurfaceMat ?? materialAt(ctx, nTs0, nS, safeU)) === ctx.materialIds.foundation
   ) {
     return safeGroundH;
@@ -172,12 +173,15 @@ export function subsurfaceMaterialAt(
   const safeFound =
     foundationH !== undefined && Number.isFinite(foundationH) ? foundationH : undefined;
   // Since `baseFoundationHeightAt` is always <= `g`, and <= `g - FOUNDATION_SEA_COVER_MIN_M` (3 m)
-  // whenever `ctx.foundationBandM <= 0 || g > ctx.foundationBandM`, heights strictly above the
-  // foundation shell margin cannot classify as `foundation` and skip foundation noise completely.
+  // whenever neither Option B hull strips nor `ctx.foundationBandM` can expose foundation at `g`,
+  // heights strictly above the foundation shell margin skip foundation noise completely.
+  const foundationCouldReachSkin =
+    resolveVolumeOptionBBandPairs(ctx.spec) > 0 ||
+    (ctx.foundationBandM > 0 && g <= ctx.foundationBandM);
   if (
     safeFound === undefined &&
     (safeH > g + FOUNDATION_SHELL_MARGIN_M ||
-      (safeH >= g - SURFACE_SKIN_DEPTH_M && (ctx.foundationBandM <= 0 || g > ctx.foundationBandM)))
+      (safeH >= g - SURFACE_SKIN_DEPTH_M && !foundationCouldReachSkin))
   ) {
     return solidSurfaceMaterial(ctx, surfaceMat ?? evalMaterialFast(ctx, safeTs0, safeS, safeU));
   }

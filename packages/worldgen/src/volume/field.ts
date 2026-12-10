@@ -5,6 +5,7 @@
 // into edited voxels without quantisation cliff jumps across chunk borders.
 import { floorMod, type MaterialId, TILE_BASE_M, TILE_QUADS } from '@arcward/core';
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { classifyMaterial } from '../terrain/layers.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
@@ -21,6 +22,7 @@ import {
   solidSurfaceMaterial,
   subsurfaceMaterialAt,
 } from './foundation.ts';
+import { resolveVolumeOptionBBandPairs } from './profiles.ts';
 import {
   chunksAround0,
   dequantiseSdf,
@@ -464,7 +466,8 @@ export function sampleVolumeInto(
     r111 === undefined
   ) {
     out.densityM = baseD;
-    if (ctx.foundationBandM <= 0 && h > g - SURFACE_SKIN_DEPTH_M) {
+    const optionB = resolveVolumeOptionBBandPairs(ctx.spec) > 0;
+    if (!optionB && ctx.foundationBandM <= 0 && h > g - SURFACE_SKIN_DEPTH_M) {
       out.material = solidSurfaceMaterial(ctx, evalMaterialFast(ctx, nTs0, nS, u));
     } else {
       out.material = subsurfaceMaterialAt(ctx, nTs0, nS, u, h, g);
@@ -569,9 +572,12 @@ export function sampleVolumeInto(
   }
 
   const foundationId = ctx.materialIds.foundation;
+  const foundationCouldReachSkin =
+    resolveVolumeOptionBBandPairs(ctx.spec) > 0 ||
+    (ctx.foundationBandM > 0 && g <= ctx.foundationBandM);
   const aboveFoundation =
     h > g + FOUNDATION_SHELL_MARGIN_M ||
-    (h >= g - SURFACE_SKIN_DEPTH_M && (ctx.foundationBandM <= 0 || g > ctx.foundationBandM));
+    (h >= g - SURFACE_SKIN_DEPTH_M && !foundationCouldReachSkin);
   if (!aboveFoundation) {
     if (Number.isNaN(f)) f = baseFoundationHeightAt(ctx, nTs0, nS, u, g);
     if (h <= f + FOUNDATION_SHELL_MARGIN_M) {
@@ -756,6 +762,8 @@ export function fillPaddedChunk(
     colMatReady = scratchColMatReady;
   }
 
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+
   let apronGathered = false;
   const ensureApronGathered = (): void => {
     if (apronGathered) return;
@@ -796,6 +804,10 @@ export function fillPaddedChunk(
           const si = sliceRow + (scratchLs[ls] as number);
           colGround[ci] = slice.ground[si] as number;
           colWaterSurface[ci] = slice.waterSurface[si] as number;
+        } else if (custom !== null) {
+          voxelOriginS(scratchVs[ls] as number, tsScratch);
+          colGround[ci] = custom.heightAt(ctx, tsScratch[0], tsScratch[1], vu);
+          colWaterSurface[ci] = Number.NaN;
         } else {
           ensureApronGathered();
           voxelOriginS(scratchVs[ls] as number, tsScratch);
@@ -825,7 +837,7 @@ export function fillPaddedChunk(
   const invHalfW = ctx.invHalfWidthM;
   const unitStride = stride === 1;
   const lastIdx = size - 1;
-  const hasFoundationBand = ctx.foundationBandM > 0;
+  const hasFoundationBand = ctx.foundationBandM > 0 || resolveVolumeOptionBBandPairs(ctx.spec) > 0;
   const storeHasEdits = store.editedChunkCount > 0;
   const volRt = getVolumeKernelRuntime();
   if (volRt !== null && size <= MAX_PADDED_SIZE) {
@@ -908,6 +920,12 @@ export function fillPaddedChunk(
                 colMat[ci] = ensureColumnSurfaceMat(ctx, slice)[
                   sliceRow + (scratchLs[ls] as number)
                 ] as number;
+              } else if (custom !== null) {
+                voxelOriginS(scratchVs[ls] as number, tsScratch);
+                colMat[ci] = solidSurfaceMaterial(
+                  ctx,
+                  custom.materialAt(ctx, tsScratch[0], tsScratch[1], vu, g),
+                );
               } else {
                 const surface = colWaterSurface[ci] as number;
                 if (g <= waterLevelM || g < surface) {
@@ -1072,6 +1090,12 @@ export function fillPaddedChunk(
               : scratchColSlice[ci];
             if (slice !== undefined) {
               colMat[ci] = ensureColumnSurfaceMat(ctx, slice)[sliceRow + localS] as number;
+            } else if (custom !== null) {
+              voxelOriginS(scratchVs[ls] as number, tsScratch);
+              colMat[ci] = solidSurfaceMaterial(
+                ctx,
+                custom.materialAt(ctx, tsScratch[0], tsScratch[1], vu, g),
+              );
             } else {
               const surface = colWaterSurface[ci] as number;
               if (g <= waterLevelM || g < surface) {

@@ -3,7 +3,7 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { baseHeightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
+import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
@@ -129,7 +129,7 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
       condition: 'failing',
     };
     const ctx = ringContext(cenoteSpec);
-    const surfH = baseHeightAt(ctx, 2, 12, 0);
+    const surfH = heightAt(ctx, 2, 12, 0);
     const origin: RingPos = { ts0: 2, s: 12, u: 0, h: surfH - 3.5 };
 
     expect(classifyWebDigStratum(cenoteSpec, 1.0)).toBe('soil');
