@@ -28,6 +28,7 @@ import {
   packReefShoalsInto,
   REEF_SHOALS_FLAG,
   REEF_SHOALS_FROZEN_TIME_S,
+  REEF_SHOALS_HDR_CAP,
   REEF_SHOALS_INSTANCE_BYTES,
   REEF_SHOALS_INSTANCE_FLOATS,
   REEF_SHOALS_MAX_INSTANCES,
@@ -40,6 +41,8 @@ import reefShoalsBodyWgsl from './reef-shoals.wgsl?raw';
 
 /** Feature flag gating coastal shallow-lagoon fish shoals & gliding manta silhouettes. */
 export const flag = REEF_SHOALS_FLAG;
+
+export { REEF_SHOALS_HDR_CAP, REEF_SHOALS_PASS_ORDER };
 
 const RS_F32_ALIASES = [
   'alias rsf16 = f32;',
@@ -72,6 +75,20 @@ export function buildReefShoalsShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const REEF_SHOALS_SHADER_WGSL = buildReefShoalsShaderWgsl(false);
 
+/** Prebuilt `shader-f16` composed WGSL shader source (zero string allocation on init). */
+export const REEF_SHOALS_SHADER_F16_WGSL = buildReefShoalsShaderWgsl(true);
+
+/** Returns true when a WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(
+  device: Pick<GPUDevice, 'features'> | null | undefined,
+): boolean {
+  try {
+    return typeof device?.features?.has === 'function' && device.features.has('shader-f16');
+  } catch {
+    return false;
+  }
+}
+
 const RS_PARAMS_FLOATS = 8;
 const RS_PARAMS_BYTES = RS_PARAMS_FLOATS * 4;
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
@@ -80,6 +97,12 @@ const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_STORAGE = 0x0080;
+
+export interface ReefShoalsPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: ReefHeightSampler | null;
+}
 
 export interface ReefShoalsDebugOverride {
   readonly sunVisible?: number;
@@ -98,10 +121,13 @@ export class ReefShoalsPass implements RenderPass {
     lastDaylight: 0,
     lastSkippedReason: 'no-shallows',
     lastBindGroupRebuilds: 0,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -118,6 +144,10 @@ export class ReefShoalsPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createReefShoalsScratch(REEF_SHOALS_MAX_INSTANCES);
+  readonly #uploadedInstances = new Float32Array(
+    REEF_SHOALS_MAX_INSTANCES * REEF_SHOALS_INSTANCE_FLOATS,
+  );
+  #uploadedCount = -1;
   readonly #paramsData = new Float32Array(RS_PARAMS_FLOATS);
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -131,12 +161,29 @@ export class ReefShoalsPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts?: ReefShoalsPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) {
+      this.#heightSampler = opts.heightSampler ?? defaultReefHeightSampler;
+    }
     this.#passDesc = {
       label: 'reef-shoals',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   /** Enables or disables shallow-lagoon fish shoals & mantas (`0`-draw fast-skip when disabled). */
@@ -173,11 +220,10 @@ export class ReefShoalsPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const hasF16 = deviceHasShaderF16(device);
       const module = device.createShaderModule({
         label: 'reef-shoals',
-        code: hasF16 ? buildReefShoalsShaderWgsl(true) : REEF_SHOALS_SHADER_WGSL,
+        code: hasF16 ? REEF_SHOALS_SHADER_F16_WGSL : REEF_SHOALS_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -247,7 +293,9 @@ export class ReefShoalsPass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
+          ? await device
+              .createRenderPipelineAsync(pipelineDesc)
+              .catch(() => device.createRenderPipeline(pipelineDesc))
           : device.createRenderPipeline(pipelineDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -277,8 +325,10 @@ export class ReefShoalsPass implements RenderPass {
       this.#layout = layout;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#uploadedCount = -1;
       this.#paramsData.fill(Number.NaN);
     } catch (err) {
       try {
@@ -296,12 +346,15 @@ export class ReefShoalsPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
 
+    const ring = this.#ring ?? ctx?.ring ?? null;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -309,7 +362,9 @@ export class ReefShoalsPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms
     ) {
       this.stats.lastSkippedReason = 'no-shallows';
       return;
@@ -325,11 +380,21 @@ export class ReefShoalsPass implements RenderPass {
       return;
     }
 
-    const ring = this.#ring;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const skip = reefShoalsSkipReason(ring, camH, this.#enabled);
     if (skip !== 'none') {
       this.stats.lastSkippedReason = skip;
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (
+      !coalesced &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function')
+    ) {
+      this.stats.lastSkippedReason = 'no-shallows';
       return;
     }
 
@@ -377,11 +442,13 @@ export class ReefShoalsPass implements RenderPass {
     );
     const p1 = this.#reducedMotion ? 0 : 1;
     const p2 = Math.fround(daylight);
-    const p3 = 0;
+    const p3 = Math.fround(REEF_SHOALS_HDR_CAP);
     const p4 = Math.fround(Math.min(1.2, Math.max(0.35, sunR)));
     const p5 = Math.fround(Math.min(1.2, Math.max(0.35, sunG)));
     const p6 = Math.fround(Math.min(1.2, Math.max(0.35, sunB)));
     const p7 = 0;
+
+    let uploadedBytes = 0;
 
     if (
       this.#paramsData[0] !== p0 ||
@@ -402,15 +469,29 @@ export class ReefShoalsPass implements RenderPass {
       this.#paramsData[6] = p6;
       this.#paramsData[7] = p7;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      uploadedBytes += RS_PARAMS_BYTES;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * REEF_SHOALS_INSTANCE_FLOATS,
-    );
+    const floatCount = visible * REEF_SHOALS_INSTANCE_FLOATS;
+    const src = this.#scratch.instances;
+    const dst = this.#uploadedInstances;
+    let instancesChanged = visible !== this.#uploadedCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < floatCount; i++) {
+        if (src[i] !== dst[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      for (let i = 0; i < floatCount; i++) {
+        dst[i] = src[i] ?? 0;
+      }
+      this.#uploadedCount = visible;
+      this.#device.queue.writeBuffer(this.#instanceBuffer, 0, src, 0, floatCount);
+      uploadedBytes += visible * REEF_SHOALS_INSTANCE_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -426,25 +507,23 @@ export class ReefShoalsPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        applySharedColorViewport(
-          pass,
-          hifiCtx.targets?.internalWidth,
-          hifiCtx.targets?.internalHeight,
-          ctx.width,
-          ctx.height,
-        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
+
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
 
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
@@ -464,16 +543,21 @@ export class ReefShoalsPass implements RenderPass {
     this.stats.lastDrawCalls = 1;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
+    this.stats.lastUsedF16 = this.#usingF16;
+    this.stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
     this.#device = null;
     this.#pipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#uploadedCount = -1;
+    this.#paramsData.fill(Number.NaN);
 
     try {
       this.#instanceBuffer?.destroy();
@@ -486,8 +570,19 @@ export class ReefShoalsPass implements RenderPass {
 
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastCacheHit = false;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
-const factory: RenderPassFactory = () => new ReefShoalsPass();
+export function createReefShoalsPass(opts?: ReefShoalsPassOptions): ReefShoalsPass {
+  return new ReefShoalsPass(opts);
+}
+
+const factory: RenderPassFactory = () => createReefShoalsPass();
 export default factory;
