@@ -426,4 +426,47 @@ describe('web/echo-stones/render-bridge', () => {
     }
     disposeAbort?.();
   });
+
+  it('isolates null passes, malformed specs, prototype-inherited items, -0 coords, and throwing hooks', () => {
+    const inheritedEntry = Object.create({
+      pos: { ts0: 1, s: 2, u: 3, h: 4 },
+      timbre: 'brass',
+      cadence: 'warning',
+    });
+    expect(sanitizeEchoStoneRenderItems([inheritedEntry, []])).toEqual([]);
+
+    const negZero = sanitizeEchoStoneRenderItems([
+      {
+        pos: { ts0: -0, s: -0, u: -0, h: -0 },
+        timbre: 'crystal',
+        cadence: 'beacon',
+        patina: -0,
+        activation: -0,
+        seed: -0,
+      },
+    ]);
+    expect(negZero).toHaveLength(1);
+    expect(Object.is(negZero[0]?.pos.ts0, 0)).toBe(true);
+    expect(Object.is(negZero[0]?.pos.s, 0)).toBe(true);
+    expect(Object.is(negZero[0]?.patina, 0)).toBe(true);
+    expect(Object.is(negZero[0]?.activation, 0)).toBe(true);
+    expect(Object.is(negZero[0]?.seed, 0)).toBe(true);
+
+    const { scope } = makeFakeWorkerScope();
+    const hooks = attachEchoStonesRenderBridge(scope, {
+      onInit: () => {
+        throw new Error('init boom');
+      },
+      onRing: () => {
+        throw new Error('ring boom');
+      },
+      onPasses: () => {
+        throw new Error('passes boom');
+      },
+    });
+    expect(() => hooks.onInit?.({} as never)).not.toThrow();
+    expect(() => hooks.onRing?.(null as never)).not.toThrow();
+    expect(() => hooks.onPasses?.([null as never, makeFakePass()], ringA)).not.toThrow();
+    expect(() => hooks.onPasses?.(null as never, null as never)).not.toThrow();
+  });
 });
