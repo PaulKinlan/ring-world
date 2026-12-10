@@ -9,6 +9,7 @@ export const CONTROLS_GUIDE_FLAG = 'controls-guide';
 const flag: FeatureFlag = {
   name: CONTROLS_GUIDE_FLAG,
   task: 'controls-guide',
+  defaultEnabled: true,
   turnsOn:
     'Adaptive Quick-Reference Controls Guide (? / Shift+/) reacting to Keyboard, Touch, Gamepad, and A11y presets',
   apply(app) {
