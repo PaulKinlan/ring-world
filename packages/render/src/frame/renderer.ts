@@ -905,7 +905,65 @@ export class Renderer {
     this.stats.outputWidth = outputWidth;
     this.stats.outputHeight = outputHeight;
     this.stats.frames++;
+    if (this.stats.frames === 1 || this.stats.frames % 60 === 0) {
+      this.#publishSceneWorkloadGauges();
+    }
     if (this.#firstFrameMs < 0) this.#firstFrameMs = t4 - this.#startMs;
+  }
+
+  /**
+   * Publishes low-frequency zero-alloc scene workload gauges (`render.terrain.drawn`,
+   * `render.draws`, `render.triangles`) from mounted passes that expose read-only stats.
+   */
+  #publishSceneWorkloadGauges(): void {
+    const passes = this.#passes;
+    let drawnTiles = -1;
+    let drawCalls = 0;
+    let hasDrawCalls = false;
+    let triangles = 0;
+    let hasTriangles = false;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i] as RenderPass & {
+        readonly stats?: {
+          readonly drawnTiles?: number;
+          readonly drawCalls?: number;
+          readonly triangles?: number;
+        };
+        getStats?: () => {
+          readonly drawnTiles?: number;
+          readonly drawCalls?: number;
+          readonly triangles?: number;
+        };
+      };
+      if (!p) continue;
+      let s:
+        | { readonly drawnTiles?: number; readonly drawCalls?: number; readonly triangles?: number }
+        | undefined;
+      try {
+        s = typeof p.getStats === 'function' ? p.getStats() : p.stats;
+      } catch {
+        continue;
+      }
+      if (!s || typeof s !== 'object') continue;
+      if (
+        p.name === 'terrain' &&
+        typeof s.drawnTiles === 'number' &&
+        Number.isFinite(s.drawnTiles)
+      ) {
+        drawnTiles = Math.max(0, Math.round(s.drawnTiles));
+      }
+      if (typeof s.drawCalls === 'number' && Number.isFinite(s.drawCalls) && s.drawCalls >= 0) {
+        drawCalls += Math.round(s.drawCalls);
+        hasDrawCalls = true;
+      }
+      if (typeof s.triangles === 'number' && Number.isFinite(s.triangles) && s.triangles >= 0) {
+        triangles += Math.round(s.triangles);
+        hasTriangles = true;
+      }
+    }
+    if (drawnTiles >= 0) obs.gauge('render.terrain.drawn', drawnTiles);
+    if (hasDrawCalls) obs.gauge('render.draws', drawCalls);
+    if (hasTriangles) obs.gauge('render.triangles', triangles);
   }
 
   /** Releases everything. The renderer cannot be used again. */

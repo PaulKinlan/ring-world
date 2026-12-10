@@ -603,6 +603,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         return;
       }
       renderer = r;
+      const isFallbackAdapter = Boolean(
+        (gpu.adapter as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter ??
+          (gpu.adapter?.info as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter,
+      );
+      safeObsEvent('render.adapter', {
+        isFallbackAdapter,
+        hasShaderF16: gpu.features.includes('shader-f16'),
+        hasTimestampQuery: gpu.timestamps,
+      });
       post({ v: PROTOCOL_VERSION, type: 'ready', adapter: gpu.info, features: gpu.features });
     } catch (e) {
       safeDestroyRenderer(r);
