@@ -36,6 +36,7 @@ import {
   buildPerfDeviceInfo,
   formatPerfDeviceEventFields,
   PERF_DEVICE_EVENT,
+  recordAppRenderAdapterFlags,
   recordAppRenderReady,
   recordAppRenderSize,
 } from './perf-profiler/device.ts';
@@ -804,6 +805,8 @@ export function startApp(opts: AppOptions): App {
           for (const rec of records) {
             if (rec?.k === 'event' && rec.n === 'render.size') {
               recordAppRenderSize(app, rec.d);
+            } else if (rec?.k === 'event' && rec.n === 'render.adapter') {
+              recordAppRenderAdapterFlags(app, rec.d);
             }
           }
         },
@@ -819,7 +822,7 @@ export function startApp(opts: AppOptions): App {
       });
       render.on('ready', (m) => {
         if (stopped) return;
-        recordAppRenderReady(app, m.adapter);
+        recordAppRenderReady(app, m.adapter, m.features);
         hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
       });
       render.on('fatal', (m) => {

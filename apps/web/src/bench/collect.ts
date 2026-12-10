@@ -1,5 +1,7 @@
 import {
   FRAME_INTERVAL_METRIC,
+  GPU_FRAME_METRIC,
+  GPU_SPAN_METRIC,
   type ObsContext,
   type ObsRecord,
   type Quality,
@@ -130,10 +132,14 @@ function isThreadMetric(name: string): boolean {
 
 function isPassMetric(name: string): boolean {
   return (
-    (name.startsWith('gpu.') && name.length > 4) ||
+    (name.startsWith('gpu.') &&
+      name !== GPU_FRAME_METRIC &&
+      name !== 'gpu.tick' &&
+      name.length > 4) ||
     (name.startsWith('render.') &&
       name !== 'render.frame' &&
       name !== FRAME_INTERVAL_METRIC &&
+      name !== GPU_SPAN_METRIC &&
       name.length > 7)
   );
 }
