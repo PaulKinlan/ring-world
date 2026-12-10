@@ -447,5 +447,17 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
       );
       expect(checked.ok).toBe(false);
     }
+
+    // Explicit null strength/yawDeg must be rejected (only undefined defaults), and NaN limiter bounds must not bypass quotas.
+    expect(
+      checkSharedEditOpInput(
+        { ...baseOp, payload: { ...baseOp.payload, strength: null } },
+        SMALL_CIRC_M,
+      ).ok,
+    ).toBe(false);
+    const nanLimiter = new HourlyEditRateLimiter(Number.NaN, Number.NaN, Number.NaN);
+    expect(nanLimiter.limitFor('human')).toBeGreaterThan(0);
+    expect(nanLimiter.limitFor('agent')).toBeGreaterThan(0);
+    expect(nanLimiter.allow('guest:nan-clock', 'human', Number.NaN)).toBe(true);
   });
 });

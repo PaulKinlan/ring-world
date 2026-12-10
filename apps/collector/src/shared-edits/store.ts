@@ -28,9 +28,18 @@ export class HourlyEditRateLimiter {
     agentLimit = SHARED_EDIT_HOURLY_LIMIT_AGENT,
     maxKeys = 10_000,
   ) {
-    this.#humanLimit = Math.max(1, Math.floor(humanLimit));
-    this.#agentLimit = Math.max(1, Math.floor(agentLimit));
-    this.#maxKeys = Math.max(1, Math.floor(maxKeys));
+    this.#humanLimit =
+      typeof humanLimit === 'number' && Number.isFinite(humanLimit)
+        ? Math.max(1, Math.floor(humanLimit))
+        : SHARED_EDIT_HOURLY_LIMIT_HUMAN;
+    this.#agentLimit =
+      typeof agentLimit === 'number' && Number.isFinite(agentLimit)
+        ? Math.max(1, Math.floor(agentLimit))
+        : SHARED_EDIT_HOURLY_LIMIT_AGENT;
+    this.#maxKeys =
+      typeof maxKeys === 'number' && Number.isFinite(maxKeys)
+        ? Math.max(1, Math.floor(maxKeys))
+        : 10_000;
   }
 
   limitFor(kind: WorldAuthorKind): number {
@@ -38,8 +47,9 @@ export class HourlyEditRateLimiter {
   }
 
   allow(authorId: string, authorKind: WorldAuthorKind, nowMs: number): boolean {
+    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
     const limit = this.limitFor(authorKind);
-    const cutoff = nowMs - ONE_HOUR_MS;
+    const cutoff = safeNow - ONE_HOUR_MS;
     let list = this.#buckets.get(authorId);
     if (!list) {
       if (this.#buckets.size >= this.#maxKeys) this.#evict(cutoff);
@@ -50,15 +60,16 @@ export class HourlyEditRateLimiter {
       list.shift();
     }
     if (list.length >= limit) return false;
-    list.push(nowMs);
+    list.push(safeNow);
     return true;
   }
 
   remaining(authorId: string, authorKind: WorldAuthorKind, nowMs: number): number {
+    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
     const limit = this.limitFor(authorKind);
     const list = this.#buckets.get(authorId);
     if (!list) return limit;
-    const cutoff = nowMs - ONE_HOUR_MS;
+    const cutoff = safeNow - ONE_HOUR_MS;
     let active = 0;
     for (const ts of list) {
       if (ts > cutoff) active += 1;

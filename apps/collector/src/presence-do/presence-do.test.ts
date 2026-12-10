@@ -784,5 +784,66 @@ describe('Presence DO & Codec hardening (malformed frames, UTF-8 byte caps, boun
     const afterReload = await reloaded.getConstellations(false);
     expect(afterReload.totalHumans).toBe(1);
     expect(afterReload.sectors).toHaveLength(0);
+
+    // Invalid Request URLs return 400 JSON cleanly, and NaN byteOffset is rejected in encodePosePacket.
+    const badUrlRes = await reloaded.fetch({
+      url: 'not a url',
+      method: 'GET',
+      headers: new Headers(),
+    } as unknown as Request);
+    expect(badUrlRes.status).toBe(400);
+    expect(() =>
+      encodePosePacket(
+        {
+          version: 1,
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          entityId: 1,
+          simTick: 1,
+          sRegionM: 10,
+          uRegionM: 10,
+          h: 0,
+          yawRad: 0,
+          pitchRad: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          rs: 0,
+          ru: 0,
+        },
+        new Uint8Array(64),
+        Number.NaN,
+      ),
+    ).toThrow(RangeError);
+
+    // Transient storage.get error in RingPresenceDO does not poison #loaded permanently.
+    let failFirst = true;
+    const flakyState = createFakeDoState();
+    await flakyState.storage.put('v1:heartbeats', [
+      {
+        authorId: 'guest:recover',
+        actorKind: 'human',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+        updatedAtMs: clock,
+      },
+    ]);
+    const origGet = flakyState.storage.get.bind(flakyState.storage);
+    flakyState.storage.get = async <T>(key: string): Promise<T | undefined> => {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error('transient storage blip');
+      }
+      return origGet<T>(key);
+    };
+    const flakyPresence = new RingPresenceDO(flakyState, {
+      ringKey: 'amber-hollow',
+      now: () => clock,
+    });
+    await expect(flakyPresence.getConstellations(false)).rejects.toThrow(/transient/);
+    const recovered = await flakyPresence.getConstellations(false);
+    expect(recovered.totalHumans).toBe(1);
   });
 });

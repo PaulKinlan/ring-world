@@ -70,32 +70,40 @@ function parseBoolParam(raw: string | null): boolean {
   return v === '1' || v === 'true';
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function parseExactRallyPos(raw: unknown): ExactRallyPos | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const p = raw as Record<string, unknown>;
+  const ts0 = own(p, 'ts0');
+  const s = own(p, 's');
+  const u = own(p, 'u');
+  const h = own(p, 'h');
   if (
-    typeof p.ts0 !== 'number' ||
-    !Number.isSafeInteger(p.ts0) ||
-    p.ts0 < INT32_MIN ||
-    p.ts0 > INT32_MAX ||
-    typeof p.s !== 'number' ||
-    !Number.isFinite(p.s) ||
-    Math.abs(p.s) > 1e6 ||
-    typeof p.u !== 'number' ||
-    !Number.isFinite(p.u) ||
-    Math.abs(p.u) > 1e10 ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.h) ||
-    p.h < -20_000 ||
-    p.h > 500_000
+    typeof ts0 !== 'number' ||
+    !Number.isSafeInteger(ts0) ||
+    ts0 < INT32_MIN ||
+    ts0 > INT32_MAX ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    Math.abs(s) > 1e6 ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    Math.abs(u) > 1e10 ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h) ||
+    h < -20_000 ||
+    h > 500_000
   ) {
     return null;
   }
   return {
-    ts0: normZero(p.ts0),
-    s: normZero(p.s),
-    u: normZero(p.u),
-    h: normZero(p.h),
+    ts0: normZero(ts0),
+    s: normZero(s),
+    u: normZero(u),
+    h: normZero(h),
   };
 }
 
@@ -136,23 +144,31 @@ export class RingPresenceDO {
 
   #ringKey: string;
   #loaded = false;
+  #loadingPromise: Promise<void> | null = null;
   readonly #heartbeats = new Map<string, RingPresenceHeartbeat>();
 
   constructor(state: DoStateLike, opts: RingPresenceDoOptions = {}) {
+    const safeOpts: RingPresenceDoOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
     this.#state = state;
-    this.#ringKey = opts.ringKey ? (parseRingKey(opts.ringKey) ?? '') : '';
+    this.#ringKey = safeOpts.ringKey ? (parseRingKey(safeOpts.ringKey) ?? '') : '';
     this.#ttlMs =
-      typeof opts.ttlMs === 'number' && Number.isFinite(opts.ttlMs) && opts.ttlMs > 0
-        ? opts.ttlMs
+      typeof safeOpts.ttlMs === 'number' && Number.isFinite(safeOpts.ttlMs) && safeOpts.ttlMs > 0
+        ? safeOpts.ttlMs
         : PRESENCE_HEARTBEAT_TTL_MS;
-    this.#now = opts.now ?? (() => Date.now());
+    this.#now = safeOpts.now ?? (() => Date.now());
     // Heartbeats arrive every 30-60s; allow 6 burst + 0.2/s per author.
-    this.#limiter = opts.limiter ?? new RateLimiter(6, 0.2);
+    this.#limiter = safeOpts.limiter ?? new RateLimiter(6, 0.2);
   }
 
   async fetch(request: Request): Promise<Response> {
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return noStoreJson({ error: 'invalid url' }, 400);
+    }
     await this.#ensureLoaded();
-    const url = new URL(request.url);
     const headerRing = parseRingKey(
       request.headers.get('x-arcward-ring-key') ?? url.searchParams.get('ringKey') ?? '',
     );
@@ -285,47 +301,47 @@ export class RingPresenceDO {
       return noStoreJson({ error: 'heartbeat must be an object' }, 400);
     }
     const body = parsed as Record<string, unknown>;
-    const author = validatePresenceAuthor(body.authorId, body.actorKind);
+    const author = validatePresenceAuthor(own(body, 'authorId'), own(body, 'actorKind'));
     if (!author) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
         400,
       );
     }
-    const nowMs = this.#now();
+    const rawNow = this.#now();
+    const nowMs = Number.isFinite(rawNow) ? rawNow : Date.now();
     if (!this.#limiter.take(author.authorId, nowMs)) {
       return noStoreJson({ error: 'heartbeat rate limit exceeded' }, 429);
     }
 
-    const sectorKey = parseSectorKey(body.sectorKey);
+    const sectorKey = parseSectorKey(own(body, 'sectorKey'));
     if (!sectorKey) {
       return noStoreJson({ error: 'sectorKey must be a valid sector slug' }, 400);
     }
-    const visibility: PresenceVisibility =
-      body.visibility === undefined
-        ? 'stealth'
-        : isPresenceVisibility(body.visibility)
-          ? body.visibility
-          : 'stealth';
-    if (body.visibility !== undefined && !isPresenceVisibility(body.visibility)) {
+    const rawVisibility = own(body, 'visibility');
+    if (rawVisibility !== undefined && !isPresenceVisibility(rawVisibility)) {
       return noStoreJson({ error: 'visibility must be stealth, public, or rally' }, 400);
     }
-    if (!isPresenceActivity(body.activity)) {
+    const visibility: PresenceVisibility = rawVisibility === undefined ? 'stealth' : rawVisibility;
+    const rawActivity = own(body, 'activity');
+    if (!isPresenceActivity(rawActivity)) {
       return noStoreJson({ error: 'activity must be a closed PresenceActivity enum' }, 400);
     }
 
     // Strict privacy: exactPos is honored ONLY when visibility === 'rally'.
     let exactPos: ExactRallyPos | undefined;
-    if (visibility === 'rally' && body.exactPos !== undefined) {
-      const validPos = parseExactRallyPos(body.exactPos);
+    const rawExactPos = own(body, 'exactPos');
+    if (visibility === 'rally' && rawExactPos !== undefined) {
+      const validPos = parseExactRallyPos(rawExactPos);
       if (!validPos) {
         return noStoreJson({ error: 'exactPos must have integer ts0 and finite s, u, h' }, 400);
       }
       exactPos = validPos;
     }
 
-    if (typeof body.ringKey === 'string') {
-      const rk = parseRingKey(body.ringKey);
+    const rawRingKey = own(body, 'ringKey');
+    if (typeof rawRingKey === 'string') {
+      const rk = parseRingKey(rawRingKey);
       if (rk && !this.#ringKey) this.#ringKey = rk;
     }
 
@@ -348,7 +364,7 @@ export class RingPresenceDO {
       actorKind: author.actorKind,
       visibility,
       sectorKey,
-      activity: body.activity,
+      activity: rawActivity,
       ...(exactPos ? { exactPos } : {}),
       updatedAtMs: nowMs,
     };
@@ -395,16 +411,24 @@ export class RingPresenceDO {
 
   async #ensureLoaded(): Promise<void> {
     if (this.#loaded) return;
-    this.#loaded = true;
-    const stored = await this.#state.storage?.get<unknown[]>(STORAGE_KEY_HEARTBEATS);
-    if (Array.isArray(stored)) {
-      for (const rawHb of stored) {
-        const clean = sanitizeStoredHeartbeat(rawHb);
-        if (clean) {
-          this.#heartbeats.set(clean.authorId, clean);
+    if (!this.#loadingPromise) {
+      this.#loadingPromise = (async () => {
+        const stored = await this.#state.storage?.get<unknown[]>(STORAGE_KEY_HEARTBEATS);
+        if (Array.isArray(stored)) {
+          for (const rawHb of stored) {
+            const clean = sanitizeStoredHeartbeat(rawHb);
+            if (clean) {
+              this.#heartbeats.set(clean.authorId, clean);
+            }
+          }
         }
-      }
+        this.#loaded = true;
+      })().catch((err) => {
+        this.#loadingPromise = null;
+        throw err;
+      });
     }
+    await this.#loadingPromise;
   }
 
   async #persist(): Promise<void> {

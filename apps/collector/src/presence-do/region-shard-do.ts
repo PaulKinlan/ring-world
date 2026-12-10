@@ -207,9 +207,11 @@ export class RegionShardDO {
   #alarmArmed = false;
 
   constructor(state: DoStateLike, opts: RegionShardDoOptions = {}) {
+    const safeOpts: RegionShardDoOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
     this.#state = state;
-    this.#now = opts.now ?? (() => Date.now());
-    if (opts.createSocketPair) this.#createSocketPair = opts.createSocketPair;
+    this.#now = safeOpts.now ?? (() => Date.now());
+    if (safeOpts.createSocketPair) this.#createSocketPair = safeOpts.createSocketPair;
     const blockConcurrency = (this.#state as OptionalBlockConcurrencyState).blockConcurrencyWhile;
     if (typeof blockConcurrency === 'function') {
       void blockConcurrency.call(this.#state, () => this.#ensureHydrated());
@@ -336,8 +338,13 @@ export class RegionShardDO {
    * For Node unit tests without `WebSocketPair`, inject `opts.createSocketPair` or use `attachSocket()`.
    */
   async fetch(request: Request): Promise<Response> {
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return noStoreJson({ error: 'invalid url' }, 400);
+    }
     await this.#ensureHydrated();
-    const url = new URL(request.url);
     if (url.pathname === '/status') {
       if (request.method !== 'GET') return noStoreMethodNotAllowed('GET');
       const status = this.getStatus();
@@ -357,7 +364,7 @@ export class RegionShardDO {
       return res;
     }
 
-    const upgrade = (request.headers.get('upgrade') ?? '').toLowerCase();
+    const upgrade = (request.headers.get('upgrade') ?? '').trim().toLowerCase();
     if (upgrade !== 'websocket') {
       return noStoreJson({ error: 'expected WebSocket upgrade or /status' }, 426);
     }

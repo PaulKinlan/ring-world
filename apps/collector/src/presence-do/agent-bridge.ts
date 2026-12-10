@@ -98,6 +98,10 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function wrapYawRad(rad: number): number {
   const twoPi = Math.PI * 2;
   let w = floorMod(rad + Math.PI, twoPi) - Math.PI;
@@ -170,54 +174,58 @@ export function validateHeadlessAgentPoseInput(raw: unknown): Check<ValidatedHea
   if (!isObj(raw)) return { ok: false, error: 'agent pose must be a JSON object' };
 
   // Explicitly reject actorKind spoofing if caller attempts to pass 'human'.
-  if (raw.actorKind !== undefined && raw.actorKind !== 'agent') {
+  const rawActorKind = own(raw, 'actorKind');
+  if (rawActorKind !== undefined && rawActorKind !== 'agent') {
     return { ok: false, error: 'headless agent pose requires actorKind "agent"' };
   }
-  const author = validatePresenceAuthor(raw.authorId, 'agent');
+  const author = validatePresenceAuthor(own(raw, 'authorId'), 'agent');
   if (!author) {
     return { ok: false, error: 'authorId must match agent:<provider>:<slug>' };
   }
 
-  const form = raw.form;
+  const form = own(raw, 'form');
   if (typeof form !== 'string' || !FORM_SET.has(form)) {
     return { ok: false, error: 'form must be "explorer", "flycycle", or "ship"' };
   }
 
   let modeOverride: PoseMode | undefined;
-  if (raw.mode !== undefined) {
-    if (typeof raw.mode !== 'string' || !MODE_SET.has(raw.mode)) {
+  const rawMode = own(raw, 'mode');
+  if (rawMode !== undefined) {
+    if (typeof rawMode !== 'string' || !MODE_SET.has(rawMode)) {
       return { ok: false, error: 'invalid pose mode' };
     }
-    modeOverride = raw.mode as PoseMode;
+    modeOverride = rawMode as PoseMode;
   }
 
   let emote: PoseEmote = 'none';
-  if (raw.emote !== undefined) {
-    if (typeof raw.emote !== 'string' || !EMOTE_SET.has(raw.emote)) {
+  const rawEmote = own(raw, 'emote');
+  if (rawEmote !== undefined) {
+    if (typeof rawEmote !== 'string' || !EMOTE_SET.has(rawEmote)) {
       return { ok: false, error: 'invalid pose emote' };
     }
-    emote = raw.emote as PoseEmote;
+    emote = rawEmote as PoseEmote;
   }
 
   let simTick: number | null = null;
-  if (raw.simTick !== undefined) {
+  const rawSimTick = own(raw, 'simTick');
+  if (rawSimTick !== undefined) {
     if (
-      typeof raw.simTick !== 'number' ||
-      !Number.isSafeInteger(raw.simTick) ||
-      raw.simTick < 0 ||
-      raw.simTick > 0xffffffff
+      typeof rawSimTick !== 'number' ||
+      !Number.isSafeInteger(rawSimTick) ||
+      rawSimTick < 0 ||
+      rawSimTick > 0xffffffff
     ) {
       return { ok: false, error: 'simTick must be an unsigned 32-bit integer' };
     }
-    simTick = raw.simTick;
+    simTick = rawSimTick;
   }
 
-  const rawPos = raw.pos;
+  const rawPos = own(raw, 'pos');
   if (!isObj(rawPos)) return { ok: false, error: 'pos must be an object' };
-  const ts0 = rawPos.ts0;
-  const s = rawPos.s;
-  const u = rawPos.u;
-  const h = rawPos.h;
+  const ts0 = own(rawPos, 'ts0');
+  const s = own(rawPos, 's');
+  const u = own(rawPos, 'u');
+  const h = own(rawPos, 'h');
   if (
     typeof ts0 !== 'number' ||
     !isSignedInt32(ts0) ||
@@ -234,8 +242,8 @@ export function validateHeadlessAgentPoseInput(raw: unknown): Check<ValidatedHea
     return { ok: false, error: 'pos.h out of valid range [-20000, 500000]' };
   }
 
-  const yawRad = raw.yawRad;
-  const pitchRad = raw.pitchRad;
+  const yawRad = own(raw, 'yawRad');
+  const pitchRad = own(raw, 'pitchRad');
   if (typeof yawRad !== 'number' || !Number.isFinite(yawRad)) {
     return { ok: false, error: 'yawRad must be a finite number' };
   }
@@ -243,9 +251,12 @@ export function validateHeadlessAgentPoseInput(raw: unknown): Check<ValidatedHea
     return { ok: false, error: 'pitchRad must be a finite number' };
   }
 
-  const velS = raw.velS ?? 0;
-  const velU = raw.velU ?? 0;
-  const velH = raw.velH ?? 0;
+  const rawVelS = own(raw, 'velS');
+  const rawVelU = own(raw, 'velU');
+  const rawVelH = own(raw, 'velH');
+  const velS = rawVelS === undefined ? 0 : rawVelS;
+  const velU = rawVelU === undefined ? 0 : rawVelU;
+  const velH = rawVelH === undefined ? 0 : rawVelH;
   if (
     typeof velS !== 'number' ||
     !Number.isFinite(velS) ||
@@ -258,20 +269,21 @@ export function validateHeadlessAgentPoseInput(raw: unknown): Check<ValidatedHea
   }
 
   let circumferenceM = DEFAULT_CIRCUMFERENCE_M;
-  if (raw.circumferenceM !== undefined) {
+  const rawCircumference = own(raw, 'circumferenceM');
+  if (rawCircumference !== undefined) {
     if (
-      typeof raw.circumferenceM !== 'number' ||
-      !Number.isFinite(raw.circumferenceM) ||
-      raw.circumferenceM < 1 ||
-      raw.circumferenceM > FLOAT32_MAX ||
-      Math.round(raw.circumferenceM / PRESENCE_REGION_EDGE_M) > INT32_MAX
+      typeof rawCircumference !== 'number' ||
+      !Number.isFinite(rawCircumference) ||
+      rawCircumference < 1 ||
+      rawCircumference > FLOAT32_MAX ||
+      Math.round(rawCircumference / PRESENCE_REGION_EDGE_M) > INT32_MAX
     ) {
       return {
         ok: false,
         error: 'circumferenceM must be a finite number in [1, 2048 * INT32_MAX]',
       };
     }
-    circumferenceM = raw.circumferenceM;
+    circumferenceM = rawCircumference;
   }
 
   const region = ringPosToShardRegion({ ts0, s, u, h }, circumferenceM);

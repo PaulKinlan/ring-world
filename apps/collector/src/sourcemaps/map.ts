@@ -46,23 +46,28 @@ export function parseSourceMap(json: string): ParsedSourceMap | null {
   } catch {
     return null;
   }
-  if (typeof raw !== 'object' || raw === null) return null;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  if (obj.version !== 3) return null;
-  if (!Array.isArray(obj.sources) || typeof obj.mappings !== 'string') return null;
+  const version = Object.hasOwn(obj, 'version') ? obj.version : undefined;
+  const rawSources = Object.hasOwn(obj, 'sources') ? obj.sources : undefined;
+  const rawMappings = Object.hasOwn(obj, 'mappings') ? obj.mappings : undefined;
+  if (version !== 3) return null;
+  if (!Array.isArray(rawSources) || typeof rawMappings !== 'string') return null;
 
-  const sourceRoot = typeof obj.sourceRoot === 'string' ? obj.sourceRoot : '';
-  const sources = obj.sources.map((s) =>
+  const rawSourceRoot = Object.hasOwn(obj, 'sourceRoot') ? obj.sourceRoot : undefined;
+  const sourceRoot = typeof rawSourceRoot === 'string' ? rawSourceRoot : '';
+  const sources = rawSources.map((s) =>
     typeof s === 'string' ? normaliseSourcePath(s, sourceRoot) : '<unknown>',
   );
-  const names = Array.isArray(obj.names)
-    ? obj.names.map((n) => (typeof n === 'string' ? n : ''))
+  const rawNames = Object.hasOwn(obj, 'names') ? obj.names : undefined;
+  const names = Array.isArray(rawNames)
+    ? rawNames.map((n) => (typeof n === 'string' ? n : ''))
     : [];
 
   return {
     sources,
     names,
-    lines: decodeMappings(obj.mappings),
+    lines: decodeMappings(rawMappings),
   };
 }
 

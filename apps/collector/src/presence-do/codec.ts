@@ -88,6 +88,9 @@ function isSafeF32(n: number): boolean {
 
 /** Encodes a validated `PosePacket` into an exact 44-byte little-endian `Uint8Array`. */
 export function encodePosePacket(pkt: PosePacket, target?: Uint8Array, byteOffset = 0): Uint8Array {
+  if (typeof pkt !== 'object' || pkt === null || Array.isArray(pkt)) {
+    throw new RangeError('PosePacket must be an object');
+  }
   if (
     pkt.version !== POSE_PACKET_VERSION ||
     !Number.isSafeInteger(pkt.entityId) ||
@@ -121,7 +124,12 @@ export function encodePosePacket(pkt: PosePacket, target?: Uint8Array, byteOffse
     throw new RangeError('invalid PosePacket actorKind, mode, or emote');
   }
   const out = target ?? new Uint8Array(POSE_PACKET_BYTES);
-  if (byteOffset < 0 || byteOffset + POSE_PACKET_BYTES > out.byteLength) {
+  if (
+    typeof byteOffset !== 'number' ||
+    !Number.isInteger(byteOffset) ||
+    byteOffset < 0 ||
+    byteOffset + POSE_PACKET_BYTES > out.byteLength
+  ) {
     throw new RangeError('target buffer too small for 44-byte pose packet');
   }
   const dv = new DataView(out.buffer, out.byteOffset + byteOffset, POSE_PACKET_BYTES);
@@ -292,8 +300,10 @@ export function selectInterestTiers(
   peers: readonly InterestPeerCandidate[],
   hideAgents: boolean,
 ): Map<number, InterestSelection> {
-  const filtered = hideAgents ? peers.filter((p) => p.actorKind !== 'agent') : [...peers];
-  filtered.sort((a, b) => a.distM - b.distM || a.entityId - b.entityId);
+  if (!Array.isArray(peers)) return new Map();
+  const filtered = hideAgents ? peers.filter((p) => p && p.actorKind !== 'agent') : [...peers];
+  const safeDist = (d: number): number => (Number.isFinite(d) ? d : Number.POSITIVE_INFINITY);
+  filtered.sort((a, b) => safeDist(a.distM) - safeDist(b.distM) || a.entityId - b.entityId);
   const out = new Map<number, InterestSelection>();
   for (let i = 0; i < filtered.length; i++) {
     const peer = filtered[i];

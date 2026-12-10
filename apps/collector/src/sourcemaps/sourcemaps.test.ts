@@ -729,5 +729,22 @@ describe('collector obs ingest wiring and deploy map relocation', () => {
     const nullStackRes = await resolveStack(null as unknown as string, throwingStore, null);
     expect(nullStackRes.resolved).toBe('');
     expect(nullStackRes.frames).toEqual([]);
+
+    // Control chars (raw or percent-encoded), array JSON maps, and non-HTTP origins must be rejected.
+    expect(privateMapPath('/assets/main\r\n.js')).toBeNull();
+    expect(privateMapPath('/assets/main%0a.js')).toBeNull();
+    expect(parseSourceMap('[]')).toBeNull();
+    let fetchedNonHttp = 0;
+    const fileOriginStore = createAssetsMapStore(
+      {
+        async fetch() {
+          fetchedNonHttp++;
+          return new Response('{}');
+        },
+      },
+      'file:///etc',
+    );
+    expect(await fileOriginStore.get('/assets/main.js')).toBeNull();
+    expect(fetchedNonHttp).toBe(0);
   });
 });
