@@ -33,5 +33,13 @@
   - `aurora-choir.test.ts` (incl. `F32Proxy` `0` `Float32Array` allocs): **`0.0088–0.0134 ms` per 128-frame block**
 - `pnpm check --browser=none`: **PASS in `17 s`** (`17/17` repo checks incl. `wasm-budget`, `exports`, `perf-now`, `test-hygiene`, `pr-quality-guards`; `@arcward/audio:lint` `441` files clean; `@arcward/audio:typecheck` clean; `@arcward/audio:test:node` **`92/92` files / `535/535` tests**; `@arcward/web:typecheck` clean; `@arcward/web:test:node` **`265/265` files / `1,510/1,510` tests**; `@arcward/web:build` PASS); **`0` `#8544` IP / hygiene hits**.
 
-### Full `pnpm check` (`[gpu-lock]` pending)
-- Pending `[gpu-lock]` turn for `origin/main` merge + full `pnpm install --frozen-lockfile --prefer-offline && pnpm check`.
+### Full `pnpm check` (`[gpu-lock]`, merged `origin/main` `4b7c78e90`)
+- A first attempt on `423b8aa39` (merged `origin/main` `ae7d4e2e2`) failed only in `@arcward/web:test:node`, from an `EnvironmentTeardownError` race in `apps/web/src/flags/core-graduation-w6.test.ts`. That file is outside this task. I fixed it separately (`#4723` / PR `#4725`, `docs/log/2026-12-10-fix-4723-core-graduation-w6-teardown.md`) and it merged before this re-run.
+- `build.ts --check`: OK (`2,611 B <= 4,096 B`), and `0` lines changed in `packages/audio/src/aurora-choir/` since Part-1 PASS `c4c078e2e`.
+- **`pnpm check passed on e533423d4 in 38 s`**:
+  - `17/17` repo checks (`2.9 s`).
+  - `7/7` affected tasks (`24.8 s`):
+    - `@arcward/audio:test:node`: **`95/95` files / `550/550` tests**.
+    - `@arcward/web:test:node`: **`268/268` files / `1,527/1,527` tests**.
+    - `@arcward/web:build`: PASS.
+  - Uncached `@arcward/audio:test:browser`: **`14/14` files / `32/32` tests** in `8.4 s`.
