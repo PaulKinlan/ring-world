@@ -14,12 +14,6 @@ import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
 import { copyPos, DEFAULT_FOV_RAD, setMode, teleport } from '../core/world.ts';
 import { isCraftControllingView, isGliderControllingView } from '../craft/control.ts';
-import {
-  CYLINDER_G0_MPS2,
-  coriolisAcceleration,
-  effectiveGravityAt,
-  isClosedCylinderPhysics,
-} from '../cylinder-physics/physics.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
 import { dryWaterState, getWaterState, sharedRingContext } from '../water/state.ts';
 import {
@@ -68,7 +62,6 @@ interface PlayerRuntime {
   /** Opt-in brisk exploration & feel state (`?flags=traversal-feel`). */
   feel: TraversalFeelRuntime;
   /** Accumulated airborne spinward Coriolis velocity inside closed O'Neill cylinders, m/s. */
-  coriolisDriftS: number;
 }
 
 const runtimes = new WeakMap<World, PlayerRuntime>();
@@ -128,7 +121,6 @@ function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
       lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
       hasLastEye: false,
       feel: createTraversalFeelRuntime(),
-      coriolisDriftS: 0,
     };
     runtimes.set(world, rt);
   }
@@ -196,7 +188,6 @@ export function setPlayerGround(world: World, ground: Ground | null): void {
       lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
       hasLastEye: false,
       feel: createTraversalFeelRuntime(),
-      coriolisDriftS: 0,
     });
     return;
   }
@@ -386,7 +377,6 @@ export const system: System = {
         rt.capsule.velU = 0;
         rt.capsule.velH = 0;
         rt.capsule.grounded = false;
-        rt.coriolisDriftS = 0;
         resetTraversalFeelMotion(rt.feel);
         if (isTraversalFeelEnabled(world) && world.path) {
           view.fovRad = DEFAULT_FOV_RAD;
@@ -429,7 +419,6 @@ export const system: System = {
       const footH = liftedOutOfGround ? groundH : Number.isFinite(rawFootH) ? rawFootH : 0;
       const onSurface = finiteGround && Math.abs(footH - groundH) <= 0.05;
       resetCapsule(rt.capsule, { ts0: safeTs0, s: safeS, u: safeU, h: footH }, C, onSurface);
-      rt.coriolisDriftS = 0;
       resetTraversalFeelMotion(rt.feel);
       rt.feel.wasGrounded = onSurface;
       if (feelEnabled && (ringChanged || (teleported && !modeEntered))) {
@@ -480,13 +469,9 @@ export const system: System = {
     const gravityG =
       Number.isFinite(world.spin.gravityG) && world.spin.gravityG >= 0 ? world.spin.gravityG : 1;
     let spinFrame: SpinFrame | undefined;
-    // The rotating frame is applied only once the player has changed the spin: at the ring's own
-    // spin the existing ring and cylinder physics already hold, so this keeps that behaviour exact.
-    if (
-      world.spin.spinMps !== world.spin.nominalSpinMps &&
-      Number.isFinite(ring.radiusM) &&
-      ring.radiusM > 0
-    ) {
+    // Every ring and cylinder is a rotating frame: Coriolis deflection and the spinward weight
+    // shift emerge from integrating it, with no per-ring-type rule and no tuning constant.
+    if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
       scratchSpin.radiusM = ring.radiusM;
       scratchSpin.omegaRadS =
         Number.isFinite(world.spin.omegaRadS) && world.spin.omegaRadS >= 0
@@ -541,45 +526,13 @@ export const system: System = {
         // Coyote-time ledge jump: briefly mark grounded so `stepCapsule` performs its exact launch.
         rt.capsule.grounded = true;
       }
-      let stepGravityG = gravityG * feelGravityMult;
-      let stepMoveS = wm.moveS;
-      if (spinFrame === undefined && isClosedCylinderPhysics(ring)) {
-        // Closed O'Neill cylinder interior physics (#2219), replaced by the exact rotating frame
-        // in `stepCapsule` once the spin is changed: altitude-tapered gravity toward 0g at
-        // the central axis + comfort-scaled Coriolis deflection (spinwardSpeedMps = 0 to avoid
-        // double-counting coriolisAcceleration().ah). Strictly skipped on open rings.
-        const footH = rt.capsule.origin.h + rt.capsule.localH;
-        const baseDownMps2 = effectiveGravityAt(ring, footH, 0) * feelGravityMult;
-        if (!rt.capsule.grounded || effectiveJumpPressed) {
-          const velS = rt.capsule.grounded ? wm.moveS : rt.capsule.velS;
-          const velH =
-            rt.capsule.grounded && effectiveJumpPressed ? jumpVelocityMps : rt.capsule.velH;
-          const cor = coriolisAcceleration(ring, {
-            vs: velS,
-            vu: rt.capsule.velU,
-            vh: velH,
-          });
-          if (!rt.capsule.grounded) {
-            rt.coriolisDriftS = Math.max(-25, Math.min(25, rt.coriolisDriftS + cor.as * dtS));
-            stepMoveS = wm.moveS + rt.coriolisDriftS;
-          } else {
-            rt.coriolisDriftS = 0;
-          }
-          const netDownMps2 = Math.max(0, baseDownMps2 - cor.ah);
-          stepGravityG = Math.max(1e-4, netDownMps2 / CYLINDER_G0_MPS2);
-        } else {
-          rt.coriolisDriftS = 0;
-          stepGravityG = Math.max(1e-4, baseDownMps2 / CYLINDER_G0_MPS2);
-        }
-      } else {
-        rt.coriolisDriftS = 0;
-      }
+      const stepGravityG = gravityG * feelGravityMult;
       stepCapsule(
         rt.capsule,
         ground,
         C,
         stepGravityG,
-        stepMoveS,
+        wm.moveS,
         wm.moveU,
         effectiveJumpPressed,
         dtS,
@@ -587,14 +540,11 @@ export const system: System = {
         feelStepHeightM,
         spinFrame,
       );
-      if (rt.capsule.grounded) rt.coriolisDriftS = 0;
       if (spinFrame !== undefined) keepClearOfSpinAxis(rt.capsule, ring.radiusM, C);
       if (feelEnabled && wasGroundedBeforeStep && rt.capsule.grounded && !effectiveJumpPressed) {
         const footHAfterStep = rt.capsule.origin.h + rt.capsule.localH;
         applyTraversalStepSmoothing(rt.feel, footHAfterStep - footHBeforeStep, reducedMotion);
       }
-    } else {
-      rt.coriolisDriftS = 0;
     }
 
     if (feelEnabled) {

@@ -3,12 +3,7 @@
 import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import { wrapPos } from '../core/pos.ts';
-import {
-  CYLINDER_G0_MPS2,
-  coriolisAcceleration,
-  effectiveGravityAt,
-  isClosedCylinderPhysics,
-} from '../cylinder-physics/physics.ts';
+import { isClosedCylinderPhysics } from '../cylinder-physics/physics.ts';
 import {
   CAPSULE_HEIGHT_M,
   CAPSULE_RADIUS_M,
@@ -374,25 +369,15 @@ function updateTelemetry(
     state.grounded = state.altAglM <= minClearanceM + 0.05 && Math.abs(state.velH) < 0.5;
   }
   state.airDensity = airDensityAt(ring, state.pos.h);
-  if (state.tier === 'suit' && isClosedCylinderPhysics(ring)) {
-    const baseDownMps2 = effectiveGravityAt(ring, state.pos.h, 0);
-    const cor = coriolisAcceleration(ring, {
-      vs: state.velS,
-      vu: state.velU,
-      vh: state.velH,
-    });
-    state.effectiveG = Math.max(0, (baseDownMps2 - cor.ah) / CYLINDER_G0_MPS2);
-  } else {
-    const rot = rotatingFrameAccel(
-      ring.radiusM,
-      omega,
-      state.pos.h,
-      state.velS,
-      state.velH,
-      scratchRot,
-    );
-    state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
-  }
+  const rot = rotatingFrameAccel(
+    ring.radiusM,
+    omega,
+    state.pos.h,
+    state.velS,
+    state.velH,
+    scratchRot,
+  );
+  state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
 }
 
 function sanitiseState(state: CraftState, circumferenceM: number): void {
@@ -497,24 +482,9 @@ export function stepCraftTs(
     }
 
     if (!state.grounded) {
-      let aS: number;
-      let aH: number;
-      if (isClosedCylinderPhysics(ring)) {
-        // Closed O'Neill cylinder suit arc (#2219): smooth altitude-tapered gravity toward 0g
-        // at the central axis (singularity-free) + comfort-scaled Coriolis deflection.
-        const baseDownMps2 = effectiveGravityAt(ring, state.pos.h, 0);
-        const cor = coriolisAcceleration(ring, {
-          vs: state.velS,
-          vu: state.velU,
-          vh: state.velH,
-        });
-        aS = cor.as;
-        aH = -baseDownMps2 + cor.ah;
-      } else {
-        const rot = rotatingFrameAccel(R, omega, state.pos.h, state.velS, state.velH, scratchRot);
-        aS = rot.aS;
-        aH = rot.aH;
-      }
+      const rot = rotatingFrameAccel(R, omega, state.pos.h, state.velS, state.velH, scratchRot);
+      const aS = rot.aS;
+      const aH = rot.aH;
       const nextVelS = clampVel(state.velS + aS * dtS);
       const nextVelH = clampVel(state.velH + aH * dtS);
       const avgVelS = 0.5 * (state.velS + nextVelS);

@@ -66,10 +66,13 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
     const { spec } = ringSpecFromName('amber-hollow', presets.small);
     const ground = createFlatGround(spec.circumferenceM, 0);
 
-    // 1. Open ring walk jump: strictly zero Coriolis spinward drift and standard 1g apex (~1.0 m).
+    // 1. Open ring walk jump: standard 1g apex (~1.0 m). The ring spins too, so the jump still
+    // drifts spinward by the Coriolis effect (about omega * g * T^3 / 3 for a vertical jump), but
+    // at this radius that is a fraction of a millimetre: far below anything a player can see.
     const openJump = runWalkJumpArc(spec, 0, 90);
     expect(openJump.maxRiseM).toBeCloseTo(1.0, 1);
-    expect(openJump.deltaSM).toBe(0);
+    expect(openJump.deltaSM).toBeGreaterThan(0);
+    expect(openJump.deltaSM).toBeLessThan(1e-3);
 
     // 2. Open ring glider at 100 m keeps standard ~1g effectiveG.
     const glider = createGliderState({ ts0: 10, s: 0, u: 0, h: 100 }, spec.circumferenceM);
@@ -107,7 +110,7 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
     expect(midJump.maxRiseM).toBeGreaterThan(floorJump.maxRiseM * 1.8);
     expect(midJump.maxRiseM).toBeLessThan(floorJump.maxRiseM * 2.2);
 
-    // Rising inside a spinning cylinder drifts spinward (+s) via comfort-scaled Coriolis.
+    // Rising inside a spinning cylinder drifts spinward (+s) by the full Coriolis effect.
     expect(floorJump.deltaSM).toBeGreaterThan(0.01);
     expect(midJump.deltaSM).toBeGreaterThan(floorJump.deltaSM);
 
@@ -163,7 +166,7 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
     expect(axisSuit.effectiveG).toBeLessThan(0.12);
     expect(lowSuit.effectiveG).toBeGreaterThan(0.9);
     expect(axisSuit.velH).toBeGreaterThan(lowSuit.velH + 3.5);
-    // Rising suit arc curves gently spinward (+s) via comfort-scaled Coriolis without blowing up.
+    // Rising suit arc curves spinward (+s) via the full Coriolis effect without blowing up.
     expect(axisSuit.velS).toBeGreaterThan(0.05);
     expect(axisSuit.velS).toBeLessThan(2.0);
   });
