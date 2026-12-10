@@ -1,6 +1,6 @@
 // Lazy runtime for `?flags=flight-trials` (Refs #736, #1844): manages Flycycle/Ship
 // time-trial courses, live split timing on `app.onView`, PB persistence, and Alt+Shift+T HUD.
-import { PROTOCOL_VERSION } from '@arcward/core';
+import { PROTOCOL_VERSION, type RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
@@ -84,8 +84,21 @@ function emitObsEvent(payload: Record<string, string | number | boolean>): void 
 
 function isEditableTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    type?: string;
+    getAttribute?: (name: string) => string | null;
+  };
   if (el.isContentEditable) return true;
+  if (typeof el.getAttribute === 'function') {
+    try {
+      const role = el.getAttribute('role')?.trim().toLowerCase();
+      if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+    } catch {
+      // Tolerate stub targets.
+    }
+  }
   const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
@@ -95,32 +108,18 @@ function isEditableTarget(target: EventTarget | null | undefined): boolean {
   return false;
 }
 
-/**
- * Guards collision-free `Alt+Shift+T` against IME `isComposing`/`keyCode === 229`,
- * Shadow DOM `composedPath()[0]`, `<dialog open>`, `[aria-modal="true"]:not([hidden])`,
- * `.aw-ui.aw-clean`, and `.aw-clean` (#5106), safely falling through if `querySelector` throws.
- */
-export function shouldIgnoreFlightTrialHotkey(
-  e: KeyboardEvent | null | undefined,
-  doc: Document | null | undefined,
-): boolean {
-  if (!e || !doc) return true;
-  const keyCode = (e as { keyCode?: number }).keyCode;
-  if (e.defaultPrevented || e.repeat || e.isComposing || keyCode === 229) return true;
-  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
-  if (e.code !== FLIGHT_TRIALS_TOGGLE_KEY) return true;
-  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return true;
-  if (typeof e.composedPath === 'function') {
-    try {
-      const path = e.composedPath();
-      if (Array.isArray(path) && path.length > 0 && isEditableTarget(path[0])) {
-        return true;
-      }
-    } catch {
-      // Ignore synthetic events with throwing composedPath.
+function isFlightTrialsCleanOrModalActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (
+      doc.documentElement?.classList?.contains('aw-clean') ||
+      doc.body?.classList?.contains('aw-clean')
+    ) {
+      return true;
     }
+  } catch {
+    // Ignore stub classList errors.
   }
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector === 'function') {
     try {
       if (
@@ -135,6 +134,57 @@ export function shouldIgnoreFlightTrialHotkey(
     }
   }
   return false;
+}
+
+function isEditableEvent(e: KeyboardEvent, doc: Document | null | undefined): boolean {
+  if (isEditableTarget(e.target) || isEditableTarget(doc?.activeElement)) return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path) && path.length > 0 && isEditableTarget(path[0])) {
+        return true;
+      }
+    } catch {
+      // Ignore synthetic events with throwing composedPath.
+    }
+  }
+  return false;
+}
+
+/**
+ * Guards collision-free `Alt+Shift+T` against IME `isComposing`/`keyCode === 229`,
+ * Shadow DOM `composedPath()[0]`, ARIA editable roles, `<dialog open>`,
+ * `[aria-modal="true"]:not([hidden])`, `html.aw-clean`, `body.aw-clean`, and `.aw-ui.aw-clean`.
+ */
+export function shouldIgnoreFlightTrialHotkey(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || !doc) return true;
+  const keyCode = (e as { keyCode?: number }).keyCode;
+  if (e.defaultPrevented || e.repeat || e.isComposing || keyCode === 229) return true;
+  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
+  if (e.code !== FLIGHT_TRIALS_TOGGLE_KEY) return true;
+  if (isEditableEvent(e, doc)) return true;
+  return isFlightTrialsCleanOrModalActive(doc);
+}
+
+/**
+ * Guards `Escape` closing the Flight Trials drawer against IME, modifiers, editable inputs,
+ * Clean View, and open foreign modal dialogs.
+ */
+export function shouldCloseFlightTrialsOnEscape(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e) return false;
+  const keyCode = (e as { keyCode?: number }).keyCode;
+  if (e.defaultPrevented || e.repeat || e.isComposing || keyCode === 229) return false;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  if (e.code !== 'Escape') return false;
+  if (isEditableEvent(e, doc)) return false;
+  if (isFlightTrialsCleanOrModalActive(doc)) return false;
+  return true;
 }
 
 /** Attaches the Ringworld Flycycle & Ship Time-Trial Course Manager to the running App. */
@@ -155,7 +205,12 @@ export function attachFlightTrials(
   const pbs = loadTrialRecords(storage);
 
   const readTelemetry = (): GateTelemetry => {
-    const view = app.readCurrentView?.() ?? app.readLiveView?.();
+    let view: { pos?: RingPos } | null | undefined;
+    try {
+      view = app.readCurrentView?.() ?? app.readLiveView?.();
+    } catch {
+      view = undefined;
+    }
     const targetGate = gates[run.nextGateIndex] ?? gates[0];
     if (!targetGate) {
       return {
@@ -298,12 +353,16 @@ export function attachFlightTrials(
     gates = resolveCourseGates(course, app.spec);
     const startGate = gates[0];
     if (teleportToStart && startGate && app.sim) {
-      app.sim.send({
-        v: PROTOCOL_VERSION,
-        type: 'teleport',
-        pos: startGate.pos,
-        look: [0, -0.05],
-      });
+      try {
+        app.sim.send({
+          v: PROTOCOL_VERSION,
+          type: 'teleport',
+          pos: startGate.pos,
+          look: [0, -0.05],
+        });
+      } catch {
+        // Isolate transport/sim errors on teleport.
+      }
     }
     run = createTrialRunState(course.id, nowS());
     emitObsEvent({ action: 'start', courseId: course.id });
@@ -338,16 +397,7 @@ export function attachFlightTrials(
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (
-      open &&
-      !e.defaultPrevented &&
-      !e.repeat &&
-      !e.isComposing &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      !e.altKey &&
-      e.code === 'Escape'
-    ) {
+    if (open && shouldCloseFlightTrialsOnEscape(e, doc)) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       setOpen(false);
       return;
@@ -358,10 +408,24 @@ export function attachFlightTrials(
     setOpen(!open);
   };
 
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (doc?.hidden) {
+      cancelLoop();
+    } else if (open || run.active) {
+      scheduleLoop();
+    }
+  };
+
   win?.addEventListener('keydown', onKeyDown as EventListener);
+  doc?.addEventListener?.('visibilitychange', onVisibilityChange as EventListener);
   const unsubscribeRing = app.onRingChange?.(() => {
     if (stopped) return;
     gates = resolveCourseGates(course, app.spec);
+    if (run.active) {
+      run = createTrialRunState(course.id);
+      if (!open) cancelLoop();
+    }
     syncUi();
   });
 
@@ -390,10 +454,31 @@ export function attachFlightTrials(
     stop() {
       if (stopped) return;
       stopped = true;
-      cancelLoop();
-      win?.removeEventListener('keydown', onKeyDown as EventListener);
-      unsubscribeRing?.();
-      ui?.dispose();
+      try {
+        cancelLoop();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        win?.removeEventListener('keydown', onKeyDown as EventListener);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        doc?.removeEventListener?.('visibilitychange', onVisibilityChange as EventListener);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        unsubscribeRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        ui?.dispose();
+      } catch {
+        // Ignore teardown errors.
+      }
       ui = undefined;
     },
   };

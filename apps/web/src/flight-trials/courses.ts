@@ -1,10 +1,12 @@
 // Deterministic Ringworld Flycycle & Ship Time-Trial Courses (`?flags=flight-trials`, Refs #736, #1844).
 // Uses `@arcward/core` + `@arcward/detmath` ONLY: 0 banned `Math.*`/`Date`/`**`, NaN/-0 safe.
-import { deltaPosS, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { datan2, dhypot, floorMod } from '@arcward/detmath';
 
 export const FLIGHT_TRIALS_FLAG = 'flight-trials';
 export const FLIGHT_TRIALS_TOGGLE_KEY = 'KeyT';
+/** Maximum O'Neill Option B land+window strip pairs supported by flight-trial course placement. */
+export const MAX_FLIGHT_TRIALS_OPTION_B_PAIRS = 12;
 
 const DEG_PER_RAD = 180 / Math.PI;
 
@@ -133,7 +135,110 @@ export function defaultCourseForRing(spec: RingSpec | null | undefined): FlightC
   return first;
 }
 
-/** Resolves curated normalized gate coordinates safely onto `spec` (`0` NaN/-0). */
+/**
+ * Resolves the number of alternating O'Neill Option B land+window strip pairs (`0` for open rings
+ * or Option A `bands < 2`, `3` for defaulted/non-finite `oneill-banded-v1`, capped at `12`).
+ */
+export function resolveFlightTrialsOptionBPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const hasExplicit = typeof spec.bands === 'number' && Number.isFinite(spec.bands);
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  const rawBands = hasExplicit
+    ? Math.floor(spec.bands as number)
+    : gen === 'oneill-banded-v1'
+      ? 6
+      : 1;
+  if (rawBands < 2) return 0;
+  const pairs = rawBands % 2 === 0 ? rawBands / 2 : rawBands;
+  return Math.min(MAX_FLIGHT_TRIALS_OPTION_B_PAIRS, Math.max(1, pairs));
+}
+
+/** True when normalized circumferential fraction `sFrac` lies inside an Option B glass window bay. */
+export function isFlightTrialsSFracOnOptionBWindow(
+  sFrac: number,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): boolean {
+  const pairs = resolveFlightTrialsOptionBPairs(spec);
+  if (pairs <= 0 || !Number.isFinite(sFrac)) return false;
+  const stripCount = pairs * 2;
+  const norm = floorMod(sFrac, 1);
+  const idx = floorMod(Math.floor(norm * stripCount), stripCount);
+  return idx % 2 === 1;
+}
+
+/**
+ * Snaps normalized `sFrac` cleanly onto the nearest solid Option B land strip (with a 15% strip
+ * inset from glass mullions) when `spec` is an O'Neill Option B cylinder; passes through unchanged
+ * for open rings and Option A cylinders.
+ */
+export function snapFlightTrialsSFracToLand(
+  sFrac: number,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  const norm = floorMod(finiteOr(sFrac, 0), 1);
+  const pairs = resolveFlightTrialsOptionBPairs(spec);
+  if (pairs <= 0) return cleanZero(norm);
+  const stripCount = pairs * 2;
+  const stripWidth = 1 / stripCount;
+  const idx = floorMod(Math.floor(norm * stripCount), stripCount);
+  if (idx % 2 === 0) return cleanZero(norm);
+  const localPos = norm - idx * stripWidth;
+  const inset = stripWidth * 0.15;
+  const snapped =
+    localPos < stripWidth * 0.5
+      ? (idx - 1) * stripWidth + (stripWidth - inset)
+      : (idx + 1) * stripWidth + inset;
+  return cleanZero(floorMod(snapped, 1));
+}
+
+/** Wraps `(pos.ts0, pos.s)` into `[0, circumferenceM)` without IEEE-754 overflow on huge `ts0`/`s`. */
+export function wrapFlightTrialsAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(pos.ts0) && Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? floorMod(pos.ts0, tilesPerRing) * TILE_BASE_M
+      : 0;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circumferenceM) : 0;
+  const sWrapped = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum)
+    ? floorMod(sum, circumferenceM)
+    : floorMod(tileWrapped, circumferenceM);
+  return cleanZero(wrapped);
+}
+
+/**
+ * Seam-safe signed delta along `s` in `[-circumferenceM/2, circumferenceM/2]` that preserves
+ * canonical `deltaPosS` bit-for-bit on normal coordinates and falls back to overflow-safe modular
+ * wrapping when `ts0` or `s` is near IEEE-754 limits (`1e305` / `1e308`).
+ */
+export function wrapFlightTrialsDeltaS(
+  from: Readonly<RingPos>,
+  to: Readonly<RingPos>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const maxSafeTile = 1e11;
+  if (
+    Math.abs(from.ts0) <= maxSafeTile &&
+    Math.abs(to.ts0) <= maxSafeTile &&
+    Math.abs(from.s) <= circumferenceM * 4 &&
+    Math.abs(to.s) <= circumferenceM * 4
+  ) {
+    const fast = deltaPosS(from, to, circumferenceM);
+    if (Number.isFinite(fast)) return cleanZero(fast);
+  }
+  const a = wrapFlightTrialsAbsS(from, circumferenceM);
+  const b = wrapFlightTrialsAbsS(to, circumferenceM);
+  let d = floorMod(b - a, circumferenceM);
+  if (d > circumferenceM * 0.5) d -= circumferenceM;
+  return cleanZero(d);
+}
+
+/** Resolves curated normalized gate coordinates safely onto `spec` (`0` NaN/-0, Option B land-snapped). */
 export function resolveCourseGates(
   course: FlightCourseSpec,
   spec: RingSpec | null | undefined,
@@ -144,6 +249,10 @@ export function resolveCourseGates(
       : 31_415_926;
   const halfW =
     spec && Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 160_000;
+  const maxCylinderH =
+    spec?.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 20
+      ? spec.radiusM * 0.88
+      : Number.POSITIVE_INFINITY;
 
   const out: ResolvedFlightGate[] = [];
   let prevPos: RingPos | null = null;
@@ -152,12 +261,13 @@ export function resolveCourseGates(
   for (let i = 0; i < course.gates.length; i++) {
     const g = course.gates[i];
     if (!g) continue;
-    const absS = floorMod(finiteOr(g.sFrac, 0), 1) * c;
+    const safeSFrac = snapFlightTrialsSFracToLand(finiteOr(g.sFrac, 0), spec);
+    const absS = safeSFrac * c;
     const u = Math.max(-halfW, Math.min(halfW, finiteOr(g.uFrac, 0) * halfW));
-    const h = Math.max(5, finiteOr(g.hM, 100));
+    const h = Math.min(maxCylinderH, Math.max(5, finiteOr(g.hM, 100)));
     const pos = fromAbsS(absS, c, u, h);
     if (prevPos) {
-      const ds = deltaPosS(prevPos, pos, c);
+      const ds = wrapFlightTrialsDeltaS(prevPos, pos, c);
       const du = pos.u - prevPos.u;
       const dh = pos.h - prevPos.h;
       const horiz = dhypot(ds, du);
@@ -181,7 +291,7 @@ export function resolveCourseGates(
 }
 
 /**
- * Computes seam-safe distance and spinward bearing `[0, 360)` from `pos` to `gate`.
+ * Computes seam-safe, overflow-safe distance and spinward bearing `[0, 360)` from `pos` to `gate`.
  */
 export function gateProgressAndBearing(
   pos: RingPos | null | undefined,
@@ -190,10 +300,15 @@ export function gateProgressAndBearing(
 ): GateTelemetry {
   if (
     !pos ||
+    !gate?.pos ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
     !Number.isFinite(pos.u) ||
-    !Number.isFinite(pos.h)
+    !Number.isFinite(pos.h) ||
+    !Number.isFinite(gate.pos.ts0) ||
+    !Number.isFinite(gate.pos.s) ||
+    !Number.isFinite(gate.pos.u) ||
+    !Number.isFinite(gate.pos.h)
   ) {
     return {
       distanceM: Number.POSITIVE_INFINITY,
@@ -207,7 +322,7 @@ export function gateProgressAndBearing(
     spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
       ? spec.circumferenceM
       : 31_415_926;
-  const ds = cleanZero(deltaPosS(pos, gate.pos, c));
+  const ds = wrapFlightTrialsDeltaS(pos, gate.pos, c);
   const du = cleanZero(gate.pos.u - pos.u);
   const dh = cleanZero(gate.pos.h - pos.h);
   const horizontalM = cleanZero(dhypot(ds, du));
@@ -218,6 +333,6 @@ export function gateProgressAndBearing(
     horizontalM,
     altitudeDeltaM: dh,
     bearingDeg,
-    passed: distanceM <= gate.radiusM,
+    passed: Number.isFinite(distanceM) && distanceM <= gate.radiusM,
   };
 }

@@ -2,6 +2,8 @@
 import { cleanZero, type FlightCourseSpec } from './courses.ts';
 
 export const FLIGHT_TRIALS_STORAGE_KEY = 'arcward.flight-trials.pb.v1';
+/** Pre-`JSON.parse` byte/character cap for localStorage PB persistence to prevent storage DoS. */
+export const MAX_FLIGHT_TRIALS_STORAGE_BYTES = 16_384;
 
 export type TrialMedal = 'gold' | 'silver' | 'bronze' | 'none';
 
@@ -41,11 +43,13 @@ export function createTrialRunState(
   courseId: string,
   startedAtS: number | null = null,
 ): TrialRunState {
+  const safeStart =
+    typeof startedAtS === 'number' && Number.isFinite(startedAtS) ? cleanZero(startedAtS) : null;
   return {
     courseId,
-    active: startedAtS !== null,
+    active: safeStart !== null,
     finished: false,
-    startedAtS: startedAtS !== null && Number.isFinite(startedAtS) ? cleanZero(startedAtS) : null,
+    startedAtS: safeStart,
     elapsedS: 0,
     nextGateIndex: 0,
     splitsS: [],
@@ -135,7 +139,7 @@ export function loadTrialRecords(
     const store = storage === undefined ? globalThis.localStorage : storage;
     if (!store || typeof store.getItem !== 'function') return out;
     const raw = store.getItem(FLIGHT_TRIALS_STORAGE_KEY);
-    if (!raw) return out;
+    if (!raw || raw.length > MAX_FLIGHT_TRIALS_STORAGE_BYTES) return out;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
     let count = 0;
@@ -152,10 +156,12 @@ export function loadTrialRecords(
       }
       if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
       const r = rec as Record<string, unknown>;
-      const bestTimeS = r.bestTimeS;
+      const bestTimeS = Object.hasOwn(r, 'bestTimeS') ? r.bestTimeS : undefined;
       if (typeof bestTimeS !== 'number' || !Number.isFinite(bestTimeS) || bestTimeS <= 0) continue;
-      const medal = isMedal(r.medal) ? r.medal : 'none';
-      const rawSplits = Array.isArray(r.splitsS) ? r.splitsS : [];
+      const rawMedal = Object.hasOwn(r, 'medal') ? r.medal : undefined;
+      const medal = isMedal(rawMedal) ? rawMedal : 'none';
+      const maybeSplits = Object.hasOwn(r, 'splitsS') ? r.splitsS : undefined;
+      const rawSplits = Array.isArray(maybeSplits) ? maybeSplits : [];
       const splitsS: number[] = [];
       for (const sp of rawSplits) {
         if (typeof sp === 'number' && Number.isFinite(sp) && sp >= 0 && splitsS.length < 32) {
@@ -184,16 +190,35 @@ export function saveTrialRecords(
   try {
     const store = storage === undefined ? globalThis.localStorage : storage;
     if (!store || typeof store.setItem !== 'function') return false;
-    const clean: Record<string, CoursePbRecord> = {};
+    const clean: Record<string, CoursePbRecord> = Object.create(null) as Record<
+      string,
+      CoursePbRecord
+    >;
     let count = 0;
     for (const [k, rec] of Object.entries(records)) {
       if (count >= 32) break;
-      if (!Object.hasOwn(records, k) || !rec || !Number.isFinite(rec.bestTimeS)) continue;
+      if (
+        !k ||
+        k === '__proto__' ||
+        k === 'constructor' ||
+        k === 'prototype' ||
+        !Object.hasOwn(records, k) ||
+        !rec ||
+        !Number.isFinite(rec.bestTimeS)
+      ) {
+        continue;
+      }
+      const splitsS = Array.isArray(rec.splitsS)
+        ? rec.splitsS
+            .filter((s): s is number => typeof s === 'number' && Number.isFinite(s) && s >= 0)
+            .slice(0, 32)
+            .map((s) => cleanZero(s))
+        : [];
       clean[k] = {
         courseId: k,
         bestTimeS: cleanZero(rec.bestTimeS),
-        medal: rec.medal,
-        splitsS: rec.splitsS.map((s) => cleanZero(s)),
+        medal: isMedal(rec.medal) ? rec.medal : 'none',
+        splitsS,
       };
       count++;
     }
