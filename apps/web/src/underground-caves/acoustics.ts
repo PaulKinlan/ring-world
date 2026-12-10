@@ -8,6 +8,31 @@ const DEFAULT_PROBE_DIST_M = 6;
 /** Conservative seam margin (fraction of one Option B pair) around glass skylight bays. */
 export const CAVE_OPTION_B_SEAM_MARGIN = 0.04;
 
+function mulModFinite(a: number, b: number, mod: number): number {
+  const m = Math.abs(mod);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  const sign = a < 0 !== b < 0 ? -1 : 1;
+  const x = Math.abs(a) % m;
+  const y = Math.abs(b) % m;
+  if (x === 0 || y === 0) return 0;
+  if (x * y < 9e15) {
+    const r = (x * y) % m;
+    return r === 0 ? 0 : sign * r;
+  }
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
 /**
  * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
  * omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase `oneill-banded-v1`,
@@ -16,7 +41,7 @@ export const CAVE_OPTION_B_SEAM_MARGIN = 0.04;
 export function resolveCaveOptionBPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
     const raw = Math.floor(spec.bands);
     if (raw < 2) return 0;
@@ -27,22 +52,24 @@ export function resolveCaveOptionBPairs(
 }
 
 /** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
-export function wrapCaveAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumferenceM: number): number {
+export function wrapCaveAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
-  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const s = Number.isFinite(pos.s) ? pos.s : 0;
-  const raw = ts0 * TILE_BASE_M + s;
-  if (Number.isFinite(raw)) {
-    const w = floorMod(raw, circumferenceM);
-    return w === 0 ? 0 : w;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  let w: number;
+  if (Math.abs(ts0) <= 1e10 && Math.abs(s) <= 1e12) {
+    w = floorMod(ts0 * TILE_BASE_M + s, circumferenceM);
+  } else {
+    const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+    const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+    const sPart = s % circumferenceM;
+    w = floorMod(tsPart + sPart, circumferenceM);
   }
-  const tiles = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
-  const w = floorMod(
-    floorMod(ts0, tiles) * TILE_BASE_M + floorMod(s, circumferenceM),
-    circumferenceM,
-  );
-  return w === 0 ? 0 : w;
+  return !Number.isFinite(w) || w === 0 ? 0 : w;
 }
 
 /** True when `pos` lies over an O'Neill Option B transparent glass skylight bay (no subterranean cave). */
@@ -254,6 +281,11 @@ export function probeNaturalCaveAt(
   probeDistM = DEFAULT_PROBE_DIST_M,
 ): NaturalCaveProbeResult {
   if (
+    !wg ||
+    !wctx ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
     !Number.isFinite(pos.u) ||
@@ -363,7 +395,8 @@ export function computeCaveAcousticCoupling(input: CaveAcousticInput): CaveAcous
 
   const rawAtmos = spec.atmosphere?.density;
   const atmos = Number.isFinite(rawAtmos) ? Math.max(0, rawAtmos) : 0;
-  const silentHulk = spec.condition === 'wrecked';
+  const silentHulk =
+    typeof spec.condition === 'string' && spec.condition.trim().toLowerCase() === 'wrecked';
   const activeUnderground =
     depthBelowM > 1.2 || enclosure > 0.25 || (inNaturalCave && enclosure > 0.08);
   if (!activeUnderground || silentHulk || atmos < MIN_ATMOS_DENSITY) {

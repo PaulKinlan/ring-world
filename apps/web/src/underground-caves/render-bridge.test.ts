@@ -14,6 +14,7 @@ import {
   attachUndergroundCavesRenderBridge,
   createUndergroundCavesSender,
   isUndergroundCavesPortMessage,
+  MAX_UNDERGROUND_CAVES_RING_KEY_CHARS,
   sanitizeUndergroundCavesState,
   type UndergroundCavesPassTaker,
 } from './render-bridge.ts';
@@ -393,5 +394,52 @@ describe('underground-caves render bridge', () => {
         null as unknown as Parameters<typeof computeCaveAcousticCoupling>[0],
       ).caveGain,
     ).toBe(0);
+
+    // Mixed-case wrecked condition silences acoustics and array spec returns 0 Option B pairs.
+    const mixedCaseWrecked = computeCaveAcousticCoupling({
+      spec: { ...base, condition: ' WRECKED ' as RingSpec['condition'] },
+      pos: landPos,
+      groundH: 0,
+      probe: { enclosure: 0.9, ceilingCover: 1, wallCover: 1 },
+    });
+    expect(mixedCaseWrecked.caveGain).toBe(0);
+    expect(resolveCaveOptionBPairs([] as never)).toBe(0);
+    expect(Number.isFinite(wrapCaveAbsS({ ts0: 1e305, s: 1e308 }, 12_000))).toBe(true);
+    expect(wrapCaveAbsS(null, 12_000)).toBe(0);
+
+    // Null pass entries, throwing baseHooks, -0 normalization, and ringKey cap are isolated cleanly.
+    const negZero = sanitizeUndergroundCavesState({ surfaceHeightM: -0, enclosure: -0 });
+    expect(Object.is(negZero.surfaceHeightM, 0)).toBe(true);
+    expect(Object.is(negZero.enclosure, 0)).toBe(true);
+
+    const posted: unknown[] = [];
+    const cappedSender = createUndergroundCavesSender({
+      postMessage: (m: unknown) => posted.push(m),
+      close: () => {},
+    } as unknown as MessagePort);
+    cappedSender.send('u'.repeat(MAX_UNDERGROUND_CAVES_RING_KEY_CHARS + 1), {
+      surfaceHeightM: 10,
+      enclosure: 0.5,
+    });
+    expect(posted.length).toBe(0);
+    cappedSender.close();
+
+    const { scope } = createFakeScope();
+    const isolatedHooks = attachUndergroundCavesRenderBridge(scope, {
+      onInit: () => {
+        throw new Error('init boom');
+      },
+      onRing: () => {
+        throw new Error('ring boom');
+      },
+      onPasses: () => {
+        throw new Error('passes boom');
+      },
+    });
+    expect(() => isolatedHooks.onInit?.({} as never)).not.toThrow();
+    expect(() => isolatedHooks.onRing?.(base)).not.toThrow();
+    expect(() =>
+      isolatedHooks.onPasses?.([null as never, createFakeUndergroundPass()], base),
+    ).not.toThrow();
   });
 });

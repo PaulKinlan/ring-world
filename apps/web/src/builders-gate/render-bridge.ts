@@ -6,6 +6,7 @@ import type { BuildersGateState, RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const BUILDERS_GATE_PORT_KEY = '__arcwardBuildersGatePort';
+export const MAX_BUILDERS_GATE_RING_KEY_CHARS = 256;
 
 export interface BuildersGateConfigInput {
   readonly enabled: boolean;
@@ -62,10 +63,20 @@ function takesBuildersGate(pass: RenderPass): pass is BuildersGatePassTaker {
   );
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_BUILDERS_GATE_RING_KEY_CHARS) return null;
+  return raw;
+}
+
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
-    return ringKey(spec);
+    return normalizeRingKey(ringKey(spec));
   } catch {
     return null;
   }
@@ -98,25 +109,26 @@ export function sanitizeBuildersGateConfig(raw: unknown): BuildersGateConfigInpu
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { enabled: true, reducedMotion: false };
   }
-  const c = raw as Partial<BuildersGateConfigInput>;
-  const charge = clampUnit(c.charge);
-  const jumpProgress = clampUnit(c.jumpProgress);
-  const targetStarRgb = sanitizeRgb(c.targetStarRgb);
-  const angularRadiusRad = clampRadiusRad(c.angularRadiusRad);
+  const enabledRaw = own(raw, 'enabled');
+  const charge = clampUnit(own(raw, 'charge'));
+  const jumpProgress = clampUnit(own(raw, 'jumpProgress'));
+  const targetStarRgb = sanitizeRgb(own(raw, 'targetStarRgb'));
+  const angularRadiusRad = clampRadiusRad(own(raw, 'angularRadiusRad'));
+  const reducedMotionRaw = own(raw, 'reducedMotion');
   return {
-    enabled: c.enabled !== false,
+    enabled: enabledRaw !== false,
     ...(charge !== undefined ? { charge } : {}),
     ...(jumpProgress !== undefined ? { jumpProgress } : {}),
     ...(targetStarRgb !== undefined ? { targetStarRgb } : {}),
     ...(angularRadiusRad !== undefined ? { angularRadiusRad } : {}),
-    ...(typeof c.reducedMotion === 'boolean' ? { reducedMotion: c.reducedMotion } : {}),
+    ...(typeof reducedMotionRaw === 'boolean' ? { reducedMotion: reducedMotionRaw } : {}),
   };
 }
 
-export function createBuildersGateSender(port: MessagePort): BuildersGateSender {
+export function createBuildersGateSender(port: MessagePort | null | undefined): BuildersGateSender {
   let closed = false;
   const post = (payload: BuildersGatePortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -125,11 +137,12 @@ export function createBuildersGateSender(port: MessagePort): BuildersGateSender 
   };
   return {
     send(key, config) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      const cleanKey = normalizeRingKey(key);
+      if (!cleanKey) return;
       const clean = sanitizeBuildersGateConfig(config);
       post({
         type: 'setBuildersGate',
-        ringKey: key,
+        ringKey: cleanKey,
         enabled: clean.enabled,
         ...(clean.charge !== undefined ? { charge: clean.charge } : {}),
         ...(clean.jumpProgress !== undefined ? { jumpProgress: clean.jumpProgress } : {}),
@@ -144,13 +157,14 @@ export function createBuildersGateSender(port: MessagePort): BuildersGateSender 
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = normalizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -158,14 +172,13 @@ export function createBuildersGateSender(port: MessagePort): BuildersGateSender 
   };
 }
 
-function isBuildersGatePortMessage(raw: unknown): raw is BuildersGatePortMessage {
+export function isBuildersGatePortMessage(raw: unknown): raw is BuildersGatePortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<BuildersGatePortMessage>;
+  const port = own(raw, 'port');
   return (
-    Object.hasOwn(candidate, BUILDERS_GATE_PORT_KEY) &&
-    candidate.__arcwardBuildersGatePort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    own(raw, BUILDERS_GATE_PORT_KEY) === true &&
+    Boolean(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
   );
 }
 
@@ -178,6 +191,8 @@ export function attachBuildersGateRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let takers: BuildersGatePassTaker[] = [];
   let activeRingKey: RingKey | null = null;
   let lastRingKey: RingKey | null = null;
@@ -210,32 +225,43 @@ export function attachBuildersGateRenderBridge(
         };
         taker.setGateState(nextState);
       } catch (err) {
-        obs.error(err, { kind: 'render.builders_gate.set' });
+        try {
+          obs.error(err, { kind: 'render.builders_gate.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<BuildersGatePortPayload> | null | undefined;
+    const raw = ev?.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const msgType = own(raw, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(raw, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey || (lastRingKey && cleanKey !== lastRingKey)) return;
+      }
       lastRingKey = null;
       lastConfig = { enabled: false };
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastReducedMotion = raw.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const rm = own(raw, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        lastReducedMotion = rm;
         pushToPass();
       }
       return;
     }
-    if (raw.type !== 'setBuildersGate') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
+    if (msgType !== 'setBuildersGate') return;
+    const cleanKey = normalizeRingKey(own(raw, 'ringKey'));
+    if (!cleanKey) return;
+    if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+    lastRingKey = cleanKey;
     const clean = sanitizeBuildersGateConfig(raw);
     lastConfig = clean;
     if (typeof clean.reducedMotion === 'boolean') {
@@ -263,19 +289,33 @@ export function attachBuildersGateRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isBuildersGatePortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isBuildersGatePortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBase.onInit;
+  const baseOnRing = safeBase.onRing;
+  const baseOnPasses = safeBase.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBase,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch {
+              // Isolate downstream hook errors.
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       for (const taker of takers) {
@@ -286,7 +326,11 @@ export function attachBuildersGateRenderBridge(
         }
       }
       pushToPass();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
@@ -299,7 +343,11 @@ export function attachBuildersGateRenderBridge(
         }
       }
       pushToPass();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }
