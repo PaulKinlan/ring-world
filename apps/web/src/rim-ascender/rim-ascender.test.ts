@@ -7,7 +7,7 @@ import {
   RIM_ASCENDER_READY_EVENT,
   type RimAscenderHudDetail,
 } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import rimAscenderFlag, { RIM_ASCENDER_FLAG } from '../flags/rim-ascender.ts';
 import { allFlags } from '../skeleton/flags.ts';
@@ -22,6 +22,11 @@ import {
   shouldIgnoreRimAscenderHotkey,
   wrapRimAscenderAbsS,
 } from './boot.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function createStubHost() {
   const docListeners = new Map<string, Set<(ev: Event) => void>>();

@@ -36,6 +36,11 @@ import {
   RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_TOOLS,
 } from './tools-dock.ts';
 
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
+
 function makeStubFlag(
   name: string,
   hooks: {

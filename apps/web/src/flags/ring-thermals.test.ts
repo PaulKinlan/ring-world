@@ -1,8 +1,13 @@
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import ringThermalsFlag, { RING_THERMALS_FLAG } from './ring-thermals.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('flags/ring-thermals', () => {
   it('registers cleanly in allFlags with expected metadata', () => {

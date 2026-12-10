@@ -1,7 +1,7 @@
 import { fromAbsS, type WorkerScope } from '@arcward/core';
 import { dayLengthS } from '@arcward/light';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import archSunbeamsFlag from '../flags/arch-sunbeams.ts';
 import {
@@ -19,6 +19,11 @@ import {
   sanitizeSunbeamShaftItem,
   sanitizeSunbeamShaftItems,
 } from './render-bridge.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('arch-sunbeams rays, render-bridge, and HUD (#5106)', () => {
   it('computes deterministic shafts across extreme ts0 and respects vacuum/NaN guards', () => {

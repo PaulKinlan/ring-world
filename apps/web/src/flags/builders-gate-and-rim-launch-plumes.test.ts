@@ -10,7 +10,7 @@ import {
   RimLaunchPlumesPass,
 } from '@arcward/render';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, AppRingUpdate } from '../app.ts';
 import { attachBuildersGate, BUILDERS_GATE_STATE_EVENT } from '../builders-gate/boot.ts';
 import {
@@ -38,6 +38,11 @@ import {
 } from '../workers/render-bridges.ts';
 import buildersGateFlag, { BUILDERS_GATE_FLAG } from './builders-gate.ts';
 import rimLaunchPlumesFlag, { RIM_LAUNCH_PLUMES_FLAG } from './rim-launch-plumes.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeWorkerScopePair(): {
   scope: Pick<WorkerScope, 'addEventListener'>;

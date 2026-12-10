@@ -9,6 +9,11 @@ import {
 import { buildRing } from '../world.ts';
 import flag, { AUDIO_STING_CAPTION_EVENT } from './audio-stings.ts';
 
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
+
 function fakeSpec(over: Partial<RingSpec> = {}): RingSpec {
   const { spec } = buildRing('amber-hollow', { ringClass: 'tuned' });
   return { ...spec, ...over };

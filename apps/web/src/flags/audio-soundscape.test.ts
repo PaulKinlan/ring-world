@@ -21,6 +21,11 @@ import { resolveSkeletonDefaultFlags } from '../skeleton/wire.ts';
 import { buildRing } from '../world.ts';
 import flag, { computeSoundscapeSnapshotParams } from './audio-soundscape.ts';
 
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
+
 const mathFns = {
   computeCraftAirspeedFactor,
   computeHighAltitudeFactor,

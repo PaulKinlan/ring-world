@@ -2,7 +2,7 @@ import { fromAbsS, type RingSpec } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import eclipseWatchFlag from '../flags/eclipse-watch.ts';
 import {
@@ -12,6 +12,11 @@ import {
 } from './boot.ts';
 import { evaluateEclipseWatch, formatCountdownS, wrapEclipseAbsS } from './model.ts';
 import { createEclipseWatchUi } from './ui.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('eclipse-watch predictor, SVG ring-orbit UI, and HUD lifecycle (#2283)', () => {
   it('forecasts shadow-plate eclipses, noon countdowns, illumination %, and extreme ts0 deterministically across light schemes', () => {

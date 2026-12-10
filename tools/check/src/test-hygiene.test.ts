@@ -3,9 +3,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  checkDynamicImportTeardownInSource,
   checkSoftwareWebGpuSkipsInSource,
   checkSpeedupRatioAssertionsInSource,
   checkTestHygiene,
+  collectImportedWebFlagModules,
+  flagSourceHasDynamicImport,
 } from './test-hygiene.ts';
 
 const repo = resolve(import.meta.dirname, '../../..');
@@ -243,7 +246,211 @@ describe('test-hygiene Gate 2: no relative wall-clock speedup-ratio assertions (
   });
 });
 
+describe('test-hygiene Gate 3: lazy flag .apply( must await vi.dynamicImportSettled() (#4662/#4723)', () => {
+  const LAZY = new Set(['apps/web/src/flags/lazy.ts', 'apps/web/src/flags/other-lazy.ts']);
+  const isLazy = (flagRel: string): boolean => LAZY.has(flagRel);
+
+  it('flags static, sibling, aliased-loop, and dynamic-import flag applies that never settle lazy imports', () => {
+    const badSamples: Array<{ name: string; rel: string; src: string }> = [
+      {
+        name: 'feature dir test applying ../flags/lazy.ts default export',
+        rel: 'apps/web/src/lazy-feature/boot.test.ts',
+        src: `
+          import { describe, expect, it } from 'vitest';
+          import lazyFlag from '../flags/lazy.ts';
+          it('applies', () => {
+            const stop = lazyFlag.apply?.({ spec } as never);
+            stop?.();
+          });
+        `,
+      },
+      {
+        name: 'flags dir test applying sibling ./lazy.ts',
+        rel: 'apps/web/src/flags/lazy.test.ts',
+        src: `
+          import lazyFlag, { LAZY_FLAG } from './lazy.ts';
+          it('applies', () => { lazyFlag.apply(app); expect(LAZY_FLAG).toBe('lazy'); });
+        `,
+      },
+      {
+        name: 'aliased loop receiver over two lazy flags',
+        rel: 'apps/web/src/flags/pair.test.ts',
+        src: `
+          import lazyFlag from './lazy.ts';
+          import otherLazyFlag from './other-lazy.ts';
+          it('applies both', () => {
+            for (const flagObj of [lazyFlag, otherLazyFlag]) flagObj.apply?.(app)?.();
+          });
+        `,
+      },
+      {
+        name: 'dynamic import of the flag module',
+        rel: 'apps/web/src/lazy-feature/dyn.test.ts',
+        src: `
+          it('applies', async () => {
+            const { default: flag } = await import('../flags/lazy.ts');
+            flag.apply?.(app);
+          });
+        `,
+      },
+      {
+        name: 'dynamicImportSettled mentioned only in a comment',
+        rel: 'apps/web/src/lazy-feature/comment.test.ts',
+        src: `
+          import lazyFlag from '../flags/lazy.ts';
+          // TODO: await vi.dynamicImportSettled();
+          it('applies', () => { lazyFlag.apply?.(app); });
+        `,
+      },
+    ];
+
+    for (const sample of badSamples) {
+      const errs = checkDynamicImportTeardownInSource(sample.rel, sample.src, isLazy);
+      expect(errs, sample.name).toHaveLength(1);
+      expect(errs[0], sample.name).toContain('vi.dynamicImportSettled()');
+      expect(errs[0], sample.name).toContain('#4662/#4723');
+      expect(errs[0], sample.name).toMatch(new RegExp(`^${sample.rel}:\\d+: `));
+    }
+
+    const pairErrs = checkDynamicImportTeardownInSource(
+      'apps/web/src/flags/pair.test.ts',
+      badSamples[2]?.src ?? '',
+      isLazy,
+    );
+    expect(pairErrs[0]).toContain('[lazy.ts, other-lazy.ts]');
+  });
+
+  it('allows settled tests, synchronous flags, browser tests, non-web packages, and unrelated Function#apply', () => {
+    const goodSamples: Array<{ name: string; rel: string; src: string }> = [
+      {
+        name: 'top-level afterEach awaiting vi.dynamicImportSettled()',
+        rel: 'apps/web/src/lazy-feature/boot.test.ts',
+        src: `
+          import { afterEach, it, vi } from 'vitest';
+          import lazyFlag from '../flags/lazy.ts';
+          afterEach(async () => { await vi.dynamicImportSettled(); });
+          it('applies', () => { lazyFlag.apply?.(app); });
+        `,
+      },
+      {
+        name: 'synchronous flag module (no dynamic import)',
+        rel: 'apps/web/src/flags/sync.test.ts',
+        src: `
+          import syncFlag from './sync.ts';
+          it('applies', () => { syncFlag.apply?.(app); });
+        `,
+      },
+      {
+        name: 'browser test is out of scope (real Chromium worker)',
+        rel: 'apps/web/src/lazy-feature/boot.browser.test.ts',
+        src: `
+          import lazyFlag from '../flags/lazy.ts';
+          it('applies', () => { lazyFlag.apply?.(app); });
+        `,
+      },
+      {
+        name: 'non-web package test is out of scope',
+        rel: 'packages/ui/src/lazy.test.ts',
+        src: `
+          import lazyFlag from '../../../apps/web/src/flags/lazy.ts';
+          it('applies', () => { lazyFlag.apply?.(app); });
+        `,
+      },
+      {
+        name: 'lazy flag imported for its constant only; apply mentioned only in a comment',
+        rel: 'apps/web/src/lazy-feature/const.test.ts',
+        src: `
+          import { LAZY_FLAG } from '../flags/lazy.ts';
+          // lazyFlag.apply?.(app) is covered in lazy.test.ts
+          it('names', () => { expect(LAZY_FLAG).toBe('lazy'); });
+        `,
+      },
+      {
+        name: 'Function.prototype.apply with no flag import',
+        rel: 'apps/web/src/util/spread.test.ts',
+        src: `
+          import { spread } from './spread.ts';
+          it('spreads', () => { expect(Math.max.apply(null, [1, 2])).toBe(2); void spread; });
+        `,
+      },
+    ];
+
+    for (const sample of goodSamples) {
+      expect(
+        checkDynamicImportTeardownInSource(sample.rel, sample.src, isLazy),
+        sample.name,
+      ).toEqual([]);
+    }
+  });
+
+  it('resolves only direct apps/web/src/flags/<name>.ts modules and detects real dynamic import() calls', () => {
+    const src = `
+      import a from '../flags/lazy.ts';
+      import type { FeatureFlag } from '../skeleton/flags.ts';
+      import b, { C } from '../flags/sync.ts';
+      export { d } from '../flags/other-lazy.ts';
+      import e from '../flags/nested/deep.ts';
+      import f from '../flags/lazy.test.ts';
+      import g from '@arcward/core';
+      const h = await import('../flags/dyn.ts');
+    `;
+    expect(collectImportedWebFlagModules('apps/web/src/feature/x.test.ts', src)).toEqual([
+      'apps/web/src/flags/dyn.ts',
+      'apps/web/src/flags/lazy.ts',
+      'apps/web/src/flags/other-lazy.ts',
+      'apps/web/src/flags/sync.ts',
+    ]);
+    expect(
+      collectImportedWebFlagModules('apps/web/src/flags/x.test.ts', `import y from './y.ts';`),
+    ).toEqual(['apps/web/src/flags/y.ts']);
+
+    expect(
+      flagSourceHasDynamicImport(`void import('../lazy/boot.ts').then((m) => m.attach(app));`),
+    ).toBe(true);
+    expect(
+      flagSourceHasDynamicImport(`import { obs } from '@arcward/obs';\nexport default {};`),
+    ).toBe(false);
+    expect(
+      flagSourceHasDynamicImport(`// lazily import('../x.ts') later\nconst s = "import('y')";`),
+    ).toBe(false);
+  });
+});
+
 describe('checkTestHygiene workspace integration', () => {
+  it('reports Gate 3 for an unsettled lazy-flag Node test but not for a settled sibling or a synchronous flag', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-test-hygiene-g3-'));
+    try {
+      mkdirSync(join(tmp, 'apps/web/src/flags'), { recursive: true });
+      mkdirSync(join(tmp, 'apps/web/src/lazy'), { recursive: true });
+      writeFileSync(
+        join(tmp, 'apps/web/src/flags/lazy.ts'),
+        `export default { name: 'lazy', apply() { void import('../lazy/boot.ts'); return () => {}; } };\n`,
+      );
+      writeFileSync(
+        join(tmp, 'apps/web/src/flags/sync.ts'),
+        `export default { name: 'sync', apply() { return () => {}; } };\n`,
+      );
+      writeFileSync(
+        join(tmp, 'apps/web/src/lazy/unsettled.test.ts'),
+        `import lazyFlag from '../flags/lazy.ts';\nit('a', () => { lazyFlag.apply?.(app); });\n`,
+      );
+      writeFileSync(
+        join(tmp, 'apps/web/src/lazy/settled.test.ts'),
+        `import { afterEach, vi } from 'vitest';\nimport lazyFlag from '../flags/lazy.ts';\nafterEach(async () => { await vi.dynamicImportSettled(); });\nit('a', () => { lazyFlag.apply?.(app); });\n`,
+      );
+      writeFileSync(
+        join(tmp, 'apps/web/src/flags/sync.test.ts'),
+        `import syncFlag from './sync.ts';\nit('a', () => { syncFlag.apply?.(app); });\n`,
+      );
+      const errs = checkTestHygiene(tmp);
+      expect(errs).toHaveLength(1);
+      expect(errs[0]).toContain('apps/web/src/lazy/unsettled.test.ts:2:');
+      expect(errs[0]).toContain('[lazy.ts]');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('scans a synthetic workspace and reports both Gate 1 and Gate 2 violations while ignoring non-test files', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'arcward-test-hygiene-'));
     try {

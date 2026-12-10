@@ -1,6 +1,6 @@
 import { PROTOCOL_VERSION, type RingPos, type RingSpec } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flagModule, { FLIGHT_TRIALS_FLAG } from '../flags/flight-trials.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
@@ -30,6 +30,11 @@ import {
   saveTrialRecords,
 } from './timer.ts';
 import { FLIGHT_TRIALS_CSS, FLIGHT_TRIALS_STYLE_ID } from './ui.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 class FakeElement {
   readonly tagName: string;

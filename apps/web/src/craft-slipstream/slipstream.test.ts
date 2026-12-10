@@ -1,7 +1,7 @@
 import { fromAbsS, type WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import type { UiCraftState } from '@arcward/ui';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import craftSlipstreamFlag from '../flags/craft-slipstream.ts';
 import {
@@ -22,6 +22,11 @@ import {
   sanitizeSlipstreamNodeItems,
 } from './render-bridge.ts';
 import { buildCraftSlipstreamSample, wrapSlipstreamAbsS } from './wake.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('craft-slipstream wake, render-bridge, and HUD (#5106)', () => {
   it('builds deterministic Flycycle/Ship wake nodes across s = 0 & extreme ts0 and skips stationary craft', () => {

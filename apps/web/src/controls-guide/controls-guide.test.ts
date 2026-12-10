@@ -1,5 +1,5 @@
 import { obs } from '@arcward/obs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import controlsGuideFlag, { CONTROLS_GUIDE_FLAG } from '../flags/controls-guide.ts';
 import {
@@ -17,6 +17,11 @@ import {
   shouldToggleControlsGuideKey,
 } from './bindings.ts';
 import { attachControlsGuide, CONTROLS_GUIDE_CSS } from './boot.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('controls-guide pure bindings & A11y adaptation', () => {
   it('reads arcward.a11y.v1 cleanly and falls back safely on missing, corrupt, or throwing storage', () => {

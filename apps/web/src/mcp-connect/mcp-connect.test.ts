@@ -1,6 +1,6 @@
 import type { RingSpec } from '@arcward/core';
 import { listWorldGenerators } from '@arcward/worldgen';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import mcpConnectFlag, { MCP_CONNECT_FLAG } from '../flags/mcp-connect.ts';
 import { attachMcpConnect, MCP_CONNECT_CSS } from './boot.ts';
@@ -30,6 +30,11 @@ import {
   shouldToggleMcpConnectKey,
   WEBMCP_TOOL_NAMES,
 } from './model.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
   it('builds valid mcpServers JSON config targeting origin/mcp and falls back safely on bad origins', () => {

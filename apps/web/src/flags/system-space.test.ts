@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import flag, { SYSTEM_SPACE_FLAG } from './system-space.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('system-space feature flag entry', () => {
   it('registers uniquely in allFlags and stays strictly dormant unless requested', () => {

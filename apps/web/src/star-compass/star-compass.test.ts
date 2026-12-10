@@ -2,7 +2,7 @@
 // & s=0 seam wrap, -0/NaN guards, SVG rose DOM, refcounted <style>, Alt+Shift+C guards, lazy flag.
 import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import starCompassFlag, { STAR_COMPASS_FLAG } from '../flags/star-compass.ts';
 import { attachStarCompass, shouldIgnoreStarCompassHotkey } from './boot.ts';
@@ -15,6 +15,11 @@ import {
   safeModCircumferenceM,
 } from './model.ts';
 import { createStarCompassUi, STAR_COMPASS_CSS } from './ui.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeSpec(kind: RingSpec['light']['kind'] = 'squares'): RingSpec {
   return ringSpecFromName('amber-hollow', { ringClass: 'small', light: kind }).spec;

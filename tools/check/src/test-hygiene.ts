@@ -4,7 +4,12 @@
 //   2. Forbids flaky relative wall-clock speedup-ratio assertions (`expect(speedup).toBeGreaterThan*`,
 //      `expect(tsMs / wasmMs).toBeGreaterThan*`, `expect(wasmMs).toBeLessThan(tsMs)`) per Rule 9;
 //      tests must assert constant 10x `measureBudget().normalisedMs` ceilings and log speedups.
-import { join, relative } from 'node:path';
+//   3. Requires `vi.dynamicImportSettled()` in `apps/web/src/**/*.test.ts` Node tests that `.apply(`
+//      a lazy feature flag whose module calls `import(...)` (#4662, #4723): otherwise the flag's
+//      dynamic import can still be loading when Vitest tears the worker down, which surfaces as an
+//      `EnvironmentTeardownError` in a later test file under parallel Turbo load.
+import { existsSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { stripNonCode } from './determinism.ts';
 import { readSnapshotStrippedCode, readSnapshotText } from './snapshot.ts';
 import { GROUPS, listTs } from './workspace.ts';
@@ -574,27 +579,123 @@ export function checkSpeedupRatioAssertionsInSource(rel: string, source: string)
   return checkSpeedupRatioAssertionsInStripped(rel, stripNonCode(source));
 }
 
+/** Workspace-relative directory holding lazy page feature flags (`apps/web/src/flags/<name>.ts`). */
+export const WEB_FLAGS_DIR = 'apps/web/src/flags';
+const WEB_SRC_PREFIX = 'apps/web/src/';
+
+// `import x from './y.ts'`, `import x, { y } from '../flags/z.ts'`, `export { x } from '...'`.
+const STATIC_IMPORT_SPEC_RE =
+  /(?:^|[;\n}])\s*(?:import|export)\s+(?:type\s+)?[^;'"`]*?\bfrom\s*(['"])(\.\.?\/[^'"\n]+)\1/g;
+// `await import('../flags/x.ts')` (the specifier itself, not a template literal).
+const DYNAMIC_IMPORT_SPEC_RE = /\bimport\s*\(\s*(['"])(\.\.?\/[^'"\n]+)\1\s*\)/g;
+// Calls `<expr>.apply(` / `<expr>?.apply(` / `<expr>.apply?.(` in stripped code.
+const APPLY_CALL_RE = /(?:\?\.|\.)\s*apply\s*(?:\?\.)?\s*\(/g;
+// A dynamic `import(` call in stripped flag source (strings/comments already blanked).
+const DYNAMIC_IMPORT_CALL_RE = /(?<![\w$.])import\s*\(/;
+
+function mightNeedDynamicImportSettled(rel: string, source: string): boolean {
+  // `dynamicImportSettled` is checked on comment/string-stripped code later, so a mention that
+  // only appears in a comment (e.g. a TODO) does not satisfy the gate.
+  return (
+    rel.startsWith(WEB_SRC_PREFIX) &&
+    rel.endsWith('.test.ts') &&
+    !rel.endsWith('.browser.test.ts') &&
+    source.includes('apply')
+  );
+}
+
 /**
- * Runs both test-hygiene gates across every `*.test.ts` file under `dirs`
+ * Returns the workspace-relative paths of every `apps/web/src/flags/<name>.ts` module the test at
+ * `rel` imports via a relative static (`import … from`) or dynamic (`import('…')`) specifier.
+ */
+export function collectImportedWebFlagModules(rel: string, source: string): string[] {
+  const testDir = dirname(rel);
+  const found = new Set<string>();
+  const consider = (spec: string | undefined): void => {
+    if (!spec) return;
+    const target = toPosix(join(testDir, spec));
+    if (!target.startsWith(`${WEB_FLAGS_DIR}/`)) return;
+    if (target.slice(WEB_FLAGS_DIR.length + 1).includes('/')) return;
+    if (!target.endsWith('.ts') || target.endsWith('.test.ts')) return;
+    found.add(target);
+  };
+  for (const m of source.matchAll(STATIC_IMPORT_SPEC_RE)) consider(m[2]);
+  for (const m of source.matchAll(DYNAMIC_IMPORT_SPEC_RE)) consider(m[2]);
+  return [...found].sort();
+}
+
+/** True when stripped flag-module code issues a dynamic `import(...)` (comments/strings ignored). */
+export function flagSourceHasDynamicImport(flagSource: string): boolean {
+  if (!flagSource.includes('import')) return false;
+  return DYNAMIC_IMPORT_CALL_RE.test(stripNonCode(flagSource));
+}
+
+/**
+ * Gate 3: Rejects `apps/web/src/**` Node tests (`*.test.ts`, not `*.browser.test.ts`) that `.apply(`
+ * a lazy feature flag whose module issues a dynamic `import(...)`, yet never await
+ * `vi.dynamicImportSettled()` (#4662, #4723). `flagHasDynamicImport` receives each imported
+ * `apps/web/src/flags/<name>.ts` workspace-relative path and reports whether it lazy-loads code.
+ */
+export function checkDynamicImportTeardownInSource(
+  rel: string,
+  source: string,
+  flagHasDynamicImport: (flagRel: string) => boolean,
+): string[] {
+  if (!mightNeedDynamicImportSettled(rel, source)) return [];
+  const code = stripNonCode(source);
+  if (/\bdynamicImportSettled\b/.test(code)) return [];
+  APPLY_CALL_RE.lastIndex = 0;
+  const applyMatch = APPLY_CALL_RE.exec(code);
+  if (!applyMatch) return [];
+
+  const lazyFlags = collectImportedWebFlagModules(rel, source).filter((flagRel) =>
+    flagHasDynamicImport(flagRel),
+  );
+  if (lazyFlags.length === 0) return [];
+
+  const names = lazyFlags.map((f) => f.slice(WEB_FLAGS_DIR.length + 1)).join(', ');
+  return [
+    `${rel}:${lineAt(code, applyMatch.index)}: calls .apply( on lazy flag(s) [${names}] whose module issues a dynamic import() but never awaits vi.dynamicImportSettled() (#4662/#4723); add \`afterEach(async () => { await vi.dynamicImportSettled(); })\` so lazy imports settle before Vitest tears the worker down`,
+  ];
+}
+
+/**
+ * Runs all three test-hygiene gates across every `*.test.ts` file under `dirs`
  * (defaults to workspace `apps`, `packages`, `tools`).
  */
 export function checkTestHygiene(root: string, dirs: readonly string[] = GROUPS): string[] {
   const errors: string[] = [];
+  const flagDynamicImportCache = new Map<string, boolean>();
+  const flagHasDynamicImport = (flagRel: string): boolean => {
+    const cached = flagDynamicImportCache.get(flagRel);
+    if (cached !== undefined) return cached;
+    const abs = resolve(root, flagRel);
+    const has = existsSync(abs) && flagSourceHasDynamicImport(readSnapshotText(abs));
+    flagDynamicImportCache.set(flagRel, has);
+    return has;
+  };
+
   for (const dir of dirs) {
     for (const file of listTs(join(root, dir))) {
       if (!file.endsWith('.test.ts')) continue;
       const src = readSnapshotText(file);
+      const rel = toPosix(relative(root, file));
       const checkSw = file.endsWith('.browser.test.ts') && mightHaveSoftwareWebGpuSkip(src);
       const checkSpeedup = mightHaveSpeedupRatioAssertion(src);
-      if (!checkSw && !checkSpeedup) continue;
+      const checkTeardown = mightNeedDynamicImportSettled(rel, src);
+      if (!checkSw && !checkSpeedup && !checkTeardown) continue;
 
-      const rel = toPosix(relative(root, file));
-      const code = readSnapshotStrippedCode(file, stripNonCode);
-      if (checkSw) {
-        errors.push(...checkSoftwareWebGpuSkipsInStripped(rel, code));
+      if (checkSw || checkSpeedup) {
+        const code = readSnapshotStrippedCode(file, stripNonCode);
+        if (checkSw) {
+          errors.push(...checkSoftwareWebGpuSkipsInStripped(rel, code));
+        }
+        if (checkSpeedup) {
+          errors.push(...checkSpeedupRatioAssertionsInStripped(rel, code));
+        }
       }
-      if (checkSpeedup) {
-        errors.push(...checkSpeedupRatioAssertionsInStripped(rel, code));
+      if (checkTeardown) {
+        errors.push(...checkDynamicImportTeardownInSource(rel, src, flagHasDynamicImport));
       }
     }
   }

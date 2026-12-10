@@ -1,7 +1,7 @@
 import { fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { AUDIO_MUTE_CHANGE_EVENT } from '../audio/a11y-bridge.ts';
 import outpostRadioFlag, { OUTPOST_RADIO_FLAG } from '../flags/outpost-radio.ts';
@@ -25,6 +25,11 @@ import {
   tuneFrequencyMhz,
 } from './model.ts';
 import { createOutpostRadioUi, OUTPOST_RADIO_CSS } from './ui.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeFakeDom() {
   const docListeners = new Map<string, Set<(ev: Event) => void>>();

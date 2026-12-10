@@ -1,12 +1,17 @@
 import type { AtlasSnapshot, MainToSim, SimToMain } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import { Channel } from '@arcward/transport';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { type AtlasSimLink, attachAtlasStore, bindAtlasChannel } from '../atlas-store/boot.ts';
 import type { AtlasStore } from '../atlas-store/store.ts';
 import { buildRing } from '../world.ts';
 import flag from './app-atlas-store.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeSnapshot(rk: string, sectorsVisited = 1): AtlasSnapshot {
   return {

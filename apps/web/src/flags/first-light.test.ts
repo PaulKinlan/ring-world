@@ -1,9 +1,14 @@
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import firstLightFlag, { FIRST_LIGHT_FLAG } from './first-light.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
   it('registers uniquely in allFlags() and stays strictly off bare `/` defaults', () => {

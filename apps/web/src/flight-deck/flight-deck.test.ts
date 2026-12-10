@@ -1,6 +1,6 @@
 import { type CraftTelemetry, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flag, { FLIGHT_DECK_FLAG } from '../flags/flight-deck.ts';
 import { attachFlightDeck, shouldIgnoreFlightDeckHotkey } from './boot.ts';
@@ -15,6 +15,11 @@ import {
   wrapFlightDeckAbsS,
 } from './telemetry.ts';
 import { createFlightDeckUi, FLIGHT_DECK_CSS } from './ui.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
   return {

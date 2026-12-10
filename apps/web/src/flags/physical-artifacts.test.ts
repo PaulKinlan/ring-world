@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { shouldIgnoreArtifactHotkey } from '../artifacts/boot.ts';
 import physicalArtifactsFlag, { PHYSICAL_ARTIFACTS_FLAG } from './physical-artifacts.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function fakeDoc(opts: { dialogOpen?: boolean; cleanView?: boolean } = {}) {
   return {

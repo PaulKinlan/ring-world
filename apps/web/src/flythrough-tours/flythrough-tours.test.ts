@@ -3,7 +3,7 @@
 import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flythroughToursFlag, { FLYTHROUGH_TOURS_FLAG } from '../flags/flythrough-tours.ts';
 import { attachFlythroughTours, shouldIgnoreFlythroughHotkey } from './boot.ts';
@@ -20,6 +20,11 @@ import {
   stepTourState,
 } from './model.ts';
 import { createFlythroughToursUi, FLYTHROUGH_TOURS_CSS } from './ui.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeSpec(kind: 'great' | 'small' | 'orbital' | 'cylinder' = 'great'): RingSpec {
   if (kind === 'cylinder') {

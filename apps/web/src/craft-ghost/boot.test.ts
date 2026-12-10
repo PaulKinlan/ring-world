@@ -1,10 +1,15 @@
 import type { RenderPass, WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flag, { CRAFT_GHOST_FLAG } from '../flags/craft-ghost.ts';
 import { attachCraftGhost, isCleanViewActive, shouldIgnoreGhostKeyEvent } from './boot.ts';
 import { attachCraftGhostRenderBridge, createCraftGhostSender } from './render-bridge.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 interface StubNode {
   tagName: string;
