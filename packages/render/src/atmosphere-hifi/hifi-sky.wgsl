@@ -402,11 +402,10 @@ fn hskyShadeInnerArch(
   ringUNorm: f32,
   isVacuum: bool,
   tau2: f32,
+  qx: f32,
+  qz: f32,
+  sNorm: f32,
 ) -> vec3<f32> {
-  let qx = tRing * dir.x;
-  let qz = tRing * dir.z - sky.cam.z;
-  let phi = hifiFastAtan2(qx, -qz);
-  let sNorm = fract(sky.cam.x + phi * HSKY_INV_TWO_PI);
   let uSample = clamp(ringUNorm, -1.0, 1.0);
   let uv = vec2<f32>(sNorm, uSample * 0.5 + 0.5);
   let duTex = tRing * pixAng * sky.band.y * 0.5 * sky.overview.y;
@@ -856,12 +855,15 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
       let ndl = max(dot(outerN, sky.localSun.xyz), 0.0);
       shaded = vec3<f32>(0.11, 0.12, 0.14) * (sky.starInfo.xyz * (0.04 + 0.55 * ndl) + vec3<f32>(0.008, 0.01, 0.015));
     } else {
-      shaded = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2);
+      let qx = tRing * dir.x;
+      let qz = tRing * dir.z - rc;
+      let phi = hifiFastAtan2(qx, -qz);
+      let sNorm = fract(sky.cam.x + phi * HSKY_INV_TWO_PI);
       if (isCapped && bandPairs >= 0.5) {
-        let qx = tRing * dir.x;
-        let qz = tRing * dir.z - rc;
-        let phi = hifiFastAtan2(qx, -qz);
-        let sNorm = fract(sky.cam.x + phi * HSKY_INV_TWO_PI);
+        var landCol = vec3<f32>(0.0);
+        if (fract(fract(sNorm) * bandPairs) < 0.5) {
+          landCol = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2, qx, qz, sNorm);
+        }
         let winEval = evalOneillWindowBand(
           dir,
           rc,
@@ -876,10 +878,12 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
           sky.localMeta.x,
           sky.starInfo.xyz,
           sky.atmos.xyz,
-          shaded,
+          landCol,
         );
         shaded = winEval.col;
         surfaceCov = bandCov * winEval.cov;
+      } else {
+        shaded = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2, qx, qz, sNorm);
       }
     }
     col = shaded * surfaceCov;

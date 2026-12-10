@@ -7,6 +7,10 @@
 // exosphere solver branches on habitable-altitude frames to lower Metal 3 register pressure.
 // Default `false` keeps raw `HIFI_APPLY_SHADER_WGSL` (`fs`) dynamic for every altitude.
 override HIFI_APPLY_INSIDE_AIR: bool = false;
+// Pipeline-overridable constant set to `true` on coalesced read-only-depth pipelines
+// (`depthCompare: 'not-equal'`, `depthWriteEnabled: false`, `out.pos.z = 0.0`) so sky pixels
+// (`depth == 0.0`) are rejected in hardware Early-Z before `@fragment` runs.
+override HIFI_APPLY_HW_DEPTH: bool = false;
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> u: HifiAtmosUniforms;
@@ -121,7 +125,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDims - vec2<i32>(1));
   let depth = textureLoad(depthTex, depthPx, 0);
-  if (depth <= 0.0) {
+  if (!HIFI_APPLY_HW_DEPTH && depth <= 0.0) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
