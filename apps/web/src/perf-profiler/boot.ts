@@ -4,12 +4,7 @@
 import type { ObsRecord } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { App } from '../app.ts';
-import {
-  hasOpenModalDialog,
-  isCleanViewActive,
-  isEditableKeyTarget,
-  shouldHandlePanelEscape,
-} from '../keyboard-guards.ts';
+import { isCleanViewActive, shouldHandlePanelEscape } from '../keyboard-guards.ts';
 import { buildPerfDeviceInfo, type PerfDeviceInfo } from './device.ts';
 import {
   buildSparklinePoints,
@@ -19,6 +14,9 @@ import {
   PERF_PROFILER_HOTKEY_CODE,
   type PerfProfilerSnapshot,
 } from './model.ts';
+import { shouldIgnorePerfProfilerHotkey } from './toggle.ts';
+
+export { shouldIgnorePerfProfilerHotkey };
 
 const STYLE_ID = 'aw-perf-profiler-style';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -31,9 +29,8 @@ const MAX_PASS_BARS = 6;
 export const PERF_PROFILER_CSS = `
 .aw-pp-root {
   position: fixed;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
+  right: 12px;
+  bottom: 12px;
   z-index: 12;
   max-width: calc(100dvw - 16px);
   box-sizing: border-box;
@@ -42,7 +39,7 @@ export const PERF_PROFILER_CSS = `
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
 }
 html.aw-clean .aw-pp-root,
@@ -170,6 +167,14 @@ body:has(.aw-ui.aw-clean) .aw-pp-root {
     min-height: 36px;
   }
 }
+@media (prefers-reduced-motion: reduce) {
+  .aw-pp-pill,
+  .aw-pp-btn,
+  .aw-pp-bar-fill {
+    transition: none;
+    animation: none;
+  }
+}
 @media (forced-colors: active) {
   .aw-pp-card,
   .aw-pp-spark,
@@ -246,16 +251,6 @@ function acquireStyle(doc: Document): () => void {
   };
 }
 
-/** Guards `Alt+Shift+O` against IME (`isComposing`/`keyCode === 229`), repeats, wrong modifiers, editable targets/composedPath/activeElement, open modals (`dialog[open]`/`[aria-modal="true"]:not([hidden])`), and Clean View (`html.aw-clean`/`.aw-ui.aw-clean`). */
-export function shouldIgnorePerfProfilerHotkey(ev: KeyboardEvent, doc: Document): boolean {
-  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return true;
-  if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return true;
-  if (ev.code !== PERF_PROFILER_HOTKEY_CODE) return true;
-  if (hasOpenModalDialog(doc) || isEditableKeyTarget(ev, doc)) return true;
-  if (isCleanViewActive(doc)) return true;
-  return false;
-}
-
 export interface PerfProfilerGlobalApi {
   snapshot(): PerfProfilerSnapshot;
   json(): string;
@@ -275,6 +270,7 @@ export interface AttachPerfProfilerOptions {
   readonly win?: Window;
   readonly copyText?: (text: string) => Promise<void>;
   readonly nowMs?: () => number;
+  readonly defaultOpen?: boolean;
 }
 
 export function attachPerfProfiler(
@@ -306,7 +302,7 @@ export function attachPerfProfiler(
   }
 
   let stopped = false;
-  let open = false;
+  let open = Boolean(safeOpts.defaultOpen);
   let rafId = 0;
   let lastFrameMs = -1;
   let lastPaintMs = 0;
@@ -362,7 +358,7 @@ export function attachPerfProfiler(
 
   const card = doc.createElement('div');
   card.className = 'aw-pp-card';
-  card.hidden = true;
+  card.hidden = !open;
 
   const head = doc.createElement('div');
   head.className = 'aw-pp-head';
@@ -447,8 +443,10 @@ export function attachPerfProfiler(
   const pill = doc.createElement('button');
   pill.type = 'button';
   pill.className = 'aw-pp-pill';
-  pill.setAttribute('aria-expanded', 'false');
-  pill.textContent = 'Perf · -- fps · Alt+Shift+O';
+  pill.setAttribute('aria-expanded', open ? 'true' : 'false');
+  pill.setAttribute('aria-label', 'Toggle FPS & GPU Profiler HUD (Alt+Shift+O)');
+  pill.title = 'FPS & frame-time profiler (click to expand, Alt+Shift+O)';
+  pill.textContent = '-- fps · -- ms';
 
   root.append(card, pill);
   doc.body?.append(root);
@@ -472,8 +470,11 @@ export function attachPerfProfiler(
   const renderUi = () => {
     if (stopped) return;
     const snap = snapshotWithDevice();
-    const fpsTxt = snap.sampleCount > 0 ? `${Math.round(snap.fpsEst)} fps` : '-- fps';
-    pill.textContent = `Perf · ${fpsTxt} · Alt+Shift+O`;
+    const fpsTxt =
+      snap.sampleCount > 0
+        ? `${Math.round(snap.fpsEst)} fps · ${snap.p50Ms.toFixed(1)} ms`
+        : '-- fps · -- ms';
+    pill.textContent = fpsTxt;
     if (!open) return;
 
     statP50.textContent = `p50 ${snap.p50Ms.toFixed(1)}ms`;
@@ -526,6 +527,7 @@ export function attachPerfProfiler(
     pill.setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open) renderUi();
   };
+  if (open) renderUi();
 
   pill.addEventListener('click', () => setOpen(!open));
   closeBtn.addEventListener('click', () => {

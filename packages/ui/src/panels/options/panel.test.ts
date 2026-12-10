@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { fakeApi } from '../../testing.ts';
 import { DEFAULT_A11Y_PREFERENCES } from '../a11y-settings/types.ts';
 import {
   applyOptionsAudioToDirector,
+  applyOptionsToRuntime,
   buildOptionsFlagPath,
   clampLookSensitivity,
   DEFAULT_OPTIONS_SETTINGS,
@@ -223,10 +225,33 @@ describe('options panel pure model & guards', () => {
     expect(buildOptionsFlagPath('/r/x', '?t=0.5', 'bad flag!')).toBe('/r/x?t=0.5');
 
     // Inherited prototype fields must not override fallback settings; oversized storage payloads are ignored.
-    const inherited = Object.create({ quality: 'low', uiScale: 2, audioMuted: true });
+    const inherited = Object.create({
+      quality: 'low',
+      uiScale: 2,
+      showPerfHud: true,
+      audioMuted: true,
+    });
+    expect(DEFAULT_OPTIONS_SETTINGS.showPerfHud).toBe(false);
     expect(normalizeOptionsSettings(inherited, DEFAULT_OPTIONS_SETTINGS)).toEqual(
       DEFAULT_OPTIONS_SETTINGS,
     );
+    expect(normalizeOptionsSettings({ showPerfHud: true }).showPerfHud).toBe(true);
+    expect(normalizeOptionsSettings({ showPerfHud: 'yes' }).showPerfHud).toBe(false);
+
+    const perfHudStates: boolean[] = [];
+    const fakeDocRuntime = {
+      defaultView: null,
+      dispatchEvent: () => true,
+    } as unknown as Document;
+    applyOptionsToRuntime({
+      settings: { ...DEFAULT_OPTIONS_SETTINGS, showPerfHud: true },
+      api: fakeApi({ setPerfHud: (on) => perfHudStates.push(on) }),
+      doc: fakeDocRuntime,
+      uiRoot: null,
+      storage: null,
+      applyQuality: false,
+    });
+    expect(perfHudStates).toEqual([true]);
     const store = memoryStorage();
     store.setItem(OPTIONS_STORAGE_KEY, 'x'.repeat(20_000));
     expect(loadOptionsSettings(store, 'low').quality).toBe('low');
