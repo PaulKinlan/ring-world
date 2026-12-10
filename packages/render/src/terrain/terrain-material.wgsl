@@ -1487,7 +1487,7 @@ fn surfaceSampleFineNormalPlanar(
   let uv = detailXY * invTile;
   let duvDx = dxXY * invTile;
   let duvDy = dyXY * invTile;
-  // Prepass omits surfaceHrTex height/roughness taps: GTAO/contact only consume .rg/.a,
+  // Prepass omits height/roughness texture fetches: GTAO/contact only consume .rg/.a,
   // and SSR skips terrain (flagByte <= 2/255 <= 0.01) (#736).
   let nRg = textureSampleGrad(surfaceNormalTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
   let tN = sm_v3(surfaceDecodeNormal(nRg, 1.35 * fineFade));
