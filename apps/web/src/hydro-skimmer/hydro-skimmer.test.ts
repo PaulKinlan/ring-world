@@ -212,10 +212,10 @@ function makeFakeAudioContext(state: AudioContextState = 'running') {
 }
 
 describe('?flags=hydro-skimmer lazy flag, seam math, physics/audio bridge & hotkey guards (#173)', () => {
-  it('stays opt-in (0 bare-/ cost), returns undefined without spec, and cancels cleanly if stopped mid-load', async () => {
+  it('is core default-on (Wave 7, lazy, 0 eager bytes), returns undefined without spec, and cancels cleanly if stopped mid-load', async () => {
     expect(HYDRO_SKIMMER_FLAG).toBe('hydro-skimmer');
     expect(hydroSkimmerFlag.name).toBe('hydro-skimmer');
-    expect(hydroSkimmerFlag.defaultEnabled).toBeUndefined();
+    expect(hydroSkimmerFlag.defaultEnabled).toBe(true);
     expect(hydroSkimmerFlag.configure).toBeUndefined();
 
     expect(hydroSkimmerFlag.apply?.({ spec: undefined } as never)).toBeUndefined();
