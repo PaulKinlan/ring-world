@@ -15,13 +15,17 @@ function fakeController(selection: string): {
 }
 
 describe('ring picker habitat bridge', () => {
-  it('lists the open ring and every cylinder preset, named as the renderer names them', () => {
+  it('lists the open ring and open hard-SF cylinder presets, matching renderer labels', () => {
     expect(HABITAT_CHOICES.map((c) => c.id)).toEqual([
       'open',
-      ...Object.keys(ONEILL_CYLINDER_PRESETS),
+      'island-three',
+      'island-three-banded',
+      'topopolis',
     ]);
-    for (const [id, preset] of Object.entries(ONEILL_CYLINDER_PRESETS)) {
-      expect(HABITAT_CHOICES.find((c) => c.id === id)?.name).toBe(preset.label);
+    for (const choice of HABITAT_CHOICES) {
+      if (choice.id === 'open') continue;
+      const preset = ONEILL_CYLINDER_PRESETS[choice.id as keyof typeof ONEILL_CYLINDER_PRESETS];
+      expect(choice.name).toBe(preset.label);
     }
   });
 
@@ -30,9 +34,9 @@ describe('ring picker habitat bridge', () => {
     const api = habitatUiApi(app).habitats;
     expect(api?.current()).toBe('open');
 
-    const { controller, select } = fakeController('rama');
+    const { controller, select } = fakeController('island-three');
     const dispose = registerCylinderController(app, controller);
-    expect(api?.current()).toBe('rama');
+    expect(api?.current()).toBe('island-three');
 
     api?.select('topopolis');
     expect(select).toHaveBeenCalledWith('topopolis');

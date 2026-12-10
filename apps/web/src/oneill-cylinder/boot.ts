@@ -594,7 +594,7 @@ function axialCameraPose(sel: CylinderSelection): {
 export interface AttachOneillCylinderOptions {
   /** Skips the pill and inspector, leaving only the controller (the ring picker drives it). */
   readonly headless?: boolean;
-  /** The selection to start in. Default: the `?cylinder=` query, else Rama. */
+  /** The selection to start in. Default: the `?cylinder=` query, else the default cylinder preset. */
   readonly initialSelection?: CylinderSelection;
   readonly document?: Document;
   readonly win?: Window;

@@ -6,14 +6,14 @@ import type { App } from '../app.ts';
 import { cylinderControllerOf } from './registry.ts';
 
 /**
- * The habitats offered, `open` first. Names match `ONEILL_CYLINDER_PRESETS` in `@arcward/render`
- * (a test keeps them equal), kept here so the picker lists them without loading the renderer.
+ * The open-physics habitats offered in the ring picker, `open` first. Names match
+ * `ONEILL_CYLINDER_PRESETS` in `@arcward/render` (a test checks parity for listed choices),
+ * kept here so the picker lists them without loading the renderer.
  */
 export const HABITAT_CHOICES: readonly UiHabitatChoice[] = Object.freeze([
   { id: 'open', name: 'Open ring' },
   { id: 'island-three', name: 'Island Three' },
   { id: 'island-three-banded', name: 'Island Three (Banded)' },
-  { id: 'rama', name: 'Rama' },
   { id: 'topopolis', name: 'Topopolis' },
 ]);
 
