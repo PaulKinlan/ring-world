@@ -206,14 +206,28 @@ describe('postcard formatting helpers', () => {
     expect(customCaption.subtitle).toContain('Bioluminescent Fjords');
     expect(customCaption.subtitle).toContain('Land Strip 1/3');
 
-    // Scoped CSS invariants: zero !important, 4-selector Clean View, mobile 600px clamp, forced-colors.
+    // Scoped CSS invariants: zero !important, 4-selector Clean View, monotonic 4-panel .aw-top-right
+    // clearance (60 -> 108 -> 156 -> 204 -> 248px), post-base mobile 600px clamp, bottom yields, forced-colors.
     expect(POSTCARD_OVERLAY_CSS).not.toContain('!important');
     expect(POSTCARD_OVERLAY_CSS).toContain('html.aw-clean .aw-postcard-host');
     expect(POSTCARD_OVERLAY_CSS).toContain('body.aw-clean .aw-postcard-host');
     expect(POSTCARD_OVERLAY_CSS).toContain('.aw-clean .aw-postcard-host');
     expect(POSTCARD_OVERLAY_CSS).toContain('.aw-ui.aw-clean .aw-postcard-host');
     expect(POSTCARD_OVERLAY_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-postcard-host');
+    expect(POSTCARD_OVERLAY_CSS).toContain('top: 60px;');
+    expect(POSTCARD_OVERLAY_CSS).toContain(':where(body:has(.aw-p-help:not([hidden])))');
+    expect(POSTCARD_OVERLAY_CSS).toContain(':where(body:has(.aw-p-options:not([hidden])))');
+    expect(POSTCARD_OVERLAY_CSS).toContain(':where(body:has(.aw-p-tool-dock:not([hidden])))');
     expect(POSTCARD_OVERLAY_CSS).toContain('@media (max-width: 600px)');
+    expect(POSTCARD_OVERLAY_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      POSTCARD_OVERLAY_CSS.indexOf('.aw-postcard-popover {'),
+    );
+    expect(POSTCARD_OVERLAY_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      POSTCARD_OVERLAY_CSS.indexOf('.aw-p-tool-dock'),
+    );
+    expect(POSTCARD_OVERLAY_CSS.indexOf('.aw-p-audio-captions')).toBeGreaterThan(
+      POSTCARD_OVERLAY_CSS.indexOf('@media (max-width: 600px)'),
+    );
     expect(POSTCARD_OVERLAY_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(POSTCARD_OVERLAY_CSS).toContain('@media (forced-colors: active)');
     expect(POSTCARD_OVERLAY_CSS).toContain('forced-color-adjust: auto');
