@@ -6,9 +6,13 @@ import { createWorld, setRing } from '../core/world.ts';
 import {
   applyWheel,
   flySpeed,
+  flyStep,
+  flyStepSmooth,
   MAX_SPEED_LOG10,
   NOTCHES_PER_DECADE,
   RUN_FACTOR,
+  resetFlyDampedVelocity,
+  setFlySpeed,
   WHEEL_PX_PER_NOTCH,
 } from './fly.ts';
 import { system as fly } from './system.ts';
@@ -165,5 +169,57 @@ describe('fly camera', () => {
     stepWorld(w, [fly], input({ buttons: INPUT_BUTTONS.jump }), c, 1e304);
     expect(Number.isFinite(w.view.pos.h)).toBe(true);
     expect(w.view.pos.h).toBe(1e308);
+  });
+
+  it('guards nullish view/fly/input/vel/world, non-finite pos.ts0, and extreme ts0 teleport detection under traversal-feel', () => {
+    expect(flySpeed(null as unknown as { speedLog10: number })).toBe(1);
+    expect(() => setFlySpeed(null as unknown as { speedLog10: number }, 2)).not.toThrow();
+    expect(() => applyWheel(null as unknown as { speedLog10: number }, 100)).not.toThrow();
+    expect(() =>
+      resetFlyDampedVelocity(null as unknown as { velS: number; velU: number; velH: number }),
+    ).not.toThrow();
+    expect(() =>
+      flyStep(
+        null as unknown as Parameters<typeof flyStep>[0],
+        null as unknown as Parameters<typeof flyStep>[1],
+        null as unknown as Parameters<typeof flyStep>[2],
+        C,
+        1 / 60,
+      ),
+    ).not.toThrow();
+    expect(
+      flyStepSmooth(
+        null as unknown as Parameters<typeof flyStepSmooth>[0],
+        null as unknown as Parameters<typeof flyStepSmooth>[1],
+        null as unknown as Parameters<typeof flyStepSmooth>[2],
+        C,
+        1 / 60,
+        null as unknown as Parameters<typeof flyStepSmooth>[5],
+        8.5,
+      ),
+    ).toBe(0);
+    expect(() => fly.tick(null as unknown as Parameters<typeof fly.tick>[0], 1 / 60)).not.toThrow();
+
+    // Non-finite pos.ts0 must bail cleanly without mutating or calling wrapPos on NaN.
+    const wNan = flyWorld(10, 5);
+    wNan.view.pos.ts0 = Number.NaN;
+    stepWorld(wNan, [fly], input({ moveY: 1 }), { x: 0, y: 0 });
+    expect(Number.isNaN(wNan.view.pos.ts0)).toBe(true);
+    expect(wNan.view.pos.s).toBe(5);
+
+    // Traversal-feel smooth fly with extreme ts0 = 1e308 external shift must not throw or NaN-poison velocity/FOV.
+    const wFeel = createWorld(['fly', 'traversal-feel']);
+    setRing(wFeel, ring, { ts0: 10, s: 5, u: 0, h: 10 }, [0, 0]);
+    const c = { x: 0, y: 0 };
+    for (let i = 0; i < 10; i++) {
+      stepWorld(wFeel, [fly], input({ moveY: 1 }), c);
+    }
+    expect(Number.isFinite(wFeel.view.fovRad)).toBe(true);
+    // Simulate extreme external ts0 jump and verify posChangedExternally handles it cleanly.
+    wFeel.view.pos.ts0 = 1e308;
+    wFeel.view.prev.ts0 = 1e308;
+    stepWorld(wFeel, [fly], input(), c);
+    expect(Number.isFinite(wFeel.view.fovRad)).toBe(true);
+    expect(Number.isFinite(wFeel.view.pos.s)).toBe(true);
   });
 });
