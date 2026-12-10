@@ -13,7 +13,7 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import {
   CAVE_GLOW_BOX_XY_M,
@@ -36,8 +36,23 @@ export const flag = UNDERGROUND_CAVES_FLAG;
 /** Runs after `clouds` (310) & `micro-life` (320), before `resolve` (800) / `post` (850). */
 export const UNDERGROUND_CAVES_PASS_ORDER = PASS_ORDER.clouds + 12;
 
-/** Full composed WGSL source for the subterranean bioluminescent glow pass. */
-export const UNDERGROUND_CAVES_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${undergroundCavesBodyWgsl}`;
+const UC_F32_ALIASES = ['alias uc_f = f32;', 'alias uc_v3 = vec3<f32>;'].join('\n');
+const UC_F16_ALIASES = ['enable f16;', 'alias uc_f = f16;', 'alias uc_v3 = vec3<f16>;'].join('\n');
+
+/** Builds `UndergroundCavesPass` WGSL source with optional `shader-f16` color-ALU precision. */
+export function buildUndergroundCavesShaderWgsl(useF16 = false): string {
+  return `${useF16 ? UC_F16_ALIASES : UC_F32_ALIASES}\n${FRAME_UNIFORMS_WGSL}\n${undergroundCavesBodyWgsl}`;
+}
+
+/** Full composed `f32` WGSL source for the subterranean bioluminescent glow pass. */
+export const UNDERGROUND_CAVES_SHADER_WGSL = buildUndergroundCavesShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for hardware f16 diagnostics. */
+export const UNDERGROUND_CAVES_SHADER_F16_WGSL = buildUndergroundCavesShaderWgsl(true);
+
+export interface UndergroundCavesPassOptions {
+  readonly reducedMotion?: boolean;
+}
 
 export interface UndergroundCavesDebugOverride {
   /** Override depth below local terrain surface in metres (`>= 0`). */
@@ -68,6 +83,8 @@ export class UndergroundCavesPass implements RenderPass {
   #ring: RingSpec | null = null;
   #seedU32 = 1;
   #initToken = 0;
+  #usingF16 = false;
+  #reducedMotion: boolean;
   #surfaceHeightM: number | null = null;
   #enclosure = 0;
   #override: UndergroundCavesDebugOverride | null = null;
@@ -89,11 +106,24 @@ export class UndergroundCavesPass implements RenderPass {
   /** True when the last frame's draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
 
-  constructor() {
+  constructor(opts: UndergroundCavesPassOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#passDesc = {
       label: 'underground-caves',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
   }
 
   /**
@@ -117,9 +147,10 @@ export class UndergroundCavesPass implements RenderPass {
     this.#ring = ring;
     this.#seedU32 = caveSeedToU32(ring?.seed ?? 1);
 
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
-      label: 'underground-caves',
-      code: UNDERGROUND_CAVES_SHADER_WGSL,
+      label: hasF16 ? 'underground-caves.f16' : 'underground-caves',
+      code: hasF16 ? UNDERGROUND_CAVES_SHADER_F16_WGSL : UNDERGROUND_CAVES_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'underground-caves',
@@ -175,6 +206,7 @@ export class UndergroundCavesPass implements RenderPass {
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipeline;
+    this.#usingF16 = hasF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -245,7 +277,7 @@ export class UndergroundCavesPass implements RenderPass {
       camAbsS = (ts0 % 3) * TILE_BASE_M + (s % CAVE_GLOW_BOX_XY_M);
     }
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
-    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const safeTimeS = this.#reducedMotion ? 0 : Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
 
     computeCaveWrapInto(camAbsS, rawU, camH, this.#wrap);
     packCaveGlowUniforms(
@@ -281,12 +313,7 @@ export class UndergroundCavesPass implements RenderPass {
 
     const instances = caveGlowCountForQuality(ctx.quality);
     if (useShared && shared) {
-      if (typeof shared.encoder.setViewport === 'function') {
-        shared.encoder.setViewport(0, 0, w, h, 0, 1);
-      }
-      if (typeof shared.encoder.setScissorRect === 'function') {
-        shared.encoder.setScissorRect(0, 0, w, h);
-      }
+      applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, instances);
@@ -299,6 +326,7 @@ export class UndergroundCavesPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);
@@ -323,6 +351,7 @@ export class UndergroundCavesPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     safeDestroy(paramsBuffer);

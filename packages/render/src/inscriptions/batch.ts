@@ -1,5 +1,6 @@
 // Zero-allocation Float64 culling and packing for multi-glyph builders' inscription OBB decals.
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   INSCRIPTION_DRAW_DISTANCE_M,
   INSCRIPTION_INSTANCE_FLOATS,
@@ -34,6 +35,29 @@ function clamp(x: number, lo: number, hi: number): number {
 }
 
 const DEFAULT_INLAY: readonly [number, number, number] = [0.88, 0.64, 0.24];
+const WINDOW_STRIP_MARGIN = 0.015;
+
+/**
+ * True when `pos` (or its `+-halfSpanM` circumferential extent) falls inside an O'Neill Option B
+ * recessed glass window strip (normalizes both even `6` and odd `3` band counts -> `3L+3W`).
+ */
+export function isInscriptionInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Readonly<RingPos>,
+  halfSpanM = 0,
+): boolean {
+  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || !(circ > 0)) return false;
+  const absSM = absS(pos);
+  if (!Number.isFinite(absSM)) return false;
+  const margin = WINDOW_STRIP_MARGIN + Math.max(0, halfSpanM) / circ;
+  const sNorm = floorMod(absSM, circ) / circ;
+  if (isOneillWindowStrip(ring, sNorm)) return true;
+  if (isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))) return true;
+  if (isOneillWindowStrip(ring, floorMod(sNorm - margin, 1))) return true;
+  return false;
+}
 
 interface BasisScratch {
   tx: number;
@@ -172,6 +196,7 @@ export function packVisibleInscriptionsInto(
   scratch: InscriptionPackScratch,
   motionScale: number,
   maxDistM = INSCRIPTION_DRAW_DISTANCE_M,
+  ring?: RingSpec | null,
 ): number {
   if (
     items.length === 0 ||
@@ -200,9 +225,15 @@ export function packVisibleInscriptionsInto(
   let worstPos = 0;
   let worstDistSq = -1;
 
+  const checkOneillWindow = Boolean(ring && windowBandPairCount(ring) > 0);
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item?.pos || !Array.isArray(item.concepts) || item.concepts.length === 0) continue;
+    if (checkOneillWindow) {
+      const bandHalfSpan =
+        clamp(item.glyphSizeM ?? 0.75, 0.3, 3.5) * Math.min(4, item.concepts.length) * 0.5;
+      if (isInscriptionInOneillWindow(ring, item.pos, bandHalfSpan)) continue;
+    }
     const ds = deltaPosS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;
     const dh = item.pos.h - camPos.h;
@@ -324,24 +355,32 @@ export function generateProceduralInscriptions(
   };
 
   const items: InscriptionRenderItem[] = [];
-  for (let i = 0; i < count; i++) {
-    const angle = (i / Math.max(1, count)) * Math.PI * 2 + next() * 0.25;
+  const checkWindow = windowBandPairCount(ring) > 0;
+  const maxAttempts = Math.max(count, count * 4);
+  for (let attempt = 0; attempt < maxAttempts && items.length < count; attempt++) {
+    const i = items.length;
+    const angle = (attempt / Math.max(1, count)) * Math.PI * 2 + next() * 0.25;
     const dist = 8 + next() * (radiusM - 8);
-    const len = 2 + (i % 3); // 2..4 concepts
+    const len = 2 + (attempt % 3); // 2..4 concepts
+    const glyphSizeM = 0.72 + (attempt % 4) * 0.14;
+    const ds = Math.cos(angle) * dist;
+    const du = Math.sin(angle) * dist;
+    const pos: RingPos = { ts0: center.ts0, s: center.s + ds, u: center.u + du, h: center.h };
+    if (checkWindow && isInscriptionInOneillWindow(ring, pos, glyphSizeM * len * 0.5)) {
+      continue;
+    }
     const concepts: LoreConceptId[] = [];
     for (let g = 0; g < len; g++) {
       const idx = (i * 7 + g * 5 + Math.floor(next() * 11)) % LORE_CONCEPT_IDS.length;
       const c = LORE_CONCEPT_IDS[idx];
       if (c) concepts.push(c);
     }
-    const ds = Math.cos(angle) * dist;
-    const du = Math.sin(angle) * dist;
     items.push({
       siteId: `proc-inscription-${i}`,
-      pos: { ts0: center.ts0, s: center.s + ds, u: center.u + du, h: center.h },
+      pos,
       concepts,
       normal: [-Math.cos(angle), -Math.sin(angle), 0],
-      glyphSizeM: 0.72 + (i % 4) * 0.14,
+      glyphSizeM,
       weathering: 0.12 + (i % 5) * 0.15,
     });
   }

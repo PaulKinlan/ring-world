@@ -662,8 +662,10 @@ describe('photo-studio v4 20+ generators, 4:3 aspect, live bearing stamp & 8-sta
     expect(formatGeneratorLabel('cloud-forest-v1')).toBe('Cloud Forest');
     expect(formatGeneratorLabel('badlands-hoodoos-v1')).toBe('Painted Badlands & Hoodoos');
     expect(formatGeneratorLabel('glacial-lagoons-v1')).toBe('Iceberg Glacial Lagoons');
-    expect(formatGeneratorLabel('sea-stacks-v1')).toBe('Sea Stacks');
-    expect(formatGeneratorLabel('limestone-cenotes-v1')).toBe('Limestone Cenotes');
+    const liveById = new Map(liveGens.map((g) => [g.id, g.label]));
+    expect(formatGeneratorLabel('sea-stacks-v1')).toBe(liveById.get('sea-stacks-v1'));
+    expect(formatGeneratorLabel('limestone-cenotes-v1')).toBe(liveById.get('limestone-cenotes-v1'));
+    expect(formatGeneratorLabel('unregistered-future-biome-v9')).toBe('Unregistered Future Biome');
 
     // Live bearing formatting (0..359° + 8-point cardinal).
     expect(formatBearingLabel(0)).toEqual({ bearingDeg: 0, bearingLabel: '000° N' });
