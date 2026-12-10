@@ -2,6 +2,7 @@
 import type { RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachExpeditionJournal, type ExpeditionJournalController } from './boot.ts';
 import {
@@ -28,7 +29,11 @@ function relativeLuminance(r: number, g: number, b: number): number {
     const s = v / 255;
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   });
-  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.722 * (ch[2] ?? 0);
+  return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
+}
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
 function contrastRatio(
@@ -62,9 +67,11 @@ describe('expedition-journal browser UI', () => {
   });
 
   it('mounts mid-left zero-overlap trigger, opens native <dialog> on Alt+Shift+1, syncs storage, copies travelogue, yields Escape to higher dialog & cleans up', async () => {
+    await page.viewport(1440, 900);
     const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
     const cylSpec: RingSpec = {
       ...baseSpec,
+      generator: 'oneill-banded-v1',
       ends: 'caps',
       bands: 6,
       radiusM: 3200,
@@ -168,11 +175,13 @@ describe('expedition-journal browser UI', () => {
     expect(copiedText).toContain('1.25 km');
     expect(statusEl?.textContent).toContain('Copied');
 
-    // v2: Habitat & Generator auto-stamp strip, log entry form, Pin/Filter bar & Copy Markdown Log.
+    // v2/v3: Habitat & Generator auto-stamp strip, log entry form, searchbox, habitat/bookmark filters & Copy Markdown Log.
     const stampGen = document.querySelector<HTMLElement>('[data-journal-stamp="generator"]');
     const stampHab = document.querySelector<HTMLElement>('[data-journal-stamp="habitat"]');
     const stampStrip = document.querySelector<HTMLElement>('[data-journal-stamp="strip"]');
-    expect(stampGen?.textContent).toBe(cylSpec.generator ?? 'ring-v1');
+    expect(stampGen?.dataset.generatorId).toBe(cylSpec.generator ?? 'ring-v1');
+    expect(stampGen?.textContent).toContain("O'Neill Banded");
+    expect(stampGen?.textContent).toContain(cylSpec.generator ?? 'ring-v1');
     expect(stampHab?.textContent).toBe('Island Three');
     expect(stampStrip?.hidden).toBe(false);
     expect(stampStrip?.textContent).toBe('Land Strip 1/3');
@@ -183,15 +192,52 @@ describe('expedition-journal browser UI', () => {
     addBtn?.click();
     expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(1);
     expect(document.querySelector('[data-journal-count="entries"]')?.textContent).toBe('1 entry');
+    expect(
+      document.querySelector('[data-journal-count="entries"]')?.getAttribute('aria-live'),
+    ).toBe('polite');
 
-    // Pin entry, filter to Pinned, and export filtered Markdown via 1-click Copy Markdown Log.
+    // Pin entry, verify Open Ring / O'Neill / Bookmarks filter chips + live searchbox + Clear button.
     const pinBtn = document.querySelector<HTMLButtonElement>('button[data-action="toggle-pin"]');
     expect(pinBtn?.getAttribute('aria-pressed')).toBe('false');
     pinBtn?.click();
     const pinnedBtn = document.querySelector<HTMLButtonElement>('button[data-action="toggle-pin"]');
     expect(pinnedBtn?.getAttribute('aria-pressed')).toBe('true');
 
+    const filterOpenRing = document.querySelector<HTMLButtonElement>(
+      'button[data-filter="open-ring"]',
+    );
+    const filterOneill = document.querySelector<HTMLButtonElement>('button[data-filter="oneill"]');
     const filterPinned = document.querySelector<HTMLButtonElement>('button[data-filter="pinned"]');
+    filterOpenRing?.click();
+    expect(filterOpenRing?.getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(0);
+    expect(document.querySelector<HTMLElement>('[data-journal-empty="true"]')?.hidden).toBe(false);
+
+    filterOneill?.click();
+    expect(filterOneill?.getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(1);
+
+    const searchInput = document.querySelector<HTMLInputElement>(
+      'input[data-input="entry-search"][role="searchbox"]',
+    );
+    const clearSearchBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="clear-search"]',
+    );
+    expect(searchInput).not.toBeNull();
+    expect(clearSearchBtn?.hidden).toBe(true);
+    if (searchInput) {
+      searchInput.value = 'no-such-biome';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(clearSearchBtn?.hidden).toBe(false);
+    expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(0);
+    expect(document.querySelector('[data-journal-count="entries"]')?.textContent).toBe(
+      '0 of 1 entry',
+    );
+    clearSearchBtn?.click();
+    expect(clearSearchBtn?.hidden).toBe(true);
+    expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(1);
+
     filterPinned?.click();
     expect(filterPinned?.getAttribute('aria-pressed')).toBe('true');
     expect(document.querySelectorAll('.aw-ej-entry-item').length).toBe(1);
@@ -202,11 +248,12 @@ describe('expedition-journal browser UI', () => {
     copyLogBtn?.click();
     await new Promise((r) => setTimeout(r, 20));
     expect(copiedText).toContain('# Arcward Expedition Log — Pinned (1)');
+    expect(copiedText).toContain("O'Neill Banded");
     expect(copiedText).toContain('High-altitude cylinder vista');
     expect(copiedText).toContain('Land Strip 1/3');
     expect(statusEl?.textContent).toContain('Copied 1 entry (Pinned) as Markdown.');
 
-    // WCAG 2.2 AA contrast >= 4.5:1 on trigger, dialog title, primary button, filter & pin buttons, and stamp chips.
+    // WCAG 2.2 AA (>= 4.5:1) across controls + WCAG AAA (>= 7:1) on 1-click Copy Markdown Log.
     if (trigger && dialog) {
       const trigCs = getComputedStyle(trigger);
       expect(contrastRatio(trigCs.color, trigCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -217,10 +264,16 @@ describe('expedition-journal browser UI', () => {
           contrastRatio(getComputedStyle(title).color, dlgCs.backgroundColor),
         ).toBeGreaterThanOrEqual(4.5);
       }
+      if (copyLogBtn) {
+        const copyCs = getComputedStyle(copyLogBtn);
+        expect(contrastRatio(copyCs.color, copyCs.backgroundColor)).toBeGreaterThanOrEqual(7.0);
+      }
       for (const sel of [
         '.aw-ej-primary',
         '.aw-ej-log-btn',
         'button[data-filter="pinned"]',
+        'button[data-filter="open-ring"]',
+        'button[data-filter="oneill"]',
         'button[data-filter="all"]',
         'button[data-action="toggle-pin"]',
         '[data-journal-stamp="generator"]',
@@ -231,6 +284,68 @@ describe('expedition-journal browser UI', () => {
           expect(contrastRatio(cs.color, cs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
         }
       }
+    }
+
+    // Real Chromium HUD overlap check: 0 px bounding-box overlap for host & open dialog against
+    // `.aw-oneill-pill`, `.aw-first-light`, dormant empty + active `.aw-p-audio-captions`, and `.aw-toast.aw-show`.
+    const hudNodes: HTMLElement[] = [];
+    const mkHud = (cls: string, styles: Partial<CSSStyleDeclaration>, text = ''): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.textContent = text;
+      el.style.position = 'fixed';
+      Object.assign(el.style, styles);
+      document.body.appendChild(el);
+      hudNodes.push(el);
+      return el;
+    };
+    const baselineMaxHeight = dialog ? getComputedStyle(dialog).maxHeight : '';
+    const emptyCaptions = mkHud('aw-panel aw-p-audio-captions', {
+      bottom: '62px',
+      left: '50%',
+      transform: 'translateX(-50%)',
+      width: '360px',
+      height: '0px',
+    });
+    // Dormant empty `.aw-p-audio-captions` must NOT falsely trigger bottom-banner yield.
+    if (dialog) {
+      expect(getComputedStyle(dialog).maxHeight).toBe(baselineMaxHeight);
+    }
+    const oneillPill = mkHud(
+      'aw-oneill-pill',
+      { top: '14px', left: '50%', transform: 'translateX(-50%)', width: '280px', height: '32px' },
+      'O’Neill Banded · 1.00 g',
+    );
+    const firstLight = mkHud(
+      'aw-first-light',
+      { top: '60px', left: '50%', transform: 'translateX(-50%)', width: '320px', height: '32px' },
+      'First Light',
+    );
+    const toast = mkHud(
+      'aw-toast aw-show',
+      {
+        bottom: '14px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '260px',
+        height: '36px',
+      },
+      'Saved',
+    );
+    try {
+      emptyCaptions.style.height = '44px';
+      emptyCaptions.textContent = 'Wind rushing along the valley ridge';
+      if (host && dialog) {
+        const hostRect = host.getBoundingClientRect();
+        const dlgRect = dialog.getBoundingClientRect();
+        for (const peer of [oneillPill, firstLight, emptyCaptions, toast]) {
+          const peerRect = peer.getBoundingClientRect();
+          expect(rectsOverlap(hostRect, peerRect)).toBe(false);
+          expect(rectsOverlap(dlgRect, peerRect)).toBe(false);
+        }
+      }
+    } finally {
+      for (const node of hudNodes) node.remove();
     }
 
     // Capture-phase Escape yields to a higher <dialog open>, then closes journal & restores focus.

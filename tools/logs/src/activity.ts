@@ -13,8 +13,14 @@ export const MAX_ACTIVITY_LIMIT = 100;
 const DEFAULT_ACTIVITY_LIMIT = 50;
 const MAX_ACTIVE_WORLDS = 25;
 const MAX_TOP_AGENTS = 10;
-const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VALID_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+/** Validates a shared-world ring key, rejecting path traversal (`..`) and colons (`:`). */
+export function isValidActivityRingKey(raw: string): boolean {
+  const k = raw.trim();
+  return VALID_RING_KEY_RE.test(k) && !k.includes('..');
+}
 
 const KNOWN_GENERATOR_SLUGS: readonly { readonly id: string; readonly prefix: string }[] = [
   { id: 'oneill-banded-v1', prefix: 'oneill-banded' },
@@ -225,8 +231,8 @@ function habitatLabelFor(habitatType: ActivityHabitatType): string {
 
 function buildVisitUrl(ringKey: string): string | null {
   const k = ringKey.trim();
-  if (!VALID_RING_KEY_RE.test(k)) return null;
-  return `/?r=${encodeURIComponent(k)}&flags=shared-edits`;
+  if (!isValidActivityRingKey(k)) return null;
+  return `/w/${encodeURIComponent(k)}?flags=shared-edits`;
 }
 
 function classifyAuthor(authorKind: string, authorId: string): ActivityAuthorType {
@@ -846,11 +852,17 @@ export function filterActivityReport(
   };
 }
 
+function isMissingTableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such table/i.test(msg);
+}
+
 function safeAll<T>(db: DatabaseSync, sql: string, params: readonly (string | number)[] = []): T[] {
   try {
     return db.prepare(sql).all(...params) as T[];
-  } catch {
-    return [];
+  } catch (err) {
+    if (isMissingTableError(err)) return [];
+    throw err;
   }
 }
 

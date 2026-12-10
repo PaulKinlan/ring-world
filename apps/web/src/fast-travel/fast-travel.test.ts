@@ -1,22 +1,30 @@
 // Unit & lifecycle tests for `?flags=fast-travel` Scenic Waypoint Warp & Express Transit (#331, #2219).
 import { parseAddress } from '@arcward/address';
 import { absS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flag, { FAST_TRAVEL_FLAG } from '../flags/fast-travel.ts';
 import { placeFromAddress } from '../world.ts';
-import { attachFastTravel } from './boot.ts';
+import { attachFastTravel, FAST_TRAVEL_CSS } from './boot.ts';
 import {
   addFastTravelBookmark,
   applyArrivalProfile,
   buildBookmarkShareUrl,
   buildGeneratorCuratedDestinations,
+  buildOneillAxisVistaShortcut,
   buildOneillLandStripShortcuts,
   computeSwoopPose,
   FAST_TRAVEL_ARRIVAL_PROFILES,
+  FAST_TRAVEL_CATEGORIES,
+  FAST_TRAVEL_GENERATOR_CATALOG,
+  FAST_TRAVEL_MAX_BREADCRUMB,
   FAST_TRAVEL_MAX_HISTORY,
   FAST_TRAVEL_STORAGE_KEY,
+  filterCuratedCatalogDestinations,
+  filterFastTravelDestinations,
   GENERATOR_CURATED_SPOTS,
+  getFastTravelGeneratorMeta,
   guardOneillWarpTarget,
   isWindowStripAt,
   loadFastTravelBookmarks,
@@ -1059,5 +1067,153 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     expect(isWindowStripAt(oneillOdd, absS(landedPos))).toBe(false);
     expect(ctrl.importAndWarp('not-valid')).toBeNull();
     ctrl.stop();
+  });
+
+  it('supports Fast Travel v4: future-proof 20+ generator destinations, 6 category chips, searchbox, Axis Vista (0.85 R), 5-jump breadcrumb & #3053/#3088 CSS (#331, #2219)', async () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    const curatedIds = Object.keys(GENERATOR_CURATED_SPOTS);
+    expect(curatedIds.length).toBeGreaterThanOrEqual(20);
+    expect(FAST_TRAVEL_GENERATOR_CATALOG.length).toBeGreaterThanOrEqual(20);
+    expect(curatedIds).toContain('badlands-hoodoos-v1');
+    expect(curatedIds).toContain('glacial-lagoons-v1');
+
+    // Every curated ID must exist in live @arcward/worldgen, AND every live generator (including future 22+)
+    // must resolve cleanly without throwing (never exact-Set equality so 22+ generators never break main).
+    for (const id of curatedIds) {
+      expect(liveIds).toContain(id);
+      expect(GENERATOR_CURATED_SPOTS[id]).toHaveLength(3);
+    }
+    const origin = { ts0: 2, s: 10, u: 0, h: 40 };
+    for (const id of liveIds) {
+      const spec = makeSpec({ generator: id });
+      const curated = buildGeneratorCuratedDestinations(spec, origin, () => 25);
+      expect(curated).toHaveLength(3);
+      expect(getFastTravelGeneratorMeta(id).name.length).toBeGreaterThan(2);
+    }
+    expect(getFastTravelGeneratorMeta('sea-stacks-v1').name).toBe('Sea Stacks');
+
+    // 6 Category Filter Chips + Searchbox composition
+    expect(FAST_TRAVEL_CATEGORIES.map((c) => c.id)).toEqual([
+      'all',
+      'habitats',
+      'oceans-ice',
+      'peaks-canyons',
+      'arid-volcanic',
+      'lush-wetlands',
+    ]);
+    const openSpec = makeSpec({ generator: 'badlands-hoodoos-v1' });
+    const aridList = filterCuratedCatalogDestinations(
+      openSpec,
+      origin,
+      () => 25,
+      'arid-volcanic',
+      '',
+    );
+    expect(aridList.some((d) => d.label === 'Painted Hoodoo Amphitheater')).toBe(true);
+    expect(aridList.some((d) => d.label === 'Jökulsárlón Iceberg Bay')).toBe(false);
+
+    const glacialQuery = filterCuratedCatalogDestinations(
+      openSpec,
+      origin,
+      () => 25,
+      'oceans-ice',
+      'iceberg',
+    );
+    expect(glacialQuery.length).toBeGreaterThanOrEqual(1);
+    expect(
+      glacialQuery.every((d) => `${d.label} ${d.subtitle}`.toLowerCase().includes('iceberg')),
+    ).toBe(true);
+
+    const nearby = scanScenicDestinations(openSpec, origin, () => 25);
+    expect(filterFastTravelDestinations(nearby, '').length).toBe(nearby.length);
+    expect(filterFastTravelDestinations(nearby, 'zz-no-match-zz')).toHaveLength(0);
+
+    // O'Neill Option B Axis Vista (<= 0.85 * R) on even bands=6 & odd bands=3 (null on open rings)
+    expect(buildOneillAxisVistaShortcut(openSpec, origin, () => 25)).toBeNull();
+    const oneillOdd = makeSpec({
+      name: 'island-three-banded',
+      ends: 'caps',
+      bands: 3,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    });
+    const oneillEven = makeSpec({ ...oneillOdd, bands: 6 });
+    for (const cyl of [oneillEven, oneillOdd]) {
+      const axisVista = buildOneillAxisVistaShortcut(cyl, origin, () => 25);
+      expect(axisVista).not.toBeNull();
+      if (axisVista) {
+        expect(axisVista.pos.h).toBe(Math.floor(cyl.radiusM * 0.85));
+        expect(isWindowStripAt(cyl, absS(axisVista.pos))).toBe(false);
+      }
+    }
+
+    // Controller category/search, 5-jump breadcrumb & jumpBackTo(id)
+    expect(FAST_TRAVEL_MAX_BREADCRUMB).toBe(5);
+    let viewPose = {
+      pos: { ts0: 26, s: 44, u: 0, h: 32 },
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'walk' as 'walk' | 'fly',
+    };
+    const app = {
+      spec: oneillOdd,
+      address: { ring: oneillOdd.name, overrides: {}, flags: [FAST_TRAVEL_FLAG] },
+      flags: [FAST_TRAVEL_FLAG],
+      sim: {
+        send: (msg: Record<string, unknown>) => {
+          if (msg.type === 'teleport' && msg.pos) {
+            viewPose = { ...viewPose, pos: msg.pos as typeof viewPose.pos };
+          }
+          if (msg.type === 'setMode' && (msg.mode === 'fly' || msg.mode === 'walk')) {
+            viewPose = { ...viewPose, mode: msg.mode };
+          }
+        },
+        on: () => () => {},
+      },
+      readCurrentView: () => viewPose,
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachFastTravel(app, {
+      doc: undefined,
+      win: undefined,
+      storage: makeMemoryStorage(),
+      reducedMotion: true,
+      sampleHeightM: () => 20,
+    });
+    await ctrl.refreshDestinations();
+    expect(ctrl.axisVistaShortcut?.pos.h).toBe(Math.floor(oneillOdd.radiusM * 0.85));
+
+    ctrl.setCategory('arid-volcanic');
+    expect(ctrl.category).toBe('arid-volcanic');
+    expect(ctrl.curatedDestinations.some((d) => d.label === 'Painted Hoodoo Amphitheater')).toBe(
+      true,
+    );
+    ctrl.setSearchQuery('hoodoo');
+    expect(ctrl.searchQuery).toBe('hoodoo');
+    expect(ctrl.curatedDestinations.length).toBeGreaterThanOrEqual(1);
+    ctrl.setCategory('all');
+    ctrl.setSearchQuery('');
+    expect(ctrl.curatedDestinations).toHaveLength(3);
+
+    ctrl.warpTo({ pos: { ts0: 40, s: 0, u: 0, h: 120 }, look: [0, 0], mode: 'fly' }, 'Jump A');
+    ctrl.warpTo({ pos: { ts0: 80, s: 0, u: 0, h: 240 }, look: [0, 0], mode: 'fly' }, 'Jump B');
+    expect(ctrl.history.length).toBe(2);
+    const oldestId = ctrl.history[1]?.id ?? '';
+    expect(ctrl.jumpBackTo(oldestId)).toBe(true);
+    expect(ctrl.jumpBackTo('missing-id')).toBe(false);
+    ctrl.stop();
+
+    // #5106-clean CSS: zero !important, zero nested :has(), :where(body:has(...)) + :not(:empty)
+    expect(FAST_TRAVEL_CSS).not.toContain('!important');
+    expect(FAST_TRAVEL_CSS).not.toMatch(/:has\([^)]*:has\(/);
+    expect(FAST_TRAVEL_CSS).toContain(':where(body:has(.aw-oneill-pill:not([hidden])))');
+    expect(FAST_TRAVEL_CSS).toContain(':where(body:has(.aw-first-light:not([hidden])))');
+    expect(FAST_TRAVEL_CSS).toContain(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)))',
+    );
+    expect(FAST_TRAVEL_CSS).toContain('ButtonFace');
   });
 });

@@ -183,6 +183,52 @@
       ]
     },
     {
+      "id": "craft/orbital-jump-ship",
+      "kind": "craft",
+      "file": "craft/orbital-jump-ship/orbital-jump-ship.f8cbe93f.glb",
+      "bytes": 463880,
+      "vertexCount": 16680,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16680,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 16680,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 28680,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.239999771118164,
+          0,
+          -4.429999828338623
+        ],
+        "max": [
+          4.239999771118164,
+          3.200000047683716,
+          5.650000095367432
+        ],
+        "radius": 5.815844535827637
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "craft/orbital-shuttle",
       "kind": "craft",
       "file": "craft/orbital-shuttle/orbital-shuttle.2eb32886.glb",
@@ -364,6 +410,190 @@
       ]
     },
     {
+      "id": "prop/shelter-hearth-beacon",
+      "kind": "prop",
+      "file": "prop/shelter-hearth-beacon/shelter-hearth-beacon.072816f6.glb",
+      "bytes": 137432,
+      "vertexCount": 4944,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 4944,
+          "maxDistanceM": 40
+        },
+        {
+          "firstIndex": 4944,
+          "indexCount": 3000,
+          "maxDistanceM": 120
+        },
+        {
+          "firstIndex": 7944,
+          "indexCount": 750,
+          "maxDistanceM": 300
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -1.294636607170105,
+          0,
+          -1.294636607170105
+        ],
+        "max": [
+          1.294636607170105,
+          3.799999952316284,
+          1.6299999952316284
+        ],
+        "radius": 3.8002142906188965
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "prop/shelter-roof-canopy",
+      "kind": "prop",
+      "file": "prop/shelter-roof-canopy/shelter-roof-canopy.9771f146.glb",
+      "bytes": 108416,
+      "vertexCount": 3828,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 3828,
+          "maxDistanceM": 40
+        },
+        {
+          "firstIndex": 3828,
+          "indexCount": 3000,
+          "maxDistanceM": 120
+        },
+        {
+          "firstIndex": 6828,
+          "indexCount": 750,
+          "maxDistanceM": 300
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.2100000381469727,
+          0,
+          -2.1513078212738037
+        ],
+        "max": [
+          2.2100000381469727,
+          3.5999999046325684,
+          2.5899999141693115
+        ],
+        "radius": 4.395524978637695
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "prop/shelter-wall-module",
+      "kind": "prop",
+      "file": "prop/shelter-wall-module/shelter-wall-module.94cf278e.glb",
+      "bytes": 145860,
+      "vertexCount": 5268,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 5268,
+          "maxDistanceM": 40
+        },
+        {
+          "firstIndex": 5268,
+          "indexCount": 3000,
+          "maxDistanceM": 120
+        },
+        {
+          "firstIndex": 8268,
+          "indexCount": 750,
+          "maxDistanceM": 300
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.0399999618530273,
+          0,
+          -0.33000001311302185
+        ],
+        "max": [
+          2.0399999618530273,
+          3.200000047683716,
+          0.8833252191543579
+        ],
+        "radius": 3.7473361492156982
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "prop/survival-workbench",
+      "kind": "prop",
+      "file": "prop/survival-workbench/survival-workbench.cedefe16.glb",
+      "bytes": 212632,
+      "vertexCount": 7836,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 7836,
+          "maxDistanceM": 40
+        },
+        {
+          "firstIndex": 7836,
+          "indexCount": 3000,
+          "maxDistanceM": 120
+        },
+        {
+          "firstIndex": 10836,
+          "indexCount": 750,
+          "maxDistanceM": 300
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -1.2999999523162842,
+          0,
+          -0.6200000047683716
+        ],
+        "max": [
+          1.2999999523162842,
+          2.4000000953674316,
+          0.9819999933242798
+        ],
+        "radius": 2.4204070568084717
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/arch-1",
       "kind": "ruin",
       "file": "ruin/arch-1/arch-1.ba1f3346.glb",
@@ -504,6 +734,52 @@
       ]
     },
     {
+      "id": "ruin/badlands-hoodoo-shrine",
+      "kind": "ruin",
+      "file": "ruin/badlands-hoodoo-shrine/badlands-hoodoo-shrine.1a7bc71e.glb",
+      "bytes": 342176,
+      "vertexCount": 12276,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 12276,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 12276,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 21276,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.820000171661377,
+          0,
+          -4.820000171661377
+        ],
+        "max": [
+          4.820000171661377,
+          11.399999618530273,
+          5.340000152587891
+        ],
+        "radius": 11.432403564453125
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/cable-aqueduct",
       "kind": "ruin",
       "file": "ruin/cable-aqueduct/cable-aqueduct.5fb017cb.glb",
@@ -538,6 +814,144 @@
           8
         ],
         "radius": 10.537941932678223
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/cenote-water-sanctuary",
+      "kind": "ruin",
+      "file": "ruin/cenote-water-sanctuary/cenote-water-sanctuary.031bb3a6.glb",
+      "bytes": 318156,
+      "vertexCount": 11352,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11352,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11352,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20352,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.6881537437438965,
+          0,
+          -4.9381537437438965
+        ],
+        "max": [
+          4.6881537437438965,
+          10.800000190734863,
+          6.440000057220459
+        ],
+        "radius": 10.803640365600586
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/cloud-botanical-dome",
+      "kind": "ruin",
+      "file": "ruin/cloud-botanical-dome/cloud-botanical-dome.aa68b588.glb",
+      "bytes": 347792,
+      "vertexCount": 12492,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 12492,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 12492,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 21492,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.619999885559082,
+          0,
+          -4.619999885559082
+        ],
+        "max": [
+          4.619999885559082,
+          10.800000190734863,
+          5.46999979019165
+        ],
+        "radius": 10.800052642822266
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/delta-reed-pavilion",
+      "kind": "ruin",
+      "file": "ruin/delta-reed-pavilion/delta-reed-pavilion.f7b41c52.glb",
+      "bytes": 496928,
+      "vertexCount": 18228,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18228,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 18228,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 27228,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.392477512359619,
+          0,
+          -4.642477512359619
+        ],
+        "max": [
+          4.392477512359619,
+          10.399999618530273,
+          6.546295642852783
+        ],
+        "radius": 10.403779029846191
       },
       "materials": [
         "primary",
@@ -1245,6 +1659,98 @@
       ]
     },
     {
+      "id": "station/arch-transit-gate",
+      "kind": "station",
+      "file": "station/arch-transit-gate/arch-transit-gate.54ac90d3.glb",
+      "bytes": 468276,
+      "vertexCount": 16572,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16572,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16572,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31572,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.599999904632568,
+          0,
+          -3.6500000953674316
+        ],
+        "max": [
+          5.599999904632568,
+          13.600000381469727,
+          7.480000019073486
+        ],
+        "radius": 13.644254684448242
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/aurora-sensor-array",
+      "kind": "station",
+      "file": "station/aurora-sensor-array/aurora-sensor-array.bf7ca034.glb",
+      "bytes": 537852,
+      "vertexCount": 19248,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 19248,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 19248,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 34248,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.4390764236450195,
+          0,
+          -4.130239009857178
+        ],
+        "max": [
+          5.4390764236450195,
+          14.600000381469727,
+          5.730000019073486
+        ],
+        "radius": 14.781628608703613
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/axial-dock",
       "kind": "station",
       "file": "station/axial-dock/axial-dock.f36cb0aa.glb",
@@ -1325,6 +1831,98 @@
           5.25
         ],
         "radius": 14.804736137390137
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/builders-jump-gate",
+      "kind": "station",
+      "file": "station/builders-jump-gate/builders-jump-gate.d1ad9ed4.glb",
+      "bytes": 536912,
+      "vertexCount": 19212,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 19212,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 19212,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 34212,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.211879253387451,
+          0,
+          -3.425807476043701
+        ],
+        "max": [
+          6.211879253387451,
+          14.800000190734863,
+          6.248874187469482
+        ],
+        "radius": 14.800045013427734
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/canyon-wind-spire",
+      "kind": "station",
+      "file": "station/canyon-wind-spire/canyon-wind-spire.8027bbe1.glb",
+      "bytes": 528176,
+      "vertexCount": 18876,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18876,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18876,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33876,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.185174465179443,
+          0,
+          -4.185174465179443
+        ],
+        "max": [
+          4.185174465179443,
+          14.199999809265137,
+          5.210000038146973
+        ],
+        "radius": 14.20003604888916
       },
       "materials": [
         "primary",
@@ -1567,6 +2165,52 @@
       ]
     },
     {
+      "id": "station/glacial-lagoon-pier",
+      "kind": "station",
+      "file": "station/glacial-lagoon-pier/glacial-lagoon-pier.57101bbe.glb",
+      "bytes": 499160,
+      "vertexCount": 17760,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17760,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17760,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32760,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.659999847412109,
+          0,
+          -4.199999809265137
+        ],
+        "max": [
+          4.659999847412109,
+          13.800000190734863,
+          9.631461143493652
+        ],
+        "radius": 14.056885719299316
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/harbor-pier",
       "kind": "station",
       "file": "station/harbor-pier/harbor-pier.1365ac27.glb",
@@ -1797,6 +2441,52 @@
       ]
     },
     {
+      "id": "station/oneill-mirror-pylon",
+      "kind": "station",
+      "file": "station/oneill-mirror-pylon/oneill-mirror-pylon.a3f0b3f9.glb",
+      "bytes": 461720,
+      "vertexCount": 16320,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16320,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16320,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31320,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.78000020980835,
+          0,
+          -4.260000228881836
+        ],
+        "max": [
+          4.78000020980835,
+          14.399999618530273,
+          7.831174850463867
+        ],
+        "radius": 14.40628433227539
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/oneill-zero-g-dock",
       "kind": "station",
       "file": "station/oneill-zero-g-dock/oneill-zero-g-dock.254268a4.glb",
@@ -1831,6 +2521,98 @@
           6.300000190734863
         ],
         "radius": 13.400036811828613
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/repairable-transit-hub",
+      "kind": "station",
+      "file": "station/repairable-transit-hub/repairable-transit-hub.98b4fcc9.glb",
+      "bytes": 457040,
+      "vertexCount": 16140,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16140,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16140,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31140,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.850795745849609,
+          0,
+          -3.799999952316284
+        ],
+        "max": [
+          5.850795745849609,
+          13.800000190734863,
+          6.869999885559082
+        ],
+        "radius": 13.802947044372559
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/rim-launch-gantry",
+      "kind": "station",
+      "file": "station/rim-launch-gantry/rim-launch-gantry.4b73dc71.glb",
+      "bytes": 451112,
+      "vertexCount": 15912,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15912,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15912,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30912,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.340000152587891,
+          0,
+          -4.179999828338623
+        ],
+        "max": [
+          5.340000152587891,
+          15.600000381469727,
+          6.96999979019165
+        ],
+        "radius": 15.602182388305664
       },
       "materials": [
         "primary",
@@ -1923,6 +2705,52 @@
           5.920000076293945
         ],
         "radius": 14.415825843811035
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/seastack-signal-arch",
+      "kind": "station",
+      "file": "station/seastack-signal-arch/seastack-signal-arch.fd0d810e.glb",
+      "bytes": 512576,
+      "vertexCount": 18276,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18276,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18276,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33276,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.143869400024414,
+          0,
+          -2.20124888420105
+        ],
+        "max": [
+          5.143869400024414,
+          14.399999618530273,
+          4.920000076293945
+        ],
+        "radius": 14.400389671325684
       },
       "materials": [
         "primary",
