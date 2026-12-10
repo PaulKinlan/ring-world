@@ -4,7 +4,7 @@
 import { CRAFT_FLAG, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
-import { craftUiApi } from '../craft/bridge.ts';
+import { craftUiApi, publishCraftTelemetry } from '../craft/bridge.ts';
 
 const attachHydroSkimmerSpy = vi.fn();
 const attachCoriolisHopsSpy = vi.fn();
@@ -313,6 +313,22 @@ describe('Slice 2a: dormant default-on flags defer heavy boot chunks off bare / 
     await Promise.resolve();
     expect(replayed).toEqual([{ url: '/r/amber-reach' }]);
     stop3?.();
+
+    // 4. Rejected app.started during apply replay is isolated cleanly without unhandled rejection.
+    vi.clearAllMocks();
+    attachWorldLabSpy.mockReturnValue(vi.fn());
+    const rejectedStarted = Promise.reject(new Error('boot failed'));
+    rejectedStarted.catch(() => {});
+    const { app: app4 } = makeApp([]);
+    (app4 as { started: Promise<boolean> }).started = rejectedStarted;
+    const stop4 = worldLabFlag.apply?.(app4);
+    host.doc.dispatchEvent(
+      new CustomEvent('arcward:world-lab-apply', { detail: { url: '/r/amber-reach' } }),
+    );
+    await vi.dynamicImportSettled();
+    await Promise.resolve();
+    expect(attachWorldLabSpy).toHaveBeenCalledTimes(1);
+    stop4?.();
   });
 
   it('defers craft controller and @arcward/audio off bare / until activation and keeps audio deferred on explicit ?flags=craft', async () => {
@@ -353,7 +369,8 @@ describe('Slice 2a: dormant default-on flags defer heavy boot chunks off bare / 
     expect(ctrlStopSpy).toHaveBeenCalledTimes(1);
     expect(audioStopSpy).toHaveBeenCalledTimes(1);
 
-    // 2. Explicit ?flags=craft loads controller eagerly but keeps craft/audio.ts deferred.
+    // 2. Explicit ?flags=craft loads controller eagerly, keeps craft/audio.ts deferred until
+    // active telemetry publishes (e.g., sim-side equip), then wakes craft/audio.ts cleanly.
     vi.clearAllMocks();
     createCraftControllerSpy.mockReturnValue({
       setCraftTier: vi.fn(),
@@ -366,6 +383,26 @@ describe('Slice 2a: dormant default-on flags defer heavy boot chunks off bare / 
     await vi.dynamicImportSettled();
     expect(createCraftControllerSpy).toHaveBeenCalledTimes(1);
     expect(attachCraftAudioSpy).not.toHaveBeenCalled();
+
+    publishCraftTelemetry(explicitApp, {
+      tier: 'ship',
+      mounted: true,
+      speedMps: 120,
+      velS: 120,
+      velU: 0,
+      velH: 0,
+      altAglM: 50,
+      energy: 0.9,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+    await vi.dynamicImportSettled();
+    expect(attachCraftAudioSpy).toHaveBeenCalledTimes(1);
     stopExplicit?.();
   });
 });

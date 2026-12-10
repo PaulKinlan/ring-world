@@ -47,23 +47,28 @@ const flag: FeatureFlag = {
     const load = (openOnStart: boolean, replayApplyDetail?: unknown): void => {
       if (stopped || loading || detach) return;
       loading = true;
-      detachStub();
       void import('../world-lab/boot.ts').then(
         ({ attachWorldLab }) => {
           loading = false;
           if (stopped) return;
+          detachStub();
           detach = attachWorldLab(app, openOnStart ? { openOnStart: true } : undefined);
           if (replayApplyDetail !== undefined && doc && typeof CustomEvent === 'function') {
-            void Promise.resolve(app.started).then((ok) => {
-              if (!ok || stopped) return;
-              try {
-                doc.dispatchEvent(
-                  new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: replayApplyDetail }),
-                );
-              } catch {
-                // Isolate synthetic dispatch failures cleanly.
-              }
-            });
+            void Promise.resolve(app.started).then(
+              (ok) => {
+                if (!ok || stopped) return;
+                try {
+                  doc.dispatchEvent(
+                    new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: replayApplyDetail }),
+                  );
+                } catch {
+                  // Isolate synthetic dispatch failures cleanly.
+                }
+              },
+              () => {
+                // Startup errors are handled by the shell; avoid unhandled rejections.
+              },
+            );
           }
         },
         () => {

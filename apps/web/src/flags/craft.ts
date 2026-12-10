@@ -7,7 +7,11 @@
 import { CRAFT_FLAG } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { CraftAudioBridgeHandle } from '../craft/audio.ts';
-import { publishCraftTelemetry, registerCraftBridge } from '../craft/bridge.ts';
+import {
+  publishCraftTelemetry,
+  registerCraftBridge,
+  subscribeCraftTelemetry,
+} from '../craft/bridge.ts';
 import type { CraftController } from '../craft/controller.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -35,6 +39,7 @@ const flag: FeatureFlag = {
     let gestureSeen = false;
     let gestureAttached = false;
     let offSimCraft: (() => void) | undefined;
+    let offTelemetryAudio: (() => void) | undefined;
     const win = typeof window !== 'undefined' ? window : undefined;
 
     const detachGesture = (): void => {
@@ -58,10 +63,21 @@ const flag: FeatureFlag = {
       }
     };
 
+    const detachTelemetryAudio = (): void => {
+      const off = offTelemetryAudio;
+      offTelemetryAudio = undefined;
+      try {
+        off?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+    };
+
     const ensureAudio = (unlockNow: boolean): void => {
       if (stopped || audio || audioLoading) return;
       audioLoading = true;
       detachGesture();
+      detachTelemetryAudio();
       void import('../craft/audio.ts').then(
         ({ attachCraftAudio }) => {
           audioLoading = false;
@@ -87,6 +103,7 @@ const flag: FeatureFlag = {
         detachSimWake();
         const pending = import('../craft/controller.ts').then(
           ({ createCraftController }) => {
+            if (stopped) return undefined;
             const next = createCraftController(app);
             if (stopped) {
               next.stop();
@@ -120,6 +137,15 @@ const flag: FeatureFlag = {
         gestureAttached = false;
       }
     }
+
+    // Wake craft audio whenever any active craft telemetry publishes (covers explicit `?flags=craft`
+    // and sim-side equips even after `getCtrl()` has already loaded via reduced-motion).
+    offTelemetryAudio = subscribeCraftTelemetry(app, (telemetry) => {
+      if (stopped) return;
+      if (telemetry.tier !== 'none' || telemetry.mounted) {
+        ensureAudio(gestureSeen);
+      }
+    });
 
     const unregister = registerCraftBridge(app, {
       setCraftTier(tier) {
@@ -160,6 +186,7 @@ const flag: FeatureFlag = {
       stopped = true;
       detachGesture();
       detachSimWake();
+      detachTelemetryAudio();
       unregister();
       audio?.stop();
       audio = undefined;
