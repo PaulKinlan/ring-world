@@ -28,7 +28,9 @@ export interface CaveDripHandle {
   stop(): void;
 }
 
-const loadedModules = new WeakMap<BaseAudioContext, Promise<void>>();
+const STATS_TIMEOUT_MS = 500;
+
+const loadedModules = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
 
 const EMPTY_STATS: CaveDripStats = {
   blocks: 0,
@@ -40,23 +42,79 @@ const EMPTY_STATS: CaveDripStats = {
   peakAbs: 0,
 };
 
+function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
 function defaultWorkletUrl(): string {
   return new URL('./worklet.ts', import.meta.url).href;
 }
 
+function safeObsError(err: unknown, where: string): void {
+  try {
+    obs.error(err, { where });
+  } catch {
+    // Telemetry failures must never break audio teardown or recovery.
+  }
+}
+
+function teardownNode(target: AudioWorkletNode): void {
+  try {
+    target.onprocessorerror = null;
+  } catch {
+    // Ignore detached handler errors.
+  }
+  try {
+    if (target.port) {
+      target.port.onmessage = null;
+      target.port.postMessage({ type: 'stop' });
+      (target.port as { close?: () => void }).close?.();
+    }
+  } catch {
+    // Ignore closed-port errors.
+  }
+  try {
+    target.disconnect();
+  } catch {
+    // Ignore already-disconnected errors.
+  }
+}
+
+function isContextClosed(ctx: BaseAudioContext): boolean {
+  return ctx.state === 'closed';
+}
+
 function loadModule(ctx: BaseAudioContext, url: string | URL): Promise<void> {
-  const existing = loadedModules.get(ctx);
-  if (existing) return existing;
-  if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
+  if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
     return Promise.reject(new Error('AudioWorklet is unavailable on this AudioContext'));
   }
+  if (isContextClosed(ctx)) {
+    return Promise.reject(new Error('AudioContext is closed'));
+  }
   const href = typeof url === 'string' ? url : url.href;
-  const p = Promise.resolve(ctx.audioWorklet.addModule(href)).catch((err: unknown) => {
-    loadedModules.delete(ctx);
-    throw err;
-  });
-  loadedModules.set(ctx, p);
+  let byUrl = loadedModules.get(ctx);
+  if (!byUrl) {
+    byUrl = new Map<string, Promise<void>>();
+    loadedModules.set(ctx, byUrl);
+  }
+  const existing = byUrl.get(href);
+  if (existing) return existing;
+  const p = Promise.resolve()
+    .then(() => ctx.audioWorklet.addModule(href))
+    .catch((err: unknown) => {
+      byUrl.delete(href);
+      throw err;
+    });
+  byUrl.set(href, p);
   return p;
+}
+
+interface PendingStatsEntry {
+  readonly resolve: (stats: CaveDripStats) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -67,28 +125,33 @@ function loadModule(ctx: BaseAudioContext, url: string | URL): Promise<void> {
 export function startCaveDrip(
   ctx: BaseAudioContext,
   destination: AudioNode | null = null,
-  options: StartCaveDripOptions = {},
+  options: StartCaveDripOptions | null = {},
 ): CaveDripHandle {
-  const sample = mergeCaveDripSample(emptyCaveDripSample(), options.initialSample);
+  const safeOptions =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const sample = mergeCaveDripSample(emptyCaveDripSample(), safeOptions.initialSample);
   let targets = computeCaveDripTargets(sample);
   let stopped = false;
   let node: AudioWorkletNode | null = null;
   let nextStatsId = 1;
-  const pendingStats = new Map<number, (stats: CaveDripStats) => void>();
+  const pendingStats = new Map<number, PendingStatsEntry>();
 
-  const post = (msg: Record<string, unknown>): void => {
-    if (stopped || !node) return;
+  const post = (msg: Record<string, unknown>): boolean => {
+    if (stopped || !node || !node.port) return false;
     try {
       node.port.postMessage(msg);
+      return true;
     } catch {
       // Port may already be detached during teardown.
+      return false;
     }
   };
 
   const resolvePendingStats = (): void => {
-    for (const resolve of pendingStats.values()) {
+    for (const entry of pendingStats.values()) {
+      clearTimeout(entry.timer);
       try {
-        resolve({ ...EMPTY_STATS });
+        entry.resolve({ ...EMPTY_STATS });
       } catch {
         // Ignore consumer callback errors.
       }
@@ -102,25 +165,18 @@ export function startCaveDrip(
     const active = node;
     node = null;
     if (active) {
-      try {
-        active.port.onmessage = null;
-        active.port.postMessage({ type: 'stop' });
-      } catch {
-        // Ignore closed-port errors.
-      }
-      try {
-        active.disconnect();
-      } catch {
-        // Ignore disconnect errors.
-      }
+      teardownNode(active);
     }
     resolvePendingStats();
   };
 
-  const url = options.workletUrl ?? defaultWorkletUrl();
+  const url = safeOptions.workletUrl ?? defaultWorkletUrl();
   const ready = loadModule(ctx, url)
     .then(() => {
-      if (stopped) return;
+      if (stopped || isContextClosed(ctx)) {
+        if (isContextClosed(ctx)) stop();
+        return;
+      }
       const NodeCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
         .AudioWorkletNode;
       if (typeof NodeCtor !== 'function') {
@@ -132,45 +188,48 @@ export function startCaveDrip(
         outputChannelCount: [2],
         processorOptions: { initialSample: { ...sample } },
       });
-      created.port.onmessage = (ev: MessageEvent) => {
-        const data = ev?.data as { type?: string; id?: number; stats?: CaveDripStats } | undefined;
-        if (data?.type !== 'stats' || typeof data.id !== 'number') return;
-        const resolver = pendingStats.get(data.id);
-        if (resolver) {
-          pendingStats.delete(data.id);
-          resolver(data.stats ?? { ...EMPTY_STATS });
-        }
+      if (created.port) {
+        created.port.onmessage = (ev: MessageEvent) => {
+          const data = ev?.data as
+            | { type?: string; id?: number; stats?: CaveDripStats }
+            | undefined;
+          if (data?.type !== 'stats' || typeof data.id !== 'number') return;
+          const entry = pendingStats.get(data.id);
+          if (entry) {
+            pendingStats.delete(data.id);
+            clearTimeout(entry.timer);
+            entry.resolve(data.stats ?? { ...EMPTY_STATS });
+          }
+        };
+      }
+      created.onprocessorerror = () => {
+        safeObsError(
+          new Error('cave-drip AudioWorklet processor error'),
+          'audio.cave_drip.processor',
+        );
+        stop();
       };
+      if (stopped || isContextClosed(ctx)) {
+        teardownNode(created);
+        if (isContextClosed(ctx)) stop();
+        return;
+      }
       try {
         const targetDest = destination ?? ctx.destination;
         if (targetDest) created.connect(targetDest);
       } catch (err: unknown) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore port errors on connect failure cleanup.
-        }
-        try {
-          created.disconnect();
-        } catch {
-          // Ignore disconnect errors.
-        }
+        teardownNode(created);
         throw err;
       }
       if (stopped) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-          created.disconnect();
-        } catch {
-          // Ignore teardown errors.
-        }
+        teardownNode(created);
         return;
       }
       node = created;
       post({ type: 'sample', patch: { ...sample } });
     })
     .catch((err: unknown) => {
-      obs.error(err, { where: 'audio.cave_drip.init' });
+      safeObsError(err, 'audio.cave_drip.init');
       stop();
       throw err;
     });
@@ -184,16 +243,28 @@ export function startCaveDrip(
       return targets;
     },
     setSample(patch) {
+      if (stopped || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        return targets;
+      }
       mergeCaveDripSample(sample, patch);
       targets = computeCaveDripTargets(sample);
       post({ type: 'sample', patch: { ...sample } });
       return targets;
     },
     triggerCaveDrip(strength = 0.72, pan = 0, pitchScale = 1) {
-      post({ type: 'drip', strength, pan, pitchScale });
+      post({
+        type: 'drip',
+        strength: clampFinite(strength, 0, 1, 0.72),
+        pan: clampFinite(pan, -1, 1, 0),
+        pitchScale: clampFinite(pitchScale, 0.5, 2, 1),
+      });
     },
     triggerRockfallRumble(strength = 0.68, pan = 0) {
-      post({ type: 'rumble', strength, pan });
+      post({
+        type: 'rumble',
+        strength: clampFinite(strength, 0, 1, 0.68),
+        pan: clampFinite(pan, -1, 1, 0),
+      });
     },
     reset() {
       post({ type: 'reset' });
@@ -202,8 +273,22 @@ export function startCaveDrip(
       if (stopped || !node) return Promise.resolve({ ...EMPTY_STATS });
       const id = nextStatsId++;
       return new Promise<CaveDripStats>((resolve) => {
-        pendingStats.set(id, resolve);
-        post({ type: 'stats', id });
+        const timer = setTimeout(() => {
+          const entry = pendingStats.get(id);
+          if (!entry) return;
+          pendingStats.delete(id);
+          entry.resolve({ ...EMPTY_STATS });
+        }, STATS_TIMEOUT_MS);
+        (timer as unknown as { unref?: () => void }).unref?.();
+        pendingStats.set(id, { resolve, timer });
+        if (!post({ type: 'stats', id })) {
+          const entry = pendingStats.get(id);
+          if (entry) {
+            pendingStats.delete(id);
+            clearTimeout(entry.timer);
+            entry.resolve({ ...EMPTY_STATS });
+          }
+        }
       });
     },
     stop,

@@ -1,3 +1,4 @@
+import { obs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CaveDripEngine } from './engine.ts';
@@ -212,5 +213,183 @@ describe('packages/audio/src/cave-drip (28th AudioWorklet, M3 Karst & Undercroft
     expect(posted.some((m) => (m as { type?: string }).type === 'drip')).toBe(true);
     expect(posted.some((m) => (m as { type?: string }).type === 'rumble')).toBe(true);
     expect(posted.some((m) => (m as { type?: string }).type === 'stop')).toBe(true);
+  });
+
+  it('hardens startCaveDrip against closed AudioContext, per-URL cache, stats timeout, onprocessorerror, throwing obs.error, post-stop setSample, and non-finite impulses', async () => {
+    const prevNode = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+    const obsSpy = vi.spyOn(obs, 'error').mockImplementation(() => {
+      throw new Error('obs unavailable');
+    });
+    vi.useFakeTimers();
+    try {
+      const posted: Array<Record<string, unknown>> = [];
+      let closePortCalls = 0;
+      let disconnectCalls = 0;
+      const capturedNodes: Array<{ onprocessorerror: ((ev?: Event) => void) | null }> = [];
+
+      (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = class FakeNode {
+        readonly port = {
+          onmessage: null as ((ev: MessageEvent) => void) | null,
+          postMessage: (msg: Record<string, unknown>) => {
+            posted.push(msg);
+          },
+          close: () => {
+            closePortCalls += 1;
+          },
+        };
+        onprocessorerror: ((ev?: Event) => void) | null = null;
+        constructor() {
+          capturedNodes.push(this);
+        }
+        connect(): void {}
+        disconnect(): void {
+          disconnectCalls += 1;
+        }
+      };
+
+      const closedCtx = {
+        state: 'closed',
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+        destination: {},
+      } as unknown as BaseAudioContext;
+      const closedHandle = startCaveDrip(closedCtx, null, null);
+      await expect(closedHandle.ready).rejects.toThrow('AudioContext is closed');
+      expect(closedCtx.audioWorklet.addModule).not.toHaveBeenCalled();
+
+      const seenUrls: string[] = [];
+      let syncThrowOnce = true;
+      const ctx = {
+        state: 'running',
+        audioWorklet: {
+          addModule: (href: string) => {
+            seenUrls.push(href);
+            if (syncThrowOnce) {
+              syncThrowOnce = false;
+              throw new Error('sync addModule failure');
+            }
+            return Promise.resolve();
+          },
+        },
+        destination: {},
+      } as unknown as BaseAudioContext;
+
+      const failed = startCaveDrip(ctx, null, { workletUrl: 'mock://cave-a.js' });
+      await expect(failed.ready).rejects.toThrow('sync addModule failure');
+
+      const hA = startCaveDrip(ctx, null, { workletUrl: 'mock://cave-a.js' });
+      await hA.ready;
+      const hB = startCaveDrip(ctx, null, { workletUrl: 'mock://cave-b.js' });
+      await hB.ready;
+      expect(seenUrls).toEqual(['mock://cave-a.js', 'mock://cave-a.js', 'mock://cave-b.js']);
+
+      // Non-finite impulse arguments are clamped before posting.
+      hA.triggerCaveDrip(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
+      hA.triggerRockfallRumble(Number.POSITIVE_INFINITY, Number.NaN);
+      const lastDrip = posted.findLast((m) => m.type === 'drip');
+      const lastRumble = posted.findLast((m) => m.type === 'rumble');
+      expect(lastDrip).toEqual({ type: 'drip', strength: 0.72, pan: 0, pitchScale: 1 });
+      expect(lastRumble).toEqual({ type: 'rumble', strength: 0.68, pan: 0 });
+
+      // stats() resolves via 500 ms timeout instead of hanging forever.
+      const timedOutPromise = hA.stats();
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await timedOutPromise).blocks).toBe(0);
+
+      // onprocessorerror flushes pending stats, closes port, disconnects, and prevents post-stop setSample mutation.
+      const pendingBeforeCrash = hA.stats();
+      const firstNode = capturedNodes[0];
+      expect(typeof firstNode?.onprocessorerror).toBe('function');
+      firstNode?.onprocessorerror?.();
+      expect((await pendingBeforeCrash).blocks).toBe(0);
+      expect(closePortCalls).toBe(1);
+      expect(disconnectCalls).toBe(1);
+
+      const enclosureBefore = hA.sample.enclosure;
+      hA.setSample({ enclosure: 0.99 });
+      expect(hA.sample.enclosure).toBe(enclosureBefore);
+
+      hB.stop();
+      expect(closePortCalls).toBe(2);
+      expect(disconnectCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      obsSpy.mockRestore();
+      if (prevNode === undefined) {
+        delete (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode;
+      } else {
+        (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevNode;
+      }
+    }
+  });
+
+  it('hardens CaveDripProcessor for zero-alloc mono/extra-channel process(), malformed inputs, and duplicate registerProcessor survival', async () => {
+    vi.resetModules();
+    const g = globalThis as Record<string, unknown>;
+    const prevBase = g.AudioWorkletProcessor;
+    const prevReg = g.registerProcessor;
+    const prevSr = g.sampleRate;
+    const OrigFloat32Array = globalThis.Float32Array;
+    try {
+      let regCalls = 0;
+      g.sampleRate = 400; // invalid < 8000 -> fallback 48_000
+      g.AudioWorkletProcessor = class FakeWorkletBase {
+        readonly port = {
+          onmessage: null as ((ev: { data?: unknown }) => void) | null,
+          postMessage: vi.fn(),
+        };
+      };
+      g.registerProcessor = () => {
+        regCalls += 1;
+        throw new Error('duplicate processor registration');
+      };
+
+      const mod = await import('./worklet.ts');
+      expect(regCalls).toBe(1);
+
+      const proc = new mod.CaveDripProcessor({
+        processorOptions: ['not-an-object'] as unknown as Record<string, unknown>,
+      });
+      proc.port.onmessage?.({ data: ['bad-array'] });
+      proc.port.onmessage?.({
+        data: { type: 'sample', patch: { enclosure: 0.9, wetness: 0.8, gain: 0.8 } },
+      });
+      proc.port.onmessage?.({
+        data: { type: 'drip', strength: Number.NaN, pan: Number.POSITIVE_INFINITY, pitchScale: 1 },
+      });
+
+      // Warm up one block before measuring steady-state Float32Array allocations.
+      const out128 = new OrigFloat32Array(128);
+      expect(proc.process([], [[out128]])).toBe(true);
+
+      let f32Allocs = 0;
+      const out256 = new OrigFloat32Array(256);
+      const shortExtra = new OrigFloat32Array(32);
+      const F32Proxy = new Proxy(OrigFloat32Array, {
+        construct(target, argArray, newTarget) {
+          f32Allocs += 1;
+          return Reflect.construct(target, argArray, newTarget);
+        },
+      });
+      globalThis.Float32Array = F32Proxy;
+      try {
+        expect(proc.process([], [[out128]])).toBe(true);
+        expect(proc.process([], [[out256, out256, shortExtra]])).toBe(true);
+        expect(proc.process([], null as unknown as Float32Array[][])).toBe(true);
+      } finally {
+        globalThis.Float32Array = OrigFloat32Array;
+      }
+      expect(f32Allocs).toBe(0);
+
+      proc.port.onmessage?.({ data: { type: 'stop' } });
+      expect(proc.process([], [[out128]])).toBe(false);
+    } finally {
+      globalThis.Float32Array = OrigFloat32Array;
+      if (prevBase === undefined) delete g.AudioWorkletProcessor;
+      else g.AudioWorkletProcessor = prevBase;
+      if (prevReg === undefined) delete g.registerProcessor;
+      else g.registerProcessor = prevReg;
+      if (prevSr === undefined) delete g.sampleRate;
+      else g.sampleRate = prevSr;
+    }
   });
 });
