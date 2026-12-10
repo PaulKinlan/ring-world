@@ -46,6 +46,7 @@ import {
   type StartHabitatAcousticsOptions,
   type StartShelterHearthOptions,
   type StartStormFrontAudioOptions,
+  type StartTransitMaglevOptions,
   type StartTraversalAudioOptions,
   type StartVolcanicGeothermalOptions,
   type StartWaterAcousticsOptions,
@@ -59,9 +60,14 @@ import {
   startHabitatAcoustics,
   startShelterHearth,
   startStormFrontAudio,
+  startTransitMaglev,
   startTraversalAudio,
   startVolcanicGeothermal,
   startWaterAcoustics,
+  type TransitMaglevHandle,
+  type TransitMaglevLineMode,
+  type TransitMaglevSample,
+  type TransitMaglevTargets,
   type TraversalAudioHandle,
   type TraversalAudioParams,
   type TraversalMode,
@@ -100,6 +106,7 @@ import {
   AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
+  AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
   AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
@@ -120,6 +127,7 @@ import {
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
   buildShelterHearthSample,
+  buildTransitMaglevSample,
   buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
   clamp01,
@@ -135,6 +143,7 @@ import {
   resolveAudioDirectorCylinderStatus,
   resolveAudioDirectorDesertStatus,
   resolveAudioDirectorGlacierStatus,
+  resolveAudioDirectorMaglevStatus,
   resolveAudioDirectorShelterStatus,
   resolveAudioDirectorVolcanicStatus,
   resolveAudioDirectorWaterStatus,
@@ -170,6 +179,12 @@ const CRAFT_FLIGHT_ENVELOPE_EVENT_NAME = 'arcward:craft-flight-envelope';
 
 /** Matches `SYSTEM_SPACE_RENDER_EVENT` in `apps/web/src/system-space/`. */
 const SYSTEM_SPACE_RENDER_EVENT_NAME = 'arcward:system-space-render';
+
+/** Matches `TRANSIT_RIDE_EVENT` in `packages/ui/src/panels/transit-ride/types.ts`. */
+const TRANSIT_RIDE_EVENT_NAME = 'arcward:transit-ride';
+
+/** Matches `TRANSIT_RELAY_REPAIRED_EVENT` in `apps/web/src/transit/relay-bridge.ts`. */
+const TRANSIT_RELAY_REPAIRED_EVENT_NAME = 'arcward:transit-relay-repaired';
 
 export interface LightModuleLike {
   readonly createLightSample: () => LightSample;
@@ -312,6 +327,14 @@ export interface AttachAudioDirectorOptions {
         options: StartBuildersGateOptions,
       ) => BuildersGateHandle)
     | null;
+  /** Optional injected `startTransitMaglev` factory (defaults to `@arcward/audio` `startTransitMaglev`). */
+  readonly startMaglev?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartTransitMaglevOptions,
+      ) => TransitMaglevHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -406,6 +429,13 @@ export function attachAudioDirector(
   let buildersGateOrbitalHush = 0;
   let lastHandledCraftEnvEv: Event | null = null;
   let lastHandledSystemSpaceEv: Event | null = null;
+  let maglevLineMode: TransitMaglevLineMode = 'under-floor-tube';
+  let maglevSpeedMps = 0;
+  let maglevBraking = 0;
+  let maglevCabinPressurized = true;
+  let maglevWasArrived = false;
+  let lastHandledTransitRideEv: Event | null = null;
+  let lastHandledTransitRelayEv: Event | null = null;
   let daylight = 0.85;
   let eclipse = 0;
   let lastAglM = 2;
@@ -484,6 +514,9 @@ export function attachAudioDirector(
   let buildersGateHandle: BuildersGateHandle | null = null;
   let buildersGateActive = false;
   let lastBuildersGateTargets: BuildersGateTargets | null = null;
+  let maglevHandle: TransitMaglevHandle | null = null;
+  let maglevActive = false;
+  let lastMaglevTargets: TransitMaglevTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -1604,6 +1637,85 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentMaglevSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): TransitMaglevSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_MAGLEV_BASE_GAIN * prefs.effectsGain * mix.duckFactors.craft;
+    return buildTransitMaglevSample({
+      spec: app.spec,
+      lineMode: maglevLineMode,
+      speedMps: maglevSpeedMps,
+      braking: maglevBraking,
+      cabinPressurized: maglevCabinPressurized,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncMaglevParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !maglevHandle) return;
+    const sample = computeCurrentMaglevSample(prefs);
+    try {
+      lastMaglevTargets = maglevHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureMaglevStarted = (): void => {
+    if (disposed || maglevHandle || opts.startMaglev === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startMaglev === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startMaglev ?? startTransitMaglev;
+    const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentMaglevSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      maglevHandle = created;
+      maglevActive = true;
+      lastMaglevTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (maglevHandle === created) {
+            maglevActive = true;
+            syncMaglevParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (maglevHandle === created) {
+            maglevHandle = null;
+            maglevActive = false;
+            lastMaglevTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      maglevHandle = null;
+      maglevActive = false;
+      lastMaglevTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -1631,6 +1743,7 @@ export function attachAudioDirector(
     syncDesertParams(prefs);
     syncShelterParams(prefs);
     syncBuildersGateParams(prefs);
+    syncMaglevParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -1715,6 +1828,11 @@ export function attachAudioDirector(
         computeCurrentBuildersGateSample(),
         lastBuildersGateTargets,
       ),
+      maglev: resolveAudioDirectorMaglevStatus(
+        maglevActive && !disposed,
+        computeCurrentMaglevSample(),
+        lastMaglevTargets,
+      ),
     };
   };
 
@@ -1762,6 +1880,7 @@ export function attachAudioDirector(
     ensureDesertStarted();
     ensureShelterStarted();
     ensureBuildersGateStarted();
+    ensureMaglevStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -1897,6 +2016,7 @@ export function attachAudioDirector(
       syncDesertParams();
       syncShelterParams();
       syncBuildersGateParams();
+      syncMaglevParams();
     }
   };
 
@@ -1949,6 +2069,7 @@ export function attachAudioDirector(
       syncDesertParams();
       syncShelterParams();
       syncBuildersGateParams();
+      syncMaglevParams();
       emitStatus();
     }
   };
@@ -1977,6 +2098,7 @@ export function attachAudioDirector(
       syncDesertParams();
       syncShelterParams();
       syncBuildersGateParams();
+      syncMaglevParams();
       emitStatus();
     }
   };
@@ -2145,6 +2267,82 @@ export function attachAudioDirector(
     emitStatus();
   };
 
+  const onTransitRide = (ev: Event): void => {
+    if (disposed || ev === lastHandledTransitRideEv) return;
+    lastHandledTransitRideEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const active = Boolean(detail.active);
+    const ride =
+      detail.ride && typeof detail.ride === 'object' && !Array.isArray(detail.ride)
+        ? (detail.ride as Record<string, unknown>)
+        : null;
+    if (!active || !ride) {
+      maglevSpeedMps = 0;
+      maglevBraking = 0;
+      maglevWasArrived = false;
+      syncMaglevParams();
+      emitStatus();
+      return;
+    }
+
+    const phase = typeof ride.phase === 'string' ? ride.phase.toLowerCase() : '';
+    const rimWeightless = Boolean(ride.rimWeightless);
+    maglevLineMode = rimWeightless ? 'rim-wall' : 'under-floor-tube';
+    const rawSpeedMps =
+      typeof ride.speedMps === 'number' && Number.isFinite(ride.speedMps)
+        ? ride.speedMps
+        : typeof ride.speedKms === 'number' && Number.isFinite(ride.speedKms)
+          ? ride.speedKms * 1_000
+          : 0;
+    maglevSpeedMps = phase === 'arrived' || phase === 'boarding' ? 0 : Math.max(0, rawSpeedMps);
+    const progress =
+      typeof ride.progress === 'number' && Number.isFinite(ride.progress)
+        ? clamp01(ride.progress)
+        : 0;
+    maglevBraking =
+      phase === 'braking' || phase === 'decelerating'
+        ? Math.max(0.55, progress)
+        : phase === 'arrived'
+          ? 0
+          : 0;
+    maglevCabinPressurized =
+      typeof ride.cabinPressurized === 'boolean' ? ride.cabinPressurized : true;
+
+    const isArrived = phase === 'arrived';
+    syncMaglevParams();
+    if (isArrived && !maglevWasArrived && maglevHandle && !director.getMixState().muted) {
+      try {
+        maglevHandle.triggerStationDetent(reducedMotion ? 0.55 : 0.9, 0);
+      } catch {
+        // Isolate detent port errors.
+      }
+    }
+    maglevWasArrived = isArrived;
+    emitStatus();
+  };
+
+  const onTransitRelayRepaired = (ev: Event): void => {
+    if (disposed || ev === lastHandledTransitRelayEv) return;
+    lastHandledTransitRelayEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const status =
+      typeof detail.status === 'string'
+        ? detail.status.toLowerCase()
+        : typeof detail.stage === 'string'
+          ? detail.stage.toLowerCase()
+          : 'online';
+    if (status === 'damaged' || status === 'offline' || status === 'broken') return;
+    if (maglevHandle && !director.getMixState().muted) {
+      try {
+        maglevHandle.triggerStationDetent(reducedMotion ? 0.5 : 0.78, 0);
+      } catch {
+        // Isolate detent port errors.
+      }
+    }
+  };
+
   const attachShelterListeners = (
     target: Pick<EventTarget, 'addEventListener'> | null | undefined,
   ): void => {
@@ -2152,6 +2350,8 @@ export function attachAudioDirector(
     target?.addEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed);
     target?.addEventListener?.(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope);
     target?.addEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
+    target?.addEventListener?.(TRANSIT_RIDE_EVENT_NAME, onTransitRide);
+    target?.addEventListener?.(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired);
   };
   const detachShelterListeners = (
     target: Pick<EventTarget, 'removeEventListener'> | null | undefined,
@@ -2167,6 +2367,10 @@ export function attachAudioDirector(
     );
     safeCall(() =>
       target?.removeEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender),
+    );
+    safeCall(() => target?.removeEventListener?.(TRANSIT_RIDE_EVENT_NAME, onTransitRide));
+    safeCall(() =>
+      target?.removeEventListener?.(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired),
     );
   };
 
@@ -2554,6 +2758,20 @@ export function attachAudioDirector(
       }
       syncBuildersGateParams();
     }
+    maglevLineMode = 'under-floor-tube';
+    maglevSpeedMps = 0;
+    maglevBraking = 0;
+    maglevCabinPressurized = true;
+    maglevWasArrived = false;
+    if (maglevHandle) {
+      lastMaglevTargets = null;
+      try {
+        maglevHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncMaglevParams();
+    }
     emitStatus();
   });
 
@@ -2620,6 +2838,7 @@ export function attachAudioDirector(
     syncDesertParams();
     syncShelterParams();
     syncBuildersGateParams();
+    syncMaglevParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -2709,6 +2928,9 @@ export function attachAudioDirector(
     },
     get buildersGate(): BuildersGateHandle | null {
       return disposed ? null : buildersGateHandle;
+    },
+    get maglev(): TransitMaglevHandle | null {
+      return disposed ? null : maglevHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -2827,6 +3049,13 @@ export function attachAudioDirector(
         buildersGateHandle = null;
         buildersGateActive = false;
         lastBuildersGateTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (maglevHandle) {
+        const toStop = maglevHandle;
+        maglevHandle = null;
+        maglevActive = false;
+        lastMaglevTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
