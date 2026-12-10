@@ -8,6 +8,13 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  createSeaPhosphorWasmViews,
+  isSeaPhosphorTsFallbackForced,
+  SEA_PHOSPHOR_MAX_CANDIDATES,
+  SEA_PHOSPHOR_STATIC_F32_STRIDE,
+  type SeaPhosphorWasmViews,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating nocturnal bioluminescent shoreline & shallow-reef phosphorescence. */
 export const SEA_PHOSPHOR_FLAG = 'sea-phosphor';
@@ -104,19 +111,422 @@ function u01(h: bigint): number {
   return Number((h >> 11n) & 0x1fffffffffffffn) / 9007199254740992;
 }
 
-function wrapDeltaS(fromS: number, toS: number, circumferenceM: number): number {
-  let d = floorMod(toS - fromS, circumferenceM);
-  if (d > 0.5 * circumferenceM) d -= circumferenceM;
-  return d;
-}
-
 function clamp01(v: number): number {
-  return Math.min(1, Math.max(0, v));
+  if (!Number.isFinite(v) || v < 0) return 0;
+  if (v > 1) return 1;
+  return v === 0 ? 0 : v;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp01((x - edge0) / (edge1 - edge0));
   return t * t * (3 - 2 * t);
+}
+
+function floorModWasm(a: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(m) || m === 0) return Number.NaN;
+  const r = a - Math.trunc(a / m) * m;
+  if (r === 0) return 0;
+  if (r < 0) {
+    const w = r + m;
+    return w >= m ? 0 : w;
+  }
+  return r >= m ? r - m : r;
+}
+
+function isWindowStripRaw(pairs: number, sNorm: number): boolean {
+  const f = floorModWasm(sNorm, 1);
+  const p = floorModWasm(f * pairs, 1);
+  return p >= 0.5;
+}
+
+function isInOneillWindowRaw(circ: number, bandPairs: number, absSM: number): boolean {
+  if (bandPairs <= 0) return false;
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / bandPairs;
+  const sNorm = floorModWasm(absSM, circ) / circ;
+  return (
+    isWindowStripRaw(bandPairs, sNorm) ||
+    isWindowStripRaw(bandPairs, floorModWasm(sNorm - margin, 1)) ||
+    isWindowStripRaw(bandPairs, floorModWasm(sNorm + margin, 1))
+  );
+}
+
+function storeFallbackTangTs(views: SeaPhosphorWasmViews, theta: number): void {
+  const kf = Math.floor(theta * 0.6366197723675814 + 0.5);
+  const q = Math.trunc(kf) & 3;
+  const r =
+    theta - kf * 1.5707963267341256 - kf * 6.077100506303966e-11 - kf * 2.0222662487959506e-21;
+  const r2 = r * r;
+
+  const s =
+    r *
+    (1.0 +
+      r2 *
+        (-0.16666666666666666 +
+          r2 *
+            (0.008333333333333333 +
+              r2 *
+                (-0.0001984126984126984 +
+                  r2 *
+                    (0.0000027557319223985893 +
+                      r2 *
+                        (-2.505210838544172e-8 +
+                          r2 * (1.6059043836821613e-10 + r2 * -7.647163731819816e-13)))))));
+  const c =
+    1.0 +
+    r2 *
+      (-0.5 +
+        r2 *
+          (0.041666666666666664 +
+            r2 *
+              (-0.001388888888888889 +
+                r2 *
+                  (0.0000248015873015873 +
+                    r2 *
+                      (-2.755731922398589e-7 +
+                        r2 * (2.08767569878681e-9 + r2 * -1.1470745597729725e-11))))));
+
+  if (q === 0) {
+    views.cfgF64[6] = c;
+    views.cfgF64[7] = s;
+  } else if (q === 1) {
+    views.cfgF64[6] = -s;
+    views.cfgF64[7] = c;
+  } else if (q === 2) {
+    views.cfgF64[6] = -c;
+    views.cfgF64[7] = -s;
+  } else {
+    views.cfgF64[6] = s;
+    views.cfgF64[7] = -c;
+  }
+}
+
+function emitPhosphorAnchorTs(
+  views: SeaPhosphorWasmViews,
+  count: number,
+  sh: bigint,
+  sh2: bigint,
+  absS: number,
+  u: number,
+  hPatch: number,
+  tangS: number,
+  tangU: number,
+): void {
+  const sh3 = mix64(sh2 ^ 0xbf58476d1ce4e5b9n);
+  const kind = hPatch >= -3.8 ? 0 : 1;
+  const shallowPeak = 1.0 - smoothstep(0.5, SEA_PHOSPHOR_MAX_BED_M, hPatch) * 0.45;
+  const deepFade = smoothstep(SEA_PHOSPHOR_MIN_BED_M, -4.0, hPatch);
+  const shoreFade = 1.0 - smoothstep(0.8, SEA_PHOSPHOR_MAX_BED_M, hPatch);
+  const shelfWeight = clamp01(Math.max(0.28, shallowPeak * deepFade * shoreFade));
+
+  const rLen = u01(sh3);
+  const rWid = u01(mix64(sh3 ^ 0x7777n));
+  const lengthM = kind === 0 ? 22.0 + rLen * 24.0 : 20.0 + rLen * 18.0;
+  const widthM = kind === 0 ? 7.5 + rWid * 6.5 : 14.0 + rWid * 12.0;
+
+  views.anchorAbsS[count] = absS;
+  views.anchorU[count] = u;
+
+  const sOff = count * SEA_PHOSPHOR_STATIC_F32_STRIDE;
+  const staticF32 = views.anchorStaticF32;
+  staticF32[sOff + 0] = Math.max(0.12, hPatch + 0.14);
+  staticF32[sOff + 1] = lengthM;
+  staticF32[sOff + 2] = tangS;
+  staticF32[sOff + 3] = tangU;
+  staticF32[sOff + 4] = widthM;
+  staticF32[sOff + 5] = u01(mix64(sh2 ^ 0x3333n));
+  staticF32[sOff + 6] = kind;
+  staticF32[sOff + 7] = u01(mix64(sh ^ 0x5555n));
+  staticF32[sOff + 8] = shelfWeight;
+}
+
+function prepSeaPhosphorCellsTs(views: SeaPhosphorWasmViews): number {
+  const camCellS = views.cfgI32[0] ?? 0;
+  const camCellU = views.cfgI32[1] ?? 0;
+  const totalCellsS = views.cfgI32[2] ?? 0;
+  const bandPairs = views.cfgI32[3] ?? 0;
+  const cellRadius = views.cfgI32[4] ?? 0;
+  if (totalCellsS <= 0 || cellRadius < 0 || cellRadius > 10) return 0;
+
+  const cellSizeM = views.cfgF64[0] ?? 0;
+  const circ = views.cfgF64[1] ?? 0;
+  const maxU = views.cfgF64[3] ?? 0;
+  if (
+    !Number.isFinite(cellSizeM) ||
+    cellSizeM <= 0 ||
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(maxU) ||
+    maxU < 0
+  ) {
+    return 0;
+  }
+
+  const seedKey = views.cfgU64[0] ?? 0n;
+  let candCount = 0;
+
+  for (let ringDist = 0; ringDist <= cellRadius; ringDist++) {
+    for (let duCell = -ringDist; duCell <= ringDist; duCell++) {
+      for (let dsCell = -ringDist; dsCell <= ringDist; dsCell++) {
+        const absDs = dsCell >= 0 ? dsCell : -dsCell;
+        const absDu = duCell >= 0 ? duCell : -duCell;
+        if (Math.max(absDs, absDu) !== ringDist) continue;
+
+        let cellS = (camCellS + dsCell) % totalCellsS;
+        if (cellS < 0) cellS += totalCellsS;
+        const cellU = camCellU + duCell;
+        const centerU = (cellU + 0.5) * cellSizeM;
+        if (Math.abs(centerU) > maxU) continue;
+        const centerS = floorModWasm((cellS + 0.5) * cellSizeM, circ);
+        if (bandPairs > 0 && isInOneillWindowRaw(circ, bandPairs, centerS)) continue;
+        if (candCount >= SEA_PHOSPHOR_MAX_CANDIDATES) continue;
+
+        const baseHash = mix64(
+          seedKey ^
+            (BigInt(cellS) * 0x9e3779b185ebca87n) ^
+            (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
+        );
+
+        const sh0 = mix64(baseHash ^ 0x2545f4914f6cdd1dn);
+        const sh0_2 = mix64(sh0 ^ 0x94d049bb133111ebn);
+        const absS0 = floorModWasm(centerS + (u01(sh0) - 0.5) * cellSizeM * 0.72, circ);
+        const u0 = centerU + (u01(sh0_2) - 0.5) * cellSizeM * 0.72;
+        let s0Valid = Math.abs(u0) <= maxU ? 1 : 0;
+        if (s0Valid !== 0 && bandPairs > 0 && isInOneillWindowRaw(circ, bandPairs, absS0)) {
+          s0Valid = 0;
+        }
+
+        const sh1 = mix64(baseHash ^ 0x4a8be9229ed9ba3an);
+        let s1Valid = u01(sh1) <= 0.62 ? 1 : 0;
+        let absS1 = 0;
+        let u1 = 0;
+        if (s1Valid !== 0) {
+          const sh1_2 = mix64(sh1 ^ 0x94d049bb133111ebn);
+          absS1 = floorModWasm(centerS + (u01(sh1) - 0.5) * cellSizeM * 0.72, circ);
+          u1 = centerU + (u01(sh1_2) - 0.5) * cellSizeM * 0.72;
+          s1Valid = Math.abs(u1) <= maxU ? 1 : 0;
+          if (s1Valid !== 0 && bandPairs > 0 && isInOneillWindowRaw(circ, bandPairs, absS1)) {
+            s1Valid = 0;
+          }
+        }
+
+        views.candBaseHash[candCount] = baseHash;
+        views.candCenterS[candCount] = centerS;
+        views.candCenterU[candCount] = centerU;
+        views.candS0AbsS[candCount] = absS0;
+        views.candS0U[candCount] = u0;
+        views.candS1AbsS[candCount] = absS1;
+        views.candS1U[candCount] = u1;
+        views.candS0Valid[candCount] = s0Valid;
+        views.candS1Valid[candCount] = s1Valid;
+        candCount++;
+      }
+    }
+  }
+
+  return candCount;
+}
+
+function evalSeaPhosphorCell0Ts(
+  views: SeaPhosphorWasmViews,
+  candIdx: number,
+  hCenter: number,
+  hSp: number,
+  hSm: number,
+  hUp: number,
+  hUm: number,
+  count: number,
+): number {
+  const maxInstances = views.cfgI32[5] ?? 0;
+  if (
+    candIdx < 0 ||
+    candIdx >= SEA_PHOSPHOR_MAX_CANDIDATES ||
+    count < 0 ||
+    count >= maxInstances ||
+    maxInstances <= 0 ||
+    maxInstances > SEA_PHOSPHOR_MAX_INSTANCES
+  ) {
+    return -1;
+  }
+  if (
+    !Number.isFinite(hCenter) ||
+    hCenter < SEA_PHOSPHOR_MIN_BED_M ||
+    hCenter > SEA_PHOSPHOR_MAX_BED_M ||
+    !Number.isFinite(hSp) ||
+    !Number.isFinite(hSm) ||
+    !Number.isFinite(hUp) ||
+    !Number.isFinite(hUm)
+  ) {
+    return -1;
+  }
+  const probeStepM = views.cfgF64[4] ?? 0;
+  if (!Number.isFinite(probeStepM) || probeStepM <= 0) return -1;
+
+  const gradS = (hSp - hSm) / (2.0 * probeStepM);
+  const gradU = (hUp - hUm) / (2.0 * probeStepM);
+  const slope = Math.sqrt(gradS * gradS + gradU * gradU);
+  if (slope > SEA_PHOSPHOR_MAX_SLOPE) return -1;
+
+  const baseHash = views.candBaseHash[candIdx] ?? 0n;
+  let tangS: number;
+  let tangU: number;
+  if (slope > 0.012) {
+    tangS = -gradU / slope;
+    tangU = gradS / slope;
+    views.cfgF64[6] = tangS;
+    views.cfgF64[7] = tangU;
+  } else {
+    storeFallbackTangTs(views, u01(mix64(baseHash ^ 0x1111n)) * Math.PI * 2.0);
+    tangS = views.cfgF64[6] ?? 1;
+    tangU = views.cfgF64[7] ?? 0;
+  }
+
+  if (views.candS0Valid[candIdx] === 0) return count;
+
+  const sh0 = mix64(baseHash ^ 0x2545f4914f6cdd1dn);
+  const sh0_2 = mix64(sh0 ^ 0x94d049bb133111ebn);
+  emitPhosphorAnchorTs(
+    views,
+    count,
+    sh0,
+    sh0_2,
+    views.candS0AbsS[candIdx] ?? 0,
+    views.candS0U[candIdx] ?? 0,
+    hCenter,
+    tangS,
+    tangU,
+  );
+  return count + 1;
+}
+
+function evalSeaPhosphorCell1Ts(
+  views: SeaPhosphorWasmViews,
+  candIdx: number,
+  hPatch1: number,
+  count: number,
+): number {
+  const maxInstances = views.cfgI32[5] ?? 0;
+  if (
+    candIdx < 0 ||
+    candIdx >= SEA_PHOSPHOR_MAX_CANDIDATES ||
+    maxInstances <= 0 ||
+    maxInstances > SEA_PHOSPHOR_MAX_INSTANCES ||
+    count < 0 ||
+    count >= maxInstances
+  ) {
+    return count;
+  }
+  if (views.candS1Valid[candIdx] === 0) return count;
+  if (
+    !Number.isFinite(hPatch1) ||
+    hPatch1 < SEA_PHOSPHOR_MIN_BED_M ||
+    hPatch1 > SEA_PHOSPHOR_MAX_BED_M
+  ) {
+    return count;
+  }
+
+  const baseHash = views.candBaseHash[candIdx] ?? 0n;
+  const sh1 = mix64(baseHash ^ 0x4a8be9229ed9ba3an);
+  const sh1_2 = mix64(sh1 ^ 0x94d049bb133111ebn);
+  emitPhosphorAnchorTs(
+    views,
+    count,
+    sh1,
+    sh1_2,
+    views.candS1AbsS[candIdx] ?? 0,
+    views.candS1U[candIdx] ?? 0,
+    hPatch1,
+    views.cfgF64[6] ?? 1,
+    views.cfgF64[7] ?? 0,
+  );
+  return count + 1;
+}
+
+function packSeaPhosphorInstancesTs(
+  views: SeaPhosphorWasmViews,
+  anchorCount: number,
+  cappedMax: number,
+  wrappedCamS: number,
+  camU: number,
+  circ: number,
+  altLift: number,
+): number {
+  if (
+    anchorCount <= 0 ||
+    anchorCount > SEA_PHOSPHOR_MAX_INSTANCES ||
+    cappedMax <= 0 ||
+    cappedMax > SEA_PHOSPHOR_MAX_INSTANCES ||
+    !Number.isFinite(wrappedCamS) ||
+    !Number.isFinite(camU) ||
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(altLift)
+  ) {
+    return 0;
+  }
+
+  const out = views.packed;
+  const anchorAbsS = views.anchorAbsS;
+  const anchorU = views.anchorU;
+  const staticF32 = views.anchorStaticF32;
+  const halfC = 0.5 * circ;
+  const maxR2 = SEA_PHOSPHOR_MAX_RADIUS_M * SEA_PHOSPHOR_MAX_RADIUS_M;
+  const fadeStart = SEA_PHOSPHOR_MAX_RADIUS_M * 0.62;
+  const fadeSpan = SEA_PHOSPHOR_MAX_RADIUS_M - fadeStart;
+
+  let visible = 0;
+  for (let i = 0; i < anchorCount && visible < cappedMax; i++) {
+    let ds = floorModWasm((anchorAbsS[i] ?? 0) - wrappedCamS, circ);
+    if (ds > halfC) ds -= circ;
+    if (ds === 0) ds = 0;
+
+    const du = (anchorU[i] ?? 0) - camU;
+    const d2 = ds * ds + du * du;
+    if (d2 > maxR2) continue;
+
+    const dist = Math.sqrt(d2);
+    const t = clamp01((dist - fadeStart) / fadeSpan);
+    const distFade = 1.0 - t * t * (3.0 - 2.0 * t);
+    if (distFade <= 0.005) continue;
+
+    const sOff = i * SEA_PHOSPHOR_STATIC_F32_STRIDE;
+    const oOff = visible * SEA_PHOSPHOR_INSTANCE_FLOATS;
+    out[oOff + 0] = ds;
+    out[oOff + 1] = du;
+    out[oOff + 2] = (staticF32[sOff + 0] ?? 0) + altLift;
+    out[oOff + 3] = staticF32[sOff + 1] ?? 0;
+    out[oOff + 4] = staticF32[sOff + 2] ?? 0;
+    out[oOff + 5] = staticF32[sOff + 3] ?? 0;
+    out[oOff + 6] = staticF32[sOff + 4] ?? 0;
+    out[oOff + 7] = staticF32[sOff + 5] ?? 0;
+    out[oOff + 8] = staticF32[sOff + 6] ?? 0;
+    out[oOff + 9] = staticF32[sOff + 7] ?? 0;
+    out[oOff + 10] = staticF32[sOff + 8] ?? 0;
+    out[oOff + 11] = distFade;
+
+    visible++;
+  }
+
+  return visible;
+}
+
+function syncPhosphorAnchors(scratch: SeaPhosphorScratch, count: number): void {
+  const { anchorAbsS, anchorU, anchorStaticF32 } = scratch.wasmViews;
+  for (let i = 0; i < count; i++) {
+    const dst = scratch.anchors[i];
+    if (!dst) break;
+    const sOff = i * SEA_PHOSPHOR_STATIC_F32_STRIDE;
+    dst.absS = anchorAbsS[i] ?? 0;
+    dst.u = anchorU[i] ?? 0;
+    dst.h = anchorStaticF32[sOff + 0] ?? 0.12;
+    dst.lengthM = anchorStaticF32[sOff + 1] ?? 22;
+    dst.tangS = anchorStaticF32[sOff + 2] ?? 1;
+    dst.tangU = anchorStaticF32[sOff + 3] ?? 0;
+    dst.widthM = anchorStaticF32[sOff + 4] ?? 7.5;
+    dst.phase = anchorStaticF32[sOff + 5] ?? 0;
+    dst.kind = anchorStaticF32[sOff + 6] ?? 0;
+    dst.hueTint = anchorStaticF32[sOff + 7] ?? 0.5;
+    dst.shelfWeight = anchorStaticF32[sOff + 8] ?? 0.28;
+  }
 }
 
 /**
@@ -207,6 +617,7 @@ export interface PackSeaPhosphorResult {
 export interface SeaPhosphorScratch {
   readonly packed: Float32Array;
   readonly anchors: CachedPhosphorAnchor[];
+  readonly wasmViews: SeaPhosphorWasmViews;
   readonly result: PackSeaPhosphorResult;
   anchorCount: number;
   cacheValid: boolean;
@@ -222,6 +633,7 @@ export interface SeaPhosphorScratch {
 }
 
 export function createSeaPhosphorScratch(): SeaPhosphorScratch {
+  const wasmViews = createSeaPhosphorWasmViews();
   const anchors: CachedPhosphorAnchor[] = [];
   for (let i = 0; i < SEA_PHOSPHOR_MAX_INSTANCES; i++) {
     anchors.push({
@@ -239,8 +651,9 @@ export function createSeaPhosphorScratch(): SeaPhosphorScratch {
     });
   }
   return {
-    packed: new Float32Array(SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_FLOATS),
+    packed: wasmViews.packed,
     anchors,
+    wasmViews,
     result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
@@ -267,134 +680,73 @@ function rebuildPhosphorCache(
   scratch: SeaPhosphorScratch,
 ): void {
   const C = ring.circumferenceM;
-  const seedKey = BigInt.asUintN(64, ring.seed) ^ 0x5ea9_05f0_b101_0077n;
-  const maxU = Math.max(0, halfWidthM - SEA_PHOSPHOR_CELL_M * 0.75);
-  const probeStepM = 12.0;
-
+  const views = scratch.wasmViews;
+  const useWasm = !isSeaPhosphorTsFallbackForced() && views.wasmEnabled && views.exports !== null;
   let count = 0;
 
-  // Deterministic outward spiral / Manhattan rings so nearest shoreline cells always fill first.
-  for (let ringDist = 0; ringDist <= SEA_PHOSPHOR_CELL_RADIUS && count < maxInstances; ringDist++) {
-    for (let duCell = -ringDist; duCell <= ringDist && count < maxInstances; duCell++) {
-      for (let dsCell = -ringDist; dsCell <= ringDist && count < maxInstances; dsCell++) {
-        if (Math.max(Math.abs(dsCell), Math.abs(duCell)) !== ringDist) continue;
+  if (maxInstances > 0) {
+    const seedKey = BigInt.asUintN(64, ring.seed) ^ 0x5ea9_05f0_b101_0077n;
+    const maxU = Math.max(0, halfWidthM - SEA_PHOSPHOR_CELL_M * 0.75);
+    const probeStepM = 12.0;
 
-        const cellS = floorMod(camCellS + dsCell, totalCellsS);
-        const cellU = camCellU + duCell;
+    views.cfgI32[0] = camCellS;
+    views.cfgI32[1] = camCellU;
+    views.cfgI32[2] = totalCellsS;
+    views.cfgI32[3] = windowBandPairCount(ring);
+    views.cfgI32[4] = SEA_PHOSPHOR_CELL_RADIUS;
+    views.cfgI32[5] = maxInstances;
 
-        const centerS = floorMod((cellS + 0.5) * SEA_PHOSPHOR_CELL_M, C);
-        const centerU = (cellU + 0.5) * SEA_PHOSPHOR_CELL_M;
-        if (Math.abs(centerU) > maxU) continue;
-        if (isSeaPhosphorInOneillWindow(ring, centerS)) continue;
+    views.cfgF64[0] = SEA_PHOSPHOR_CELL_M;
+    views.cfgF64[1] = C;
+    views.cfgF64[2] = halfWidthM;
+    views.cfgF64[3] = maxU;
+    views.cfgF64[4] = probeStepM;
+    views.cfgU64[0] = seedKey;
 
-        const baseHash = mix64(
-          seedKey ^
-            (BigInt(cellS) * 0x9e3779b185ebca87n) ^
-            (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
-        );
+    const exports = views.exports;
+    const candCount =
+      useWasm && exports ? exports.prepSeaPhosphorCells() : prepSeaPhosphorCellsTs(views);
+    const candCenterS = views.candCenterS;
+    const candCenterU = views.candCenterU;
+    const candS1AbsS = views.candS1AbsS;
+    const candS1U = views.candS1U;
+    const candS1Valid = views.candS1Valid;
 
-        const hCenter = heightSampler(ring, centerS, centerU);
-        if (
-          !Number.isFinite(hCenter) ||
-          hCenter < SEA_PHOSPHOR_MIN_BED_M ||
-          hCenter > SEA_PHOSPHOR_MAX_BED_M
-        ) {
-          continue;
-        }
+    for (let c = 0; c < candCount && count < maxInstances; c++) {
+      const centerS = candCenterS[c] ?? 0;
+      const centerU = candCenterU[c] ?? 0;
+      const hCenter = heightSampler(ring, centerS, centerU);
+      if (
+        !Number.isFinite(hCenter) ||
+        hCenter < SEA_PHOSPHOR_MIN_BED_M ||
+        hCenter > SEA_PHOSPHOR_MAX_BED_M
+      ) {
+        continue;
+      }
 
-        // Compute local bathymetric gradient to reject steep cliffs and orient ribbons parallel to shore.
-        const hSp = heightSampler(ring, floorMod(centerS + probeStepM, C), centerU);
-        const hSm = heightSampler(ring, floorMod(centerS - probeStepM, C), centerU);
-        const hUp = heightSampler(ring, centerS, centerU + probeStepM);
-        const hUm = heightSampler(ring, centerS, centerU - probeStepM);
-        if (
-          !Number.isFinite(hSp) ||
-          !Number.isFinite(hSm) ||
-          !Number.isFinite(hUp) ||
-          !Number.isFinite(hUm)
-        ) {
-          continue;
-        }
-        const gradS = (hSp - hSm) / (2 * probeStepM);
-        const gradU = (hUp - hUm) / (2 * probeStepM);
-        const slope = Math.hypot(gradS, gradU);
-        if (slope > SEA_PHOSPHOR_MAX_SLOPE) continue;
+      const hSp = heightSampler(ring, floorModWasm(centerS + probeStepM, C), centerU);
+      const hSm = heightSampler(ring, floorModWasm(centerS - probeStepM, C), centerU);
+      const hUp = heightSampler(ring, centerS, centerU + probeStepM);
+      const hUm = heightSampler(ring, centerS, centerU - probeStepM);
 
-        // Tangent runs perpendicular to shore gradient; fall back to deterministic angle on flat shoals.
-        let tangS: number;
-        let tangU: number;
-        if (slope > 0.012) {
-          tangS = -gradU / slope;
-          tangU = gradS / slope;
-        } else {
-          const fallbackAngle = u01(mix64(baseHash ^ 0x1111n)) * Math.PI * 2;
-          tangS = Math.cos(fallbackAngle);
-          tangU = Math.sin(fallbackAngle);
-        }
+      const nextCount =
+        useWasm && exports
+          ? exports.evalSeaPhosphorCell0(c, hCenter, hSp, hSm, hUp, hUm, count)
+          : evalSeaPhosphorCell0Ts(views, c, hCenter, hSp, hSm, hUp, hUm, count);
+      if (nextCount < 0) continue;
+      count = nextCount;
 
-        // Shallow shoreline surf-line (`h >= -4.2 m`) spawns 1–2 overlapping wave ribbons;
-        // deeper shallow reef shelf (`-14 m..-4.2 m`) spawns 1 broad tidal bloom.
-        const isSurfZone = hCenter >= -4.2;
-        const slotCount = isSurfZone ? 2 : 1;
-
-        for (let slot = 0; slot < slotCount && count < maxInstances; slot++) {
-          const sh = mix64(baseHash ^ (BigInt(slot + 1) * 0x2545f4914f6cdd1dn));
-          const sh2 = mix64(sh ^ 0x94d049bb133111ebn);
-          const sh3 = mix64(sh2 ^ 0xbf58476d1ce4e5b9n);
-
-          // Deterministic sparsity so coastline ribbons form natural organic arcs, not uniform grids.
-          if (slot === 1 && u01(sh) > 0.62) continue;
-
-          const jitterS = (u01(sh) - 0.5) * SEA_PHOSPHOR_CELL_M * 0.72;
-          const jitterU = (u01(sh2) - 0.5) * SEA_PHOSPHOR_CELL_M * 0.72;
-          const absS = floorMod(centerS + jitterS, C);
-          const u = centerU + jitterU;
-          if (Math.abs(u) > maxU) continue;
-          if (isSeaPhosphorInOneillWindow(ring, absS)) continue;
-
-          const hPatch = slot === 0 ? hCenter : heightSampler(ring, absS, u);
-          if (
-            !Number.isFinite(hPatch) ||
-            hPatch < SEA_PHOSPHOR_MIN_BED_M ||
-            hPatch > SEA_PHOSPHOR_MAX_BED_M
-          ) {
-            continue;
-          }
-
-          const kind = hPatch >= -3.8 ? 0 : 1;
-          // Peak weight right along breaking surf (-2.5..+0.8 m) with softer falloff across shallow shelf.
-          const shallowPeak = 1.0 - smoothstep(0.5, SEA_PHOSPHOR_MAX_BED_M, hPatch) * 0.45;
-          const deepFade = smoothstep(SEA_PHOSPHOR_MIN_BED_M, -4.0, hPatch);
-          const shoreFade = 1.0 - smoothstep(0.8, SEA_PHOSPHOR_MAX_BED_M, hPatch);
-          const shelfWeight = clamp01(Math.max(0.28, shallowPeak * deepFade * shoreFade));
-
-          const rLen = u01(sh3);
-          const rWid = u01(mix64(sh3 ^ 0x7777n));
-          const lengthM = kind === 0 ? 22 + rLen * 24 : 20 + rLen * 18;
-          const widthM = kind === 0 ? 7.5 + rWid * 6.5 : 14 + rWid * 12;
-
-          // Keep surface lift slightly above sea level (and above positive wet-sand splash up to +2.5 m).
-          const waterHoverH = Math.max(0.12, hPatch + 0.14);
-
-          const dst = scratch.anchors[count];
-          if (!dst) break;
-          dst.absS = absS;
-          dst.u = u;
-          dst.h = waterHoverH;
-          dst.lengthM = lengthM;
-          dst.widthM = widthM;
-          dst.tangS = tangS;
-          dst.tangU = tangU;
-          dst.phase = u01(mix64(sh2 ^ 0x3333n));
-          dst.kind = kind;
-          dst.hueTint = u01(mix64(sh ^ 0x5555n));
-          dst.shelfWeight = shelfWeight;
-          count++;
-        }
+      if (hCenter >= -4.2 && count < maxInstances && candS1Valid[c] === 1) {
+        const hPatch1 = heightSampler(ring, candS1AbsS[c] ?? 0, candS1U[c] ?? 0);
+        count =
+          useWasm && exports
+            ? exports.evalSeaPhosphorCell1(c, hPatch1, count)
+            : evalSeaPhosphorCell1Ts(views, c, hPatch1, count);
       }
     }
   }
 
+  syncPhosphorAnchors(scratch, count);
   scratch.anchorCount = count;
   scratch.cacheValid = true;
   scratch.cacheRingSeed = ring.seed;
@@ -427,17 +779,24 @@ export function packSeaPhosphorInto(
   scratch: SeaPhosphorScratch,
 ): PackSeaPhosphorResult {
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) {
+  if (
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU) ||
+    !Number.isFinite(camH)
+  ) {
     scratch.result.visibleCount = 0;
     scratch.result.cacheHit = false;
     return scratch.result;
   }
 
   const totalCellsS = Math.max(1, Math.floor(C / SEA_PHOSPHOR_CELL_M));
-  const wrappedCamS = floorMod(camAbsS, C);
-  const camCellS = floorMod(Math.floor(wrappedCamS / SEA_PHOSPHOR_CELL_M), totalCellsS);
+  const wrappedCamS = floorModWasm(camAbsS, C);
+  const camCellS = floorModWasm(Math.floor(wrappedCamS / SEA_PHOSPHOR_CELL_M), totalCellsS);
   const camCellU = Math.floor(camU / SEA_PHOSPHOR_CELL_M);
-  const cappedMax = Math.max(0, Math.min(SEA_PHOSPHOR_MAX_INSTANCES, Math.floor(maxInstances)));
+  const finiteMax = Number.isFinite(maxInstances) ? maxInstances : 0;
+  const cappedMax = Math.max(0, Math.min(SEA_PHOSPHOR_MAX_INSTANCES, Math.floor(finiteMax)));
   const halfWidthM = ring.widthM * 0.5;
   const ends = ring.ends ?? '';
   const bands = ring.bands ?? 0;
@@ -467,44 +826,29 @@ export function packSeaPhosphorInto(
     );
   }
 
-  const out = scratch.packed;
-  const maxR2 = SEA_PHOSPHOR_MAX_RADIUS_M * SEA_PHOSPHOR_MAX_RADIUS_M;
   // Subtle altitude-aware lift prevents reversed-Z depth quantization flicker when viewed from high altitude.
   const altLift = Math.min(0.45, Math.max(0, camH - 30) * 0.0005);
-
-  let visible = 0;
-  for (let i = 0; i < scratch.anchorCount && visible < cappedMax; i++) {
-    const a = scratch.anchors[i];
-    if (!a) break;
-
-    const ds = wrapDeltaS(wrappedCamS, a.absS, C);
-    const du = a.u - camU;
-    const d2 = ds * ds + du * du;
-    if (d2 > maxR2) continue;
-
-    const dist = Math.sqrt(d2);
-    const distFade =
-      1.0 - smoothstep(SEA_PHOSPHOR_MAX_RADIUS_M * 0.62, SEA_PHOSPHOR_MAX_RADIUS_M, dist);
-    if (distFade <= 0.005) continue;
-
-    const base = visible * SEA_PHOSPHOR_INSTANCE_FLOATS;
-    out[base + 0] = ds;
-    out[base + 1] = du;
-    out[base + 2] = a.h + altLift;
-    out[base + 3] = a.lengthM;
-
-    out[base + 4] = a.tangS;
-    out[base + 5] = a.tangU;
-    out[base + 6] = a.widthM;
-    out[base + 7] = a.phase;
-
-    out[base + 8] = a.kind;
-    out[base + 9] = a.hueTint;
-    out[base + 10] = a.shelfWeight;
-    out[base + 11] = distFade;
-
-    visible++;
-  }
+  const views = scratch.wasmViews;
+  const useWasm = !isSeaPhosphorTsFallbackForced() && views.wasmEnabled && views.exports !== null;
+  const visible =
+    useWasm && views.exports
+      ? views.exports.packSeaPhosphorInstances(
+          scratch.anchorCount,
+          cappedMax,
+          wrappedCamS,
+          camU,
+          C,
+          altLift,
+        )
+      : packSeaPhosphorInstancesTs(
+          views,
+          scratch.anchorCount,
+          cappedMax,
+          wrappedCamS,
+          camU,
+          C,
+          altLift,
+        );
 
   scratch.result.visibleCount = visible;
   scratch.result.cacheHit = cacheHit;
