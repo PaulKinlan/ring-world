@@ -25,8 +25,8 @@ import {
   type UnifiedVoiceTrigger,
   type UnifiedWorkletStats,
 } from './types.ts';
+import WORKLET_URL from './worklet.ts?worker&url';
 
-const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
 const loadedContexts = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
 
 interface PlaybackStatsLike {

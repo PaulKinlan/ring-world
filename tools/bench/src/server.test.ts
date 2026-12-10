@@ -1,9 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { get as httpGet } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { REPO_ROOT } from './discover.ts';
-import { type BenchServer, startBenchServer } from './server.ts';
+import { type BenchServer, startBenchServer, startPrebundledBenchServer } from './server.ts';
 import {
   BENCH_SURFACES_MANIFEST_CACHE,
   BENCH_SURFACES_TEXTURE_CACHE,
@@ -108,6 +109,55 @@ describe('startBenchServer /assets/surfaces/ middleware (#733)', () => {
       '/assets/surfaces/3k/bc/rock-layered.normal.ktx2',
     ]) {
       expect(resolveBenchSurfaceAsset(realRoot, bad), bad).toBeNull();
+    }
+  });
+});
+
+describe('startPrebundledBenchServer (#11886)', () => {
+  it('bundles runner.html once, serves immutable chunks + surfaces + models, and rejects invalid requests', async () => {
+    const srv = await startPrebundledBenchServer(REPO_ROOT, {
+      tempPrefix: 'arcward-bench-test-',
+    });
+    try {
+      const htmlRes = await fetch(`${srv.url}/src/bench/runner.html?bench=great-noon-walk`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(htmlRes.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+      expect(htmlRes.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+      expect(htmlRes.headers.get('x-content-type-options')).toBe('nosniff');
+      const html = await htmlRes.text();
+      const scriptMatch = /src="(\/assets\/[^"]+\.js)"/.exec(html);
+      expect(scriptMatch?.[1]).toBeTruthy();
+
+      const jsRes = await fetch(`${srv.url}${scriptMatch?.[1] ?? ''}`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get('cache-control')).toContain('immutable');
+      expect(jsRes.headers.get('content-type')).toContain('javascript');
+
+      const surfRes = await fetch(`${srv.url}/assets/surfaces/manifest.json`);
+      expect(surfRes.status).toBe(200);
+
+      const modelRes = await fetch(`${srv.url}/assets/models/manifest.json`);
+      expect(modelRes.status).toBe(200);
+
+      const postRes = await fetch(`${srv.url}/src/bench/runner.html`, { method: 'POST' });
+      expect(postRes.status).toBe(405);
+      expect(postRes.headers.get('allow')).toBe('GET, HEAD');
+
+      const missingRes = await fetch(`${srv.url}/assets/models/README.md`);
+      expect(missingRes.status).toBe(404);
+    } finally {
+      await srv.close();
+    }
+  }, 30_000);
+
+  it('throws cleanly without leaking temp dirs when runner.html is missing', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'bench-missing-runner-'));
+    mkdirSync(join(tempRoot, 'apps', 'web'), { recursive: true });
+    try {
+      await expect(startPrebundledBenchServer(tempRoot)).rejects.toThrow(/Missing bench runner/);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
     }
   });
 });

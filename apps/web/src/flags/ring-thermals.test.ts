@@ -34,6 +34,7 @@ describe('flags/ring-thermals', () => {
       .mockReturnValue({ stop: vi.fn() } as unknown as thermalsBoot.RingThermalsController);
 
     let onView: ((m: { mode?: string; pos?: { h?: number } }) => void) | undefined;
+    let onRing: (() => void) | undefined;
     const spec = ringSpecFromName('kulnon-berosrus', { ringClass: 'small' }).spec;
     const stop = ringThermalsFlag.apply?.({
       spec,
@@ -47,14 +48,25 @@ describe('flags/ring-thermals', () => {
       },
       readLiveView: () => null,
       readCurrentView: () => null,
-      onRingChange: () => () => {},
+      onRingChange: (fn: () => void) => {
+        onRing = fn;
+        return () => {
+          onRing = undefined;
+        };
+      },
     } as unknown as App);
     expect(typeof stop).toBe('function');
     await vi.dynamicImportSettled();
 
-    // Ground walk spawn at h = 1 m stays deferred.
-    onView?.({ mode: 'walk', pos: { h: 1 } });
-    onView?.({ mode: 'walk', pos: { h: 2.2 } });
+    // Ground walk spawn — even on elevated highland terrain (h >= 25 m above datum) — stays deferred.
+    onView?.({ mode: 'walk', pos: { h: 120 } });
+    onView?.({ mode: 'walk', pos: { h: 121.2 } });
+    await vi.dynamicImportSettled();
+    expect(attachSpy).not.toHaveBeenCalled();
+
+    // Hot-swapping to an even higher-elevation ring resets the walk baseline without waking thermals.
+    onRing?.();
+    onView?.({ mode: 'walk', pos: { h: 280 } });
     await vi.dynamicImportSettled();
     expect(attachSpy).not.toHaveBeenCalled();
 
@@ -64,6 +76,29 @@ describe('flags/ring-thermals', () => {
     expect(attachSpy).toHaveBeenCalledTimes(1);
 
     stop?.();
+
+    // Explicit sky-spawn URL `?alt=80` wakes attachRingThermals on first view.
+    let skyOnView: ((m: { mode?: string; pos?: { h?: number } }) => void) | undefined;
+    const skyStop = ringThermalsFlag.apply?.({
+      spec,
+      address: { ring: spec.name, alt: 80, overrides: {}, flags: [] },
+      sim: {
+        on(type: string, fn: (m: { mode?: string; pos?: { h?: number } }) => void) {
+          if (type === 'view') skyOnView = fn;
+          return () => {
+            skyOnView = undefined;
+          };
+        },
+      },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App);
+    await vi.dynamicImportSettled();
+    skyOnView?.({ mode: 'walk', pos: { h: 80 } });
+    await vi.dynamicImportSettled();
+    expect(attachSpy).toHaveBeenCalledTimes(2);
+    skyStop?.();
 
     // KeyL wakes even before movement.
     const stopKey = ringThermalsFlag.apply?.({
@@ -77,7 +112,7 @@ describe('flags/ring-thermals', () => {
       Object.assign(new Event('keydown', { cancelable: true }), { code: 'KeyL' }),
     );
     await vi.dynamicImportSettled();
-    expect(attachSpy).toHaveBeenCalledTimes(2);
+    expect(attachSpy).toHaveBeenCalledTimes(3);
     stopKey?.();
 
     // Explicit `?flags=ring-thermals` attaches boot.ts immediately.
@@ -89,7 +124,7 @@ describe('flags/ring-thermals', () => {
       onRingChange: () => () => {},
     } as unknown as App);
     await vi.dynamicImportSettled();
-    expect(attachSpy).toHaveBeenCalledTimes(3);
+    expect(attachSpy).toHaveBeenCalledTimes(4);
     explicitStop?.();
   });
 });
