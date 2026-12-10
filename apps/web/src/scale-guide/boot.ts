@@ -10,12 +10,18 @@ const DEG_TO_RAD = Math.PI / 180;
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    type?: string;
+    getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => unknown;
+  };
   if (el.isContentEditable) return true;
-  const tag = el.tagName?.toUpperCase();
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (tag === 'INPUT') {
-    const type = el.type?.toLowerCase();
+    const type = typeof el.type === 'string' ? el.type.toLowerCase() : '';
     return (
       type !== 'button' &&
       type !== 'checkbox' &&
@@ -28,6 +34,30 @@ function isEditableTarget(target: EventTarget | null): boolean {
       type !== 'color' &&
       type !== 'hidden'
     );
+  }
+  if (typeof el.getAttribute === 'function') {
+    try {
+      const role = el.getAttribute('role');
+      if (
+        role === 'textbox' ||
+        role === 'searchbox' ||
+        role === 'combobox' ||
+        role === 'spinbutton'
+      ) {
+        return true;
+      }
+      const ce = el.getAttribute('contenteditable');
+      if (ce !== null && ce !== 'false') return true;
+    } catch {
+      // Ignore synthetic node attribute throws.
+    }
+  }
+  if (typeof el.closest === 'function') {
+    try {
+      if (el.closest('[contenteditable]:not([contenteditable="false"])')) return true;
+    } catch {
+      // Ignore synthetic closest throws.
+    }
   }
   return false;
 }
@@ -55,13 +85,19 @@ export function shouldIgnoreScaleGuideHotkey(
     return true;
   }
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return true;
-  const pathTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
-  if (
-    isEditableTarget(pathTarget ?? null) ||
-    isEditableTarget(e.target) ||
-    isEditableTarget(doc?.activeElement ?? null)
-  ) {
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableTarget((path[i] as EventTarget | undefined) ?? null)) return true;
+        }
+      }
+    } catch {
+      // Ignore synthetic composedPath errors.
+    }
+  }
+  if (isEditableTarget(e.target) || isEditableTarget(doc?.activeElement ?? null)) {
     return true;
   }
   if (typeof doc?.querySelector === 'function') {
@@ -69,6 +105,7 @@ export function shouldIgnoreScaleGuideHotkey(
       if (doc.querySelector('dialog[open]') !== null) return true;
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) return true;
       if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+      if (doc.querySelector('.aw-clean') !== null) return true;
     } catch {
       // Ignore querySelector errors on stub documents.
     }
@@ -89,13 +126,20 @@ export function isBenchShotSearch(search: string | undefined): boolean {
 
 export function attachScaleGuide(app: App, doc: Document = document): () => void {
   const win = doc.defaultView ?? globalThis;
-  if (isBenchShotSearch(win.location?.search)) {
+  let searchStr: string | undefined;
+  try {
+    searchStr = win.location?.search;
+  } catch {
+    searchStr = undefined;
+  }
+  if (isBenchShotSearch(searchStr)) {
     return () => {};
   }
 
   let disposed = false;
   let overlay: ScaleGuideOverlayHandle | null = null;
   let rafId = 0;
+  let started = false;
   const initYaw = app.address?.look?.[0];
   const initPitch = app.address?.look?.[1];
   let fallbackYawRad = Number.isFinite(initYaw) ? (initYaw as number) * DEG_TO_RAD : 0;
@@ -103,6 +147,43 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
   let fallbackUM = 0;
   let unsubscribeView: (() => void) | undefined;
   let unsubscribeRing: (() => void) | undefined;
+
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc.hidden);
+    } catch {
+      return false;
+    }
+  };
+
+  const stopLoop = () => {
+    const activeRaf = rafId;
+    rafId = 0;
+    if (activeRaf && typeof win?.cancelAnimationFrame === 'function') {
+      safeCall(() => win.cancelAnimationFrame(activeRaf));
+    }
+  };
+
+  const scheduleLoop = () => {
+    if (disposed || !started || rafId !== 0 || !overlay?.isVisible() || isDocHidden()) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      try {
+        rafId = win.requestAnimationFrame(loop);
+      } catch {
+        rafId = 0;
+      }
+    }
+  };
+
+  const onVisibilityChange = () => {
+    if (disposed || !started) return;
+    if (isDocHidden()) {
+      stopLoop();
+    } else if (overlay?.isVisible()) {
+      paint();
+      scheduleLoop();
+    }
+  };
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (disposed || !overlay || e?.code !== 'KeyV') return;
@@ -142,46 +223,66 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
   const mountForSpec = (spec: RingSpec, visible: boolean) => {
     safeCall(() => overlay?.destroy());
     overlay = createScaleGuideOverlay(doc, spec, (on) => {
-      obs.event('scale_guide.toggle', { on, ringClass: spec.ringClass });
-      if (on) paint();
+      try {
+        obs.event('scale_guide.toggle', { on, ringClass: spec.ringClass });
+      } catch {
+        // Isolate telemetry failures cleanly.
+      }
+      if (on) {
+        paint();
+        scheduleLoop();
+      } else {
+        stopLoop();
+      }
     });
     if (!visible) overlay.setVisible(false);
     paint();
+    if (visible) scheduleLoop();
+    else stopLoop();
   };
 
   const loop = () => {
-    if (disposed) return;
+    rafId = 0;
+    if (disposed || !overlay?.isVisible() || isDocHidden()) return;
     paint();
-    if (typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(loop);
-    }
+    scheduleLoop();
   };
 
   void app.started
     .then((ok) => {
       if (disposed || !ok || !app.spec) return;
+      started = true;
       mountForSpec(app.spec, true);
-      if (app.sim) {
-        unsubscribeView = app.sim.on('view', (msg) => {
-          if (disposed || !msg) return;
-          if (Array.isArray(msg.look)) {
-            if (Number.isFinite(msg.look[0])) fallbackYawRad = msg.look[0];
-            if (Number.isFinite(msg.look[1])) fallbackPitchRad = msg.look[1];
-          }
-          if (msg.pos && Number.isFinite(msg.pos.u)) fallbackUM = msg.pos.u;
+      if (app.sim && typeof app.sim.on === 'function') {
+        try {
+          unsubscribeView = app.sim.on('view', (msg) => {
+            if (disposed || !msg) return;
+            if (Array.isArray(msg.look)) {
+              if (Number.isFinite(msg.look[0])) fallbackYawRad = msg.look[0];
+              if (Number.isFinite(msg.look[1])) fallbackPitchRad = msg.look[1];
+            }
+            if (msg.pos && Number.isFinite(msg.pos.u)) fallbackUM = msg.pos.u;
+          });
+        } catch {
+          unsubscribeView = undefined;
+        }
+      }
+      try {
+        unsubscribeRing = app.onRingChange?.((next) => {
+          if (disposed || !next?.spec) return;
+          const wasVisible = overlay ? overlay.isVisible() : true;
+          mountForSpec(next.spec, wasVisible);
         });
+      } catch {
+        unsubscribeRing = undefined;
       }
-      unsubscribeRing = app.onRingChange?.((next) => {
-        if (disposed || !next?.spec) return;
-        const wasVisible = overlay ? overlay.isVisible() : true;
-        mountForSpec(next.spec, wasVisible);
-      });
       if (typeof win?.addEventListener === 'function') {
-        win.addEventListener('keydown', onKeyDown);
+        safeCall(() => win.addEventListener('keydown', onKeyDown));
       }
-      if (typeof win?.requestAnimationFrame === 'function') {
-        rafId = win.requestAnimationFrame(loop);
+      if (typeof doc.addEventListener === 'function') {
+        safeCall(() => doc.addEventListener('visibilitychange', onVisibilityChange));
       }
+      scheduleLoop();
     })
     .catch(() => {
       // Startup failure: stay detached cleanly without unhandled rejection.
@@ -190,13 +291,12 @@ export function attachScaleGuide(app: App, doc: Document = document): () => void
   return () => {
     if (disposed) return;
     disposed = true;
-    const activeRaf = rafId;
-    rafId = 0;
-    if (activeRaf && typeof win?.cancelAnimationFrame === 'function') {
-      safeCall(() => win.cancelAnimationFrame(activeRaf));
-    }
+    stopLoop();
     if (typeof win?.removeEventListener === 'function') {
       safeCall(() => win.removeEventListener('keydown', onKeyDown));
+    }
+    if (typeof doc.removeEventListener === 'function') {
+      safeCall(() => doc.removeEventListener('visibilitychange', onVisibilityChange));
     }
     const offRing = unsubscribeRing;
     unsubscribeRing = undefined;

@@ -258,13 +258,14 @@ describe('Scale Comparator overlay (?flags=scale-guide, #167)', () => {
       oneill.remove();
       mcpc.remove();
 
-      // 390x844 mobile viewport: 0 px overflow & >= 32px touch target height
+      // 390x844 mobile viewport: 0 px overflow & >= 36px touch target height
       await page.viewport(390, 844);
+      handle.update({ yawRad: 0, pitchRad: Math.PI / 4, uM: 0 }, 390, 844);
       const barRect = handle.summaryBar.getBoundingClientRect();
       const btnRect = handle.toggleButton.getBoundingClientRect();
       expect(barRect.left).toBeGreaterThanOrEqual(0);
       expect(barRect.right).toBeLessThanOrEqual(390);
-      expect(btnRect.height).toBeGreaterThanOrEqual(32);
+      expect(btnRect.height).toBeGreaterThanOrEqual(35.5);
 
       // body.aw-clean hides BOTH bar & SVG immediately via CSS (without waiting for rAF)
       document.body.classList.add('aw-clean');
