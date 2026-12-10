@@ -34,8 +34,20 @@ struct CausticPatchInstance {
 struct VOut {
   @builtin(position) clipPos: vec4<f32>,
   @location(0) worldPhase: vec2<f32>,
-  @location(1) localUvDepthWeight: wcvec4,
+  @location(1) localUv: wcvec2,
+  // Per-instance hoisted water absorption * sun tint * (weight * strength * 0.22).
+  @location(2) @interpolate(flat) colorGain: wcvec3,
+  // Per-instance hoisted (weight * strength) for fast radial early-out.
+  @location(3) @interpolate(flat) envBase: wcf16,
 };
+
+// Pre-composed rotated wave vectors matching the 3 caustic harmonic layers
+// (A: +22 deg, B: -37 deg, C: +61 deg) so all 5 phases compute in 5 dot() FMAs.
+const WC_KA1 = vec2<f32>(0.723216, -0.292188);
+const WC_KA2 = vec2<f32>(0.322156, 0.797392);
+const WC_KB1 = vec2<f32>(0.766656, 0.577728);
+const WC_KB2 = vec2<f32>(-0.433296, 0.574992);
+const WC_KC  = vec2<f32>(0.735976, -0.255172);
 
 @vertex
 fn vs(
@@ -63,51 +75,44 @@ fn vs(
 
   let camRel = cylinderCamRelPos(ds, du, worldH, frame.cameraRing.z, frame.ring.x);
 
+  // Clear tropical lagoon water shifts deeper caustics gently toward turquoise-cyan
+  // as longer red wavelengths attenuate faster with depth (0.3..10 m). Hoisted per patch.
+  let depthM = inst.phaseDepth.z;
+  let depthNorm = clamp((depthM - 0.3) / 9.7, 0.0, 1.0);
+  let waterAbs = vec3<f32>(1.0 - 0.46 * depthNorm, 1.0 - 0.08 * depthNorm, 1.0);
+  let envBase = inst.phaseDepth.w * wc.params.y;
+  let colorGain = waterAbs * wc.sunTint.rgb * (envBase * 0.22);
+
   var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.worldPhase = vec2<f32>(inst.phaseDepth.x + offS, inst.phaseDepth.y + offU);
-  out.localUvDepthWeight = wcvec4(
-    wcf16(qx),
-    wcf16(qy),
-    wcf16(inst.phaseDepth.z),
-    wcf16(inst.phaseDepth.w),
-  );
+  out.localUv = wcvec2(wcf16(qx), wcf16(qy));
+  out.colorGain = wcvec3(colorGain);
+  out.envBase = wcf16(envBase);
   return out;
 }
 
-fn evalCausticLattice(p: vec2<f32>, drift: f32) -> f32 {
-  // Layer A rotated ~22 deg (cos=0.927, sin=0.375)
-  let pA = vec2<f32>(p.x * 0.9272 - p.y * 0.3746, p.x * 0.3746 + p.y * 0.9272);
-  // Layer B rotated ~-37 deg (cos=0.799, sin=-0.602)
-  let pB = vec2<f32>(p.x * 0.7986 + p.y * 0.6018, -p.x * 0.6018 + p.y * 0.7986);
-  // Cross-harmonic C rotated ~61 deg (cos=0.485, sin=0.875)
-  let pC = vec2<f32>(p.x * 0.4848 - p.y * 0.8746, p.x * 0.8746 + p.y * 0.4848);
-
-  let a = sin(pA.x * 0.78 + drift * 1.12) + cos(pA.y * 0.86 - drift * 0.88);
-  let b = sin(pB.x * 0.96 - drift * 0.79) + cos(pB.y * 0.72 + drift * 1.04);
-  let c = sin(pC.x * 0.58 + pC.y * 0.52 + drift * 0.62);
-
-  // Dual-phase refractive zero-crossing filaments sharpened algebraically (zero power calls).
-  let fA = 1.0 - smoothstep(0.0, 0.56, abs(a + 0.42 * c));
-  let fB = 1.0 - smoothstep(0.0, 0.60, abs(b - 0.38 * c));
+// Vectorized 3-channel (R, G, B) dual-phase refractive zero-crossing filaments (zero power calls).
+fn evalCausticFilaments3(a: wcvec3, b: wcvec3, c: wcvec3) -> wcvec3 {
+  let one = wcvec3(wcf16(1.0));
+  let zero = wcvec3(wcf16(0.0));
+  let fA = one - smoothstep(zero, wcvec3(wcf16(0.56)), abs(a + wcf16(0.42) * c));
+  let fB = one - smoothstep(zero, wcvec3(wcf16(0.60)), abs(b - wcf16(0.38) * c));
   let rA = fA * fA;
   let rB = fB * fB;
   let nodes = rA * rB;
-  let web = max(rA, rB) * 0.52 + nodes * 0.98;
-  return clamp(web, 0.0, 1.35);
+  return clamp(max(rA, rB) * wcf16(0.52) + nodes * wcf16(0.98), zero, wcvec3(wcf16(1.35)));
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let luv = vec2<f32>(in.localUvDepthWeight.xy);
+  let luv = in.localUv;
   let r2 = dot(luv, luv);
-  if (r2 >= 1.0) {
+  if (r2 >= wcf16(1.0)) {
     return vec4<f32>(0.0);
   }
-  let radial = 1.0 - smoothstep(0.32, 1.0, r2);
-  let weight = f32(in.localUvDepthWeight.w);
-  let env = radial * weight * wc.params.y;
-  if (env <= 0.002) {
+  let radial = wcf16(1.0) - smoothstep(wcf16(0.32), wcf16(1.0), r2);
+  if (radial * in.envBase <= wcf16(0.002)) {
     return vec4<f32>(0.0);
   }
 
@@ -115,25 +120,47 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let drift = wc.params.x * wc.params.w;
 
   // Subtle physical chromatic water dispersion along the sun's horizontal projection.
+  // Exact angle-addition on the 5 center-phase waves cuts 15 SFU trig calls to 10 per pixel
+  // while hoisting frame-constant cos/sin(d) shifts into the uniform preamble.
   let disp = vec2<f32>(wc.sunDir.x, wc.sunDir.y) * 0.095;
   let p = in.worldPhase;
-  let cR = evalCausticLattice(p + disp, drift);
-  let cG = evalCausticLattice(p, drift);
-  let cB = evalCausticLattice(p - disp, drift);
 
-  // Clear tropical lagoon water shifts deeper caustics gently toward turquoise-cyan
-  // as longer red wavelengths attenuate faster with depth (0.3..10 m).
-  let depthM = f32(in.localUvDepthWeight.z);
-  let depthNorm = clamp((depthM - 0.3) / 9.7, 0.0, 1.0);
-  let waterAbs = wcvec3(
-    wcf16(1.0 - 0.46 * depthNorm),
-    wcf16(1.0 - 0.08 * depthNorm),
-    wcf16(1.0),
+  let x14 = vec4<f32>(
+    dot(p, WC_KA1) + drift * 1.12,
+    dot(p, WC_KA2) - drift * 0.88,
+    dot(p, WC_KB1) - drift * 0.79,
+    dot(p, WC_KB2) + drift * 1.04,
   );
+  let x5 = dot(p, WC_KC) + drift * 0.62;
 
-  let tint = wcvec3(wcf16(wc.sunTint.r), wcf16(wc.sunTint.g), wcf16(wc.sunTint.b));
-  let causticRgb = wcvec3(wcf16(cR), wcf16(cG), wcf16(cB)) * waterAbs * tint;
-  let rawRgb = causticRgb * wcf16(env * 0.22);
+  let d14 = vec4<f32>(dot(disp, WC_KA1), dot(disp, WC_KA2), dot(disp, WC_KB1), dot(disp, WC_KB2));
+  let d5 = dot(disp, WC_KC);
+  let cd14 = wcvec4(cos(d14));
+  let sd14 = wcvec4(sin(d14));
+  let cd5 = wcf16(cos(d5));
+  let sd5 = wcf16(sin(d5));
+
+  let s14 = wcvec4(sin(x14));
+  let c14 = wcvec4(cos(x14));
+  let s5 = wcf16(sin(x5));
+  let c5 = wcf16(cos(x5));
+
+  let s1p = s14.x * cd14.x + c14.x * sd14.x;
+  let s1m = s14.x * cd14.x - c14.x * sd14.x;
+  let c2p = c14.y * cd14.y - s14.y * sd14.y;
+  let c2m = c14.y * cd14.y + s14.y * sd14.y;
+  let aRgb = wcvec3(s1p + c2p, s14.x + c14.y, s1m + c2m);
+
+  let s3p = s14.z * cd14.z + c14.z * sd14.z;
+  let s3m = s14.z * cd14.z - c14.z * sd14.z;
+  let c4p = c14.w * cd14.w - s14.w * sd14.w;
+  let c4m = c14.w * cd14.w + s14.w * sd14.w;
+  let bRgb = wcvec3(s3p + c4p, s14.z + c14.w, s3m + c4m);
+
+  let cRgb = wcvec3(s5 * cd5 + c5 * sd5, s5, s5 * cd5 - c5 * sd5);
+
+  let webRgb = evalCausticFilaments3(aRgb, bRgb, cRgb);
+  let rawRgb = webRgb * in.colorGain * radial;
   let capped = min(rawRgb, wcvec3(wcf16(wc.params.z)));
 
   return vec4<f32>(vec3<f32>(capped), 0.0);

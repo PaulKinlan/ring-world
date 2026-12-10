@@ -347,7 +347,13 @@ export class WaterCausticsPass implements RenderPass {
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6, packed.patchCount);
@@ -364,6 +370,13 @@ export class WaterCausticsPass implements RenderPass {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.patchCount);

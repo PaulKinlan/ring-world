@@ -89,10 +89,14 @@ function makeFrameCtx(
   const draw = vi.fn();
   const setPipeline = vi.fn();
   const setBindGroup = vi.fn();
+  const setViewport = vi.fn();
+  const setScissorRect = vi.fn();
   const end = vi.fn();
   const beginRenderPass = vi.fn(() => ({
     setPipeline,
     setBindGroup,
+    setViewport,
+    setScissorRect,
     draw,
     end,
   }));
@@ -141,6 +145,8 @@ function makeFrameCtx(
   return {
     ctx,
     draw,
+    setViewport,
+    setScissorRect,
     beginRenderPass,
     sharedDraw,
     sharedSetViewport,
@@ -162,6 +168,10 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
     expect(f16Wgsl).toContain('enable f16;');
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('cylinderCamRelPos(');
+    expect(f32Wgsl).toContain('@interpolate(flat) colorGain');
+    expect(f32Wgsl).toContain('@interpolate(flat) envBase');
+    expect(f32Wgsl).toContain('evalCausticFilaments3(');
+    expect(f32Wgsl).not.toMatch(/\bdiscard\b/);
     expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
     expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
   });
@@ -370,13 +380,22 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
     expect(co.sharedSetScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
     expect(co.beginRenderPass).not.toHaveBeenCalled();
 
-    // 2. Depthless sharedColorPass falls back to standalone depthReadOnly render pass.
-    const dl = makeFrameCtx(makeView(), { sharedMode: 'depthless' });
+    // 2. Depthless sharedColorPass falls back to standalone depthReadOnly render pass and
+    //    applies 5-arg HiFi-TAA internal viewport/scissor cleanly.
+    const dl = makeFrameCtx(makeView(), {
+      width: 1920,
+      height: 1080,
+      internalWidth: 1280,
+      internalHeight: 720,
+      sharedMode: 'depthless',
+    });
     pass.encode(dl.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(dl.sharedDraw).not.toHaveBeenCalled();
     expect(dl.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(dl.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(dl.setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
     expect(dl.draw).toHaveBeenCalledWith(6, pass.lastPatchCount);
 
     // 3. Inactive fast-skip executes 0 writes and 0 draws.
