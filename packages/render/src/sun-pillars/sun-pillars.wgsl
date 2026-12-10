@@ -33,12 +33,24 @@ struct VOut {
   @location(0) ray: vec3<f32>,
 };
 
+// Metal-3 fast-math safe ordered-comparison f32 hue-preserving HDR clamp (zero self-equality).
+fn clampSunPillarsHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.28, maxHdr, maxHdr > 0.0 && maxHdr <= 1e20);
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb > vec3<f32>(0.0));
+  let bounded = select(vec3<f32>(safeCap), nonNeg, nonNeg <= vec3<f32>(1e20));
+  let clean = select(bounded, rgb, ok);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = min(1.0, safeCap / max(peak, 1e-5));
+  return clean * scale;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   var out: VOut;
-  let pillarW = sp.weights0.x;
-  let czaW = sp.weights0.y;
-  let subsunW = sp.weights0.z;
+  let pillarW = select(0.0, clamp(sp.weights0.x, 0.0, 1.0), sp.weights0.x > 0.0 && sp.weights0.x <= 1e20);
+  let czaW = select(0.0, clamp(sp.weights0.y, 0.0, 1.0), sp.weights0.y > 0.0 && sp.weights0.y <= 1e20);
+  let subsunW = select(0.0, clamp(sp.weights0.z, 0.0, 1.0), sp.weights0.z > 0.0 && sp.weights0.z <= 1e20);
   if (pillarW <= 1e-4 && czaW <= 1e-4 && subsunW <= 1e-4) {
     out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.ray = vec3<f32>(0.0, 0.0, 1.0);
@@ -143,9 +155,9 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let pillarW = sp.weights0.x;
-  let czaW = sp.weights0.y;
-  let subsunW = sp.weights0.z;
+  let pillarW = select(0.0, clamp(sp.weights0.x, 0.0, 1.0), sp.weights0.x > 0.0 && sp.weights0.x <= 1e20);
+  let czaW = select(0.0, clamp(sp.weights0.y, 0.0, 1.0), sp.weights0.y > 0.0 && sp.weights0.y <= 1e20);
+  let subsunW = select(0.0, clamp(sp.weights0.z, 0.0, 1.0), sp.weights0.z > 0.0 && sp.weights0.z <= 1e20);
   if (pillarW <= 1e-4 && czaW <= 1e-4 && subsunW <= 1e-4) {
     return vec4<f32>(0.0);
   }
@@ -216,7 +228,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       smoothstep(-0.015, 0.02, viewElev) *
       (1.0 - smoothstep(0.28, 0.40, absDE));
     let shimmer = 0.94 + 0.06 * sin(viewElev * 48.0 - animT * 0.45);
-    rgb += sp_vec3(sp.pillarCol.rgb) * sp_f(azGauss * vertEnv * shimmer * pillarW * 1.15);
+    let rawPillarCol = sp.pillarCol.rgb;
+    let safePillarCol = select(
+      vec3<f32>(0.0),
+      clamp(rawPillarCol, vec3<f32>(0.0), vec3<f32>(4.0)),
+      (rawPillarCol >= vec3<f32>(0.0)) & (rawPillarCol <= vec3<f32>(1e20)),
+    );
+    rgb += sp_vec3(safePillarCol) * sp_f(azGauss * vertEnv * shimmer * pillarW * 1.15);
   }
 
   // 2. Circumzenithal Arc ("Sky Smile": strictly open-sky, inverted spectral red-bottom -> violet-top).
@@ -243,9 +261,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let elevGauss = exp2(-dSub * dSub * (1.44269504 / (2.0 * 0.068 * 0.068)));
     let horizonCut = 1.0 - smoothstep(-0.05, -0.01, viewElev);
     let glintSparkle = 0.92 + 0.08 * sin(dSub * 62.0 + animT * 0.55);
-    rgb += sp_vec3(sp.subsunCol.rgb) * sp_f(azGauss * elevGauss * horizonCut * glintSparkle * subsunW);
+    let rawSubCol = sp.subsunCol.rgb;
+    let safeSubCol = select(
+      vec3<f32>(0.0),
+      clamp(rawSubCol, vec3<f32>(0.0), vec3<f32>(4.0)),
+      (rawSubCol >= vec3<f32>(0.0)) & (rawSubCol <= vec3<f32>(1e20)),
+    );
+    rgb += sp_vec3(safeSubCol) * sp_f(azGauss * elevGauss * horizonCut * glintSparkle * subsunW);
   }
 
-  let maxHdr = sp.camUp.w;
-  return vec4<f32>(min(vec3<f32>(rgb), vec3<f32>(maxHdr)), 0.0);
+  let hdr = clampSunPillarsHdr(vec3<f32>(rgb), sp.camUp.w);
+  return vec4<f32>(hdr, 0.0);
 }

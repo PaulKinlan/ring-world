@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createSunPillarsScratch, packSunPillarsInto } from './model.ts';
+import {
+  createSunPillarsScratch,
+  packSunPillarsInto,
+  sunPillarsOneillBandPairCount,
+  wrapSunPillarsAbsS,
+} from './model.ts';
 import {
   createSunPillarsPass,
   flag,
@@ -467,6 +472,107 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
     } as never);
     expect(pass.lastCoalesced).toBe(true);
     expect((setPipes[1] as { label?: string })?.label).toBe('sun-pillars (ro-depth)');
+    pass.destroy();
+  });
+
+  it('enforces hue-preserving Metal-3 WGSL, Option B defaulted-bands parity, overflow-safe wrap, f16->f32 fallback & 0-byte uniform dedup', async () => {
+    for (const src of [SUN_PILLARS_SHADER_WGSL, SUN_PILLARS_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).toContain('clampSunPillarsHdr');
+    }
+
+    const ring = orbitalRing();
+    expect(sunPillarsOneillBandPairCount(ring)).toBe(0);
+    expect(sunPillarsOneillBandPairCount({ ...ring, ends: 'caps', bands: 1 })).toBe(0);
+    expect(sunPillarsOneillBandPairCount({ ...ring, ends: 'caps', bands: 6 })).toBe(3);
+    expect(sunPillarsOneillBandPairCount({ ...ring, ends: 'caps', bands: 30 })).toBe(12);
+    expect(
+      sunPillarsOneillBandPairCount({
+        ...ring,
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONeill-Banded-V1 ',
+      }),
+    ).toBe(3);
+
+    const out = new Float32Array(SUN_PILLARS_UNIFORM_FLOATS);
+    const scratch = createSunPillarsScratch();
+    expect(
+      packSunPillarsInto(
+        { ...ring, ends: 'caps', bands: undefined, generator: 'oneill-banded-v1' },
+        defaultView(),
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0.08 },
+        scratch,
+        out,
+      ).active,
+    ).toBe(true);
+
+    const wrapped = wrapSunPillarsAbsS({ ts0: 1e305, s: 73 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    // f16 -> f32 compile fallback + coalesced draw without standalone colorView/encoder + 0-byte uniform dedup.
+    let writeCalls = 0;
+    let firstPipeFail = true;
+    const fbDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        if (firstPipeFail) {
+          firstPipeFail = false;
+          throw new Error('f16 fail');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new SunPillarsPass({ reducedMotion: true });
+    await pass.init(fbDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    pass.setDebugOverride({ sunElevRad: 0.04, aglM: 40 });
+
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const coalescedOnlyCtx = {
+      ring,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: { label: 'frame' } as unknown as GPUBuffer,
+      width: 1920,
+      height: 1080,
+      timeS: 10,
+      view: defaultView({ timeS: 10 }),
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: false },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(SUN_PILLARS_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    pass.encode({ ...coalescedOnlyCtx, timeS: 70, view: defaultView({ timeS: 70 }) } as never);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
     pass.destroy();
   });
 });

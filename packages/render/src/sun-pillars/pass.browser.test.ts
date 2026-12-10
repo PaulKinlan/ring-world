@@ -135,6 +135,7 @@ describe('SunPillarsPass (WebGPU, ?flags=sun-pillars)', () => {
     pass.setDebugOverride({ sunElevRad: 0.04, sunAzimuthRad: 0, aglM: 40, timeS: 60 });
     const frozenB = await captureFrame(r);
     expect(maxByteDiff(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
 
     // 5. High noon, deep night, and vacuum fast-skip with strict 0 draws & 0 pixels.
     pass.setReducedMotion(false);

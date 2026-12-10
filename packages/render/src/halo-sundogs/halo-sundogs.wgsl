@@ -42,8 +42,28 @@ fn iceBand(x: f32, center: f32, invWidth: f32) -> f32 {
   return 1.0 / (1.0 + d2 + 0.5 * d2 * d2);
 }
 
+// Metal-3 fast-math safe ordered-comparison f32 hue-preserving HDR clamp (zero self-equality).
+fn clampHaloSundogsHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.35, maxHdr, maxHdr > 0.0 && maxHdr <= 1e20);
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb > vec3<f32>(0.0));
+  let bounded = select(vec3<f32>(safeCap), nonNeg, nonNeg <= vec3<f32>(1e20));
+  let clean = select(bounded, rgb, ok);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = min(1.0, safeCap / max(peak, 1e-5));
+  return clean * scale;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+  var out: VOut;
+  let strength = hs.params.x;
+  if (!(strength > 0.005) || !(strength <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.rayDir = vec3<f32>(0.0, 0.0, 1.0);
+    return out;
+  }
+
   let seg = vid / 6u;
   let corner = vid % 6u;
   var ds: u32 = 0u;
@@ -79,7 +99,6 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let vRight = dot(ringDir, hs.camRight.xyz);
   let vUp = dot(ringDir, hs.camUp.xyz);
 
-  var out: VOut;
   out.pos = vec4<f32>(vRight * hs.camRight.w, vUp * hs.camFwd.w, 0.0, vFwd);
   out.rayDir = ringDir;
   return out;
@@ -87,23 +106,27 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let rayDir = normalize(in.rayDir);
+  let rayLenSq = dot(in.rayDir, in.rayDir);
+  if (!(rayLenSq > 1e-10) || !(rayLenSq <= 1e20)) {
+    return vec4<f32>(0.0);
+  }
+  let rayDir = in.rayDir * inverseSqrt(rayLenSq);
 
-  // Fast angular cone early-out BEFORE touching depthTex or ROP blend.
+  // Fast angular cone early-out BEFORE touching depthTex (additive one/one + zero alpha preserves Early-Z).
   let cosTheta = clamp(dot(rayDir, hs.sunDir.xyz), -1.0, 1.0);
   if (cosTheta < 0.78 || cosTheta > 0.965) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Strictly open-sky reversed-Z depth gate: terrain, rim walls, trees & trusses silhouette with 0 bleed.
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
   if (dims.x <= 0 || dims.y <= 0) {
-    discard;
+    return vec4<f32>(0.0);
   }
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
   let sceneDepth = textureLoad(depthTex, px, 0);
   if (sceneDepth > 1e-6) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let theta = acos(cosTheta);
@@ -168,11 +191,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   );
   let arcRgb = hsvec3(hsf16(1.04), hsf16(0.86), hsf16(0.66)) * arcBand * hsf16(0.42) * hsf16(hs.parhelicInfo.z);
 
-  let starTint = hsvec3(hs.starAndParhelia.xyz);
-  let combined = (haloRgb + dogRgb + arcRgb) * starTint * hsf16(hs.params.x) * cirrusShimmer;
-  let hdr = min(vec3<f32>(combined), vec3<f32>(hs.params.z));
-  if (hdr.x + hdr.y + hdr.z < 1e-4) {
-    discard;
+  let rawStar = hs.starAndParhelia.xyz;
+  let safeStar = select(
+    vec3<f32>(1.0),
+    clamp(rawStar, vec3<f32>(0.0), vec3<f32>(4.0)),
+    (rawStar >= vec3<f32>(0.0)) & (rawStar <= vec3<f32>(1e20)),
+  );
+  let safeStrength = select(
+    0.0,
+    clamp(hs.params.x, 0.0, 1.0),
+    hs.params.x > 0.0 && hs.params.x <= 1e20,
+  );
+  let starTint = hsvec3(safeStar);
+  let combined = (haloRgb + dogRgb + arcRgb) * starTint * hsf16(safeStrength) * cirrusShimmer;
+  let hdr = clampHaloSundogsHdr(vec3<f32>(combined), hs.params.z);
+  if (!(hdr.x + hdr.y + hdr.z >= 1e-4)) {
+    return vec4<f32>(0.0);
   }
   return vec4<f32>(hdr, 0.0);
 }

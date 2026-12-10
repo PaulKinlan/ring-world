@@ -35,6 +35,18 @@ struct VOut {
   @location(1) @interpolate(flat) pre: vec4<f32>,
 };
 
+// Metal-3 fast-math safe ordered-comparison f32 hue-preserving HDR clamp (zero self-equality).
+fn clampCircumzenithalArcHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.28, maxHdr, maxHdr > 0.0 && maxHdr <= 1e20);
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb > vec3<f32>(0.0));
+  let bounded = select(vec3<f32>(safeCap), nonNeg, nonNeg <= vec3<f32>(1e20));
+  let clean = select(bounded, rgb, ok);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = min(1.0, safeCap / max(peak, 1e-5));
+  return clean * scale;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   // Retain VS depthTex dimensions check on all variants so Metal 3 keeps readOnlyDepth scheduling hazard-free.
@@ -53,8 +65,8 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let dimsF = vec2<f32>(max(depthDims, vec2<i32>(1)));
   out.invDims = vec2<f32>(1.0) / dimsF;
   out.pre = vec4<f32>(sinMin, sinMax, cosAzMin, timeOff);
-  if (depthMissing || cza.sunBasis.w <= 1e-4) {
-    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  if (depthMissing || !(cza.sunBasis.w > 1e-4) || !(cza.sunBasis.w <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     return out;
   }
 
@@ -92,7 +104,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   if (minFwd <= 0.14) {
     // Near-zenith camera fallback: single fullscreen quad covers overhead arc cleanly.
     if (quad > 0u) {
-      out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
       return out;
     }
     let nx = f32(qx) * 2.0 - 1.0;
@@ -123,7 +135,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = cza.sunBasis.w;
-  if (strength <= 1e-4) {
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
@@ -137,7 +149,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     cza.camRight.xyz * (ndc.x * cza.camRight.w) +
     cza.camUp.xyz * (ndc.y * cza.camFwd.w);
   let dirLen2 = dot(rawDir, rawDir);
-  if (dirLen2 <= 1e-12) {
+  if (!(dirLen2 > 1e-12) || !(dirLen2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let dir = rawDir * inverseSqrt(dirLen2);
@@ -215,6 +227,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     colViolet * (wViolet * cza_f(0.96));
 
   let scale = cza_f(strength * 0.32) * azFade * cirrusShimmer;
-  let maxHdr = cza_vec3(cza_f(cza.camUp.w));
-  return vec4<f32>(vec3<f32>(min(rgb * scale, maxHdr)), 0.0);
+  let hdr = clampCircumzenithalArcHdr(vec3<f32>(rgb) * f32(scale), cza.camUp.w);
+  return vec4<f32>(hdr, 0.0);
 }
