@@ -16,6 +16,8 @@ export interface FeatureFlag {
   readonly turnsOn: string;
   /** True when this flag mounts its own overlay replacing the walking-skeleton hint and status bar. */
   readonly replacesSkeletonHud?: boolean;
+  /** True when graduated to core default-on (opt out via `no-<name>` or `-<name>`). */
+  readonly defaultEnabled?: boolean;
   /**
    * Before boot: change the options the page starts with. Runs synchronously.
    * May return a teardown callback that runs on `skeleton.stop()` even if boot fails
@@ -67,7 +69,12 @@ export function allFlags(modules: Record<string, FeatureFlag | undefined> = foun
 export function flagsOn(names: Iterable<string>, all: readonly FeatureFlag[]): FeatureFlag[] {
   if (!names || !Array.isArray(all)) return [];
   const want = new Set(names);
-  return all.filter((f) => want.has(f.name));
+  return all.filter(
+    (f) =>
+      (want.has(f.name) || f.defaultEnabled === true) &&
+      !want.has(`no-${f.name}`) &&
+      !want.has(`-${f.name}`),
+  );
 }
 
 export interface ApplyFlagsOptions {

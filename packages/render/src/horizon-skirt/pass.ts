@@ -74,6 +74,14 @@ export function buildOverviewSkirtShaderWgsl(enableF16: boolean): string {
 export const OVERVIEW_SKIRT_SHADER_WGSL = buildOverviewSkirtShaderWgsl(false);
 export const OVERVIEW_SKIRT_SHADER_F16_WGSL = buildOverviewSkirtShaderWgsl(true);
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
+}
+
 /** Forward-cone probe rings (m) for zero-allocation resident terrain occlusion sampling. */
 const TERRAIN_PROBE_RADII_M = [500, 1500, 4000, 8000, 14000] as const;
 /** Forward-cone yaw offsets (rad) so frustum-culled rear tiles never collapse coverage probes. */
@@ -350,7 +358,6 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.destroy();
     this.#initToken++;
     this.#destroyed = false;
-    this.#device = device;
     try {
       this.#layout = device.createBindGroupLayout({
         label: 'horizon-skirt layout',
@@ -495,6 +502,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       }
       this.#indexBuffer = indexBuffer;
       this.#usingF16 = hasF16;
+      this.#device = device;
     } catch (err) {
       this.destroy();
       throw err;
@@ -561,16 +569,8 @@ export class OverviewSkirtPass implements FrameHookPass {
         nextAlbedoView = nextAlbedoTex.createView();
         nextHeightsView = nextHeightsTex.createView();
       } catch (err) {
-        try {
-          nextHeightsTex?.destroy();
-        } catch {
-          // Ignore secondary cleanup error during resize failure.
-        }
-        try {
-          nextAlbedoTex.destroy();
-        } catch {
-          // Ignore secondary cleanup error during resize failure.
-        }
+        safeDestroy(nextHeightsTex);
+        safeDestroy(nextAlbedoTex);
         throw err;
       }
       const prevAlbedo = this.#albedoTex;
@@ -678,6 +678,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       !heightsView ||
       !ring ||
       !view ||
+      !ctx.frameUniforms ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
       !(ring.widthM > 0) ||
@@ -958,6 +959,20 @@ export class OverviewSkirtPass implements FrameHookPass {
     const pipeline = this.#pipeline;
     if (!pipeline || !ctx) return;
     const hifiCtx = ctx as HifiFrameContext;
+    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
+    // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(useEqual && shared?.hasDepth && shared.encoder);
+    if (
+      !canCoalesce &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    ) {
+      return;
+    }
+
     const seq = hifiCtx.frameSeq;
     const reusedPrepass =
       this.#preparedReady &&
@@ -975,7 +990,6 @@ export class OverviewSkirtPass implements FrameHookPass {
     }
     if (!this.#bindGroup || !this.#device) return;
 
-    const useEqual = !!hifiCtx.prepassRan && this.#pipelineEqual !== null;
     const hasAir = (this.#uniformData[15] ?? 0) > 0.5;
     const activePipeline = this.#colorPipelineFor(
       this.#device,
@@ -986,9 +1000,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       useEqual,
     );
 
-    // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
-    const shared = hifiCtx.sharedColorPass;
-    if (useEqual && shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -1083,26 +1095,10 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#layout = null;
     this.#sampler = null;
     this.#device = null;
-    try {
-      uniformBuffer?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      indexBuffer?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      albedoTex?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
-    try {
-      heightsTex?.destroy();
-    } catch {
-      // Ignore lost-device destroy errors during teardown.
-    }
+    safeDestroy(uniformBuffer);
+    safeDestroy(indexBuffer);
+    safeDestroy(albedoTex);
+    safeDestroy(heightsTex);
   }
 }
 

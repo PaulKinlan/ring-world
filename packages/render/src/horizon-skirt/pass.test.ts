@@ -874,4 +874,63 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     expect(pass.usingF16).toBe(false);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
   });
+
+  it('guards missing frameUniforms or invalid standalone encoders before writeBuffer and coalesces without standalone views', async () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const key = ringKey(spec);
+    const gpu = makeMockGpu();
+    try {
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+      pass.uploadOverview(makeFullOverview(key, 32, 8));
+
+      const sharedDraw = [] as number[];
+      const sharedEncoder = {
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        setIndexBuffer() {},
+        drawIndexed(n: number) {
+          sharedDraw.push(n);
+        },
+        draw(n: number) {
+          sharedDraw.push(n);
+        },
+      } as unknown as GPURenderPassEncoder;
+
+      const base = {
+        device: gpu.device,
+        encoder: { beginRenderPass: () => sharedEncoder } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), h: 200 },
+        origin: { absS: 0, u: 0, h: 200 },
+        ring: spec,
+        timeS: 0,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      } as unknown as HifiFrameContext;
+
+      pass.encode({ ...base, frameUniforms: undefined as unknown as GPUBuffer });
+      pass.encode({ ...base, colorView: undefined as unknown as GPUTextureView });
+      pass.encode({ ...base, encoder: {} as unknown as GPUCommandEncoder });
+      expect(gpu.writeBufferCalls).toBe(0);
+
+      pass.encode({
+        ...base,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: undefined as unknown as GPUTextureView,
+        prepassRan: true,
+        sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+      } as unknown as HifiFrameContext);
+      expect(gpu.writeBufferCalls).toBe(1);
+      expect(sharedDraw).toEqual([SKIRT_INDEX_COUNT]);
+      pass.destroy();
+    } finally {
+      gpu.restore();
+    }
+  });
 });

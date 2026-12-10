@@ -13,7 +13,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, dayFractionAt, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { writeSkyCameraUniforms } from '../sky/geometry.ts';
 import {
@@ -43,6 +43,14 @@ export const flag = 'sky-delighters';
 
 /** Runs immediately after `SkyPass` (260) and before `scene-copy` (270) / `atmosphere` (300). */
 export const SKY_DELIGHTERS_PASS_ORDER = 265;
+/** Hue-preserving HDR radiance ceiling matching `delighters.wgsl` `SKY_DELIGHTERS_HDR_CAP`. */
+export const SKY_DELIGHTERS_HDR_CAP = 6.0;
+
+// Numeric WebGPU bitflags so pure Node tests run cleanly without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_UNIFORM = 0x40;
+const BUFFER_USAGE_COPY_DST = 0x8;
 
 const DELIGHTERS_F32_HEADER = ['alias sdf16 = f32;', 'alias sdvec3 = vec3<f32>;'].join('\n');
 const DELIGHTERS_F16_HEADER = [
@@ -61,6 +69,8 @@ export function buildSkyDelightersShaderWgsl(useF16: boolean): string {
 
 /** Full composed `f32` WGSL source for the sky delighters pass. */
 export const SKY_DELIGHTERS_SHADER_WGSL = buildSkyDelightersShaderWgsl(false);
+/** Full composed `shader-f16` WGSL source for the sky delighters pass. */
+export const SKY_DELIGHTERS_SHADER_F16_WGSL = buildSkyDelightersShaderWgsl(true);
 
 const MAX_QUADS = MAX_SISTER_RINGS + MAX_METEOR_SLOTS + MAX_ARCH_STORMS + 1; // 9
 const HEADER_VEC4S = 2;
@@ -91,6 +101,11 @@ const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
   depthWriteEnabled: false,
   depthCompare: 'equal',
 };
+
+export interface SkyDelightersPassOptions {
+  /** Freeze shooting-star motion, arch-storm pulsing, and sky precession (`prefers-reduced-motion`). */
+  readonly reducedMotion?: boolean;
+}
 
 export interface SkyDelightersDebugOverride {
   /** Override night visibility in `[0, 1]` for deterministic tests/workbenches. */
@@ -151,10 +166,15 @@ export class SkyDelightersPass implements RenderPass {
   #override: SkyDelightersDebugOverride | null = null;
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
+  #reducedMotion = false;
 
   // Pre-allocated lazy pipeline specialization cache and per-kind segment slices (zero per-frame allocations).
   readonly #specPipes: Array<GPURenderPipeline | null> = new Array(SPEC_SLOT_COUNT).fill(null);
   readonly #specPending: boolean[] = new Array(SPEC_SLOT_COUNT).fill(false);
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  #destroyWaiter: Promise<void> | null = null;
+  #resolveDestroyWaiter: (() => void) | null = null;
   readonly #segFirst = new Int32Array(4);
   readonly #segCount = new Int32Array(4);
 
@@ -185,6 +205,43 @@ export class SkyDelightersPass implements RenderPass {
   /** Last frame's encoded draw count (`0` when fast-path skipped in bright daylight). */
   lastDrawCalls = 0;
 
+  constructor(options: SkyDelightersPassOptions = {}) {
+    this.#reducedMotion = options.reducedMotion === true;
+  }
+
+  /** Whether the active GPU shader compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Number of in-flight async specialized pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /** Whether animated meteors, arch storms, and sky precession are frozen (`prefers-reduced-motion`). */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables exact 0-byte `prefers-reduced-motion` freeze. */
+  setReducedMotion(enabled: boolean): void {
+    this.#reducedMotion = enabled === true;
+  }
+
+  /** Waits for any in-flight specialized pipeline compilations to settle cleanly. */
+  async waitForPendingPipelines(): Promise<void> {
+    const token = this.#initToken;
+    while (this.#pendingSpecPromises.size > 0 && token === this.#initToken) {
+      if (!this.#destroyWaiter) {
+        this.#destroyWaiter = new Promise<void>((resolve) => {
+          this.#resolveDestroyWaiter = resolve;
+        });
+      }
+      await Promise.race([Promise.all([...this.#pendingSpecPromises]), this.#destroyWaiter]);
+    }
+  }
+
   /** Sets optional test/workbench overrides (`null` clears). */
   setDebugOverride(override: SkyDelightersDebugOverride | null): void {
     this.#override = override;
@@ -202,20 +259,20 @@ export class SkyDelightersPass implements RenderPass {
     try {
       const useF16 = Boolean(device.features?.has?.('shader-f16'));
       const module = device.createShaderModule({
-        label: 'sky-delighters',
-        code: buildSkyDelightersShaderWgsl(useF16),
+        label: useF16 ? 'sky-delighters-f16' : 'sky-delighters',
+        code: useF16 ? SKY_DELIGHTERS_SHADER_F16_WGSL : SKY_DELIGHTERS_SHADER_WGSL,
       });
       const layout = device.createBindGroupLayout({
         label: 'sky-delighters',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
         ],
@@ -245,10 +302,11 @@ export class SkyDelightersPass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'sky-delighters-uniforms',
         size: UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
 
       this.#device = device;
+      this.#usingF16 = useF16;
       this.#module = module;
       this.#pipelineLayout = pipelineLayout;
       this.#layout = layout;
@@ -334,8 +392,9 @@ export class SkyDelightersPass implements RenderPass {
     const camAbsS = absS(ctx.view);
     const halfW = 0.5 * ring.widthM;
     const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
+    const motionTimeS = this.#reducedMotion ? 0 : timeS;
     const sample = this.#lightSample;
-    lightAtInto(ring, camAbsS, camUClamped, timeS, sample);
+    lightAtInto(ring, camAbsS, camUClamped, motionTimeS, sample);
     const ov = this.#override;
     if (typeof ov?.sunVisible === 'number' && Number.isFinite(ov.sunVisible)) {
       sample.sunVisible = ov.sunVisible;
@@ -351,7 +410,7 @@ export class SkyDelightersPass implements RenderPass {
         ? ov.eclipseEdgeSign < 0
           ? -1
           : 1
-        : eclipseEdgeSignFromDayFraction(dayFractionAt(ring, camAbsS, timeS));
+        : eclipseEdgeSignFromDayFraction(dayFractionAt(ring, camAbsS, motionTimeS));
     const coronaStrength = evaluateCoronaInto(ring, sample, this.#corona, eclipseEdgeSign);
     if (nightGain <= 0.001 && coronaStrength <= 0.001) return;
 
@@ -361,7 +420,7 @@ export class SkyDelightersPass implements RenderPass {
       ctx.view.s,
       ctx.view.u,
       ctx.view.h,
-      timeS,
+      motionTimeS,
       0,
       this.#skyCamScratch,
       0,
@@ -371,15 +430,19 @@ export class SkyDelightersPass implements RenderPass {
     }
     const inertialAngle = this.#skyCamScratch[15] ?? 0;
     if (!Number.isFinite(inertialAngle)) return;
-    const activeMeteors = evaluateMeteorsInto(ring.seed, timeS, nightGain, this.#meteors);
-    const activeStorms = evaluateArchStormsInto(
-      ring,
-      ctx.view.ts0,
-      ctx.view.s,
-      timeS,
-      nightGain,
-      this.#storms,
-    );
+    const activeMeteors = this.#reducedMotion
+      ? 0
+      : evaluateMeteorsInto(ring.seed, motionTimeS, nightGain, this.#meteors);
+    const activeStorms = this.#reducedMotion
+      ? 0
+      : evaluateArchStormsInto(
+          ring,
+          ctx.view.ts0,
+          ctx.view.s,
+          motionTimeS,
+          nightGain,
+          this.#storms,
+        );
 
     if (
       (nightGain <= 0.001 || this.#sisters.length === 0) &&
@@ -712,15 +775,17 @@ export class SkyDelightersPass implements RenderPass {
       } else {
         pass = shared.encoder;
       }
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       const clipScissor = (scW < fbW || scH < fbH) && typeof pass.setScissorRect === 'function';
-      if (!ownPass && typeof pass.setViewport === 'function') {
-        pass.setViewport(0, 0, fbW, fbH, 0, 1);
-      }
       if (clipScissor) {
         pass.setScissorRect(scX, scY, scW, scH);
         scissorApplied = true;
-      } else if (!ownPass && typeof pass.setScissorRect === 'function') {
-        pass.setScissorRect(0, 0, fbW, fbH);
       }
       const archInside = (this.#skyCamScratch[3] ?? 0) >= 0;
       pass.setBindGroup(0, this.#bindGroup);
@@ -807,7 +872,7 @@ export class SkyDelightersPass implements RenderPass {
       const fragConstants: Record<string, number> = useArchInside
         ? { SD_KIND: kind, SD_ARCH_INSIDE: archInside ? 1 : 0 }
         : { SD_KIND: kind };
-      device
+      const specPromise: Promise<void> = device
         .createRenderPipelineAsync({
           label: `sky-delighters-kind-${kind}`,
           layout,
@@ -823,6 +888,7 @@ export class SkyDelightersPass implements RenderPass {
         })
         .then(
           (compiled) => {
+            this.#pendingSpecPromises.delete(specPromise);
             if (this.#initToken !== token || this.#destroyed || this.#device !== device) {
               return;
             }
@@ -830,11 +896,13 @@ export class SkyDelightersPass implements RenderPass {
             this.#specPending[slot] = false;
           },
           () => {
+            this.#pendingSpecPromises.delete(specPromise);
             if (this.#initToken === token) {
               this.#specPending[slot] = false;
             }
           },
         );
+      this.#pendingSpecPromises.add(specPromise);
     }
     return fallback;
   }
@@ -853,6 +921,11 @@ export class SkyDelightersPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#specPipes.fill(null);
     this.#specPending.fill(false);
+    this.#pendingSpecPromises.clear();
+    this.#resolveDestroyWaiter?.();
+    this.#resolveDestroyWaiter = null;
+    this.#destroyWaiter = null;
+    this.#usingF16 = false;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
@@ -864,5 +937,9 @@ export class SkyDelightersPass implements RenderPass {
   }
 }
 
-const create: RenderPassFactory = () => new SkyDelightersPass();
+export function createSkyDelightersPass(options?: SkyDelightersPassOptions): SkyDelightersPass {
+  return new SkyDelightersPass(options);
+}
+
+const create: RenderPassFactory = () => createSkyDelightersPass();
 export default create;

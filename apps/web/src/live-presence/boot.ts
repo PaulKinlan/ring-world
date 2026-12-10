@@ -93,11 +93,16 @@ const TICK_INTERVAL_MS = 67; // ~15 Hz ceiling matching craft cadence
 
 export const LIVE_PRESENCE_CSS = `
 .aw-live-presence {
+  box-sizing: border-box;
   position: fixed;
-  right: 176px;
-  top: 12px;
+  left: 50%;
+  top: 60px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   z-index: 16;
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 5px;
   padding: 4px 8px;
@@ -109,20 +114,25 @@ export const LIVE_PRESENCE_CSS = `
   font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
 }
-:where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-live-presence {
-  right: 312px;
+:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-first-light:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-webmcp-pill:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-sd-host:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-se-root:not([hidden]))) .aw-live-presence {
+  top: 108px;
 }
-@media (max-width: 980px) {
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-webmcp-pill:not([hidden]))) .aw-live-presence,
+:where(body:has(.aw-first-light:not([hidden])):has(.aw-webmcp-pill:not([hidden]))) .aw-live-presence {
+  top: 152px;
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-webmcp-pill:not([hidden]))) .aw-live-presence {
+  top: 196px;
+}
+@media (max-width: 600px) {
   .aw-live-presence {
-    top: 64px;
-    right: 12px;
-  }
-  :where(body:has(.aw-oneill-pill:not([hidden]))) .aw-live-presence,
-  :where(body:has(.aw-first-light:not([hidden]))) .aw-live-presence {
-    top: 108px;
-  }
-  :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-live-presence {
-    top: 152px;
+    border-radius: 14px;
+    padding: 5px 8px;
   }
 }
 .aw-live-presence[hidden],
@@ -221,9 +231,11 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   box-sizing: border-box;
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
   width: min(296px, calc(100vw - 24px));
-  max-height: calc(100vh - 180px);
+  max-height: calc(100vh - 220px);
   overflow-y: auto;
   padding: 10px 12px;
   border-radius: 12px;
@@ -232,9 +244,6 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   background-color: #0d1422;
   color: #f3f7ff;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
-}
-:where(body:has(.aw-p-perf-hud:not([hidden]))) .aw-live-presence__drawer {
-  right: 118px;
 }
 .aw-live-presence__drawer[hidden] {
   display: none;

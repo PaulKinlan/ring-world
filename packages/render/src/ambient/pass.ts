@@ -27,6 +27,7 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
+import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import ambientAtWgsl from './ambient-at.wgsl?raw';
 import { DEFAULT_GTAO_CONFIG, type GtaoConfig } from './gtao.ts';
@@ -40,6 +41,21 @@ export const AMBIENT_HERO_GPU_BUDGET_MS = GPU_PASS_BUDGETS_MS.hero.ambient;
 /** Feature flag gate until `#152 render-hifi-integration` switches M1.5 AO on unconditionally. */
 export const flag = 'render-ambient';
 
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 2;
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 4;
+const GPU_BUF_COPY_SRC = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x0004;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+const GPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+const GPU_TEX_STORAGE =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
+const GPU_TEX_RENDER =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+
 /** Builds the composed half-res GTAO + temporal bilateral WGSL with optional `shader-f16` bilateral math. */
 export function buildGtaoShaderWgsl(enableF16: boolean): string {
   const body = composeWgsl(FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL, gtaoWgsl);
@@ -49,6 +65,8 @@ export function buildGtaoShaderWgsl(enableF16: boolean): string {
 
 /** Composed half-res GTAO + temporal bilateral compute WGSL module source (`f32` baseline). */
 export const GTAO_SHADER_WGSL = buildGtaoShaderWgsl(false);
+/** Composed half-res GTAO + temporal bilateral compute WGSL module source (`shader-f16` bilateral). */
+export const GTAO_SHADER_F16_WGSL = buildGtaoShaderWgsl(true);
 
 /** Reusable lit-pass occlusion hook WGSL (`ambientAt`, `combineAmbientOcclusion`, `applyAmbientOcclusion`). */
 export const AMBIENT_AT_WGSL = ambientAtWgsl;
@@ -72,7 +90,8 @@ fn fsBlitAmbient(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32
   }
   let coord = clamp(vec2<i32>(fragPos.xy), vec2<i32>(0), dims - vec2<i32>(1));
   let packed = unpack2x16float(textureLoad(packedAoTex, coord, 0).r);
-  return vec4<f32>(clamp(packed.x, 0.0, 1.0), 0.0, 0.0, 1.0);
+  let ao = select(1.0, packed.x, packed.x == packed.x);
+  return vec4<f32>(clamp(ao, 0.0, 1.0), 0.0, 0.0, 1.0);
 }
 `;
 
@@ -98,7 +117,8 @@ fn loadAoScalar(x: u32, y: i32, dims: vec2<i32>) -> f32 {
     return 0.0;
   }
   let coord = clamp(vec2<i32>(i32(x), y), vec2<i32>(0), dims - vec2<i32>(1));
-  return unpack2x16float(textureLoad(packedAoTex, coord, 0).r).x;
+  let v = unpack2x16float(textureLoad(packedAoTex, coord, 0).r).x;
+  return clamp(select(1.0, v, v == v), 0.0, 1.0);
 }
 
 @compute @workgroup_size(16, 4)
@@ -116,12 +136,13 @@ fn csPackR8(@builtin(global_invocation_id) gid: vec3<u32>) {
   var aoVec: vec4<f32>;
   if (x0 + 3u < p.halfW && dims.x >= i32(p.halfW) && y < dims.y) {
     let xi = i32(x0);
-    aoVec = vec4<f32>(
+    let raw4 = vec4<f32>(
       unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi, y), 0).r).x,
       unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 1, y), 0).r).x,
       unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 2, y), 0).r).x,
       unpack2x16float(textureLoad(packedAoTex, vec2<i32>(xi + 3, y), 0).r).x,
     );
+    aoVec = clamp(select(vec4<f32>(1.0), raw4, raw4 == raw4), vec4<f32>(0.0), vec4<f32>(1.0));
   } else {
     aoVec = vec4<f32>(
       loadAoScalar(x0, y, dims),
@@ -174,6 +195,11 @@ export interface AmbientExternalInputs {
   internalWidth?: number;
   /** Internal resolution height matching `depthView`/`normalRoughnessView`. Defaults to `ctx.height`. */
   internalHeight?: number;
+}
+
+export interface AmbientPassOptions {
+  /** Freezes temporal R2 noise rotation under `prefers-reduced-motion` (`false` by default). */
+  readonly reducedMotion?: boolean;
 }
 
 export interface AmbientPassStats {
@@ -311,170 +337,233 @@ export class AmbientPass implements RenderPass {
   #historyValid = false;
   #frameIndex = 0;
   #skipR8Blit = false;
+  #reducedMotion = false;
+  #usingF16 = false;
+  #pendingPipelines = 0;
+  #initPromise: Promise<void> | null = null;
   #initGen = 0;
 
+  constructor(opts: AmbientPassOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+  }
+
+  /** True when active GTAO bilateral compute pipelines compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` freezes temporal R2 sampling rotation cleanly. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` temporal rotation freeze (resets history on toggle). */
+  setReducedMotion(reduced: boolean): void {
+    const next = Boolean(reduced);
+    if (this.#reducedMotion !== next) {
+      this.#reducedMotion = next;
+      this.resetHistory();
+    }
+  }
+
+  /** Number of asynchronous GPU pipeline compilations currently in flight for this pass. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingPipelines;
+  }
+
+  /** Resolves once any in-flight asynchronous pipeline compilation settles. */
+  async waitForPendingPipelines(): Promise<void> {
+    const p = this.#initPromise;
+    if (p) {
+      await p.catch(() => undefined);
+    }
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const run = this.#initInternal(device, ring);
+    this.#initPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.#initPromise === run) {
+        this.#initPromise = null;
+      }
+    }
+  }
+
+  async #initInternal(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const gen = ++this.#initGen;
+    this.#pendingPipelines = 1;
     const nextRingKey = ringKey(ring);
-
-    const computeBgl = device.createBindGroupLayout({
-      label: 'ambient gtao',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-        {
-          binding: 3,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'float', viewDimension: '2d' },
-        },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
-        },
-        {
-          binding: 5,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'uint', viewDimension: '2d' },
-        },
-        {
-          binding: 6,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'uint', viewDimension: '2d' },
-        },
-        {
-          binding: 7,
-          visibility: GPUShaderStage.COMPUTE,
-          storageTexture: { access: 'write-only', format: 'r32uint', viewDimension: '2d' },
-        },
-      ],
-    });
-    const computeLayout = device.createPipelineLayout({
-      label: 'ambient gtao',
-      bindGroupLayouts: [computeBgl],
-    });
-    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-    const computeModule = device.createShaderModule({
-      label: 'ambient gtao',
-      code: buildGtaoShaderWgsl(hasF16),
-    });
-    const packBgl = device.createBindGroupLayout({
-      label: 'ambient pack r8',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: GPUShaderStage.COMPUTE,
-          texture: { sampleType: 'uint', viewDimension: '2d' },
-        },
-        { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-      ],
-    });
-    const packLayout = device.createPipelineLayout({
-      label: 'ambient pack r8',
-      bindGroupLayouts: [packBgl],
-    });
-    const packModule = device.createShaderModule({
-      label: 'ambient pack r8',
-      code: AMBIENT_PACK_R8_WGSL,
-    });
-    const gtaoDesc: GPUComputePipelineDescriptor = {
-      label: 'ambient csGtao',
-      layout: computeLayout,
-      compute: { module: computeModule, entryPoint: 'csGtao' },
-    };
-    const denoiseDesc: GPUComputePipelineDescriptor = {
-      label: 'ambient csTemporalBilateral',
-      layout: computeLayout,
-      compute: { module: computeModule, entryPoint: 'csTemporalBilateral' },
-    };
-    const packDesc: GPUComputePipelineDescriptor = {
-      label: 'ambient csPackR8',
-      layout: packLayout,
-      compute: { module: packModule, entryPoint: 'csPackR8' },
-    };
-    const [gtaoPipeline, denoisePipeline, packPipeline] =
-      typeof device.createComputePipelineAsync === 'function'
-        ? await Promise.all([
-            device.createComputePipelineAsync(gtaoDesc),
-            device.createComputePipelineAsync(denoiseDesc),
-            device.createComputePipelineAsync(packDesc),
-          ])
-        : [
-            device.createComputePipeline(gtaoDesc),
-            device.createComputePipeline(denoiseDesc),
-            device.createComputePipeline(packDesc),
-          ];
-    if (gen !== this.#initGen) return;
-
-    const blitBgl = device.createBindGroupLayout({
-      label: 'ambient blit',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPUShaderStage.FRAGMENT,
-          texture: { sampleType: 'uint', viewDimension: '2d' },
-        },
-      ],
-    });
-    const blitModule = device.createShaderModule({
-      label: 'ambient blit',
-      code: AMBIENT_BLIT_WGSL,
-    });
-    const blitDesc: GPURenderPipelineDescriptor = {
-      label: 'ambient r8unorm blit',
-      layout: device.createPipelineLayout({ label: 'ambient blit', bindGroupLayouts: [blitBgl] }),
-      vertex: { module: blitModule, entryPoint: 'vsFullscreen' },
-      fragment: {
-        module: blitModule,
-        entryPoint: 'fsBlitAmbient',
-        targets: [{ format: AMBIENT_TARGET_FORMAT }],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    };
-    const blitPipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(blitDesc)
-        : device.createRenderPipeline(blitDesc);
-    if (gen !== this.#initGen) return;
-
-    const uniformBuffer = device.createBuffer({
-      label: 'ambient gtao uniforms',
-      size: GTAO_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    let packParamsBuf: GPUBuffer | null = null;
-    let resources: AmbientResources | null = null;
     try {
-      packParamsBuf = device.createBuffer({
-        label: 'ambient pack r8 params',
-        size: PACK_R8_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      const computeBgl = device.createBindGroupLayout({
+        label: 'ambient gtao',
+        entries: [
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'depth' } },
+          {
+            binding: 3,
+            visibility: GPU_STAGE_COMPUTE,
+            texture: { sampleType: 'float', viewDimension: '2d' },
+          },
+          {
+            binding: 4,
+            visibility: GPU_STAGE_COMPUTE,
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+          },
+          {
+            binding: 5,
+            visibility: GPU_STAGE_COMPUTE,
+            texture: { sampleType: 'uint', viewDimension: '2d' },
+          },
+          {
+            binding: 6,
+            visibility: GPU_STAGE_COMPUTE,
+            texture: { sampleType: 'uint', viewDimension: '2d' },
+          },
+          {
+            binding: 7,
+            visibility: GPU_STAGE_COMPUTE,
+            storageTexture: { access: 'write-only', format: 'r32uint', viewDimension: '2d' },
+          },
+        ],
       });
-      resources = AmbientResources.acquire(device);
-      resources.clear();
-    } catch (err) {
-      safeRelease(resources);
-      safeDestroy(packParamsBuf);
-      safeDestroy(uniformBuffer);
-      throw err;
-    }
+      const computeLayout = device.createPipelineLayout({
+        label: 'ambient gtao',
+        bindGroupLayouts: [computeBgl],
+      });
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const computeModule = device.createShaderModule({
+        label: hasF16 ? 'ambient gtao.f16' : 'ambient gtao',
+        code: hasF16 ? GTAO_SHADER_F16_WGSL : GTAO_SHADER_WGSL,
+      });
+      const packBgl = device.createBindGroupLayout({
+        label: 'ambient pack r8',
+        entries: [
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_COMPUTE,
+            texture: { sampleType: 'uint', viewDimension: '2d' },
+          },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+        ],
+      });
+      const packLayout = device.createPipelineLayout({
+        label: 'ambient pack r8',
+        bindGroupLayouts: [packBgl],
+      });
+      const packModule = device.createShaderModule({
+        label: 'ambient pack r8',
+        code: AMBIENT_PACK_R8_WGSL,
+      });
+      const gtaoDesc: GPUComputePipelineDescriptor = {
+        label: 'ambient csGtao',
+        layout: computeLayout,
+        compute: { module: computeModule, entryPoint: 'csGtao' },
+      };
+      const denoiseDesc: GPUComputePipelineDescriptor = {
+        label: 'ambient csTemporalBilateral',
+        layout: computeLayout,
+        compute: { module: computeModule, entryPoint: 'csTemporalBilateral' },
+      };
+      const packDesc: GPUComputePipelineDescriptor = {
+        label: 'ambient csPackR8',
+        layout: packLayout,
+        compute: { module: packModule, entryPoint: 'csPackR8' },
+      };
+      const [gtaoPipeline, denoisePipeline, packPipeline] =
+        typeof device.createComputePipelineAsync === 'function'
+          ? await Promise.all([
+              device.createComputePipelineAsync(gtaoDesc),
+              device.createComputePipelineAsync(denoiseDesc),
+              device.createComputePipelineAsync(packDesc),
+            ])
+          : [
+              device.createComputePipeline(gtaoDesc),
+              device.createComputePipeline(denoiseDesc),
+              device.createComputePipeline(packDesc),
+            ];
+      if (gen !== this.#initGen) return;
 
-    this.#device = device;
-    this.#resources = resources;
-    this.#ringKey = nextRingKey;
-    this.#computeBgl = computeBgl;
-    this.#gtaoPipeline = gtaoPipeline;
-    this.#denoisePipeline = denoisePipeline;
-    this.#packBgl = packBgl;
-    this.#packPipeline = packPipeline;
-    this.#blitBgl = blitBgl;
-    this.#blitPipeline = blitPipeline;
-    this.#uniformBuffer = uniformBuffer;
-    this.#packParamsBuf = packParamsBuf;
-    this.resetHistory();
+      const blitBgl = device.createBindGroupLayout({
+        label: 'ambient blit',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'uint', viewDimension: '2d' },
+          },
+        ],
+      });
+      const blitModule = device.createShaderModule({
+        label: 'ambient blit',
+        code: AMBIENT_BLIT_WGSL,
+      });
+      const blitDesc: GPURenderPipelineDescriptor = {
+        label: 'ambient r8unorm blit',
+        layout: device.createPipelineLayout({
+          label: 'ambient blit',
+          bindGroupLayouts: [blitBgl],
+        }),
+        vertex: { module: blitModule, entryPoint: 'vsFullscreen' },
+        fragment: {
+          module: blitModule,
+          entryPoint: 'fsBlitAmbient',
+          targets: [{ format: AMBIENT_TARGET_FORMAT }],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      const blitPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(blitDesc)
+          : device.createRenderPipeline(blitDesc);
+      if (gen !== this.#initGen) return;
+
+      const uniformBuffer = device.createBuffer({
+        label: 'ambient gtao uniforms',
+        size: GTAO_UNIFORM_BYTES,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
+      });
+      let packParamsBuf: GPUBuffer | null = null;
+      let resources: AmbientResources | null = null;
+      try {
+        packParamsBuf = device.createBuffer({
+          label: 'ambient pack r8 params',
+          size: PACK_R8_UNIFORM_BYTES,
+          usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
+        });
+        resources = AmbientResources.acquire(device);
+        resources.clear();
+      } catch (err) {
+        safeRelease(resources);
+        safeDestroy(packParamsBuf);
+        safeDestroy(uniformBuffer);
+        throw err;
+      }
+
+      this.#device = device;
+      this.#resources = resources;
+      this.#ringKey = nextRingKey;
+      this.#computeBgl = computeBgl;
+      this.#gtaoPipeline = gtaoPipeline;
+      this.#denoisePipeline = denoisePipeline;
+      this.#packBgl = packBgl;
+      this.#packPipeline = packPipeline;
+      this.#blitBgl = blitBgl;
+      this.#blitPipeline = blitPipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#packParamsBuf = packParamsBuf;
+      this.#usingF16 = hasF16;
+      this.resetHistory();
+    } finally {
+      if (gen === this.#initGen) {
+        this.#pendingPipelines = 0;
+      }
+    }
   }
 
   setRing(ring: RingSpec): void {
@@ -586,7 +675,7 @@ export class AmbientPass implements RenderPass {
     const needFallbackAmbient = !this.#skipR8Blit && externalAmbient === undefined;
     const externalAmbientFits =
       externalAmbientTex !== null &&
-      ((externalAmbientTex.usage ?? 0) & GPUTextureUsage.COPY_DST) !== 0 &&
+      ((externalAmbientTex.usage ?? 0) & GPU_TEX_COPY_DST) !== 0 &&
       externalAmbientTex.width >= halfW &&
       externalAmbientTex.height >= halfH;
     const canCopyPack =
@@ -665,6 +754,13 @@ export class AmbientPass implements RenderPass {
         let rpass: GPURenderPassEncoder | null = null;
         try {
           rpass = ctx.encoder.beginRenderPass(this.#blitPassDesc);
+          applySharedColorViewport(
+            rpass,
+            halfW,
+            halfH,
+            externalAmbientTex?.width ?? halfW,
+            externalAmbientTex?.height ?? halfH,
+          );
           rpass.setPipeline(this.#blitPipeline);
           rpass.setBindGroup(0, blitBgs[curr]);
           rpass.draw(3);
@@ -770,7 +866,7 @@ export class AmbientPass implements RenderPass {
 
     u32[24] = slices >>> 0;
     u32[25] = stepsPerSide >>> 0;
-    u32[26] = this.#frameIndex >>> 0;
+    u32[26] = this.#reducedMotion ? 0 : this.#frameIndex >>> 0;
     u32[27] = this.#historyValid ? 1 : 0;
 
     f32[28] = Math.max(0.1, safeCfg(cfg.power, DEFAULT_GTAO_CONFIG.power));
@@ -806,10 +902,7 @@ export class AmbientPass implements RenderPass {
         // Retire prior targets (deferred) and revert AmbientResources to fallback before
         // reallocating, so partial OOM never leaves a stale or synchronously destroyed view (#1240).
         this.#releaseTargets(true);
-        const usage =
-          GPUTextureUsage.STORAGE_BINDING |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC;
+        const usage = GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC;
         const desc: GPUTextureDescriptor = {
           size: { width: halfW, height: halfH },
           format: 'r32uint',
@@ -852,11 +945,7 @@ export class AmbientPass implements RenderPass {
             label: 'ambient r8unorm fallback',
             size: { width: halfW, height: halfH },
             format: AMBIENT_TARGET_FORMAT,
-            usage:
-              GPUTextureUsage.RENDER_ATTACHMENT |
-              GPUTextureUsage.TEXTURE_BINDING |
-              GPUTextureUsage.COPY_SRC |
-              GPUTextureUsage.COPY_DST,
+            usage: GPU_TEX_RENDER | GPU_TEX_BINDING | GPU_TEX_COPY_SRC | GPU_TEX_COPY_DST,
           });
           const fallbackView = fallbackTex.createView();
           this.#fallbackAmbientTex = fallbackTex;
@@ -876,7 +965,7 @@ export class AmbientPass implements RenderPass {
         const stageBuf = device.createBuffer({
           label: 'ambient r8 pack stage',
           size: bpr * halfH,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+          usage: GPU_BUF_STORAGE | GPU_BUF_COPY_SRC,
         });
         this.#r8StageBuf = stageBuf;
         this.#r8StageBytesPerRow = bpr;
@@ -1123,6 +1212,9 @@ export class AmbientPass implements RenderPass {
     const packParamsBuf = this.#packParamsBuf;
     const resources = this.#resources;
     this.#initGen++;
+    this.#usingF16 = false;
+    this.#pendingPipelines = 0;
+    this.#initPromise = null;
     this.#releaseTargets(false);
     this.#flushAllRetired();
     this.#invalidateBindGroups();

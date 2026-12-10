@@ -1,0 +1,1186 @@
+// Bare-`/` `⚙` Options & Settings Modal (`packages/ui/src/panels/options/panel.ts`,
+// Paul's #5323 Item #4). Mounted automatically by `discoverPanels()` inside `.aw-top-right`
+// (`order: 2`, right below `? Help` with `0 px` overlap at `1440×900` and folded cleanly into
+// `.aw-sheet` on phones). Pure DOM (`h()` only — zero `innerHTML`), zero `!important`,
+// full 4-selector Clean View, all 6 `#3053`/`#3088` progressive `max-height` tiers,
+// `OPTIONS_NO_ACTIVE_DOC` Escape isolation, and complete `@media (forced-colors: active)`.
+import type { Quality } from '@arcward/core';
+import { h, setAttr, setText, uid } from '../../dom.ts';
+import type { Panel } from '../../types.ts';
+import type { A11yOneHandedPreset } from '../a11y-settings/types.ts';
+import {
+  applyOptionsToRuntime,
+  buildOptionsFlagPath,
+  clampLookSensitivity,
+  DEFAULT_OPTIONS_SETTINGS,
+  loadOptionsSettings,
+  OPTIONS_NO_ACTIVE_DOC,
+  OPTIONS_OPEN_EVENT,
+  OPTIONS_PANEL_ID,
+  OPTIONS_QUICK_LAUNCHERS,
+  OPTIONS_STORAGE_KEY,
+  OPTIONS_STYLE_ID,
+  OPTIONS_UI_SCALE_CHOICES,
+  type OptionsQuickLauncher,
+  type OptionsSettings,
+  saveOptionsSettings,
+  shouldCloseOptionsOnEscape,
+  shouldHandleOptionsHotkey,
+} from './types.ts';
+
+export const OPTIONS_CSS = `
+.aw-panel.aw-p-options {
+  padding: 0;
+  border-radius: 999px;
+}
+.aw-panel.aw-p-options[hidden],
+html.aw-clean .aw-panel.aw-p-options,
+body.aw-clean .aw-panel.aw-p-options,
+.aw-clean .aw-panel.aw-p-options,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-options,
+html.aw-clean dialog.aw-opt-dialog,
+body.aw-clean dialog.aw-opt-dialog,
+.aw-clean dialog.aw-opt-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-opt-dialog {
+  display: none;
+}
+.aw-ui button.aw-opt-trigger,
+button.aw-opt-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4em;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0.34em 0.78em;
+  border: 1px solid var(--aw-control-line, rgba(255, 255, 255, 0.28));
+  border-radius: 999px;
+  background: #141b2a;
+  color: #f4f7fc;
+  font: 600 0.88em/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+.aw-ui button.aw-opt-trigger:hover:not(:disabled),
+button.aw-opt-trigger:hover:not(:disabled) {
+  background: #1e2940;
+  border-color: var(--aw-accent, #ffc872);
+}
+.aw-ui button.aw-opt-trigger:focus-visible,
+button.aw-opt-trigger:focus-visible,
+.aw-ui button.aw-opt-btn:focus-visible,
+button.aw-opt-btn:focus-visible,
+.aw-ui button.aw-opt-chip:focus-visible,
+button.aw-opt-chip:focus-visible,
+.aw-ui button.aw-opt-launcher:focus-visible,
+button.aw-opt-launcher:focus-visible,
+.aw-opt-range:focus-visible {
+  outline: 2px solid var(--aw-accent, #ffc872);
+  outline-offset: 2px;
+}
+.aw-opt-glyph {
+  font-size: 1em;
+  line-height: 1;
+}
+dialog.aw-opt-dialog {
+  pointer-events: auto;
+  width: min(44em, calc(100dvw - 24px));
+  max-height: calc(100dvh - 36px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1.05em 1.2em;
+  border-radius: var(--aw-radius, 12px);
+  border: 1px solid var(--aw-control-line, rgba(255, 255, 255, 0.28));
+  background: #0c121e;
+  color: #f3f6fb;
+  box-shadow: 0 20px 52px rgb(0 0 0 / 0.72);
+}
+dialog.aw-opt-dialog::backdrop {
+  background: rgb(4 7 14 / 0.66);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-opt-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-opt-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-opt-dialog {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-opt-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-opt-dialog {
+  max-height: calc(100dvh - 328px);
+}
+.aw-opt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75em;
+  margin-bottom: 0.8em;
+}
+.aw-opt-title {
+  margin: 0;
+  font-size: 1.12em;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.aw-opt-sub {
+  margin: 0.18em 0 0;
+  font-size: 0.84em;
+  color: #cbd5e1;
+}
+.aw-opt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18em, 1fr));
+  gap: 0.72em;
+}
+.aw-opt-section {
+  padding: 0.72em 0.82em;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  background: #121a2a;
+  display: flex;
+  flex-direction: column;
+  gap: 0.56em;
+}
+.aw-opt-section-wide {
+  grid-column: 1 / -1;
+}
+.aw-opt-section-title {
+  margin: 0;
+  font-size: 0.82em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #f8d288;
+}
+.aw-opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65em;
+  flex-wrap: wrap;
+}
+.aw-opt-label {
+  font-size: 0.88em;
+  font-weight: 600;
+  color: #f1f5f9;
+}
+.aw-opt-value {
+  font-size: 0.82em;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.aw-opt-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32em;
+  flex-wrap: wrap;
+}
+.aw-opt-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28em;
+}
+.aw-opt-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+.aw-opt-range {
+  width: 100%;
+  accent-color: #f8d288;
+  cursor: pointer;
+}
+.aw-ui button.aw-opt-btn,
+button.aw-opt-btn,
+.aw-ui button.aw-opt-chip,
+button.aw-opt-chip {
+  min-width: 32px;
+  min-height: 30px;
+  padding: 0.26em 0.66em;
+  border-radius: var(--aw-control-radius, 7px);
+  border: 1px solid var(--aw-control-line, rgba(255, 255, 255, 0.28));
+  background: #182235;
+  color: #f8fafc;
+  font: 600 0.82em/1.2 inherit;
+  cursor: pointer;
+}
+.aw-ui button.aw-opt-btn:hover:not(:disabled),
+button.aw-opt-btn:hover:not(:disabled),
+.aw-ui button.aw-opt-chip:hover:not(:disabled),
+button.aw-opt-chip:hover:not(:disabled) {
+  background: #22304a;
+  border-color: var(--aw-accent, #ffc872);
+}
+.aw-ui button.aw-opt-chip[aria-pressed="true"],
+button.aw-opt-chip[aria-pressed="true"] {
+  background: #f8d288;
+  color: #0b1220;
+  border-color: #f8d288;
+}
+.aw-ui button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled),
+button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled) {
+  background: #fde0a2;
+  color: #0b1220;
+  border-color: #fde0a2;
+}
+.aw-opt-launchers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11em, 1fr));
+  gap: 0.45em;
+}
+.aw-ui button.aw-opt-launcher,
+button.aw-opt-launcher {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 0.14em;
+  min-height: 40px;
+  padding: 0.45em 0.65em;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: #182235;
+  color: #f8fafc;
+  font: 600 0.83em/1.25 inherit;
+  cursor: pointer;
+}
+.aw-ui button.aw-opt-launcher:hover:not(:disabled),
+button.aw-opt-launcher:hover:not(:disabled) {
+  background: #22304a;
+  border-color: var(--aw-accent, #ffc872);
+}
+.aw-opt-launcher-hint {
+  font-size: 0.85em;
+  font-weight: 400;
+  color: #cbd5e1;
+}
+.aw-opt-footer {
+  margin-top: 0.85em;
+  padding-top: 0.65em;
+  border-top: 1px solid rgba(148, 163, 184, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6em;
+  flex-wrap: wrap;
+}
+.aw-opt-status {
+  font-size: 0.8em;
+  color: #cbd5e1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-ui button.aw-opt-trigger,
+  button.aw-opt-trigger,
+  .aw-ui button.aw-opt-btn,
+  button.aw-opt-btn,
+  .aw-ui button.aw-opt-chip,
+  button.aw-opt-chip,
+  .aw-ui button.aw-opt-launcher,
+  button.aw-opt-launcher,
+  dialog.aw-opt-dialog {
+    transition: none;
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  dialog.aw-opt-dialog,
+  .aw-opt-section {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-opt-title,
+  .aw-opt-sub,
+  .aw-opt-section-title,
+  .aw-opt-label,
+  .aw-opt-value,
+  .aw-opt-launcher-hint,
+  .aw-opt-status,
+  .aw-opt-glyph {
+    color: CanvasText;
+  }
+  .aw-ui button.aw-opt-trigger,
+  button.aw-opt-trigger,
+  .aw-ui button.aw-opt-btn,
+  button.aw-opt-btn,
+  .aw-ui button.aw-opt-chip,
+  button.aw-opt-chip,
+  .aw-ui button.aw-opt-launcher,
+  button.aw-opt-launcher {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-ui button.aw-opt-trigger:hover:not(:disabled),
+  button.aw-opt-trigger:hover:not(:disabled),
+  .aw-ui button.aw-opt-btn:hover:not(:disabled),
+  button.aw-opt-btn:hover:not(:disabled),
+  .aw-ui button.aw-opt-chip:hover:not(:disabled),
+  button.aw-opt-chip:hover:not(:disabled),
+  .aw-ui button.aw-opt-launcher:hover:not(:disabled),
+  button.aw-opt-launcher:hover:not(:disabled) {
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-opt-chip[aria-pressed="true"],
+  button.aw-opt-chip[aria-pressed="true"],
+  .aw-ui button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-opt-chip[aria-pressed="true"]:hover:not(:disabled) {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-opt-trigger:disabled,
+  button.aw-opt-trigger:disabled,
+  .aw-ui button.aw-opt-btn:disabled,
+  button.aw-opt-btn:disabled,
+  .aw-ui button.aw-opt-chip:disabled,
+  button.aw-opt-chip:disabled,
+  .aw-ui button.aw-opt-launcher:disabled,
+  button.aw-opt-launcher:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-ui button.aw-opt-trigger:focus-visible,
+  button.aw-opt-trigger:focus-visible,
+  .aw-ui button.aw-opt-btn:focus-visible,
+  button.aw-opt-btn:focus-visible,
+  .aw-ui button.aw-opt-chip:focus-visible,
+  button.aw-opt-chip:focus-visible,
+  .aw-ui button.aw-opt-launcher:focus-visible,
+  button.aw-opt-launcher:focus-visible,
+  .aw-opt-range:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const styleRefCounts = new WeakMap<Document, { node: HTMLStyleElement; refs: number }>();
+
+function acquireOptionsStyle(doc: Document): () => void {
+  const existing = styleRefCounts.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    return () => releaseOptionsStyle(doc);
+  }
+  const style = doc.createElement('style');
+  style.id = OPTIONS_STYLE_ID;
+  style.textContent = OPTIONS_CSS;
+  (doc.head ?? doc.documentElement)?.appendChild(style);
+  styleRefCounts.set(doc, { node: style, refs: 1 });
+  return () => releaseOptionsStyle(doc);
+}
+
+function releaseOptionsStyle(doc: Document): void {
+  const rec = styleRefCounts.get(doc);
+  if (!rec) return;
+  rec.refs -= 1;
+  if (rec.refs <= 0) {
+    styleRefCounts.delete(doc);
+    try {
+      rec.node.remove();
+    } catch {
+      // Ignore already detached style elements.
+    }
+  }
+}
+
+function resolveStorage(
+  apiStorage: Pick<Storage, 'getItem' | 'setItem'> | undefined,
+  win: Window | null,
+): Pick<Storage, 'getItem' | 'setItem'> | null {
+  if (apiStorage) return apiStorage;
+  try {
+    return win?.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function findUiRoot(el: HTMLElement): HTMLElement | null {
+  return (el.closest?.('.aw-ui') as HTMLElement | null) ?? el.parentElement ?? null;
+}
+
+const optionsPanel: Panel = {
+  id: OPTIONS_PANEL_ID,
+  area: 'top-right',
+  order: 2,
+  mount({ api, state, el, toast }) {
+    const doc = el.ownerDocument;
+    const win = doc.defaultView;
+    const storage = resolveStorage(api.storage, win);
+    let ownerDoc: unknown = doc;
+    let destroyed = false;
+    let releaseStyle: (() => void) | null = acquireOptionsStyle(doc);
+
+    const initialQuality: Quality = api.getQualityInfo?.().quality ?? 'high';
+    let settings: OptionsSettings = loadOptionsSettings(storage, initialQuality);
+    let currentMode: 'walk' | 'fly' = state.mode;
+    let telemetryOn: boolean = api.telemetry ?? false;
+
+    const titleId = uid('aw-opt-title');
+    const masterId = uid('aw-opt-master');
+    const effectsId = uid('aw-opt-effects');
+    const sensId = uid('aw-opt-sens');
+
+    const triggerBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-opt-trigger',
+        'aria-label': 'Options & Settings',
+        'aria-keyshortcuts': ',',
+        'aria-haspopup': 'dialog',
+        'aria-expanded': 'false',
+        title: 'Options & Settings (,)',
+      },
+      h('span', { class: 'aw-opt-glyph', 'aria-hidden': 'true' }, '\u2699'),
+      h('span', {}, 'Options'),
+    );
+
+    const closeBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-opt-btn',
+        'aria-label': 'Close Options & Settings',
+      },
+      'Close',
+    );
+
+    const resetBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-opt-btn',
+        'data-opt-reset': '1',
+      },
+      'Reset Defaults',
+    );
+
+    const statusLine = h('span', { class: 'aw-opt-status', 'aria-live': 'polite' }, '');
+
+    // --- Graphics & Display controls ---
+    const qualityHighBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-quality': 'high' },
+      'High',
+    );
+    const qualityLowBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-quality': 'low' },
+      'Low',
+    );
+    const scaleBtns = OPTIONS_UI_SCALE_CHOICES.map((scale) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-opt-chip',
+          'data-opt-scale': String(scale),
+        },
+        `${Math.round(scale * 100)}%`,
+      ),
+    );
+    const reducedMotionBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'reducedMotion' },
+      'Off',
+    );
+    const highContrastBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'highContrast' },
+      'Off',
+    );
+    const telemetryBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'telemetry' },
+      telemetryOn ? 'On' : 'Off',
+    );
+
+    // --- Audio controls ---
+    const muteBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'audioMuted' },
+      'Off',
+    );
+    const monoBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'monoAudio' },
+      'Off',
+    );
+    const masterValue = h('span', { class: 'aw-opt-value' }, '85%');
+    const masterRange = h('input', {
+      id: masterId,
+      type: 'range',
+      class: 'aw-opt-range',
+      min: '0',
+      max: '100',
+      step: '5',
+      value: String(Math.round(settings.masterVolume * 100)),
+      'aria-label': 'Master Volume',
+    });
+    const effectsValue = h('span', { class: 'aw-opt-value' }, '85%');
+    const effectsRange = h('input', {
+      id: effectsId,
+      type: 'range',
+      class: 'aw-opt-range',
+      min: '0',
+      max: '100',
+      step: '5',
+      value: String(Math.round(settings.effectsVolume * 100)),
+      'aria-label': 'Effects Volume',
+    });
+
+    // --- Controls & Flight ---
+    const walkModeBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-mode': 'walk' },
+      'Walk',
+    );
+    const flyModeBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-mode': 'fly' },
+      'Fly',
+    );
+    const sensValue = h('span', { class: 'aw-opt-value' }, '1.00x');
+    const sensRange = h('input', {
+      id: sensId,
+      type: 'range',
+      class: 'aw-opt-range',
+      min: '50',
+      max: '200',
+      step: '5',
+      value: String(Math.round(settings.lookSensitivity * 100)),
+      'aria-label': 'Look Sensitivity',
+    });
+    const invertYBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'invertY' },
+      'Off',
+    );
+    const holdToggleBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'holdToToggleInput' },
+      'Off',
+    );
+    const presetDefs: readonly { readonly id: A11yOneHandedPreset; readonly label: string }[] = [
+      { id: 'standard', label: 'Standard' },
+      { id: 'left-hand', label: 'Left' },
+      { id: 'right-hand', label: 'Right' },
+    ];
+    const presetBtns = presetDefs.map((p) =>
+      h('button', { type: 'button', class: 'aw-opt-chip', 'data-opt-preset': p.id }, p.label),
+    );
+
+    // --- Quick Launchers ---
+    const launcherBtns = OPTIONS_QUICK_LAUNCHERS.map((entry) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-opt-launcher',
+          'data-opt-launch': entry.id,
+        },
+        h('span', {}, entry.label),
+        h('span', { class: 'aw-opt-launcher-hint' }, entry.hint),
+      ),
+    );
+
+    const graphicsSection = h(
+      'section',
+      { class: 'aw-opt-section', 'data-opt-section': 'graphics' },
+      h('h3', { class: 'aw-opt-section-title' }, 'Graphics & Display'),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Render Quality'),
+        h('div', { class: 'aw-opt-group' }, qualityHighBtn, qualityLowBtn),
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'UI Scale'),
+        h('div', { class: 'aw-opt-group' }, ...scaleBtns),
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Reduced Motion'),
+        reducedMotionBtn,
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'High Contrast'),
+        highContrastBtn,
+      ),
+      ...(api.setTelemetryConsent
+        ? [
+            h(
+              'div',
+              { class: 'aw-opt-row' },
+              h('span', { class: 'aw-opt-label' }, 'Diagnostics Telemetry'),
+              telemetryBtn,
+            ),
+          ]
+        : []),
+    );
+
+    const audioSection = h(
+      'section',
+      { class: 'aw-opt-section', 'data-opt-section': 'audio' },
+      h('h3', { class: 'aw-opt-section-title' }, 'Audio'),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Mute All Audio'),
+        muteBtn,
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-slider-row' },
+        h(
+          'div',
+          { class: 'aw-opt-slider-head' },
+          h('label', { class: 'aw-opt-label', for: masterId }, 'Master Volume'),
+          masterValue,
+        ),
+        masterRange,
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-slider-row' },
+        h(
+          'div',
+          { class: 'aw-opt-slider-head' },
+          h('label', { class: 'aw-opt-label', for: effectsId }, 'Effects Volume'),
+          effectsValue,
+        ),
+        effectsRange,
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Mono Audio'),
+        monoBtn,
+      ),
+    );
+
+    const controlsSection = h(
+      'section',
+      { class: 'aw-opt-section aw-opt-section-wide', 'data-opt-section': 'controls' },
+      h('h3', { class: 'aw-opt-section-title' }, 'Controls & Flight'),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Movement Mode'),
+        h('div', { class: 'aw-opt-group' }, walkModeBtn, flyModeBtn),
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-slider-row' },
+        h(
+          'div',
+          { class: 'aw-opt-slider-head' },
+          h('label', { class: 'aw-opt-label', for: sensId }, 'Look Sensitivity'),
+          sensValue,
+        ),
+        sensRange,
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Invert Look Y'),
+        invertYBtn,
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Toggle Sprint & Survey'),
+        holdToggleBtn,
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Keyboard Layout'),
+        h('div', { class: 'aw-opt-group' }, ...presetBtns),
+      ),
+    );
+
+    const launchersSection = h(
+      'section',
+      { class: 'aw-opt-section aw-opt-section-wide', 'data-opt-section': 'launchers' },
+      h('h3', { class: 'aw-opt-section-title' }, 'Quick Launch'),
+      h('div', { class: 'aw-opt-launchers' }, ...launcherBtns),
+    );
+
+    const dialog = h(
+      'dialog',
+      {
+        class: 'aw-opt-dialog',
+        'aria-labelledby': titleId,
+        hidden: true,
+      },
+      h(
+        'div',
+        { class: 'aw-opt-head' },
+        h(
+          'div',
+          {},
+          h('h2', { id: titleId, class: 'aw-opt-title' }, 'Options & Settings'),
+          h(
+            'p',
+            { class: 'aw-opt-sub' },
+            'Graphics, audio, controls, and quick launchers — saved automatically.',
+          ),
+        ),
+        closeBtn,
+      ),
+      h(
+        'div',
+        { class: 'aw-opt-grid' },
+        graphicsSection,
+        audioSection,
+        controlsSection,
+        launchersSection,
+      ),
+      h('footer', { class: 'aw-opt-footer' }, statusLine, resetBtn),
+    );
+
+    const syncControls = (): void => {
+      setAttr(qualityHighBtn, 'aria-pressed', settings.quality === 'high' ? 'true' : 'false');
+      setAttr(qualityLowBtn, 'aria-pressed', settings.quality === 'low' ? 'true' : 'false');
+      for (let i = 0; i < scaleBtns.length; i += 1) {
+        const btn = scaleBtns[i];
+        const sc = OPTIONS_UI_SCALE_CHOICES[i] ?? 1;
+        if (btn) {
+          setAttr(btn, 'aria-pressed', Math.abs(settings.uiScale - sc) < 0.01 ? 'true' : 'false');
+        }
+      }
+      setAttr(reducedMotionBtn, 'aria-pressed', settings.reducedMotion ? 'true' : 'false');
+      setText(reducedMotionBtn, settings.reducedMotion ? 'On' : 'Off');
+      setAttr(highContrastBtn, 'aria-pressed', settings.highContrast ? 'true' : 'false');
+      setText(highContrastBtn, settings.highContrast ? 'On' : 'Off');
+      setAttr(telemetryBtn, 'aria-pressed', telemetryOn ? 'true' : 'false');
+      setText(telemetryBtn, telemetryOn ? 'On' : 'Off');
+
+      setAttr(muteBtn, 'aria-pressed', settings.audioMuted ? 'true' : 'false');
+      setText(muteBtn, settings.audioMuted ? 'Muted' : 'Off');
+      setAttr(monoBtn, 'aria-pressed', settings.monoAudio ? 'true' : 'false');
+      setText(monoBtn, settings.monoAudio ? 'On' : 'Off');
+      masterRange.value = String(Math.round(settings.masterVolume * 100));
+      setText(masterValue, `${Math.round(settings.masterVolume * 100)}%`);
+      effectsRange.value = String(Math.round(settings.effectsVolume * 100));
+      setText(effectsValue, `${Math.round(settings.effectsVolume * 100)}%`);
+
+      setAttr(walkModeBtn, 'aria-pressed', currentMode === 'walk' ? 'true' : 'false');
+      setAttr(flyModeBtn, 'aria-pressed', currentMode === 'fly' ? 'true' : 'false');
+      sensRange.value = String(Math.round(settings.lookSensitivity * 100));
+      setText(sensValue, `${settings.lookSensitivity.toFixed(2)}x`);
+      setAttr(invertYBtn, 'aria-pressed', settings.invertY ? 'true' : 'false');
+      setText(invertYBtn, settings.invertY ? 'On' : 'Off');
+      setAttr(holdToggleBtn, 'aria-pressed', settings.holdToToggleInput ? 'true' : 'false');
+      setText(holdToggleBtn, settings.holdToToggleInput ? 'On' : 'Off');
+      for (let i = 0; i < presetBtns.length; i += 1) {
+        const btn = presetBtns[i];
+        const p = presetDefs[i];
+        if (btn) {
+          setAttr(btn, 'aria-pressed', settings.oneHandedPreset === p?.id ? 'true' : 'false');
+        }
+      }
+    };
+
+    const commitSettings = (
+      patch: Partial<OptionsSettings>,
+      announce?: string,
+      applyQuality = true,
+    ): void => {
+      if (destroyed) return;
+      settings = { ...settings, ...patch };
+      saveOptionsSettings(storage, settings);
+      applyOptionsToRuntime({
+        settings,
+        api,
+        doc,
+        uiRoot: findUiRoot(el),
+        storage,
+        applyQuality,
+      });
+      syncControls();
+      if (announce) setText(statusLine, announce);
+    };
+
+    const syncExpanded = (isOpen: boolean): void => {
+      setAttr(triggerBtn, 'aria-expanded', isOpen ? 'true' : 'false');
+    };
+
+    let unsubQuality: (() => void) | undefined;
+
+    const detachQualitySub = (): void => {
+      unsubQuality?.();
+      unsubQuality = undefined;
+    };
+
+    const openModal = (): void => {
+      if (destroyed || dialog.open) return;
+      api.exitPointerLock?.();
+      api.releaseGameInput?.();
+      const liveQuality = api.getQualityInfo?.().quality;
+      if (liveQuality && liveQuality !== settings.quality) {
+        settings = { ...settings, quality: liveQuality };
+      }
+      if (!unsubQuality && typeof api.subscribeQuality === 'function') {
+        unsubQuality = api.subscribeQuality((info) => {
+          if (destroyed) return;
+          if (info.quality !== settings.quality) {
+            settings = { ...settings, quality: info.quality };
+            syncControls();
+          }
+        });
+      }
+      syncControls();
+      dialog.hidden = false;
+      try {
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else dialog.setAttribute('open', '');
+      } catch {
+        dialog.setAttribute('open', '');
+      }
+      syncExpanded(true);
+    };
+
+    const closeModal = (restoreFocus = false): void => {
+      detachQualitySub();
+      if (!dialog.open) {
+        dialog.hidden = true;
+        return;
+      }
+      try {
+        if (typeof dialog.close === 'function') dialog.close();
+        else dialog.removeAttribute('open');
+      } catch {
+        dialog.removeAttribute('open');
+      }
+      dialog.hidden = true;
+      syncExpanded(false);
+      if (restoreFocus && !destroyed) {
+        try {
+          triggerBtn.focus();
+        } catch {
+          // Ignore focus errors in detached documents.
+        }
+      }
+    };
+
+    const triggerQuickLauncher = (entry: OptionsQuickLauncher): void => {
+      if (destroyed) return;
+      closeModal(false);
+      if (entry.id === 'help') {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(new CustomEvent('arcward:open-help', { detail: { open: true } }));
+        }
+        return;
+      }
+      if (entry.flag) {
+        const liveLauncher = doc.querySelector<HTMLButtonElement>(
+          `[data-aw-launcher="${entry.flag}"]`,
+        );
+        if (liveLauncher && !liveLauncher.closest('[hidden]')) {
+          liveLauncher.click();
+          return;
+        }
+      }
+      if (entry.id === 'world-lab') {
+        const wlBtn = doc.querySelector<HTMLButtonElement>('.aw-p-world-lab button');
+        if (wlBtn && !wlBtn.closest('[hidden]')) {
+          wlBtn.click();
+          return;
+        }
+      }
+      if (entry.id === 'craft') {
+        const craftBtn = doc.querySelector<HTMLButtonElement>('.aw-p-craft button');
+        if (craftBtn && !craftBtn.closest('[hidden]')) {
+          craftBtn.click();
+          return;
+        }
+      }
+      if (entry.id === 'autopilot') {
+        const apBtn = doc.querySelector<HTMLButtonElement>('[data-autopilot-toggle]');
+        if (apBtn && !apBtn.closest('[hidden]')) {
+          apBtn.click();
+          return;
+        }
+      }
+      if (entry.flag) {
+        const nextPath = buildOptionsFlagPath(
+          win?.location?.pathname ?? '/',
+          win?.location?.search ?? '',
+          entry.flag,
+        );
+        if (typeof api.navigate === 'function') {
+          api.navigate(nextPath);
+        } else if (win?.location && typeof win.location.assign === 'function') {
+          win.location.assign(nextPath);
+        }
+        toast(`Opening ${entry.label}`);
+      }
+    };
+
+    const onTriggerClick = (): void => {
+      if (dialog.open) closeModal(false);
+      else openModal();
+    };
+    const onCloseClick = (): void => closeModal(true);
+    const onResetClick = (): void => {
+      commitSettings({ ...DEFAULT_OPTIONS_SETTINGS }, 'Defaults restored');
+      toast('Options reset to defaults');
+    };
+    const onQualityHigh = (): void => commitSettings({ quality: 'high' }, 'Quality: High');
+    const onQualityLow = (): void => commitSettings({ quality: 'low' }, 'Quality: Low');
+    const onReducedMotion = (): void =>
+      commitSettings(
+        { reducedMotion: !settings.reducedMotion },
+        settings.reducedMotion ? 'Reduced motion off' : 'Reduced motion on',
+        false,
+      );
+    const onHighContrast = (): void =>
+      commitSettings(
+        { highContrast: !settings.highContrast },
+        settings.highContrast ? 'High contrast off' : 'High contrast on',
+        false,
+      );
+    const onTelemetry = (): void => {
+      telemetryOn = !telemetryOn;
+      syncControls();
+      api.setTelemetryConsent?.(telemetryOn);
+      setText(statusLine, telemetryOn ? 'Telemetry enabled' : 'Telemetry paused');
+    };
+    const onMute = (): void =>
+      commitSettings(
+        { audioMuted: !settings.audioMuted },
+        settings.audioMuted ? 'Audio unmuted' : 'Audio muted',
+        false,
+      );
+    const onMono = (): void =>
+      commitSettings(
+        { monoAudio: !settings.monoAudio },
+        settings.monoAudio ? 'Stereo audio' : 'Mono audio on',
+        false,
+      );
+    const onMasterInput = (): void => {
+      const pct = Number(masterRange.value);
+      commitSettings({ masterVolume: Number.isFinite(pct) ? pct / 100 : 0.85 }, undefined, false);
+    };
+    const onEffectsInput = (): void => {
+      const pct = Number(effectsRange.value);
+      commitSettings({ effectsVolume: Number.isFinite(pct) ? pct / 100 : 0.85 }, undefined, false);
+    };
+    const onWalkMode = (): void => {
+      currentMode = 'walk';
+      api.setMode('walk');
+      syncControls();
+      setText(statusLine, 'Mode: Walk');
+    };
+    const onFlyMode = (): void => {
+      currentMode = 'fly';
+      api.setMode('fly');
+      syncControls();
+      setText(statusLine, 'Mode: Fly');
+    };
+    const onSensInput = (): void => {
+      const pct = Number(sensRange.value);
+      commitSettings(
+        { lookSensitivity: clampLookSensitivity(Number.isFinite(pct) ? pct / 100 : 1) },
+        undefined,
+        false,
+      );
+    };
+    const onInvertY = (): void =>
+      commitSettings(
+        { invertY: !settings.invertY },
+        settings.invertY ? 'Standard look Y' : 'Inverted look Y',
+        false,
+      );
+    const onHoldToggle = (): void =>
+      commitSettings(
+        { holdToToggleInput: !settings.holdToToggleInput },
+        settings.holdToToggleInput ? 'Hold to sprint/survey' : 'Toggle sprint/survey on',
+        false,
+      );
+
+    const onDialogClick = (ev: MouseEvent): void => {
+      if (ev.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (
+        ev.clientX < rect.left ||
+        ev.clientX > rect.right ||
+        ev.clientY < rect.top ||
+        ev.clientY > rect.bottom
+      ) {
+        closeModal(true);
+      }
+    };
+    const onDialogCancel = (ev: Event): void => {
+      ev.preventDefault();
+      closeModal(true);
+    };
+    const onDialogClose = (): void => {
+      detachQualitySub();
+      dialog.hidden = true;
+      syncExpanded(false);
+    };
+    const onWindowKeyDown = (ev: KeyboardEvent): void => {
+      if (destroyed) return;
+      if (shouldCloseOptionsOnEscape(ev, doc, dialog, ownerDoc)) {
+        ev.preventDefault();
+        ev.stopPropagation?.();
+        closeModal(true);
+        return;
+      }
+      if (shouldHandleOptionsHotkey(ev, doc, dialog)) {
+        ev.preventDefault();
+        if (dialog.open) closeModal(true);
+        else openModal();
+      }
+    };
+    const onOpenEvent = (ev: Event): void => {
+      if (destroyed) return;
+      const d = (ev as CustomEvent<{ open?: boolean } | undefined>).detail;
+      if (d && typeof d.open === 'boolean') {
+        if (d.open) openModal();
+        else closeModal(false);
+      } else {
+        openModal();
+      }
+    };
+
+    const scaleHandlers = scaleBtns.map((btn, idx) => {
+      const sc = OPTIONS_UI_SCALE_CHOICES[idx] ?? 1;
+      const fn = (): void =>
+        commitSettings({ uiScale: sc }, `UI scale ${Math.round(sc * 100)}%`, false);
+      btn.addEventListener('click', fn);
+      return { btn, fn };
+    });
+    const presetHandlers = presetBtns.flatMap((btn, idx) => {
+      const def = presetDefs[idx];
+      if (!def) return [];
+      const fn = (): void =>
+        commitSettings({ oneHandedPreset: def.id }, `Keyboard layout: ${def.label}`, false);
+      btn.addEventListener('click', fn);
+      return [{ btn, fn }];
+    });
+    const launcherHandlers = launcherBtns.flatMap((btn, idx) => {
+      const entry = OPTIONS_QUICK_LAUNCHERS[idx];
+      if (!entry) return [];
+      const fn = (): void => triggerQuickLauncher(entry);
+      btn.addEventListener('click', fn);
+      return [{ btn, fn }];
+    });
+
+    triggerBtn.addEventListener('click', onTriggerClick);
+    closeBtn.addEventListener('click', onCloseClick);
+    resetBtn.addEventListener('click', onResetClick);
+    qualityHighBtn.addEventListener('click', onQualityHigh);
+    qualityLowBtn.addEventListener('click', onQualityLow);
+    reducedMotionBtn.addEventListener('click', onReducedMotion);
+    highContrastBtn.addEventListener('click', onHighContrast);
+    telemetryBtn.addEventListener('click', onTelemetry);
+    muteBtn.addEventListener('click', onMute);
+    monoBtn.addEventListener('click', onMono);
+    masterRange.addEventListener('input', onMasterInput);
+    effectsRange.addEventListener('input', onEffectsInput);
+    walkModeBtn.addEventListener('click', onWalkMode);
+    flyModeBtn.addEventListener('click', onFlyMode);
+    sensRange.addEventListener('input', onSensInput);
+    invertYBtn.addEventListener('click', onInvertY);
+    holdToggleBtn.addEventListener('click', onHoldToggle);
+    dialog.addEventListener('click', onDialogClick);
+    dialog.addEventListener('cancel', onDialogCancel);
+    dialog.addEventListener('close', onDialogClose);
+    doc.addEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
+    win?.addEventListener('keydown', onWindowKeyDown, true);
+
+    el.append(triggerBtn, dialog);
+    syncControls();
+    // Apply persisted non-quality preferences only when explicitly saved (zero cold-mount side effects).
+    let hasPersistedOptions = false;
+    if (storage) {
+      try {
+        hasPersistedOptions = Boolean(storage.getItem(OPTIONS_STORAGE_KEY));
+      } catch {
+        hasPersistedOptions = false;
+      }
+    }
+    if (hasPersistedOptions) {
+      applyOptionsToRuntime({
+        settings,
+        api,
+        doc,
+        uiRoot: findUiRoot(el),
+        storage,
+        applyQuality: false,
+      });
+    }
+
+    return {
+      render(changed) {
+        if (destroyed) return;
+        if (changed.size === 0 || changed.has('mode')) {
+          currentMode = state.mode;
+          setAttr(walkModeBtn, 'aria-pressed', currentMode === 'walk' ? 'true' : 'false');
+          setAttr(flyModeBtn, 'aria-pressed', currentMode === 'fly' ? 'true' : 'false');
+        }
+      },
+      destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        ownerDoc = OPTIONS_NO_ACTIVE_DOC;
+        detachQualitySub();
+        if (dialog.open) closeModal(false);
+        triggerBtn.removeEventListener('click', onTriggerClick);
+        closeBtn.removeEventListener('click', onCloseClick);
+        resetBtn.removeEventListener('click', onResetClick);
+        qualityHighBtn.removeEventListener('click', onQualityHigh);
+        qualityLowBtn.removeEventListener('click', onQualityLow);
+        reducedMotionBtn.removeEventListener('click', onReducedMotion);
+        highContrastBtn.removeEventListener('click', onHighContrast);
+        telemetryBtn.removeEventListener('click', onTelemetry);
+        muteBtn.removeEventListener('click', onMute);
+        monoBtn.removeEventListener('click', onMono);
+        masterRange.removeEventListener('input', onMasterInput);
+        effectsRange.removeEventListener('input', onEffectsInput);
+        walkModeBtn.removeEventListener('click', onWalkMode);
+        flyModeBtn.removeEventListener('click', onFlyMode);
+        sensRange.removeEventListener('input', onSensInput);
+        invertYBtn.removeEventListener('click', onInvertY);
+        holdToggleBtn.removeEventListener('click', onHoldToggle);
+        for (const hnd of scaleHandlers) hnd.btn.removeEventListener('click', hnd.fn);
+        for (const hnd of presetHandlers) hnd.btn.removeEventListener('click', hnd.fn);
+        for (const hnd of launcherHandlers) hnd.btn.removeEventListener('click', hnd.fn);
+        dialog.removeEventListener('click', onDialogClick);
+        dialog.removeEventListener('cancel', onDialogCancel);
+        dialog.removeEventListener('close', onDialogClose);
+        doc.removeEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
+        win?.removeEventListener('keydown', onWindowKeyDown, true);
+        releaseStyle?.();
+        releaseStyle = null;
+      },
+    };
+  },
+};
+
+export default optionsPanel;

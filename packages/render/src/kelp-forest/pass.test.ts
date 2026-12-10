@@ -1,4 +1,4 @@
-import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { emptyViewState, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -7,12 +7,16 @@ import { isOneillWindowStrip } from '../sky/oneill.ts';
 import {
   buildKelpForestShaderWgsl,
   createKelpForestPass,
+  deviceHasShaderF16,
   flag,
+  KELP_FOREST_HDR_CAP,
   KELP_FOREST_PASS_ORDER,
+  KELP_FOREST_SHADER_F16_WGSL,
   KELP_FOREST_SHADER_WGSL,
 } from './pass.ts';
 import {
   isKelpInOneillWindow,
+  isKelpPosInOneillWindow,
   KELP_FOREST_CANOPY_Z_M,
   KELP_FOREST_INSTANCE_FLOATS,
   KELP_FOREST_MAX_BED_H_M,
@@ -20,6 +24,7 @@ import {
   KELP_FOREST_MIN_BED_H_M,
   KELP_FOREST_VERTS_PER_INSTANCE,
   KelpForestCellCache,
+  kelpForestOneillBandPairCount,
   kelpForestSkipReason,
   type PackKelpForestResult,
   packKelpForestInto,
@@ -412,5 +417,161 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
     expect(writeBuffer).not.toHaveBeenCalled();
 
     pass.destroy();
+  });
+
+  it('pins WGSL f16/f32 HDR cap, zero pow/derivatives/meta, ordered smoothstep, defaulted Option B 3L+3W, and throwing rp.end() cleanup', async () => {
+    expect(KELP_FOREST_SHADER_F16_WGSL).toBe(buildKelpForestShaderWgsl(true));
+    expect(KELP_FOREST_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(KELP_FOREST_SHADER_WGSL.startsWith('enable f16;')).toBe(false);
+
+    for (const wgsl of [KELP_FOREST_SHADER_WGSL, KELP_FOREST_SHADER_F16_WGSL]) {
+      const code = wgsl.replace(/\/\/[^\n]*/g, '');
+      expect(code).toContain(`const KF_HDR_CAP: f32 = ${KELP_FOREST_HDR_CAP};`);
+      expect(code).toContain('fn kfClampHdr(');
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+      expect(code).not.toMatch(/\bmeta\s*:/);
+
+      const smoothsteps = [
+        ...code.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g),
+      ];
+      expect(smoothsteps.length).toBeGreaterThanOrEqual(7);
+      for (const match of smoothsteps) {
+        expect(Number(match[1])).toBeLessThan(Number(match[2]));
+      }
+    }
+
+    // Defaulted O'Neill Option B normalization (even 6, odd 3, omitted bands on oneill-banded-v1 -> 3; Option A & open -> 0).
+    const openRing = debugRing();
+    const optionA: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+      circumferenceM: 24_000,
+    };
+    const optionBEven: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+    };
+    const optionBDefaulted: RingSpec = {
+      ...openRing,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+    };
+
+    expect(kelpForestOneillBandPairCount(openRing)).toBe(0);
+    expect(kelpForestOneillBandPairCount(optionA)).toBe(0);
+    expect(kelpForestOneillBandPairCount(optionBEven)).toBe(3);
+    expect(kelpForestOneillBandPairCount(optionBDefaulted)).toBe(3);
+
+    // Multi-tile absS(pos) check across tile-seam wrap.
+    const windowAbsS = 6_000 + 24_000 * 8;
+    const windowTs0 = Math.floor(windowAbsS / TILE_BASE_M);
+    const windowPos = { ts0: windowTs0, s: windowAbsS - windowTs0 * TILE_BASE_M, u: 0, h: 16 };
+    const landAbsS = 2_000 + 24_000 * 8;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    const landPos = { ts0: landTs0, s: landAbsS - landTs0 * TILE_BASE_M, u: 0, h: 16 };
+
+    expect(isKelpPosInOneillWindow(optionBDefaulted, windowPos)).toBe(true);
+    expect(isKelpPosInOneillWindow(optionBDefaulted, landPos)).toBe(false);
+    expect(isKelpPosInOneillWindow(optionA, windowPos)).toBe(false);
+
+    // Defaulted Option B omits all kelp over Window Strip 1 center.
+    const out = new Float32Array(KELP_FOREST_MAX_CLUSTERS * KELP_FOREST_INSTANCE_FLOATS);
+    const cache = new KelpForestCellCache();
+    const res: PackKelpForestResult = { count: 0, cacheHit: false, probes: 0 };
+    const winCount = packKelpForestInto(
+      optionBDefaulted,
+      { ...emptyViewState(), ...windowPos },
+      () => -6.5,
+      cache,
+      out,
+      res,
+      { spawnChance: 0.9 },
+    );
+    expect(winCount).toBe(0);
+
+    // Throwing rp.end() nested finally view cleanup + usingF16 / lastUsedF16 reset on destroy().
+    const fakeDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    expect(deviceHasShaderF16(fakeDevice)).toBe(true);
+    const pass = createKelpForestPass({ heightSampler: () => -6.5 });
+    await pass.init(fakeDevice, openRing);
+    expect(pass.usingF16).toBe(true);
+
+    let capturedDesc: GPURenderPassDescriptor | null = null;
+    expect(() =>
+      pass.encode({
+        ring: openRing,
+        view: { ...emptyViewState(), h: 16, timeS: 10 },
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        frameUniforms: {} as GPUBuffer,
+        colorView: { tag: 'color' } as unknown as GPUTextureView,
+        depthView: { tag: 'depth' } as unknown as GPUTextureView,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setViewport: () => {},
+              setScissorRect: () => {},
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {
+                throw new Error('simulated kelp rp.end throw');
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+      } as never),
+    ).toThrow('simulated kelp rp.end throw');
+    const descObj = capturedDesc as GPURenderPassDescriptor | null;
+    const colorAtts = descObj?.colorAttachments as Array<{ view?: unknown }> | undefined;
+    expect(colorAtts?.[0]?.view).toBeUndefined();
+    expect(
+      (descObj?.depthStencilAttachment as { view?: unknown } | undefined)?.view,
+    ).toBeUndefined();
+
+    pass.encode({
+      ring: openRing,
+      view: { ...emptyViewState(), h: 16, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      } as unknown as GPUCommandEncoder,
+    } as never);
+    expect(pass.lastUsedF16).toBe(true);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

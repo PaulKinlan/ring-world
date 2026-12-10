@@ -46,6 +46,17 @@ struct VOut {
 
 const ST_TWO_PI: f32 = 6.28318530718;
 
+// Hue-preserving NaN-safe HDR clamp at the single additive fragment exit.
+fn clampSpaceTetherHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = max(select(2.2, maxHdr, maxHdr >= 0.0), 0.0);
+  let finite = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak <= cap) {
+    return finite;
+  }
+  return finite * (cap / peak);
+}
+
 @vertex
 fn vsSpaceTether(
   @location(0) local0: vec4<f32>,
@@ -108,7 +119,7 @@ fn vsSpaceTether(
       0.86 + 0.14 * sin((v * 5.0 - animTime * 0.24 * speedScale + phase01) * ST_TWO_PI),
       motionScale,
     );
-    let ribbonCol = t.color0.rgb * (fadeAlpha * visGain * 0.72);
+    let ribbonCol = clamp(t.color0.rgb * (fadeAlpha * visGain * 0.72), vec3<f32>(0.0), vec3<f32>(64.0));
     out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
     out.uv = stvec2(stf16(side), stf16(v));
     out.color = stvec3(stf16(ribbonCol.x), stf16(ribbonCol.y), stf16(ribbonCol.z));
@@ -131,7 +142,11 @@ fn vsSpaceTether(
     let clipXY = centerClip.xy + vec2<f32>(local0.x * ndcHalfX, local0.y * ndcHalfY) * centerClip.w;
 
     let beaconPulse = mix(1.0, 0.88 + 0.12 * sin((animTime * 0.26 + phase01) * ST_TWO_PI), motionScale);
-    let anchorCol = vec3<f32>(1.0, 0.72, 0.34) * (fadeAlpha * visGain * 1.05 * beaconPulse);
+    let anchorCol = clamp(
+      vec3<f32>(1.0, 0.72, 0.34) * (fadeAlpha * visGain * 1.05 * beaconPulse),
+      vec3<f32>(0.0),
+      vec3<f32>(64.0),
+    );
     out.clipPos = vec4<f32>(clipXY, centerClip.z, centerClip.w);
     out.uv = stvec2(stf16(local0.x), stf16(local0.y));
     out.color = stvec3(stf16(anchorCol.x), stf16(anchorCol.y), stf16(anchorCol.z));
@@ -160,7 +175,7 @@ fn vsSpaceTether(
 
   let podPulse = mix(1.0, 0.85 + 0.15 * sin((animTime * 0.28 + baseSlot) * ST_TWO_PI), motionScale);
   let podTint = select(vec3<f32>(1.0, 0.64, 0.28), vec3<f32>(0.58, 0.94, 1.0), ascending);
-  let podCol = podTint * (fadeAlpha * podBright * podPulse);
+  let podCol = clamp(podTint * (fadeAlpha * podBright * podPulse), vec3<f32>(0.0), vec3<f32>(64.0));
   out.clipPos = vec4<f32>(clipXY, centerClip.z, centerClip.w);
   out.uv = stvec2(stf16(local0.x), stf16(local0.y));
   out.color = stvec3(stf16(podCol.x), stf16(podCol.y), stf16(podCol.z));
@@ -171,7 +186,8 @@ fn vsSpaceTether(
 @fragment
 fn fsSpaceTether(in: VOut) -> @location(0) vec4<f32> {
   let partId = in.aux.x;
-  let maxHdr = stf16(st.config1.z);
+  let maxHdr = st.config1.z;
+  var rgb = vec3<f32>(0.0);
 
   if (partId < 0.5) {
     // Luminous twin-rail carbon-nanotube orbital elevator ribbon.
@@ -189,33 +205,28 @@ fn fsSpaceTether(in: VOut) -> @location(0) vec4<f32> {
     let lum = (spineCore * 0.95 + halo + hubFlare * edgeSoft) * baseFade * topEnv * pulseWave;
 
     let coreTint = mix(in.color, stvec3(stf16(0.95), stf16(0.98), stf16(1.0)), stf16(spineCore * 0.45));
-    let outRgb = clamp(coreTint * stf16(lum), stvec3(stf16(0.0)), stvec3(maxHdr));
-    return vec4<f32>(f32(outRgb.x), f32(outRgb.y), f32(outRgb.z), 0.0);
+    rgb = vec3<f32>(coreTint) * lum;
+  } else {
+    let qx = f32(in.uv.x);
+    let qy = f32(in.uv.y);
+    let r2 = qx * qx + qy * qy;
+    if (r2 < 1.0) {
+      let edge = 1.0 - r2;
+      if (partId < 1.5) {
+        // Warm highland anchor docking station flare + horizontal landing bar.
+        let core = exp(-r2 * 11.5);
+        let halo = edge * edge * edge * 0.40;
+        let bar = exp(-qy * qy * 28.0 - qx * qx * 3.2) * 0.42;
+        rgb = vec3<f32>(in.color) * (core + halo + bar);
+      } else {
+        // Climbing cargo light-pod incandescent core + subtle vertical thruster plume.
+        let core = exp(-r2 * 14.0);
+        let halo = edge * edge * 0.36;
+        let plume = exp(-qx * qx * 24.0 - qy * qy * 3.8) * 0.35;
+        rgb = vec3<f32>(in.color) * (core + halo + plume);
+      }
+    }
   }
 
-  let qx = f32(in.uv.x);
-  let qy = f32(in.uv.y);
-  let r2 = qx * qx + qy * qy;
-  if (r2 >= 1.0) {
-    return vec4<f32>(0.0);
-  }
-  let edge = 1.0 - r2;
-
-  if (partId < 1.5) {
-    // Warm highland anchor docking station flare + horizontal landing bar.
-    let core = exp(-r2 * 11.5);
-    let halo = edge * edge * edge * 0.40;
-    let bar = exp(-qy * qy * 28.0 - qx * qx * 3.2) * 0.42;
-    let lum = core + halo + bar;
-    let outRgb = clamp(in.color * stf16(lum), stvec3(stf16(0.0)), stvec3(maxHdr));
-    return vec4<f32>(f32(outRgb.x), f32(outRgb.y), f32(outRgb.z), 0.0);
-  }
-
-  // Climbing cargo light-pod incandescent core + subtle vertical thruster plume.
-  let core = exp(-r2 * 14.0);
-  let halo = edge * edge * 0.36;
-  let plume = exp(-qx * qx * 24.0 - qy * qy * 3.8) * 0.35;
-  let lum = core + halo + plume;
-  let outRgb = clamp(in.color * stf16(lum), stvec3(stf16(0.0)), stvec3(maxHdr));
-  return vec4<f32>(f32(outRgb.x), f32(outRgb.y), f32(outRgb.z), 0.0);
+  return vec4<f32>(clampSpaceTetherHdr(rgb, maxHdr), 0.0);
 }

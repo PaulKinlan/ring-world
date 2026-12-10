@@ -15,6 +15,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { listWorldGenerators } from '@arcward/worldgen';
+import { resolveWebMcpGeneratorProfile } from './capabilities.ts';
 import { classifyWebMcpHabitatStrip, safeWebMcpAbsS } from './habitat.ts';
 import { normalizeOptionBStrips, resolveWebMcpHabitatClass } from './navigation-v4.ts';
 import type {
@@ -75,7 +76,7 @@ function snapOffOptionBWindow(spec: Readonly<RingSpec>, pos: Readonly<RingPos>):
   return posFromAbsS(spec, safeAbsS, pos.u, pos.h);
 }
 
-/** Curated live render flags matched to the active generator & habitat geometry. */
+/** Curated live render flags matched to all 26/26 generators (+ 27+ fallback) & habitat geometry. */
 export function recommendWebMcpRenderFlags(
   generatorId: string,
   ends: RingEnds,
@@ -88,26 +89,17 @@ export function recommendWebMcpRenderFlags(
   } else {
     flags.push('arch-earthshine');
   }
-  if (generatorId === 'volcanic-caldera-v1' || generatorId === 'basalt-columns-v1') {
-    flags.push('volcanic-embers');
-  } else if (
-    generatorId === 'glacial-icecap-v1' ||
-    generatorId === 'glacial-lagoons-v1' ||
-    generatorId === 'alpine-fjord-v1'
-  ) {
-    flags.push('glacier-calving', 'diamond-dust');
-  } else if (generatorId === 'salt-flats-v1') {
-    flags.push('salt-mirage');
-  } else if (
-    generatorId === 'canyon-rift-v1' ||
-    generatorId === 'badlands-hoodoos-v1' ||
-    generatorId === 'mesa-buttes-v1'
-  ) {
-    flags.push('canyon-swifts');
-  } else if (generatorId === 'coral-atoll-v1' || generatorId === 'archipelago-v1') {
-    flags.push('ocean-dolphins', 'lagoon-manta');
-  } else if (generatorId === 'cloud-forest-v1' || generatorId === 'terraced-garden-v1') {
-    flags.push('blossom-drift');
+  const profile = resolveWebMcpGeneratorProfile(generatorId);
+  for (const flag of profile.recommendedRenderFlags) {
+    if (
+      flag === 'oneill-cylinder' ||
+      flag === 'oneill-mirror-glint' ||
+      flag === 'endcap-veil' ||
+      flag === 'arch-earthshine'
+    ) {
+      continue;
+    }
+    if (!flags.includes(flag)) flags.push(flag);
   }
   return flags;
 }

@@ -668,7 +668,9 @@ export function attachSoundMixer(
         chip.id === 'builders-gate' ||
         chip.id === 'transit' ||
         chip.id === 'soaring' ||
-        chip.id === 'excavation';
+        chip.id === 'excavation' ||
+        chip.id === 'cave-drip' ||
+        chip.id === 'aurora-choir';
       el.hidden = isOptionalChip && !chip.active;
       el.textContent = chip.id === 'mute' ? chip.label : `${chip.label}: ${chip.detail}`;
     }

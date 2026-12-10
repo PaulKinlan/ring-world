@@ -35,6 +35,7 @@ import {
   formatExpeditionTravelogue,
   formatJournalEntriesMarkdown,
   formatJournalGeneratorName,
+  hasCuratedJournalGenerator,
   isExpeditionJournalCleanViewActive,
   isJournalOneillHabitat,
   isTwilightDayFraction,
@@ -458,8 +459,8 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
   it('v3: covers all 20 live generators (+ future fallback), Open Ring / O’Neill / Bookmarks filters, live search, Markdown export & #5106-clean CSS guards', async () => {
     // Live generator registry parity with `@arcward/worldgen` (future-proof for 20+ generators).
     const liveGens = listWorldGenerators();
-    expect(liveGens.length).toBeGreaterThanOrEqual(18);
-    expect(Object.keys(JOURNAL_GENERATOR_LABELS).length).toBe(20);
+    expect(liveGens.length).toBeGreaterThanOrEqual(26);
+    expect(Object.keys(JOURNAL_GENERATOR_LABELS).length).toBeGreaterThanOrEqual(26);
     for (const g of liveGens) {
       const label = formatJournalGeneratorName(g.id);
       expect(label.length).toBeGreaterThan(2);
@@ -1220,5 +1221,44 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
 
     ctrl.stop();
     expect(dialog.listeners.get('close')?.size ?? 0).toBe(0);
+  });
+
+  it('covers 26/26 live generators (Object.hasOwn-safe + 27+ fallback), honors explicit Option A bands:1 vs defaulted Option B 3L+3W, and includes dialog Clean View & mobile clamp CSS', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    for (const id of liveIds) {
+      expect(hasCuratedJournalGenerator(id), `missing curated journal label for ${id}`).toBe(true);
+      const label = formatJournalGeneratorName(id);
+      expect(typeof label).toBe('string');
+      expect(label.length).toBeGreaterThan(2);
+    }
+    expect(formatJournalGeneratorName('bioluminescent-fjords-v1')).toBe('Bioluminescent Fjords');
+    expect(formatJournalGeneratorName('redwood-calderas-v1')).toBe('Redwood Calderas');
+    expect(formatJournalGeneratorName('  Sea-Stacks-V1  ')).toBe('Sea Stacks');
+
+    // Prototype safety & deterministic 27+ custom generator title-case fallback.
+    expect(hasCuratedJournalGenerator('toString')).toBe(false);
+    expect(hasCuratedJournalGenerator('constructor')).toBe(false);
+    expect(hasCuratedJournalGenerator('__proto__')).toBe(false);
+    expect(typeof formatJournalGeneratorName('toString')).toBe('string');
+    expect(formatJournalGeneratorName('toString')).toBe('ToString');
+    expect(formatJournalGeneratorName('future-crystal-spires-v1')).toBe('Future Crystal Spires');
+
+    // Explicit Option A (`bands: 1`) must stay 0 even when generator is `oneill-banded-v1`;
+    // omitted `bands` on `ends: 'caps'` + `oneill-banded-v1` defaults to 3 pairs (3L+3W).
+    expect(resolveJournalBandPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' })).toBe(
+      0,
+    );
+    expect(resolveJournalBandPairs({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(3);
+    expect(resolveJournalBandPairs({ ends: 'caps', generator: '  ONeill-Banded-V1 ' })).toBe(3);
+    expect(resolveJournalBandPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' })).toBe(
+      0,
+    );
+
+    // Clean View hides dialog.aw-ej-dialog & mobile clamp protects 390x844 viewports.
+    expect(EXPEDITION_JOURNAL_CSS).toContain('html.aw-clean dialog.aw-ej-dialog');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('body.aw-clean dialog.aw-ej-dialog');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('width: calc(100vw - 24px)');
+    expect(EXPEDITION_JOURNAL_CSS).not.toContain('!important');
   });
 });

@@ -1,7 +1,7 @@
 // Real Chromium 1440x900 DOM, 0-overlap, Clean View, IME/Escape & M5 excavation v3 test (#1329, #2219).
 import type { RingPos, RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { baseHeightAt, ringContext } from '@arcward/worldgen';
+import { heightAt, ringContext } from '@arcward/worldgen';
 import { afterEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -51,7 +51,7 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
     };
 
     const obsCtx = ringContext(obsidianSpec);
-    const surfH = baseHeightAt(obsCtx, 2, 10, 0);
+    const surfH = heightAt(obsCtx, 2, 10, 0);
     let currentSpec: RingSpec = obsidianSpec;
     let currentPos: RingPos = { ts0: 2, s: 10, u: 0, h: surfH - 3.5 };
     const ringListeners = new Set<(next: AppRingUpdate) => void>();

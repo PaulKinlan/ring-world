@@ -819,4 +819,57 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
     pass.destroy();
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
   });
+
+  it('guards missing frameUniforms or invalid standalone encoders before writeBuffer and coalesces without standalone views', async () => {
+    stubWebGpuGlobals();
+    try {
+      const ring = debugRing();
+      const { device } = makeMockDevice();
+      const writeSpy = vi.spyOn(device.queue, 'writeBuffer');
+      const pass = new BuildingPass();
+      await pass.init(device, ring);
+
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('guard-test', [
+          { kind: 'stone-wall', ts0: 0, s: 112, u: 0, h: 2.0, yawRad: 0 },
+        ]),
+      );
+      const writesAfterInit = writeSpy.mock.calls.length;
+      const baseCtx = {
+        encoder: {
+          beginRenderPass: vi.fn(() => makePassEncoder()),
+        } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 0,
+        ring,
+        origin: { absS: 0, u: 0, h: 0 },
+        view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+      } as unknown as HifiFrameContext;
+
+      pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+      pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+      expect(writeSpy.mock.calls.length).toBe(writesAfterInit);
+
+      // Coalesced writable-depth sharedColorPass draws without standalone views.
+      const sharedRp = makePassEncoder();
+      pass.encode({
+        ...baseCtx,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: undefined as unknown as GPUTextureView,
+        prepassRan: false,
+        sharedColorPass: { encoder: sharedRp, hasDepth: true },
+      } as unknown as HifiFrameContext);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(sharedRp.drawIndexed).toHaveBeenCalled();
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

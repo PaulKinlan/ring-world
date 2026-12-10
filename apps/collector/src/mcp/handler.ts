@@ -7,8 +7,15 @@
 //                    `prompts/list`, `prompts/get`
 // Enforces scoped `agent:<provider>:<slug>` identity, optional Bearer API token allowlist
 // (`env.MCP_API_TOKENS`), per-agent read/write rate limits, and 100% MP2 closed vocabularies.
+import { listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
+import { PUBLIC_HEALTH_ENDPOINT, resolveBuildMetadata } from '../routes/health.ts';
+import {
+  CURATED_MCP_GENERATOR_PROFILES,
+  hasCuratedMcpGeneratorProfile,
+  resolveMcpGeneratorProfile,
+} from './catalog.ts';
 import {
   getMcpPrompt,
   MCP_PROMPTS,
@@ -112,12 +119,24 @@ export async function handleMcp(
   opts: McpExecutionOptions = {},
 ): Promise<Response> {
   if (request.method === 'GET') {
+    const build = await resolveBuildMetadata(request, env);
+    const registered = listWorldGenerators();
     return noStoreJson({
       name: MCP_SERVER_NAME,
       version: MCP_SERVER_VERSION,
       protocolVersion: MCP_PROTOCOL_VERSION,
       transport: 'streamable-http',
       endpoint: MCP_ENDPOINT,
+      healthEndpoint: PUBLIC_HEALTH_ENDPOINT,
+      build,
+      worldgen: {
+        registeredGeneratorsCount: registered.length,
+        curatedProfileCount: Object.keys(CURATED_MCP_GENERATOR_PROFILES).length,
+        allRegisteredCurated: registered.every((g) => hasCuratedMcpGeneratorProfile(g.id)),
+        wasmAcceleratedCount: registered.filter(
+          (g) => resolveMcpGeneratorProfile(g.id).wasmAccelerated,
+        ).length,
+      },
       auth: {
         agentIdHeader: 'X-Arcward-Agent-Id',
         agentIdFormat: 'agent:<provider>:<slug>',
@@ -175,6 +194,7 @@ export async function handleMcp(
   }
 
   if (req.method === 'initialize') {
+    const build = await resolveBuildMetadata(request, env);
     return rpcOk(replyId, {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {
@@ -185,6 +205,7 @@ export async function handleMcp(
       serverInfo: {
         name: MCP_SERVER_NAME,
         version: MCP_SERVER_VERSION,
+        build,
       },
     });
   }

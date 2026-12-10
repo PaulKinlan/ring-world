@@ -102,14 +102,14 @@ export const MCP_RESOURCE_TEMPLATES: readonly McpResourceTemplateDescriptor[] = 
     uriTemplate: 'arcward://world/{ringKey}/terrain-profile',
     name: 'Ringworld / O’Neill Geographic Terrain Cross-Section Profile',
     description:
-      'Structured JSON geographic cross-section digest of any ring or cylinder: active generator out of 24+, habitat class, min/max/mean elevation, ocean fraction %, highest sampled peak & coordinates, 12-slice cross-section, Option B strip geometry, and recommended render flags.',
+      'Structured JSON geographic cross-section digest of any ring or cylinder: active generator out of 26+ WASM worlds, habitat class, min/max/mean elevation, ocean fraction %, highest sampled peak & coordinates, 12-slice cross-section, Option B strip geometry, and recommended render flags.',
     mimeType: 'application/json',
   },
   {
     uriTemplate: 'arcward://world/{ringKey}/transit-and-caves',
     name: 'Option B–Safe Transit Hubs & Cave/Starwell Entrances',
     description:
-      'Structured JSON expedition catalog of deterministic Option B–safe transit hubs and nearby natural cave / starwell entrance coordinates over @arcward/worldgen (future-proof across 24+ world generators).',
+      'Structured JSON expedition catalog of deterministic Option B–safe transit hubs and nearby natural cave / starwell entrance coordinates over @arcward/worldgen (future-proof across 26+ WASM world generators).',
     mimeType: 'application/json',
   },
 ];

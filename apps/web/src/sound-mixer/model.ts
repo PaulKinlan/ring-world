@@ -267,6 +267,8 @@ export type SoundMixerEngineChipId =
   | 'transit'
   | 'soaring'
   | 'excavation'
+  | 'cave-drip'
+  | 'aurora-choir'
   | 'mute';
 
 export interface SoundMixerEngineChip {
@@ -385,6 +387,12 @@ export function extractDirectorTelemetry(
     s?.excavation && typeof s.excavation === 'object'
       ? (s.excavation as Record<string, unknown>)
       : null;
+  const caveDripObj =
+    s?.caveDrip && typeof s.caveDrip === 'object' ? (s.caveDrip as Record<string, unknown>) : null;
+  const auroraChoirObj =
+    s?.auroraChoir && typeof s.auroraChoir === 'object'
+      ? (s.auroraChoir as Record<string, unknown>)
+      : null;
 
   const habitatActive = habitatObj?.active === true;
   const rt60 =
@@ -498,6 +506,62 @@ export function extractDirectorTelemetry(
           : 'Soil';
   const excDetail = excActive ? `${excStratumLabel} ${Math.round(excIntensity * 100)}%` : 'Standby';
 
+  const caveEnc =
+    typeof caveDripObj?.enclosure === 'number' && Number.isFinite(caveDripObj.enclosure)
+      ? Math.max(0, Math.min(1, caveDripObj.enclosure))
+      : 0;
+  const caveVacuumSilent = caveDripObj?.vacuumSilent === true;
+  const caveInWindow = caveDripObj?.inOptionBWindow === true;
+  const caveActive =
+    caveDripObj?.active === true && !caveVacuumSilent && !caveInWindow && caveEnc > 0.05;
+  const caveThemeRaw = typeof caveDripObj?.theme === 'string' ? caveDripObj.theme : 'karst-cenote';
+  const caveUndercroft =
+    typeof caveDripObj?.undercroft === 'number' &&
+    Number.isFinite(caveDripObj.undercroft) &&
+    caveDripObj.undercroft >= 0.6;
+  const caveThemeLabel =
+    caveThemeRaw === 'metal-vault' || caveUndercroft
+      ? 'Undercroft'
+      : caveThemeRaw === 'ice-grotto'
+        ? 'Ice Grotto'
+        : caveThemeRaw === 'ember-tube'
+          ? 'Ember Tube'
+          : caveThemeRaw === 'root-hall'
+            ? 'Root Hall'
+            : 'Karst';
+  const caveDetail = caveActive ? `${caveThemeLabel} ${Math.round(caveEnc * 100)}%` : 'Standby';
+
+  const auroraVacuumSilent = auroraChoirObj?.vacuumSilent === true;
+  const auroraChoirLevel =
+    typeof auroraChoirObj?.choirLevel === 'number' && Number.isFinite(auroraChoirObj.choirLevel)
+      ? Math.max(0, auroraChoirObj.choirLevel)
+      : 0;
+  const auroraIntensity =
+    typeof auroraChoirObj?.auroraIntensity === 'number' &&
+    Number.isFinite(auroraChoirObj.auroraIntensity)
+      ? Math.max(0, Math.min(1, auroraChoirObj.auroraIntensity))
+      : 0;
+  const auroraEclipse =
+    typeof auroraChoirObj?.eclipseDepth === 'number' && Number.isFinite(auroraChoirObj.eclipseDepth)
+      ? Math.max(0, Math.min(1, auroraChoirObj.eclipseDepth))
+      : 0;
+  const auroraActive =
+    auroraChoirObj?.active === true &&
+    !auroraVacuumSilent &&
+    (auroraChoirLevel > 0.005 || auroraIntensity > 0.05 || auroraEclipse > 0.05);
+  const auroraModeRaw =
+    typeof auroraChoirObj?.mode === 'string' ? auroraChoirObj.mode : 'polar-curtain';
+  const auroraModeLabel =
+    auroraModeRaw === 'eclipse-corona'
+      ? 'Eclipse Corona'
+      : auroraModeRaw === 'relay-harmonic'
+        ? 'Relay Harmonic'
+        : auroraModeRaw === 'fjord-phosphor'
+          ? 'Fjord Phosphor'
+          : 'Polar Curtain';
+  const auroraSkylight = auroraChoirObj?.inOptionBWindow === true ? ' · Skylight' : '';
+  const auroraDetail = auroraActive ? `${auroraModeLabel}${auroraSkylight}` : 'Standby';
+
   const isMuted = typeof s?.muted === 'boolean' ? s.muted || mixerMuted : mixerMuted;
 
   return [
@@ -509,6 +573,8 @@ export function extractDirectorTelemetry(
     { id: 'transit', label: 'Maglev Transit', active: maglevActive, detail: maglevDetail },
     { id: 'soaring', label: 'Soaring Wind', active: soaringActive, detail: soaringDetail },
     { id: 'excavation', label: 'Excavation', active: excActive, detail: excDetail },
+    { id: 'cave-drip', label: 'Cavern Acoustics', active: caveActive, detail: caveDetail },
+    { id: 'aurora-choir', label: 'Aurora Choir', active: auroraActive, detail: auroraDetail },
     {
       id: 'mute',
       label: isMuted ? 'Master Muted' : 'Master Live',
@@ -691,7 +757,15 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'oneill-banded-v1': {
     label: "O'Neill Banded Interior",
-    layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'weather', 'fauna', 'beacons'],
+    layers: [
+      'cylinder-resonance',
+      'aurora-choir',
+      'biome-bed',
+      'water-acoustics',
+      'weather',
+      'fauna',
+      'beacons',
+    ],
   },
   'volcanic-caldera-v1': {
     label: 'Volcanic Geothermal',
@@ -699,7 +773,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'glacial-icecap-v1': {
     label: 'Glacial Icecap',
-    layers: ['alpine-glacier', 'biome-bed', 'weather', 'beacons'],
+    layers: ['alpine-glacier', 'aurora-choir', 'biome-bed', 'weather', 'beacons'],
   },
   'alpine-fjord-v1': {
     label: 'Alpine Fjord & Calving',
@@ -719,7 +793,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'karst-towers-v1': {
     label: 'Karst Falls & Echoes',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['water-acoustics', 'cave-drip', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'canyon-rift-v1': {
     label: 'Canyon Rift Reverb',
@@ -759,7 +833,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'glacial-lagoons-v1': {
     label: 'Glacial Lagoon & Icebergs',
-    layers: ['alpine-glacier', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
+    layers: ['alpine-glacier', 'aurora-choir', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
   },
   'sea-stacks-v1': {
     label: 'Sea-Stack Headland Surf',
@@ -767,11 +841,11 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'limestone-cenotes-v1': {
     label: 'Turquoise Cenote Karst',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['water-acoustics', 'cave-drip', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'mangrove-deltas-v1': {
     label: 'Tidal Mangrove Deltas',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['tidal-estuary', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'obsidian-steppes-v1': {
     label: 'Obsidian Basalt Steppes',
@@ -779,7 +853,15 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'bioluminescent-fjords-v1': {
     label: 'Bioluminescent Fjord Surf',
-    layers: ['alpine-glacier', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: [
+      'alpine-glacier',
+      'aurora-choir',
+      'water-acoustics',
+      'biome-bed',
+      'weather',
+      'fauna',
+      'beacons',
+    ],
   },
   'redwood-calderas-v1': {
     label: 'Redwood Caldera Canopy',
@@ -841,7 +923,8 @@ export function resolveSoundMixerGeneratorSoundscape(
   }
   if (status.inOptionBWindow) {
     const windowLayers = layers.filter(
-      (l) => l === 'cylinder-resonance' || l === 'weather' || l === 'beacons',
+      (l) =>
+        l === 'cylinder-resonance' || l === 'aurora-choir' || l === 'weather' || l === 'beacons',
     );
     return {
       generatorId,

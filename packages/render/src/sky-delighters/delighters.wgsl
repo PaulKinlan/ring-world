@@ -15,6 +15,19 @@ const QUAD_KIND_SISTER: u32 = 0u;
 const QUAD_KIND_METEOR: u32 = 1u;
 const QUAD_KIND_STORM: u32 = 2u;
 const QUAD_KIND_CORONA: u32 = 3u;
+const SKY_DELIGHTERS_HDR_CAP: f32 = 6.0;
+
+// Hue-preserving finite HDR radiance cap blocking NaN / +Inf fireflies into rgba16float Bloom/ACES
+// while staying bit-identical on physical [0, SKY_DELIGHTERS_HDR_CAP] celestial radiance.
+fn clampDelighterHdr(rawRgb: vec3<f32>) -> vec3<f32> {
+  let clean = clamp(rawRgb, vec3<f32>(0.0), vec3<f32>(65000.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (!(peak <= 65000.0)) {
+    return vec3<f32>(0.0);
+  }
+  let scale = select(1.0, SKY_DELIGHTERS_HDR_CAP / max(peak, 1e-6), peak > SKY_DELIGHTERS_HDR_CAP);
+  return clean * scale;
+}
 
 struct DelighterQuad {
   // xy: ndcMin, zw: ndcMax
@@ -451,14 +464,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let q = u.quads[min(in.quadIdx, 8u)];
   let kind = select(SD_KIND, u32(max(q.d.x + 0.5, 0.0)), SD_KIND >= 4u);
+  var rgb: vec3<f32>;
   if (kind == QUAD_KIND_SISTER) {
-    return vec4<f32>(evalSisterQuad(dir, q, in.flatA, in.flatB, pixAng), 0.0);
+    rgb = evalSisterQuad(dir, q, in.flatA, in.flatB, pixAng);
+  } else if (kind == QUAD_KIND_METEOR) {
+    rgb = evalMeteorQuad(dir, q, in.flatA, in.flatB, pixAng);
+  } else if (kind == QUAD_KIND_STORM) {
+    rgb = evalStormQuad(dir, q, pixAng);
+  } else {
+    rgb = evalCoronaQuad(dir, q, in.flatA, in.flatB, pixAng);
   }
-  if (kind == QUAD_KIND_METEOR) {
-    return vec4<f32>(evalMeteorQuad(dir, q, in.flatA, in.flatB, pixAng), 0.0);
-  }
-  if (kind == QUAD_KIND_STORM) {
-    return vec4<f32>(evalStormQuad(dir, q, pixAng), 0.0);
-  }
-  return vec4<f32>(evalCoronaQuad(dir, q, in.flatA, in.flatB, pixAng), 0.0);
+  return vec4<f32>(clampDelighterHdr(rgb), 0.0);
 }

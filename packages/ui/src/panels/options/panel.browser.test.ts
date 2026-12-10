@@ -1,0 +1,163 @@
+import { describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
+import { mountUi } from '../../mount.ts';
+import { fakeApi } from '../../testing.ts';
+import { OPTIONS_OPEN_EVENT, OPTIONS_STORAGE_KEY, OPTIONS_STYLE_ID } from './public.ts';
+
+function fakeStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem(k: string) {
+      return map.get(k) ?? null;
+    },
+    setItem(k: string, v: string) {
+      map.set(k, v);
+    },
+    map,
+  };
+}
+
+describe('options panel browser integration', () => {
+  it('renders bare-/ Options pill with 0 px overlap at 1440x900, wires live quality/audio/controls/launchers, and cleans up on destroy', async () => {
+    await page.viewport(1440, 900);
+    const root = document.createElement('div');
+    document.body.append(root);
+    const storage = fakeStorage();
+    const qualityCalls: string[] = [];
+    const modeCalls: string[] = [];
+    const reducedCalls: boolean[] = [];
+    const navigated: string[] = [];
+    const audioCalls: string[] = [];
+
+    (window as unknown as Record<string, unknown>).__arcwardAudioDirector = {
+      muted: false,
+      setMuted(m: boolean) {
+        audioCalls.push(`muted:${m}`);
+      },
+      director: {
+        setMasterVolume(v: number) {
+          audioCalls.push(`master:${v.toFixed(2)}`);
+        },
+        setCategoryGain(cat: string, v: number) {
+          audioCalls.push(`cat:${cat}=${v.toFixed(2)}`);
+        },
+        setMono(m: boolean) {
+          audioCalls.push(`mono:${m}`);
+        },
+      },
+    };
+
+    const ui = mountUi(
+      root,
+      fakeApi({
+        dev: false,
+        storage,
+        setMode(m) {
+          modeCalls.push(m);
+        },
+        getQualityInfo() {
+          return { quality: 'high', width: 1440, height: 900, dpr: 1 };
+        },
+        setQuality(q) {
+          qualityCalls.push(q);
+        },
+        setCraftReducedMotion(on) {
+          reducedCalls.push(on);
+        },
+        navigate(path) {
+          navigated.push(path);
+        },
+      }),
+    );
+    ui.flush();
+
+    const trigger = root.querySelector<HTMLButtonElement>('button.aw-opt-trigger');
+    const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
+    const sharePanel = root.querySelector<HTMLElement>('.aw-p-share');
+    expect(trigger).toBeTruthy();
+    expect(dialog).toBeTruthy();
+    expect(sharePanel).toBeTruthy();
+    if (!trigger || !dialog || !sharePanel) return;
+    expect(dialog.hidden).toBe(true);
+
+    // Zero overlap against Share and Help panels at 1440x900.
+    const helpTrigger = root.querySelector<HTMLButtonElement>('button.aw-help-trigger');
+    const tr = trigger.getBoundingClientRect();
+    const sr = sharePanel.getBoundingClientRect();
+    expect(tr.width).toBeGreaterThanOrEqual(32);
+    expect(tr.height).toBeGreaterThanOrEqual(32);
+    expect(tr.top).toBeGreaterThanOrEqual(sr.bottom - 0.5);
+    if (helpTrigger) {
+      const hr = helpTrigger.getBoundingClientRect();
+      expect(tr.top).toBeGreaterThanOrEqual(hr.bottom - 0.5);
+    }
+
+    // Open via click, toggle quality/reduced-motion/mute/mode, and persist.
+    trigger.click();
+    expect(dialog.open).toBe(true);
+    expect(dialog.hidden).toBe(false);
+
+    dialog.querySelector<HTMLButtonElement>('[data-opt-quality="low"]')?.click();
+    dialog.querySelector<HTMLButtonElement>('[data-opt-toggle="reducedMotion"]')?.click();
+    dialog.querySelector<HTMLButtonElement>('[data-opt-toggle="audioMuted"]')?.click();
+    dialog.querySelector<HTMLButtonElement>('[data-opt-mode="fly"]')?.click();
+
+    expect(qualityCalls).toContain('low');
+    expect(reducedCalls).toContain(true);
+    expect(audioCalls).toContain('muted:true');
+    expect(modeCalls).toContain('fly');
+    expect(storage.map.has(OPTIONS_STORAGE_KEY)).toBe(true);
+
+    // Quick launcher for Help dispatches arcward:open-help and opens the live Help dialog cleanly.
+    let helpOpened = false;
+    const onHelp = () => {
+      helpOpened = true;
+    };
+    document.addEventListener('arcward:open-help', onHelp);
+    dialog.querySelector<HTMLButtonElement>('[data-opt-launch="help"]')?.click();
+    expect(helpOpened).toBe(true);
+    expect(dialog.open).toBe(false);
+    document.removeEventListener('arcward:open-help', onHelp);
+    const helpDialog = root.querySelector<HTMLDialogElement>('dialog.aw-help-dialog');
+    if (helpDialog?.open) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(helpDialog.open).toBe(false);
+    }
+
+    // Quick launcher matches live bare-launchers [data-aw-launcher="<flag>"] in-page (zero reload),
+    // and falls back to api.navigate when no in-page launcher exists.
+    const liveDigBtn = document.createElement('button');
+    liveDigBtn.type = 'button';
+    liveDigBtn.setAttribute('data-aw-launcher', 'digging');
+    let liveDigClicks = 0;
+    liveDigBtn.addEventListener('click', () => {
+      liveDigClicks += 1;
+    });
+    document.body.append(liveDigBtn);
+
+    document.dispatchEvent(new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true } }));
+    expect(dialog.open).toBe(true);
+    dialog.querySelector<HTMLButtonElement>('[data-opt-launch="dig"]')?.click();
+    expect(liveDigClicks).toBe(1);
+    expect(navigated.length).toBe(0);
+    liveDigBtn.remove();
+
+    document.dispatchEvent(new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true } }));
+    expect(dialog.open).toBe(true);
+    dialog.querySelector<HTMLButtonElement>('[data-opt-launch="craft"]')?.click();
+    expect(navigated.some((p) => p.includes('flags=craft'))).toBe(true);
+
+    // Escape closes when open.
+    document.dispatchEvent(new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true } }));
+    expect(dialog.open).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(dialog.open).toBe(false);
+    expect(dialog.hidden).toBe(true);
+
+    // Clean destroy removes ref-counted stylesheet cleanly.
+    ui.destroy();
+    root.remove();
+    delete (window as unknown as Record<string, unknown>).__arcwardAudioDirector;
+    expect(document.getElementById(OPTIONS_STYLE_ID)).toBeNull();
+  });
+});

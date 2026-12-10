@@ -28,6 +28,7 @@ const NON_ENGINE_DIRS = new Set([
   'shelter-hearth',
   'soaring-wind',
   'storm-audio',
+  'tidal-estuary',
   'traversal-audio',
   'unified-worklet',
   'volcanic-geothermal',

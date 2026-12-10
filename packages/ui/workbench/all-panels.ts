@@ -69,6 +69,7 @@ export const M1_PANEL_IDS = [
   'help',
   'mobile-menu',
   'mode',
+  'options',
   'perf-hud',
   'reticle',
   'ring-picker',

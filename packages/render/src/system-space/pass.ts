@@ -65,6 +65,20 @@ const SPEC_KEY_DEPTH_BASE = 47; // hasDepth | hasShadows | hasBreaches | hasGate
 const SPEC_SLOT_COUNT = 128; // +64 bit for SS_IS_ONEILL (O'Neill Option A/B exterior)
 const BEACON_SLOT_COUNT = 4;
 
+// Numeric WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
+}
+
 export class SystemSpacePass implements RenderPass {
   readonly name = 'system-space';
   readonly order = SYSTEM_SPACE_PASS_ORDER;
@@ -145,7 +159,7 @@ export class SystemSpacePass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
         ],
@@ -198,7 +212,7 @@ export class SystemSpacePass implements RenderPass {
       uniformBuffer = device.createBuffer({
         label: 'system-space-uniforms',
         size: SYSTEM_SPACE_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       const bindGroup = device.createBindGroup({
@@ -221,9 +235,7 @@ export class SystemSpacePass implements RenderPass {
       this.#bindGroup = bindGroup;
       this.stats.lastBindGroupRebuilds++;
     } catch (err) {
-      try {
-        uniformBuffer?.destroy();
-      } catch {}
+      safeDestroy(uniformBuffer);
       throw err;
     }
   }
@@ -258,10 +270,20 @@ export class SystemSpacePass implements RenderPass {
     }
 
     if (
+      !ctx?.view ||
       !Number.isFinite(ctx.width) ||
       !Number.isFinite(ctx.height) ||
       ctx.width < 1 ||
       ctx.height < 1
+    ) {
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    const shared = hifi.sharedColorPass?.encoder ? hifi.sharedColorPass : undefined;
+    if (
+      !shared &&
+      (!ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function' || !ctx.colorView)
     ) {
       return;
     }
@@ -289,8 +311,6 @@ export class SystemSpacePass implements RenderPass {
       SYSTEM_SPACE_UNIFORM_BYTES,
     );
 
-    const hifi = ctx as HifiFrameContext;
-    const shared = hifi.sharedColorPass;
     const hasDepth = Boolean(shared?.hasDepth);
     const d = this.#uniformData;
     const opaqueAlpha = (d[3] ?? 0) >= 0.9999;
@@ -654,9 +674,7 @@ export class SystemSpacePass implements RenderPass {
     this.#destroyed = true;
     this.#usingF16 = false;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-    try {
-      this.#uniformBuffer?.destroy();
-    } catch {}
+    safeDestroy(this.#uniformBuffer);
     this.#uniformBuffer = null;
     this.#bindGroup = null;
     this.#shaderModule = null;

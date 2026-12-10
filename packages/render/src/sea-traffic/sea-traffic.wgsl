@@ -12,9 +12,22 @@
 
 struct SeaTrafficParams {
   // x: animTimeS (wrapped), y: motionScale (0 when reducedMotion, 1 otherwise),
-  // z: drawDistanceM, w: reserved
+  // z: drawDistanceM, w: hdrCap (hue-preserving linear radiance cap)
   config: vec4<f32>,
 };
+
+const ST_HDR_CAP: f32 = 2.6;
+
+fn clampSeaTrafficHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(ST_HDR_CAP, capIn, capIn == capIn && capIn > 0.0);
+  let r = select(0.0, rgb.x, rgb.x == rgb.x && rgb.x > 0.0);
+  let g = select(0.0, rgb.y, rgb.y == rgb.y && rgb.y > 0.0);
+  let b = select(0.0, rgb.z, rgb.z == rgb.z && rgb.z > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = select(1.0, cap / peak, peak > cap);
+  return clean * scale;
+}
 
 struct SeaVesselInstance {
   // xyz: camera-relative tangent ds, du, waterLevelH (m); w: vessel scaleM
@@ -161,10 +174,18 @@ fn vsSeaVessel(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let duskWeight = 1.0 - smoothstep(0.08, 0.48, sunVis);
   let lanternGlow = select(0.0, mix(0.18, 1.95, duskWeight) * distFade, matCode > 0.85);
 
+  let safeNorm = clamp(worldNormal, vec3<f32>(-1.0), vec3<f32>(1.0));
+  let safeAlbedo = clamp(albedo, vec3<f32>(0.0), vec3<f32>(64.0));
+  let safeMat = clamp(matCode, 0.0, 1.0);
+  let safeAux = clamp(auxMask, 0.0, 1.0);
+  let safeLantern = clamp(lanternGlow, 0.0, 64.0);
+  let safeSpeed = clamp(speedNorm, 0.0, 1.0);
+  let safeSeed = clamp(seedPhase, 0.0, 1.0);
+
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.normMat = stvec4(stvec3(worldNormal), stf16(matCode));
-  out.albedoFade = stvec4(stvec3(albedo), stf16(distFade));
-  out.auxGlow = stvec4(stf16(auxMask), stf16(lanternGlow), stf16(speedNorm), stf16(seedPhase));
+  out.normMat = stvec4(stvec3(safeNorm), stf16(safeMat));
+  out.albedoFade = stvec4(stvec3(safeAlbedo), stf16(distFade));
+  out.auxGlow = stvec4(stf16(safeAux), stf16(safeLantern), stf16(safeSpeed), stf16(safeSeed));
   out.camRelPos = camRelPos;
   return out;
 }
@@ -218,5 +239,5 @@ fn fsSeaVessel(in: VOut) -> @location(0) vec4<f32> {
 
   let emissive = select(vec3<f32>(0.0), vec3<f32>(1.0, 0.68, 0.24) * lanternGlow, lanternGlow > 0.01);
   let color = albedo * hemi + direct + emissive;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  return vec4<f32>(clampSeaTrafficHdr(color, stParams.config.w), 1.0);
 }

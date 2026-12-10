@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AUDIO_MUTE_CHANGE_EVENT,
+  AUDIO_MUTE_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
+  AUDIO_SOUNDSCAPE_STATE_EVENT,
   CAPTION_BUILDING_ENCLOSURE_EVENT,
   CAPTION_CRAFT_ENVELOPE_EVENT,
   CAPTION_GEAR_BEACON_EVENT,
@@ -12,8 +16,10 @@ import {
   evaluateCrossFeatureCaption,
   MAX_CAPTIONS,
   pruneCaptions,
+  readStoredAudioMuted,
   resetCrossFeatureCaptionTracker,
   upsertCaption,
+  writeStoredAudioMuted,
 } from './captions.ts';
 import { AUDIO_CAPTIONS_CSS } from './panel.ts';
 
@@ -220,6 +226,39 @@ describe('audio-captions state and direction formatting', () => {
     expect(AUDIO_CAPTIONS_CSS).toContain('background: ButtonFace;');
     expect(AUDIO_CAPTIONS_CSS).toContain('color: ButtonText;');
     expect(AUDIO_CAPTIONS_CSS).toContain('.aw-cap-toggle:focus-visible');
+    expect(AUDIO_CAPTIONS_CSS).toContain('.aw-cap-mute:focus-visible');
+    expect(AUDIO_CAPTIONS_CSS).toContain('.aw-cap-controls');
     expect(AUDIO_CAPTIONS_CSS).toContain('body.aw-clean .aw-panel.aw-p-audio-captions');
+  });
+
+  it('persists HUD audio mute preference safely and exports state contracts (#10443)', () => {
+    expect(AUDIO_MUTE_STORAGE_KEY).toBe('arcward.audio.muted.v1');
+    expect(AUDIO_MUTE_CHANGE_EVENT).toBe('arcward:audio-mute-change');
+    expect(AUDIO_SOUNDSCAPE_STATE_EVENT).toBe('arcward:audio-soundscape-state');
+    expect(AUDIO_SOUNDSCAPE_ACTIVE_ATTR).toBe('data-arcward-audio-soundscape');
+
+    const map = new Map<string, string>();
+    const store = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    expect(readStoredAudioMuted(store)).toBe(false);
+    expect(writeStoredAudioMuted(true, store)).toBe(true);
+    expect(readStoredAudioMuted(store)).toBe(true);
+    expect(writeStoredAudioMuted(false, store)).toBe(true);
+    expect(readStoredAudioMuted(store)).toBe(false);
+
+    const broken = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('blocked');
+      },
+    };
+    expect(readStoredAudioMuted(broken)).toBe(false);
+    expect(writeStoredAudioMuted(true, broken)).toBe(false);
   });
 });
