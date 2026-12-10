@@ -4,6 +4,14 @@ export { generateCultureGlyphs } from './glyphs.ts';
 export { generateRingHistory } from './history.ts';
 export { decodeInscription, generateSiteInscription } from './inscriptions.ts';
 export {
+  type GroundedLoreSite,
+  groundLoreSitePos,
+  isLorePosInOneillOptionBWindow,
+  LORE_ONEILL_SEAM_MARGIN_PHASE,
+  resolveLoreOptionBBandPairs,
+  snapLoreAbsSToOneillLandStrip,
+} from './option-b.ts';
+export {
   type AffectedRingSystem,
   BUILDER_STYLE_FAMILIES,
   type BuilderGlyph,
