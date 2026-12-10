@@ -31,12 +31,18 @@ export interface EarnedMomentTracker {
   lastBeaconMs: number;
   /** Last timestamp when a transit relay repair sting fired (`-Infinity` if never). */
   lastRelayMs: number;
+  /** Last timestamp when a rare M5 builder-alloy excavation strike sting fired (`-Infinity` if never). */
+  lastAlloyStrikeMs: number;
   /** Station IDs whose transit relay repair sting already fired on the current ring. */
   readonly repairedStations: Set<string>;
   /** Whether `'arch-reveal'` has already fired on the current ring. */
   archRevealed: boolean;
   /** Whether the first warm M5 shelter hearth arrival sting has fired on the current ring. */
   shelterHearthEarned: boolean;
+  /** Whether the first M3 deep cavern / Builders' undercroft descent sting has fired on the current ring. */
+  deepCavernEarned: boolean;
+  /** Whether the M6 Builders' Gate orbital approach sting has fired on the current ring. */
+  systemGateEarned: boolean;
 }
 
 export const NIGHT_DAYLIGHT_MAX = 0.2;
@@ -53,6 +59,11 @@ export const BEACON_STING_COOLDOWN_MS = 4_000;
 export const RELAY_STING_COOLDOWN_MS = 4_000;
 export const SHELTER_WARMTH_MIN_ENCLOSURE = 0.55;
 export const SHELTER_WARMTH_MIN_HEARTH = 0.45;
+export const ALLOY_STRIKE_COOLDOWN_MS = 8_000;
+export const DEEP_CAVERN_MIN_ENCLOSURE = 0.72;
+export const DEEP_CAVERN_MIN_DEPTH_M = 18;
+export const UNDERCROFT_MIN_ENCLOSURE = 0.45;
+export const SYSTEM_GATE_MIN_APPROACH = 0.65;
 
 export function createEarnedMomentTracker(): EarnedMomentTracker {
   return {
@@ -63,9 +74,12 @@ export function createEarnedMomentTracker(): EarnedMomentTracker {
     lastDiscoveryMs: Number.NEGATIVE_INFINITY,
     lastBeaconMs: Number.NEGATIVE_INFINITY,
     lastRelayMs: Number.NEGATIVE_INFINITY,
+    lastAlloyStrikeMs: Number.NEGATIVE_INFINITY,
     repairedStations: new Set<string>(),
     archRevealed: false,
     shelterHearthEarned: false,
+    deepCavernEarned: false,
+    systemGateEarned: false,
   };
 }
 
@@ -221,5 +235,75 @@ export function claimShelterWarmthMoment(
   const warmth = Number.isFinite(hearthWarmth) ? hearthWarmth : 0;
   if (enc < SHELTER_WARMTH_MIN_ENCLOSURE || warmth < SHELTER_WARMTH_MIN_HEARTH) return false;
   tracker.shelterHearthEarned = true;
+  return true;
+}
+
+/**
+ * Guards rare M5 builder-alloy excavation strike (`arcward:dig-salvage-yield`) `'discovery'`
+ * stings with an 8 s cooldown and backward-clock rebase.
+ */
+export function claimBuilderAlloyDiscoveryMoment(
+  tracker: EarnedMomentTracker,
+  stratum: string | null | undefined,
+  builderAlloyYield: number,
+  nowMs: number,
+): boolean {
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  const token = typeof stratum === 'string' ? stratum.trim().toLowerCase() : '';
+  const hasAlloy =
+    token === 'builder-alloy' ||
+    token === 'builderalloy' ||
+    (Number.isFinite(builderAlloyYield) && builderAlloyYield > 0);
+  if (!hasAlloy) return false;
+  const now = Number.isFinite(nowMs) ? (nowMs === 0 ? 0 : nowMs) : 0;
+  if (Number.isFinite(tracker.lastAlloyStrikeMs) && now < tracker.lastAlloyStrikeMs) {
+    tracker.lastAlloyStrikeMs = now - ALLOY_STRIKE_COOLDOWN_MS;
+  }
+  if (now - tracker.lastAlloyStrikeMs < ALLOY_STRIKE_COOLDOWN_MS) return false;
+  tracker.lastAlloyStrikeMs = now;
+  return true;
+}
+
+/**
+ * Claims the once-per-ring M3 deep subterranean cavern / Builders' undercroft descent sting
+ * (`arcward:underground-cave-acoustics` / `arcward:caves-hud`).
+ */
+export function claimDeepCavernMoment(
+  tracker: EarnedMomentTracker,
+  enclosure: number,
+  depthBelowM: number,
+  caveKind?: string | null,
+): boolean {
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  if (tracker.deepCavernEarned) return false;
+  const enc = Number.isFinite(enclosure) ? enclosure : 0;
+  const depth = Number.isFinite(depthBelowM) ? depthBelowM : 0;
+  const isUndercroft = caveKind === 'undercroft' && enc >= UNDERCROFT_MIN_ENCLOSURE;
+  const isDeepCave = enc >= DEEP_CAVERN_MIN_ENCLOSURE && depth >= DEEP_CAVERN_MIN_DEPTH_M;
+  if (!isUndercroft && !isDeepCave) return false;
+  tracker.deepCavernEarned = true;
+  return true;
+}
+
+/**
+ * Claims the once-per-ring M6 Builders' Gate orbital approach grand chord
+ * (`arcward:system-space-render` matching live `SystemSpaceRenderSnapshot`).
+ */
+export function claimSystemSpaceGateMoment(
+  tracker: EarnedMomentTracker,
+  active: boolean,
+  plumeClimbPhase: string | null | undefined,
+  gateApproach01: number,
+  orbitalHandoffReady: boolean,
+): boolean {
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  if (!active || tracker.systemGateEarned) return false;
+  const approach = Number.isFinite(gateApproach01) ? gateApproach01 : 0;
+  const reachedGate =
+    plumeClimbPhase === 'gate-approach' ||
+    approach >= SYSTEM_GATE_MIN_APPROACH ||
+    orbitalHandoffReady === true;
+  if (!reachedGate) return false;
+  tracker.systemGateEarned = true;
   return true;
 }
