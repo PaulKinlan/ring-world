@@ -9,13 +9,35 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export { computeSlabThicknessM } from '../audio/slab.ts';
 
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown errors so remaining cleanup always runs.
+  }
+}
+
+function safeObsError(err: unknown, where: string): void {
+  try {
+    obs.error(err, { where });
+  } catch {
+    // Telemetry errors must never break flag teardown.
+  }
+}
+
 const flag: FeatureFlag = {
   name: 'audio-ambience',
   task: 'audio-ambience',
   turnsOn:
     'procedural AudioWorklet wind, thin-air attenuation, submersion muffling, and shoreline water ambience',
   apply(app: App) {
-    if (typeof window === 'undefined' || typeof AudioContext === 'undefined') return undefined;
+    if (
+      typeof window === 'undefined' ||
+      typeof (globalThis as { AudioContext?: unknown }).AudioContext !== 'function'
+    ) {
+      return undefined;
+    }
 
     let stopped = false;
     let teardown: (() => void) | undefined;
@@ -27,8 +49,8 @@ const flag: FeatureFlag = {
         teardown = attachAudioAmbience(app, gesture);
       })
       .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { where: 'flag.audio-ambience' });
-        gesture.dispose();
+        if (!stopped) safeObsError(err, 'flag.audio-ambience');
+        safeCall(() => gesture.dispose());
       });
 
     return () => {
@@ -36,8 +58,8 @@ const flag: FeatureFlag = {
       stopped = true;
       const run = teardown;
       teardown = undefined;
-      run?.();
-      gesture.dispose();
+      safeCall(run);
+      safeCall(() => gesture.dispose());
     };
   },
 };

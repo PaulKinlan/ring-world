@@ -9,6 +9,14 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 /** Canonical query flag matching `AUDIO_DIRECTOR_FLAG` in `@arcward/audio`. */
 export const AUDIO_DIRECTOR_FLAG = 'audio-director';
 
+function safeObsError(err: unknown, source: string): void {
+  try {
+    obs.error(err, { source });
+  } catch {
+    // Telemetry errors must never break flag teardown.
+  }
+}
+
 const flag: FeatureFlag = {
   name: AUDIO_DIRECTOR_FLAG,
   task: 'feat-web-audio-director',
@@ -27,14 +35,26 @@ const flag: FeatureFlag = {
     const removeEarlyListeners = () => {
       try {
         win?.removeEventListener('pointerdown', onEarlyGesture);
+      } catch {
+        // Ignore teardown errors on synthetic window hosts.
+      }
+      try {
         win?.removeEventListener('keydown', onEarlyGesture);
       } catch {
         // Ignore teardown errors on synthetic window hosts.
       }
     };
 
-    win?.addEventListener('pointerdown', onEarlyGesture, { passive: true });
-    win?.addEventListener('keydown', onEarlyGesture, { passive: true });
+    try {
+      win?.addEventListener('pointerdown', onEarlyGesture, { passive: true });
+    } catch {
+      // Ignore synthetic window host listener errors.
+    }
+    try {
+      win?.addEventListener('keydown', onEarlyGesture, { passive: true });
+    } catch {
+      // Ignore synthetic window host listener errors.
+    }
 
     void import('../audio-director/boot.ts')
       .then(({ attachAudioDirector }) => {
@@ -46,14 +66,20 @@ const flag: FeatureFlag = {
       })
       .catch((err: unknown) => {
         removeEarlyListeners();
-        if (!stopped) obs.error(err, { source: 'audio-director-flag' });
+        if (!stopped) safeObsError(err, 'audio-director-flag');
       });
 
     return () => {
+      if (stopped) return;
       stopped = true;
       removeEarlyListeners();
-      ctrl?.stop();
+      const active = ctrl;
       ctrl = null;
+      try {
+        active?.stop();
+      } catch {
+        // Isolate teardown errors.
+      }
     };
   },
 };
