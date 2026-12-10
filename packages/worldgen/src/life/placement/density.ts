@@ -38,6 +38,12 @@ import {
   type LifePass2Kernel,
   MAX_LIFE_HABITAT_BATCH,
 } from '../wasm/runtime.ts';
+import {
+  type GeneratorCanopyProfile,
+  getGeneratorCanopyProfile,
+  isOptionBPhaseInWindow,
+  resolvePlantOptionBBandPairs,
+} from './profiles.ts';
 import type { PlacementNoiseKernel } from './wasm/runtime.ts';
 
 /**
@@ -293,6 +299,22 @@ function materialCoverFactor(ctx: RingContext, matId: MaterialId): number {
   return 0.5;
 }
 
+/** Generator-profiled material suitability multiplier (`null` profile = bit-exact `ring-v1`). */
+function materialCoverFactorFor(
+  ctx: RingContext,
+  matId: MaterialId,
+  profile: GeneratorCanopyProfile | null,
+): number {
+  if (profile === null) return materialCoverFactor(ctx, matId);
+  const ids = ctx.materialIds;
+  if (matId === ids.water || matId === ids.foundation) return 0;
+  if (matId === ids.grass) return clamp(1.0 * profile.materialScale.grass, 0, 1);
+  if (matId === ids.sand) return clamp(0.45 * profile.materialScale.sand, 0, 1);
+  if (matId === ids.rock) return clamp(0.25 * profile.materialScale.rock, 0, 1);
+  if (matId === ids.snow) return clamp(0.15 * profile.materialScale.snow, 0, 1);
+  return 0.5;
+}
+
 export interface CompiledPlantSpecies {
   readonly index: number;
   readonly isTree: boolean;
@@ -325,6 +347,10 @@ export interface PlantContext {
   readonly clumpOctaves: Octaves;
   readonly placeSeed: number;
   readonly conditionScale: number;
+  /** Active O'Neill Option B land/window pair count (`0` for open rings & Option A cylinders). */
+  readonly optionBBandPairs: number;
+  /** Tailored non-`'ring-v1'` botanical canopy profile (`null` for bit-exact `'ring-v1'`). */
+  readonly generatorProfile: GeneratorCanopyProfile | null;
   readonly provinceCoverFactor: Float64Array;
   readonly species: readonly CompiledPlantSpecies[];
   readonly treeIndices: readonly number[];
@@ -367,11 +393,16 @@ export function getPlantContext(ctx: RingContext): PlantContext {
           ? 0.78
           : 0.45;
 
+  const optionBBandPairs = resolvePlantOptionBBandPairs(ctx.spec);
+  const generatorProfile = getGeneratorCanopyProfile(ctx.spec.generator);
+
   const provinceCoverFactor = new Float64Array(ctx.provinceStyles.length);
   for (let i = 0; i < ctx.provinceStyles.length; i++) {
     const style = ctx.provinceStyles[i] as ProvinceStyleEntry;
     const base = PROVINCE_COVER_BASE[style.data.id] ?? 0.75;
-    provinceCoverFactor[i] = clamp(base * conditionScale, 0, 1);
+    provinceCoverFactor[i] = generatorProfile
+      ? clamp(base * conditionScale * generatorProfile.canopyCoverScale, 0, 1)
+      : clamp(base * conditionScale, 0, 1);
   }
 
   const keyToId = new Map<string, MaterialId>();
@@ -394,7 +425,7 @@ export function getPlantContext(ctx: RingContext): PlantContext {
       const id = keyToId.get(key);
       if (id !== undefined) {
         allowedMat[id] = 1;
-        const c = materialCoverFactor(ctx, id);
+        const c = materialCoverFactorFor(ctx, id, generatorProfile);
         if (c > maxMatCover) maxMatCover = c;
       }
     }
@@ -407,7 +438,10 @@ export function getPlantContext(ctx: RingContext): PlantContext {
       }
     }
 
-    const densityPerM2 = sp.densityPerHa * 1e-4;
+    const spProfileWeight = generatorProfile ? (generatorProfile.speciesWeights[sp.id] ?? 1) : 1;
+    const densityPerM2 = generatorProfile
+      ? sp.densityPerHa * 1e-4 * spProfileWeight
+      : sp.densityPerHa * 1e-4;
     const slopeMaxRise = Math.max(0, dtan(clamp(sp.slopeMaxDeg, 0, 89) * DEG_TO_RAD) - 1e-12);
     const altMinM = sp.altitudeM[0];
     const altMaxM = sp.altitudeM[1];
@@ -452,6 +486,8 @@ export function getPlantContext(ctx: RingContext): PlantContext {
     clumpOctaves,
     placeSeed,
     conditionScale,
+    optionBBandPairs,
+    generatorProfile,
     provinceCoverFactor,
     species: compiled,
     treeIndices,
@@ -546,20 +582,27 @@ function evalTerrainFactors(
   const dhdu = (heightAt(ctx, nTs0, nS, u + 1) - heightAt(ctx, nTs0, nS, u - 1)) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
 
+  const profile = pctx.generatorProfile;
   const matId = customGen
     ? customGen.materialAt(ctx, nTs0, nS, u, h)
     : classifyMaterial(ctx, h, slope, uAbs, surfaceM);
-  const matFactor = materialCoverFactor(ctx, matId);
+  const matFactor = materialCoverFactorFor(ctx, matId, profile);
   if (matFactor <= 0) return 0;
 
-  const slopeFactor = 1 - smoothstep(0.45, 1.15, slope);
+  const slopeFactor = profile
+    ? 1 - smoothstep(profile.slopeFadeStart, profile.slopeFadeEnd, slope)
+    : 1 - smoothstep(0.45, 1.15, slope);
   if (slopeFactor <= 0) return 0;
 
-  const altFactor = 1 - smoothstep(1400, 2100, h);
+  const altFactor = profile
+    ? 1 - smoothstep(profile.altFadeStartM, profile.altFadeEndM, h)
+    : 1 - smoothstep(1400, 2100, h);
   if (altFactor <= 0) return 0;
 
   // Soft shoreline factor (still permits littoral species right near sea level > 0 m).
-  const shoreFactor = 0.55 + 0.45 * smoothstep(0, 6, h);
+  const shoreFactor = profile
+    ? profile.shoreMinFactor + (1 - profile.shoreMinFactor) * smoothstep(0, profile.shoreBlendM, h)
+    : 0.55 + 0.45 * smoothstep(0, 6, h);
 
   const provCover = evalProvinceCover(pctx, blend);
   if (provCover <= 0) return 0;
@@ -603,6 +646,9 @@ export function plantCover(ctx: RingContext, ts0: number, s: number, u: number):
   const tilePosS = nTs0 + nS * INV_TILE_BASE;
   let sNorm = tilePosS * ctx.invTilesAround0;
   if (sNorm >= 1) sNorm = 0;
+  if (pctx.optionBBandPairs > 0 && isOptionBPhaseInWindow(sNorm, pctx.optionBBandPairs)) {
+    return 0;
+  }
 
   sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
   return evalTerrainFactors(ctx, pctx, nTs0, nS, u, uAbs, tilePosS, scratchBlend);
@@ -643,10 +689,17 @@ function evalSpeciesCore(
   }
   if (provWeight <= 0 || provCover <= 0) return 0;
 
-  const matFactor = materialCoverFactor(ctx, matId);
-  const coverSlopeFactor = 1 - smoothstep(0.45, 1.15, slope);
-  const coverAltFactor = 1 - smoothstep(1400, 2100, h);
-  const shoreFactor = 0.55 + 0.45 * smoothstep(0, 6, h);
+  const profile = pctx.generatorProfile;
+  const matFactor = materialCoverFactorFor(ctx, matId, profile);
+  const coverSlopeFactor = profile
+    ? 1 - smoothstep(profile.slopeFadeStart, profile.slopeFadeEnd, slope)
+    : 1 - smoothstep(0.45, 1.15, slope);
+  const coverAltFactor = profile
+    ? 1 - smoothstep(profile.altFadeStartM, profile.altFadeEndM, h)
+    : 1 - smoothstep(1400, 2100, h);
+  const shoreFactor = profile
+    ? profile.shoreMinFactor + (1 - profile.shoreMinFactor) * smoothstep(0, profile.shoreBlendM, h)
+    : 0.55 + 0.45 * smoothstep(0, 6, h);
   const cover = clamp(
     provCover * matFactor * coverSlopeFactor * coverAltFactor * shoreFactor * coverNoiseFactor,
     0,
@@ -664,7 +717,8 @@ function evalSpeciesCore(
   }
 
   // Moisture proxy from elevation above sea level: wet shorelines (+0.9) to dry ridges (-0.85).
-  const wetness = (1 - smoothstep(0, 60, h)) * 0.9 - smoothstep(350, 1400, h) * 0.85;
+  const baseWetness = (1 - smoothstep(0, 60, h)) * 0.9 - smoothstep(350, 1400, h) * 0.85;
+  const wetness = profile ? clamp(baseWetness + profile.moistureBias, -1, 1) : baseWetness;
   const affDiff = wetness - sp.data.waterAffinity;
   const affMatch = clamp(1 - (affDiff < 0 ? -affDiff : affDiff) * 0.5, 0, 1);
   const affinityFactor = 0.65 + 0.55 * affMatch;
@@ -730,6 +784,13 @@ export function speciesDensity(
   normaliseTS(ctx, ts0, s, normBuf);
   const nTs0 = normBuf[0];
   const nS = normBuf[1];
+  const tilePosS = nTs0 + nS * INV_TILE_BASE;
+  let sNorm = tilePosS * ctx.invTilesAround0;
+  if (sNorm >= 1) sNorm = 0;
+  if (pctx.optionBBandPairs > 0 && isOptionBPhaseInWindow(sNorm, pctx.optionBBandPairs)) {
+    return 0;
+  }
+
   const customGen = resolveNonDefaultGenerator(ctx.spec);
   const h = customGen
     ? customGen.heightAt(ctx, nTs0, nS, u)
@@ -742,10 +803,6 @@ export function speciesDensity(
   const dhdu = (heightAt(ctx, nTs0, nS, u + 1) - heightAt(ctx, nTs0, nS, u - 1)) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
   if (slope > sp.slopeMaxRise) return 0;
-
-  const tilePosS = nTs0 + nS * INV_TILE_BASE;
-  let sNorm = tilePosS * ctx.invTilesAround0;
-  if (sNorm >= 1) sNorm = 0;
 
   sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
   const coverNoiseFactor = evalCoverNoiseFactor(pctx, tilePosS, u);
@@ -1887,6 +1944,7 @@ export function ensureLifePass2RingParams(ctx: RingContext, pass2Kernel: LifePas
 function evalCustomGeneratorTerrainProb(
   ctx: RingContext,
   customGen: WorldGenerator,
+  profile: GeneratorCanopyProfile | null,
   sp: CompiledPlantSpecies,
   nTs0: number,
   nS: number,
@@ -1902,12 +1960,18 @@ function evalCustomGeneratorTerrainProb(
   const matId = customGen.materialAt(ctx, nTs0, nS, u, h);
   if (matId === ids.water || matId === ids.foundation || sp.allowedMat[matId] === 0) return -1;
 
-  const matFactor = materialCoverFactor(ctx, matId);
+  const matFactor = materialCoverFactorFor(ctx, matId, profile);
   if (matFactor <= 0) return -1;
 
-  const coverAltFactor = h <= 1400 ? 1 : 1 - smoothstep(1400, 2100, h);
+  const altStartM = profile ? profile.altFadeStartM : 1400;
+  const altEndM = profile ? profile.altFadeEndM : 2100;
+  const coverAltFactor = h <= altStartM ? 1 : 1 - smoothstep(altStartM, altEndM, h);
   if (coverAltFactor <= 0) return -1;
-  const shoreFactor = h >= 6 ? 1 : 0.55 + 0.45 * smoothstep(0, 6, h);
+
+  const shoreMin = profile ? profile.shoreMinFactor : 0.55;
+  const shoreBlend = profile ? profile.shoreBlendM : 6;
+  const shoreFactor =
+    h >= shoreBlend ? 1 : shoreMin + (1 - shoreMin) * smoothstep(0, shoreBlend, h);
 
   let spAltFade = 1;
   if (sp.altEdgeM > 0) {
@@ -1919,9 +1983,10 @@ function evalCustomGeneratorTerrainProb(
         (h > highStart ? 1 - smoothstep(highStart, sp.altMaxM, h) : 1);
     }
   }
-  const wetness =
+  const baseWetness =
     (h < 60 ? (1 - smoothstep(0, 60, h)) * 0.9 : 0) -
     (h > 350 ? smoothstep(350, 1400, h) * 0.85 : 0);
+  const wetness = profile ? clamp(baseWetness + profile.moistureBias, -1, 1) : baseWetness;
   const affDiff = wetness - sp.data.waterAffinity;
   const affMatch = clamp(1 - (affDiff < 0 ? -affDiff : affDiff) * 0.5, 0, 1);
   const affinityFactor = 0.65 + 0.55 * affMatch;
@@ -1957,7 +2022,9 @@ function evalCustomGeneratorTerrainProb(
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
   if (slope > sp.slopeMaxRise) return -1;
 
-  const coverSlopeFactor = slope <= 0.45 ? 1 : 1 - smoothstep(0.45, 1.15, slope);
+  const slopeStart = profile ? profile.slopeFadeStart : 0.45;
+  const slopeEnd = profile ? profile.slopeFadeEnd : 1.15;
+  const coverSlopeFactor = slope <= slopeStart ? 1 : 1 - smoothstep(slopeStart, slopeEnd, slope);
   const cover = clamp(baseCovAfterH * matFactor * coverSlopeFactor, 0, 1);
   if (cover <= 0) return -1;
 
@@ -1986,11 +2053,20 @@ export function evalCellTerrainProb(
   carveFast?: TileCarveFast,
   pass2Kernel: LifePass2Kernel | null = null,
 ): number {
+  if (ctx.spec.ends === 'caps') {
+    const optBands = getPlantContext(ctx).optionBBandPairs;
+    if (optBands > 0) {
+      let optSNorm = (nTs0 + nS * INV_TILE_BASE) * ctx.invTilesAround0;
+      if (optSNorm >= 1) optSNorm = 0;
+      if (isOptionBPhaseInWindow(optSNorm, optBands)) return -1;
+    }
+  }
   const customGen = resolveNonDefaultGenerator(ctx.spec);
   if (customGen !== null) {
     return evalCustomGeneratorTerrainProb(
       ctx,
       customGen,
+      getPlantContext(ctx).generatorProfile,
       sp,
       nTs0,
       nS,

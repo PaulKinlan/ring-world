@@ -32,6 +32,7 @@ import {
   type TileProvinceBounds,
   updateTileProvinceBounds,
 } from './density.ts';
+import { isOptionBPhaseInWindow, isPlantTileEntirelyInOptionBWindow } from './profiles.ts';
 import { getPlacementNoiseKernel } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -297,6 +298,22 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
 
   const pctx = getPlantContext(ctx);
   const baseTs0 = wrappedTs * (PLANT_TILE_EDGE_M / TILE_BASE_M);
+  const optionBBandPairs = pctx.optionBBandPairs;
+  if (
+    optionBBandPairs > 0 &&
+    isPlantTileEntirelyInOptionBWindow(
+      baseTs0 * ctx.invTilesAround0,
+      (PLANT_TILE_EDGE_M / TILE_BASE_M) * ctx.invTilesAround0,
+      optionBBandPairs,
+    )
+  ) {
+    return {
+      key: canonicalKey,
+      ringKey: ctx.ringKey,
+      count: 0,
+      instances: new Float32Array(0),
+    };
+  }
   const baseCellS = wrappedTs * PLANT_CELLS_PER_TILE;
   const baseCellU = key.tu * PLANT_CELLS_PER_TILE;
   const invHalfW = ctx.invHalfWidthM;
@@ -601,6 +618,11 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
       const ds = candDs[idx] as number;
       const du = candDu[idx] as number;
       if (pass2.isBlockedInCell(cellIdx, ds, du) !== 0) continue;
+      if (optionBBandPairs > 0) {
+        let sNormCand = (baseTs0 + ds / TILE_BASE_M) * ctx.invTilesAround0;
+        if (sNormCand >= 1) sNormCand = 0;
+        if (isOptionBPhaseInWindow(sNormCand, optionBBandPairs)) continue;
+      }
 
       const sp = pctx.species[candSpecies[idx] as number] as CompiledPlantSpecies;
       const h = evalCellTerrainProb(
@@ -648,7 +670,13 @@ export function placePlants(ctx: RingContext, key: TileKey): PlantTile {
   for (let k = 0; k < preCount; k++) {
     if (acceptedCount >= PLANT_TILE_CAP) break;
     const idx = orderIdx[k] as number;
-    if (isBlockedInCell(idx, candDs[idx] as number, candDu[idx] as number)) continue;
+    const dsCand = candDs[idx] as number;
+    if (isBlockedInCell(idx, dsCand, candDu[idx] as number)) continue;
+    if (optionBBandPairs > 0) {
+      let sNormCand = (baseTs0 + dsCand / TILE_BASE_M) * ctx.invTilesAround0;
+      if (sNormCand >= 1) sNormCand = 0;
+      if (isOptionBPhaseInWindow(sNormCand, optionBBandPairs)) continue;
+    }
 
     const sp = pctx.species[candSpecies[idx] as number] as CompiledPlantSpecies;
     const h = evalCellTerrainProb(
