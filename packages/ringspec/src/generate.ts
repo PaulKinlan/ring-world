@@ -74,6 +74,20 @@ export interface RingSpecOptions {
   readonly classAtmosphere?: boolean;
 }
 
+const MAX_GENERATOR_ID_LENGTH = 64;
+
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 function tintStarColor(base: Rgb, tint: Rgb | undefined): Rgb {
   if (!tint) return [base[0], base[1], base[2]];
   const r = Number.isFinite(tint[0]) ? Math.max(0, base[0] * tint[0]) : base[0];
@@ -118,7 +132,8 @@ export function quantiseCircumference(
   let n = Number.isFinite(radiusM) ? Math.round(circPerRadN * Math.max(0, radiusM)) : lo;
   if (lo <= hi) n = Math.min(Math.max(n, lo), hi);
   else n = Math.min(Math.max(1, n), maxQuantumN);
-  return Math.max(1, n) * q;
+  const circ = Math.max(1, n) * q;
+  return Number.isFinite(circ) && circ > 0 ? circ : q;
 }
 
 function normaliseBands(raw: number): number {
@@ -211,15 +226,30 @@ export function ringSpecFromSeed(
   if (starClasses.length === 0) throw new Error('no star classes in content');
 
   // Parametric ends, bands, and world generator (#2219). Omitted on open rings for bit-exact goldens.
-  const ends: RingEnds = o.ends === 'caps' ? 'caps' : DEFAULT_RING_ENDS;
+  const ownEnds = ownProp(o, 'ends');
+  const ownBands = ownProp(o, 'bands');
+  const ownGenerator = ownProp(o, 'generator');
+  const ownRingClass = ownProp(o, 'ringClass');
+  const ownRadiusM = ownProp(o, 'radiusM');
+  const ownStarClass = ownProp(o, 'starClass');
+  const ownWidthM = ownProp(o, 'widthM');
+  const ownGravityG = ownProp(o, 'gravityG');
+  const ownLight = ownProp(o, 'light');
+  const ownDayLengthS = ownProp(o, 'dayLengthS');
+  const ownOceanFraction = ownProp(o, 'oceanFraction');
+
+  const ends: RingEnds = ownEnds === 'caps' ? 'caps' : DEFAULT_RING_ENDS;
   const isCylinder = ends === 'caps';
-  if (o.ends !== undefined) corrected.ends = ends;
-  const bands = o.bands !== undefined ? normaliseBands(o.bands) : DEFAULT_RING_BANDS;
-  if (o.bands !== undefined) corrected.bands = bands;
+  if (ownEnds !== undefined) corrected.ends = ends;
+  const bands = ownBands !== undefined ? normaliseBands(ownBands) : DEFAULT_RING_BANDS;
+  if (ownBands !== undefined) corrected.bands = bands;
   let generator: WorldGeneratorId = DEFAULT_WORLD_GENERATOR;
-  if (o.generator !== undefined) {
-    const trimmed = typeof o.generator === 'string' ? o.generator.trim().toLowerCase() : '';
-    generator = trimmed.length > 0 ? trimmed : DEFAULT_WORLD_GENERATOR;
+  if (ownGenerator !== undefined) {
+    const trimmed = typeof ownGenerator === 'string' ? ownGenerator.trim().toLowerCase() : '';
+    generator =
+      trimmed.length > 0 && trimmed.length <= MAX_GENERATOR_ID_LENGTH && !hasControlChars(trimmed)
+        ? trimmed
+        : DEFAULT_WORLD_GENERATOR;
     corrected.generator = generator;
   }
 
@@ -227,16 +257,16 @@ export function ringSpecFromSeed(
   const uClass = unit(seed, 'class');
   const drawnClass = weighted(ringClasses, (c) => c.drawWeight, uClass);
   let rc: RingClassData = drawnClass;
-  const radiusGiven = usable(o.radiusM, true);
-  if (o.ringClass !== undefined) {
-    rc = ringClasses.find((c) => c.id === o.ringClass) ?? drawnClass;
+  const radiusGiven = usable(ownRadiusM, true);
+  if (ownRingClass !== undefined) {
+    rc = ringClasses.find((c) => c.id === ownRingClass) ?? drawnClass;
     corrected.ringClass = rc.id;
   } else if (radiusGiven) {
     // A radius without a class picks the class that fits it (07: radius "instead of" class).
     rc = fitting(
       ringClasses,
       drawnClass,
-      o.radiusM as number,
+      ownRadiusM as number,
       (c) => c.radiusM,
       (c) => c.drawWeight,
       uClass,
@@ -247,11 +277,17 @@ export function ringSpecFromSeed(
     const orbitClass = ringClasses.find((c) => !c.starInside);
     if (orbitClass) {
       rc = orbitClass;
-      if (o.ringClass !== undefined) corrected.ringClass = rc.id;
+      if (ownRingClass !== undefined) corrected.ringClass = rc.id;
     }
   }
 
-  const profile = options?.classAtmosphere ? rc.atmosphereProfile : undefined;
+  const useClassAtmosphere = Boolean(
+    options &&
+      typeof options === 'object' &&
+      !Array.isArray(options) &&
+      ownProp(options, 'classAtmosphere') === true,
+  );
+  const profile = useClassAtmosphere ? rc.atmosphereProfile : undefined;
   const profileStar =
     profile?.starClass !== undefined
       ? starClasses.find((s) => s.id === profile.starClass)
@@ -262,9 +298,9 @@ export function ringSpecFromSeed(
   const drawnStar = weighted(starClasses, (s) => s.drawWeight, uStar);
   const baseStar = profileStar ?? drawnStar;
   let sc: StarClassData = baseStar;
-  const starGiven = o.starClass !== undefined;
+  const starGiven = ownStarClass !== undefined;
   if (starGiven) {
-    sc = starClasses.find((s) => s.id === o.starClass) ?? baseStar;
+    sc = starClasses.find((s) => s.id === ownStarClass) ?? baseStar;
     corrected.starClass = sc.id;
   }
 
@@ -277,7 +313,7 @@ export function ringSpecFromSeed(
   if (rc.starInside) {
     let r0: number;
     if (radiusGiven) {
-      r0 = clampTo(o.radiusM as number, rc.radiusM);
+      r0 = clampTo(ownRadiusM as number, rc.radiusM);
       if (!starGiven) {
         // From the built (quantised) radius, so feeding `corrected` back picks the same star.
         const au = quantiseCircumference(r0, rc.radiusM) / TWO_PI / AU_M;
@@ -304,7 +340,7 @@ export function ringSpecFromSeed(
     const activeRadiusRange: Range = isCylinder ? CYLINDER_RADIUS_RANGE_M : rc.radiusM;
     const activeQuantumM = isCylinder ? CYLINDER_CIRC_QUANTUM_M : CIRC_QUANTUM_M;
     const r0 = radiusGiven
-      ? clampTo(o.radiusM as number, activeRadiusRange)
+      ? clampTo(ownRadiusM as number, activeRadiusRange)
       : logLerp(activeRadiusRange, unit(seed, 'radius'));
     circumferenceM = quantiseCircumference(r0, activeRadiusRange, activeQuantumM);
     luminositySun = logLerp(sc.luminositySun, uLum);
@@ -312,18 +348,18 @@ export function ringSpecFromSeed(
     starDistanceM = dsqrt(luminositySun) * AU_M;
   }
   const radiusM = circumferenceM / TWO_PI;
-  if (o.radiusM !== undefined) corrected.radiusM = radiusM;
+  if (ownRadiusM !== undefined) corrected.radiusM = radiusM;
 
   // Width and gravity.
   const activeWidthRange: Range = isCylinder ? CYLINDER_WIDTH_RANGE_M : rc.widthM;
-  const widthM = usable(o.widthM, true)
-    ? clampTo(o.widthM, activeWidthRange)
+  const widthM = usable(ownWidthM, true)
+    ? clampTo(ownWidthM, activeWidthRange)
     : logLerp(activeWidthRange, unit(seed, 'width'));
-  if (o.widthM !== undefined) corrected.widthM = widthM;
-  const gravityG = usable(o.gravityG, true)
-    ? clampTo(o.gravityG, rc.gravityG)
+  if (ownWidthM !== undefined) corrected.widthM = widthM;
+  const gravityG = usable(ownGravityG, true)
+    ? clampTo(ownGravityG, rc.gravityG)
     : lerp(rc.gravityG, unit(seed, 'gravity'));
-  if (o.gravityG !== undefined) corrected.gravityG = gravityG;
+  if (ownGravityG !== undefined) corrected.gravityG = gravityG;
 
   // Spin (01).
   const spinMps = spinFor(radiusM, gravityG);
@@ -336,11 +372,11 @@ export function ringSpecFromSeed(
   const opts = lightOptions(rc);
   const drawnOpt = weighted(opts, (l) => l.weight, unit(seed, 'light'));
   let opt = drawnOpt;
-  if (o.light !== undefined) {
-    opt = opts.find((l) => l.kind === o.light) ?? likeliestOption(opts);
+  if (ownLight !== undefined) {
+    opt = opts.find((l) => l.kind === ownLight) ?? likeliestOption(opts);
     corrected.light = opt.kind;
   }
-  const dayGiven = usable(o.dayLengthS, true);
+  const dayGiven = usable(ownDayLengthS, true);
   const uDay = unit(seed, 'day');
   const phase = TWO_PI * unit(seed, 'phase');
   let light: LightScheme;
@@ -349,7 +385,7 @@ export function ringSpecFromSeed(
     const pc = rangeOf(opt.plateCount, 'plateCount', rc);
     const count = Math.min(Math.floor(lerp([pc[0], pc[1] + 1], unit(seed, 'plates'))), pc[1]);
     const dr = rangeOf(opt.dayLengthS, 'dayLengthS', rc);
-    dayLengthS = dayGiven ? clampTo(o.dayLengthS as number, dr) : logLerp(dr, uDay);
+    dayLengthS = dayGiven ? clampTo(ownDayLengthS as number, dr) : logLerp(dr, uDay);
     const night = lerp(NIGHT_FRACTION, unit(seed, 'night'));
     const starRadiusM = sc.radiusSun * SUN_RADIUS_M;
     const angularLength = (TWO_PI * night) / count;
@@ -391,7 +427,7 @@ export function ringSpecFromSeed(
       throw new Error(`ring class "${rc.id}": artificial light needs artificialKinds`);
     }
     const dr = rangeOf(opt.dayLengthS, 'dayLengthS', rc);
-    dayLengthS = dayGiven ? clampTo(o.dayLengthS as number, dr) : logLerp(dr, uDay);
+    dayLengthS = dayGiven ? clampTo(ownDayLengthS as number, dr) : logLerp(dr, uDay);
     light = {
       kind: 'artificial',
       artificial: {
@@ -402,15 +438,15 @@ export function ringSpecFromSeed(
       },
     };
   }
-  if (o.dayLengthS !== undefined) corrected.dayLengthS = dayLengthS;
+  if (ownDayLengthS !== undefined) corrected.dayLengthS = dayLengthS;
 
   // Seas and air.
   const oceanStream = stream(seed, 'ocean');
-  const rawOcean = usable(o.oceanFraction, false)
-    ? clampTo(o.oceanFraction, [0, 1])
+  const rawOcean = usable(ownOceanFraction, false)
+    ? clampTo(ownOceanFraction, [0, 1])
     : lerp(OCEAN_FRACTION, (oceanStream.nextFloat() + oceanStream.nextFloat()) / 2);
   const oceanFraction = rawOcean === 0 ? 0 : rawOcean;
-  if (o.oceanFraction !== undefined) corrected.oceanFraction = oceanFraction;
+  if (ownOceanFraction !== undefined) corrected.oceanFraction = oceanFraction;
 
   const tintStream = stream(seed, 'tint');
   const baseTint = profile?.tintRGB ?? RAYLEIGH_TINT;
