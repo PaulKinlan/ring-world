@@ -1223,4 +1223,64 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       vi.unstubAllGlobals();
     }
   });
+
+  it('guards f16 sunCol overflow, NaN/Inf treeHdrClamp, reducedMotion windOffset gating, and waitForPendingPipelines()', async () => {
+    // 1. WGSL invariants across cull, mesh f16/f32, and impostor f16/f32 shaders.
+    for (const wgsl of [
+      TREE_MESH_SHADER_WGSL,
+      TREE_MESH_SHADER_F16_WGSL,
+      TREE_IMPOSTOR_SHADER_WGSL,
+      TREE_IMPOSTOR_SHADER_F16_WGSL,
+    ]) {
+      expect(wgsl).not.toContain('pow(');
+      expect(wgsl).toContain('select(0.0, rgb.r, rgb.r == rgb.r)');
+      expect(wgsl).toContain('clamp(finite, vec3<f32>(0.0), vec3<f32>(1e20))');
+      expect(wgsl).toContain('tvec3(min(sunCol, vec3<f32>(16.0)))');
+    }
+    expect(TREE_CULL_SHADER_WGSL).toContain('let sharedWindOn = treeParams.windOrigin.z > 0.5;');
+    expect(TREE_MESH_SHADER_WGSL).toContain('if (sway > 0.0 && treeParams.windOrigin.z > 0.5)');
+    expect(TREE_IMPOSTOR_SHADER_WGSL).toContain(
+      'if (topMask > 0.0 && distM < 600.0 && treeParams.windOrigin.z > 0.5)',
+    );
+
+    // 2. Async pipeline tracking: pendingSpecializedPipelineCount is 1 while init() is in flight
+    //    and returns to 0 once waitForPendingPipelines() resolves (and stays 0 after destroy()).
+    stubGpuGlobals();
+    try {
+      const mock = makeMockDevice();
+      let releasePipeline: () => void = () => {};
+      const origCreateComputeAsync = mock.device.createComputePipelineAsync.bind(mock.device);
+      let delayed = false;
+      (
+        mock.device as unknown as {
+          createComputePipelineAsync: (
+            desc: GPUComputePipelineDescriptor,
+          ) => Promise<GPUComputePipeline>;
+        }
+      ).createComputePipelineAsync = (desc) => {
+        if (!delayed) {
+          delayed = true;
+          return new Promise<GPUComputePipeline>((resolve) => {
+            releasePipeline = () => {
+              void origCreateComputeAsync(desc).then(resolve);
+            };
+          });
+        }
+        return origCreateComputeAsync(desc);
+      };
+
+      const pass = new TreePass();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+      const initP = pass.init(mock.device, debugRing());
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      const waitP = pass.waitForPendingPipelines();
+      releasePipeline();
+      await Promise.all([initP, waitP]);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+      pass.destroy();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

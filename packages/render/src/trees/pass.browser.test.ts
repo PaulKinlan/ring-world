@@ -1364,4 +1364,101 @@ fn main() {
     const bakingImg = await captureFrame(r2);
     expect(countNonBlackPixels(bakingImg.rgba)).toBeGreaterThan(0);
   }, 60_000);
+
+  it('keeps f16 HDR crowns finite under 1e6 star radiance, freezes reducedMotion under live wind, and excludes defaulted oneill-banded-v1 glass bays', async (t) => {
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
+
+    // 1. Defaulted oneill-banded-v1 (omitted bands) must exclude glass-bay tiles while drawing land strips.
+    const defaultedOptionB: RingSpec = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480, // 80 level-2 tiles; Strip 0 Land [0, 3413 m), Strip 1 Window [3413, 6826 m)
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+    };
+    const rkB = computeRingKey(defaultedOptionB);
+    const sunColorRef = { rgb: [1, 0.96, 0.9] as [number, number, number] };
+    const { r, view, pass } = createHarness(
+      { windStrength: 2.5, reducedMotion: true, bakeViewsPerFrame: 16 },
+      'low',
+      { current: 1 },
+      tierSize,
+    );
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.6, 0.3, 0.74);
+      sunDir[0] = 0.6 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.74 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = sunColorRef.rgb[0];
+      sunColor[1] = sunColorRef.rgb[1];
+      sunColor[2] = sunColorRef.rgb[2];
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.35;
+    };
+    await r.start();
+    r.setRing(defaultedOptionB);
+    await waitFor(() => r.stats.passes.includes('trees'));
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(tier.f16);
+
+    pass.preloadMesh(generateSyntheticTreeMesh(defaultedOptionB.seed, 0, 0));
+    // Preload a pure glass-bay tile (ts = 16 -> [4096, 4352) m) and a land-strip tile (ts = 0 -> [0, 256) m).
+    pass.preloadTile(makeFlatRowTile(rkB, 16, 0, 0, 1.4));
+    pass.preloadTile(makeFlatRowTile(rkB, 0, 0, 0, 1.4));
+
+    // Looking into the glass bay must draw 0 non-black tree pixels.
+    view.set({ ts0: 63, s: 32, u: 128, h: 16, yaw: 0, pitch: -0.05, fovRad: 1.0 }, true);
+    r.frame();
+    const glassImg = await captureFrame(r);
+    expect(countNonBlackPixels(glassImg.rgba)).toBe(0);
+
+    // 2. Looking into the land strip with reducedMotion = true AND strong 20 m/s live frame.wind:
+    //    output must be bit-identical (exact 0-byte diff) across advancing timeS.
+    const windRef: { current: readonly [number, number, number, number] } = {
+      current: [0, 20, 1.0, 1.5],
+    };
+    const origWrite = r.uniforms.write.bind(r.uniforms);
+    r.uniforms.write = (ui) => origWrite({ ...ui, wind: windRef.current });
+    view.set({ ts0: 0, s: 4, u: 128, h: 16, yaw: 0, pitch: -0.08, fovRad: 1.0, timeS: 1.5 }, true);
+    r.frame();
+    const frozenA = await captureFrame(r);
+    expect(countNonBlackPixels(frozenA.rgba)).toBeGreaterThan(0);
+    windRef.current = [0, 20, 1.0, 8.75];
+    view.set({ ts0: 0, s: 4, u: 128, h: 16, yaw: 0, pitch: -0.08, fovRad: 1.0, timeS: 8.75 }, true);
+    r.frame();
+    const frozenB = await captureFrame(r);
+    let diffBytes = 0;
+    for (let i = 0; i < frozenA.rgba.length; i++) {
+      if (frozenA.rgba[i] !== frozenB.rgba[i]) diffBytes++;
+    }
+    expect(diffBytes).toBe(0);
+
+    // 3. Extreme star radiance (1e6, 1e5, 1e3): previously overflowed f16 sunColH * sunColH -> +Inf -> NaN.
+    //    Must remain finite, visibly lit, and hue-preserved (red channel >> blue channel).
+    sunColorRef.rgb = [1e6, 1e5, 1e3];
+    r.frame();
+    const hdrImg = await captureFrame(r);
+    let litPixels = 0;
+    let sumR = 0;
+    let sumB = 0;
+    for (let i = 0; i < hdrImg.rgba.length; i += 4) {
+      const rr = hdrImg.rgba[i] ?? 0;
+      const gg = hdrImg.rgba[i + 1] ?? 0;
+      const bb = hdrImg.rgba[i + 2] ?? 0;
+      if (rr > 2 || gg > 2 || bb > 2) {
+        litPixels++;
+        sumR += rr;
+        sumB += bb;
+      }
+    }
+    expect(litPixels).toBeGreaterThan(0);
+    expect(sumR / litPixels).toBeGreaterThan(sumB / litPixels + 20);
+  }, 60_000);
 });

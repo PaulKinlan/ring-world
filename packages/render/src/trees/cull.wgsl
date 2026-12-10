@@ -616,10 +616,17 @@ fn csScatter(
       let prevAmp = prevWindStr * max(0.4, ev.scale * (ev.heightM0 * 0.06));
       prevPrimaryBase = sin(prevWindT * 1.15 + ev.phase) * (0.28 * prevAmp);
     }
-    let curHoriz = windOffset(windPos, 0.0, ev.phase, frame.wind).xy;
+    let sharedWindOn = treeParams.windOrigin.z > 0.5;
+    var curHoriz = vec2<f32>(0.0);
+    if (sharedWindOn) {
+      curHoriz = windOffset(windPos, 0.0, ev.phase, frame.wind).xy;
+    }
     var prevHoriz = curHoriz;
     if (windChanged) {
-      prevHoriz = windOffset(windPos, 0.0, ev.phase, prevFrameWind).xy;
+      prevHoriz = vec2<f32>(0.0);
+      if (sharedWindOn) {
+        prevHoriz = windOffset(windPos, 0.0, ev.phase, prevFrameWind).xy;
+      }
     }
     let aux0 = vec4<f32>(cy, sy, primaryBase, prevPrimaryBase);
     let aux1 = vec4<f32>(curHoriz.x, curHoriz.y, prevHoriz.x, prevHoriz.y);
