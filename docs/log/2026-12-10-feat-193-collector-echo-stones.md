@@ -32,6 +32,10 @@
 - `node --experimental-strip-types tools/check/src/cli.ts`: PASS (`17/17` repo checks)
 - `#8544` IP & absolute host path scan: `0` hits across all owned files
 
-## Pending `[gpu-lock]` Check
+## Final `[gpu-lock]` Verification
 
-- Merge latest `origin/main` and run full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` under `[gpu-lock]`.
+- Merged latest `origin/main` (`d0f8883be`) cleanly (`0` edits in `apps/collector/` beyond Part-1 PASS `9d917b09f`).
+- Ran `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on `b2b5fa9fa` (identical code to final pushed commit):
+  - **`pnpm check passed on b2b5fa9fa in 15 s`**
+  - `repo checks`: `17/17` passed
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `10.8 s` (`@arcward/collector:lint` `107` files clean, `@arcward/collector:typecheck` clean, `@arcward/collector:test:node` **`37/37` files / `286/286` tests in `8.75 s`** incl. live `workerd` + D1 `src/routes/echo-stones.worker.test.ts`, `@arcward/collector:build` dry-run passed in `2.6 s`, `@arcward/web:build` passed in `3.55 s`)
