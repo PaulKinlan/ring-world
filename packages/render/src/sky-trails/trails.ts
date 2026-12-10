@@ -62,7 +62,7 @@ function isFiniteRingPos(pos: RingPos | null | undefined): pos is RingPos {
 }
 
 /**
- * Packs active Ringworld orbital cargo contrails & Kzinti glider vapor arcs into
+ * Packs active orbital cargo contrails & stratospheric glider vapor arcs into
  * preallocated uniform/storage buffers with zero heap allocations.
  */
 export function packSkyTrailsInto(

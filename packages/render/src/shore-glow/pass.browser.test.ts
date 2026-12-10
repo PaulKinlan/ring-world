@@ -13,6 +13,7 @@ import {
   VIEW_MODE,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Renderer } from '../frame/renderer.ts';
@@ -194,7 +195,7 @@ describe('ShoreGlowPass (WebGPU)', () => {
       }
     }
     console.log(
-      `shore-glow night coastal: litPixels=${litPixels} sumRGB=(${sumDR},${sumDG},${sumDB}) encodeCpuMs=${shorePass.lastEncodeCpuMs.toFixed(3)}`,
+      `shore-glow night coastal: litPixels=${litPixels} sumRGB=(${sumDR},${sumDG},${sumDB})`,
     );
     expect(litPixels).toBeGreaterThan(100);
     // Cyan-teal emission: G + B must vastly exceed R.
@@ -289,18 +290,18 @@ describe('ShoreGlowPass (WebGPU)', () => {
       true,
     );
 
-    const cpuSamples: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      r.frame(1000 + i * 16.6);
-      if (i >= 3) cpuSamples.push(shorePass.lastEncodeCpuMs);
-    }
+    const m = await measureBudget(() => r.frame(1000), {
+      rounds: 5,
+      warmups: 1,
+      pauseMs: 10,
+    });
     await r.device?.queue.onSubmittedWorkDone();
-    cpuSamples.sort((a, b) => a - b);
-    const p50Cpu = cpuSamples[Math.floor(cpuSamples.length / 2)] ?? 0;
-    console.log(`shore-glow 1080p high: cpuP50=${p50Cpu.toFixed(3)} ms`);
+    console.log(
+      `shore-glow 1080p high: frameMs=${m.ms.toFixed(3)} normalisedMs=${m.normalisedMs.toFixed(3)}`,
+    );
     expect(r.stats.passes).toContain('shore-glow');
     expect(shorePass.lastDrawn).toBe(true);
-    expect(p50Cpu).toBeLessThan(1.8); // 10x CI cap vs 0.18 ms real budget
+    expect(m.normalisedMs).toBeLessThan(50); // Rule 9: 10x CI cap vs real frame budget
     expect(fatals).toEqual([]);
   }, 90_000);
 });

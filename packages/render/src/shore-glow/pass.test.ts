@@ -138,7 +138,8 @@ describe('shore-glow model, fast-skip gates, and WCAG luminance cap', () => {
 
 describe('ShoreGlowPass lifecycle, coalescing, and WGSL safety (Node mock GPU)', () => {
   it('skips bright daylight with 0 draws, coalesces at night, cancels stale async init, and guards rp.end', async () => {
-    expect(SHORE_GLOW_SHADER_WGSL).toContain('if (depth <= 1e-6)');
+    expect(SHORE_GLOW_SHADER_WGSL).toContain('@interpolate(flat) farZ: f32');
+    expect(SHORE_GLOW_SHADER_WGSL).toContain('if (depth <= max(in.farZ, 1e-6))');
     expect(SHORE_GLOW_SHADER_WGSL).toContain('if (worldH <= minH || worldH >= maxH)');
     expect(SHORE_GLOW_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
     expect(SHORE_GLOW_SHADER_WGSL).not.toContain('dpdx(');
@@ -271,6 +272,116 @@ describe('ShoreGlowPass lifecycle, coalescing, and WGSL safety (Node mock GPU)',
       expect(() => pass.encode({ ...baseCtx, timeS: nightTimeS })).toThrow('boom');
       expect(passEnded).toBe(2);
 
+      pass.destroy();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('sets VERTEX|FRAGMENT visibility, applies 5-arg dynamic viewport on standalone passes, draws 6 vertices, and guards missing targets', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+
+    try {
+      let bglEntries: Array<{ binding: number; visibility: number }> = [];
+      let drawVertices = 0;
+      const viewports: Array<[number, number, number, number]> = [];
+      const scissors: Array<[number, number, number, number]> = [];
+      const rpMock = {
+        setViewport: (x: number, y: number, w: number, h: number) => viewports.push([x, y, w, h]),
+        setScissorRect: (x: number, y: number, w: number, h: number) => scissors.push([x, y, w, h]),
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: (v: number) => {
+          drawVertices = v;
+        },
+        end: () => {},
+      };
+      const fakeDevice = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: (desc: {
+          entries: Array<{ binding: number; visibility: number }>;
+        }) => {
+          bglEntries = desc.entries;
+          return {};
+        },
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {} },
+      } as unknown as GPUDevice;
+
+      const ring = makeSpec();
+      const pass = createShoreGlowPass() as ShoreGlowPass;
+      await pass.init(fakeDevice, ring);
+      expect(bglEntries.find((e) => e.binding === 0)?.visibility).toBe(3);
+      expect(bglEntries.find((e) => e.binding === 1)?.visibility).toBe(3);
+      expect('lastEncodeCpuMs' in pass).toBe(false);
+
+      // Missing colorView / depthView / frameUniforms fast-returns cleanly.
+      const encoder = { beginRenderPass: () => rpMock } as unknown as GPUCommandEncoder;
+      pass.encode({
+        device: fakeDevice,
+        encoder,
+        colorView: null as never,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.2, fovRad: 1, timeS: 0 } as never,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      });
+      expect(pass.lastDrawn).toBe(false);
+
+      // Standalone draw honors targets.internalWidth/Height over fallback width/height.
+      pass.setDebugOverride({ nightStrength: 0.9 });
+      pass.encode({
+        device: fakeDevice,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.2, fovRad: 1, timeS: 0 } as never,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 640, internalHeight: 360 } as never,
+      } as never);
+      expect(pass.lastDrawn).toBe(true);
+      expect(drawVertices).toBe(6);
+      expect(viewports.at(-1)).toEqual([0, 0, 640, 360]);
+      expect(scissors.at(-1)).toEqual([0, 0, 640, 360]);
+
+      // Invalid internal dims fall back cleanly to ctx.width/ctx.height.
+      pass.encode({
+        device: fakeDevice,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.2, fovRad: 1, timeS: 0 } as never,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 0, internalHeight: Number.NaN } as never,
+      } as never);
+      expect(viewports.at(-1)).toEqual([0, 0, 1280, 720]);
       pass.destroy();
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
