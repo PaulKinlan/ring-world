@@ -374,4 +374,97 @@ describe('BuildingVoice modular placement & shelter wind muffling (#1453)', () =
       (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
     }
   });
+
+  it('guards nullish opts, closed contexts, malformed port replies, click-free cancelAndHoldAtTime & negative currentTime, and throwing obs', async () => {
+    const { obs } = await import('@arcward/obs');
+    const original = globalThis.AudioWorkletNode;
+    let lastNode: {
+      port: {
+        onmessage: ((ev: unknown) => void) | null;
+        postMessage: ReturnType<typeof vi.fn>;
+        close: ReturnType<typeof vi.fn>;
+      };
+      onprocessorerror: (() => void) | null;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    } | null = null;
+    let nodesCreated = 0;
+
+    class FakeNode {
+      port = {
+        onmessage: null as ((ev: unknown) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror: (() => void) | null = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodesCreated++;
+        lastNode = this;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeNode;
+
+    try {
+      // 1. Closed context must short-circuit without allocating nodes or throwing.
+      const createGainClosed = vi.fn();
+      const closedCtx = {
+        state: 'closed',
+        sampleRate: RATE,
+        currentTime: 0,
+        destination: {},
+        createGain: createGainClosed,
+        audioWorklet: { addModule: vi.fn() },
+      } as unknown as BaseAudioContext;
+      const closedHandle = startBuildingAudio(closedCtx, null as never);
+      await closedHandle.ready;
+      expect(createGainClosed).not.toHaveBeenCalled();
+      expect(nodesCreated).toBe(0);
+      expect(closedHandle.active).toBe(false);
+
+      // 2. Active context with nullish opts, negative currentTime, cancelAndHoldAtTime,
+      //    malformed port replies, and throwing obs callbacks stays completely crash-free.
+      const cancelAndHoldAtTime = vi.fn();
+      const setTargetAtTime = vi.fn();
+      const ctx = {
+        state: 'running',
+        sampleRate: RATE,
+        currentTime: -5,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.55, cancelAndHoldAtTime, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+      } as unknown as BaseAudioContext;
+
+      vi.spyOn(obs, 'event').mockImplementation(() => {
+        throw new Error('obs event down');
+      });
+      vi.spyOn(obs, 'error').mockImplementation(() => {
+        throw new Error('obs error down');
+      });
+
+      const handle = startBuildingAudio(ctx, null as never);
+      await handle.ready;
+      expect(nodesCreated).toBe(1);
+
+      handle.setVolume(0.7);
+      expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+      expect(setTargetAtTime).toHaveBeenCalledWith(0.7, 0, 0.05);
+
+      // Malformed port events must not throw.
+      expect(() => lastNode?.port.onmessage?.(null)).not.toThrow();
+      expect(() => lastNode?.port.onmessage?.({ data: null })).not.toThrow();
+      expect(() => lastNode?.port.onmessage?.({ data: { id: 'bad' } })).not.toThrow();
+
+      // Stopping must isolate throwing obs.event.
+      expect(() => handle.stop()).not.toThrow();
+      expect(handle.active).toBe(false);
+    } finally {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    }
+  });
 });
