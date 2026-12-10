@@ -325,10 +325,31 @@ export class ReflectionsPass implements FrameHookPass {
   }
 
   encode(ctx: ReflectionFrameContext): void {
+    if (
+      !this.#probe ||
+      !this.#ssr ||
+      !this.#ring ||
+      !ctx?.encoder ||
+      typeof ctx.encoder.beginComputePass !== 'function' ||
+      !ctx.frameUniforms ||
+      !ctx.depthView ||
+      !ctx.origin
+    ) {
+      return;
+    }
     const targets = ctx.targets;
     const sceneCopy = targets?.views.sceneCopy;
     const waterSurface = targets?.views.waterSurface;
-    if (!sceneCopy || !waterSurface) return;
+    if (
+      !sceneCopy ||
+      !waterSurface ||
+      !Number.isFinite(targets.internalWidth) ||
+      targets.internalWidth < 1 ||
+      !Number.isFinite(targets.internalHeight) ||
+      targets.internalHeight < 1
+    ) {
+      return;
+    }
     const o = this.#standaloneOpts;
     o.encoder = ctx.encoder;
     o.frameUniforms = ctx.frameUniforms;
@@ -456,7 +477,48 @@ export class ReflectionsPass implements FrameHookPass {
     const probe = this.#probe;
     const ssr = this.#ssr;
     const ring = this.#ring;
-    if (!probe || !ssr || !ring) return;
+    if (
+      !probe ||
+      !ssr ||
+      !ring ||
+      !opts?.encoder ||
+      typeof opts.encoder.beginComputePass !== 'function'
+    ) {
+      return;
+    }
+
+    const wantWetOpaque =
+      this.#tuning.enableWetOpaque &&
+      opts.colorViewForWetAdd != null &&
+      opts.normalRoughnessView != null &&
+      ssrConfigForQuality(opts.quality).ssrOpaque;
+    const noWaterDryExit = opts.hasWaterSurface === false && !wantWetOpaque;
+    const skipWetDry =
+      opts.hasWaterSurface === false &&
+      !noWaterDryExit &&
+      ssr.canSkipDryFrame(
+        false,
+        opts.sceneWidth,
+        opts.sceneHeight,
+        opts.quality,
+        this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null,
+        opts.normalRoughnessView ?? null,
+        opts.resetHistory ?? false,
+        opts.frameIndex,
+      );
+    if (
+      !(noWaterDryExit || skipWetDry) &&
+      (!opts.frameUniforms ||
+        !opts.sceneCopyView ||
+        !opts.depthView ||
+        !opts.waterSurfaceView ||
+        !Number.isFinite(opts.sceneWidth) ||
+        opts.sceneWidth < 1 ||
+        !Number.isFinite(opts.sceneHeight) ||
+        opts.sceneHeight < 1)
+    ) {
+      return;
+    }
 
     const pl = this.#probeLight;
     pl.ring = ring;
@@ -475,12 +537,7 @@ export class ReflectionsPass implements FrameHookPass {
       opts.skyViewRevision ?? 0,
     );
 
-    const wantWetOpaque =
-      this.#tuning.enableWetOpaque &&
-      opts.colorViewForWetAdd != null &&
-      opts.normalRoughnessView != null &&
-      ssrConfigForQuality(opts.quality).ssrOpaque;
-    if (opts.hasWaterSurface === false && !wantWetOpaque) {
+    if (noWaterDryExit) {
       ssr.drainRetired();
       ssr.resetHistory();
       if (probe.pendingDispatch) {
@@ -494,19 +551,7 @@ export class ReflectionsPass implements FrameHookPass {
       this.#frameCounter++;
       return;
     }
-    if (
-      opts.hasWaterSurface === false &&
-      ssr.canSkipDryFrame(
-        false,
-        opts.sceneWidth,
-        opts.sceneHeight,
-        opts.quality,
-        this.#tuning.enableWetOpaque && opts.colorViewForWetAdd != null,
-        opts.normalRoughnessView ?? null,
-        opts.resetHistory ?? false,
-        opts.frameIndex,
-      )
-    ) {
+    if (skipWetDry) {
       ssr.drainRetired();
       if (probe.pendingDispatch) {
         const pass = opts.encoder.beginComputePass(this.#classifyPassDesc);
@@ -629,6 +674,9 @@ export class ReflectionsPass implements FrameHookPass {
     this.#explicitAtmo = null;
     this.#explicitAtmoRevision = 0;
     this.#frameCounter = 0;
+    this.#probeLight.ring = undefined as unknown as RingSpec;
+    this.#probeLight.sunDir = DEFAULT_SUN;
+    this.#probeLight.sunColor = [1, 1, 1];
     this.#copySrc.texture = undefined as unknown as GPUTexture;
     this.#copyDst.texture = undefined as unknown as GPUTexture;
     this.#clearSsrOptRefs();

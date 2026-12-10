@@ -1,4 +1,10 @@
-import { GPU_PASS_BUDGETS_MS, PASS_ORDER, RENDER_TARGETS, renderTargetExtent } from '@arcward/core';
+import {
+  emptyViewState,
+  GPU_PASS_BUDGETS_MS,
+  PASS_ORDER,
+  RENDER_TARGETS,
+  renderTargetExtent,
+} from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1574,6 +1580,198 @@ describe('ReflectionsPass contract', () => {
       expect(usedPipes).not.toContain('reflections.hiz.init');
 
       engine.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('guards pre-writeBuffer encoder/target readiness in encode and encodeReflections without consuming pending probe bakes', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUMapMode', { READ: 1 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+
+    try {
+      let writeBufferCalls = 0;
+      let computePasses = 0;
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc?: { size?: { width?: number; height?: number } }) => ({
+          width: desc?.size?.width ?? 64,
+          height: desc?.size?.height ?? 64,
+          destroy() {},
+          createView: () => ({}),
+        }),
+        createBuffer: () => ({ destroy() {} }),
+        queue: {
+          writeTexture() {},
+          writeBuffer() {
+            writeBufferCalls++;
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const ring = ringSpecFromSeed(11n, 'refl-pre-write-guard', presets.orbital).spec;
+      const pass = new ReflectionsPass();
+      const fakeView = {} as GPUTextureView;
+      const fakeBuf = {} as GPUBuffer;
+      const validEncoder = {
+        clearBuffer() {},
+        copyTextureToTexture() {},
+        beginComputePass: () => {
+          computePasses++;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+
+      const validTargets = {
+        internalWidth: 128,
+        internalHeight: 128,
+        outputWidth: 128,
+        outputHeight: 128,
+        views: { sceneCopy: fakeView, waterSurface: fakeView },
+      };
+      const validCtx: ReflectionFrameContext = {
+        device,
+        encoder: validEncoder,
+        frameUniforms: fakeBuf,
+        colorView: fakeView,
+        depthView: fakeView,
+        width: 128,
+        height: 128,
+        quality: 'high',
+        ring,
+        timeS: 100,
+        origin: { absS: 0, u: 0, h: 10 },
+        view: emptyViewState(),
+        targets: validTargets,
+      };
+
+      // Uninitialized encode() & encodeReflections() do nothing.
+      pass.encode(validCtx);
+      pass.encodeReflections({
+        encoder: validEncoder,
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        sceneWidth: 128,
+        sceneHeight: 128,
+        quality: 'high',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        frameIndex: 0,
+      });
+      expect(writeBufferCalls).toBe(0);
+      expect(computePasses).toBe(0);
+
+      await pass.init(device, ring);
+
+      // Invalid encode() contexts return before writeBuffer / beginComputePass.
+      pass.encode({ ...validCtx, encoder: {} as GPUCommandEncoder });
+      pass.encode({ ...validCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      pass.encode({ ...validCtx, depthView: undefined as unknown as GPUTextureView });
+      pass.encode({
+        ...validCtx,
+        targets: { ...validTargets, internalWidth: 0 },
+      });
+      expect(writeBufferCalls).toBe(0);
+      expect(computePasses).toBe(0);
+      expect(pass.probeRebuildCount).toBe(0);
+
+      // Invalid encodeReflections() non-dry opts also return before probe.prepare writeBuffer.
+      pass.encodeReflections({
+        encoder: {} as GPUCommandEncoder,
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        sceneWidth: 128,
+        sceneHeight: 128,
+        quality: 'high',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        frameIndex: 0,
+      });
+      pass.encodeReflections({
+        encoder: validEncoder,
+        frameUniforms: undefined as unknown as GPUBuffer,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        sceneWidth: 128,
+        sceneHeight: 128,
+        quality: 'high',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        frameIndex: 0,
+      });
+      expect(writeBufferCalls).toBe(0);
+      expect(computePasses).toBe(0);
+      expect(pass.probeRebuildCount).toBe(0);
+
+      // First valid dry-frame encodeReflections() still bakes the pending probe cleanly.
+      pass.encodeReflections({
+        encoder: validEncoder,
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        sceneWidth: 128,
+        sceneHeight: 128,
+        quality: 'low',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        hasWaterSurface: false,
+        frameIndex: 0,
+      });
+      expect(pass.probeRebuildCount).toBe(1);
+      expect(computePasses).toBe(1);
+      expect(writeBufferCalls).toBeGreaterThan(0);
+
+      pass.destroy();
+      pass.destroy();
+      const writesAfterDestroy = writeBufferCalls;
+      pass.encode(validCtx);
+      expect(writeBufferCalls).toBe(writesAfterDestroy);
     } finally {
       vi.unstubAllGlobals();
     }
