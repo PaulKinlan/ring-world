@@ -22,7 +22,7 @@ export const OUTPOST_RADIO_CSS = `
   right: 16px;
   left: auto;
   bottom: auto;
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(328px, calc(100dvw - 32px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -37,6 +37,11 @@ export const OUTPOST_RADIO_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   user-select: none;
+}
+.aw-outpost-radio[data-open="true"],
+.aw-outpost-radio:has([data-open="true"]),
+.aw-outpost-radio:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-outpost-radio[data-open='false'] .aw-or-body {
   display: none;

@@ -19,7 +19,7 @@ export const ARCH_LENS_CSS = `
   position: fixed;
   right: 16px;
   bottom: 52px;
-  z-index: 19;
+  z-index: var(--aw-z-hud-pill, 15);
   appearance: none;
   border: 1px solid rgba(56, 189, 248, 0.42);
   background: rgba(9, 15, 25, 0.86);
@@ -41,7 +41,7 @@ export const ARCH_LENS_CSS = `
   position: fixed;
   right: 16px;
   bottom: 86px;
-  z-index: 19;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(368px, calc(100dvw - 32px));
   max-height: calc(100dvh - 104px);
   overflow-y: auto;
@@ -57,6 +57,11 @@ export const ARCH_LENS_CSS = `
   font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
+}
+.aw-arch-lens[data-open="true"],
+.aw-arch-lens:has([data-open="true"]),
+.aw-arch-lens:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-arch-lens[hidden],
 .aw-arch-lens[data-open='false'] {

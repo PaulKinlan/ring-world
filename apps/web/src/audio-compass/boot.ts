@@ -292,7 +292,8 @@ export function shouldHandleAudioCompassEscape(
 
 /** Scoped zero-`!important` HUD stylesheet for Spatial Audio Compass (live 4-panel `.aw-top-right` clearance + 390×844 mobile + 4-selector Clean View + forced-colors). */
 export const AUDIO_COMPASS_HUD_CSS = [
-  '.aw-ac-host{position:fixed;top:60px;right:12px;z-index:26;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;box-sizing:border-box;}',
+  '.aw-ac-host{position:fixed;top:60px;right:12px;z-index:var(--aw-z-hud-pill, 15);display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;box-sizing:border-box;}',
+  '.aw-ac-host[data-open="true"],.aw-ac-host:has([data-open="true"]),.aw-ac-host:has([aria-expanded="true"]){z-index:var(--aw-z-hud-popover, 50);}',
   'html.aw-clean .aw-ac-host,body.aw-clean .aw-ac-host,.aw-clean .aw-ac-host,.aw-ui.aw-clean .aw-ac-host,body:has(.aw-ui.aw-clean) .aw-ac-host{display:none;}',
   '.aw-ac-pill,.aw-ac-btn{pointer-events:auto;appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);}',
   '.aw-ac-pill:hover,.aw-ac-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',

@@ -18,7 +18,7 @@ export const BOOST_ROUTER_CSS = `
   top: 210px;
   left: auto;
   bottom: auto;
-  z-index: 19;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(368px, calc(100dvw - 32px));
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
@@ -34,6 +34,11 @@ export const BOOST_ROUTER_CSS = `
   font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
+}
+.aw-boost-router[data-open="true"],
+.aw-boost-router:has([data-open="true"]),
+.aw-boost-router:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-boost-router[hidden],
 .aw-boost-router[data-open='false'] {

@@ -116,7 +116,7 @@ export const PHOTO_STUDIO_CSS = `
   bottom: 14px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 42;
+  z-index: var(--aw-z-hud-pill, 15);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -124,6 +124,11 @@ export const PHOTO_STUDIO_CSS = `
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
+}
+.aw-ps-dock[data-open="true"],
+.aw-ps-dock:has([data-open="true"]),
+.aw-ps-dock:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-ps-trigger {
   appearance: none;

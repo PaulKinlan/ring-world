@@ -16,7 +16,7 @@ export const SPIN_HORIZON_CSS = `
   left: auto;
   right: 16px;
   bottom: 186px;
-  z-index: 19;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(352px, calc(100dvw - 32px));
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
@@ -32,6 +32,11 @@ export const SPIN_HORIZON_CSS = `
   font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
+}
+.aw-spin-horizon[data-open="true"],
+.aw-spin-horizon:has([data-open="true"]),
+.aw-spin-horizon:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-spin-horizon[hidden],
 .aw-spin-horizon[data-open='false'] {

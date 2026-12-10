@@ -34,7 +34,7 @@ export const WEBMCP_CSS = `
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
   max-width: calc(100dvw - 24px);
-  z-index: 42;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   gap: 8px;

@@ -21,7 +21,7 @@ export const RING_CODEX_CSS = `
   right: 16px;
   left: auto;
   top: auto;
-  z-index: 25;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(356px, calc(100dvw - 32px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -36,6 +36,11 @@ export const RING_CODEX_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   user-select: none;
+}
+.aw-ring-codex[data-open="true"],
+.aw-ring-codex:has([data-open="true"]),
+.aw-ring-codex:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-ring-codex[data-open='false'] .aw-rc-body {
   display: none;

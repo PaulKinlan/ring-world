@@ -588,7 +588,7 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
       const applyPlacement = (hosted: boolean) => {
         pill.style.cssText = hosted
           ? 'pointer-events:auto;flex:0 0 auto;align-self:flex-end'
-          : 'position:fixed;right:16px;bottom:16px;z-index:20;pointer-events:auto';
+          : 'position:fixed;right:16px;bottom:16px;z-index:var(--aw-z-hud-pill, 15);pointer-events:auto';
       };
 
       const mountInBottomRight = (): boolean => {

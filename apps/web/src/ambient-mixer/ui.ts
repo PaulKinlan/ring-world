@@ -14,7 +14,7 @@ export const AMBIENT_MIXER_CSS = `
   right: 16px;
   left: auto;
   bottom: auto;
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(336px, calc(100dvw - 32px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -29,6 +29,11 @@ export const AMBIENT_MIXER_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   user-select: none;
+}
+.aw-ambient-mixer[data-open="true"],
+.aw-ambient-mixer:has([data-open="true"]),
+.aw-ambient-mixer:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-ambient-mixer[data-open='false'] .aw-am-body {
   display: none;

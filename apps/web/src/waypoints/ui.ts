@@ -15,7 +15,7 @@ export const WAYPOINTS_CSS = `
   top: 10px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 19;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(560px, calc(100dvw - 24px));
   display: grid;
   gap: 8px;
@@ -23,6 +23,11 @@ export const WAYPOINTS_CSS = `
   font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   color: #e2eefc;
+}
+.aw-waypoints-root[data-open="true"],
+.aw-waypoints-root:has([data-open="true"]),
+.aw-waypoints-root:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 html.aw-clean .aw-waypoints-root,
 body.aw-clean .aw-waypoints-root,

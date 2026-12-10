@@ -19,7 +19,7 @@ export const STAR_COMPASS_CSS = `
   left: 16px;
   top: auto;
   right: auto;
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(308px, calc(100dvw - 32px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -34,6 +34,11 @@ export const STAR_COMPASS_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   user-select: none;
+}
+.aw-star-compass[data-open="true"],
+.aw-star-compass:has([data-open="true"]),
+.aw-star-compass:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-star-compass[data-open='false'] .aw-sc-body,
 .aw-star-compass[data-open='false'] .aw-sc-status {

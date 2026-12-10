@@ -62,7 +62,7 @@ export const SOARING_HUD_CSS = `
   left: 50%;
   bottom: 14px;
   transform: translateX(-50%);
-  z-index: 36;
+  z-index: var(--aw-z-hud-pill, 15);
   display: flex;
   flex-direction: column-reverse;
   align-items: center;
@@ -71,6 +71,11 @@ export const SOARING_HUD_CSS = `
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
+}
+.aw-sh-root[data-open="true"],
+.aw-sh-root:has([data-open="true"]),
+.aw-sh-root:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-sh-root {
   bottom: 64px;

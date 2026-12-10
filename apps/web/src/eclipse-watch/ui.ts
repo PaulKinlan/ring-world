@@ -13,7 +13,7 @@ export const ECLIPSE_WATCH_CSS = `
   right: 16px;
   left: auto;
   bottom: auto;
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(312px, calc(100dvw - 32px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -28,6 +28,11 @@ export const ECLIPSE_WATCH_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   user-select: none;
+}
+.aw-eclipse-watch[data-open="true"],
+.aw-eclipse-watch:has([data-open="true"]),
+.aw-eclipse-watch:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-eclipse-watch[data-open='false'] .aw-ew-body {
   display: none;

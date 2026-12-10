@@ -208,11 +208,16 @@ body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap
   position: fixed;
   left: 14px;
   top: 422px;
-  z-index: 25;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
+}
+.aw-rf-dock[data-open="true"],
+.aw-rf-dock:has([data-open="true"]),
+.aw-rf-dock:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 html.aw-clean .aw-rf-dock,
 body.aw-clean .aw-rf-dock,

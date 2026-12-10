@@ -208,7 +208,7 @@ export const SCENIC_TOUR_CSS = `
   left: 50%;
   bottom: 68px;
   transform: translateX(-50%);
-  z-index: 23;
+  z-index: var(--aw-z-hud-pill, 15);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -216,6 +216,11 @@ export const SCENIC_TOUR_CSS = `
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
   pointer-events: none;
+}
+.aw-st-root[data-open="true"],
+.aw-st-root:has([data-open="true"]),
+.aw-st-root:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-st-root {
   bottom: 106px;

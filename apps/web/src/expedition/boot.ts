@@ -169,12 +169,15 @@ function savePersistedState(
 
 export const EXPEDITION_LOOP_CSS = [
   '.aw-expedition-panel {',
-  '  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 23;',
+  '  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: var(--aw-z-hud-pill, 15);',
   '  width: min(304px, calc(100dvw - 2rem)); box-sizing: border-box; padding: 10px 12px;',
   '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.3);',
   '  background: rgba(11,15,24,0.88); color: #e2e8f0;',
   '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
   '  pointer-events: auto; user-select: none;',
+  '}',
+  '.aw-expedition-panel[data-open="true"], .aw-expedition-panel:has([data-open="true"]), .aw-expedition-panel:has([aria-expanded="true"]) {',
+  '  z-index: var(--aw-z-hud-popover, 50);',
   '}',
   '.aw-expedition-panel[hidden], html.aw-clean .aw-expedition-panel, body.aw-clean .aw-expedition-panel, .aw-clean .aw-expedition-panel, .aw-ui.aw-clean .aw-expedition-panel, body:has(.aw-ui.aw-clean) .aw-expedition-panel { display: none; }',
   '.aw-exp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }',

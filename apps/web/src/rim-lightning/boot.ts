@@ -16,7 +16,7 @@ const CSS_TEXT = `
   position: fixed;
   top: 244px;
   left: 16px;
-  z-index: 25;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   gap: 8px;

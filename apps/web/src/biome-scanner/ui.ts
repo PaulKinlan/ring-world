@@ -13,7 +13,7 @@ export const BIOME_SCANNER_CSS = `
   left: 16px;
   right: auto;
   bottom: auto;
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(328px, calc(100dvw - 32px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -28,6 +28,11 @@ export const BIOME_SCANNER_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
   user-select: none;
+}
+.aw-biome-scanner[data-open="true"],
+.aw-biome-scanner:has([data-open="true"]),
+.aw-biome-scanner:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-biome-scanner[data-open='false'] .aw-bs-body {
   display: none;

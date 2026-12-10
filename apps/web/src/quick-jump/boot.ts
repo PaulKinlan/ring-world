@@ -33,7 +33,7 @@ export const QUICK_JUMP_CSS = `
   position: fixed;
   right: 16px;
   bottom: 58px;
-  z-index: 20;
+  z-index: var(--aw-z-hud-pill, 15);
   box-sizing: border-box;
   padding: 8px 12px;
   border-radius: 999px;
@@ -44,6 +44,9 @@ export const QUICK_JUMP_CSS = `
   cursor: pointer;
   backdrop-filter: blur(6px);
   transition: background-color 140ms ease, border-color 140ms ease;
+}
+.aw-qj-btn[aria-pressed="true"] {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 .aw-qj-btn:hover {
   background: rgba(24, 32, 48, 0.94);
