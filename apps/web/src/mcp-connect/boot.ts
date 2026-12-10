@@ -22,11 +22,13 @@ import {
   buildTransitCavesUri,
   describeWorldPreset,
   detectWebMcpStatus,
+  fetchMcpConnectHealth,
   isSafeRelativeNavigationUrl,
   MCP_CONNECT_HOTKEY_LABEL,
   MCP_PROMPT_DIRECTORY,
   MCP_RESOURCE_DIRECTORY,
   type McpCliSnippet,
+  type McpConnectHealthMetadata,
   type McpConnectKeyEvent,
   type NavigatorModelContextLike,
   REMOTE_MCP_TOOL_NAMES,
@@ -41,8 +43,10 @@ export const MCP_CONNECT_DIALOG_CLASS = 'aw-mcpc-dialog';
 export const MCP_CONNECT_CSS = `
 button.aw-mcpc-trigger {
   position: fixed;
-  top: 12px;
-  right: 176px;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   z-index: 16;
   display: inline-flex;
   align-items: center;
@@ -58,6 +62,19 @@ button.aw-mcpc-trigger {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   cursor: pointer;
   pointer-events: auto;
+}
+:where(body:has(.aw-oneill-pill:not([hidden]))) button.aw-mcpc-trigger,
+:where(body:has(.aw-first-light:not([hidden]))) button.aw-mcpc-trigger,
+:where(body:has(.aw-webmcp-pill:not([hidden]))) button.aw-mcpc-trigger,
+:where(body:has(.aw-live-presence:not([hidden]))) button.aw-mcpc-trigger,
+:where(body:has(.aw-sd-host:not([hidden]))) button.aw-mcpc-trigger,
+:where(body:has(.aw-se-root:not([hidden]))) button.aw-mcpc-trigger {
+  top: 108px;
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden]))) button.aw-mcpc-trigger,
+:where(body:has(.aw-webmcp-pill:not([hidden])):has(.aw-live-presence:not([hidden]))) button.aw-mcpc-trigger,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-webmcp-pill:not([hidden]))) button.aw-mcpc-trigger {
+  top: 152px;
 }
 @media (max-width: 720px) {
   button.aw-mcpc-trigger {
@@ -403,6 +420,7 @@ export interface AttachMcpConnectOptions {
   readonly win?: Window & typeof globalThis;
   readonly copyText?: (text: string) => Promise<boolean> | boolean;
   readonly navigate?: (relativeUrl: string) => void;
+  readonly fetchFn?: typeof fetch | null;
 }
 
 export interface McpConnectHandle {
@@ -414,6 +432,7 @@ export interface McpConnectHandle {
   getExplorerPrompt(): string;
   getSharedWorldUrl(): string;
   getCliSnippets(): readonly McpCliSnippet[];
+  getHostedHealth(): McpConnectHealthMetadata | null;
   stop(): void;
 }
 
@@ -473,13 +492,17 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   let webMcpBadgeEl: HTMLSpanElement | null = null;
   let webMcpDescEl: HTMLParagraphElement | null = null;
   let optionBHintEl: HTMLParagraphElement | null = null;
+  let healthBadgeEl: HTMLSpanElement | null = null;
   let statusEl: HTMLParagraphElement | null = null;
+  let hostedHealth: McpConnectHealthMetadata | null = null;
+  let healthLoadStarted = false;
+  let healthAbort: AbortController | null = null;
 
   function liveWorldGeneratorCount(): number {
     try {
       return listWorldGenerators().length;
     } catch {
-      return 24;
+      return 26;
     }
   }
 
@@ -498,6 +521,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   function getSharedWorldUrl(): string {
     return buildSharedWorldRelativeUrl({
       ringName: currentRingName(),
+      pathname: win?.location?.pathname,
       search: win?.location?.search,
       hash: win?.location?.hash,
       enableWebMcpSuite: true,
@@ -517,6 +541,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       spec: app.spec,
       worldGeneratorCount: liveWorldGeneratorCount(),
       inSharedWorld,
+      hostedHealth,
     });
   }
 
@@ -545,11 +570,21 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     );
     if (webMcpBadgeEl) {
       if (status.apiAvailable && status.flagEnabled) {
-        webMcpBadgeEl.textContent = `WebMCP v8 Active (${status.tools.length} tools)`;
+        webMcpBadgeEl.textContent = `WebMCP v10 Active (${status.tools.length} tools)`;
       } else if (status.apiAvailable) {
         webMcpBadgeEl.textContent = 'navigator.modelContext Ready';
       } else {
         webMcpBadgeEl.textContent = 'Browser WebMCP Unavailable';
+      }
+    }
+    if (healthBadgeEl) {
+      if (hostedHealth?.shortCommit) {
+        const envPart = hostedHealth.env ? ` · ${hostedHealth.env}` : '';
+        healthBadgeEl.textContent = `Build ${hostedHealth.shortCommit}${envPart}`;
+        healthBadgeEl.hidden = false;
+      } else {
+        healthBadgeEl.textContent = `${liveWorldGeneratorCount()} WASM generators`;
+        healthBadgeEl.hidden = false;
       }
     }
     if (optionBHintEl) {
@@ -685,7 +720,13 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     const generatorCount = liveWorldGeneratorCount();
     const sub = doc.createElement('p');
     sub.className = 'aw-mcpc-sub';
-    sub.textContent = `Connect an external Remote MCP v9 agent (${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources · ${generatorCount} world generators) or in-browser WebMCP v8 explorer (${MCP_CONNECT_HOTKEY_LABEL}).`;
+    sub.textContent = `Connect an external Remote MCP v9 agent (${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources · ${generatorCount} WASM world generators) or in-browser WebMCP v10 explorer (${MCP_CONNECT_HOTKEY_LABEL}).`;
+
+    const buildBadge = doc.createElement('span');
+    buildBadge.className = 'aw-mcpc-badge';
+    buildBadge.setAttribute('data-hosted-health', '');
+    buildBadge.textContent = `${generatorCount} WASM generators`;
+    head.insertBefore(buildBadge, closeBtn);
 
     const hintEl = doc.createElement('p');
     hintEl.className = 'aw-mcpc-hint';
@@ -905,7 +946,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       app.flags ?? [],
       win?.location?.pathname,
     );
-    s2Title.textContent = `Live WebMCP v8 Browser Tools (${initialStatus.tools.length} tools)`;
+    s2Title.textContent = `Live WebMCP v10 Browser Tools (${initialStatus.tools.length} tools)`;
     const badge = doc.createElement('span');
     badge.className = 'aw-mcpc-badge';
     s2Head.appendChild(s2Title);
@@ -1007,8 +1048,31 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     webMcpBadgeEl = badge;
     webMcpDescEl = s2Desc;
     optionBHintEl = hintEl;
+    healthBadgeEl = buildBadge;
     statusEl = status;
     syncDialogContent();
+  }
+
+  function ensureHostedHealthLoaded(): void {
+    if (stopped || healthLoadStarted) return;
+    const explicitFetch = opts.fetchFn;
+    const protocol = win?.location?.protocol ?? '';
+    const canAutoFetch =
+      explicitFetch !== undefined
+        ? explicitFetch !== null
+        : protocol === 'https:' || protocol === 'http:';
+    if (!canAutoFetch) return;
+    healthLoadStarted = true;
+    healthAbort = typeof AbortController === 'function' ? new AbortController() : null;
+    void fetchMcpConnectHealth({
+      origin: win?.location?.origin,
+      ...(explicitFetch !== undefined ? { fetchFn: explicitFetch } : {}),
+      ...(healthAbort ? { signal: healthAbort.signal } : {}),
+    }).then((result) => {
+      if (stopped || !result) return;
+      hostedHealth = result;
+      syncDialogContent();
+    });
   }
 
   function restoreFocusIfVisible(): void {
@@ -1034,6 +1098,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     if (stopped || openState) return;
     openState = true;
     syncDialogContent();
+    ensureHostedHealthLoaded();
     if (statusEl) statusEl.textContent = '';
     returnFocusEl = (doc?.activeElement as HTMLElement | null) ?? triggerBtn;
     try {
@@ -1158,9 +1223,12 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     getExplorerPrompt,
     getSharedWorldUrl,
     getCliSnippets,
+    getHostedHealth: () => hostedHealth,
     stop() {
       if (stopped) return;
       stopped = true;
+      healthAbort?.abort();
+      healthAbort = null;
       close();
       win?.removeEventListener('keydown', onCaptureKeyDown, true);
       offRing?.();
@@ -1177,6 +1245,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       webMcpBadgeEl = null;
       webMcpDescEl = null;
       optionBHintEl = null;
+      healthBadgeEl = null;
       statusEl = null;
       returnFocusEl = null;
     },
