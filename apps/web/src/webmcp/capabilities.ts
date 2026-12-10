@@ -57,6 +57,13 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
     recommendedRenderFlags: ['living-explore', 'oneill-cylinder', 'endcap-veil'],
     highlight: 'Continuous 360° O’Neill cylinder interior with sunlit endcap bowls.',
   },
+  'topopolis-v1': {
+    id: 'topopolis-v1',
+    archetype: 'oneill-continuous',
+    wasmAccelerated: true,
+    recommendedRenderFlags: ['living-explore', 'oneill-cylinder', 'endcap-veil'],
+    highlight: 'Continuous 360° O’Neill cylinder interior with sunlit endcap bowls.',
+  },
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     archetype: 'oneill-option-b',

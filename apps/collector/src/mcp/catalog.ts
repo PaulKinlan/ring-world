@@ -49,6 +49,12 @@ export const CURATED_MCP_GENERATOR_PROFILES: Readonly<
     wasmAccelerated: true,
     recommendedRenderFlags: ['living-explore', 'oneill-cylinder', 'endcap-veil'],
   },
+  'topopolis-v1': {
+    id: 'topopolis-v1',
+    archetype: 'oneill-continuous',
+    wasmAccelerated: true,
+    recommendedRenderFlags: ['living-explore', 'oneill-cylinder', 'endcap-veil'],
+  },
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     archetype: 'oneill-option-b',

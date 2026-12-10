@@ -170,6 +170,7 @@ const ATLAS_GENERATOR_LANDMARK_TITLES: Readonly<
 > = {
   'ring-v1': { peak: 'High Arch Summit', coast: 'Spinward Coastal Bay' },
   'oneill-habitat-v1': { peak: 'Cylinder Ridge Crest', coast: 'Axial Reservoir Shore' },
+  'topopolis-v1': { peak: 'Cylinder Ridge Crest', coast: 'Axial Reservoir Shore' },
   'oneill-banded-v1': { peak: 'Land-Strip Ridge', coast: 'Mullion Cove Basin' },
   'archipelago-v1': { peak: 'Volcanic Island Peak', coast: 'Archipelago Reef Sound' },
   'canyon-rift-v1': { peak: 'Rift Rim Escarpment', coast: 'Sunken Gorge Confluence' },

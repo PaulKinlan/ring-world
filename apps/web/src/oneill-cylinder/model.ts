@@ -63,6 +63,11 @@ export const ONEILL_HUD_PRESET_LINKS: readonly OneillPresetLinkDescriptor[] = [
     label: 'Rama 49 km',
     summary: '8.0 km radius · 50 km long · Cylindrical Sea megastructure',
   },
+  {
+    id: 'topopolis',
+    label: 'Topopolis 500 km',
+    summary: '88.7 km radius · 500 km long · four meandering rivers, mountain end barriers',
+  },
 ];
 
 function normZero(v: number): number {
@@ -331,7 +336,10 @@ export function buildOneillPresetUrl(
   currentPathname = '/',
 ): string {
   const safePreset: OneillCylinderPresetId =
-    presetId === 'island-three-banded' || presetId === 'island-three' || presetId === 'rama'
+    presetId === 'island-three-banded' ||
+    presetId === 'island-three' ||
+    presetId === 'rama' ||
+    presetId === 'topopolis'
       ? presetId
       : 'rama';
   const safePath =

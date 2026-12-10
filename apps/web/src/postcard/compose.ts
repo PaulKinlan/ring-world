@@ -63,6 +63,7 @@ const RING_CLASS_LABELS: Record<RingClass, string> = {
 const GENERATOR_POSTCARD_LABELS: Readonly<Record<string, string>> = {
   'ring-v1': 'Classic Ring',
   'oneill-habitat-v1': "O'Neill Cylinder",
+  'topopolis-v1': 'Topopolis',
   'oneill-banded-v1': "O'Neill Banded",
   'volcanic-caldera-v1': 'Volcanic Caldera',
   'glacial-icecap-v1': 'Glacial Icecap',

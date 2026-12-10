@@ -211,6 +211,13 @@ const GENERATOR_CLIMATE_PROFILES: Readonly<Record<string, GeneratorClimateProfil
     rainFloorFactor: 0.14,
     flavor: 'Engineered O’Neill Closed-Cylinder Temperate Basin',
   },
+  'topopolis-v1': {
+    generatorId: 'topopolis-v1',
+    tempOffsetC: 2,
+    rainScale: 1.06,
+    rainFloorFactor: 0.14,
+    flavor: 'Engineered O’Neill Closed-Cylinder Temperate Basin',
+  },
 };
 
 /**

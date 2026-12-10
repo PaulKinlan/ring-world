@@ -31,6 +31,7 @@ import { createExploreBinding, totalRingSectors } from '../integration/explore-a
 import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
 import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
+import { habitatUiApi } from '../oneill-cylinder/ui-bridge.ts';
 import { buildPerfDeviceInfo } from '../perf-profiler/device.ts';
 import { FrameProfilerRing, formatPerfSnapshotJson } from '../perf-profiler/model.ts';
 import {
@@ -160,6 +161,8 @@ export function mountOnboardingUi(
       ...fourTierQuality.api,
       // Live 1-9 / Keep view ring preset hot-swap, when ?flags=instant-class-switch (#179).
       ...instantClassSwitchUiApi(app),
+      // Habitat row (closed-cylinder worlds beside the ring classes), no flag needed.
+      ...habitatUiApi(app),
       // Personal craft tier selector & telemetry HUD, when ?flags=craft (#331).
       ...craftBridge,
       // Touch controls and drag-look reticle, when ?flags=input-touch-and-drag-look (#381).

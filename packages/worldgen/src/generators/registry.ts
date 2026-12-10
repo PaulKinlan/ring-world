@@ -27,12 +27,14 @@ import { ringV1Generator } from './ring-v1.ts';
 import { saltFlatsV1Generator } from './salt-flats-v1.ts';
 import { seaStacksV1Generator } from './sea-stacks-v1.ts';
 import { terracedGardenV1Generator } from './terraced-garden-v1.ts';
+import { topopolisV1Generator } from './topopolis-v1.ts';
 import type { WorldGenerator } from './types.ts';
 import { volcanicCalderaV1Generator } from './volcanic-caldera-v1.ts';
 
 worldGeneratorStore.set(ringV1Generator.id, ringV1Generator);
 worldGeneratorStore.set(oneillHabitatV1Generator.id, oneillHabitatV1Generator);
 worldGeneratorStore.set(oneillBandedV1Generator.id, oneillBandedV1Generator);
+worldGeneratorStore.set(topopolisV1Generator.id, topopolisV1Generator);
 worldGeneratorStore.set(archipelagoV1Generator.id, archipelagoV1Generator);
 worldGeneratorStore.set(canyonRiftV1Generator.id, canyonRiftV1Generator);
 worldGeneratorStore.set(alpineFjordV1Generator.id, alpineFjordV1Generator);

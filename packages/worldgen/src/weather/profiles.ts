@@ -239,6 +239,14 @@ const GENERATOR_WEATHER_PROFILES: Readonly<Record<string, GeneratorWeatherProfil
     mistScale: 0.9,
     flavor: 'Engineered Closed-Cylinder Gentle Convective Circulation',
   },
+  'topopolis-v1': {
+    generatorId: 'topopolis-v1',
+    windScale: 0.72,
+    cloudBias: -0.02,
+    precipScale: 0.92,
+    mistScale: 0.9,
+    flavor: 'Engineered Closed-Cylinder Gentle Convective Circulation',
+  },
 };
 
 /**
