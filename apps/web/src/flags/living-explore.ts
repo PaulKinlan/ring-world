@@ -11,10 +11,10 @@ import {
   discoverSiblingFlags,
   LIVING_EXPLORE_FLAG,
   resolveLivingExplorePlan,
-} from '../living-explore/compose.ts';
+} from '../living-explore/configure.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
-export { LIVING_EXPLORE_FLAG } from '../living-explore/compose.ts';
+export { LIVING_EXPLORE_FLAG } from '../living-explore/configure.ts';
 
 const flag: FeatureFlag = {
   name: LIVING_EXPLORE_FLAG,
