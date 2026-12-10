@@ -487,6 +487,7 @@ export function attachAudioDirector(
   let excavationDigIntensity = 0;
   let excavationDepthM = 0;
   let excavationLastDigMs = Number.NEGATIVE_INFINITY;
+  let lastDigPanelOpen: boolean | undefined;
   let lastHandledDigYieldEv: Event | null = null;
   let lastHandledDigStateEv: Event | null = null;
   let daylight = 0.85;
@@ -2682,7 +2683,27 @@ export function attachAudioDirector(
     lastHandledDigStateEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (detail.active === false) return;
+    const prevPanelOpen = lastDigPanelOpen;
+    const nextPanelOpen = typeof detail.panelOpen === 'boolean' ? detail.panelOpen : undefined;
+    if (nextPanelOpen !== undefined) {
+      lastDigPanelOpen = nextPanelOpen;
+    }
     if (detail.lastReason === 'option-b-window') {
+      if (
+        nextPanelOpen !== undefined &&
+        prevPanelOpen !== undefined &&
+        nextPanelOpen !== prevPanelOpen
+      ) {
+        return;
+      }
+      if (
+        typeof detail.lastMessage === 'string' &&
+        detail.lastMessage.length > 0 &&
+        !/glass|window/i.test(detail.lastMessage)
+      ) {
+        return;
+      }
       if (excavationHandle && !director.getMixState().muted) {
         try {
           excavationHandle.triggerGlassGuardPing(reducedMotion ? 0.5 : 0.85, 0);
@@ -3145,6 +3166,7 @@ export function attachAudioDirector(
     excavationDigIntensity = 0;
     excavationDepthM = 0;
     excavationLastDigMs = Number.NEGATIVE_INFINITY;
+    lastDigPanelOpen = undefined;
     if (excavationHandle) {
       lastExcavationTargets = null;
       try {

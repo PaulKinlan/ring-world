@@ -4496,15 +4496,54 @@ describe('apps/web/src/audio-director', () => {
     // Live Option B glass-bay refusal (`lastReason: 'option-b-window'`, doc -> win deduped) fires 1 glass-guard ping.
     const glassEv = {
       type: 'arcward:digging-state',
-      detail: { lastReason: 'option-b-window', lastMessage: 'Hull Glass Protected' },
+      detail: {
+        active: true,
+        panelOpen: true,
+        lastReason: 'option-b-window',
+        lastMessage: 'Hull Glass Protected',
+      },
     } as unknown as Event;
     docTarget.dispatchEvent(glassEv);
     winTarget.dispatchEvent(glassEv);
     expect(glassCalls.length).toBe(1);
 
-    // Non-glass digging state reasons must NOT fire a glass-guard ping.
-    docTarget.emit('arcward:digging-state', { lastReason: 'cadence' });
+    // Sticky `lastReason: 'option-b-window'` UI updates (HUD panelOpen toggle, tool switch, inactive) must NOT spuriously ping.
+    docTarget.emit('arcward:digging-state', {
+      active: true,
+      panelOpen: false,
+      lastReason: 'option-b-window',
+      lastMessage: 'Hull Glass Protected',
+    });
+    docTarget.emit('arcward:digging-state', {
+      active: true,
+      panelOpen: false,
+      lastReason: 'option-b-window',
+      lastMessage: 'Tool: scoop',
+    });
+    docTarget.emit('arcward:digging-state', {
+      active: false,
+      panelOpen: false,
+      lastReason: 'option-b-window',
+      lastMessage: 'Hull Glass Protected',
+    });
     expect(glassCalls.length).toBe(1);
+
+    // A genuine repeated Q-key glass-bay refusal (panelOpen unchanged, glass message) DOES ping again.
+    docTarget.emit('arcward:digging-state', {
+      active: true,
+      panelOpen: false,
+      lastReason: 'option-b-window',
+      lastMessage: 'Hull Glass Protected — Option B window bay',
+    });
+    expect(glassCalls.length).toBe(2);
+
+    // Non-glass digging state reasons must NOT fire a glass-guard ping.
+    docTarget.emit('arcward:digging-state', {
+      active: true,
+      panelOpen: false,
+      lastReason: 'cadence',
+    });
+    expect(glassCalls.length).toBe(2);
 
     // Idle decay after EXCAVATION_ACTIVITY_DECAY_MS settles digIntensity back to 0.
     fakeNow += EXCAVATION_ACTIVITY_DECAY_MS + 100;
