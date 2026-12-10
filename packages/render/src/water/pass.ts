@@ -118,6 +118,38 @@ const WATER_MICRO_DETAIL_CLEAR_DIST_M = 120;
 /** Hue-preserving HDR radiance cap enforced on water surface highlights and glints. */
 export const WATER_HDR_CAP = 6.0;
 
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
+const GPU_BUF_VERTEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x0020;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+
+/**
+ * Returns the O'Neill Option B glass/land band pair count for `ring`, normalizing defaulted
+ * `oneill-banded-v1` closed cylinders (omitted/non-finite `bands`) to `3` pairs (`3L + 3W`),
+ * while keeping open rings and Option A (`bands <= 1`) at `0`.
+ */
+export function waterOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || typeof ring !== 'object') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  if (
+    ring.ends === 'caps' &&
+    ring.generator === 'oneill-banded-v1' &&
+    (ring.bands === undefined || !Number.isFinite(ring.bands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
 export const WATER_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
   OCTAHEDRAL_WGSL,
@@ -293,6 +325,10 @@ export class WaterPass implements RenderPass {
   #windWaveGain: number;
   #reducedMotion: boolean;
   #usingF16 = false;
+  #lastUsedF16 = false;
+  readonly #lastUploadedParams = new Float32Array(WATER_PARAMS_FLOATS);
+  #paramsUploaded = false;
+  #lastUploadedBytes = 0;
   readonly #pendingSpecialized = new Set<Promise<void>>();
   #farFadeStartM: number;
   #farFadeEndM: number;
@@ -470,6 +506,16 @@ export class WaterPass implements RenderPass {
     return this.#usingF16;
   }
 
+  /** Mirror of `usingF16` for uniform render-pass diagnostics (reset in `destroy()`). */
+  get lastUsedF16(): boolean {
+    return this.#lastUsedF16;
+  }
+
+  /** Water uniform bytes uploaded on the most recent prepare (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
+
   /** True when `prefers-reduced-motion` freezes water wave phases and flow advection. */
   get reducedMotion(): boolean {
     return this.#reducedMotion;
@@ -586,43 +632,43 @@ export class WaterPass implements RenderPass {
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
         {
           binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
         {
           binding: 2,
-          visibility: GPUShaderStage.VERTEX,
+          visibility: GPU_STAGE_VERTEX,
           buffer: { type: 'read-only-storage' },
         },
         {
           binding: 3,
-          visibility: GPUShaderStage.VERTEX,
+          visibility: GPU_STAGE_VERTEX,
           texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
         },
         {
           binding: 4,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'float', viewDimension: '2d-array' },
         },
         {
           binding: 5,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'float' },
         },
         {
           binding: 6,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'float' },
         },
-        { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-        { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 10, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 7, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 8, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 9, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 10, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
     const depthLayout = device.createBindGroupLayout({
@@ -630,7 +676,7 @@ export class WaterPass implements RenderPass {
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'depth' },
         },
       ],
@@ -638,8 +684,8 @@ export class WaterPass implements RenderPass {
     const underwaterLayout = device.createBindGroupLayout({
       label: 'water.underwater',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
 
@@ -848,14 +894,14 @@ export class WaterPass implements RenderPass {
       this.#vertexBuffer = device.createBuffer({
         label: 'water.gridVertices',
         size: mesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_VERTEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#vertexBuffer, 0, mesh.vertices);
       const idxBytes = Math.ceil(mesh.indices.byteLength / 4) * 4;
       this.#indexBuffer = device.createBuffer({
         label: 'water.gridIndices',
         size: idxBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
 
@@ -865,7 +911,7 @@ export class WaterPass implements RenderPass {
       this.#prepassMidIndexBuffer = device.createBuffer({
         label: 'water.gridIndicesPrepassMid',
         size: midBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#prepassMidIndexBuffer, 0, midIndices);
 
@@ -875,24 +921,24 @@ export class WaterPass implements RenderPass {
       this.#coarseIndexBuffer = device.createBuffer({
         label: 'water.gridIndicesCoarse',
         size: coarseBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#coarseIndexBuffer, 0, coarseIndices);
 
       this.#instanceBuffer = device.createBuffer({
         label: 'water.instances',
         size: MAX_WATER_DRAW_TILES * INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       this.#paramsBuffer = device.createBuffer({
         label: 'water.params',
         size: WATER_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#underwaterBuffer = device.createBuffer({
         label: 'water.underwaterParams',
         size: UNDERWATER_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#sampler = device.createSampler({
         label: 'water.linear',
@@ -906,7 +952,7 @@ export class WaterPass implements RenderPass {
         label: 'water.dummyBlack',
         size: { width: 1, height: 1 },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       device.queue.writeTexture(
         { texture: this.#dummyBlack },
@@ -943,6 +989,7 @@ export class WaterPass implements RenderPass {
       this.#underwaterPipeline = underwaterPipeline;
       this.#underwaterReadOnlyDepthPipeline = underwaterReadOnlyDepthPipeline;
       this.#usingF16 = hasF16;
+      this.#lastUsedF16 = hasF16;
     } catch (err) {
       this.destroy();
       throw err;
@@ -1259,13 +1306,16 @@ export class WaterPass implements RenderPass {
     }
 
     // Underwater fog + tint overlay when camera is submerged below resident water surface.
-    // On O'Neill Option B banded cylinders, transparent window strips have no water body.
+    // On O'Neill Option B banded cylinders (explicit or defaulted `oneill-banded-v1`), transparent
+    // window strips have no water body.
+    const uwOneillPairs = waterOneillBandPairCount(ctx.ring);
+    const uwOneillRing = windowBandPairCount(ctx.ring) > 0 ? ctx.ring : DEFAULT_BANDED_STRIP;
     const camInOneillWindow =
-      windowBandPairCount(ctx.ring) > 0 &&
+      uwOneillPairs > 0 &&
       Number.isFinite(ctx.ring.circumferenceM) &&
       ctx.ring.circumferenceM > 0 &&
       isOneillWindowStrip(
-        ctx.ring,
+        uwOneillRing,
         ringFraction(ctx.view.ts0, ctx.view.s, ctx.ring.circumferenceM),
       );
     const rawSubDepth =
@@ -1540,6 +1590,9 @@ export class WaterPass implements RenderPass {
         this.#paramsData[19] = nextHasSceneCopy;
         this.#paramsData[23] = nextHasReflection;
         device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+        this.#lastUploadedParams.set(this.#paramsData);
+        this.#paramsUploaded = true;
+        this.#lastUploadedBytes = WATER_PARAMS_BYTES;
       }
     }
     return true;
@@ -1656,7 +1709,7 @@ export class WaterPass implements RenderPass {
     const terrainSource =
       hasView && hasCamH && R >= 10_000 ? findTerrainTileSource(ctx.passes) : null;
     const camAbsS = camTs0 * TILE_BASE_M + camS;
-    const oneillBandPairs = windowBandPairCount(ctx.ring);
+    const oneillBandPairs = waterOneillBandPairCount(ctx.ring);
     const hasCoarseMesh = this.#coarseIndexBuffer !== null && this.#coarseIndexCount > 0;
     const out = this.#instanceData;
     const nearDiscOut = this.#nearDiscData;
@@ -1943,7 +1996,23 @@ export class WaterPass implements RenderPass {
     p[29] = oneillBandPairs > 0 ? oneillBandPairs / C : 0;
     p[30] = oneillBandPairs > 0 ? floorMod(ringFraction(camTs0, camS, C) * oneillBandPairs, 1) : 0;
     p[31] = 0;
-    device.queue.writeBuffer(paramsBuf, 0, p);
+    let paramsDirty = !this.#paramsUploaded;
+    if (!paramsDirty) {
+      for (let i = 0; i < WATER_PARAMS_FLOATS; i++) {
+        if (p[i] !== this.#lastUploadedParams[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
+      device.queue.writeBuffer(paramsBuf, 0, p);
+      this.#lastUploadedParams.set(p);
+      this.#paramsUploaded = true;
+      this.#lastUploadedBytes = WATER_PARAMS_BYTES;
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
 
     if (nearDiscCount > 0) {
       out.set(
@@ -2321,6 +2390,9 @@ export class WaterPass implements RenderPass {
     this.#underwaterPipeline = null;
     this.#underwaterReadOnlyDepthPipeline = null;
     this.#usingF16 = false;
+    this.#lastUsedF16 = false;
+    this.#paramsUploaded = false;
+    this.#lastUploadedBytes = 0;
     this.#pendingSpecialized.clear();
     this.#ring = null;
     this.#device = null;

@@ -22,6 +22,10 @@ import {
 } from '@arcward/core';
 import { bakeWaterRippleMipsWithWasm, packWaterTileDataWithWasm } from './wasm.ts';
 
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+
 export const WATER_SAMPLES = TILE_MATERIAL_SAMPLES; // 65
 export const WATER_SAMPLE_COUNT = WATER_SAMPLES * WATER_SAMPLES;
 /** Maximum surface gradient (m/m) mapped to `slopeNorm = 1.0` for rapids/drop whitewater foam. */
@@ -330,13 +334,13 @@ export class GpuWaterTileCache {
         label: 'water.surfaceBed',
         size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: this.#capacity },
         format: 'rgba32float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       metaTex = device.createTexture({
         label: 'water.meta',
         size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: this.#capacity },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       this.#surfaceBedTex = surfaceBedTex;
       this.#metaTex = metaTex;
@@ -388,13 +392,13 @@ export class GpuWaterTileCache {
         label: 'water.surfaceBed',
         size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: nextCap },
         format: 'rgba32float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       nextMetaTex = this.#device.createTexture({
         label: 'water.meta',
         size: { width: WATER_SAMPLES, height: WATER_SAMPLES, depthOrArrayLayers: nextCap },
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       nextSurfaceBedView = nextSurfaceBedTex.createView({ dimension: '2d-array' });
       nextMetaView = nextMetaTex.createView({ dimension: '2d-array' });
@@ -777,7 +781,7 @@ export function createWaterRippleTexture(device: GPUDevice): {
       size: { width: RIPPLE_TEX_SIZE, height: RIPPLE_TEX_SIZE },
       mipLevelCount: RIPPLE_TEX_MIPS,
       format: 'rgba8unorm',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
     });
     const sampler = device.createSampler({
       label: 'water.rippleRepeat',
