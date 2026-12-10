@@ -94,5 +94,18 @@ describe('browserTest', () => {
     const custom = browserTest({ maxWorkers: 2 });
     const browserProject = (custom.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
     expect(browserProject.test?.maxWorkers).toBe(2);
+
+    // Whitespace-only executablePath falls back to native channel, and invalid maxWorkers falls back to default.
+    expect(webgpuLaunchOptions('   ', 'darwin')).toEqual({
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+    const badWorkers = browserTest({ maxWorkers: Number.NaN });
+    const badProject = (badWorkers.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
+    expect(badProject.test?.maxWorkers).toBe(defaultBrowserMaxWorkers());
+    const arrayOpts = browserTest([] as unknown as import('./index.ts').BrowserTestOptions);
+    expect(arrayOpts.server?.headers).toMatchObject({
+      'Cross-Origin-Opener-Policy': 'same-origin',
+    });
   });
 });

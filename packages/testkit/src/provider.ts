@@ -174,9 +174,16 @@ export async function probeBrowserReady(
   timeoutMs: number = BROWSER_PROBE_TIMEOUT_MS,
 ): Promise<void> {
   const holder: { context: BrowserContext | null } = { context: null };
+  let finished = false;
   const runProbe = async (): Promise<void> => {
-    holder.context = await browser.newContext();
-    const page = await holder.context.newPage();
+    const context = await browser.newContext();
+    if (finished) {
+      void safeDispose(() => context.close(), RETRY_DISPOSE_TIMEOUT_MS);
+      return;
+    }
+    holder.context = context;
+    const page = await context.newPage();
+    if (finished) return;
     await page.evaluate(() => 1);
   };
   try {
@@ -186,7 +193,9 @@ export async function probeBrowserReady(
       `Chromium readiness probe timed out after ${timeoutMs}ms`,
     );
   } finally {
+    finished = true;
     const toClose = holder.context;
+    holder.context = null;
     if (toClose) {
       await safeDispose(() => toClose.close(), RETRY_DISPOSE_TIMEOUT_MS);
     }
@@ -198,6 +207,14 @@ export async function probeBrowserReady(
  * page readiness, and retries transient startup timeouts or deadlocks up to `maxAttempts`.
  */
 export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): Promise<Browser> {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    typeof options.launch !== 'function'
+  ) {
+    throw new TypeError('launchChromiumWithRetry: options.launch must be a function');
+  }
   const maxAttempts =
     typeof options.maxAttempts === 'number' && Number.isFinite(options.maxAttempts)
       ? Math.max(1, Math.floor(options.maxAttempts))
@@ -215,7 +232,7 @@ export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): 
     let browser: Browser | null = null;
     try {
       browser = await options.launch(options.launchOptions);
-      if (!browser.isConnected()) {
+      if (!browser || typeof browser.isConnected !== 'function' || !browser.isConnected()) {
         throw new Error('Chromium launched but disconnected before session setup');
       }
       if (options.probe) {
@@ -224,7 +241,7 @@ export async function launchChromiumWithRetry(options: LaunchWithRetryOptions): 
       return browser;
     } catch (error) {
       lastError = error;
-      if (browser) {
+      if (browser && typeof browser.close === 'function') {
         const failedBrowser = browser;
         await safeDispose(() => failedBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
       }
@@ -273,7 +290,7 @@ function resolveChromiumLaunchOptions(
     ...baseLaunch,
     args,
     headless: browser.headless,
-    timeout: baseLaunch.timeout ?? launchTimeoutMs,
+    timeout: sanitizeTimeoutMs(baseLaunch.timeout, launchTimeoutMs),
   };
   if (typeof browser.trace === 'object' && browser.trace.tracesDir) {
     resolved.tracesDir = browser.trace.tracesDir;
@@ -433,9 +450,9 @@ const sharedProcessSlots = new Map<string, SharedProcessSlot>();
 export async function acquireProcessBrowserSlot(
   options: AcquireSlotOptions = {},
 ): Promise<SlotLease> {
-  const opts = options && typeof options === 'object' ? options : {};
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const dir =
-    typeof opts.dir === 'string' && opts.dir.trim().length > 0 ? opts.dir : defaultSlotDir();
+    typeof opts.dir === 'string' && opts.dir.trim().length > 0 ? opts.dir.trim() : defaultSlotDir();
   const prefix =
     typeof opts.prefix === 'string' && opts.prefix.trim().length > 0
       ? opts.prefix.trim()
@@ -459,7 +476,13 @@ export async function acquireProcessBrowserSlot(
       prefix,
       shouldAbort: () =>
         activeEntry.abortChecks.size > 0 &&
-        Array.from(activeEntry.abortChecks).every((predicate) => predicate()),
+        Array.from(activeEntry.abortChecks).every((predicate) => {
+          try {
+            return Boolean(predicate());
+          } catch {
+            return false;
+          }
+        }),
     });
   }
   const pendingPromise = activeEntry.pending;
@@ -513,7 +536,7 @@ export async function acquireProcessBrowserSlot(
 export function resilientPlaywright(
   options: ResilientPlaywrightOptions = {},
 ): BrowserProviderOption<PlaywrightProviderOptions> {
-  const safeOpts = options && typeof options === 'object' ? options : {};
+  const safeOpts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const {
     launchTimeoutMs: rawLaunchTimeoutMs,
     probeTimeoutMs: rawProbeTimeoutMs,
@@ -537,11 +560,17 @@ export function resilientPlaywright(
       ? Math.min(rawRetryBackoffMs, MAX_TIMEOUT_MS)
       : LAUNCH_RETRY_BACKOFF_MS;
 
+  const baseLaunchOptions =
+    providerOptions.launchOptions &&
+    typeof providerOptions.launchOptions === 'object' &&
+    !Array.isArray(providerOptions.launchOptions)
+      ? providerOptions.launchOptions
+      : undefined;
   const effectiveProviderOptions: PlaywrightProviderOptions = {
     ...providerOptions,
     launchOptions: {
-      timeout: launchTimeoutMs,
-      ...providerOptions.launchOptions,
+      ...baseLaunchOptions,
+      timeout: sanitizeTimeoutMs(baseLaunchOptions?.timeout, launchTimeoutMs),
     },
   };
 
@@ -617,12 +646,20 @@ export function resilientPlaywright(
       }
       return provider;
     } catch (error) {
-      offCancel();
-      if (browser) {
+      try {
+        offCancel();
+      } catch {
+        // Best-effort cancellation unsubscribe must not skip browser/slot cleanup.
+      }
+      if (browser && typeof browser.close === 'function') {
         const failedBrowser = browser;
         await safeDispose(() => failedBrowser.close(), RETRY_DISPOSE_TIMEOUT_MS);
       }
-      slot?.release();
+      try {
+        slot?.release();
+      } catch {
+        // Best-effort slot release must not mask the original launch error.
+      }
       throw error;
     }
   };

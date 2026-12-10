@@ -87,9 +87,10 @@ export function webgpuLaunchOptions(
   executablePath: string | undefined = process.env.ARCWARD_CHROMIUM,
   platform: string = process.platform,
 ): { executablePath?: string; channel?: 'chromium'; args: string[] } {
+  const trimmedExecutable = typeof executablePath === 'string' ? executablePath.trim() : '';
   return {
-    ...(executablePath
-      ? { executablePath }
+    ...(trimmedExecutable
+      ? { executablePath: trimmedExecutable }
       : platform === 'darwin'
         ? { channel: 'chromium' as const }
         : {}),
@@ -98,8 +99,14 @@ export function webgpuLaunchOptions(
 }
 
 export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
-  const include = options.include ?? ['src/**/*.browser.test.ts'];
-  const isolated = options.isolated ?? true;
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const include = Array.isArray(opts.include) ? opts.include : ['src/**/*.browser.test.ts'];
+  const nodeInclude = Array.isArray(opts.nodeInclude) ? opts.nodeInclude : ['src/**/*.test.ts'];
+  const isolated = opts.isolated ?? true;
+  const maxWorkers =
+    typeof opts.maxWorkers === 'number' && Number.isFinite(opts.maxWorkers) && opts.maxWorkers >= 1
+      ? Math.floor(opts.maxWorkers)
+      : defaultBrowserMaxWorkers();
   // ARCWARD_CHROMIUM points at a Chromium binary when Playwright's own download is not there.
   const launchOptions = webgpuLaunchOptions(process.env.ARCWARD_CHROMIUM);
   return defineConfig({
@@ -115,7 +122,7 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
           extends: true,
           test: {
             name: 'node',
-            include: options.nodeInclude ?? ['src/**/*.test.ts'],
+            include: nodeInclude,
             exclude: include,
           },
         },
@@ -124,7 +131,7 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
           test: {
             name: isolated ? 'chromium-isolated' : 'chromium',
             include,
-            maxWorkers: options.maxWorkers ?? defaultBrowserMaxWorkers(),
+            maxWorkers,
             sequence: { groupOrder: 1 },
             browser: {
               enabled: true,
