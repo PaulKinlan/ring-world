@@ -27,4 +27,6 @@
   - `flags-doc.test.ts` (`4/4`) & `bundle-diet.test.ts` (`3/3`): PASS (`7/7` in `1.37 s`).
   - `node tools/check/src/cli.ts`: `17/17` repo checks PASS.
   - `pnpm --filter @arcward/web run build`: `2213` modules transformed, built in `1.33 s`.
-- **Full `pnpm check`:** pending `[gpu-lock]`.
+- **Full `pnpm check` (`#4566`, merged `origin/main` `49ea8c031`, `README.md` `flags:doc` refreshed):**
+  - Uncached full run on `b7b1404f7`: **`pnpm check passed on b7b1404f7 in 44 s`** (`repo checks` `17/17` in `2.9 s`; `@arcward/web` `lint` `892` files, `typecheck`, `vite build`, `test:node` **`248/248` files `1436/1436` tests PASS**; `@arcward/web:test:browser` `chromium-isolated` **`90/90` files `238/238` tests PASS** + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` files `71 passed | 2 skipped (73)` tests PASS** [`skeleton-shared` skipped when `!crossOriginIsolated`]).
+  - Cached re-run on final log commit executed right after this update.
