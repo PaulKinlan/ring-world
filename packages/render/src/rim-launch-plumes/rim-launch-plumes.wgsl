@@ -6,7 +6,10 @@
 //   warm amber-apricot atmospheric plasma-plume base fading into gossamer sunlit contrails
 //   (atmospheric rings) or razor-crisp sapphire-white ion ribbons (vacuum rings), crowned by
 //   ascending orbital jump-ship engine glints.
-// - Dual `shader-f16` (`rl_f`/`rl_vec3`) + `f32`, power-free math, zero derivatives, all `smoothstep(lo < hi)`.
+// - Dual `shader-f16` (`rl_f`/`rl_vec3`) + `f32`, RL_HW_DEPTH hardware Early-Z (`greater-equal`)
+//   with VS `textureDimensions(depthTex, 0)` + VS `rawRay`, power-free math, zero derivatives, all `smoothstep(lo < hi)`.
+
+override RL_HW_DEPTH: bool = false;
 
 struct RimLaunchParams {
   camFwd: vec4<f32>,    // xyz, tanHalfY
@@ -25,16 +28,26 @@ struct RimLaunchParams {
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
+  @location(0) rawRay: vec3<f32>,
 };
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+  var clipZ = 0.0;
+  if (RL_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      clipZ = -1.0;
+    }
+  }
   let x = f32(i32(vid & 1u) * 4 - 1);
   let y = f32(i32((vid >> 1u) & 1u) * 4 - 1);
   var out: VsOut;
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  out.pos = vec4<f32>(x, y, clipZ, 1.0);
+  out.rawRay =
+    rl.camFwd.xyz
+    + rl.camRight.xyz * (x * rl.camRight.w)
+    + rl.camUp.xyz * (y * rl.camFwd.w);
   return out;
 }
 
@@ -159,12 +172,7 @@ fn eval_launch_corridor(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-  let ray = normalize(
-    rl.camFwd.xyz
-    + rl.camRight.xyz * (ndc.x * rl.camRight.w)
-    + rl.camUp.xyz * (ndc.y * rl.camFwd.w)
-  );
+  let ray = normalize(in.rawRay);
 
   // 1. Fast elevation-band early-out strictly BEFORE textureLoad(depthTex).
   if (ray.z < rl.band.x || ray.z > rl.band.y) {
@@ -180,12 +188,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // 3. Reversed-Z open-sky depth occlusion gate (foreground terrain/rim-walls occlude cleanly).
-  let dim = textureDimensions(depthTex);
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), vec2<i32>(dim) - vec2<i32>(1, 1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0);
+  // 3. Reversed-Z open-sky depth occlusion gate when hardware Early-Z is inactive.
+  if (!RL_HW_DEPTH) {
+    let dim = textureDimensions(depthTex);
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), vec2<i32>(dim) - vec2<i32>(1, 1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
   let horizLen = sqrt(ray.x * ray.x + ray.y * ray.y);

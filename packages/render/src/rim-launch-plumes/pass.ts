@@ -14,11 +14,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   createRimLaunchPackResult,
@@ -73,6 +72,15 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   }
 }
 
+async function createRenderPipelineCompat(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  return typeof device.createRenderPipelineAsync === 'function'
+    ? device.createRenderPipelineAsync(desc)
+    : device.createRenderPipeline(desc);
+}
+
 export class RimLaunchPlumesPass implements RenderPass {
   readonly name = 'rim-launch-plumes';
   readonly order = RIM_LAUNCH_PLUMES_PASS_ORDER;
@@ -101,10 +109,15 @@ export class RimLaunchPlumesPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
 
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'rim-launch-plumes',
     colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
   };
 
   lastDrawCalls = 0;
@@ -167,7 +180,7 @@ export class RimLaunchPlumesPass implements RenderPass {
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth', viewDimension: '2d' },
           },
         ],
@@ -176,32 +189,41 @@ export class RimLaunchPlumesPass implements RenderPass {
         label: 'rim-launch-plumes',
         bindGroupLayouts: [layout],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
+
+      const depthless = await createRenderPipelineCompat(device, {
         label: 'rim-launch-plumes',
         layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main' },
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#destroyed || token !== this.#initToken,
-      );
+        vertex: { module, entryPoint: 'vs_main', constants: { RL_HW_DEPTH: 0 } },
+        fragment: { module, entryPoint: 'fs_main', constants: { RL_HW_DEPTH: 0 }, targets },
+        primitive,
+      });
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
 
-      if (!pipelines || this.#destroyed || token !== this.#initToken) {
+      const readOnlyDepth = await createRenderPipelineCompat(device, {
+        label: 'rim-launch-plumes (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main', constants: { RL_HW_DEPTH: 1 } },
+        fragment: { module, entryPoint: 'fs_main', constants: { RL_HW_DEPTH: 1 }, targets },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      });
+      if (this.#destroyed || token !== this.#initToken) {
         return;
       }
 
@@ -213,8 +235,8 @@ export class RimLaunchPlumesPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
       paramsBuffer = null;
@@ -235,20 +257,40 @@ export class RimLaunchPlumesPass implements RenderPass {
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const pipeline = this.#pipeline;
-    if (!device || !layout || !paramsBuffer || !pipeline) {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
-
-    const ring = ctx.ring ?? this.#ring;
-    if (!ring) {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
-
+    const ring = ctx?.ring ?? this.#ring;
+    const depthView = ctx?.depthView;
     const hifi = ctx as HifiFrameContext;
-    const w = hifi.targets?.internalWidth ?? ctx.width;
-    const h = hifi.targets?.internalHeight ?? ctx.height;
+    const shared = hifi?.sharedColorPass;
+    const sharedPipe =
+      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      this.#destroyed ||
+      !device ||
+      !layout ||
+      !paramsBuffer ||
+      !pipeline ||
+      !ring ||
+      !ctx?.view ||
+      !depthView ||
+      !ctx.frameUniforms ||
+      (!sharedPipe &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      this.lastHabitatMode = null;
+      this.lastBandPairs = 0;
+      this.lastAirFactor = 0;
+      return;
+    }
+
+    const targetW = hifi.targets?.internalWidth;
+    const targetH = hifi.targets?.internalHeight;
+    const rawW =
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const rawH =
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
     const lightTimeS = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : ctx.timeS;
 
     const pack = packRimLaunchPlumesInto(
@@ -270,12 +312,6 @@ export class RimLaunchPlumesPass implements RenderPass {
     this.lastAirFactor = pack.airFactor;
 
     if (!pack.active) {
-      return;
-    }
-
-    const depthView = ctx.depthView;
-    if (!depthView || !ctx.frameUniforms || !ctx.colorView || !ctx.encoder) {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -305,10 +341,8 @@ export class RimLaunchPlumesPass implements RenderPass {
       this.#boundDepthView = depthView;
     }
 
-    const shared = hifi.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3, 1, 0, 0);
@@ -317,12 +351,14 @@ export class RimLaunchPlumesPass implements RenderPass {
       return;
     }
 
+    const standalonePipe = this.#readOnlyDepthPipeline ?? pipeline;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
-      rp.setPipeline(pipeline);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
+      rp.setPipeline(standalonePipe);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1, 0, 0);
       this.lastDrawCalls = 1;
@@ -331,6 +367,7 @@ export class RimLaunchPlumesPass implements RenderPass {
         rp?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
   }
@@ -347,6 +384,7 @@ export class RimLaunchPlumesPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
   }
