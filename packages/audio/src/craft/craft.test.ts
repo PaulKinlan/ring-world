@@ -395,6 +395,7 @@ describe('audio/craft — createCraftAudioController lazy user-gesture & teardow
   afterEach(() => {
     restoreWorklet?.();
     restoreWorklet = null;
+    vi.restoreAllMocks();
   });
 
   it('allocates zero Web Audio nodes when idle or before user gesture, and starts cleanly after unlock()', async () => {
@@ -746,5 +747,94 @@ describe('audio/craft — createCraftAudioController lazy user-gesture & teardow
     expect(capturedInitial?.boostActive).toBe(true);
     expect(posted).toEqual([]);
     expect(() => ctrl.dispose()).not.toThrow();
+  });
+
+  it('guards nullish opts, non-function createContext, negative currentTime with cancelAndHoldAtTime, closed mid-boot context, and throwing obs', async () => {
+    const { obs } = await import('@arcward/obs');
+    const original = globalThis.AudioWorkletNode;
+    let nodesCreated = 0;
+    class FakeNode {
+      port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodesCreated++;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    const cancelAndHoldAtTime = vi.fn();
+    const setTargetAtTime = vi.fn();
+    const ctx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: -3,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 0.75, cancelAndHoldAtTime, setTargetAtTime },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }),
+      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+    } as unknown as BaseAudioContext;
+
+    vi.spyOn(obs, 'event').mockImplementation(() => {
+      throw new Error('obs event down');
+    });
+    vi.spyOn(obs, 'error').mockImplementation(() => {
+      throw new Error('obs error down');
+    });
+
+    // Nullish opts and non-function createContext must never throw.
+    const badFactoryCtrl = createCraftAudioController(undefined, {
+      createContext: 123 as never,
+    });
+    expect(() => badFactoryCtrl.unlock()).not.toThrow();
+    badFactoryCtrl.dispose();
+
+    const ctrl = createCraftAudioController(ctx, null as never);
+    ctrl.update({ tier: 'flycycle', mounted: true, speedMps: 50, airDensity: 1 });
+    await ctrl.ready;
+    expect(nodesCreated).toBe(1);
+
+    ctrl.setVolume(0.5);
+    expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+    expect(setTargetAtTime).toHaveBeenCalledWith(0.5, 0, 0.05);
+
+    expect(() => ctrl.dispose()).not.toThrow();
+
+    // Context closing while addModule is pending tears down cleanly without constructing AudioWorkletNode.
+    let resolveAdd!: () => void;
+    const disconnectOut = vi.fn();
+    const closingCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 0.75, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: disconnectOut,
+      }),
+      audioWorklet: {
+        addModule: () =>
+          new Promise<void>((res) => {
+            resolveAdd = res;
+          }),
+      },
+    } as unknown as { state: string } & BaseAudioContext;
+
+    const midCloseCtrl = createCraftAudioController(closingCtx);
+    midCloseCtrl.update({ tier: 'ship', mounted: true, speedMps: 200, airDensity: 1 });
+    closingCtx.state = 'closed';
+    resolveAdd();
+    await midCloseCtrl.ready;
+    expect(nodesCreated).toBe(1);
+    expect(disconnectOut).toHaveBeenCalledTimes(1);
+    midCloseCtrl.dispose();
   });
 });

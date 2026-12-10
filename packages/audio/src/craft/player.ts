@@ -55,6 +55,22 @@ export interface CraftAudioController {
   dispose(): void;
 }
 
+function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsError(err: unknown, context?: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
 function defaultCreateContext(): BaseAudioContext | null {
   const Ctor = (globalThis as { AudioContext?: new () => AudioContext }).AudioContext;
   if (typeof Ctor !== 'function') return null;
@@ -94,15 +110,17 @@ function paramsDiffer(a: Readonly<CraftAudioParams>, b: Readonly<CraftAudioParam
  */
 export function createCraftAudioController(
   ctx?: BaseAudioContext | null,
-  opts: CreateCraftAudioControllerOptions = {},
+  opts: CreateCraftAudioControllerOptions | null = {},
 ): CraftAudioController {
-  const createCtxFn = opts.createContext ?? defaultCreateContext;
+  const safeOpts: CreateCraftAudioControllerOptions = opts && typeof opts === 'object' ? opts : {};
+  const createCtxFn =
+    typeof safeOpts.createContext === 'function' ? safeOpts.createContext : defaultCreateContext;
 
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
   let contextAttempted = Boolean(ctx);
   let unlocked = false;
-  let masterVolume = opts.volume === undefined ? 0.75 : clampFinite(opts.volume, 0, 2, 0);
+  let masterVolume = safeOpts.volume === undefined ? 0.75 : clampFinite(safeOpts.volume, 0, 2, 0);
 
   let output: GainNode | null = null;
   let outputConnected = false;
@@ -139,6 +157,11 @@ export function createCraftAudioController(
   };
 
   const ensureOutput = (c: BaseAudioContext): GainNode | null => {
+    if (c.state === 'closed') {
+      output = null;
+      outputConnected = false;
+      return null;
+    }
     if (output) return output;
     try {
       const g = c.createGain();
@@ -245,7 +268,12 @@ export function createCraftAudioController(
 
     const startup = (async () => {
       await c.audioWorklet.addModule(workletUrl);
-      if (disposed || workletFailed || gen !== startGen) return;
+      if (disposed || workletFailed || gen !== startGen || c.state === 'closed') {
+        if (c.state === 'closed' && gen === startGen) {
+          teardownWorklet(false);
+        }
+        return;
+      }
       const processorOptions: CraftWorkletOptions = {
         initialParams: { ...current },
       };
@@ -268,7 +296,7 @@ export function createCraftAudioController(
         if (workletFailed || disposed || gen !== startGen) return;
         workletFailed = true;
         teardownWorklet(true);
-        obs.error(new Error('craft audio processor error'));
+        safeObsError(new Error('craft audio processor error'));
       };
 
       // `initialParams` already carries the latest `current`, so drop superseded pre-boot `params`
@@ -284,7 +312,7 @@ export function createCraftAudioController(
       pending.length = 0;
       pendingParamsIndex = -1;
       workletNode.connect(out);
-      obs.event('audio.craft.start', {
+      safeObsEvent('audio.craft.start', {
         sampleRate: c.sampleRate,
         tier: current.tier,
       });
@@ -294,7 +322,7 @@ export function createCraftAudioController(
       if (!workletFailed && !disposed && gen === startGen) {
         workletFailed = true;
         teardownWorklet(node !== null);
-        obs.error(err, { where: 'audio.craft.start' });
+        safeObsError(err, { where: 'audio.craft.start' });
       }
     });
   };
@@ -386,12 +414,22 @@ export function createCraftAudioController(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
-        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
+        const rawTime = audioCtx.currentTime;
+        const t = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+        const param = output.gain as AudioParam & {
+          cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+          cancelScheduledValues?: (cancelTime: number) => AudioParam;
+        };
         try {
-          output.gain.setTargetAtTime(masterVolume, t, 0.05);
+          if (typeof param.cancelAndHoldAtTime === 'function') {
+            param.cancelAndHoldAtTime(t);
+          } else if (typeof param.cancelScheduledValues === 'function') {
+            param.cancelScheduledValues(t);
+          }
+          param.setTargetAtTime(masterVolume, t, 0.05);
         } catch {
           try {
-            output.gain.value = masterVolume;
+            param.value = masterVolume;
           } catch {
             // Ignore readonly/detached AudioParam fallback errors.
           }
@@ -424,7 +462,7 @@ export function createCraftAudioController(
       ownsContext = false;
 
       if (startedAudio) {
-        obs.event('audio.craft.stop', { tier: current.tier });
+        safeObsEvent('audio.craft.stop', { tier: current.tier });
       }
     },
   };
