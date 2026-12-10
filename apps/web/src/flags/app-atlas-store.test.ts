@@ -83,7 +83,8 @@ describe('app-atlas-store synchronous early listener (#576)', () => {
     dispose?.();
     expect(listeners.size).toBe(0);
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await import('../atlas-store/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(listeners.size).toBe(0);
     expect(send).not.toHaveBeenCalled();
   });

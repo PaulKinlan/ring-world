@@ -219,7 +219,9 @@ describe('flags builders-gate and rim-launch-plumes registration & bare `/` dorm
       expect(typeof cleanApply).toBe('function');
 
       // Allow dynamic import to settle then tear down cleanly.
-      await new Promise((r) => setTimeout(r, 20));
+      await import('../builders-gate/boot.ts');
+      await import('../rim-launch-plumes/boot.ts');
+      for (let i = 0; i < 6; i++) await Promise.resolve();
       cleanApply?.();
       cleanConfig?.();
     }
@@ -234,7 +236,9 @@ describe('flags builders-gate and rim-launch-plumes registration & bare `/` dorm
         onRingChange: () => () => {},
       } as unknown as App);
       cleanApply?.();
-      await new Promise((r) => setTimeout(r, 20));
+      await import('../builders-gate/boot.ts');
+      await import('../rim-launch-plumes/boot.ts');
+      for (let i = 0; i < 6; i++) await Promise.resolve();
     }
   });
 });

@@ -462,11 +462,12 @@ describe('underground-caves render-bridge wiring & lifecycle', () => {
     });
 
     const waitFor = async (pred: () => boolean, label: string, timeoutMs = 2000) => {
-      const deadline = Date.now() + timeoutMs;
-      while (!pred()) {
-        if (Date.now() > deadline) throw new Error(`Timed out waiting for: ${label}`);
-        await new Promise((r) => setTimeout(r, 10));
-      }
+      await vi.waitFor(
+        () => {
+          expect(pred(), label).toBe(true);
+        },
+        { interval: 1, timeout: timeoutMs },
+      );
     };
 
     let stopApply: (() => void) | undefined;
@@ -563,7 +564,8 @@ describe('underground-caves render-bridge wiring & lifecycle', () => {
       } as unknown as App);
       stopImmediate?.();
       stopImmediate?.();
-      await new Promise((r) => setTimeout(r, 40));
+      await import('../underground-caves/boot.ts');
+      for (let i = 0; i < 6; i++) await Promise.resolve();
     } finally {
       stopConfigure?.();
       vi.unstubAllGlobals();
