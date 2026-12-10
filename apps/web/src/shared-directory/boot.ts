@@ -71,20 +71,31 @@ function ensureStyles(doc: Document): void {
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   z-index: 22;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
 }
 body:has(.aw-oneill-pill:not([hidden])) .aw-sd-host,
-body:has(.aw-first-light:not([hidden])) .aw-sd-host {
+body:has(.aw-first-light:not([hidden])) .aw-sd-host,
+:where(body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-sd-host {
   top: 108px;
 }
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-sd-host {
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-sd-host,
+:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-sd-host {
   top: 152px;
 }
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-sd-host {
+  top: 196px;
+}
 html.aw-clean .aw-sd-host,
+body.aw-clean .aw-sd-host,
 .aw-clean .aw-sd-host,
-body:has(.aw-ui.aw-clean) .aw-sd-host {
+body:has(.aw-ui.aw-clean) .aw-sd-host,
+html.aw-clean dialog.aw-sd-dialog,
+body.aw-clean dialog.aw-sd-dialog,
+.aw-clean dialog.aw-sd-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-sd-dialog {
   display: none;
 }
 .aw-sd-pill {
@@ -118,7 +129,9 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   outline-offset: 2px;
 }
 .aw-sd-dialog {
-  width: min(560px, calc(100vw - 28px));
+  box-sizing: border-box;
+  width: min(560px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   max-height: min(680px, calc(100vh - 48px));
   margin: auto;
   padding: 16px;
@@ -129,6 +142,7 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.62);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .aw-sd-dialog::backdrop {
   background: rgba(4, 8, 16, 0.62);
@@ -405,6 +419,17 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   font-size: 11px;
   color: #ffd3a8;
 }
+@media (max-width: 600px) {
+  .aw-sd-host {
+    max-width: calc(100vw - 20px);
+  }
+  dialog.aw-sd-dialog,
+  .aw-sd-dialog {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    padding: 12px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-sd-pill,
   .aw-sd-btn,
@@ -425,6 +450,7 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   .aw-sd-habitat-badge[data-habitat="Island Three"],
   .aw-sd-habitat-badge[data-habitat="Deep Cylinder"],
   .aw-sd-gen-badge {
+    forced-color-adjust: auto;
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
@@ -454,6 +480,7 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   .aw-sd-filter-chip,
   .aw-sd-filter-chip:hover,
   .aw-sd-filter-chip:focus-visible {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
