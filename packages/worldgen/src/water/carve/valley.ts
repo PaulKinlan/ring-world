@@ -29,6 +29,11 @@ import {
   unitU,
 } from '../network/province.ts';
 import {
+  latticeCellM,
+  type ProvinceLatticeBounds,
+  provinceLatticeBoundsInto,
+} from '../network/tree.ts';
+import {
   bankPlateauM,
   gatherRadiusM,
   LEVEE_REACH_M,
@@ -105,6 +110,14 @@ const candIds: number[] = [];
 const siteXs: number[] = [];
 const siteYs: number[] = [];
 const siteIds: number[] = [];
+const candBounds: ProvinceLatticeBounds = {
+  originS: 0,
+  originU: 0,
+  nx: 1,
+  ny: 1,
+  cellM: 1024,
+  spanS: 1024,
+};
 /** As province.ts / ring-context.ts: site jitter per 10-bit hash step. */
 const JITTER_SCALE = 0.5 / 1024;
 
@@ -157,6 +170,19 @@ export function gatherRegion(
   ) {
     return;
   }
+  const half = ctx.halfWidthM;
+  const cM = latticeCellM(ctx);
+  if (!Number.isFinite(half) || half <= 0 || !Number.isFinite(cM) || cM <= 0) {
+    return;
+  }
+  // Every province lattice box sits within `[floor(-half / cM) * cM, ceil(half / cM) * cM]` in u,
+  // so regions completely outside that band (plus the 1-cell halo checked below) cannot overlap any
+  // province. Exit before scanning sites or building any drainage trees.
+  const minOriginU = Math.floor(-half / cM) * cM;
+  const maxEndU = Math.ceil(half / cM) * cM;
+  if (Math.floor((u1 - minOriginU) / cM) < -1 || u0 >= maxEndU + cM) {
+    return;
+  }
   const halfU = (u1 - u0) * 0.5;
   const uMid = u0 + halfU;
   const rUnits = (Math.sqrt(halfS * halfS + halfU * halfU) + gatherRadiusM(ctx)) / minUnit;
@@ -164,7 +190,6 @@ export function gatherRegion(
     return;
   }
   const x = floorMod(sMid, C) / Ls;
-  const half = ctx.halfWidthM;
   const y = (uMid < -half ? -half : Math.min(uMid, half)) / Lu;
   const k = 1 + Math.ceil(rUnits);
   const ix = Math.floor(x);
@@ -226,18 +251,22 @@ export function gatherRegion(
   }
   candIds.sort((a, b) => a - b);
   for (const id of candIds) {
-    const p = provinceCarve(ctx, id);
-    const rs = relS(p, sMid, C);
-    const cM = p.cellM;
+    // Check the province's exact O(1) lattice box BEFORE building/caching its drainage network
+    // (`provinceCarve`) so out-of-box candidates never trigger wasted tree builds or LRU evictions.
+    const box = provinceLatticeBoundsInto(ctx, id, candBounds);
+    let rs = sMid - box.originS;
+    if (rs > (box.spanS + C) * 0.5) rs -= C;
+    else if (rs < (box.spanS - C) * 0.5) rs += C;
+    const bcM = box.cellM;
     if (
-      Math.floor((rs + halfS) / cM) < -1 ||
-      Math.floor((rs - halfS) / cM) > p.nx ||
-      Math.floor((u1 - p.originU) / cM) < -1 ||
-      Math.floor((u0 - p.originU) / cM) > p.ny
+      Math.floor((rs + halfS) / bcM) < -1 ||
+      Math.floor((rs - halfS) / bcM) > box.nx ||
+      Math.floor((u1 - box.originU) / bcM) < -1 ||
+      Math.floor((u0 - box.originU) / bcM) > box.ny
     ) {
       continue;
     }
-    set.provinces.push(p);
+    set.provinces.push(provinceCarve(ctx, id));
   }
 }
 
