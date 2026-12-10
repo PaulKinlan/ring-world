@@ -51,6 +51,35 @@ describe('MCP Explorer CLI v10 — Option B 3L+3W normalization, 26-generator ca
       formatCliOptionBStripLabel({ ends: 'rim', generator: 'ring-v1' }),
       'Open Ring (continuous)',
     );
+
+    // Explicit Option A bands < 2 (0, 0.5) stay continuous even on oneill-banded-v1,
+    // NaN/omitted defaults to 6, large finite bands cap at 12, and nullish spec fails safe.
+    assert.equal(
+      resolveCliOptionBBands({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+      1,
+    );
+    assert.equal(
+      resolveCliOptionBBands({ ends: 'caps', bands: 0.5, generator: 'oneill-banded-v1' }),
+      1,
+    );
+    assert.equal(
+      resolveCliOptionBPairCount({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+      0,
+    );
+    assert.equal(
+      resolveCliOptionBBands({ ends: 'caps', bands: Number.NaN, generator: 'oneill-banded-v1' }),
+      6,
+    );
+    assert.equal(
+      resolveCliOptionBBands({ ends: 'caps', bands: 999, generator: 'oneill-banded-v1' }),
+      12,
+    );
+    assert.equal(resolveCliOptionBBands(null as unknown as { ends?: string }), 1);
+    assert.equal(resolveCliOptionBPairCount(null as unknown as { ends?: string }), 0);
+    assert.equal(
+      formatCliOptionBStripLabel(null as unknown as { ends?: string }),
+      'Open Ring (continuous)',
+    );
   });
 
   it('formats Remote MCP v10 activity habitat summary and M3-M6 milestoneBreakdown cleanly', async () => {

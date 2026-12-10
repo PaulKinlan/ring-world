@@ -161,6 +161,17 @@ describe('MCP Explorer CLI v11 parity (26/26 WASM generators, Option B auto-avoi
       'https://arcward.app/w/delvor-furraszen/ba-bil/-2.5,1?gen=bioluminescent-fjords-v1',
     );
     assert.equal(buildSignedCliSharedWorldUrl({ ringKey: '../evil' }), null);
+    assert.equal(buildSignedCliSharedWorldUrl({ ringKey: null as unknown as string }), null);
+    // Strip control chars and query->hash injection in search/hash.
+    assert.equal(
+      buildSignedCliSharedWorldUrl({
+        origin: 'https://arcward.app',
+        ringKey: 'delvor-furraszen',
+        search: '?gen=ring-v1\r\n#injected',
+        hash: '#bad\u001b[31m',
+      }),
+      'https://arcward.app/w/delvor-furraszen?gen=ring-v1',
+    );
   });
 
   it('parses hosted GET /health strictly and executes the `health` CLI subcommand in text and JSON modes', async () => {
@@ -236,5 +247,35 @@ describe('MCP Explorer CLI v11 parity (26/26 WASM generators, Option B auto-avoi
     const offlineReport = await fetchHostedHealthReport(offlineClient);
     assert.equal(offlineReport.health, null);
     assert.match(formatHostedHealthReport(offlineReport), /Status:\s+unavailable/);
+
+    // Own-property & control-char hardening on parseHostedHealthPayload and formatHostedHealthReport.
+    const inheritedHealth = Object.create({ ok: true, status: 'ok', env: 'prod' });
+    assert.equal(parseHostedHealthPayload(inheritedHealth), null);
+    const dirtyHealth = parseHostedHealthPayload({
+      ok: true,
+      status: 'ok',
+      env: 'prod\u001b[31m\r\n',
+      branch: 'main\u0007\n',
+      isolation: 'strict\u0000',
+    });
+    assert.equal(dirtyHealth?.env, 'prod[31m');
+    assert.equal(dirtyHealth?.branch, 'main');
+    assert.equal(dirtyHealth?.isolation, 'strict');
+
+    const malformedDiscOut = formatHostedHealthReport({
+      endpoint: 'https://arcward.app/mcp',
+      healthUrl: 'https://arcward.app/health',
+      health: dirtyHealth,
+      discovery: {
+        name: 'arcward\r\n\u0007',
+        version: '0.12.0\n',
+        protocolVersion: '2025-03-26',
+        transport: 'streamable-http',
+        endpoint: '/mcp',
+        tools: null as unknown as readonly string[],
+      },
+      curatedGeneratorCount: 26,
+    });
+    assert.match(malformedDiscOut, /MCP Server: arcward v0\.12\.0 · protocol 2025-03-26 · 0 tools/);
   });
 });
