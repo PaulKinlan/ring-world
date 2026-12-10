@@ -353,6 +353,7 @@ const KNOWN_GENERATOR_LABELS: Record<string, string> = {
   'badlands-hoodoos-v1': 'Painted Badlands & Hoodoos',
   'glacial-lagoons-v1': 'Iceberg Glacial Lagoons',
   'oneill-habitat-v1': "O'Neill Habitat",
+  'topopolis-v1': 'Topopolis',
   'oneill-banded-v1': "O'Neill Banded 3+3",
   'oneill-valley-v1': "O'Neill Valley",
   'rama-sea-v1': 'Rama Sea',

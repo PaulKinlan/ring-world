@@ -301,8 +301,8 @@ describe('M3 Live Seasonal Migration Corridors & Option B Ecology Bridge (apps/w
     });
 
     // All 26 curated generators + every live registered generator + synthetic future 27+ slug fallback.
-    expect(listEcologyFlavorGeneratorIds().length).toBe(26);
-    expect(Object.keys(ECOLOGY_GENERATOR_FLAVORS).length).toBe(26);
+    expect(listEcologyFlavorGeneratorIds().length).toBe(27);
+    expect(Object.keys(ECOLOGY_GENERATOR_FLAVORS).length).toBe(27);
     for (const g of listWorldGenerators()) {
       const fl = resolveEcologyMigrationFlavor({ ends: 'rim', bands: 0, generator: g.id });
       expect(fl.generatorId).toBe(g.id);

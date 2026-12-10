@@ -933,6 +933,10 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
     label: "O'Neill Interior FDN",
     layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'fauna', 'beacons'],
   },
+  'topopolis-v1': {
+    label: 'Topopolis',
+    layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'fauna', 'beacons'],
+  },
   'oneill-banded-v1': {
     label: "O'Neill Banded Interior",
     layers: [

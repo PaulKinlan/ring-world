@@ -4,11 +4,8 @@
 // replaces massive open-ring rim walls with terraced end-cap foothills (|uNorm| > 0.84),
 // and preserves exact circumferential tile/noise wrapping across s = 0 / C.
 import {
-  type CoarseSample,
   floorMod,
-  type Ground,
   type MaterialId,
-  type OverviewData,
   TILE_BASE_M,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
@@ -23,17 +20,14 @@ import {
   SEA_LEVEL_M,
   TERRAIN_OCTAVES,
 } from '../context/ring-context.ts';
-import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { createCylinderGenerator } from './cylinder-generator.ts';
 import type { WorldGenerator } from './types.ts';
 import {
-  buildCylinderGround,
   extractOneillTileOutput,
   getOneillTileRuntime,
-  resolveOverviewBand,
   sumOctaveNorm,
   wrapBaseTileS0,
-  wrapCylindricalMeters,
 } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -114,52 +108,6 @@ function classifyHabitatMaterial(ctx: RingContext, heightM: number, uNorm: numbe
   if (heightM > amp * 1.55) return ids.snow;
   if (heightM > amp * 1.15) return ids.rock;
   return ids.grass;
-}
-
-function habitatHeightAt(
-  ctx: RingContext,
-  ts0: number,
-  s: number,
-  u: number,
-  octaves: number = TERRAIN_OCTAVES,
-): number {
-  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
-  const safeS = Number.isFinite(s) ? s : 0;
-  const safeU = Number.isFinite(u) ? u : 0;
-  const sWrapM = wrapCylindricalMeters(safeTs0, safeS, ctx.tilesAround0, ctx.spec.circumferenceM);
-  return evalHabitatHeight(ctx, sWrapM, safeU, octaves);
-}
-
-function habitatMaterialAt(
-  ctx: RingContext,
-  ts0: number,
-  s: number,
-  u: number,
-  heightM?: number,
-): MaterialId {
-  const safeU = Number.isFinite(u) ? u : 0;
-  const h =
-    heightM !== undefined && Number.isFinite(heightM)
-      ? heightM
-      : habitatHeightAt(ctx, ts0, s, safeU);
-  const uNorm = clamp(safeU * ctx.invHalfWidthM, -1, 1);
-  return classifyHabitatMaterial(ctx, h, uNorm);
-}
-
-function habitatSampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): CoarseSample {
-  const safeS = Number.isFinite(sNorm) ? floorMod(sNorm, 1) : 0;
-  const safeU = Number.isFinite(uNorm) ? clamp(uNorm, -1, 1) : 0;
-  const sAbsM = safeS * ctx.spec.circumferenceM;
-  const uM = safeU * ctx.halfWidthM;
-  const heightM = evalHabitatHeight(ctx, sAbsM, uM, 3);
-  const material = classifyHabitatMaterial(ctx, heightM, safeU);
-  const water = heightM <= SEA_LEVEL_M;
-  const mat = ctx.materialsById[material];
-  const baseRgb = mat ? mat.baseColorRGB : ([0.26, 0.44, 0.22] as const);
-  const albedo: readonly [number, number, number] = water
-    ? [0.06, 0.2, 0.36]
-    : [clamp(baseRgb[0], 0, 1), clamp(baseRgb[1], 0, 1), clamp(baseRgb[2], 0, 1)];
-  return { heightM, albedo, water, material };
 }
 
 const colMacroX = new Float64Array(TILE_HEIGHT_SAMPLES);
@@ -327,60 +275,13 @@ function habitatGenerateTile(ctx: RingContext, key: TileKey): TileData {
   };
 }
 
-function habitatGenerateOverview(
-  ctx: RingContext,
-  width: number,
-  height: number,
-  rows?: readonly [number, number],
-): OverviewData {
-  const { w, h, rowStart, rowEnd } = resolveOverviewBand(width, height, rows);
-  const rowCount = rowEnd - rowStart;
-
-  const albedo = new Uint8Array(w * rowCount * 4);
-  const heights = new Float32Array(w * rowCount);
-  for (let ry = 0; ry < rowCount; ry++) {
-    const y = rowStart + ry;
-    const rowOff = ry * w;
-    for (let x = 0; x < w; x++) {
-      const { sNorm, uNorm } = overviewTexelCoords(x, y, w, h);
-      const sample = habitatSampleCoarse(ctx, sNorm, uNorm);
-      const idx = rowOff + x;
-      heights[idx] = sample.heightM;
-      const px = idx * 4;
-      albedo[px] = Math.round(clamp(sample.albedo[0], 0, 1) * 255);
-      albedo[px + 1] = Math.round(clamp(sample.albedo[1], 0, 1) * 255);
-      albedo[px + 2] = Math.round(clamp(sample.albedo[2], 0, 1) * 255);
-      albedo[px + 3] = sample.water ? 255 : 0;
-    }
-  }
-  return {
-    ringKey: ctx.ringKey,
-    width: w,
-    height: h,
-    rows: [rowStart, rowEnd],
-    albedo,
-    heights,
-  };
-}
-
-function habitatGroundFor(ctx: RingContext): Ground {
-  return buildCylinderGround(
-    ctx,
-    (c, ts0, s, u) => habitatHeightAt(c, ts0, s, u, TERRAIN_OCTAVES),
-    (c, sAbsM, uM) => evalHabitatHeight(c, sAbsM, uM, TERRAIN_OCTAVES),
-  );
-}
-
-export const oneillHabitatV1Generator: WorldGenerator = Object.freeze({
+export const oneillHabitatV1Generator: WorldGenerator = createCylinderGenerator({
   id: 'oneill-habitat-v1',
   label: "O'Neill Habitat (Continuous Land)",
   summary:
     'Pastoral closed-cylinder interior with scaled hills, central waterway, and terraced end-cap foothills.',
   supportsEnds: Object.freeze(['caps'] as const),
-  heightAt: habitatHeightAt,
-  materialAt: habitatMaterialAt,
-  sampleCoarse: habitatSampleCoarse,
+  evalHeight: evalHabitatHeight,
+  classifyMaterial: classifyHabitatMaterial,
   generateTile: habitatGenerateTile,
-  generateOverview: habitatGenerateOverview,
-  groundFor: habitatGroundFor,
 });

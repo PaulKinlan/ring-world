@@ -261,7 +261,7 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
   it('supports v4 26/26 curated generator-honest strata (+ 27+ fallback), defaulted Option B multi-tile glass hull refusal, onboarding hint & forced-colors/Clean View CSS', () => {
     const liveIds = listWorldGenerators().map((g) => g.id);
     expect(liveIds.length).toBeGreaterThanOrEqual(26);
-    expect(DIG_STRATA_GENERATORS.length).toBe(26);
+    expect(DIG_STRATA_GENERATORS.length).toBe(27);
 
     // Every live built-in generator resolves a curated non-fallback strata profile; future 27+ falls back cleanly
     for (const id of liveIds) {

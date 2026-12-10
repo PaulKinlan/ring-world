@@ -212,6 +212,12 @@ const GENERATOR_FLIGHT_PROFILES: Readonly<Record<string, GeneratorFlightProfile>
     baseAglM: 180,
     advisory: 'Closed cylinder interior — keep altitude <= 0.85 R and watch end-cap turns.',
   },
+  'topopolis-v1': {
+    title: "O'Neill Continuous Cylinder",
+    recommendedMode: 'Axis Cruise',
+    baseAglM: 180,
+    advisory: 'Closed cylinder interior — keep altitude <= 0.85 R and watch end-cap turns.',
+  },
   'oneill-banded-v1': {
     title: "O'Neill Option B Cylinder (3L+3W)",
     recommendedMode: 'Land-Strip Corridor',

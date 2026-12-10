@@ -243,6 +243,70 @@ function makeTestState(): UiState {
 }
 
 describe('ring-picker/panel (#1908)', () => {
+  it('offers a Cylinder row only when the host supplies habitats, and switches through the host', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+    const state = makeTestState();
+    const base: UiApi = {
+      presets: [{ id: 'great', name: 'Great' }],
+      initial: state,
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+    };
+    const mount = (api: UiApi) => {
+      const el = doc.createElement('section');
+      doc.body.append(el);
+      const inst = panel.mount({
+        api,
+        state,
+        el: el as unknown as HTMLElement,
+        set() {},
+        toast() {},
+      } as unknown as PanelContext);
+      return { el, inst };
+    };
+
+    const without = mount(base);
+    expect(without.el.querySelector('[data-role="cylinder-row"]')).toBeNull();
+    without.inst.destroy?.();
+
+    const picked: string[] = [];
+    let current = 'island-three';
+    const withCylinders = mount({
+      ...base,
+      habitats: {
+        choices: [
+          { id: 'open', name: 'Open ring' },
+          { id: 'island-three', name: 'Island Three' },
+          { id: 'topopolis', name: 'Topopolis' },
+        ],
+        current: () => current,
+        select(id) {
+          picked.push(id);
+          current = id;
+        },
+      },
+    });
+    const row = withCylinders.el.querySelector('[data-role="cylinder-row"]');
+    expect(row?.hidden).toBe(false);
+    const cylinderSelect = row?.querySelector('select');
+    expect(cylinderSelect?.options.map((o) => o.getAttribute('value'))).toEqual([
+      'open',
+      'island-three',
+      'topopolis',
+    ]);
+    expect(cylinderSelect?.value).toBe('island-three');
+
+    if (cylinderSelect) {
+      cylinderSelect.value = 'topopolis';
+      cylinderSelect.dispatchEvent(new FakeEvent('change'));
+    }
+    expect(picked).toEqual(['topopolis']);
+    withCylinders.inst.destroy?.();
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });

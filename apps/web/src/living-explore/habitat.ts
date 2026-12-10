@@ -26,6 +26,10 @@ export const LIVING_EXPLORE_GENERATOR_PROFILES: Readonly<
     biomeLabel: "O'Neill Cylinder",
     recommendedTheme: 'oneill-solar-optics',
   },
+  'topopolis-v1': {
+    biomeLabel: 'Topopolis',
+    recommendedTheme: 'oneill-solar-optics',
+  },
   'oneill-banded-v1': {
     biomeLabel: "O'Neill Banded 3L+3W",
     recommendedTheme: 'oneill-solar-optics',

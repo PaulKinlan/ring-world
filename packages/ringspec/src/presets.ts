@@ -38,9 +38,10 @@ export const presets: Readonly<Record<string, RingOverrides>> = Object.freeze(
  * - `islandThree`: Option A continuous-land Island Three (~6.52 km diameter × 32 km length, C = 20,480 m = 5 × 4,096 m, 1 g).
  * - `islandThreeBanded`: Option B classic Island Three with 6 alternating 60° strips (3 land + 3 window, `bands: 6`, `oneill-banded-v1`).
  * - `rama`: Arthur C. Clarke Rama scale (~15.65 km diameter × 50 km length, C = 49,152 m = 12 × 4,096 m, 0.7 g).
+ * - `heavensRiver`: Heaven's River topopolis (~177 km diameter, length capped at the cylinder width limit of 500 km, 0.86 g) with four meandering rivers (`topopolis-v1`).
  */
 export const cylinderPresets: Readonly<
-  Record<'islandThree' | 'islandThreeBanded' | 'rama', RingOverrides>
+  Record<'islandThree' | 'islandThreeBanded' | 'rama' | 'heavensRiver', RingOverrides>
 > = Object.freeze({
   islandThree: Object.freeze<RingOverrides>({
     ringClass: 'bishop',
@@ -77,5 +78,17 @@ export const cylinderPresets: Readonly<
     gravityG: 0.7,
     light: 'artificial',
     oceanFraction: 0.35,
+  }),
+  heavensRiver: Object.freeze<RingOverrides>({
+    ringClass: 'bishop',
+    ends: 'caps',
+    bands: 1,
+    generator: 'topopolis-v1',
+    radiusM:
+      quantiseCircumference(88_658.22, CYLINDER_RADIUS_RANGE_M, CYLINDER_CIRC_QUANTUM_M) / TWO_PI,
+    widthM: 500_000,
+    gravityG: 0.86,
+    light: 'artificial',
+    oceanFraction: 0.2,
   }),
 });

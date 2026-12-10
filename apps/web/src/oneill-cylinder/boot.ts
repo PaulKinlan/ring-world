@@ -21,6 +21,7 @@ import {
   ONEILL_HUD_PRESET_LINKS,
   type OneillHudReadout,
 } from './model.ts';
+import { registerCylinderController } from './registry.ts';
 
 export type CylinderSelection = OneillCylinderPresetId | 'open';
 
@@ -550,6 +551,7 @@ export function resolveInitialCylinderSelection(search: string | undefined): Cyl
       return Number.isFinite(bands) && bands >= 2 ? 'island-three-banded' : 'island-three';
     }
     if (raw === 'rama') return 'rama';
+    if (raw === 'topopolis') return 'topopolis';
     if (raw === 'open') return 'open';
     const bands = Number(params.get('bands'));
     if (Number.isFinite(bands) && bands >= 2) return 'island-three-banded';
@@ -576,6 +578,10 @@ function axialCameraPose(sel: CylinderSelection): {
   if (sel === 'rama') {
     return { u: 0, h: 4_800, look: [Math.PI / 2, 0.06] };
   }
+  if (sel === 'topopolis') {
+    // Mid-height over the central river lanes, looking down the +u axis toward the far barrier.
+    return { u: 0, h: 20_000, look: [Math.PI / 2, 0.08] };
+  }
   if (sel === 'island-three-banded') {
     // Center in Land Strip 0 (sNorm = 1/12) looking down the +u axis slightly upward so the
     // +W/2 end-cap, flanking deep-space window strips, 45° solar mirrors, and overhead land
@@ -586,6 +592,10 @@ function axialCameraPose(sel: CylinderSelection): {
 }
 
 export interface AttachOneillCylinderOptions {
+  /** Skips the pill and inspector, leaving only the controller (the ring picker drives it). */
+  readonly headless?: boolean;
+  /** The selection to start in. Default: the `?cylinder=` query, else the default cylinder preset. */
+  readonly initialSelection?: CylinderSelection;
   readonly document?: Document;
   readonly win?: Window;
   readonly search?: string;
@@ -597,14 +607,19 @@ export function attachOneillCylinder(
   app: App,
   opts: AttachOneillCylinderOptions = {},
 ): OneillCylinderController {
-  const doc = opts.document !== undefined ? opts.document : globalThis.document;
+  const doc = opts.headless
+    ? undefined
+    : opts.document !== undefined
+      ? opts.document
+      : globalThis.document;
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const search = opts.search ?? win?.location?.search ?? globalThis.location?.search ?? '';
   const pathname = opts.pathname ?? win?.location?.pathname ?? globalThis.location?.pathname ?? '/';
 
   let stopped = false;
   let inspectorOpen = false;
-  let selection: CylinderSelection = resolveInitialCylinderSelection(search);
+  let selection: CylinderSelection =
+    opts.initialSelection ?? resolveInitialCylinderSelection(search);
   let baseSpec: RingSpec | undefined = app?.spec;
   let lastWarpedPos: RingPos | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -854,6 +869,11 @@ export function attachOneillCylinder(
         ONEILL_CYLINDER_PRESETS['island-three'].summary,
       ],
       ['rama', ONEILL_CYLINDER_PRESETS.rama.label, ONEILL_CYLINDER_PRESETS.rama.summary],
+      [
+        'topopolis',
+        ONEILL_CYLINDER_PRESETS.topopolis.label,
+        ONEILL_CYLINDER_PRESETS.topopolis.summary,
+      ],
       ['open', 'Open Ring', 'Restore the original open ring with rim walls'],
     ];
 
@@ -1128,7 +1148,8 @@ export function attachOneillCylinder(
     applySelection(selection);
   }
 
-  return {
+  let unregister: () => void = () => {};
+  const controller: OneillCylinderController = {
     get selection() {
       return selection;
     },
@@ -1145,6 +1166,7 @@ export function attachOneillCylinder(
     stop() {
       if (stopped) return;
       stopped = true;
+      unregister();
       inspectorOpen = false;
       stopRefreshLoop();
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
@@ -1171,4 +1193,6 @@ export function attachOneillCylinder(
       warpBtns.length = 0;
     },
   };
+  unregister = registerCylinderController(app, controller);
+  return controller;
 }

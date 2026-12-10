@@ -254,6 +254,14 @@ const GENERATOR_STRATA_PROFILES: Readonly<
     alloyDepthM: 18.0,
     yieldScale: { soil: 1.25, basalt: 1.0, calcite: 1.0, builderAlloy: 1.1 },
   },
+  'topopolis-v1': {
+    flavorLabel: 'Engineered Cylinder Soil',
+    soilDepthM: 3.5,
+    midStratum: 'soil',
+    deepBasaltDepthM: 7.0,
+    alloyDepthM: 18.0,
+    yieldScale: { soil: 1.25, basalt: 1.0, calcite: 1.0, builderAlloy: 1.1 },
+  },
   'oneill-banded-v1': {
     flavorLabel: 'Land-Strip Soil (Glass Hull Guarded)',
     soilDepthM: 3.5,

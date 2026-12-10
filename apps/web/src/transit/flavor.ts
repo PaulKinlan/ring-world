@@ -138,6 +138,12 @@ export const TRANSIT_GENERATOR_FLAVORS: Readonly<Record<string, WebTransitGenera
       tubeProfile: 'Full-hull spinward loop with low-g endcap axial ascents',
       stationPrefix: 'Axial',
     }),
+    'topopolis-v1': Object.freeze({
+      generator: 'topopolis-v1',
+      corridorTitle: 'Cylinder Axial Trunk',
+      tubeProfile: 'Full-hull spinward loop with low-g endcap axial ascents',
+      stationPrefix: 'Axial',
+    }),
     'ring-v1': Object.freeze({
       generator: 'ring-v1',
       corridorTitle: 'Foundation Under-Floor Trunk',

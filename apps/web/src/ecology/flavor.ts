@@ -38,6 +38,11 @@ export const ECOLOGY_GENERATOR_FLAVORS: Readonly<
     corridorFlavor: 'Endcap Thermal Circuit',
     seasonalCue: 'Artificial mirror-cycle daylight',
   },
+  'topopolis-v1': {
+    biomeLabel: "O'Neill Full-Hull Cylinder",
+    corridorFlavor: 'Endcap Thermal Circuit',
+    seasonalCue: 'Artificial mirror-cycle daylight',
+  },
   'oneill-banded-v1': {
     biomeLabel: "O'Neill Banded 3L+3W",
     corridorFlavor: 'Land-Strip Corridor',

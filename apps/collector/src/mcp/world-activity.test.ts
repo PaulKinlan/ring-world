@@ -626,7 +626,7 @@ describe('Remote MCP v5 — list_world_activity tool, activity resource & join-l
     // 1. 100% (26/26) curated WASM coverage + prototype-safe Object.hasOwn + 27+ fallback.
     const catalog = buildWorldGeneratorCatalog();
     expect(catalog.generators.length).toBeGreaterThanOrEqual(26);
-    expect(Object.keys(CURATED_MCP_GENERATOR_PROFILES).length).toBe(26);
+    expect(Object.keys(CURATED_MCP_GENERATOR_PROFILES).length).toBe(27);
     for (const entry of catalog.generators) {
       expect(hasCuratedMcpGeneratorProfile(entry.id)).toBe(true);
       expect(entry.curated).toBe(true);
@@ -707,7 +707,7 @@ describe('Remote MCP v5 — list_world_activity tool, activity resource & join-l
       builtAt: '2026-12-10T05:15:00Z',
     });
     expect(getBody.worldgen.registeredGeneratorsCount).toBeGreaterThanOrEqual(26);
-    expect(getBody.worldgen.curatedProfileCount).toBe(26);
+    expect(getBody.worldgen.curatedProfileCount).toBe(27);
     expect(getBody.worldgen.allRegisteredCurated).toBe(true);
     expect(getBody.worldgen.wasmAcceleratedCount).toBeGreaterThanOrEqual(26);
 

@@ -502,6 +502,17 @@ const CIRCUIT_GENERATOR_PROFILES: Readonly<Record<string, CircuitGeneratorProfil
     defaultAglM: 180,
     speedMps: 85,
   },
+  'topopolis-v1': {
+    title: "O'Neill Continuous Cylinder Circuit",
+    stops: [
+      'Valley Floor Glide',
+      'Mid-Cylinder Curve',
+      'End-Cap Approach',
+      'Opposite Ridge Return',
+    ],
+    defaultAglM: 180,
+    speedMps: 85,
+  },
   'oneill-banded-v1': {
     title: "O'Neill Option B Land-Strip Circuit",
     stops: ['Land Strip 1 South', 'Land Strip 1 Rim', 'Land Strip 1 North', 'Land Strip 1 Center'],

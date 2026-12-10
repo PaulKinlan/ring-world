@@ -39,6 +39,7 @@ export interface SharedDirectoryEntry {
 const GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'ring-v1': 'Standard Open Ring',
   'oneill-habitat-v1': "O'Neill Habitat",
+  'topopolis-v1': 'Topopolis',
   'oneill-banded-v1': "O'Neill Island Three",
   'archipelago-v1': 'Archipelago',
   'canyon-rift-v1': 'Canyon Rift',

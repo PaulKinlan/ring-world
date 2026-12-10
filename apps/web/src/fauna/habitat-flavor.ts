@@ -50,6 +50,12 @@ const FAUNA_BIOME_FLAVORS: Readonly<Record<string, FaunaBiomeHabitatFlavor>> = {
     habitatNoun: 'pressurized valley meadows',
     faunaNote: 'Low-gravity central-axis thermals let gliders soar across the full cylinder span',
   },
+  'topopolis-v1': {
+    id: 'topopolis-v1',
+    label: 'Topopolis',
+    habitatNoun: 'pressurized valley meadows',
+    faunaNote: 'Low-gravity central-axis thermals let gliders soar across the full cylinder span',
+  },
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     label: "O'Neill 3+3 Banded",

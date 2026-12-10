@@ -823,7 +823,7 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     // 1. All 26 live worldgen generators resolve to curated autopilot defaults & circuits.
     const liveGens = listWorldGenerators();
     expect(liveGens.length).toBeGreaterThanOrEqual(26);
-    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS.length).toBe(26);
+    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS.length).toBe(27);
     for (const g of liveGens) {
       expect(hasCuratedAutopilotGenerator(g.id)).toBe(true);
       const defs = resolveAutopilotGeneratorDefaults({ generator: g.id });

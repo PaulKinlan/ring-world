@@ -577,7 +577,7 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     // 1. All 26 live built-in worldgen generators (including bioluminescent-fjords-v1 & redwood-calderas-v1) have bespoke 5-stop itineraries.
     const liveGens = listWorldGenerators();
     expect(liveGens.length).toBeGreaterThanOrEqual(26);
-    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBe(26);
+    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBe(27);
     for (const g of liveGens) {
       expect(hasCuratedScenicGeneratorProfile(g.id)).toBe(true);
       const profile = getScenicGeneratorProfile(g.id);

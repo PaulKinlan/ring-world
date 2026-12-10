@@ -178,6 +178,14 @@ export const GEAR_BIOME_TUNINGS: Readonly<Record<string, GearBiomeTuning>> = Obj
     beaconWarmthRadiusM: 28,
     fieldNote: 'Controlled cylinder climate favors light field jacket & warm-amber night torch.',
   }),
+  'topopolis-v1': Object.freeze({
+    generator: 'topopolis-v1',
+    biomeName: 'Topopolis Cylinder',
+    thermalCloakTier: 'standard-jacket',
+    torchOutputMode: 'warm-amber',
+    beaconWarmthRadiusM: 28,
+    fieldNote: 'Controlled cylinder climate favors light field jacket & warm-amber night torch.',
+  }),
   'redwood-calderas-v1': Object.freeze({
     generator: 'redwood-calderas-v1',
     biomeName: 'Redwood Calderas',

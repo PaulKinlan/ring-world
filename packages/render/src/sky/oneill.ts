@@ -95,7 +95,7 @@ export function isOneillWindowStrip(
   return p >= 0.5;
 }
 
-export type OneillCylinderPresetId = 'island-three' | 'island-three-banded' | 'rama';
+export type OneillCylinderPresetId = 'island-three' | 'island-three-banded' | 'rama' | 'topopolis';
 
 export interface OneillCylinderPreset {
   readonly id: OneillCylinderPresetId;
@@ -107,7 +107,7 @@ export interface OneillCylinderPreset {
   readonly gravityG: number;
   readonly ends: 'caps';
   readonly bands: 1 | 6;
-  readonly generator: 'oneill-habitat-v1' | 'oneill-banded-v1';
+  readonly generator: 'oneill-habitat-v1' | 'oneill-banded-v1' | 'topopolis-v1';
 }
 
 function quantiseCylinderCircumferenceM(radiusM: number): number {
@@ -160,6 +160,19 @@ export const ONEILL_CYLINDER_PRESETS: Readonly<
     bands: 1,
     generator: 'oneill-habitat-v1',
   },
+  topopolis: {
+    id: 'topopolis',
+    label: 'Topopolis',
+    summary:
+      'Heaven’s River: 177 km diameter, a 500 km section, 0.86 g, four meandering rivers and mountain end barriers',
+    radiusM: 88_658,
+    widthM: 500_000,
+    circumferenceM: quantiseCylinderCircumferenceM(88_658), // 557,056 m = 136 × 4,096 m
+    gravityG: 0.86,
+    ends: 'caps',
+    bands: 1,
+    generator: 'topopolis-v1',
+  },
 };
 
 export interface BuildOneillCylinderOptions {
@@ -191,7 +204,8 @@ export function buildOneillCylinderRingSpec(
     typeof opts.bands === 'number' && Number.isFinite(opts.bands) && opts.bands >= 1
       ? Math.floor(opts.bands)
       : preset.bands;
-  const generator = bands >= 2 ? 'oneill-banded-v1' : preset.generator;
+  const generator =
+    bands >= 2 && preset.generator === 'oneill-habitat-v1' ? 'oneill-banded-v1' : preset.generator;
   return {
     ...base,
     radiusM: preset.radiusM,

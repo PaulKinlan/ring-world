@@ -196,6 +196,14 @@ export const CAVE_MINERALOGY_PROFILES: Readonly<Record<string, CaveMineralogyPro
       headlampTintRgb: tint(0.96, 0.96, 1.0),
       flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
     }),
+    'topopolis-v1': Object.freeze({
+      generator: 'topopolis-v1',
+      biomeName: 'Topopolis Cylinder',
+      caveTheme: 'undercroft',
+      mineralLabel: 'Cylinder Undercroft · Full-Hull Conduit',
+      headlampTintRgb: tint(0.96, 0.96, 1.0),
+      flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
+    }),
     'redwood-calderas-v1': Object.freeze({
       generator: 'redwood-calderas-v1',
       biomeName: 'Redwood Calderas',

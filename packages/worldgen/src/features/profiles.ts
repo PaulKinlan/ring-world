@@ -314,6 +314,11 @@ const GENERATOR_FEATURE_PROFILES: Readonly<Record<string, GeneratorFeatureProfil
     kindBias: { vista: 0.09, ridge: 0.06, basin: 0.06, shore: 0.05 },
     shoreMaxHeightM: 220,
   },
+  'topopolis-v1': {
+    id: 'topopolis-v1',
+    kindBias: { vista: 0.09, ridge: 0.06, basin: 0.06, shore: 0.05 },
+    shoreMaxHeightM: 220,
+  },
 };
 
 const FEATURE_PROFILE_LIST: readonly GeneratorFeatureProfile[] = lineageValues(

@@ -918,6 +918,37 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
     ],
   },
+  'topopolis-v1': {
+    generatorId: 'topopolis-v1',
+    title: "O'Neill Continuous Habitat Flythrough",
+    stops: [
+      {
+        label: 'Land-Strip Valley Glide',
+        subtitle: 'Curving interior valley beneath the rotating cylinder sky',
+        aglM: 24,
+      },
+      {
+        label: 'Curved Valley Panorama',
+        subtitle: 'Continuous green cylinder bowl curving seamlessly overhead',
+        aglM: 95,
+      },
+      {
+        label: 'High Zero-G Axis Panorama',
+        subtitle: 'Weightless drift near the spin axis overlooking the inverted sky-valley',
+        aglM: 600,
+      },
+      {
+        label: 'End-Cap Basin Approach',
+        subtitle: 'Framing the terraced hemispherical end-cap wall and axial docking hub',
+        aglM: 220,
+      },
+      {
+        label: 'Opposite Cylinder Ridge',
+        subtitle: 'Full-habitat sweep across curving valleys, interior clouds, and end-caps',
+        aglM: 420,
+      },
+    ],
+  },
   'oneill-banded-v1': {
     generatorId: 'oneill-banded-v1',
     title: "O'Neill Island Three 3+3 Banded Flythrough",
