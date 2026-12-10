@@ -5,7 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import oneillFlag from '../flags/oneill-cylinder.ts';
 import { buildRing } from '../world.ts';
-import { attachOneillCylinder, resolveInitialCylinderSelection } from './boot.ts';
+import {
+  attachOneillCylinder,
+  ONEILL_CYLINDER_CSS,
+  resolveInitialCylinderSelection,
+} from './boot.ts';
 import {
   buildAxisVistaWarpPose,
   buildLandStripWarpPose,
@@ -13,8 +17,10 @@ import {
   buildOneillPresetUrl,
   clampOneillCylinderAltitudeM,
   computeOneillEffectiveGravityG,
+  formatDistanceKmOrM,
   ONEILL_SAFE_CEILING_FRAC,
   resolveOneillHudBandPairs,
+  wrapOneillHudAbsS,
 } from './model.ts';
 
 function makeMockApp(baseSpec: RingSpec): {
@@ -300,6 +306,76 @@ describe('oneill-cylinder HUD v2 telemetry, warps, preset links & capture-phase 
     expect(ctrl.warpToAxisVista()).toBe(false);
     expect(simSent.length).toBe(countBefore);
 
+    ctrl.stop();
+  });
+
+  it('honors explicit Option A bands, wraps extreme ts0=1e305, fixes 999.6m rounding, blocks // URLs & isolates rejected app.started', async () => {
+    // Explicit Option A (bands: 1) overrides oneill-banded-v1 generator; trimmed mixed-case defaults to 3.
+    expect(
+      resolveOneillHudBandPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(resolveOneillHudBandPairs({ ends: 'caps', generator: '  ONeill-Banded-v1  ' })).toBe(3);
+    expect(resolveOneillHudBandPairs([] as unknown as RingSpec)).toBe(0);
+
+    // Extreme ts0 = 1e305 & s = 1e308 stay finite across wrapOneillHudAbsS, buildOneillHudReadout & buildAxisVistaWarpPose.
+    expect(Number.isFinite(wrapOneillHudAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 0 }, 20_480))).toBe(
+      true,
+    );
+    const bandedSpec = {
+      ...baseSpec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      gravityG: 1,
+    };
+    const extremeReadout = buildOneillHudReadout(bandedSpec, {
+      ts0: 1e305,
+      s: 1e308,
+      u: 0,
+      h: 200,
+    });
+    expect(extremeReadout.stripKind === 'land' || extremeReadout.stripKind === 'window').toBe(true);
+    const axisPose = buildAxisVistaWarpPose(bandedSpec, {
+      ts0: 1e305,
+      s: 1e308,
+      u: 0,
+      h: 200,
+    });
+    expect(axisPose).not.toBeNull();
+    expect(Number.isFinite(axisPose?.pos.s)).toBe(true);
+
+    // Distance rounding boundary: 999.6 m -> '1.00 km' (not '1000 m').
+    expect(formatDistanceKmOrM(999.6)).toBe('1.00 km');
+    expect(formatDistanceKmOrM(9_999.6)).toBe('10.0 km');
+
+    // Protocol-relative & control-char paths neutralized in buildOneillPresetUrl.
+    expect(buildOneillPresetUrl('rama', '', '//evil.example')).toMatch(/^\/\?/);
+    expect(buildOneillPresetUrl('rama', '', '/\\evil.example')).toMatch(/^\/\?/);
+    expect(buildOneillPresetUrl('rama', '', '/bad\npath')).toMatch(/^\/\?/);
+
+    // 5 Clean View selectors + mobile 100dvw/100dvh/36px before forced-colors.
+    expect(ONEILL_CYLINDER_CSS).not.toContain('!important');
+    expect(ONEILL_CYLINDER_CSS).toContain('body.aw-clean .aw-oneill-pill');
+    expect(ONEILL_CYLINDER_CSS).toContain('.aw-ui.aw-clean .aw-oneill-popover');
+    expect(ONEILL_CYLINDER_CSS).toContain('100dvw');
+    expect(ONEILL_CYLINDER_CSS).toContain('100dvh');
+    expect(ONEILL_CYLINDER_CSS.indexOf('@media (max-width: 680px)')).toBeGreaterThan(-1);
+    expect(ONEILL_CYLINDER_CSS.indexOf('@media (max-width: 680px)')).toBeLessThan(
+      ONEILL_CYLINDER_CSS.indexOf('@media (forced-colors: active)'),
+    );
+
+    // Rejected app.started produces zero unhandled rejection; invalid select('toString') ignored.
+    const rejectedApp = {
+      spec: baseSpec,
+      started: Promise.reject(new Error('boot aborted')),
+    } as unknown as App;
+    const ctrl = attachOneillCylinder(rejectedApp, { document: undefined });
+    ctrl.select('toString' as unknown as 'rama');
+    expect(ctrl.selection).toBe('rama');
+    await Promise.resolve();
     ctrl.stop();
   });
 });

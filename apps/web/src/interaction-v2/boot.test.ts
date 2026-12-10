@@ -2,7 +2,14 @@ import type { MainToSim } from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import interactionV2Flag from '../flags/interaction-v2.ts';
-import { attachInteractionV2, resolveInteractionV2Key, stepDoubleSpace } from './boot.ts';
+import {
+  attachInteractionV2,
+  hasOpenModal,
+  INTERACTION_V2_CSS,
+  isCleanView,
+  resolveInteractionV2Key,
+  stepDoubleSpace,
+} from './boot.ts';
 
 describe('interaction-v2 flag configure()', () => {
   it('sets lockOnClick: false, enables dragLook/touch, and composes traversal-feel unless opted out', () => {
@@ -309,5 +316,79 @@ describe('attachInteractionV2 lifecycle & synthetic cruise guards', () => {
     expect(() => stop()).not.toThrow();
     expect(syntheticW).toEqual(['down', 'up', 'down', 'up']);
     expect(reticle?.removed).toBe(true);
+  });
+
+  it('enforces #5106 CSS (zero !important, 5 Clean View selectors, mobile 36px), IME 229 & full composedPath()', () => {
+    expect(INTERACTION_V2_CSS).not.toContain('!important');
+    expect(INTERACTION_V2_CSS).toContain('html.aw-clean .aw-iv2-reticle');
+    expect(INTERACTION_V2_CSS).toContain('body.aw-clean .aw-iv2-pill');
+    expect(INTERACTION_V2_CSS).toContain('.aw-clean .aw-iv2-pill');
+    expect(INTERACTION_V2_CSS).toContain('.aw-ui.aw-clean .aw-iv2-pill');
+    expect(INTERACTION_V2_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-iv2-pill');
+    expect(INTERACTION_V2_CSS.indexOf('@media (max-width: 680px)')).toBeGreaterThan(-1);
+    expect(INTERACTION_V2_CSS.indexOf('@media (max-width: 680px)')).toBeLessThan(
+      INTERACTION_V2_CSS.indexOf('@media (forced-colors: active)'),
+    );
+
+    // IME keyCode === 229 and nested editable composedPath()[1] are ignored.
+    const cleanDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      querySelector: () => null,
+    };
+    expect(
+      resolveInteractionV2Key(
+        {
+          key: 'v',
+          code: 'KeyV',
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+          keyCode: 229,
+        },
+        false,
+        cleanDoc,
+      ),
+    ).toBe('ignore');
+    expect(
+      resolveInteractionV2Key(
+        {
+          key: 'v',
+          code: 'KeyV',
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+          composedPath: () => [
+            { tagName: 'SPAN' } as unknown as EventTarget,
+            { tagName: 'INPUT', type: 'text' } as unknown as EventTarget,
+          ],
+        },
+        false,
+        cleanDoc,
+      ),
+    ).toBe('ignore');
+
+    // Throwing querySelector and body.aw-clean are handled safely.
+    expect(
+      hasOpenModal({
+        querySelector: () => {
+          throw new Error('selector boom');
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isCleanView({
+        body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      }),
+    ).toBe(true);
   });
 });

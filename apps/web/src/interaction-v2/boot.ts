@@ -82,6 +82,7 @@ export type DocGuardSnapshot = {
   readonly pointerLockElement?: Element | null;
   readonly visibilityState?: string;
   readonly documentElement?: { readonly classList?: { contains(token: string): boolean } } | null;
+  readonly body?: { readonly classList?: { contains(token: string): boolean } } | null;
   readonly querySelector?: (selector: string) => Element | null;
 };
 
@@ -92,17 +93,44 @@ function getDoc(doc?: DocGuardSnapshot): DocGuardSnapshot | undefined {
 export function hasOpenModal(doc?: DocGuardSnapshot): boolean {
   const d = getDoc(doc);
   if (!d || typeof d.querySelector !== 'function') return false;
-  return (
-    d.querySelector('dialog[open]') !== null ||
-    d.querySelector('[aria-modal="true"]:not([hidden])') !== null
-  );
+  try {
+    if (d.querySelector('dialog[open]') !== null) return true;
+  } catch {
+    // Isolate non-standard querySelector mocks.
+  }
+  try {
+    return d.querySelector('[aria-modal="true"]:not([hidden])') !== null;
+  } catch {
+    return false;
+  }
 }
 
 export function isCleanView(doc?: DocGuardSnapshot): boolean {
   const d = getDoc(doc);
   if (!d) return false;
-  if (d.documentElement?.classList?.contains('aw-clean')) return true;
-  return typeof d.querySelector === 'function' && d.querySelector('.aw-ui.aw-clean') !== null;
+  try {
+    if (d.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard documentElement mocks.
+  }
+  try {
+    if (d.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard body mocks.
+  }
+  if (typeof d.querySelector === 'function') {
+    try {
+      if (d.querySelector('.aw-ui.aw-clean') !== null) return true;
+    } catch {
+      // Ignore querySelector failures.
+    }
+    try {
+      if (d.querySelector('.aw-clean') !== null) return true;
+    } catch {
+      // Ignore querySelector failures.
+    }
+  }
+  return false;
 }
 
 export type InteractionV2KeyAction =
@@ -128,18 +156,31 @@ export function resolveInteractionV2Key(
     | 'altKey'
     | 'shiftKey'
     | 'target'
-  > & { readonly isComposing?: boolean; readonly composedPath?: () => EventTarget[] },
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => EventTarget[];
+  },
   cruising: boolean,
   doc?: DocGuardSnapshot,
 ): InteractionV2KeyAction {
-  if (ev.repeat || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey) {
+  if (!ev || typeof ev !== 'object') return 'ignore';
+  if (ev.repeat || ev.isComposing || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) {
     return 'ignore';
   }
   const d = getDoc(doc);
-  const composedTarget = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : undefined;
+  let composedPath: EventTarget[] = [];
+  if (typeof ev.composedPath === 'function') {
+    try {
+      const raw = ev.composedPath();
+      if (Array.isArray(raw)) composedPath = raw;
+    } catch {
+      composedPath = [];
+    }
+  }
   if (
     isEditableTarget(ev.target) ||
-    isEditableTarget(composedTarget) ||
+    composedPath.some((node) => isEditableTarget(node)) ||
     isEditableTarget(d?.activeElement ?? null)
   ) {
     return 'ignore';
@@ -158,7 +199,10 @@ export function resolveInteractionV2Key(
     return 'cancel-cruise';
   }
   if (ev.code === 'Space' || ev.key === ' ') {
-    if (isInteractiveButtonTarget(ev.target) || isInteractiveButtonTarget(composedTarget)) {
+    if (
+      isInteractiveButtonTarget(ev.target) ||
+      composedPath.some((node) => isInteractiveButtonTarget(node))
+    ) {
       return 'ignore';
     }
     return 'space-tap';
@@ -190,8 +234,9 @@ export function stepDoubleSpace(
 }
 
 export const INTERACTION_V2_STYLE_ID = 'aw-interaction-v2-style';
+const iv2StyleRefCounts = new WeakMap<Document, number>();
 
-const CSS = `
+export const INTERACTION_V2_CSS = `
 .aw-iv2-reticle {
   position: fixed;
   left: 50%;
@@ -211,6 +256,8 @@ const CSS = `
   align-items: center;
   gap: 6px;
   padding: 4px 6px;
+  max-width: calc(100dvw - 20px);
+  box-sizing: border-box;
   border-radius: 999px;
   border: 1px solid rgba(248, 250, 252, 0.28);
   background: rgba(10, 13, 20, 0.84);
@@ -219,6 +266,18 @@ const CSS = `
   backdrop-filter: blur(6px);
 }
 .aw-iv2-pill[hidden] { display: none; }
+html.aw-clean .aw-iv2-reticle,
+body.aw-clean .aw-iv2-reticle,
+.aw-clean .aw-iv2-reticle,
+.aw-ui.aw-clean .aw-iv2-reticle,
+body:has(.aw-ui.aw-clean) .aw-iv2-reticle,
+html.aw-clean .aw-iv2-pill,
+body.aw-clean .aw-iv2-pill,
+.aw-clean .aw-iv2-pill,
+.aw-ui.aw-clean .aw-iv2-pill,
+body:has(.aw-ui.aw-clean) .aw-iv2-pill {
+  display: none;
+}
 .aw-iv2-btn {
   appearance: none;
   border: 1px solid rgba(248, 250, 252, 0.26);
@@ -239,20 +298,28 @@ const CSS = `
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
+@media (max-width: 680px) {
+  .aw-iv2-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-iv2-pill,
   .aw-iv2-pill * {
-    transition: none !important;
-    animation: none !important;
+    transition: none;
+    animation: none;
   }
 }
 @media (forced-colors: active) {
   .aw-iv2-reticle {
+    forced-color-adjust: auto;
     background: CanvasText;
     box-shadow: none;
   }
   .aw-iv2-pill,
   .aw-iv2-btn {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
@@ -270,19 +337,23 @@ const CSS = `
 
 /** Attaches the `?flags=interaction-v2` runtime once `app.started` resolves. */
 export function attachInteractionV2(app: App, opts: AttachInteractionV2Options = {}): () => void {
+  const safeOpts: AttachInteractionV2Options =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doubleSpaceMs =
-    typeof opts.doubleSpaceMs === 'number' &&
-    Number.isFinite(opts.doubleSpaceMs) &&
-    opts.doubleSpaceMs > 0
-      ? opts.doubleSpaceMs
+    typeof safeOpts.doubleSpaceMs === 'number' &&
+    Number.isFinite(safeOpts.doubleSpaceMs) &&
+    safeOpts.doubleSpaceMs > 0
+      ? safeOpts.doubleSpaceMs
       : DOUBLE_SPACE_WINDOW_MS;
-  const nowFn = opts.now ?? (() => performance.now());
+  const nowFn = typeof safeOpts.now === 'function' ? safeOpts.now : () => performance.now();
 
   let disposed = false;
   let cruising = false;
-  let currentMode: 'walk' | 'fly' = app.flags.includes('fly') ? 'fly' : 'walk';
+  let currentMode: 'walk' | 'fly' =
+    Array.isArray(app?.flags) && app.flags.includes('fly') ? 'fly' : 'walk';
   let lastSpaceTapMs = -1;
   let styleEl: HTMLStyleElement | null = null;
+  let styleDoc: Document | null = null;
   let reticleEl: HTMLDivElement | null = null;
   let pillEl: HTMLDivElement | null = null;
   let cruiseBtn: HTMLButtonElement | null = null;
@@ -335,27 +406,52 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
     if (disposed && next) return;
     if (cruising === next) return;
     cruising = next;
-    dispatchSyntheticW(cruising ? 'keydown' : 'keyup');
-    obs.event('interaction_v2.cruise', { active: cruising });
+    try {
+      dispatchSyntheticW(cruising ? 'keydown' : 'keyup');
+    } catch {
+      // Isolate synthetic dispatch failures.
+    }
+    try {
+      obs.event('interaction_v2.cruise', { active: cruising });
+    } catch {
+      // Isolate telemetry failures.
+    }
     syncUi();
   };
 
   const toggleMode = () => {
-    if (disposed || !app.sim) return;
-    const liveMode = app.readCurrentView?.()?.mode;
+    if (disposed || !app?.sim) return;
+    let liveMode: string | undefined;
+    try {
+      liveMode = app.readCurrentView?.()?.mode;
+    } catch {
+      liveMode = undefined;
+    }
     if (liveMode === 'walk' || liveMode === 'fly') currentMode = liveMode;
     const next: 'walk' | 'fly' = currentMode === 'fly' ? 'walk' : 'fly';
     currentMode = next;
-    app.sim.send({ v: 1, type: 'setMode', mode: next });
-    obs.event('interaction_v2.double_space_mode', { mode: next });
+    try {
+      app.sim.send({ v: 1, type: 'setMode', mode: next });
+    } catch {
+      // Isolate sim send failures.
+    }
+    try {
+      obs.event('interaction_v2.double_space_mode', { mode: next });
+    } catch {
+      // Isolate telemetry failures.
+    }
   };
 
   const togglePointerLock = () => {
     if (disposed || hasOpenModal() || isCleanView()) return;
-    if (isLocked()) {
-      app.exitPointerLock();
-    } else {
-      app.input?.requestPointerLock();
+    try {
+      if (isLocked()) {
+        app.exitPointerLock();
+      } else {
+        app.input?.requestPointerLock();
+      }
+    } catch {
+      // Isolate pointer-lock rejections.
     }
     syncUi();
   };
@@ -432,13 +528,18 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
         return;
       }
 
-      if (!document.getElementById(INTERACTION_V2_STYLE_ID)) {
-        const s = document.createElement('style');
-        s.id = INTERACTION_V2_STYLE_ID;
-        s.textContent = CSS;
-        (document.head ?? document.documentElement)?.append(s);
-        styleEl = s;
+      let existingStyle = document.getElementById(
+        INTERACTION_V2_STYLE_ID,
+      ) as HTMLStyleElement | null;
+      if (!existingStyle) {
+        existingStyle = document.createElement('style');
+        existingStyle.id = INTERACTION_V2_STYLE_ID;
+        existingStyle.textContent = INTERACTION_V2_CSS;
+        (document.head ?? document.documentElement)?.append(existingStyle);
       }
+      styleEl = existingStyle;
+      styleDoc = document;
+      iv2StyleRefCounts.set(document, (iv2StyleRefCounts.get(document) ?? 0) + 1);
 
       const ret = document.createElement('div');
       ret.className = 'aw-iv2-reticle';
@@ -569,6 +670,7 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
     const retRef = reticleEl;
     const pillRef = pillEl;
     const styRef = styleEl;
+    const styDocRef = styleDoc;
     offRing = undefined;
     shellObserver = null;
     reticleEl = null;
@@ -576,6 +678,7 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
     cruiseBtn = null;
     lockBtn = null;
     styleEl = null;
+    styleDoc = null;
     for (const cleanup of [
       () => stopRing?.(),
       () => obsRef?.disconnect(),
@@ -595,7 +698,17 @@ export function attachInteractionV2(app: App, opts: AttachInteractionV2Options =
       },
       () => retRef?.remove(),
       () => pillRef?.remove(),
-      () => styRef?.remove(),
+      () => {
+        if (styDocRef) {
+          const remaining = Math.max(0, (iv2StyleRefCounts.get(styDocRef) ?? 1) - 1);
+          if (remaining === 0) {
+            iv2StyleRefCounts.delete(styDocRef);
+            styRef?.remove();
+          } else {
+            iv2StyleRefCounts.set(styDocRef, remaining);
+          }
+        }
+      },
     ]) {
       try {
         cleanup();
