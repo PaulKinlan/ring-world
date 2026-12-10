@@ -29,6 +29,7 @@ export type AudioCompassConcreteCategory = Exclude<AudioCompassCueCategory, 'all
 const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
   'ring-v1': 'Ring Habitat Temperate',
   'oneill-habitat-v1': "O'Neill Interior FDN",
+  'topopolis-v1': 'Topopolis',
   'oneill-banded-v1': "O'Neill Banded Interior",
   'volcanic-caldera-v1': 'Volcanic Geothermal',
   'glacial-icecap-v1': 'Glacial Icecap',

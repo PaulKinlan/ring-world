@@ -69,6 +69,14 @@ const BIOME_FLAVORS: Readonly<Record<string, MarkingsBiomeFlavor>> = {
     recommendedStamp: 'glyph-station',
     flavorNote: 'Crisp chalk marks read cleanly against shaded valley masonry and bulkheads',
   },
+  'topopolis-v1': {
+    id: 'topopolis-v1',
+    label: 'Topopolis',
+    surfaceNoun: 'habitat abutment stone',
+    recommendedPigment: 'chalk',
+    recommendedStamp: 'glyph-station',
+    flavorNote: 'Crisp chalk marks read cleanly against shaded valley masonry and bulkheads',
+  },
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     label: "O'Neill 3+3 Banded",

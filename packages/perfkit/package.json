@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Wall-clock budget checks for tests that survive a busy CI runner. Node and browser.",
   "exports": {
     ".": "./src/index.ts"

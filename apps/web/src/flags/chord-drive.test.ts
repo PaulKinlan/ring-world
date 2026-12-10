@@ -1,12 +1,15 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import * as chordDriveBoot from '../chord-drive/boot.ts';
+import { publishCraftTelemetry, registerCraftBridge } from '../craft/bridge.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import chordDriveFlag, { CHORD_DRIVE_FLAG } from './chord-drive.ts';
 
 // Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
 afterEach(async () => {
   await vi.dynamicImportSettled();
+  vi.restoreAllMocks();
 });
 
 describe('flags/chord-drive (#331)', () => {
@@ -17,23 +20,77 @@ describe('flags/chord-drive (#331)', () => {
     expect(flags[0]?.task).toBe('sim-suborbital-chord-drive');
   });
 
-  it('returns undefined when app.spec is missing and cancels cleanly if stopped mid-load', async () => {
+  it('defers loading chord-drive/boot until ship craft telemetry and cancels cleanly if stopped mid-load', async () => {
     const emptyStop = chordDriveFlag.apply?.({ spec: undefined } as unknown as App);
     expect(emptyStop).toBeUndefined();
 
+    const attachSpy = vi
+      .spyOn(chordDriveBoot, 'attachChordDrive')
+      .mockReturnValue({ stop: vi.fn() } as unknown as chordDriveBoot.ChordDriveController);
+
     const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
-    const stop = chordDriveFlag.apply?.({
+    const app = {
       spec,
-      sim: undefined,
-      render: undefined,
+      flags: ['craft', CHORD_DRIVE_FLAG],
+      sim: { send: vi.fn(), on: () => () => {} },
+      render: { send: vi.fn(), on: () => () => {} },
       readLiveView: () => null,
       readCurrentView: () => null,
       onRingChange: () => () => {},
-    } as unknown as App);
+    } as unknown as App;
+
+    const cleanupBridge = registerCraftBridge(app, {
+      setCraftTier() {},
+      setCraftReducedMotion() {},
+    });
+
+    const stop = chordDriveFlag.apply?.(app);
     expect(typeof stop).toBe('function');
-    // Stop immediately before the dynamic import resolves — must not throw or leak timers.
+    await vi.dynamicImportSettled();
+
+    // Walking/hovercraft tiers never pull or attach chord-drive (#4765).
+    publishCraftTelemetry(app, {
+      tier: 'suit',
+      mounted: true,
+      speedMps: 0,
+      velS: 0,
+      velU: 0,
+      velH: 0,
+      altAglM: 1,
+      energy: 1,
+      boostActive: false,
+      overWater: false,
+      grounded: true,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+    await vi.dynamicImportSettled();
+    expect(attachSpy).not.toHaveBeenCalled();
+
+    // Switching to ship wakes chord-drive cleanly.
+    publishCraftTelemetry(app, {
+      tier: 'ship',
+      mounted: true,
+      speedMps: 0,
+      velS: 0,
+      velU: 0,
+      velH: 0,
+      altAglM: 100,
+      energy: 1,
+      boostActive: false,
+      overWater: false,
+      grounded: false,
+      airDensity: 1,
+      effectiveG: 1,
+      rollRad: 0,
+      reducedMotion: false,
+    });
+    await vi.dynamicImportSettled();
+    expect(attachSpy).toHaveBeenCalledTimes(1);
+
     stop?.();
-    await import('../chord-drive/boot.ts');
-    for (let i = 0; i < 6; i++) await Promise.resolve();
+    cleanupBridge();
   });
 });

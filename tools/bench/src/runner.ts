@@ -22,7 +22,7 @@ import {
   type FlashSceneCheckResult,
   type RgbaFlashFrame,
 } from './flash.ts';
-import { type BenchServer, startBenchServer } from './server.ts';
+import { type BenchServer, startBenchServer, startPrebundledBenchServer } from './server.ts';
 import { buildBenchSummary, formatResolution } from './summary.ts';
 import type {
   AdapterInfo,
@@ -458,6 +458,52 @@ async function runSceneInContext(
   }
 }
 
+async function startBenchServerWithFallback(
+  repoRoot: string,
+  prebundled: boolean,
+  log: (line: string) => void,
+): Promise<BenchServer> {
+  if (!prebundled) {
+    return startBenchServer(repoRoot);
+  }
+  try {
+    return await startPrebundledBenchServer(repoRoot);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    log(`prebundled bench server unavailable (${msg}); falling back to Vite dev server`);
+    return startBenchServer(repoRoot);
+  }
+}
+
+async function startServerAndBrowser(
+  repoRoot: string,
+  opts: Pick<RunOptions, 'url' | 'headless' | 'chromeArgs'>,
+  prebundled: boolean,
+  log: (line: string) => void,
+): Promise<{ baseUrl: string; server?: BenchServer; browser: Browser }> {
+  const launchOpts = browserLaunchOptions(opts.headless, opts.chromeArgs);
+  if (opts.url) {
+    const browser = await chromium.launch(launchOpts);
+    return { baseUrl: opts.url, browser };
+  }
+  const [serverRes, browserRes] = await Promise.allSettled([
+    startBenchServerWithFallback(repoRoot, prebundled, log),
+    chromium.launch(launchOpts),
+  ]);
+  const server = serverRes.status === 'fulfilled' ? serverRes.value : undefined;
+  const browser = browserRes.status === 'fulfilled' ? browserRes.value : undefined;
+  if (serverRes.status === 'rejected' || browserRes.status === 'rejected') {
+    await Promise.allSettled([browser?.close(), server?.close()]);
+    if (serverRes.status === 'rejected') throw serverRes.reason;
+    if (browserRes.status === 'rejected') throw browserRes.reason;
+  }
+  if (!server || !browser) {
+    await Promise.allSettled([browser?.close(), server?.close()]);
+    throw new Error('bench server or browser failed to initialize');
+  }
+  return { baseUrl: server.url, server, browser };
+}
+
 /** Runs one or more benchmark scenes in Playwright Chromium and returns the report. */
 export async function runBenchmarks(
   scenes: readonly BenchScene[],
@@ -470,12 +516,10 @@ export async function runBenchmarks(
   let server: BenchServer | undefined;
   let browser: Browser | undefined;
   try {
-    let baseUrl = opts.url;
-    if (!baseUrl) {
-      server = await startBenchServer(repoRoot);
-      baseUrl = server.url;
-    }
-    browser = await chromium.launch(browserLaunchOptions(opts.headless, opts.chromeArgs));
+    const started = await startServerAndBrowser(repoRoot, opts, !opts.direct, log);
+    server = started.server;
+    browser = started.browser;
+    const baseUrl = started.baseUrl;
     const chromeVersion = browser.version();
     log(`chrome ${chromeVersion} (${opts.headless ? 'headless' : 'headed'}) at ${baseUrl}`);
 
@@ -609,12 +653,15 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
   let server: BenchServer | undefined;
   let browser: Browser | undefined;
   try {
-    let baseUrl = opts.url;
-    if (!baseUrl) {
-      server = await startBenchServer(repoRoot);
-      baseUrl = server.url;
-    }
-    browser = await chromium.launch(browserLaunchOptions(opts.headless, opts.chromeArgs));
+    const started = await startServerAndBrowser(
+      repoRoot,
+      opts,
+      loaded.kind === 'spec' && !opts.direct,
+      log,
+    );
+    server = started.server;
+    browser = started.browser;
+    const baseUrl = started.baseUrl;
     const chromeVersion = browser.version();
 
     const probed = await probeWebGpuAdapter(browser, baseUrl);
@@ -941,12 +988,10 @@ export async function runFlashCheck(
   let server: BenchServer | undefined;
   let browser: Browser | undefined;
   try {
-    let baseUrl = opts.url;
-    if (!baseUrl) {
-      server = await startBenchServer(repoRoot);
-      baseUrl = server.url;
-    }
-    browser = await chromium.launch(browserLaunchOptions(opts.headless, opts.chromeArgs));
+    const started = await startServerAndBrowser(repoRoot, opts, !opts.direct, log);
+    server = started.server;
+    browser = started.browser;
+    const baseUrl = started.baseUrl;
     const context = await browser.newContext({ viewport });
     const results: FlashSceneCheckResult[] = [];
     try {

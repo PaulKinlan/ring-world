@@ -162,6 +162,14 @@ export const SOARING_BIOME_THERMALS: Readonly<Record<string, SoaringBiomeThermal
       ridgeTip:
         'Gentle axial updrafts carry sailplanes toward low-gravity high-L/D cruise corridors.',
     }),
+    'topopolis-v1': Object.freeze({
+      generator: 'topopolis-v1',
+      biomeName: 'Topopolis Cylinder',
+      thermalClass: 'orbital',
+      liftBiasLabel: 'Full-Hull Axial Boost · 0.85 R Cap',
+      ridgeTip:
+        'Gentle axial updrafts carry sailplanes toward low-gravity high-L/D cruise corridors.',
+    }),
     'redwood-calderas-v1': Object.freeze({
       generator: 'redwood-calderas-v1',
       biomeName: 'Redwood Calderas',

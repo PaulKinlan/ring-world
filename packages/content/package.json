@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Content as data: ring classes, star classes, materials, province styles. One JSON file each, found by folder scan.",
   "exports": {
     ".": {

@@ -17,6 +17,21 @@ import type { SetWaypointInput } from './panels/atlas/helpers.ts';
 export type { CraftTelemetry as UiCraftState, CraftTier };
 
 /** A ring class the picker offers: `id` is the class id, `name` how it is shown. */
+/** One closed-cylinder habitat the ring picker can switch the live world to (design 36). */
+export interface UiHabitatChoice {
+  readonly id: string;
+  readonly name: string;
+}
+
+/** The closed-cylinder habitats offered next to the ring classes, and the live switch. */
+export interface UiHabitats {
+  readonly choices: readonly UiHabitatChoice[];
+  /** The id in `choices` of the habitat the world is in now. */
+  current(): string;
+  /** Switches the live world to the habitat `id` (one of `choices`). */
+  select(id: string): void;
+}
+
 export interface UiPreset {
   id: RingClass;
   name: string;
@@ -139,6 +154,8 @@ export interface UiApi {
   debugHop?(kind: DebugHopKind): void;
   /** Go to a world path such as `/r/name?class=x`. Default: `location.assign`. */
   navigate?(path: string): void;
+  /** Closed-cylinder habitats (Island Three, Closed Banded, Topopolis) offered in the ring picker. */
+  habitats?: UiHabitats;
   /** Hot-swap the active ring class preset in place without reloading (#179). Falls back to `navigate` when omitted. */
   switchPreset?(ringClass: RingClass, opts: { preserveView: boolean }): void;
   /** Random numbers for new world names. Default: `Math.random`. */

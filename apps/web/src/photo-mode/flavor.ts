@@ -43,6 +43,12 @@ export const PHOTO_MODE_CURATED_GENERATORS: Readonly<Record<string, PhotoModeGen
     recommendedGuide: 'golden',
     tip: 'Tilt skyward to capture the inverted upper farms and endcap spoke.',
   },
+  'topopolis-v1': {
+    label: 'Topopolis',
+    recommendedT: 0.34,
+    recommendedGuide: 'golden',
+    tip: 'Tilt skyward to capture the inverted upper farms and endcap spoke.',
+  },
   'oneill-banded-v1': {
     label: 'O’Neill Banded 3L+3W',
     recommendedT: 0.32,
