@@ -893,4 +893,39 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
       oneill.radiusM * CRAFT_ONEILL_INTERIOR_CEILING_FRAC + 1e-3,
     );
   });
+
+  it('applies strictly upward climb-assist delta without double-integrating negative velH (#331)', () => {
+    const { spec } = ringSpecFromName('craft-climb-assist-kinematics', presets.small);
+    const flat = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+    const dt = 1 / 60;
+
+    const w = createWorld([CRAFT_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, flat);
+    setCraftGround(w, flat);
+    mountCraft(w, 'ship');
+
+    // Place ship below the 6 m atmospheric clearance floor while descending at -6 m/s.
+    const st = getCraftState(w) as { pos: { h: number }; velH: number };
+    const h0 = 3.5;
+    const velH0 = -6;
+    st.pos.h = h0;
+    st.velH = velH0;
+
+    stepWorld(w, systems, input(), consumed, dt);
+    const after1 = getCraftState(w);
+    // Must never double-integrate pre-existing negative velH downward: height delta is strictly
+    // above a pure unassisted velH0 * dt step, and velH accelerates upward.
+    expect(after1?.velH ?? -99).toBeGreaterThan(velH0);
+    expect(after1?.pos.h ?? 0).toBeGreaterThan(h0 + velH0 * dt);
+
+    // Continued hands-off ticks arrest the descent and lift cleanly back above the clearance floor.
+    for (let t = 0; t < 45; t++) {
+      stepWorld(w, systems, input(), consumed, dt);
+    }
+    expect(getCraftState(w)?.velH ?? -99).toBeGreaterThanOrEqual(-0.25);
+    expect(getCraftState(w)?.pos.h ?? 0).toBeGreaterThan(h0);
+  });
 });

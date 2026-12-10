@@ -528,7 +528,7 @@ export const system: System = {
 
       if (scratchCruiseSafety.climbAssistMps2 > 0) {
         state.velH += scratchCruiseSafety.climbAssistMps2 * safeDt;
-        state.pos.h += state.velH * safeDt;
+        state.pos.h += scratchCruiseSafety.climbAssistMps2 * safeDt * safeDt * 0.5;
       }
       if (scratchCruiseSafety.windowAvoidanceAccelS !== 0) {
         state.velS += scratchCruiseSafety.windowAvoidanceAccelS * safeDt;
