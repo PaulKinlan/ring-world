@@ -80,20 +80,18 @@ export function parseArgs(
   env: Record<string, string | undefined>,
 ): TraceArgs {
   const safeArgv = Array.isArray(argv) ? argv : [];
-  const safeEnv = env && typeof env === 'object' ? env : {};
+  const safeEnv = env && typeof env === 'object' && !Array.isArray(env) ? env : {};
+  const ownEnv = (key: string): string | undefined =>
+    Object.hasOwn(safeEnv, key) && typeof safeEnv[key] === 'string' ? safeEnv[key] : undefined;
   let target: string | undefined;
   let scene: string | undefined;
-  let base =
-    typeof safeEnv.ARCWARD_BASE === 'string' && safeEnv.ARCWARD_BASE.trim().length > 0
-      ? safeEnv.ARCWARD_BASE.trim()
-      : DEFAULT_BASE;
+  const envBase = ownEnv('ARCWARD_BASE')?.trim();
+  let base = envBase && envBase.length > 0 ? envBase : DEFAULT_BASE;
   let preset: PresetName = 'all';
   let seconds = 10;
   let headless = false;
-  let chrome =
-    typeof safeEnv.ARCWARD_CHROMIUM === 'string' && safeEnv.ARCWARD_CHROMIUM.trim().length > 0
-      ? safeEnv.ARCWARD_CHROMIUM.trim()
-      : undefined;
+  const envChrome = ownEnv('ARCWARD_CHROMIUM')?.trim();
+  let chrome = envChrome && envChrome.length > 0 ? envChrome : undefined;
   let out = DEFAULT_OUT;
   let format: 'json' | 'proto' = 'json';
   let categories: string | undefined;
@@ -102,7 +100,7 @@ export function parseArgs(
 
   const value = (i: number, flag: string, dashes = false): string => {
     const v = safeArgv[i + 1];
-    if (v === undefined || (!dashes && v.startsWith('--')))
+    if (typeof v !== 'string' || v.trim().length === 0 || (!dashes && v.startsWith('--')))
       throw new ArgError(`${flag} needs a value`);
     return v;
   };
@@ -141,7 +139,7 @@ export function parseArgs(
         break;
       case '--out':
         // Relative to where pnpm was run, not to this package.
-        out = resolve(safeEnv.INIT_CWD ?? process.cwd(), value(i++, a));
+        out = resolve(ownEnv('INIT_CWD') ?? process.cwd(), value(i++, a));
         break;
       case '--format': {
         const f = value(i++, a);

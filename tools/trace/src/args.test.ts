@@ -145,5 +145,9 @@ describe('file names', () => {
     expect(safeName).not.toContain('..');
     expect(safeName).not.toContain('/');
     expect(safeName).toMatch(/^\d{4}-\d{2}-\d{2}T\d{6}-/);
+
+    // Whitespace-only --scene / --out / --chrome values are rejected cleanly.
+    expect(() => parseArgs(['--scene', '   '], {})).toThrow();
+    expect(() => parseArgs(['amber-hollow', '--out', '   '], {})).toThrow();
   });
 });

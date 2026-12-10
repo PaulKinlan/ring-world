@@ -4,7 +4,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, stat } from 'node:fs/promises';
+import { mkdir, stat, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -42,14 +42,15 @@ export interface TraceResult {
 }
 
 export function launchOptions(args: TraceArgs): LaunchOptions {
+  const extraArgs = Array.isArray(args?.chromeArgs) ? args.chromeArgs : [];
   const opts: LaunchOptions = {
-    headless: args.headless,
-    args: [...(args.headless ? HEADLESS_GPU_ARGS : HEADED_GPU_ARGS), ...args.chromeArgs],
+    headless: Boolean(args?.headless),
+    args: [...(args?.headless ? HEADLESS_GPU_ARGS : HEADED_GPU_ARGS), ...extraArgs],
   };
-  if (args.chrome && CHANNELS.has(args.chrome)) opts.channel = args.chrome;
-  else if (args.chrome) opts.executablePath = args.chrome;
+  if (args?.chrome && CHANNELS.has(args.chrome)) opts.channel = args.chrome;
+  else if (args?.chrome) opts.executablePath = args.chrome;
   // Headless: full Chromium (new headless), not the stripped shell, so the GPU process runs.
-  else if (args.headless) opts.channel = 'chromium';
+  else if (args?.headless) opts.channel = 'chromium';
   return opts;
 }
 
@@ -223,8 +224,16 @@ export interface RecordHooks {
 }
 
 export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Promise<TraceResult> {
-  const log = hooks.log ?? (() => {});
-  const preset = PRESETS[args.preset];
+  const safeHooks: RecordHooks =
+    hooks && typeof hooks === 'object' && !Array.isArray(hooks) ? hooks : {};
+  const log = typeof safeHooks.log === 'function' ? safeHooks.log : () => {};
+  const navTimeoutMs =
+    typeof safeHooks.navTimeoutMs === 'number' &&
+    Number.isFinite(safeHooks.navTimeoutMs) &&
+    safeHooks.navTimeoutMs > 0
+      ? Math.min(2_147_483_647, Math.floor(safeHooks.navTimeoutMs))
+      : 60_000;
+  const preset = isPreset(args.preset) ? PRESETS[args.preset] : PRESETS.all;
   const categories = withCategories(preset.categories, args.categories);
   await mkdir(args.out, { recursive: true });
   const ext = args.format === 'json' ? 'json.gz' : 'pftrace';
@@ -246,7 +255,7 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
     page.on('pageerror', (e) => log(`page error: ${e.message}`));
     let navError: string | undefined;
     try {
-      await page.goto(args.url, { waitUntil: 'load', timeout: hooks.navTimeoutMs ?? 60_000 });
+      await page.goto(args.url, { waitUntil: 'load', timeout: navTimeoutMs });
       log(`loaded; recording ${args.seconds} s`);
       await page.waitForTimeout(args.seconds * 1000);
     } catch (e) {
@@ -264,6 +273,11 @@ export async function recordTrace(args: TraceArgs, hooks: RecordHooks = {}): Pro
       const sink = createWriteStream(file, { flags: 'wx' });
       if (args.format === 'json') await pipeline(src, createGzip(), sink);
       else await pipeline(src, sink);
+    } catch (writeErr) {
+      if ((writeErr as NodeJS.ErrnoException)?.code !== 'EEXIST') {
+        await unlink(file).catch(() => {});
+      }
+      throw writeErr;
     } finally {
       src.destroy();
     }
