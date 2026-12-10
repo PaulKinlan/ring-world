@@ -476,4 +476,61 @@ describe('resilientPlaywright provider', () => {
       launchChromiumWithRetry(null as unknown as import('./provider.ts').LaunchWithRetryOptions),
     ).rejects.toThrow(TypeError);
   });
+
+  it('connects to a shared BrowserServer wsEndpoint when reachable and falls back cleanly when unreachable', async () => {
+    const pw = await import('playwright');
+    const sharedBrowser = fakeBrowser(true);
+    const localBrowser = fakeBrowser(true);
+    const connectSpy = vi.spyOn(pw.chromium, 'connect');
+    const launchSpy = vi.spyOn(pw.chromium, 'launch');
+    const dir = makeTempDir();
+    const makeProject = () =>
+      ({
+        config: { browser: { name: 'chromium', headless: true } },
+        vitest: { config: { inspector: { enabled: false } }, onCancel: () => () => {} },
+        browser: { registerCommand: vi.fn() },
+      }) as unknown as TestProject;
+
+    try {
+      // 1. Happy path: connects to wsEndpoint without invoking chromium.launch().
+      connectSpy.mockResolvedValueOnce(sharedBrowser);
+      const connectedOpt = resilientPlaywright({
+        connectOptions: { wsEndpoint: 'ws://127.0.0.1:49999/shared' },
+        slotOptions: { dir, slots: 2, pollIntervalMs: 5 },
+      });
+      const provider1 = (await connectedOpt.providerFactory(
+        makeProject(),
+      )) as ResilientPlaywrightProvider;
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+      expect(launchSpy).not.toHaveBeenCalled();
+      expect(provider1.browser).toBe(sharedBrowser);
+      await provider1.close();
+
+      // 2. Fallback path: unreachable wsEndpoint seamlessly falls back to local chromium.launch().
+      connectSpy.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+      const closeContext = vi.fn(async () => {});
+      const probeLocal = {
+        ...localBrowser,
+        newContext: vi.fn(async () => ({
+          newPage: vi.fn(async () => ({ evaluate: vi.fn(async () => 1) })),
+          close: closeContext,
+        })),
+      } as unknown as Browser;
+      launchSpy.mockResolvedValueOnce(probeLocal);
+      const fallbackOpt = resilientPlaywright({
+        connectOptions: { wsEndpoint: 'ws://127.0.0.1:1/dead' },
+        slotOptions: { dir, slots: 2, pollIntervalMs: 5 },
+      });
+      const provider2 = (await fallbackOpt.providerFactory(
+        makeProject(),
+      )) as ResilientPlaywrightProvider;
+      expect(connectSpy).toHaveBeenCalledTimes(2);
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+      expect(provider2.browser).toBe(probeLocal);
+      await provider2.close();
+    } finally {
+      connectSpy.mockRestore();
+      launchSpy.mockRestore();
+    }
+  });
 });
