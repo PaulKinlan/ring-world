@@ -458,6 +458,8 @@ export interface AttachLivePresenceOptions
   readonly copyText?: (text: string) => Promise<boolean> | boolean;
   /** Disable automatic timer ticks in deterministic unit tests (default `false`). */
   readonly manualTickOnly?: boolean;
+  /** Open the Solo `/r/` or Shared `/w/` pill immediately upon attach (used by lazy `Alt+Shift+P` activation). */
+  readonly startVisible?: boolean;
 }
 
 export interface LivePresenceController {
@@ -748,7 +750,7 @@ export function attachLivePresence(
   let drawerModeBtn: HTMLButtonElement | null = null;
   let copyStatusEl: HTMLElement | null = null;
   let styleAcquired = false;
-  let pillVisible = sharedMode;
+  let pillVisible = sharedMode || Boolean(safeOpts.startVisible);
   let rosterOpen = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let currentSpec: RingSpec | null | undefined = app?.spec;

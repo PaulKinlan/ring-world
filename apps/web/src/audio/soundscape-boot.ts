@@ -98,7 +98,9 @@ export function attachAudioSoundscape(
   let prevTimeMs = 0;
 
   let audioMod: typeof import('@arcward/audio') | undefined;
-  let lightMod: typeof import('@arcward/light') | undefined;
+  let lightMod:
+    | Pick<typeof import('@arcward/light'), 'createLightSample' | 'lightAtInto'>
+    | undefined;
   let soundscapeCueEvent: string | undefined;
   let lightScratch: LightSample | undefined;
   let cueTracker: SoundscapeCueTracker | undefined;
@@ -353,7 +355,10 @@ export function attachAudioSoundscape(
 
   const lazyModules = Promise.all([
     import('@arcward/audio'),
-    import('@arcward/light'),
+    import('@arcward/light').then(({ createLightSample, lightAtInto }) => ({
+      createLightSample,
+      lightAtInto,
+    })),
     import('@arcward/ui').then(({ AUDIO_SOUNDSCAPE_CUE_EVENT }) => AUDIO_SOUNDSCAPE_CUE_EVENT),
   ]).then(([a, l, cueEvent]) => {
     if (disposed) return;

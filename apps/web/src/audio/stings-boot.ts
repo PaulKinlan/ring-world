@@ -102,7 +102,9 @@ export function attachAudioStings(
   let repairedMask = (typeof initMaskVal === 'number' ? initMaskVal : 0) >>> 0;
 
   let audioMod: typeof import('@arcward/audio') | undefined;
-  let lightMod: typeof import('@arcward/light') | undefined;
+  let lightMod:
+    | Pick<typeof import('@arcward/light'), 'createLightSample' | 'lightAtInto'>
+    | undefined;
   let worldgenMod: typeof import('@arcward/worldgen') | undefined;
   let lightScratch: LightSample | undefined;
   let cachedSpec: RingSpec | undefined;
@@ -459,7 +461,10 @@ export function attachAudioStings(
 
   const lazyModules = Promise.all([
     import('@arcward/audio'),
-    import('@arcward/light'),
+    import('@arcward/light').then(({ createLightSample, lightAtInto }) => ({
+      createLightSample,
+      lightAtInto,
+    })),
     import('@arcward/worldgen').catch(() => undefined),
   ]).then(([a, l, w]) => {
     if (disposed) return;

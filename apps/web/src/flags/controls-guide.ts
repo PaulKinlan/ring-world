@@ -1,5 +1,6 @@
 // ?flags=controls-guide: Adaptive Quick-Reference Controls Guide (`?` / `Shift+/`).
-// Cold-boot-diet safe: zero eager heavy-package value imports; lazy dynamic `import()`.
+// #4765: Explicit `?flags=controls-guide` loads eagerly; bare `/` mounts a lightweight `?` trigger
+// stub until clicked or `?` pressed.
 import { obs } from '@arcward/obs';
 import type { ControlsGuideHandle } from '../controls-guide/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -15,20 +16,38 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let handle: ControlsGuideHandle | undefined;
+    let stopStub: (() => void) | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(CONTROLS_GUIDE_FLAG);
 
-    void import('../controls-guide/boot.ts')
-      .then(({ attachControlsGuide }) => {
-        if (stopped) return;
-        handle = attachControlsGuide(app);
-      })
-      .catch((err: unknown) => {
-        if (!stopped) {
-          obs.error(err, { source: 'controls-guide-flag' });
-        }
-      });
+    if (explicit) {
+      void import('../controls-guide/boot.ts')
+        .then(({ attachControlsGuide }) => {
+          if (stopped) return;
+          handle = attachControlsGuide(app);
+        })
+        .catch((err: unknown) => {
+          if (!stopped) {
+            obs.error(err, { source: 'controls-guide-flag' });
+          }
+        });
+    } else {
+      void import('../controls-guide/stub.ts')
+        .then(({ attachControlsGuideStub }) => {
+          if (stopped) return;
+          stopStub = attachControlsGuideStub(app);
+        })
+        .catch((err: unknown) => {
+          if (!stopped) {
+            obs.error(err, { source: 'controls-guide-flag' });
+          }
+        });
+    }
 
     return () => {
       stopped = true;
+      stopStub?.();
+      stopStub = undefined;
       handle?.stop();
       handle = undefined;
     };
