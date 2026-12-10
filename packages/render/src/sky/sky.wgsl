@@ -261,10 +261,31 @@ fn evalSkySurfaceLight(sNorm: f32, uNorm: f32) -> LightSampleWgsl {
 
 // --- Star disc with quadratic Eddington limb darkening & eclipse corona ---
 
-fn limbDarkening(rNorm: f32) -> f32 {
-  let mu = sqrt(max(1.0 - rNorm * rNorm, 0.0));
-  let om = 1.0 - mu;
-  return max(0.18, 1.0 - 0.45 * om - 0.20 * om * om);
+fn limbDarkening(rNorm: hf) -> hf {
+  let mu = sqrt(max(hf(1.0) - rNorm * rNorm, hf(0.0)));
+  let om = hf(1.0) - mu;
+  return max(hf(0.18), hf(1.0) - hf(0.45) * om - hf(0.20) * om * om);
+}
+
+struct SkyFarAtmosH {
+  transmittance: hf,
+  inScatter: vec3<hf>,
+};
+
+// Matches skyFarAtmosphere in sky/atmosphere.ts while executing limb tint & scatter in hf/vec3<hf> (#736).
+fn skyFarAtmosphereH(
+  tau2: f32,
+  tintH: vec3<hf>,
+  starColH: vec3<hf>,
+  farLit: hf,
+) -> SkyFarAtmosH {
+  let t = max(tau2, 0.0);
+  let T2 = hf(exp(-t));
+  let hMix = hf(1.0 - exp(-t * 0.65));
+  let baseLimb = tintH * vec3<hf>(hf(0.72), hf(0.86), hf(1.0));
+  let limbCol = mix(baseLimb, vec3<hf>(hf(0.42), hf(0.62), hf(0.96)), hMix);
+  let scatter = max(farLit, hf(0.0)) * hf(0.22) * (hf(1.0) - T2);
+  return SkyFarAtmosH(T2, limbCol * starColH * scatter);
 }
 
 fn safeNormalizeSky(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -683,7 +704,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
       let hitLight = evalSkySurfaceLight(sNorm, uSample);
       let sL = hitLight.sunDirLocal;
-      let hitNLocal = vec3<hf>(normalize(vec3<f32>(slopeS, slopeU, 1.0)));
+      let hitNRaw = vec3<hf>(hf(slopeS), hf(slopeU), hf(1.0));
+      let hitNLocal = hitNRaw * inverseSqrt(dot(hitNRaw, hitNRaw));
       let ndl = max(dot(hitNLocal, vec3<hf>(sL)), hf(0.0));
       let farArchMixH = hf(farArchMix);
       let ambFloor = mix(hf(0.18), hf(0.06), farArchMixH);
@@ -759,9 +781,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (surfaceCov > 0.0) {
     var shaded = surfaceCol;
     if (SKY_HAS_ATMOS && tau2 > 0.0 && (SKY_CAM_INSIDE || (!hitOuter && !capOuter))) {
-      let farAtmos = skyFarAtmosphere(tau2, tintRGB, starCol, surfaceLit);
-      let farInScatter = vec3<hf>(sanitizeSkyF16Rgb(farAtmos.inScatter, 1024.0));
-      shaded = shaded * hf(farAtmos.transmittance) + farInScatter;
+      let farAtmos = skyFarAtmosphereH(tau2, tintH, starColH, hf(surfaceLit));
+      shaded = shaded * farAtmos.transmittance + farAtmos.inScatter;
     }
     col = mix(spaceCol, shaded, hf(surfaceCov));
   }
@@ -873,10 +894,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       if (ang < effAlpha + pixAng * 0.9) {
         let starDiscCov = 1.0 - smoothstep(effAlpha - pixAng * 0.9, effAlpha + pixAng * 0.9, ang);
         if (starDiscCov > 0.0) {
-          let rNorm = clamp(ang / effAlpha, 0.0, 1.0);
+          let rNorm = hf(clamp(ang / effAlpha, 0.0, 1.0));
           let ld = limbDarkening(rNorm);
-          let discTint = mix(starColH * vec3<hf>(1.0, 0.84, 0.68), vec3<hf>(1.0), hf(ld * 0.55));
-          col = mix(col, discTint * hf(38.0 * ld), hf(starDiscCov));
+          let discTint = mix(starColH * vec3<hf>(hf(1.0), hf(0.84), hf(0.68)), vec3<hf>(hf(1.0)), ld * hf(0.55));
+          col = mix(col, discTint * (hf(38.0) * ld), hf(starDiscCov));
         }
       }
       gCore = exp(-(ang * ang) * sky.atmosPre3.w) * 1.45;
@@ -892,17 +913,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
 
     if (nearPlateCov > 0.0) {
-      let forwardGlow = 0.06 + 1.35 * exp(-ang * 9.0);
-      let plateBase = vec3<hf>(0.004, 0.005, 0.008);
-      let edgeLight = starColH * hf(nearPlateEdge * forwardGlow);
+      let forwardGlow = hf(0.06) + hf(1.35) * hf(exp(-ang * 9.0));
+      let plateBase = vec3<hf>(hf(0.004), hf(0.005), hf(0.008));
+      let edgeLight = starColH * (hf(nearPlateEdge) * forwardGlow);
       col = mix(col, plateBase + edgeLight, hf(nearPlateCov));
     }
 
     if (localSunVisible > 1e-5 || diamond > 0.0 || corona > 0.0) {
       let dayGlare = (gCore + 0.009 / (ang + 0.012)) * localSunVisible;
-      glare = starColH * hf(dayGlare + diamond);
+      glare = starColH * hf(min(dayGlare + diamond, 512.0));
       if (corona > 0.0) {
-        glare += mix(starColH, vec3<hf>(0.80, 0.90, 1.0), hf(0.48)) * hf(corona * 0.45);
+        glare += mix(starColH, vec3<hf>(hf(0.80), hf(0.90), hf(1.0)), hf(0.48)) * hf(min(corona * 0.45, 512.0));
       }
     }
   } else if (SKY_LIGHT_KIND == 1u) {
@@ -928,11 +949,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         if (ang < starAlpha + pixAng * 0.9 && vis > 0.0) {
           let starDiscCov = (1.0 - smoothstep(starAlpha - pixAng * 0.9, starAlpha + pixAng * 0.9, ang)) * vis;
           if (starDiscCov > 0.0) {
-            let rNorm = clamp(ang / starAlpha, 0.0, 1.0);
+            let rNorm = hf(clamp(ang / starAlpha, 0.0, 1.0));
             let ld = limbDarkening(rNorm);
-            let lowSun = 1.0 - smoothstep(0.0, 0.28, max(sDir.z, 0.0));
-            let horizonTint = mix(starColH, vec3<hf>(1.0, 0.46, 0.18), hf(lowSun * 0.72));
-            let discCol = mix(horizonTint, vec3<hf>(1.0), hf(ld * 0.45)) * hf(36.0 * ld);
+            let lowSun = hf(1.0) - smoothstep(hf(0.0), hf(0.28), max(hf(sDir.z), hf(0.0)));
+            let horizonTint = mix(starColH, vec3<hf>(hf(1.0), hf(0.46), hf(0.18)), lowSun * hf(0.72));
+            let discCol = mix(horizonTint, vec3<hf>(hf(1.0)), ld * hf(0.45)) * (hf(36.0) * ld);
             col = mix(col, discCol, hf(starDiscCov));
           }
         }
@@ -941,8 +962,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
       if (glareBase > 1e-5) {
         let glareVis = select(1.0, 0.25, hitWall || hitRing);
-        let gAmt = hf((gCore + 0.011 / (ang + 0.011)) * glareBase * glareVis);
-        let gTint = mix(starColH, vec3<hf>(1.0, 0.58, 0.28), hf(lowWarm * 0.55));
+        let gAmt = hf(min((gCore + 0.011 / (ang + 0.011)) * glareBase * glareVis, 512.0));
+        let gTint = mix(starColH, vec3<hf>(hf(1.0), hf(0.58), hf(0.28)), hf(lowWarm * 0.55));
         glare = gTint * gAmt;
       }
     }
@@ -979,7 +1000,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // --- 6. Near flat-slab atmosphere (reuses T1 + CPU-hoisted constants, matches skyNearAtmosphere) ---
-  var finalCol = vec3<f32>(col);
+  let T1H = hf(T1);
+  var finalColH = min(col, vec3<hf>(hf(2048.0)));
   if (SKY_HAS_ATMOS && tau1 > 0.0) {
     let hMix = hf(1.0 - exp(-tau1 * 1.15));
     let pre0Safe = sanitizeSkyF16Rgb(sky.atmosPre0.xyz, 64.0);
@@ -988,23 +1010,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       clamp(sky.atmosPre1.xyz, vec3<f32>(-64.0), vec3<f32>(64.0)),
       (sky.atmosPre1.xyz >= vec3<f32>(-1e20)) & (sky.atmosPre1.xyz <= vec3<f32>(1e20)),
     );
-    var skyCol = vec3<hf>(pre0Safe) + vec3<hf>(pre1Safe) * hMix;
-
-    let wScaled = sky.atmosPre1.w;
-    if (wScaled > 1e-5) {
-      let sqrtT1 = sqrt(T1);
-      let t075 = sqrtT1 * sqrt(sqrtT1); // exact exp(-tau1 * 0.75)
-      let sunForward = 0.55 + 0.45 * max(sunCos, 0.0);
-      let wAmt = hf(wScaled * (1.0 - t075) * sunForward);
-      skyCol = mix(skyCol, vec3<hf>(1.05, 0.46, 0.20), wAmt);
-    }
+    let pre0H = vec3<hf>(pre0Safe);
+    var skyCol = pre0H + vec3<hf>(pre1Safe) * hMix;
 
     let sunCosH = hf(sunCos);
-    let rayleigh = 0.78 + 0.22 * sunCosH * sunCosH;
-    var mie: hf = 0.0;
+    let wScaled = sky.atmosPre1.w;
+    if (wScaled > 1e-5) {
+      let sqrtT1 = sqrt(T1H);
+      let t075 = sqrtT1 * sqrt(sqrtT1); // exact exp(-tau1 * 0.75) in hf (FTZ-safe on [0, 1])
+      let sunForward = hf(0.55) + hf(0.45) * max(sunCosH, hf(0.0));
+      let wAmt = hf(min(wScaled, 1.0)) * (hf(1.0) - t075) * sunForward;
+      skyCol = mix(skyCol, vec3<hf>(hf(1.05), hf(0.46), hf(0.20)), wAmt);
+    }
+
+    let rayleigh = hf(0.78) + hf(0.22) * sunCosH * sunCosH;
+    var mie: hf = hf(0.0);
     if (sunCos > 0.35) {
       let sc2 = sunCosH * sunCosH;
-      mie = 0.16 * (sc2 * sc2 * sc2) * hf(1.0 - exp(-tau1 * 1.4));
+      mie = hf(0.16) * (sc2 * sc2 * sc2) * hf(1.0 - exp(-tau1 * 1.4));
     }
     let phase = rayleigh + mie;
 
@@ -1014,18 +1037,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // High-altitude stratospheric horizon limb clarity (strictly 0 near ground and at night).
     if (airOverR > 1e-6 && eh > airOverR * 0.15 && localSkyLight > 1e-4) {
       let stratFrac = smoothstep(0.15, 0.85, eh / airOverR);
-      let limbBand = smoothstep(-0.04, 0.10, dir.z) * (1.0 - smoothstep(0.10, 0.36, dir.z));
+      let dirZH = hf(dir.z);
+      let limbBand = smoothstep(hf(-0.04), hf(0.10), dirZH) * (hf(1.0) - smoothstep(hf(0.10), hf(0.36), dirZH));
       let stratLimb =
-        mix(vec3<hf>(pre0Safe), vec3<hf>(0.52, 0.82, 1.0), hf(0.55)) *
+        mix(pre0H, vec3<hf>(hf(0.52), hf(0.82), hf(1.0)), hf(0.55)) *
         starColH *
-        hf(stratFrac * limbBand * localSkyLight * 0.34);
+        (hf(stratFrac * localSkyLight * 0.34) * limbBand);
       nearAir += stratLimb;
     }
-    finalCol = finalCol * starVis + vec3<f32>(nearAir) * (1.0 - T1);
+    let nearAirSafe = min(nearAir, vec3<hf>(hf(2048.0)));
+    finalColH = finalColH * hf(starVis) + nearAirSafe * (hf(1.0) - T1H);
   } else {
-    finalCol = finalCol * starFade;
+    finalColH = finalColH * hf(starFade);
   }
-  finalCol += vec3<f32>(glare) * (0.25 + 0.75 * T1);
+  finalColH += min(glare, vec3<hf>(hf(2048.0))) * (hf(0.25) + hf(0.75) * T1H);
 
-  return vec4<f32>(skyHdrClamp(finalCol), 1.0);
+  return vec4<f32>(skyHdrClamp(vec3<f32>(finalColH)), 1.0);
 }
