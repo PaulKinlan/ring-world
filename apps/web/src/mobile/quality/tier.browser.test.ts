@@ -181,9 +181,15 @@ describe('configureTier', () => {
 });
 
 describe('applyTier', () => {
-  function fakeApp(): { app: App; sinks: Sink[]; sent: MainToRender[] } {
+  function fakeApp(): {
+    app: App;
+    sinks: Sink[];
+    sent: MainToRender[];
+    emitQualityChange(quality: 'low' | 'high'): void;
+  } {
     const sinks: Sink[] = [];
     const sent: MainToRender[] = [];
+    const qualityListeners = new Set<(info: { quality: 'low' | 'high' }) => void>();
     const app = {
       quality: 'low',
       hub: {
@@ -191,8 +197,22 @@ describe('applyTier', () => {
         removeSink: (s: Sink) => sinks.splice(sinks.indexOf(s), 1),
       },
       render: { send: (m: MainToRender) => sent.push(m) },
+      onQualityChange: (fn: (info: { quality: 'low' | 'high' }) => void) => {
+        qualityListeners.add(fn);
+        return () => qualityListeners.delete(fn);
+      },
     } as unknown as App;
-    return { app, sinks, sent };
+    return {
+      app,
+      sinks,
+      sent,
+      emitQualityChange(quality) {
+        (app as { quality: string }).quality = quality;
+        for (const listener of [...qualityListeners]) {
+          listener({ quality });
+        }
+      },
+    };
   }
   const hist = (t: number, p95: number, count = 150): ObsRecord => ({
     k: 'hist',
@@ -322,7 +342,7 @@ describe('applyTier', () => {
   it('engages resolution governor on desktop only when on low quality and render.tier-heavy confirms low/laptop floor (#4573)', () => {
     let now = 0;
     const boot = bootOpts();
-    const { app, sinks, sent } = fakeApp();
+    const { app, sinks, sent, emitQualityChange } = fakeApp();
     (app as { quality: string }).quality = 'high';
     const desktopEnv = env({ coarsePointer: false, forced: false, now: () => now });
     expect(configureTier(boot, desktopEnv)).toBeUndefined();
@@ -358,34 +378,58 @@ describe('applyTier', () => {
     expect(sent).toHaveLength(0);
 
     // Switch to low and send render.tier-heavy for low tier -> governor engages and steps DPR down.
-    (app as { quality: string }).quality = 'low';
-    sink.write(
-      [
-        {
-          k: 'event',
-          n: 'render.tier-heavy',
-          th: 'render',
-          t: 5500,
-          d: {
-            tier: 'low',
-            scale: 0.6,
-            gpuMs: 11,
-            statMs: 11,
-            budgetMs: 8,
-            usesGpuTime: true,
-            streak: 2,
-          },
-        },
-      ],
-      {} as never,
-    );
+    emitQualityChange('low');
+    const lowHeavy = {
+      k: 'event' as const,
+      n: 'render.tier-heavy',
+      th: 'render' as const,
+      t: 5500,
+      d: {
+        tier: 'low',
+        scale: 0.6,
+        gpuMs: 11,
+        statMs: 11,
+        budgetMs: 8,
+        usesGpuTime: true,
+        streak: 2,
+      },
+    };
+    sink.write([lowHeavy], {} as never);
     sink.write([hist(6000, 33.3)], {} as never);
     now = 11000;
     sink.write([hist(now, 33.3)], {} as never);
     expect(sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr)).toEqual([
       1.4,
     ]);
+    expect(boot.dpr).toBe(1.4);
+
+    // Switching back to high restores boot.dpr, emits a resize at high's DPR cap (2x), and disarms.
+    emitQualityChange('high');
+    expect(boot.dpr).toBeUndefined();
+    expect(Object.hasOwn(boot, 'dpr')).toBe(false);
+    expect(sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr)).toEqual([
+      1.4, 2,
+    ]);
+
+    // Slow intervals while back on high do not re-engage or downgrade DPR.
+    sink.write([hist(12000, 33.3)], {} as never);
+    now = 17000;
+    sink.write([hist(now, 33.3)], {} as never);
+    expect(sent.filter((m) => m.type === 'resize')).toHaveLength(2);
+
+    // Re-entering low later re-arms from low's full 1.5 ceiling rather than stale 1.4.
+    emitQualityChange('low');
+    sink.write([{ ...lowHeavy, t: 17500 }], {} as never);
+    sink.write([hist(18000, 33.3)], {} as never);
+    now = 23000;
+    sink.write([hist(now, 33.3)], {} as never);
+    expect(sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr)).toEqual([
+      1.4, 2, 1.4,
+    ]);
+
     off?.();
     expect(sinks).toHaveLength(0);
+    expect(boot.dpr).toBeUndefined();
+    expect(Object.hasOwn(boot, 'dpr')).toBe(false);
   });
 });

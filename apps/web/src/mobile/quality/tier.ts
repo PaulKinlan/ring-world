@@ -231,46 +231,80 @@ function runResolutionGovernor(
   const { env, boot } = state;
   if (env.fixedScale || state.unsupported) return undefined;
   const ceiling = (): number => effectiveDpr(env.dpr(), app.quality);
+  const hasInitialBootDpr = Object.hasOwn(boot, 'dpr');
+  const initialBootDpr = boot.dpr;
   let lastT: number | undefined;
+  let lastRefreshMs: number | undefined;
   let stopped = false;
   let engaged = !waitForLowFloor;
 
-  const governor: ResolutionGovernor = createResolutionGovernor({
-    maxScale: ceiling(),
-    now: env.now,
-    onScale: (c) => {
-      // startApp reads `dpr` from its options on every resize, so later resizes (rotation,
-      // quality change) keep the governor's scale; this one is sent at once.
-      boot.dpr = c.to;
-      try {
-        const rect = boot.canvas?.getBoundingClientRect?.();
-        if (
-          rect &&
-          Number.isFinite(rect.width) &&
-          Number.isFinite(rect.height) &&
-          rect.width > 0 &&
-          rect.height > 0
-        ) {
-          const msg: MainToRender = {
-            v: 1,
-            type: 'resize',
-            width: rect.width,
-            height: rect.height,
-            dpr: c.to,
-          };
-          app.render?.send(msg);
-        }
-      } catch {
-        // Isolate transient canvas/render-worker send errors during scale updates.
+  const sendCanvasResize = (dpr: number): void => {
+    try {
+      const rect = boot.canvas?.getBoundingClientRect?.();
+      if (
+        rect &&
+        Number.isFinite(rect.width) &&
+        Number.isFinite(rect.height) &&
+        rect.width > 0 &&
+        rect.height > 0
+      ) {
+        const msg: MainToRender = {
+          v: 1,
+          type: 'resize',
+          width: rect.width,
+          height: rect.height,
+          dpr,
+        };
+        app.render?.send(msg);
       }
-      safeObsEvent('quality.scale', {
-        from: c.from,
-        to: c.to,
-        reason: c.reason,
-        p95: Math.round(c.p95 * 10) / 10,
-      });
-    },
-  });
+    } catch {
+      // Isolate transient canvas/render-worker send errors during scale updates.
+    }
+  };
+
+  const restoreDesktopBootDpr = (emitResize: boolean): void => {
+    if (!waitForLowFloor) return;
+    const wasChanged =
+      boot.dpr !== initialBootDpr || Object.hasOwn(boot, 'dpr') !== hasInitialBootDpr;
+    if (hasInitialBootDpr) {
+      boot.dpr = initialBootDpr;
+    } else {
+      delete (boot as { dpr?: number }).dpr;
+    }
+    if (emitResize && wasChanged) {
+      sendCanvasResize(effectiveDpr(initialBootDpr ?? env.dpr(), app.quality));
+    }
+  };
+
+  const makeGovernor = (): ResolutionGovernor => {
+    const gov = createResolutionGovernor({
+      maxScale: ceiling(),
+      now: env.now,
+      onScale: (c) => {
+        // startApp reads `dpr` from its options on every resize, so later resizes (rotation,
+        // quality change) keep the governor's scale; this one is sent at once.
+        boot.dpr = c.to;
+        sendCanvasResize(c.to);
+        safeObsEvent('quality.scale', {
+          from: c.from,
+          to: c.to,
+          reason: c.reason,
+          p95: Math.round(c.p95 * 10) / 10,
+        });
+      },
+    });
+    if (lastRefreshMs !== undefined) gov.setRefreshMs(lastRefreshMs);
+    return gov;
+  };
+
+  let governor: ResolutionGovernor = makeGovernor();
+
+  const leaveLowTierDesktop = (emitResize: boolean): void => {
+    engaged = false;
+    lastT = undefined;
+    restoreDesktopBootDpr(emitResize);
+    governor = makeGovernor();
+  };
 
   let offQuality: (() => void) | undefined;
   if (waitForLowFloor && typeof app.onQualityChange === 'function') {
@@ -278,9 +312,7 @@ function runResolutionGovernor(
       offQuality = app.onQualityChange((info) => {
         if (stopped) return;
         if (info.quality !== 'low') {
-          engaged = false;
-          lastT = undefined;
-          governor.reset();
+          leaveLowTierDesktop(true);
         }
       });
     } catch {
@@ -295,8 +327,12 @@ function runResolutionGovernor(
       for (const r of records) {
         if (waitForLowFloor) {
           if (app.quality !== 'low') {
-            engaged = false;
-            lastT = undefined;
+            if (engaged) {
+              leaveLowTierDesktop(true);
+            } else {
+              engaged = false;
+              lastT = undefined;
+            }
             continue;
           }
           const heavy = parseTierHeavyRecord(r);
@@ -382,6 +418,7 @@ function runResolutionGovernor(
       }
       const intervals = times.slice(1).map((x, i) => x - (times[i] as number));
       const refreshMs = refreshFromIntervals(intervals);
+      lastRefreshMs = refreshMs;
       governor.setRefreshMs(refreshMs);
       safeObsEvent('quality.refresh', {
         ms: refreshMs === undefined ? -1 : Math.round(refreshMs * 100) / 100,
@@ -393,6 +430,7 @@ function runResolutionGovernor(
   return () => {
     if (stopped) return;
     stopped = true;
+    restoreDesktopBootDpr(false);
     if (rafId !== undefined) {
       const id = rafId;
       rafId = undefined;

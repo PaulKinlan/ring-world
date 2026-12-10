@@ -206,8 +206,6 @@ export function nextQualityUrlParam(
   return safeNext === safeDefault ? undefined : safeNext;
 }
 
-/** Whole-frame summed GPU pass duration histogram recorded by `GpuTimer` (#4573). */
-export const GPU_FRAME_METRIC = 'gpu.frame';
 /** Render-worker event emitted when `DynamicResolution` steps internal scale (#4573). */
 export const RENDER_DYNRES_EVENT = 'render.dynres';
 /**

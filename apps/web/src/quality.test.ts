@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   backingCanvasSize,
   effectiveDpr,
-  GPU_FRAME_METRIC,
   MAX_DPR_HIGH,
   MAX_DPR_LOW,
   nextQualityUrlParam,
@@ -306,7 +305,6 @@ describe('backingCanvasSize and nextQualityUrlParam (#300)', () => {
 
 describe('tier-heavy dynres floor signal parsing (#4573)', () => {
   it('validates render.tier-heavy obs records, guards prototype pollution/NaN, and gates desktop low-tier governor', () => {
-    expect(GPU_FRAME_METRIC).toBe('gpu.frame');
     expect(RENDER_DYNRES_EVENT).toBe('render.dynres');
     expect(RENDER_TIER_HEAVY_EVENT).toBe('render.tier-heavy');
 
