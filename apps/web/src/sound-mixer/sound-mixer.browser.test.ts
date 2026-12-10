@@ -263,12 +263,16 @@ describe('sound-mixer (Chromium)', () => {
       const obsidianChipBefore = panel?.querySelector(
         '.aw-sm-chip[data-chip="obsidian-steppe"]',
       ) as HTMLElement | null;
+      const coralChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="coral-lagoon"]',
+      ) as HTMLElement | null;
       expect(excChipBefore?.hidden).toBe(true);
       expect(caveChipBefore?.hidden).toBe(true);
       expect(auroraChipBefore?.hidden).toBe(true);
       expect(tidalChipBefore?.hidden).toBe(true);
       expect(redwoodChipBefore?.hidden).toBe(true);
       expect(obsidianChipBefore?.hidden).toBe(true);
+      expect(coralChipBefore?.hidden).toBe(true);
       document.dispatchEvent(
         new CustomEvent(AUDIO_DIRECTOR_STATUS_EVENT_NAME, {
           detail: {
@@ -326,6 +330,14 @@ describe('sound-mixer (Chromium)', () => {
               optionBSilent: false,
               vacuumSilent: false,
             },
+            coralLagoon: {
+              active: true,
+              mode: 'atoll-reef',
+              lagoonPresence: 0.88,
+              inOptionBWindow: false,
+              optionBSilent: false,
+              vacuumSilent: false,
+            },
           },
         }),
       );
@@ -362,6 +374,9 @@ describe('sound-mixer (Chromium)', () => {
       const obsidianChip = panel?.querySelector(
         '.aw-sm-chip[data-chip="obsidian-steppe"]',
       ) as HTMLElement | null;
+      const coralChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="coral-lagoon"]',
+      ) as HTMLElement | null;
       expect(transitChip?.hidden).toBe(false);
       expect(transitChip?.textContent).toContain('120 m/s');
       expect(soaringChip?.hidden).toBe(false);
@@ -378,6 +393,8 @@ describe('sound-mixer (Chromium)', () => {
       expect(redwoodChip?.textContent).toContain('Redwood Grove 88%');
       expect(obsidianChip?.hidden).toBe(false);
       expect(obsidianChip?.textContent).toContain('Basalt Harp 82%');
+      expect(coralChip?.hidden).toBe(false);
+      expect(coralChip?.textContent).toContain('Atoll Reef 88%');
 
       // 4-selector Clean View (`html.aw-clean` + `body.aw-clean`) hides the HUD and suppresses capture-phase Escape
       document.documentElement.classList.add('aw-clean');

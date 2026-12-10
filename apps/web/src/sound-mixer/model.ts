@@ -272,6 +272,7 @@ export type SoundMixerEngineChipId =
   | 'tidal-estuary'
   | 'redwood-canopy'
   | 'obsidian-steppe'
+  | 'coral-lagoon'
   | 'mute';
 
 export interface SoundMixerEngineChip {
@@ -407,6 +408,10 @@ export function extractDirectorTelemetry(
   const obsidianSteppeObj =
     s?.obsidianSteppe && typeof s.obsidianSteppe === 'object'
       ? (s.obsidianSteppe as Record<string, unknown>)
+      : null;
+  const coralLagoonObj =
+    s?.coralLagoon && typeof s.coralLagoon === 'object'
+      ? (s.coralLagoon as Record<string, unknown>)
       : null;
 
   const habitatActive = habitatObj?.active === true;
@@ -651,6 +656,30 @@ export function extractDirectorTelemetry(
     ? `${obsidianModeLabel} ${Math.round(obsidianPresence * 100)}%`
     : 'Standby';
 
+  const coralPresence =
+    typeof coralLagoonObj?.lagoonPresence === 'number' &&
+    Number.isFinite(coralLagoonObj.lagoonPresence)
+      ? Math.max(0, Math.min(1, coralLagoonObj.lagoonPresence))
+      : 0;
+  const coralSilent =
+    coralLagoonObj?.vacuumSilent === true ||
+    coralLagoonObj?.optionBSilent === true ||
+    coralLagoonObj?.inOptionBWindow === true;
+  const coralActive = coralLagoonObj?.active === true && !coralSilent && coralPresence > 0.05;
+  const coralModeRaw =
+    typeof coralLagoonObj?.mode === 'string' ? coralLagoonObj.mode : 'atoll-reef';
+  const coralModeLabel =
+    coralModeRaw === 'kelp-cove'
+      ? 'Kelp Cove'
+      : coralModeRaw === 'tide-pool'
+        ? 'Tide Pool'
+        : coralModeRaw === 'biolum-shoal'
+          ? 'Biolum Shoal'
+          : 'Atoll Reef';
+  const coralDetail = coralActive
+    ? `${coralModeLabel} ${Math.round(coralPresence * 100)}%`
+    : 'Standby';
+
   const isMuted = typeof s?.muted === 'boolean' ? s.muted || mixerMuted : mixerMuted;
 
   return [
@@ -671,6 +700,12 @@ export function extractDirectorTelemetry(
       label: 'Obsidian Steppe',
       active: obsidianActive,
       detail: obsidianDetail,
+    },
+    {
+      id: 'coral-lagoon',
+      label: 'Coral Lagoon',
+      active: coralActive,
+      detail: coralDetail,
     },
     {
       id: 'mute',
@@ -885,11 +920,11 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'coral-atoll-v1': {
     label: 'Coral Atoll Surf',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna'],
+    layers: ['coral-lagoon', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
   },
   'archipelago-v1': {
     label: 'Archipelago Surf',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['coral-lagoon', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'karst-towers-v1': {
     label: 'Karst Falls & Echoes',
@@ -962,6 +997,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   'bioluminescent-fjords-v1': {
     label: 'Bioluminescent Fjord Surf',
     layers: [
+      'coral-lagoon',
       'alpine-glacier',
       'aurora-choir',
       'water-acoustics',
