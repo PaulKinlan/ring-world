@@ -1,6 +1,5 @@
 // Number formatting for the overlay. Pure, so it is tested in Node.
 
-let groupLazy: Intl.NumberFormat | undefined;
 let sig3Lazy: Intl.NumberFormat | undefined;
 
 function addCommas(s: string): string {
@@ -22,8 +21,7 @@ function groupInt(v: number): string {
     const r = Math.round(v);
     return addCommas(String(r === 0 ? 0 : r));
   }
-  groupLazy ??= new Intl.NumberFormat('en', { maximumFractionDigits: 0 });
-  return groupLazy.format(Math.round(v));
+  return v.toExponential(2);
 }
 
 /**
@@ -33,9 +31,10 @@ function groupInt(v: number): string {
  * eager ICU initialization at module load.
  */
 function sig(v: number): string {
-  if (v === 0) return Object.is(v, -0) ? '-0' : '0';
+  if (v === 0) return '0';
   const abs = Math.abs(v);
-  if (!Number.isFinite(v) || abs < 1e-4 || abs >= 1e15) {
+  if (abs >= 1e15) return v.toExponential(2);
+  if (!Number.isFinite(v) || abs < 1e-4) {
     sig3Lazy ??= new Intl.NumberFormat('en', { maximumSignificantDigits: 3 });
     return sig3Lazy.format(v);
   }
@@ -107,7 +106,9 @@ export function formatDuration(s: number): string {
 /** Gravity in g, two decimals at most. */
 export function formatGravity(g: number): string {
   if (!Number.isFinite(g)) return '—';
-  return `${Number(g.toFixed(2))} g`;
+  if (Math.abs(g) >= 1e15) return `${g.toExponential(2)} g`;
+  const rounded = Number(g.toFixed(2));
+  return `${rounded === 0 ? 0 : rounded} g`;
 }
 
 /** A time scale: ×1, ×250, ×100,000; 0 (or non-finite / negative) is "paused". */
@@ -119,7 +120,8 @@ export function formatScale(x: number): string {
 /** Fraction of the local day as a 24-hour clock, e.g. 0.5 → "12:00". */
 export function formatDayClock(fraction: number): string {
   if (!Number.isFinite(fraction)) return '00:00';
-  const f = ((fraction % 1) + 1) % 1;
+  const f =
+    fraction >= 0 && fraction < 1 ? (fraction === 0 ? 0 : fraction) : ((fraction % 1) + 1) % 1;
   const minutes = Math.round(f * 24 * 60) % (24 * 60);
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
@@ -129,8 +131,12 @@ export function formatDayClock(fraction: number): string {
 /** Milliseconds with one or two decimals. */
 export function formatMs(ms: number): string {
   if (!Number.isFinite(ms)) return '—';
-  const safe = Object.is(ms, -0) ? 0 : ms;
-  return `${Math.abs(safe) < 10 ? safe.toFixed(2) : safe.toFixed(1)} ms`;
+  const safe = ms === 0 ? 0 : ms;
+  if (Math.abs(safe) >= 1e15) return `${safe.toExponential(2)} ms`;
+  const formatted = Math.abs(safe) < 10 ? safe.toFixed(2) : safe.toFixed(1);
+  if (formatted === '-0.00') return '0.00 ms';
+  if (formatted === '-0.0') return '0.0 ms';
+  return `${formatted} ms`;
 }
 
 /** Bytes as MB or GB. */
@@ -138,6 +144,7 @@ export function formatBytes(b: number): string {
   if (!Number.isFinite(b)) return '—';
   const clamped = Math.max(0, b);
   if (clamped < 1e9) return `${(clamped / 1e6).toFixed(clamped < 1e7 ? 1 : 0)} MB`;
+  if (clamped >= 1e15) return `${(clamped / 1e9).toExponential(2)} GB`;
   return `${(clamped / 1e9).toFixed(2)} GB`;
 }
 
@@ -155,5 +162,6 @@ export function sliderToScale(v: number): number {
 /** The slider position for a time scale (inverse of sliderToScale, for scale >= 1). */
 export function scaleToSlider(x: number): number {
   if (!Number.isFinite(x) || x <= 1) return 0;
-  return Math.min(5, Math.max(0, Math.log10(x)));
+  const pos = Math.min(5, Math.max(0, Math.log10(x)));
+  return pos === 0 ? 0 : pos;
 }

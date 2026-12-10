@@ -113,5 +113,16 @@ describe('speed slider', () => {
     expect(scaleToSlider(Number.NaN)).toBe(0);
     expect(scaleToSlider(-10)).toBe(0);
     expect(scaleToSlider(Number.POSITIVE_INFINITY)).toBe(0);
+
+    // Negative zero and near-zero negative rounding never emit "-0" or "-0.00", and huge finite values stay compact.
+    expect(formatLength(-0)).toBe('0 m');
+    expect(formatDuration(-0)).toBe('0 s');
+    expect(formatGravity(-0.001)).toBe('0 g');
+    expect(formatMs(-0.001)).toBe('0.00 ms');
+    expect(formatLength(1e308).length).toBeLessThan(30);
+    expect(formatScale(1e308).length).toBeLessThan(20);
+    expect(formatBytes(1e308).length).toBeLessThan(20);
+    expect(formatGravity(1e308).length).toBeLessThan(20);
+    expect(formatMs(1e308).length).toBeLessThan(20);
   });
 });
