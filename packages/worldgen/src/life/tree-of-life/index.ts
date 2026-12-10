@@ -27,6 +27,17 @@ export {
   type Symmetry,
 } from './lineages.ts';
 export {
+  BIOSPHERE_PROFILE_GENERATORS,
+  DEFAULT_BIOSPHERE_OPTION_B_BAND_PAIRS,
+  GENERATOR_BIOSPHERE_PROFILES,
+  type GeneratorBiosphereProfile,
+  hasCuratedBiosphereProfile,
+  isBiospherePosInOneillOptionBWindow,
+  resolveBiosphereOptionBBandPairs,
+  resolveBiosphereProfile,
+  resolveBiosphereProfileForSpec,
+} from './profiles.ts';
+export {
   type ClimateAffinity,
   deriveSpecies,
   type EcologicalRole,
