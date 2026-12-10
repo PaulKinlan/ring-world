@@ -330,6 +330,7 @@ export const UI_CSS = `
   --aw-rh-help: 0px;
   --aw-rh-options: 0px;
   --aw-rh-tool-dock: 0px;
+  --aw-rh-saved: 0px;
   --aw-rh-craft: 0px;
   --aw-rh-atlas: 0px;
   --aw-rh-iv2: 0px;
@@ -344,6 +345,8 @@ export const UI_CSS = `
 .aw-ui:has(.aw-p-help:not([hidden])) { --aw-rh-help: 46px; }
 .aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 46px; }
 .aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 48px; }
+.aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden])) { --aw-rh-saved: 155px; }
+.aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden]) .aw-bm-item ~ .aw-bm-item) { --aw-rh-saved: 230px; }
 .aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
 .aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) { --aw-rh-craft: 290px; }
 .aw-ui:has(.aw-p-atlas:not([hidden])) { --aw-rh-atlas: 60px; }
@@ -440,8 +443,8 @@ export const UI_CSS = `
     44px,
     calc(
       100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) -
-        var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) - var(--aw-rh-privacy) -
-        var(--aw-rh-presence)
+        var(--aw-rh-saved) - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) -
+        var(--aw-rh-privacy) - var(--aw-rh-presence)
     )
   );
   overflow-y: auto;

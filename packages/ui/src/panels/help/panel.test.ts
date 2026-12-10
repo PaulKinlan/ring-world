@@ -196,7 +196,7 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
     expect(shouldCloseHelpOnEscape(esc, doc, ownDialog, doc)).toBe(false);
   });
 
-  it('enforces zero !important, 4-selector Clean View, #3053/#3088 HUD-yield, and complete forced-colors CSS', () => {
+  it('enforces zero !important, 4-selector Clean View, full modal max-height, and complete forced-colors CSS', () => {
     expect(HELP_CSS).not.toContain('!important');
     expect(HELP_CSS).not.toContain('.aw-ui[hidden]');
     expect(HELP_CSS).toContain('html.aw-clean .aw-panel.aw-p-help');
@@ -204,6 +204,9 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
     expect(HELP_CSS).toContain('.aw-clean .aw-panel.aw-p-help');
     expect(HELP_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-help');
     expect(HELP_CSS).toContain('body.aw-clean dialog.aw-help-dialog');
+    expect(HELP_CSS).toContain('max-height: calc(100dvh - 36px);');
+    expect(HELP_CSS).not.toContain('calc(100dvh - 196px)');
+    expect(HELP_CSS).not.toContain('calc(100dvh - 328px)');
     expect(HELP_CSS).toContain('overscroll-behavior: contain;');
     expect(HELP_CSS).toContain('@media (forced-colors: active)');
     expect(HELP_CSS).toContain('background: ButtonFace;');
