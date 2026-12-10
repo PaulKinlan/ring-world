@@ -297,13 +297,19 @@ function runResolutionGovernor(
     return gov;
   };
 
-  let governor: ResolutionGovernor = makeGovernor();
+  let governor: ResolutionGovernor | undefined;
+
+  const ensureGovernor = (): ResolutionGovernor => {
+    if (!governor) governor = makeGovernor();
+    return governor;
+  };
+  if (engaged) ensureGovernor();
 
   const leaveLowTierDesktop = (emitResize: boolean): void => {
     engaged = false;
     lastT = undefined;
+    governor = undefined;
     restoreDesktopBootDpr(emitResize);
-    governor = makeGovernor();
   };
 
   let offQuality: (() => void) | undefined;
@@ -327,7 +333,7 @@ function runResolutionGovernor(
       for (const r of records) {
         if (waitForLowFloor) {
           if (app.quality !== 'low') {
-            if (engaged) {
+            if (engaged || governor) {
               leaveLowTierDesktop(true);
             } else {
               engaged = false;
@@ -339,11 +345,13 @@ function runResolutionGovernor(
           if (heavy && shouldEngageLowTierGovernor(app.quality, heavy) && !engaged) {
             engaged = true;
             lastT = undefined;
-            governor.setMaxScale(ceiling());
-            governor.reset();
+            // Create cleanly at the current low-tier ceiling so engaging does not emit a
+            // spurious high -> low `max` resize on top of `app.setQuality('low')`.
+            governor = makeGovernor();
           }
           if (!engaged) continue;
         }
+        const activeGovernor = ensureGovernor();
         if (
           !r ||
           typeof r !== 'object' ||
@@ -356,7 +364,7 @@ function runResolutionGovernor(
         }
         // The ceiling follows quality and devicePixelRatio (zoom, moving to another screen).
         const max = ceiling();
-        if (max !== governor.maxScale) governor.setMaxScale(max);
+        if (max !== activeGovernor.maxScale) activeGovernor.setMaxScale(max);
         const t = ownProp<number>(r, 't');
         const count = ownProp<number>(r, 'count');
         const p95 = ownProp<number>(r, 'p95');
@@ -377,10 +385,10 @@ function runResolutionGovernor(
           count < MIN_WINDOW_FRAMES ||
           typeof p95 !== 'number'
         ) {
-          governor.reset();
+          activeGovernor.reset();
           continue;
         }
-        governor.observe(p95, Math.min(span, 2 * INTERVAL_WINDOW_MS));
+        activeGovernor.observe(p95, Math.min(span, 2 * INTERVAL_WINDOW_MS));
       }
     },
   };
@@ -392,7 +400,7 @@ function runResolutionGovernor(
 
   const onVisibility = (): void => {
     if (env.doc.visibilityState === 'hidden') {
-      governor.reset();
+      governor?.reset();
       lastT = undefined;
     }
   };
@@ -419,7 +427,7 @@ function runResolutionGovernor(
       const intervals = times.slice(1).map((x, i) => x - (times[i] as number));
       const refreshMs = refreshFromIntervals(intervals);
       lastRefreshMs = refreshMs;
-      governor.setRefreshMs(refreshMs);
+      governor?.setRefreshMs(refreshMs);
       safeObsEvent('quality.refresh', {
         ms: refreshMs === undefined ? -1 : Math.round(refreshMs * 100) / 100,
       });
