@@ -28,6 +28,11 @@ import {
   PERF_PROFILER_HOTKEY_CODE,
   PERF_RING_CAPACITY,
 } from './model.ts';
+import {
+  attachPerfProfilerColdHotkey,
+  isPerfProfilerMounted,
+  setPerfProfilerSource,
+} from './toggle.ts';
 
 class FakeEl {
   readonly tagName: string;
@@ -364,10 +369,19 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     if (!card) return;
     expect(card.hidden).toBe(true);
 
-    // Feed rAF frames + @arcward/obs GPU pass records.
+    // Compact corner pill starts collapsed with "-- fps · -- ms" readout; updates live on ticks.
+    const pillInitial = root.findByClass('aw-pp-pill');
+    expect(pillInitial?.textContent).toBe('-- fps · -- ms');
+
+    // Feed rAF frames + @arcward/obs GPU pass records (step <=16ms frames past 250ms UI_REFRESH_MS without extra hitches).
     win.flushRaf(100);
     win.flushRaf(116.5);
     win.flushRaf(140.0); // 23.5 ms hitch
+    for (let t = 156; t <= 364; t += 16) {
+      win.flushRaf(t);
+    }
+    expect(pillInitial?.textContent).toContain('fps');
+    expect(pillInitial?.textContent).toContain('ms');
     const fakeCtx = {} as Parameters<Sink['write']>[1];
     for (const s of sinks) {
       s.write(
@@ -451,11 +465,13 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(okEsc.stopPropagation).toHaveBeenCalledTimes(1);
     expect(pill?.focused).toBe(true);
 
-    // Docked centered at bottom-center clear of .aw-bottom-left TIME and Walk/Fly panels + forced-colors rules.
+    // Docked in compact bottom-right corner + prefers-reduced-motion + forced-colors rules.
     const styleEl = head.children[0];
-    expect(styleEl?.textContent).toContain('left: 50%;');
-    expect(styleEl?.textContent).toContain('bottom: 14px;');
-    expect(styleEl?.textContent).toContain('transform: translateX(-50%);');
+    expect(styleEl?.textContent).toContain('right: 12px;');
+    expect(styleEl?.textContent).toContain('bottom: 12px;');
+    expect(styleEl?.textContent).toContain('align-items: flex-end;');
+    expect(styleEl?.textContent).not.toContain('transform: translateX(-50%)');
+    expect(styleEl?.textContent).toContain('@media (prefers-reduced-motion: reduce)');
     expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
     expect(styleEl?.textContent).toContain('.aw-pp-pill[aria-expanded="true"]:focus-visible');
     expect(styleEl?.textContent).toContain('background: ButtonFace;');
@@ -669,6 +685,124 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     const snap = ring.snapshot({ ring: 'great', device: merged });
     expect(snap.device?.internalSize).toEqual({ width: 1440, height: 900, capPixels: false });
     expect(JSON.parse(formatPerfSnapshotJson(snap)).device.tier).toBe('laptop');
+  });
+
+  it('lazy-loads on Options/Alt+Shift+O/?flags=perf-profiler, deduplicates mounts, cancels mid-load toggle off, and disposes cleanly (#4604)', async () => {
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    const { doc, win, head, body, winListeners } = makeFakeDom();
+    const app = {
+      address: { ring: 'corner-pill', overrides: {}, flags: [] },
+      hub: { addSink: () => {}, removeSink: () => {} },
+    } as unknown as App;
+
+    // 1. Cold boot / default OFF: cold hotkey guards block wrong keys & Clean View, zero boot calls.
+    let bootLoads = 0;
+    const stopCold = attachPerfProfilerColdHotkey(app, {
+      doc,
+      win: win as unknown as Window,
+      loadBoot: async () => {
+        bootLoads += 1;
+        return { attachPerfProfiler };
+      },
+    });
+    expect(isPerfProfilerMounted(app)).toBe(false);
+    win.dispatchKey({ code: 'KeyO', altKey: false, shiftKey: true });
+    await flushMicrotasks();
+    expect(bootLoads).toBe(0);
+
+    // 2. Rapid ON -> OFF and ON -> OFF -> ON before initial import resolves: stale import cancels, latest ON mounts once.
+    let resolvePending1!: (m: { attachPerfProfiler: typeof attachPerfProfiler }) => void;
+    let resolvePending2!: (m: { attachPerfProfiler: typeof attachPerfProfiler }) => void;
+    let attachedCalls = 0;
+    setPerfProfilerSource(app, 'option', true, {
+      doc,
+      win: win as unknown as Window,
+      loadBoot: () =>
+        new Promise((res) => {
+          resolvePending1 = res;
+        }),
+    });
+    setPerfProfilerSource(app, 'option', false);
+    setPerfProfilerSource(app, 'option', true, {
+      doc,
+      win: win as unknown as Window,
+      loadBoot: () =>
+        new Promise((res) => {
+          resolvePending2 = res;
+        }),
+    });
+    const trackedAttach = (targetApp: App, opts?: Parameters<typeof attachPerfProfiler>[1]) => {
+      attachedCalls += 1;
+      return attachPerfProfiler(targetApp, opts);
+    };
+    resolvePending1({ attachPerfProfiler: trackedAttach });
+    await flushMicrotasks();
+    expect(attachedCalls).toBe(0);
+    expect(isPerfProfilerMounted(app)).toBe(false);
+    expect(body.children).toHaveLength(0);
+
+    resolvePending2({ attachPerfProfiler: trackedAttach });
+    await flushMicrotasks();
+    expect(attachedCalls).toBe(1);
+    expect(isPerfProfilerMounted(app)).toBe(true);
+    expect(body.children).toHaveLength(1);
+    setPerfProfilerSource(app, 'option', false);
+    expect(isPerfProfilerMounted(app)).toBe(false);
+    expect(body.children).toHaveLength(0);
+
+    // 3. Options toggle ON mounts compact collapsed pill (card.hidden === true), then ?flags=perf-profiler opens it without duplicating DOM.
+    setPerfProfilerSource(app, 'option', true, {
+      doc,
+      win: win as unknown as Window,
+      loadBoot: async () => {
+        bootLoads += 1;
+        return { attachPerfProfiler };
+      },
+    });
+    await flushMicrotasks();
+    expect(bootLoads).toBe(1);
+    expect(isPerfProfilerMounted(app)).toBe(true);
+    expect(body.children).toHaveLength(1);
+    expect(head.children).toHaveLength(1);
+    const card = body.children[0]?.findByClass('aw-pp-card');
+    expect(card?.hidden).toBe(true);
+
+    // Legacy ?flags=perf-profiler alias deduplicates onto same mount and opens card.
+    setPerfProfilerSource(app, 'flag', true, {
+      defaultOpen: true,
+      doc,
+      win: win as unknown as Window,
+    });
+    await flushMicrotasks();
+    expect(body.children).toHaveLength(1);
+    expect(card?.hidden).toBe(false);
+
+    // Turning Options toggle OFF keeps flag alive while flag is still active, then clearing flag tears down completely.
+    setPerfProfilerSource(app, 'option', false);
+    expect(isPerfProfilerMounted(app)).toBe(true);
+    setPerfProfilerSource(app, 'flag', false);
+    expect(isPerfProfilerMounted(app)).toBe(false);
+    expect(body.children).toHaveLength(0);
+    expect(head.children).toHaveLength(0);
+
+    // 4. Cold Alt+Shift+O lazily loads & opens card; turning Options toggle OFF dismisses session hotkey instance cleanly.
+    win.dispatchKey({ code: PERF_PROFILER_HOTKEY_CODE, altKey: true, shiftKey: true });
+    await flushMicrotasks();
+    expect(bootLoads).toBe(2);
+    expect(isPerfProfilerMounted(app)).toBe(true);
+    expect(body.children).toHaveLength(1);
+    expect(body.children[0]?.findByClass('aw-pp-card')?.hidden).toBe(false);
+
+    setPerfProfilerSource(app, 'option', false);
+    expect(isPerfProfilerMounted(app)).toBe(false);
+    expect(body.children).toHaveLength(0);
+    expect(head.children).toHaveLength(0);
+
+    stopCold();
+    expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
   });
 
   it('fixes VSync-quantized fpsEst (fpsMean vs fpsMedian), evicts stale passes, and separates gpu.frame & render.gpu_span', () => {
