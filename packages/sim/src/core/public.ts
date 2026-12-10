@@ -3,6 +3,7 @@
 export {
   CRAFT_TELEMETRY_EVERY,
   type SimWorkerHandle,
+  type SimWorkerOptions,
   startSimWorker,
   VIEW_MESSAGE_EVERY,
 } from '../worker.ts';
@@ -24,6 +25,17 @@ export {
   TICK_S,
 } from './sim.ts';
 export { discoverSystems, orderSystems } from './systems.ts';
+export {
+  CORE_SYSTEM_IDS,
+  discoverCoreSystems,
+  discoverLazySystems,
+  enabledLazySystems,
+  LAZY_SYSTEM_METADATA,
+  type LazySystemEntry,
+  loadEnabledSystems,
+  type SystemMeta,
+  sortSystems,
+} from './systems-lazy.ts';
 export type {
   Clock,
   FlyState,

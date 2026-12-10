@@ -81,12 +81,21 @@ export {
 export { NEAR_M } from './frame/camera.ts';
 export {
   CLOSED_CYLINDER_AUTO_FLAGS,
-  discoverPasses,
+  enabledLazyPasses,
   enabledPasses,
   isClosedCylinderRing,
+  isPassEnabled,
+  type LazyPassEntry,
   type PassEntry,
+  type PassMeta,
   type PassModule,
-} from './frame/passes.ts';
+} from './frame/pass-filter.ts';
+export { discoverPasses } from './frame/passes.ts';
+export {
+  discoverLazyPasses,
+  loadEnabledPasses,
+  PASS_METADATA,
+} from './frame/passes-lazy.ts';
 export {
   MAX_RECOVERIES,
   Renderer,

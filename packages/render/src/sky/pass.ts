@@ -21,6 +21,7 @@ import {
   clampSkyBasinHeightM,
   SKY_FRUSTUM_PLATES_BIT,
   SKY_FRUSTUM_WALL_BIT,
+  SKY_PASS_ORDER,
   skyFrustumVisibilityMask,
   writeSkyCameraUniforms,
 } from './geometry.ts';
@@ -40,14 +41,7 @@ export const flag = 'render-sky';
 /** Superseded by `?flags=atmo-hifi`, which swaps in `HifiSkyPass` backed by `SkyViewLUT` (#736). */
 export const supersededBy: readonly string[] = ['atmo-hifi'];
 
-/**
- * Pass order for `SkyPass`: after every opaque pass (terrain 200, trees 220, ground cover 240)
- * so hardware early-Z skips every pixel they cover, and before the scene copy (270 in design 34),
- * water (280) and `PASS_ORDER.atmosphere` (300). It must not equal any opaque order, or the
- * frame loop's tie-break decides whether opaque pixels are shaded twice (#338).
- * Kept local until `@arcward/core` `PASS_ORDER.sky` is updated in a contract PR.
- */
-export const SKY_PASS_ORDER = 260;
+export { SKY_PASS_ORDER };
 
 /** Hue-preserving HDR radiance cap enforced on sky disc, corona, glare, and horizon output. */
 export const SKY_HDR_CAP = 42.0;

@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).",
   "exports": {
     ".": "./src/index.ts"
