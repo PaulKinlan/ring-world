@@ -3,7 +3,7 @@
 //   culls out-of-band & terrain-occluded fragments before `fs_main`.
 // - Fast horizon-band (open-ring) & analytic O(1) O'Neill Option B barrel Window Strip early-outs
 //   strictly BEFORE `textureLoad(depthTex)` on the `US_HW_DEPTH = false` fallback path.
-// - Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6` discarded) for zero foreground bleed.
+// - Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6` rejected) for zero foreground bleed.
 // - WCAG 2.3.1 calm slow bloom-and-fade envelope (<= 0.22 Hz cycle, never strobing, <= 0.26 HDR cap).
 // - Exact 0-byte `reducedMotion` freeze into a calm static crimson-violet tendril & sapphire plume.
 // - Dual `shader-f16` (`us_f`/`us_vec3`) + `f32`, zero `pow()`, zero derivatives, all `smoothstep(lo < hi)`.
@@ -54,7 +54,13 @@ fn us_ndc_y_for_z(
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   let depthDims = textureDimensions(depthTex, 0);
-  let hwZ = select(1e-6, 2.0, (depthDims.x | depthDims.y) == 0u);
+  let depthMissing = (depthDims.x | depthDims.y) == 0u;
+  if (depthMissing) {
+    var emptyOut: VsOut;
+    emptyOut.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    emptyOut.uv = vec2<f32>(0.0);
+    return emptyOut;
+  }
 
   var ndcYLo: f32 = -1.0;
   var ndcYHi: f32 = 1.0;
@@ -93,9 +99,21 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   }
 
   var out: VsOut;
-  out.pos = vec4<f32>(qx, qy, select(0.0, hwZ, US_HW_DEPTH), 1.0);
+  out.pos = vec4<f32>(qx, qy, select(0.0, 1e-6, US_HW_DEPTH), 1.0);
   out.uv = vec2<f32>(qx * 0.5 + 0.5, 0.5 - qy * 0.5);
   return out;
+}
+
+fn clampUpperSpritesHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / max(peak, 1e-6)), peak > maxHdr);
 }
 
 const US_TWO_PI: f32 = 6.28318530718;
@@ -231,6 +249,10 @@ fn eval_sprite_sector(
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let strength = us.params.x;
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
   // Reconstruct camera ray in Arcward local frame (x=s, y=u, z=up).
   let ndcX = in.uv.x * 2.0 - 1.0;
   let ndcY = 1.0 - in.uv.y * 2.0;
@@ -238,7 +260,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     us.camFwd.xyz +
     us.camRight.xyz * (ndcX * us.camRight.w) +
     us.camUp.xyz * (ndcY * us.camFwd.w);
-  let ray = normalize(rawRay);
+  let rawRayLen2 = dot(rawRay, rawRay);
+  if (!(rawRayLen2 > 1e-12) || !(rawRayLen2 <= 1e20)) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+  let ray = rawRay * inverseSqrt(rawRayLen2);
 
   let isOptionB = us.habitat.x > 0.5;
   var habitatMask: f32 = 1.0;
@@ -283,7 +309,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let invHLen = inverseSqrt(hLenSq);
   let horizDir = vec2<f32>(ray.x * invHLen, ray.y * invHLen);
 
-  let strength = us.params.x;
   let animTimeS = us.params.y;
   let seedPhase = us.params.z;
   let maxHdr = us.params.w;
@@ -327,7 +352,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     reducedFlag,
   ) * us_f(0.76);
 
-  let scale = strength * habitatMask * bandEnv * maxHdr;
-  let rgb = min(vec3<f32>(accum) * scale, vec3<f32>(maxHdr));
+  let scale = clamp(strength, 0.0, 2.0) * habitatMask * bandEnv * maxHdr;
+  let rgb = clampUpperSpritesHdr(vec3<f32>(accum) * scale, maxHdr);
   return vec4<f32>(rgb, 0.0);
 }

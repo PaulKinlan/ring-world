@@ -134,13 +134,14 @@ describe('AnticrepuscularRaysPass (WebGPU, ?flags=anticrepuscular-rays)', () => 
     expect(maxByteDiff(frameA.rgba, frameSeedB.rgba)).toBeGreaterThan(15);
     renderer.setRing(ring);
 
-    // 3. reducedMotion: exact 0-byte freeze across +60 s
+    // 3. reducedMotion: exact 0-byte freeze across +60 s and 0-byte steady-state uniform dedup
     pass.setReducedMotion(true);
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 10 });
     const rmA = await captureFrame(renderer);
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 70 });
     const rmB = await captureFrame(renderer);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 4. Deep-night (< -0.06 rad) -> 0-draw skip

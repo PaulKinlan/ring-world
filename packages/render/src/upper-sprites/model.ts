@@ -1,6 +1,6 @@
 // Pure CPU fast-skip gates, analytic O(1) O'Neill Option B barrel window mask, left-handed Arcward
 // camera basis, and uniform packing for `?flags=upper-sprites`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
@@ -19,12 +19,32 @@ import {
 const TWO_PI = Math.PI * 2;
 const INV_TWO_PI = 1 / TWO_PI;
 
+export interface MutableUpperSpritesPackResult {
+  active: boolean;
+  reason: UpperSpritesSkipReason;
+  mode: UpperSpritesHabitatMode | null;
+  bandPairs: number;
+  sunElevRad: number;
+  strength: number;
+}
+
 export interface UpperSpritesScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: MutableUpperSpritesPackResult;
 }
 
 export function createUpperSpritesScratch(): UpperSpritesScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      mode: null,
+      bandPairs: 0,
+      sunElevRad: 0,
+      strength: 0,
+    },
+  };
 }
 
 export interface UpperSpritesPackResult {
@@ -34,6 +54,27 @@ export interface UpperSpritesPackResult {
   readonly bandPairs: number;
   readonly sunElevRad: number;
   readonly strength: number;
+}
+
+function writeUpperSpritesResult(
+  dst: MutableUpperSpritesPackResult | undefined,
+  active: boolean,
+  reason: UpperSpritesSkipReason,
+  mode: UpperSpritesHabitatMode | null,
+  bandPairs: number,
+  sunElevRad: number,
+  strength: number,
+): UpperSpritesPackResult {
+  if (!dst) {
+    return { active, reason, mode, bandPairs, sunElevRad, strength };
+  }
+  dst.active = active;
+  dst.reason = reason;
+  dst.mode = mode;
+  dst.bandPairs = bandPairs;
+  dst.sunElevRad = sunElevRad;
+  dst.strength = strength;
+  return dst;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -52,7 +93,48 @@ function smoothstepUS(lo: number, hi: number, x: number): number {
 
 function isWreckedRing(ring: RingSpec): boolean {
   const cond = (ring as RingSpec & { condition?: unknown }).condition;
-  return cond === 'wrecked';
+  return typeof cond === 'string' && cond.trim().toLowerCase() === 'wrecked';
+}
+
+/**
+ * Overflow-safe wrapped circumferential camera coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapUpperSpritesAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Normalizes O'Neill Option B land/window strip pair count across explicit `bands`
+ * (even `6 -> 3`, odd `3 -> 3`, capped `<= 12`) and defaulted `'oneill-banded-v1'` (`-> 3`).
+ */
+export function upperSpritesOneillBandPairCount(ring: Readonly<RingSpec>): number {
+  if (!isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (Number.isFinite(base) && base > 0) {
+    return Math.min(12, Math.floor(base));
+  }
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 2) {
+    const pairs = bands >= 4 && bands % 2 === 0 ? bands / 2 : bands;
+    return Math.min(12, Math.max(1, Math.floor(pairs)));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (bands === undefined && gen === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
 }
 
 function mixSeedPhase(seed: bigint): number {
@@ -142,52 +224,25 @@ export function packUpperSpritesInto(
   override: UpperSpritesDebugOverride | null,
   scratch: UpperSpritesScratch,
   out: Float32Array,
+  resultOut?: MutableUpperSpritesPackResult,
 ): UpperSpritesPackResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      strength: 0,
-    };
+    return writeUpperSpritesResult(resultOut, false, 'uninitialized', null, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      strength: 0,
-    };
+    return writeUpperSpritesResult(resultOut, false, 'wrecked', null, 0, 0, 0);
   }
 
   const capped = isCappedCylinder(ring);
-  const bandPairs = capped ? windowBandPairCount(ring) : 0;
+  const bandPairs = capped ? upperSpritesOneillBandPairCount(ring) : 0;
   if (capped && bandPairs <= 0) {
-    return {
-      active: false,
-      reason: 'option-a',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      strength: 0,
-    };
+    return writeUpperSpritesResult(resultOut, false, 'option-a', null, 0, 0, 0);
   }
   const mode: UpperSpritesHabitatMode = capped ? 'oneill-option-b' : 'open-ring';
 
   const density = finiteOr(ring.atmosphere?.density, 1);
   if (density <= UPPER_SPRITES_VACUUM_DENSITY) {
-    return {
-      active: false,
-      reason: 'vacuum',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      strength: 0,
-    };
+    return writeUpperSpritesResult(resultOut, false, 'vacuum', mode, bandPairs, 0, 0);
   }
 
   if (
@@ -196,17 +251,11 @@ export function packUpperSpritesInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      strength: 0,
-    };
+    return writeUpperSpritesResult(resultOut, false, 'zero-viewport', mode, bandPairs, 0, 0);
   }
 
   if (
+    !Number.isFinite(view.ts0) ||
     !Number.isFinite(view.s) ||
     !Number.isFinite(view.u) ||
     !Number.isFinite(view.h) ||
@@ -216,19 +265,13 @@ export function packUpperSpritesInto(
     !(ring.circumferenceM > 0) ||
     !(ring.widthM > 0)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      strength: 0,
-    };
+    return writeUpperSpritesResult(resultOut, false, 'invalid-view', mode, bandPairs, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
+  const camAbsS = wrapUpperSpritesAbsS(view, ring.circumferenceM);
+  const safeLightTime = effectiveReducedMotion ? 0 : finiteOr(lightTimeS, 0);
+  lightAtInto(ring, camAbsS, view.u, safeLightTime, scratch.light);
 
   const rawSunZ = Math.max(-1, Math.min(1, finiteOr(scratch.light.sunDirLocal[2], 0)));
   const computedElevRad = Math.asin(rawSunZ);
@@ -238,14 +281,7 @@ export function packUpperSpritesInto(
       : computedElevRad;
 
   if (sunElevRad > UPPER_SPRITES_MAX_SUN_ELEV_RAD) {
-    return {
-      active: false,
-      reason: 'daylight',
-      mode,
-      bandPairs,
-      sunElevRad,
-      strength: 0,
-    };
+    return writeUpperSpritesResult(resultOut, false, 'daylight', mode, bandPairs, sunElevRad, 0);
   }
 
   // Smooth nocturnal rise from astronomical twilight (`-0.06 rad`) into deep night (`-0.24 rad`).
@@ -258,14 +294,7 @@ export function packUpperSpritesInto(
   const strength = clamp01((0.35 + 0.65 * nightDepth) * (0.45 + 0.55 * airFactor) * strengthScale);
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
-      mode,
-      bandPairs,
-      sunElevRad,
-      strength: 0,
-    };
+    return writeUpperSpritesResult(resultOut, false, 'disabled', mode, bandPairs, sunElevRad, 0);
   }
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
@@ -287,7 +316,6 @@ export function packUpperSpritesInto(
   const tanHalfY = Math.tan(safeFov * 0.5);
   const tanHalfX = tanHalfY * (widthPx / heightPx);
 
-  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const rawAnimTimeS =
     override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : lightTimeS;
   // Exact 0-byte freeze under reducedMotion: phase locks to 0.0 and reducedFlag = 1.0.
@@ -358,12 +386,5 @@ export function packUpperSpritesInto(
     out[35] = 0;
   }
 
-  return {
-    active: true,
-    reason: 'active',
-    mode,
-    bandPairs,
-    sunElevRad,
-    strength,
-  };
+  return writeUpperSpritesResult(resultOut, true, 'active', mode, bandPairs, sunElevRad, strength);
 }

@@ -171,13 +171,14 @@ describe('ArchEarthshinePass (WebGPU, ?flags=arch-earthshine)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(sumRegion(eclipseFrame.rgba, 192, 0, 0, 192, 128).lit).toBeGreaterThan(2_000);
 
-    // 5. reducedMotion: exact 0-byte freeze across +60 s
+    // 5. reducedMotion: exact 0-byte freeze across +60 s and 0-byte steady-state uniform dedup
     pass.setReducedMotion(true);
     pass.setDebugOverride({ sunElevRad: -0.25, sunVisible: 0, strength: 1.0, timeS: 10 });
     const rmA = await captureFrame(renderer);
     pass.setDebugOverride({ sunElevRad: -0.25, sunVisible: 0, strength: 1.0, timeS: 70 });
     const rmB = await captureFrame(renderer);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 6. Un-eclipsed daylight fast-skip -> 0 draws, 0 lit px

@@ -69,10 +69,20 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 async function createRenderPipelineCompat(
   device: GPUDevice,
   desc: GPURenderPipelineDescriptor,
+  isStale: () => boolean,
 ): Promise<GPURenderPipeline> {
-  return typeof device.createRenderPipelineAsync === 'function'
-    ? device.createRenderPipelineAsync(desc)
-    : device.createRenderPipeline(desc);
+  if (typeof device.createRenderPipelineAsync === 'function') {
+    try {
+      return await device.createRenderPipelineAsync(desc);
+    } catch (asyncErr) {
+      if (isStale()) throw asyncErr;
+      if (typeof device.createRenderPipeline === 'function') {
+        return device.createRenderPipeline(desc);
+      }
+      throw asyncErr;
+    }
+  }
+  return device.createRenderPipeline(desc);
 }
 
 export class AnticrepuscularRaysPass implements RenderPass {
@@ -95,6 +105,13 @@ export class AnticrepuscularRaysPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(ANTICREPUSCULAR_RAYS_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    ANTICREPUSCULAR_RAYS_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(ANTICREPUSCULAR_RAYS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createAnticrepuscularRaysScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -113,6 +130,8 @@ export class AnticrepuscularRaysPass implements RenderPass {
   lastSkipReason: AnticrepuscularRaysSkipReason = 'uninitialized';
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** Uniform bytes uploaded via `writeBuffer` on the last frame (`0` on skip or steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: AnticrepuscularRaysOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -148,13 +167,8 @@ export class AnticrepuscularRaysPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? ANTICREPUSCULAR_RAYS_SHADER_F16_WGSL : ANTICREPUSCULAR_RAYS_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'anticrepuscular-rays.f16' : 'anticrepuscular-rays',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'anticrepuscular-rays',
         entries: [
@@ -184,41 +198,77 @@ export class AnticrepuscularRaysPass implements RenderPass {
         },
       };
       const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
+      const isStale = () => this.#initToken !== token || this.#destroyed;
 
-      const depthlessPipeline = await createRenderPipelineCompat(device, {
-        label: 'anticrepuscular-rays',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 0 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { AR_HW_DEPTH: 0 },
-          targets: [colorTarget],
-        },
-        primitive,
-      });
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+      const buildPipelines = async (
+        enableF16: boolean,
+      ): Promise<{
+        depthlessPipeline: GPURenderPipeline;
+        roDepthPipeline: GPURenderPipeline;
+      } | null> => {
+        const code = enableF16
+          ? ANTICREPUSCULAR_RAYS_SHADER_F16_WGSL
+          : ANTICREPUSCULAR_RAYS_SHADER_WGSL;
+        const module = device.createShaderModule({
+          label: enableF16 ? 'anticrepuscular-rays.f16' : 'anticrepuscular-rays',
+          code,
+        });
+        const depthlessPipeline = await createRenderPipelineCompat(
+          device,
+          {
+            label: 'anticrepuscular-rays',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 0 } },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { AR_HW_DEPTH: 0 },
+              targets: [colorTarget],
+            },
+            primitive,
+          },
+          isStale,
+        );
+        if (isStale()) return null;
+
+        const roDepthPipeline = await createRenderPipelineCompat(
+          device,
+          {
+            label: 'anticrepuscular-rays (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 1 } },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { AR_HW_DEPTH: 1 },
+              targets: [colorTarget],
+            },
+            primitive,
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          },
+          isStale,
+        );
+        if (isStale()) return null;
+        return { depthlessPipeline, roDepthPipeline };
+      };
+
+      let hasF16 = wantsF16;
+      let built: {
+        depthlessPipeline: GPURenderPipeline;
+        roDepthPipeline: GPURenderPipeline;
+      } | null;
+      try {
+        built = await buildPipelines(hasF16);
+      } catch (err) {
+        if (!hasF16 || isStale()) throw err;
+        hasF16 = false;
+        built = await buildPipelines(false);
       }
-
-      const roDepthPipeline = await createRenderPipelineCompat(device, {
-        label: 'anticrepuscular-rays (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 1 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { AR_HW_DEPTH: 1 },
-          targets: [colorTarget],
-        },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!built || isStale()) {
         return;
       }
 
@@ -227,13 +277,19 @@ export class AnticrepuscularRaysPass implements RenderPass {
         size: ANTICREPUSCULAR_RAYS_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (isStale()) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthlessPipeline;
-      this.#readOnlyDepthPipeline = roDepthPipeline;
+      this.#pipeline = built.depthlessPipeline;
+      this.#readOnlyDepthPipeline = built.roDepthPipeline;
       this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
       this.#usingF16 = hasF16;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -250,16 +306,19 @@ export class AnticrepuscularRaysPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
@@ -309,25 +368,36 @@ export class AnticrepuscularRaysPass implements RenderPass {
 
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      ANTICREPUSCULAR_RAYS_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < ANTICREPUSCULAR_RAYS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ANTICREPUSCULAR_RAYS_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ANTICREPUSCULAR_RAYS_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'anticrepuscular-rays',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -384,6 +454,8 @@ export class AnticrepuscularRaysPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 }
 
