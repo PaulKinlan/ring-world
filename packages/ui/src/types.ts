@@ -219,6 +219,8 @@ export interface UiApi {
   setCraftReducedMotion?(reducedMotion: boolean): void;
   /** Exports a JSON/object performance + device diagnostic snapshot for Options (#4575). */
   getPerformanceReport?(): string | Record<string, unknown>;
+  /** Toggles the compact corner FPS readout & expandable GPU profiler HUD (#4604). */
+  setPerfHud?(enabled: boolean): void;
 }
 
 /** Active offscreen render quality tier and backing pixel dimensions for `perf-hud` (#300). */
