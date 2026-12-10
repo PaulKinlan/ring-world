@@ -39,17 +39,13 @@ const INTERACTIVE_ISOLATION_CODES = new Set([
   'ArrowRight',
 ]);
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const STARWELL_BEAMS_CSS = `
 .aw-sw-hud {
   position: fixed;
-  top: 280px;
+  top: 60px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 9;
+  z-index: 12;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -61,6 +57,37 @@ function ensureStyles(doc: Document): void {
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   pointer-events: auto;
   transition: opacity 160ms ease;
+}
+:where(
+  body:has(.aw-oneill-pill:not([hidden])),
+  body:has(.aw-first-light:not([hidden])),
+  body:has(.aw-sd-host:not([hidden])),
+  body:has(.aw-se-root:not([hidden]))
+) .aw-sw-hud {
+  top: 108px;
+}
+:where(
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-se-root:not([hidden])),
+  body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-first-light:not([hidden])):has(.aw-se-root:not([hidden])),
+  body:has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden]))
+) .aw-sw-hud {
+  top: 152px;
+}
+:where(
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-se-root:not([hidden])),
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden])),
+  body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden]))
+) .aw-sw-hud {
+  top: 196px;
+}
+:where(
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden]))
+) .aw-sw-hud {
+  top: 240px;
 }
 .aw-sw-hud[data-mode="BIOVENT"] {
   border-color: rgba(68, 240, 212, 0.72);
@@ -74,6 +101,10 @@ function ensureStyles(doc: Document): void {
   font: inherit;
   padding: 2px 8px;
   cursor: pointer;
+}
+.aw-sw-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(126, 228, 255, 0.65);
 }
 .aw-sw-btn:focus-visible {
   outline: 2px solid #7ee4ff;
@@ -95,7 +126,9 @@ body:has(.aw-ui.aw-clean) .aw-sw-hud {
     background: Canvas;
     color: CanvasText;
   }
-  .aw-sw-btn {
+  .aw-sw-btn,
+  .aw-sw-btn:hover,
+  .aw-sw-btn:focus-visible {
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -105,6 +138,12 @@ body:has(.aw-ui.aw-clean) .aw-sw-hud {
   }
 }
 `;
+
+function ensureStyles(doc: Document): void {
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = STARWELL_BEAMS_CSS;
   (doc.head ?? doc.documentElement)?.appendChild(style);
 }
 
