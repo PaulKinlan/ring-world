@@ -6,8 +6,124 @@ import { type Vec3Tuple, WIND_WGSL } from './wind.ts';
 /** Raw WGSL source providing `foliageClumpDetail`, `shadeFoliage`, and `farForestTerrainColor`. */
 export const FOLIAGE_WGSL: string = foliageWgslRaw;
 
+export const FOLIAGE_F16_ALIASES_F32 = 'alias fl16 = f32;\nalias fl16v3 = vec3<f32>;';
+export const FOLIAGE_F16_ALIASES_F16 = 'alias fl16 = f16;\nalias fl16v3 = vec3<f16>;';
+
+const SHADE_FOLIAGE_F32_SNIPPET = [
+  '  let safeAlb = foliageSafeNonNeg3(albedo);',
+  '  let ndotl = dot(N, L);',
+  '  let clampNdotl = max(ndotl, 0.0);',
+  '',
+  '  // Soft wrap diffuse contribution around the foliage terminator beyond clamped Lambertian.',
+  '  let wrapDiffuse = max(ndotl + 0.48, 0.0) * (1.0 / 1.48);',
+  '  let wrapLift = max(wrapDiffuse - clampNdotl, 0.0) * (0.58 * trans);',
+  '',
+  '  // Normal-distorted forward subsurface peak (into-the-star glow) without forming L + N*0.35 in 3D:',
+  '  // since |L|=1 and |N|=1, |L + 0.35*N|^2 == 1.1225 + 0.7 * dot(N, L) >= 0.4225.',
+  '  let vDotL = dot(V, L);',
+  '  let vNegDotB = -(vDotL + 0.35 * curNdotv);',
+  '  var backTerm = 0.0;',
+  '  if (vNegDotB > 0.0) {',
+  '    let vDotBack = min(vNegDotB * inverseSqrt(max(1.1225 + 0.7 * ndotl, 1e-10)), 1.0);',
+  '    backTerm = vDotBack * (vDotBack * vDotBack * 1.45 + sqrt(vDotBack) * 0.22);',
+  '  }',
+  '  let revWrap = max(0.40 - ndotl, 0.0) * (1.0 / 1.40);',
+  '  let transColor = foliageTransmissionTint(safeAlb);',
+  '  // Thin backlit fringes pick up the brightest glow; dense canopies keep grounded shadow masses.',
+  '  let transAmount = trans * (0.45 + 0.55 * trans);',
+  '  let scatter = transColor * ((backTerm + revWrap * 0.34) * transAmount);',
+  '',
+  '  // Subtle grazing waxy cuticle highlight on lit foliage faces using |L + V|^2 == 2 + 2 * dot(V, L).',
+  '  var sheen = 0.0;',
+  '  if (ndotl > -0.08) {',
+  '    let hLen2 = 2.0 + 2.0 * vDotL;',
+  '    let nDotHVec = ndotl + curNdotv;',
+  '    if (hLen2 <= 1e-10 || nDotHVec > 0.0) {',
+  '      let ndoth = select(1.0, min(nDotHVec * inverseSqrt(max(hLen2, 1e-10)), 1.0), hLen2 > 1e-10);',
+  '      let h2 = ndoth * ndoth;',
+  '      let h4 = h2 * h2;',
+  '      let h16 = h4 * h4 * h4 * h4;',
+  '      let omv = 1.0 - clamp(curNdotv, 0.0, 1.0);',
+  '      let fresnel = omv * omv * omv;',
+  '      let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);',
+  '      sheen = h16 * 0.08 * trans * sheenMask;',
+  '    }',
+  '  }',
+  '',
+  '  let added = foliageSafeNonNeg3(',
+  '    (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI))),',
+  '  );',
+].join('\n');
+
+const SHADE_FOLIAGE_F16_SNIPPET = [
+  '  let safeAlb = foliageSafeNonNeg3(albedo);',
+  '  let safeAlbH = fl16v3(min(safeAlb, vec3<f32>(16384.0)));',
+  '  let Lh = fl16v3(L);',
+  '  let Vh = fl16v3(V);',
+  '  let transH = fl16(trans);',
+  '  let curNdotvH = fl16(curNdotv);',
+  '  let ndotl = dot(N, L);',
+  '  let ndotlH = fl16(ndotl);',
+  '  let clampNdotl = max(ndotlH, fl16(0.0));',
+  '  let wrapDiffuse = max(ndotlH + fl16(0.48), fl16(0.0)) * fl16(1.0 / 1.48);',
+  '  let wrapLift = max(wrapDiffuse - clampNdotl, fl16(0.0)) * (fl16(0.58) * transH);',
+  '  let vDotLH = dot(Vh, Lh);',
+  '  let vNegDotB = -(vDotLH + fl16(0.35) * curNdotvH);',
+  '  var backTerm = fl16(0.0);',
+  '  if (vNegDotB > fl16(0.0)) {',
+  '    let vDotBack = fl16(min(f32(vNegDotB) * inverseSqrt(max(1.1225 + 0.7 * ndotl, 1e-10)), 1.0));',
+  '    backTerm = vDotBack * (vDotBack * vDotBack * fl16(1.45) + sqrt(vDotBack) * fl16(0.22));',
+  '  }',
+  '  let revWrap = max(fl16(0.40) - ndotlH, fl16(0.0)) * fl16(1.0 / 1.40);',
+  '  let transColorH = fl16v3(min(foliageTransmissionTint(safeAlb), vec3<f32>(16384.0)));',
+  '  let transAmount = transH * (fl16(0.45) + fl16(0.55) * transH);',
+  '  let scatter = transColorH * ((backTerm + revWrap * fl16(0.34)) * transAmount);',
+  '  var sheen = fl16(0.0);',
+  '  if (ndotlH > fl16(-0.08)) {',
+  '    let hLen2 = 2.0 + 2.0 * f32(vDotLH);',
+  '    let nDotHVec = ndotl + curNdotv;',
+  '    if (hLen2 <= 1e-10 || nDotHVec > 0.0) {',
+  '      let ndoth = fl16(select(1.0, min(nDotHVec * inverseSqrt(max(hLen2, 1e-10)), 1.0), hLen2 > 1e-10));',
+  '      let h2 = ndoth * ndoth;',
+  '      let h4 = h2 * h2;',
+  '      let h8 = h4 * h4;',
+  '      let h16 = h8 * h8;',
+  '      let omv = fl16(1.0) - clamp(curNdotvH, fl16(0.0), fl16(1.0));',
+  '      let fresnel = omv * omv * omv;',
+  '      let sheenMask = fl16(smoothstep(-0.08, 0.28, ndotl)) * (fl16(0.35) + fl16(0.65) * fresnel);',
+  '      sheen = h16 * fl16(0.08) * transH * sheenMask;',
+  '    }',
+  '  }',
+  '  let litCore = vec3<f32>(safeAlbH * wrapLift + scatter + fl16v3(sheen));',
+  '  let added = foliageSafeNonNeg3(litCore * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI))));',
+].join('\n');
+
+/**
+ * Returns the `foliage.wgsl` snippet configured for `f16` (when caller module includes `enable f16;`)
+ * or `f32` fallback when `shader-f16` is unavailable.
+ */
+export function buildFoliageWgsl(useF16: boolean): string {
+  if (!useF16) return FOLIAGE_WGSL;
+  return FOLIAGE_WGSL.replace(FOLIAGE_F16_ALIASES_F32, FOLIAGE_F16_ALIASES_F16).replace(
+    SHADE_FOLIAGE_F32_SNIPPET,
+    SHADE_FOLIAGE_F16_SNIPPET,
+  );
+}
+
+/** Prebuilt `shader-f16` foliage WGSL snippet (for modules that declare `enable f16;`). */
+export const FOLIAGE_F16_WGSL: string = buildFoliageWgsl(true);
+
 /** Combined wind + foliage WGSL snippet deduplicated via `composeWgsl`. */
 export const VEGETATION_LOOK_WGSL: string = composeWgsl(WIND_WGSL, FOLIAGE_WGSL);
+
+/** Builds the combined wind + foliage WGSL module with optional `enable f16;` + `fl16`/`fl16v3` aliases. */
+export function buildVegetationLookWgsl(useF16: boolean): string {
+  if (!useF16) return VEGETATION_LOOK_WGSL;
+  return `enable f16;\n${composeWgsl(WIND_WGSL, FOLIAGE_F16_WGSL)}`;
+}
+
+/** Prebuilt `shader-f16` combined wind + foliage WGSL module. */
+export const VEGETATION_LOOK_F16_WGSL: string = buildVegetationLookWgsl(true);
 
 /** Default distance (m) where terrain begins taking on far-forest macro canopy colour. */
 export const DEFAULT_IMPOSTOR_FADE_START_M = 1800;
