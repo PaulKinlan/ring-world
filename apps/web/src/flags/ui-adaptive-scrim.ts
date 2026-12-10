@@ -18,6 +18,7 @@ export function sceneLuminanceFromLight(
 const flag: FeatureFlag = {
   name: 'ui-adaptive-scrim',
   task: 'ui-adaptive-scrim',
+  defaultEnabled: true,
   turnsOn: 'Adaptive HUD panel scrim opacity driven by local sky and sun illumination',
   apply(app) {
     if (!app.spec) return undefined;

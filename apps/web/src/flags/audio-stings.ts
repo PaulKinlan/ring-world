@@ -32,6 +32,7 @@ function safeObsError(err: unknown, where: string): void {
 const flag: FeatureFlag = {
   name: 'audio-stings',
   task: 'audio-soundscape',
+  defaultEnabled: true,
   turnsOn:
     'ring-seeded procedural earned-moment stings (discovery, dawn after night, first high-ground arch view) with zero idle background CPU',
   apply(app: App) {

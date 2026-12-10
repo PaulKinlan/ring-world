@@ -11,6 +11,7 @@ export const RING_THERMALS_FLAG = 'ring-thermals';
 const flag: FeatureFlag = {
   name: RING_THERMALS_FLAG,
   task: 'sim-ring-thermals',
+  defaultEnabled: true,
   turnsOn:
     'Ringworld thermal physics (terminator surfing, spire uplifts, rim cascades) and lift-variometer HUD (KeyL)',
   apply(app) {
