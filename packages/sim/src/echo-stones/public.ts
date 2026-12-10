@@ -7,6 +7,17 @@ export {
   validateEchoStonePlacement,
 } from './log.ts';
 export {
+  ECHO_STONE_OPTION_B_WINDOW_MARGIN,
+  ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
+  isEchoStonePosOnOptionBWindow,
+  isEchoStoneRingVacuum,
+  normaliseEchoStonePosSafe,
+  resolveEchoStoneOptionBBandPairs,
+  snapEchoStonePosToLandStripInto,
+  wrapEchoStoneAbsS,
+  wrapEchoStonePosInto,
+} from './option-b.ts';
+export {
   echoStonesEnabled,
   exportWorldEchoStoneSnapshot,
   getWorldEchoStoneLog,
