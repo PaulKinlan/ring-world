@@ -1145,6 +1145,9 @@ export function attachSharedDirectory(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      const wasOpen = open;
+      open = false;
+      pillBtn?.setAttribute('aria-expanded', 'false');
       reqGen++;
       activeAbort?.abort();
       activeAbort = null;
@@ -1155,6 +1158,7 @@ export function attachSharedDirectory(
       win?.removeEventListener('keydown', onKeyDown, true);
       unsubRing?.();
       closeDialog();
+      if (wasOpen) dispatchStatus();
       host?.remove();
       host = null;
       dialog = null;
