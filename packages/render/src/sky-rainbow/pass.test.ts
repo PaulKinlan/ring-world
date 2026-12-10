@@ -74,6 +74,7 @@ function makeMockDevice(hasF16 = true) {
     createShaderModule,
     createRenderPipelineAsync,
     destroyBuf,
+    createBindGroupLayout: device.createBindGroupLayout as ReturnType<typeof vi.fn>,
   };
 }
 
@@ -343,5 +344,112 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
 
     pass.destroy();
     expect(pass.usedF16).toBe(false);
+  });
+
+  it('uses analytical cone HW depth pipeline, falls back to f32, honors 5-arg viewports, and skips writeBuffer without pass capability', async () => {
+    const f32Wgsl = buildSkyRainbowShaderWgsl(false);
+    expect(f32Wgsl).toContain('override SR_HW_DEPTH: bool = false;');
+    expect(f32Wgsl).toContain('srAxisBounds');
+    expect(f32Wgsl).toContain('exp2(SR_NEG_HALF_LOG2E * d * d)');
+
+    const ring = debugRing();
+    const sunElev = (16 * Math.PI) / 180;
+    const sunOverride = {
+      sunDir: [-Math.cos(sunElev), 0, Math.sin(sunElev)] as readonly [number, number, number],
+      sunVisible: 1,
+    };
+
+    // 1. Adapter without shader-f16 falls back cleanly to pure-f32 and wires SR_HW_DEPTH + VERTEX|FRAGMENT visibility.
+    const {
+      device: f32Dev,
+      writeBuffer,
+      createShaderModule,
+      createRenderPipelineAsync,
+      createBindGroupLayout,
+    } = makeMockDevice(false);
+    const pass = new SkyRainbowPass();
+    await pass.init(f32Dev, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(createShaderModule.mock.calls[0]?.[0]?.code).toBe(SKY_RAINBOW_SHADER_WGSL);
+    const bglEntries = createBindGroupLayout.mock.calls[0]?.[0]?.entries as Array<{
+      binding: number;
+      visibility: number;
+    }>;
+    expect(bglEntries[1]?.visibility).toBe(0x3);
+    expect(createRenderPipelineAsync).toHaveBeenCalledTimes(2);
+    const roPipeDesc = createRenderPipelineAsync.mock.calls[1]?.[0];
+    expect(roPipeDesc?.vertex?.constants).toEqual({ SR_HW_DEPTH: 1 });
+    expect(roPipeDesc?.depthStencil).toEqual({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+
+    // 2. Standalone encode attaches read-only depthStencilAttachment and applies 5-arg dynres viewport (partial internalHeight=0 -> ctx.height).
+    pass.setDebugOverride(sunOverride);
+    const rpSetPipeline = vi.fn();
+    const rpSetViewport = vi.fn();
+    const rpSetScissorRect = vi.fn();
+    const rpDraw = vi.fn();
+    const rpEnd = vi.fn();
+    let seenDepthView: unknown;
+    let seenDepthReadOnly: unknown;
+    let lastPassDesc: GPURenderPassDescriptor | undefined;
+    const standaloneBegin = vi.fn((desc: GPURenderPassDescriptor) => {
+      lastPassDesc = desc;
+      seenDepthView = desc.depthStencilAttachment?.view;
+      seenDepthReadOnly = desc.depthStencilAttachment?.depthReadOnly;
+      return {
+        setPipeline: rpSetPipeline,
+        setBindGroup: vi.fn(),
+        setViewport: rpSetViewport,
+        setScissorRect: rpSetScissorRect,
+        draw: rpDraw,
+        end: rpEnd,
+      };
+    });
+    const depthView = { id: 'ro-depth' } as unknown as GPUTextureView;
+    const colorView = { id: 'col' } as unknown as GPUTextureView;
+    const stCtx = {
+      view: makeView({ yaw: 0, pitch: 0.45 }),
+      width: 1920,
+      height: 1080,
+      timeS: 12.5,
+      dtS: 1 / 60,
+      quality: 'high',
+      colorView,
+      depthView,
+      encoder: { beginRenderPass: standaloneBegin } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      targets: {
+        internalWidth: 960,
+        internalHeight: 0,
+      } as unknown as HifiFrameContext['targets'],
+    } as unknown as HifiFrameContext;
+    pass.encode(stCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(seenDepthView).toBe(depthView);
+    expect(seenDepthReadOnly).toBe(true);
+    expect(lastPassDesc?.depthStencilAttachment?.view).toBeUndefined();
+    expect(rpSetPipeline).toHaveBeenCalledWith(
+      expect.objectContaining({ label: 'sky-rainbow (ro-depth)' }),
+    );
+    expect(rpSetViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+    expect(rpSetScissorRect).toHaveBeenCalledWith(0, 0, 960, 1080);
+    expect(rpDraw).toHaveBeenCalledWith(3);
+    expect(rpEnd).toHaveBeenCalledTimes(1);
+
+    // 3. Missing beginRenderPass on non-coalesced path skips before writeBuffer.
+    writeBuffer.mockClear();
+    pass.encode({
+      ...stCtx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
   });
 });

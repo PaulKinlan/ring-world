@@ -164,6 +164,8 @@ describe('ValleyMistPass (WebGPU)', () => {
     mistPass.setDebugOverride({ sunDirZ: 0.85 });
     await captureFrame(r);
     expect(mistPass.lastDrawn).toBe(false);
+    // Settle TerrainPass async specialized pipeline compilation before baseline/frozen captures (#3014).
+    await terrainPass.waitForPendingPipelines();
 
     // 2. Golden dawn looking across the low valley basin (h = 10 m) with open sky in the upper third.
     mistPass.setDebugOverride({ sunDirZ: 0.12, mistStrength: 0.9 });
