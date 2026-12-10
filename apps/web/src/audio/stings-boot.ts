@@ -182,9 +182,13 @@ export function attachAudioStings(
     const closing = ctx;
     ctx = null;
     if (closing) {
-      void Promise.resolve()
-        .then(() => closing.close())
-        .catch(() => {});
+      // Close in the same tick as dispose so the device is released at once;
+      // a throwing or non-promise close() must not break teardown.
+      try {
+        void Promise.resolve(closing.close()).catch(() => {});
+      } catch {
+        // Ignore synchronous close() errors on teardown.
+      }
     }
   };
 
