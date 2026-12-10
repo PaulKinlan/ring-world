@@ -196,12 +196,31 @@ describe('apps/web/src/world-markings v3 (Chromium 1440×900)', () => {
     expect(status?.textContent).toContain('Undid');
     expect(undoBtn?.disabled).toBe(true);
 
-    // Mobile 390x844 clamp keeps open Stamp Kit dialog cleanly on-screen
+    // Mobile 390x844 clamp keeps open Stamp Kit dialog cleanly on-screen, preserves caption/toast yields & 44px tap targets
     await page.viewport(390, 844);
     if (dialog) {
       const mRect = dialog.getBoundingClientRect();
       expect(mRect.left).toBeGreaterThanOrEqual(0);
       expect(mRect.right).toBeLessThanOrEqual(390.5);
+      const baseMaxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+
+      // Simulate active audio caption + toast on 390x844 mobile -> yield must shrink max-height below mobile base!
+      const capWrap = document.createElement('div');
+      capWrap.className = 'aw-p-audio-captions';
+      const capPill = document.createElement('div');
+      capPill.className = 'aw-cap-pill';
+      capWrap.appendChild(capPill);
+      const toastEl = document.createElement('div');
+      toastEl.className = 'aw-toast aw-show';
+      document.body.append(capWrap, toastEl);
+      const yieldedMaxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+      expect(yieldedMaxH).toBeLessThan(baseMaxH);
+      capWrap.remove();
+      toastEl.remove();
+
+      if (recBtn) {
+        expect(recBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      }
     }
     await page.viewport(1440, 900);
 

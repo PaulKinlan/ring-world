@@ -3,12 +3,152 @@
 // coordinator can push projected decal batches directly into `WorldMarkingsPass.setMarkings(...)`
 // without modifying `@arcward/core`'s MainToRender message union. Replays the latest batch on
 // device recovery (`onPasses`) and clears/isolates markings across ring switches (`onRing`).
-import type { RenderPass, RingKey, RingSpec, WorkerScope } from '@arcward/core';
+import type { RenderPass, RingKey, RingPos, RingSpec, WorkerScope } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import type { RenderWorkerHooks, WorldMarkingRenderItem } from '@arcward/render';
+import type {
+  MarkingPigmentId,
+  MarkingStampId,
+  RenderWorkerHooks,
+  WorldMarkingRenderItem,
+} from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export type { WorldMarkingRenderItem };
+
+export const MAX_WORLD_MARKING_RENDER_ITEMS = 64;
+
+const STAMP_ID_SET: ReadonlySet<string> = new Set<MarkingStampId>([
+  'handprint',
+  'arrow',
+  'water-tally',
+  'camp-tally',
+  'danger-tally',
+  'arch-motif',
+  'eclipse-motif',
+  'flora-silhouette',
+  'glyph-water',
+  'glyph-station',
+  'glyph-passage',
+  'glyph-plates',
+  'glyph-foundation',
+  'glyph-shelter',
+  'glyph-danger',
+  'glyph-star',
+]);
+
+const PIGMENT_ID_SET: ReadonlySet<string> = new Set<MarkingPigmentId>([
+  'ochre',
+  'chalk',
+  'charcoal',
+  'copper-oxide',
+  'iron-red',
+  'spore-ink',
+]);
+
+function sanitizeRingPos(raw: unknown): RingPos | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  if (
+    !Object.hasOwn(raw, 'ts0') ||
+    !Object.hasOwn(raw, 's') ||
+    !Object.hasOwn(raw, 'u') ||
+    !Object.hasOwn(raw, 'h')
+  ) {
+    return null;
+  }
+  const r = raw as Partial<RingPos>;
+  if (
+    typeof r.ts0 !== 'number' ||
+    !Number.isFinite(r.ts0) ||
+    typeof r.s !== 'number' ||
+    !Number.isFinite(r.s) ||
+    typeof r.u !== 'number' ||
+    !Number.isFinite(r.u) ||
+    typeof r.h !== 'number' ||
+    !Number.isFinite(r.h)
+  ) {
+    return null;
+  }
+  return { ts0: r.ts0, s: r.s, u: r.u, h: r.h };
+}
+
+function sanitizeUnitVec3(raw: unknown): readonly [number, number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 3) return null;
+  const [x, y, z] = raw;
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof z !== 'number' ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(z)
+  ) {
+    return null;
+  }
+  const len = Math.hypot(x, y, z);
+  if (!(len > 1e-6)) return null;
+  return [x / len, y / len, z / len];
+}
+
+/** Validates and clamps World Marking render items crossing the MessagePort boundary. */
+export function sanitizeWorldMarkingRenderItems(
+  raw: unknown,
+  maxItems = MAX_WORLD_MARKING_RENDER_ITEMS,
+): WorldMarkingRenderItem[] {
+  if (!Array.isArray(raw) || !Number.isFinite(maxItems) || maxItems <= 0) return [];
+  const cap = Math.floor(maxItems);
+  const out: WorldMarkingRenderItem[] = [];
+  for (let i = 0; i < raw.length && out.length < cap; i++) {
+    const entry = raw[i];
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    if (
+      !Object.hasOwn(entry, 'id') ||
+      !Object.hasOwn(entry, 'pos') ||
+      !Object.hasOwn(entry, 'normal') ||
+      !Object.hasOwn(entry, 'tangent') ||
+      !Object.hasOwn(entry, 'stampId') ||
+      !Object.hasOwn(entry, 'pigment')
+    ) {
+      continue;
+    }
+    const rec = entry as Record<string, unknown>;
+    const rawId = rec.id;
+    if (typeof rawId !== 'string' || rawId.length === 0) continue;
+    const id = rawId.length > 64 ? rawId.slice(0, 64) : rawId;
+    const pos = sanitizeRingPos(rec.pos);
+    const normal = sanitizeUnitVec3(rec.normal);
+    const tangent = sanitizeUnitVec3(rec.tangent);
+    if (!pos || !normal || !tangent) continue;
+    const rawStamp = rec.stampId;
+    const rawPigment = rec.pigment;
+    if (typeof rawStamp !== 'string' || !STAMP_ID_SET.has(rawStamp)) continue;
+    if (typeof rawPigment !== 'string' || !PIGMENT_ID_SET.has(rawPigment)) continue;
+    const rawRadius = Object.hasOwn(rec, 'radiusM') ? rec.radiusM : undefined;
+    const radiusM =
+      typeof rawRadius === 'number' && Number.isFinite(rawRadius)
+        ? Math.max(0.1, Math.min(2.5, rawRadius))
+        : 0.6;
+    const rawWeathering = Object.hasOwn(rec, 'weathering') ? rec.weathering : undefined;
+    const weathering =
+      typeof rawWeathering === 'number' && Number.isFinite(rawWeathering)
+        ? Math.max(0, Math.min(1, rawWeathering))
+        : 0;
+    const rawSheltered = Object.hasOwn(rec, 'sheltered') ? rec.sheltered : undefined;
+    const sheltered = typeof rawSheltered === 'boolean' ? rawSheltered : false;
+
+    out.push({
+      id,
+      pos,
+      normal,
+      tangent,
+      radiusM,
+      stampId: rawStamp as MarkingStampId,
+      pigment: rawPigment as MarkingPigmentId,
+      weathering,
+      sheltered,
+    });
+  }
+  return out;
+}
 
 export interface WorldMarkingsPortMessage {
   readonly __arcwardWorldMarkingsPort: true;
@@ -42,6 +182,9 @@ const takesMarkings = (pass: RenderPass): pass is RenderPass & MarkingsPassTaker
 /** Type guard for the private pre/post-init world-markings MessagePort handoff message. */
 export function isWorldMarkingsPortMessage(value: unknown): value is WorldMarkingsPortMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (!Object.hasOwn(value, '__arcwardWorldMarkingsPort') || !Object.hasOwn(value, 'port')) {
+    return false;
+  }
   const rec = value as Record<string, unknown>;
   if (rec.__arcwardWorldMarkingsPort !== true) return false;
   const port = rec.port;
@@ -65,7 +208,11 @@ export function createWorldMarkingsSender(port: MessagePort): WorldMarkingsSende
   };
   return {
     send(rk: RingKey, items: readonly WorldMarkingRenderItem[]): void {
-      post({ type: 'setMarkings', ringKey: rk, items });
+      post({
+        type: 'setMarkings',
+        ringKey: rk,
+        items: sanitizeWorldMarkingRenderItems(items),
+      });
     },
     clear(rk?: RingKey): void {
       post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
@@ -122,25 +269,32 @@ export function attachWorldMarkingsRenderBridge(
 
   const onPortMessage = (ev: MessageEvent): void => {
     const data = ev?.data as Partial<WorldMarkingsPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.hasOwn(data, 'type')) {
+      return;
+    }
     if (data.type === 'clear') {
-      if (data.ringKey !== undefined && typeof data.ringKey !== 'string') return;
-      if (data.ringKey === undefined || latestBatch?.ringKey === data.ringKey) {
+      const hasRingKey = Object.hasOwn(data, 'ringKey');
+      const rk = hasRingKey ? data.ringKey : undefined;
+      if (rk !== undefined && typeof rk !== 'string') return;
+      if (rk === undefined || latestBatch?.ringKey === rk) {
         latestBatch = null;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rk === undefined || activeRingKey === null || rk === activeRingKey) {
         pushToTakers([]);
       }
       return;
     }
     if (
       data.type === 'setMarkings' &&
+      Object.hasOwn(data, 'ringKey') &&
+      Object.hasOwn(data, 'items') &&
       typeof data.ringKey === 'string' &&
       Array.isArray(data.items)
     ) {
-      latestBatch = { ringKey: data.ringKey, items: data.items };
+      const cleanItems = sanitizeWorldMarkingRenderItems(data.items);
+      latestBatch = { ringKey: data.ringKey, items: cleanItems };
       if (activeRingKey === null || data.ringKey === activeRingKey) {
-        pushToTakers(data.items);
+        pushToTakers(cleanItems);
       }
     }
   };

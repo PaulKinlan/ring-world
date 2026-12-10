@@ -470,10 +470,21 @@ describe('apps/web/src/world-markings/wayfinding (M4 v3)', () => {
       ),
     ).toBe(false);
 
-    // Hygiene stylesheet checks
+    // Hygiene stylesheet checks: mobile base clamp precedes :where(body:has(...)) dialog yields
     expect(WORLD_MARKINGS_HYGIENE_CSS).not.toContain('!important');
     expect(WORLD_MARKINGS_HYGIENE_CSS).toContain('@media (max-width: 600px)');
     expect(WORLD_MARKINGS_HYGIENE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(WORLD_MARKINGS_HYGIENE_CSS).toContain('@media (forced-colors: active)');
+    expect(
+      WORLD_MARKINGS_HYGIENE_CSS.indexOf('@media (max-width: 600px), (max-height: 560px)'),
+    ).toBeLessThan(WORLD_MARKINGS_HYGIENE_CSS.indexOf(':where(body:has(.aw-p-audio-captions'));
+    expect(WORLD_MARKINGS_HYGIENE_CSS).toContain('min-height: 44px;');
+    expect(
+      resolveMarkingsOptionBStripCount({
+        ends: 'caps',
+        bands: 999,
+        generator: 'oneill-banded-v1',
+      } as RingSpec),
+    ).toBe(24);
   });
 });

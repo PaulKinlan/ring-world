@@ -316,7 +316,8 @@ export function resolveMarkingsOptionBStripCount(spec: RingSpec | null | undefin
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
     const raw = Math.floor(spec.bands);
     if (raw < 2) return 0;
-    return raw % 2 === 0 ? raw : raw * 2;
+    const strips = raw % 2 === 0 ? raw : raw * 2;
+    return Math.min(24, strips);
   }
   const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
   return gen === 'oneill-banded-v1' ? 6 : 0;
@@ -549,7 +550,16 @@ body:has(.aw-ui.aw-clean) .aw-markings-draw-guide {
   display: none;
 }
 dialog.aw-markings-dialog {
+  box-sizing: border-box;
   overscroll-behavior: contain;
+}
+@media (max-width: 600px), (max-height: 560px) {
+  dialog.aw-markings-dialog {
+    width: calc(100dvw - 16px);
+    max-width: calc(100dvw - 16px);
+    max-height: calc(100dvh - 140px);
+    padding: 0.72em 0.78em;
+  }
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-markings-dialog,
 :where(body:has(.aw-toast.aw-show)) dialog.aw-markings-dialog {
@@ -571,14 +581,6 @@ dialog.aw-markings-dialog {
 }
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-markings-dialog {
   max-height: calc(100dvh - 328px);
-}
-@media (max-width: 600px), (max-height: 560px) {
-  dialog.aw-markings-dialog {
-    width: calc(100dvw - 16px);
-    max-width: calc(100dvw - 16px);
-    max-height: calc(100dvh - 140px);
-    padding: 0.72em 0.78em;
-  }
 }
 .aw-markings-draw-guide {
   display: flex;
@@ -651,6 +653,13 @@ button.aw-markings-guide-btn:disabled {
 button.aw-markings-guide-btn:focus-visible {
   outline: 2px solid var(--aw-accent, #93e5ff);
   outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .aw-ui button.aw-markings-guide-btn,
+  button.aw-markings-guide-btn {
+    min-height: 44px;
+    padding: 0.36em 0.76em;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-markings-dialog,

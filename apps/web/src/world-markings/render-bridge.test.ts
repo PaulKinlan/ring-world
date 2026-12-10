@@ -5,6 +5,8 @@ import {
   attachWorldMarkingsRenderBridge,
   createWorldMarkingsSender,
   isWorldMarkingsPortMessage,
+  MAX_WORLD_MARKING_RENDER_ITEMS,
+  sanitizeWorldMarkingRenderItems,
   type WorldMarkingRenderItem,
 } from './render-bridge.ts';
 
@@ -212,5 +214,53 @@ describe('apps/web/world-markings/render-bridge', () => {
     expect(pass.batches).toEqual([]);
     ch.port1.close();
     ch.port2.close();
+  });
+
+  it('sanitizes boundary items, normalizes vectors, caps count, and blocks prototype-inherited port payloads', () => {
+    const ch = new MessageChannel();
+    try {
+      expect(
+        isWorldMarkingsPortMessage(
+          Object.create({ __arcwardWorldMarkingsPort: true, port: ch.port2 }),
+        ),
+      ).toBe(false);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+
+    const oversized: unknown[] = Array.from(
+      { length: MAX_WORLD_MARKING_RENDER_ITEMS + 10 },
+      (_, i) => ({
+        ...makeItem(`m-${i}`),
+        normal: [0, 3, 4] as const,
+        tangent: [5, 0, 0] as const,
+        radiusM: 99,
+        weathering: -5,
+      }),
+    );
+    oversized[1] = {
+      ...makeItem('bad-pos'),
+      pos: Object.create({ ts0: 0, s: 1, u: 0, h: 0 }),
+    };
+    oversized[2] = {
+      ...makeItem('bad-stamp'),
+      stampId: '__proto__',
+    };
+    oversized[3] = {
+      ...makeItem('zero-normal'),
+      normal: [0, 0, 0],
+    };
+
+    const clean = sanitizeWorldMarkingRenderItems(oversized);
+    expect(clean).toHaveLength(MAX_WORLD_MARKING_RENDER_ITEMS);
+    expect(clean[0]?.normal[1]).toBeCloseTo(0.6, 5);
+    expect(clean[0]?.normal[2]).toBeCloseTo(0.8, 5);
+    expect(clean[0]?.tangent[0]).toBeCloseTo(1, 5);
+    expect(clean[0]?.radiusM).toBe(2.5);
+    expect(clean[0]?.weathering).toBe(0);
+    expect(
+      clean.some((m) => m.id === 'bad-pos' || m.id === 'bad-stamp' || m.id === 'zero-normal'),
+    ).toBe(false);
   });
 });

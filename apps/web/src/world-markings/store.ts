@@ -8,6 +8,10 @@ export const WORLD_MARKINGS_IDB_VERSION = 1;
 export const WORLD_MARKINGS_IDB_STORE = 'rings';
 /** Coalescing delay between debounced private persistence writes, ms. */
 export const DEFAULT_MARKING_SAVE_DEBOUNCE_MS = 5_000;
+/** Hard UTF-8 byte cap before `JSON.parse` when loading a private World Markings snapshot. */
+export const MAX_MARKING_SNAPSHOT_BYTES = 262_144;
+
+const textEncoder = new TextEncoder();
 
 export type WorldMarkingStorageBackend = 'opfs' | 'idb' | 'memory';
 
@@ -408,6 +412,15 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
             activeBackend = !idbFailed ? 'idb' : 'memory';
           }
           if (text !== null) {
+            const queuedAfterOpfsRead = pending.get(ringKey) ?? inFlightSnapshots.get(ringKey);
+            if (queuedAfterOpfsRead !== undefined) return queuedAfterOpfsRead;
+            if (
+              text.length > MAX_MARKING_SNAPSHOT_BYTES ||
+              textEncoder.encode(text).byteLength > MAX_MARKING_SNAPSHOT_BYTES
+            ) {
+              reportRejected(ringKey, { reason: 'invalid-snapshot' }, opts.onRejected);
+              return null;
+            }
             let parsed: unknown;
             try {
               parsed = JSON.parse(text);
@@ -420,6 +433,8 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
               reportRejected(ringKey, { reason: 'invalid-snapshot' }, opts.onRejected);
               return null;
             }
+            const queuedAfterOpfsValidate = pending.get(ringKey) ?? inFlightSnapshots.get(ringKey);
+            if (queuedAfterOpfsValidate !== undefined) return queuedAfterOpfsValidate;
             memoryFallback.set(ringKey, valid);
             return valid;
           }
@@ -442,9 +457,14 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
             }
           });
           if (disposed) return null;
+          const queuedAfterIdbGet = pending.get(ringKey) ?? inFlightSnapshots.get(ringKey);
+          if (queuedAfterIdbGet !== undefined) return queuedAfterIdbGet;
           if (raw !== undefined) {
             const candidate =
-              typeof raw === 'object' && raw !== null && 'snapshot' in raw
+              typeof raw === 'object' &&
+              raw !== null &&
+              !Array.isArray(raw) &&
+              Object.hasOwn(raw, 'snapshot')
                 ? (raw as { snapshot: unknown }).snapshot
                 : raw;
             const valid = validateSnapshotForRing(candidate, ringKey, circumferenceM, halfWidthM);
@@ -452,6 +472,8 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
               reportRejected(ringKey, { reason: 'invalid-snapshot' }, opts.onRejected);
               return null;
             }
+            const queuedAfterIdbValidate = pending.get(ringKey) ?? inFlightSnapshots.get(ringKey);
+            if (queuedAfterIdbValidate !== undefined) return queuedAfterIdbValidate;
             memoryFallback.set(ringKey, valid);
             return valid;
           }

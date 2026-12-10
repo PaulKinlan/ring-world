@@ -487,13 +487,15 @@ export function attachWorldMarkings(
       renderSender.send(activeRingKey, []);
       return;
     }
-    const nearby = log.queryNearby(
-      activeSpec,
-      origin,
-      MARKINGS_RENDER_RANGE_M,
-      MARKINGS_MAX_VISIBLE_DECALS,
-      lastSimTimeS,
-    );
+    const nearby = log
+      .queryNearby(
+        activeSpec,
+        origin,
+        MARKINGS_RENDER_RANGE_M,
+        MARKINGS_MAX_VISIBLE_DECALS,
+        lastSimTimeS,
+      )
+      .filter((v) => !isMarkingsOnOptionBGlassBay(activeSpec, v.record.pos));
     renderSender.send(activeRingKey, nearby.map(toRenderItem));
   };
 
@@ -709,7 +711,14 @@ export function attachWorldMarkings(
   const onAction = (evt: Event): void => {
     if (stopped || !evt || typeof evt !== 'object') return;
     const detail = (evt as CustomEvent<WorldMarkingsActionDetail | undefined>).detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (
+      !detail ||
+      typeof detail !== 'object' ||
+      Array.isArray(detail) ||
+      !Object.hasOwn(detail, 'type')
+    ) {
+      return;
+    }
 
     if (detail.type === 'ready') {
       // Replay latest state when `@arcward/ui` finishes lazy mounting after flag boot (#959).
@@ -720,8 +729,10 @@ export function attachWorldMarkings(
     if (!activeSpec || !log) return;
 
     if (detail.type === 'stamp') {
-      const validStamp = isValidUiMarkingStampId(detail.stampId);
-      const validPigment = isValidUiMarkingPigmentId(detail.pigment);
+      const rawStampId = Object.hasOwn(detail, 'stampId') ? detail.stampId : undefined;
+      const rawPigment = Object.hasOwn(detail, 'pigment') ? detail.pigment : undefined;
+      const validStamp = isValidUiMarkingStampId(rawStampId);
+      const validPigment = isValidUiMarkingPigmentId(rawPigment);
       if (!validStamp || !validPigment) {
         const reason: MarkingRejectReason = validStamp ? 'invalid-pigment' : 'invalid-stamp';
         obs.count('markings.rejected', 1);
@@ -749,8 +760,10 @@ export function attachWorldMarkings(
         return;
       }
 
-      const radiusM = clampUiMarkingRadiusM(detail.radiusM);
-      const rollRad = (normalizeUiMarkingRollDeg(detail.rollDeg) * Math.PI) / 180;
+      const rawRadiusM = Object.hasOwn(detail, 'radiusM') ? detail.radiusM : Number.NaN;
+      const rawRollDeg = Object.hasOwn(detail, 'rollDeg') ? detail.rollDeg : 0;
+      const radiusM = clampUiMarkingRadiusM(rawRadiusM);
+      const rollRad = (normalizeUiMarkingRollDeg(rawRollDeg) * Math.PI) / 180;
       let sample: MarkingSurfaceSample;
       if (opts.sampleSurface) {
         sample = opts.sampleSurface(activeSpec, view, rollRad);
@@ -851,7 +864,9 @@ export function attachWorldMarkings(
         MARKING_AUTHOR_LOCAL,
       );
       ringDirty = true;
-      lastPlaceTick = tick;
+      if (Number.isFinite(tick)) {
+        lastPlaceTick = tick;
+      }
       obs.count('markings.place', 1);
       obs.event('markings.place', {
         stampId: marking.stampId,
