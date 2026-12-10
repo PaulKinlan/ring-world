@@ -32,6 +32,27 @@ export {
   rotatingFrameAccel,
 } from './physics.ts';
 export {
+  CRAFT_LANDING_AUTO_LEVEL_RATE_PER_S,
+  CRAFT_LANDING_FLARE_ALT_FLYCYCLE_M,
+  CRAFT_LANDING_FLARE_ALT_SHIP_M,
+  CRAFT_SHIP_FLARE_ENTRY_SINK_MPS,
+  CRAFT_SHIP_TOUCHDOWN_SINK_MPS,
+  CRAFT_SLIPSTREAM_VACUUM_RHO,
+  CRAFT_SOUND_SPEED_MIN_MPS,
+  CRAFT_SOUND_SPEED_SEA_LEVEL_MPS,
+  CRAFT_SUPERSONIC_MACH_FULL,
+  CRAFT_TRANSONIC_MACH_START,
+  type CraftLandingLevelSample,
+  type CraftSlipstreamRegime,
+  type CraftSlipstreamSample,
+  craftSpeedOfSoundMps,
+  createCraftLandingLevelSample,
+  createCraftSlipstreamSample,
+  evaluateCraftBoostRegenMultiplier,
+  evaluateCraftLandingAutoLevelInto,
+  evaluateCraftSlipstreamInto,
+} from './polish.ts';
+export {
   dismountCraft,
   getCraftReducedMotion,
   getCraftState,

@@ -1,5 +1,5 @@
 // ?flags=sky-trails (Refs #736):
-// Enables high-altitude orbital cargo contrails & Kzinti glider vapor arcs curving along
+// Enables high-altitude orbital cargo contrails & Sky-Glider vapor arcs curving along
 // the Arch behind a lazy import so bare `/` boots incur zero bundle/GPU cost (Alt+Shift+L).
 import { obs } from '@arcward/obs';
 import { defaultWorkers } from '../app.ts';
@@ -29,8 +29,7 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: SKY_TRAILS_FLAG,
   task: 'ui-craft',
-  turnsOn:
-    'Orbital cargo contrails & Kzinti glider vapor arcs curving along the Arch (Alt+Shift+L)',
+  turnsOn: 'Orbital cargo contrails & Sky-Glider vapor arcs curving along the Arch (Alt+Shift+L)',
   configure(opts) {
     const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
     const entry: PendingSkyTrailsBoot = {

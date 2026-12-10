@@ -44,6 +44,8 @@ export interface CraftRuntime {
   reducedMotion: boolean;
   /** Remaining smooth hover-settle damping window after mounting a craft, seconds. */
   summonSettleS: number;
+  /** Previous tick Mach number for rising-edge transonic boom detection. */
+  prevMach: number;
 }
 
 const runtimes = new WeakMap<World, CraftRuntime>();
@@ -100,6 +102,7 @@ export function getOrCreateCraftRuntime(world: World): CraftRuntime {
       prevBoostActive: false,
       reducedMotion: false,
       summonSettleS: 0,
+      prevMach: 0,
     };
     runtimes.set(world, rt);
   }
@@ -244,6 +247,7 @@ export function mountCraft(world: World, tier: MountedCraftTier): void {
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
   rt.summonSettleS = 0.65;
+  rt.prevMach = 0;
   rt.lastRing = ring;
   resetCraftAux(rt.state, params.hoverTargetM);
   dryWaterState(getWaterState(world));
@@ -307,6 +311,7 @@ export function dismountCraft(world: World): void {
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
   rt.summonSettleS = 0;
+  rt.prevMach = 0;
   resetCraftAux(rt.state);
   setCraftControllingView(world, false);
 
@@ -345,6 +350,7 @@ export function setCraftTier(world: World, tier: CraftTier): void {
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
   rt.hasLastEye = false;
+  rt.prevMach = 0;
   setCraftControllingView(world, false);
   if (prevTier !== tier) {
     rt.state.discontinuity = true;

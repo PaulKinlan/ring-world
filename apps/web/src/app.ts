@@ -28,10 +28,17 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
-import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
+import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { appendKeptQueryExtras } from './instant-class-switch/transform.ts';
 import { seedWorkerDetmath } from './integration/detmath-seed.ts';
+import {
+  buildPerfDeviceInfo,
+  formatPerfDeviceEventFields,
+  PERF_DEVICE_EVENT,
+  recordAppRenderReady,
+  recordAppRenderSize,
+} from './perf-profiler/device.ts';
 import {
   type BackingResolution,
   backingCanvasSize,
@@ -790,14 +797,29 @@ export function startApp(opts: AppOptions): App {
         [offscreen, ...genPorts, simRender.port2, renderObs],
       );
       render.send({ v: 1, type: 'setRing', spec });
+      const perfSizeSink: Sink = {
+        name: 'app-perf-device',
+        write(records) {
+          if (stopped || !Array.isArray(records)) return;
+          for (const rec of records) {
+            if (rec?.k === 'event' && rec.n === 'render.size') {
+              recordAppRenderSize(app, rec.d);
+            }
+          }
+        },
+      };
+      hub.addSink(perfSizeSink);
+      stops.push(() => hub.removeSink(perfSizeSink));
       render.on('firstFrame', () => {
         if (stopped) return;
         const ms = performance.now();
         obs.event('first-frame', { ms });
+        obs.event(PERF_DEVICE_EVENT, formatPerfDeviceEventFields(buildPerfDeviceInfo(app)));
         firstFrame.resolve(ms);
       });
       render.on('ready', (m) => {
         if (stopped) return;
+        recordAppRenderReady(app, m.adapter);
         hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
       });
       render.on('fatal', (m) => {
