@@ -187,6 +187,7 @@ function getRuntime(): FaunaPlaceKernelRuntime | null {
 }
 
 function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolean {
+  if (rt.lastCtx === ctx) return true;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||
@@ -219,7 +220,6 @@ function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolea
   ) {
     return false;
   }
-  if (rt.lastCtx === ctx) return true;
 
   // Clear cache marker before mutating shared linear-memory tables so a partial failure never
   // leaves stale tables attributed to a previous RingContext.
@@ -246,6 +246,179 @@ function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolea
   return true;
 }
 
+function writeNormSPoint(
+  rt: FaunaPlaceKernelRuntime,
+  pt: number,
+  ctx: RingContext,
+  ts0Base: number,
+  rawS: number,
+  normTs0Out: Float64Array,
+  normSOut: Float64Array,
+): void {
+  const tilesAround0 = ctx.tilesAround0;
+  let nTs0 = Number.isFinite(ts0Base) ? ts0Base : 0;
+  let nS = rawS;
+  if (!Number.isFinite(nS)) {
+    nS = 0;
+  } else if (nS < 0 || nS >= TILE_BASE_M) {
+    let carry = Math.floor(nS / TILE_BASE_M);
+    const carryM = carry * TILE_BASE_M;
+    if (Number.isFinite(carryM)) {
+      nS -= carryM;
+      if (nS >= TILE_BASE_M) {
+        nS = 0;
+        carry += 1;
+      } else if (nS < 0) {
+        nS = 0;
+      }
+    } else {
+      nS = floorMod(nS, TILE_BASE_M);
+    }
+    const sum = nTs0 + carry;
+    nTs0 = Number.isFinite(sum)
+      ? sum
+      : floorMod(nTs0, tilesAround0) + floorMod(carry, tilesAround0);
+  }
+  if (nTs0 < 0 || nTs0 >= tilesAround0) {
+    nTs0 = floorMod(nTs0, tilesAround0);
+  }
+  normTs0Out[pt] = nTs0;
+  normSOut[pt] = nS;
+
+  const tilePosS = nTs0 + nS * INV_TILE_BASE;
+  let sNorm = tilePosS * ctx.invTilesAround0;
+  if (sNorm >= 1) sNorm = 0;
+  rt.ptSNorm[pt] = sNorm;
+  rt.ptXB[pt] = sNorm * ctx.builderPeriodS;
+  let xL = tilePosS * INV_LOCAL_TILES;
+  if (xL >= ctx.localPeriodS) xL = 0;
+  rt.ptXL[pt] = xL;
+}
+
+/**
+ * Writes a single candidate center point (`ptIdx`) into Wasm buffers for Pass 1 of two-pass
+ * fauna batching, avoiding speculative slope-probe marshaling for sea/water/foundation sites.
+ */
+export function fillFaunaWasmCenter(
+  rt: FaunaPlaceKernelRuntime,
+  ptIdx: number,
+  ctx: RingContext,
+  ts0Base: number,
+  localS: number,
+  worldU: number,
+  normTs0Out: Float64Array,
+  normSOut: Float64Array,
+): void {
+  if (
+    !Number.isInteger(ptIdx) ||
+    ptIdx < 0 ||
+    ptIdx >= FAUNA_WASM_MAX_POINTS ||
+    normTs0Out.length <= ptIdx ||
+    normSOut.length <= ptIdx
+  ) {
+    throw new RangeError(`fillFaunaWasmCenter: ptIdx=${ptIdx} out of bounds`);
+  }
+  writeNormSPoint(rt, ptIdx, ctx, ts0Base, localS, normTs0Out, normSOut);
+  const uNorm = worldU * ctx.invHalfWidthM;
+  evalBuilderRowTerms(
+    ctx.builderSkew,
+    ctx.builderBandPhase,
+    ctx.builderBandAmp,
+    uNorm,
+    rowBuilderScratch,
+  );
+  rt.ptUNorm[ptIdx] = uNorm;
+  rt.ptYB[ptIdx] = rowBuilderScratch.yB;
+  rt.ptBands[ptIdx] = rowBuilderScratch.bands;
+  rt.ptRim[ptIdx] = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
+  rt.ptYL[ptIdx] = worldU * INV_LOCAL_CELL0;
+}
+
+/**
+ * Writes a dry-land candidate's `(+s, +u)` slope-probe pair into `(outIdx, outIdx + 1)`,
+ * reusing Pass 1's already-computed `u` terms (for `+s`) and `s` terms (for `+u`) from
+ * `centerPtIdx` without redundant `evalBuilderRowTerms` or `floorMod` work.
+ */
+export function fillFaunaWasmSlopePair(
+  rt: FaunaPlaceKernelRuntime,
+  centerPtIdx: number,
+  outIdx: number,
+  ctx: RingContext,
+  ts0Base: number,
+  localS: number,
+  worldU: number,
+  slopeProbeM: number,
+  normTs0Out: Float64Array,
+  normSOut: Float64Array,
+): void {
+  if (
+    !Number.isInteger(centerPtIdx) ||
+    centerPtIdx < 0 ||
+    centerPtIdx >= FAUNA_WASM_MAX_POINTS ||
+    !Number.isInteger(outIdx) ||
+    outIdx < 0 ||
+    outIdx + 1 >= FAUNA_WASM_MAX_POINTS ||
+    normTs0Out.length < outIdx + 2 ||
+    normSOut.length < outIdx + 2
+  ) {
+    throw new RangeError(
+      `fillFaunaWasmSlopePair: centerPtIdx=${centerPtIdx}, outIdx=${outIdx} out of bounds`,
+    );
+  }
+  // Probe 0: (localS + slopeProbeM, worldU) — reuses center U terms.
+  writeNormSPoint(rt, outIdx, ctx, ts0Base, localS + slopeProbeM, normTs0Out, normSOut);
+  rt.ptUNorm[outIdx] = rt.ptUNorm[centerPtIdx] as number;
+  rt.ptYB[outIdx] = rt.ptYB[centerPtIdx] as number;
+  rt.ptBands[outIdx] = rt.ptBands[centerPtIdx] as number;
+  rt.ptRim[outIdx] = rt.ptRim[centerPtIdx] as number;
+  rt.ptYL[outIdx] = rt.ptYL[centerPtIdx] as number;
+
+  // Probe 1: (localS, worldU + slopeProbeM) — reuses center S terms.
+  const outU = outIdx + 1;
+  normTs0Out[outU] = normTs0Out[centerPtIdx] as number;
+  normSOut[outU] = normSOut[centerPtIdx] as number;
+  rt.ptSNorm[outU] = rt.ptSNorm[centerPtIdx] as number;
+  rt.ptXB[outU] = rt.ptXB[centerPtIdx] as number;
+  rt.ptXL[outU] = rt.ptXL[centerPtIdx] as number;
+
+  const u2 = worldU + slopeProbeM;
+  const uNorm2 = u2 * ctx.invHalfWidthM;
+  evalBuilderRowTerms(
+    ctx.builderSkew,
+    ctx.builderBandPhase,
+    ctx.builderBandAmp,
+    uNorm2,
+    rowBuilderScratch,
+  );
+  rt.ptUNorm[outU] = uNorm2;
+  rt.ptYB[outU] = rowBuilderScratch.yB;
+  rt.ptBands[outU] = rowBuilderScratch.bands;
+  rt.ptRim[outU] = evalRimScale(uNorm2 < 0 ? -uNorm2 : uNorm2);
+  rt.ptYL[outU] = u2 * INV_LOCAL_CELL0;
+}
+
+/** Shifts `count` staged points from `[srcOffset .. srcOffset + count)` down to `[0 .. count)`. */
+export function compactFaunaWasmPoints(
+  rt: FaunaPlaceKernelRuntime,
+  srcOffset: number,
+  count: number,
+  normTs0Out: Float64Array,
+  normSOut: Float64Array,
+): void {
+  if (count <= 0 || srcOffset <= 0) return;
+  const end = srcOffset + count;
+  rt.ptSNorm.copyWithin(0, srcOffset, end);
+  rt.ptXB.copyWithin(0, srcOffset, end);
+  rt.ptXL.copyWithin(0, srcOffset, end);
+  rt.ptUNorm.copyWithin(0, srcOffset, end);
+  rt.ptYB.copyWithin(0, srcOffset, end);
+  rt.ptBands.copyWithin(0, srcOffset, end);
+  rt.ptRim.copyWithin(0, srcOffset, end);
+  rt.ptYL.copyWithin(0, srcOffset, end);
+  normTs0Out.copyWithin(0, srcOffset, end);
+  normSOut.copyWithin(0, srcOffset, end);
+}
+
 /**
  * Normalises raw `(ts0, s)` matching `terrain/layers.ts` and writes one candidate's base +
  * slope-probe triplet `(c, c+1, c+2)` directly into Wasm buffers without allocation.
@@ -270,95 +443,19 @@ export function fillFaunaWasmTriplet(
   ) {
     throw new RangeError(`fillFaunaWasmTriplet: basePtIdx=${basePtIdx} out of bounds`);
   }
-  const tilesAround0 = ctx.tilesAround0;
-  const invTilesAround0 = ctx.invTilesAround0;
-  const builderPeriodS = ctx.builderPeriodS;
-  const localPeriodS = ctx.localPeriodS;
-  const invHalfW = ctx.invHalfWidthM;
-  const builderSkew = ctx.builderSkew;
-  const builderBandPhase = ctx.builderBandPhase;
-  const builderBandAmp = ctx.builderBandAmp;
-
-  // Point 0: (localS, worldU)
-  // Point 1: (localS + slopeProbeM, worldU) -- shares U terms with Point 0!
-  // Point 2: (localS, worldU + slopeProbeM) -- shares S terms with Point 0!
-  for (let k = 0; k < 2; k++) {
-    const pt = basePtIdx + k;
-    let nTs0 = Number.isFinite(ts0Base) ? ts0Base : 0;
-    let nS = k === 0 ? localS : localS + slopeProbeM;
-    if (!Number.isFinite(nS)) {
-      nS = 0;
-    } else if (nS < 0 || nS >= TILE_BASE_M) {
-      let carry = Math.floor(nS / TILE_BASE_M);
-      const carryM = carry * TILE_BASE_M;
-      if (Number.isFinite(carryM)) {
-        nS -= carryM;
-        if (nS >= TILE_BASE_M) {
-          nS = 0;
-          carry += 1;
-        } else if (nS < 0) {
-          nS = 0;
-        }
-      } else {
-        nS = floorMod(nS, TILE_BASE_M);
-      }
-      const sum = nTs0 + carry;
-      nTs0 = Number.isFinite(sum)
-        ? sum
-        : floorMod(nTs0, tilesAround0) + floorMod(carry, tilesAround0);
-    }
-    if (nTs0 < 0 || nTs0 >= tilesAround0) {
-      nTs0 = floorMod(nTs0, tilesAround0);
-    }
-    normTs0Out[pt] = nTs0;
-    normSOut[pt] = nS;
-
-    const tilePosS = nTs0 + nS * INV_TILE_BASE;
-    let sNorm = tilePosS * invTilesAround0;
-    if (sNorm >= 1) sNorm = 0;
-    rt.ptSNorm[pt] = sNorm;
-    rt.ptXB[pt] = sNorm * builderPeriodS;
-    let xL = tilePosS * INV_LOCAL_TILES;
-    if (xL >= localPeriodS) xL = 0;
-    rt.ptXL[pt] = xL;
-  }
-
-  // Point 2 shares normalised S coordinates identically with Point 0.
-  const pt2 = basePtIdx + 2;
-  normTs0Out[pt2] = normTs0Out[basePtIdx] as number;
-  normSOut[pt2] = normSOut[basePtIdx] as number;
-  rt.ptSNorm[pt2] = rt.ptSNorm[basePtIdx] as number;
-  rt.ptXB[pt2] = rt.ptXB[basePtIdx] as number;
-  rt.ptXL[pt2] = rt.ptXL[basePtIdx] as number;
-
-  // Point 0 and Point 1 share worldU.
-  const uNorm0 = worldU * invHalfW;
-  evalBuilderRowTerms(builderSkew, builderBandPhase, builderBandAmp, uNorm0, rowBuilderScratch);
-  const yB0 = rowBuilderScratch.yB;
-  const bands0 = rowBuilderScratch.bands;
-  const rim0 = evalRimScale(uNorm0 < 0 ? -uNorm0 : uNorm0);
-  const yL0 = worldU * INV_LOCAL_CELL0;
-  rt.ptUNorm[basePtIdx] = uNorm0;
-  rt.ptYB[basePtIdx] = yB0;
-  rt.ptBands[basePtIdx] = bands0;
-  rt.ptRim[basePtIdx] = rim0;
-  rt.ptYL[basePtIdx] = yL0;
-
-  rt.ptUNorm[basePtIdx + 1] = uNorm0;
-  rt.ptYB[basePtIdx + 1] = yB0;
-  rt.ptBands[basePtIdx + 1] = bands0;
-  rt.ptRim[basePtIdx + 1] = rim0;
-  rt.ptYL[basePtIdx + 1] = yL0;
-
-  // Point 2: worldU + slopeProbeM.
-  const u2 = worldU + slopeProbeM;
-  const uNorm2 = u2 * invHalfW;
-  evalBuilderRowTerms(builderSkew, builderBandPhase, builderBandAmp, uNorm2, rowBuilderScratch);
-  rt.ptUNorm[pt2] = uNorm2;
-  rt.ptYB[pt2] = rowBuilderScratch.yB;
-  rt.ptBands[pt2] = rowBuilderScratch.bands;
-  rt.ptRim[pt2] = evalRimScale(uNorm2 < 0 ? -uNorm2 : uNorm2);
-  rt.ptYL[pt2] = u2 * INV_LOCAL_CELL0;
+  fillFaunaWasmCenter(rt, basePtIdx, ctx, ts0Base, localS, worldU, normTs0Out, normSOut);
+  fillFaunaWasmSlopePair(
+    rt,
+    basePtIdx,
+    basePtIdx + 1,
+    ctx,
+    ts0Base,
+    localS,
+    worldU,
+    slopeProbeM,
+    normTs0Out,
+    normSOut,
+  );
 }
 
 /** Acquires initialized fauna Wasm runtime synced to `ctx` (null when unavailable/disabled). */
