@@ -2,7 +2,13 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
-import { buildFlagHubUrl, sanitizeFlagList } from './url.ts';
+import {
+  buildFlagHubUrl,
+  MAX_FLAG_HUB_FLAGS,
+  MAX_FLAG_HUB_HASH_CHARS,
+  MAX_FLAG_HUB_TOKEN_CHARS,
+  sanitizeFlagList,
+} from './url.ts';
 
 function fakeApp(
   opts: { withSpec?: boolean; withCurrentView?: boolean; withLiveView?: boolean } = {},
@@ -186,5 +192,55 @@ describe('flag-hub/url (#1413, #1793)', () => {
         hash: 'top',
       }),
     ).toBe('/?q=low&flags=gear#top');
+  });
+
+  it('enforces v4 flag/token/hash caps, rejects protocol-relative pathnames, strips control chars & guards non-finite/prototype view fields', () => {
+    const oversizedTokens = [
+      'a'.repeat(MAX_FLAG_HUB_TOKEN_CHARS + 1),
+      ...Array.from({ length: MAX_FLAG_HUB_FLAGS + 25 }, (_, i) => `flag-${i}`),
+    ];
+    const bounded = sanitizeFlagList(oversizedTokens);
+    expect(bounded.length).toBe(MAX_FLAG_HUB_FLAGS);
+    expect(bounded.every((t) => t.length <= MAX_FLAG_HUB_TOKEN_CHARS)).toBe(true);
+
+    const openRedirectUrl = buildFlagHubUrl(null as unknown as App, ['gear'], {
+      pathname: '//evil.example/steal',
+      search: '?q=low',
+      hash: `#ok\r\n\u0007${'x'.repeat(MAX_FLAG_HUB_HASH_CHARS + 40)}`,
+    });
+    expect(openRedirectUrl.startsWith('/?')).toBe(true);
+    expect(openRedirectUrl).not.toContain('evil.example');
+    const hashPart = openRedirectUrl.slice(openRedirectUrl.indexOf('#'));
+    expect(hashPart.length).toBeLessThanOrEqual(MAX_FLAG_HUB_HASH_CHARS);
+    expect(hashPart.includes('\r') || hashPart.includes('\n') || hashPart.includes('\u0007')).toBe(
+      false,
+    );
+
+    const jsSchemeUrl = buildFlagHubUrl(null as unknown as App, ['fauna'], {
+      pathname: 'javascript:alert(1)',
+      search: '',
+      hash: '',
+    });
+    expect(jsSchemeUrl).toBe('/?flags=fauna');
+
+    // Non-finite view coordinates and prototype-inherited pos/look fall back safely to baseAddr without throwing.
+    const protoPos = Object.create({ ts0: 1, s: 10, u: 0, h: 10 });
+    const protoViewApp = {
+      spec: ringSpecFromName('amber-reach').spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: [] },
+      readCurrentView: () => ({
+        pos: protoPos,
+        look: [Number.NaN, 0],
+        timeS: Number.POSITIVE_INFINITY,
+      }),
+    } as unknown as App;
+    const safeUrl = buildFlagHubUrl(protoViewApp, ['gear'], {
+      pathname: '/r/amber-reach',
+      search: '?q=high',
+      hash: '',
+    });
+    expect(safeUrl).toContain('/r/amber-reach');
+    expect(safeUrl).toContain('flags=gear');
+    expect(safeUrl).not.toContain('NaN');
   });
 });

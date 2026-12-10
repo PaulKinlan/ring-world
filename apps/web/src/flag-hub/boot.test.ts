@@ -4,9 +4,19 @@ import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachFlagHub, isFlagHubCleanViewActive, shouldIgnoreFlagHubHotkey } from './boot.ts';
+import {
+  attachFlagHub,
+  isFlagHubCleanViewActive,
+  MAX_FLAG_HUB_CATALOG_ENTRIES,
+  shouldIgnoreFlagHubHotkey,
+} from './boot.ts';
 import { WEB_FLAG_HUB_CONTROLS, WEB_FLAG_HUB_ENTRIES, WEB_FLAG_HUB_PRESETS } from './presets.ts';
-import { FLAG_HUB_SEARCH_CSS } from './search.ts';
+import {
+  attachFlagHubSearchEnhancer,
+  FLAG_HUB_SEARCH_CSS,
+  filterFlagHubEntries,
+  MAX_FLAG_HUB_QUERY_CHARS,
+} from './search.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
   FLAG_HUB_EVENT,
@@ -474,5 +484,109 @@ describe('flag-hub/boot (#1413)', () => {
     expect(fcBlock).toContain('background: ButtonFace;');
     expect(fcBlock).toContain('color: ButtonText;');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('enforces v4 prototype-safe APPLY/catalog, throwing composedPath/copyText isolation, and search query bounds', async () => {
+    const env = makeStubEnv(false);
+    const { app } = makeFakeApp('amber-reach');
+    const navigated: string[] = [];
+
+    const protoEntry = Object.create({
+      name: 'proto-flag',
+      task: 't',
+      turnsOn: 'inherited',
+    });
+    const hugeCatalog = [
+      protoEntry,
+      ...Array.from({ length: MAX_FLAG_HUB_CATALOG_ENTRIES + 12 }, (_, i) => ({
+        name: `flag-${i}`,
+        task: `task\u0007-${i}`,
+        turnsOn: `desc\u001b-${i}`,
+      })),
+    ];
+
+    const ctrl = attachFlagHub(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      availableFlags: hugeCatalog,
+      navigate: (url) => navigated.push(url),
+    });
+
+    const initial = env.events.find((e) => e.type === FLAG_HUB_EVENT)?.detail as FlagHubDetail;
+    const avail = initial.availableFlags ?? [];
+    expect(avail.length).toBe(MAX_FLAG_HUB_CATALOG_ENTRIES);
+    expect(avail.some((f) => f.name === 'proto-flag')).toBe(false);
+    expect(avail[0]?.task).toBe('task-0');
+    expect(avail[0]?.turnsOn).toBe('desc-0');
+
+    // Prototype-inherited flags/keepHub on CustomEvent.detail must be ignored.
+    const protoDetail = Object.create({ flags: ['transit'], keepHub: false });
+    env.dispatchApply(protoDetail);
+    expect(navigated.length).toBe(0);
+
+    // Own flags + prototype-inherited keepHub=false defaults keepHub to true.
+    const ownFlagsProtoKeep = Object.assign(Object.create({ keepHub: false }), {
+      flags: ['transit'],
+    });
+    env.dispatchApply(ownFlagsProtoKeep);
+    expect(navigated.length).toBe(1);
+    expect(navigated[0]).toContain('flag-hub');
+
+    // Throwing composedPath() never crashes hotkey guard, and .aw-clean suppresses hotkey.
+    const throwingComposedKey = {
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: true,
+      code: 'KeyF',
+      target: null,
+      composedPath() {
+        throw new Error('composedPath boom');
+      },
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreFlagHubHotkey(throwingComposedKey, env.doc as unknown as Document)).toBe(
+      false,
+    );
+    const bareCleanDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel === '.aw-clean' ? {} : null),
+    } as unknown as Document;
+    expect(isFlagHubCleanViewActive(bareCleanDoc)).toBe(true);
+    expect(shouldIgnoreFlagHubHotkey(throwingComposedKey, bareCleanDoc)).toBe(true);
+
+    // filterFlagHubEntries tolerates non-array entries, null elements & non-string queries.
+    expect(filterFlagHubEntries(null as never, 'x')).toEqual([]);
+    expect(
+      filterFlagHubEntries(
+        [
+          null as never,
+          { id: 'fauna', label: 'Fauna', milestone: 'm3-living-ring', description: 'Life' },
+        ],
+        null as never,
+      ).length,
+    ).toBe(1);
+
+    // Rejecting & synchronously throwing copyText never produce unhandled rejections.
+    const throwingEnhancer = attachFlagHubSearchEnhancer(undefined, () => [], {
+      getShareUrl: () => 'https://arcward.app/?flags=flag-hub',
+      copyText: () => {
+        throw new Error('clipboard sync boom');
+      },
+    });
+    expect(await throwingEnhancer.copyFlagsUrl()).toBe(false);
+    throwingEnhancer.setQuery('q'.repeat(MAX_FLAG_HUB_QUERY_CHARS + 50));
+    expect(throwingEnhancer.query.length).toBe(MAX_FLAG_HUB_QUERY_CHARS);
+    throwingEnhancer.stop();
+
+    const rejectingEnhancer = attachFlagHubSearchEnhancer(undefined, () => [], {
+      getShareUrl: () => 'https://arcward.app/?flags=flag-hub',
+      copyText: () => Promise.reject(new Error('clipboard async boom')),
+    });
+    expect(await rejectingEnhancer.copyFlagsUrl()).toBe(false);
+    rejectingEnhancer.stop();
+
+    ctrl.stop();
   });
 });

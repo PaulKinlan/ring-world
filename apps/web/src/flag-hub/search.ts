@@ -4,6 +4,17 @@
 import type { FlagHubEntry } from '@arcward/ui';
 
 export const FLAG_HUB_SEARCH_STYLE_ID = 'aw-flag-hub-search-style';
+export const MAX_FLAG_HUB_QUERY_CHARS = 128;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += raw[i] ?? '';
+  }
+  return out;
+}
 
 const styleRefCounts = new WeakMap<Document, number>();
 
@@ -88,9 +99,11 @@ dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:focus-visible {
 }
 dialog.aw-flaghub-dialog .aw-flaghub-copy-status {
   flex: 1 0 100%;
+  min-width: 0;
   font-size: 0.78em;
   color: #bae6fd;
   min-height: 1.15em;
+  overflow-wrap: anywhere;
 }
 dialog.aw-flaghub-dialog .aw-flaghub-copy-status:empty {
   display: none;
@@ -115,6 +128,7 @@ dialog.aw-flaghub-dialog .aw-flaghub-group[data-search-hidden="true"] {
 }
 dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
   box-sizing: border-box;
+  min-width: 0;
   margin: 0.5rem 0;
   padding: 0.7rem 0.85rem;
   border-radius: 0.55em;
@@ -127,13 +141,21 @@ dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+dialog.aw-flaghub-dialog .aw-flaghub-search-empty > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 600px) {
   dialog.aw-flaghub-dialog {
     box-sizing: border-box;
     width: calc(100vw - 24px);
     max-width: calc(100vw - 24px);
+    max-height: max(220px, calc(100dvh - 32px));
     padding: 12px;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
   }
   dialog.aw-flaghub-dialog .aw-flaghub-search {
     padding: 8px;
@@ -223,11 +245,25 @@ export function filterFlagHubEntries(
   entries: readonly FlagHubEntry[],
   rawQuery: string,
 ): FlagHubEntry[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) return [...entries];
-  return entries.filter((entry) => {
-    const haystack =
-      `${entry.id} ${entry.label} ${entry.milestone} ${entry.description}`.toLowerCase();
+  if (!Array.isArray(entries)) return [];
+  const safeEntries: FlagHubEntry[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      safeEntries.push(entry);
+    }
+  }
+  const q =
+    typeof rawQuery === 'string'
+      ? stripControlChars(rawQuery).slice(0, MAX_FLAG_HUB_QUERY_CHARS).trim().toLowerCase()
+      : '';
+  if (!q) return safeEntries;
+  return safeEntries.filter((entry) => {
+    const id = typeof entry.id === 'string' ? entry.id : '';
+    const label = typeof entry.label === 'string' ? entry.label : '';
+    const milestone = typeof entry.milestone === 'string' ? entry.milestone : '';
+    const description = typeof entry.description === 'string' ? entry.description : '';
+    const haystack = `${id} ${label} ${milestone} ${description}`.toLowerCase();
     return haystack.includes(q);
   });
 }
@@ -329,6 +365,8 @@ export function attachFlagHubSearchEnhancer(
   getEntries: () => readonly FlagHubEntry[],
   opts: FlagHubSearchEnhancerOptions = {},
 ): FlagHubSearchEnhancer {
+  const safeOpts: FlagHubSearchEnhancerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   let stopped = false;
   let query = '';
   let releaseStyle: (() => void) | null = null;
@@ -343,12 +381,30 @@ export function attachFlagHubSearchEnhancer(
   let emptyClearBtn: HTMLButtonElement | null = null;
   let attachedDialog: Element | null = null;
 
+  const readActiveCount = (): number => {
+    if (typeof safeOpts.getActiveCount !== 'function') return 0;
+    try {
+      const raw = safeOpts.getActiveCount();
+      return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0;
+    } catch {
+      return 0;
+    }
+  };
+
   const applyFilterToDom = (): void => {
     if (!attachedDialog || typeof attachedDialog.querySelectorAll !== 'function') return;
-    const entries = getEntries();
+    let entries: readonly FlagHubEntry[] = [];
+    if (typeof getEntries === 'function') {
+      try {
+        const rawEntries = getEntries();
+        if (Array.isArray(rawEntries)) entries = rawEntries;
+      } catch {
+        entries = [];
+      }
+    }
     const matched = filterFlagHubEntries(entries, query);
     const matchedIds = new Set(matched.map((e) => e.id));
-    const trimmed = query.trim();
+    const trimmed = stripControlChars(query).slice(0, MAX_FLAG_HUB_QUERY_CHARS).trim();
 
     const chips = Array.from(
       attachedDialog.querySelectorAll<HTMLElement>('.aw-flaghub-chip[data-flaghub-flag]'),
@@ -381,8 +437,7 @@ export function attachFlagHubSearchEnhancer(
 
     const totalCount = chips.length > 0 ? chips.length : entries.length;
     const shownCount = chips.length > 0 ? visibleChipCount : matched.length;
-    const activeCount =
-      typeof opts.getActiveCount === 'function' ? Math.max(0, opts.getActiveCount()) : 0;
+    const activeCount = readActiveCount();
     if (countEl) {
       const activePrefix = `${activeCount} active · `;
       countEl.textContent = trimmed
@@ -401,7 +456,7 @@ export function attachFlagHubSearchEnhancer(
 
   const setQuery = (next: string): void => {
     if (stopped) return;
-    query = typeof next === 'string' ? next : '';
+    query = typeof next === 'string' ? next.slice(0, MAX_FLAG_HUB_QUERY_CHARS) : '';
     if (inputEl && inputEl.value !== query) {
       inputEl.value = query;
     }
@@ -410,7 +465,7 @@ export function attachFlagHubSearchEnhancer(
 
   const onInput = () => {
     if (!stopped && inputEl) {
-      query = inputEl.value;
+      query = inputEl.value.slice(0, MAX_FLAG_HUB_QUERY_CHARS);
       applyFilterToDom();
     }
   };
@@ -422,15 +477,27 @@ export function attachFlagHubSearchEnhancer(
 
   const copyFlagsUrl = async (): Promise<boolean> => {
     if (stopped) return false;
-    const url = typeof opts.getShareUrl === 'function' ? opts.getShareUrl() : '';
+    let url = '';
+    if (typeof safeOpts.getShareUrl === 'function') {
+      try {
+        const rawUrl = safeOpts.getShareUrl();
+        url = typeof rawUrl === 'string' ? rawUrl : '';
+      } catch {
+        url = '';
+      }
+    }
     if (!url) return false;
-    const ok =
-      typeof opts.copyText === 'function'
-        ? await Promise.resolve(opts.copyText(url))
-        : await defaultCopyText(url, opts.win, doc);
+    let ok = false;
+    try {
+      ok =
+        typeof safeOpts.copyText === 'function'
+          ? Boolean(await Promise.resolve(safeOpts.copyText(url)))
+          : await defaultCopyText(url, safeOpts.win, doc);
+    } catch {
+      ok = false;
+    }
     if (!stopped && copyStatusEl) {
-      const activeCount =
-        typeof opts.getActiveCount === 'function' ? Math.max(0, opts.getActiveCount()) : 0;
+      const activeCount = readActiveCount();
       copyStatusEl.textContent = ok
         ? `Copied flags URL (${activeCount} active).`
         : 'Clipboard unavailable — copy URL from address bar.';
