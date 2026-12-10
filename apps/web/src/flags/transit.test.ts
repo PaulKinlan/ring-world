@@ -41,7 +41,8 @@ describe('flags/transit (#1355)', () => {
 
     const cleanup = transitFlag.apply?.(fakeApp());
     expect(typeof cleanup).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../transit/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     cleanup?.();
     cleanup?.();
   });

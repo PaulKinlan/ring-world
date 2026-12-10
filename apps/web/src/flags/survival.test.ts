@@ -41,7 +41,8 @@ describe('flags/survival (#1379)', () => {
 
     const cleanup = survivalFlag.apply?.(fakeApp());
     expect(typeof cleanup).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../survival/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     cleanup?.();
     cleanup?.();
   });

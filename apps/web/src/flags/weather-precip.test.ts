@@ -48,7 +48,8 @@ describe('?flags=weather-precip (#1298, #1827)', () => {
 
     const settledStop = weatherPrecipFlag.apply?.(app);
     expect(typeof settledStop).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../weather/hud.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     settledStop?.();
     settledStop?.();
   });

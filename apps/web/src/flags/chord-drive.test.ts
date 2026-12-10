@@ -28,6 +28,7 @@ describe('flags/chord-drive (#331)', () => {
     expect(typeof stop).toBe('function');
     // Stop immediately before the dynamic import resolves — must not throw or leak timers.
     stop?.();
-    await new Promise((r) => setTimeout(r, 10));
+    await import('../chord-drive/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
   });
 });
