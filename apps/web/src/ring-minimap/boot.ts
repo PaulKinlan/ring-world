@@ -34,7 +34,7 @@ const COPY_STATUS_RESET_MS = 3200;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-const RING_MINIMAP_CSS = `
+export const RING_MINIMAP_CSS = `
 .aw-rm-root {
   position: fixed;
   top: 112px;
@@ -44,6 +44,7 @@ const RING_MINIMAP_CSS = `
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
+  box-sizing: border-box;
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
@@ -74,8 +75,10 @@ const RING_MINIMAP_CSS = `
   outline-offset: 2px;
 }
 .aw-rm-card {
+  box-sizing: border-box;
   width: 214px;
-  max-height: calc(100vh - 220px);
+  max-width: calc(100vw - 24px);
+  max-height: max(180px, calc(100vh - 280px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 10px;
@@ -89,18 +92,43 @@ const RING_MINIMAP_CSS = `
   align-items: center;
   gap: 6px;
 }
-:where(body:has(.aw-toast.aw-show)) .aw-rm-card,
+@media (max-width: 980px) {
+  .aw-rm-root {
+    top: 60px;
+    right: 12px;
+  }
+  :where(body:has(.aw-p-help:not([hidden]))) .aw-rm-root,
+  :where(body:has(.aw-oneill-pill:not([hidden]))) .aw-rm-root,
+  :where(body:has(.aw-first-light:not([hidden]))) .aw-rm-root {
+    top: 108px;
+  }
+  :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-rm-root {
+    top: 152px;
+  }
+  :where(body:has(.aw-p-options:not([hidden]))) .aw-rm-root {
+    top: 156px;
+  }
+  :where(body:has(.aw-p-tool-dock:not([hidden]))) .aw-rm-root {
+    top: 204px;
+  }
+}
+@media (max-width: 600px) {
+  .aw-rm-root {
+    left: 12px;
+    right: 12px;
+    max-width: calc(100vw - 24px);
+  }
+  .aw-rm-card {
+    width: 100%;
+    max-width: calc(100vw - 24px);
+  }
+}
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-rm-card {
-  max-height: calc(100vh - 240px);
+  max-height: max(180px, calc(100vh - 380px));
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-rm-card {
-  max-height: calc(100vh - 280px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-rm-card {
-  max-height: calc(100vh - 316px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-rm-card {
-  max-height: calc(100vh - 360px);
+:where(body:has(.aw-toast.aw-show)) .aw-rm-card,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-rm-card {
+  max-height: max(180px, calc(100vh - 448px));
 }
 .aw-rm-card[hidden] {
   display: none;
@@ -352,6 +380,7 @@ const RING_MINIMAP_CSS = `
 }
 html.aw-clean .aw-rm-root,
 body.aw-clean .aw-rm-root,
+.aw-ui.aw-clean .aw-rm-root,
 body:has(.aw-ui.aw-clean) .aw-rm-root,
 .aw-clean .aw-rm-root {
   display: none;
