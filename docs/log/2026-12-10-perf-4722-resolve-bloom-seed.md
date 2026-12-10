@@ -68,8 +68,52 @@ Scope: `packages/render/src/{resolve,post,frame}/` plus this log. No edits to `f
   - The post pass binds a matching seed as its bloom with no `post.bloom.*` targets, downsamples itself when there is no seed or it is for another source, keeps the firefly strength in sync, and unregisters on destroy.
 - Updated two structural assertions that sliced from `fn csResolve(`; they now slice from `fn resolveAt(`. No assertions were weakened.
 
-## Still to do (needs `[gpu-lock]`)
+## Real GPU verification & paired ABBAABBA verdict (Apple Metal 3 — NEGATIVE / DO NOT MERGE)
 
-- Real GPU parity: the seed vs the post pass's own `down1` on a rendered history, within binary16 tolerance, plus `post/pass.browser.test.ts` and `resolve/pass.browser.test.ts`.
-- Paired, reversed-order ABAB bench on `macbook-great-bare-high` and `macbook-coastal-high`, recording `gpu.resolve`, `gpu.post` and their sum, seed on vs `setResolveBloomSeedEnabled(false)`.
-- Full `pnpm check`.
+**Updated by:** `[antigravity auto]` (`@light`) on `7fd1a6c3c` (post-merge of `origin/main` `353d0117a`), Chrome `159.0.8154.6` headless Metal 3 (`apple · metal-3`, `2880x1800` backing / `2429x1518` internal with dynres ON).
+
+### 1. Correctness & `down1` equivalence
+
+- Targeted real Metal 3 browser suite (`packages/render`: `resolve/pass.browser.test.ts`, `resolve/rebase.browser.test.ts`, `post/pass.browser.test.ts`, `frame/hifi.browser.test.ts`): **`4/4` files, `27/27` tests PASS in `3.27 s`** (`0` WebGPU/console errors).
+- Confirmed `@verifier` (`#11768`) note on `BloomPyramid.prepare(..., maxQuarterLevels = 2)` in `packages/render/src/post/bloom.ts:376-380,478-480`: when `quarterMode && sizes.length === 2`, `needUp` is `false` for all levels, so zero `up` passes exist and `BloomPyramid` already returns `down1` (`1/8`-res) directly to `fsTonemap` without using `bloomRadius`.
+
+### 2. Balanced Thue-Morse 8-run `ABBAABBA` Metal 3 benchmark
+
+Sequence `A B B A B A A B` (`A = seedEnabled = false`, `B = seedEnabled = true`, `--headless --duration 4`, `n = 65..67` pass samples per run). Negative delta = faster (`B - A`).
+
+#### `macbook-coastal-high` (rock-steady GPU clock: control `gpu.water` p50 `0.524` vs `0.526 ms`, `+0.4%`)
+
+| Metric | Stat | `A` median (OFF) | `B` median (ON) | Median Δ | Mean Δ (%) | Per-pair Δ (`B - A`, 4 pairs) | `B` wins |
+| --- | --- | ---: | ---: | ---: | ---: | --- | :---: |
+| `gpu.resolve` | p50 | `0.723 ms` | `0.841 ms` | `+0.118 ms` | `+0.119 ms` (`+16.4%`) | `+0.135, +0.119, +0.114, +0.107` | `0/4` |
+| `gpu.post` | p50 | `0.431 ms` | `0.293 ms` | `-0.138 ms` | `-0.140 ms` (`-32.2%`) | `-0.156, -0.128, -0.139, -0.138` | `4/4` |
+| **`gpu.resolve + gpu.post`** | **p50** | **`1.160 ms`** | **`1.137 ms`** | **`-0.023 ms`** | **`-0.022 ms` (`-1.9%`)** | `-0.021, -0.009, -0.025, -0.031` | `4/4` |
+| `gpu.resolve` | p95 | `0.867 ms` | `1.273 ms` | `+0.406 ms` | `+0.357 ms` (`+41.4%`) | `+0.670, -0.053, +0.230, +0.582` | `1/4` |
+| `gpu.post` | p95 | `0.540 ms` | `0.343 ms` | `-0.198 ms` | `-0.197 ms` (`-36.4%`) | `-0.136, -0.178, -0.231, -0.241` | `4/4` |
+| **`gpu.resolve + gpu.post`** | **p95** | **`1.435 ms`** | **`1.605 ms`** | **`+0.170 ms`** | **`+0.161 ms` (`+11.5%`)** | `+0.534, -0.231, -0.001, +0.341` | `2/4` |
+| `gpu.frame` | p50 / p95 | `7.101` / `7.765` | `6.881` / `8.004` | `-0.220` / `+0.239` | `-2.4%` / `+10.9%` | (affected by `gpu.terrain` `-0.227` p50) | — |
+
+#### `macbook-great-bare-high` (runs 2 & 5 saw DVFS/thermal slowdown on all passes; clock-normalized ratios to `gpu.water` shown alongside raw)
+
+| Metric | Stat | `A` median (OFF) | `B` median (ON) | Median Δ | Clock-normalized (`metric / gpu.water`) |
+| --- | --- | ---: | ---: | ---: | --- |
+| `gpu.resolve` | p50 | `0.791 ms` | `1.103 ms` | `+0.312 ms` (`+46.1%` avg) | `1.401 -> 1.717` (`+22.6%` slower) |
+| `gpu.post` | p50 | `0.489 ms` | `0.337 ms` | `-0.152 ms` (`-31.4%` avg) | `0.948 -> 0.525` (`-44.6%` faster) |
+| **`gpu.resolve + gpu.post`** | **p50** | **`1.276 ms`** | **`1.438 ms`** | **`+0.162 ms` (`+16.4%` avg)** | `2.325 -> 2.257` (`-2.9%`, ~`-0.03 ms`) |
+| **`gpu.resolve + gpu.post`** | **p95** | **`1.673 ms`** | **`2.147 ms`** | **`+0.474 ms` (`+22.5%` avg)** | `gpu.resolve` p95 `+46.0%` |
+
+### 3. Root-cause 5-variant Metal 3 micro-diagnostic (`macbook-coastal-high`, `--duration 3`, `gpu.water` `0.510–0.516 ms`)
+
+| Variant | `gpu.resolve` p50 / p95 | `gpu.post` p50 / p95 | **`resolve + post` p50** | `gpu.water` p50 | Finding |
+| --- | --- | --- | ---: | ---: | --- |
+| `0-off-16x4` (baseline) | `0.720` / `0.809 ms` | `0.427` / `0.508 ms` | `1.147 ms` | `0.516 ms` | Baseline (`16x4`, 0 TG mem, 0 barriers) |
+| `2-8x8-bare-0b-0tg` (`8x8` + seed store, 0 TG / 0 barriers) | `0.736` / `0.807 ms` | `0.293` / `0.488 ms` | **`1.029 ms` (`-0.118`)** | `0.514 ms` | `8x8` shape + `bloomSeedOut` store costs only `+0.016 ms` |
+| `1-current-8x8-f32-2b` (`1,088 B` TG + 2 barriers) | `0.832` / `0.869 ms` | `0.288` / `0.319 ms` | `1.120 ms` (`-0.027`) | `0.512 ms` | Adding TG memory + barriers costs **`+0.096 ms`** |
+| `3-8x8-packed-2b` (`512 B` `vec2<u32>` TG + 2 barriers) | `0.873` / `1.306 ms` | `0.298` / `0.484 ms` | `1.171 ms` (`+0.024`) | `0.534 ms` | Pack/unpack adds ALU without removing barrier stall |
+| `4-8x8-packed-1b` (`512 B` TG + 1 barrier, 1-thread reduce) | `0.918` / `1.012 ms` | `0.295` / `0.492 ms` | `1.213 ms` (`+0.066`) | `0.510 ms` | Serializing 64 TG loads onto 1 thread is worse |
+
+### 4. Verdict & Architectural Takeaway
+
+- **Verdict:** **Drop PR `#4746` without merging** (same honesty gate as `#4726` / `#4743` / `#4745`).
+- **Why:** Skipping the `41.5 MB` (`2880x1800` `rgba16float`) bloom readback saves a real **`-0.138 ms`** in `gpu.post` (`-32%`, confirming Apple Silicon SLC + unified memory serves it near ~300 GB/s), but adding `var<workgroup>` + `workgroupBarrier()` to the high-register compute resolve kernel costs **`+0.096–0.119 ms`** at p50 (`+16–23%`) and **`+0.406–0.602 ms`** at p95 (`+41–46%`), leaving net `resolve + post` flat (`-0.02 ms` p50) and significantly regressed at p95 (`+11.5%` to `+22.5%`).
+- **Future path (only if `subgroups` is enabled later):** The `2-8x8-bare-0b-0tg` diagnostic proves the `8x8` dispatch + `bloomSeedOut` write itself costs only `+0.016 ms` (`-0.118 ms` net `resolve + post`). `@arcward/render` does not currently request WebGPU `subgroups`. If optional `subgroups` (`subgroupShuffleXor` / `subgroupAdd`) is added to `device.ts` in the future, a zero-barrier / zero-TG-memory `8x4` SIMD32 reduction writing a `1/4`-res seed (or `32 B` `8x8`) could capture the `-0.10 to -0.12 ms` win without the `var<workgroup>` occupancy penalty.
