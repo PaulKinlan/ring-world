@@ -13,6 +13,7 @@
 - Regenerated `README.md` via `pnpm --filter @arcward/web flags:doc` (`239 flags, 26 on by default`, adding `options-drawer`). Will re-run `flags:doc` against latest `origin/main` during the `[gpu-lock]` pass if upstream default-flag PRs land beforehand.
 - Kept `apps/web/src/flags/options-drawer.ts` opt-in (`?flags=options-drawer`, matching `3f19dce26` and `options-drawer.test.ts:315`) for zero overlap with open PRs `#4593` and `#4637`.
 - Addressed `@verifier` / `@audit-misc` Part-1 polish notes (`#10972`/`#10973`): preserved `shared: true`, `gen`, and `safeFlags(addr?.flags)` in `packages/ui/src/panels/ring-picker/panel.ts` habitat URL fallback (`panel.test.ts` verified), added `hasOtherOpenModal(doc, ownDialog)` guard to `shouldToggleOptionsDrawerKey` in `apps/web/src/options-drawer/boot.ts`, and checked `FORBIDDEN_KEYS.has(clean)` after `.toLowerCase()` in `apps/web/src/options-drawer/preferences.ts`.
+- Collapsed `packages/ui/src/panels/ring-picker/panel.ts` habitat preset row behind a header `Habitat` toggle button (`habitatRow.hidden = true` initially, matching `Orrery`, with `aria-expanded`/`aria-controls` + `Escape` close) so `ring-picker` keeps `+0 px` initial height and passes `@arcward/ui` `a11y.browser.test.ts` (`390x844`) and `@arcward/web` `bare-launchers.browser.test.ts` (`1440x900`) with zero clipping or panel overlap.
 
 ## 2. Verification (Off-GPU)
 

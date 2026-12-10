@@ -522,6 +522,14 @@ describe('ring-picker/panel (#1908)', () => {
       toast() {},
     } as unknown as PanelContext);
 
+    const habitatToggle = el.querySelector('[data-role="habitat-toggle"]');
+    const habitatRow = el.querySelector('[data-role="habitat-row"]');
+    expect(habitatToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(habitatRow?.hidden).toBe(true);
+    habitatToggle?.click();
+    expect(habitatToggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(habitatRow?.hidden).toBe(false);
+
     const openBtn = el.querySelector('[data-habitat="open"]');
     const closedBtn = el.querySelector('[data-habitat="closed-habitat"]');
     const bandedBtn = el.querySelector('[data-habitat="banded-habitat"]');

@@ -86,6 +86,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
   gap: 0.35em;
   margin-top: 0.35em;
 }
+.aw-p-ring-picker .aw-habitat-row[hidden] {
+  display: none;
+}
 .aw-p-ring-picker .aw-habitat-label {
   font-size: 0.85em;
   opacity: 0.85;
@@ -322,9 +325,25 @@ const panel: Panel = {
         btn.setAttribute('aria-pressed', id === selectedHabitat ? 'true' : 'false');
       }
     };
+    let habitatOpen = false;
+    const habitatRowId = uid('habitat');
+    const habitatBtn = h(
+      'button',
+      {
+        type: 'button',
+        'data-role': 'habitat-toggle',
+        'aria-expanded': 'false',
+        'aria-controls': habitatRowId,
+        style:
+          'padding:0.12em 0.5em;min-height:24px;flex:0 0 auto;text-transform:none;letter-spacing:normal;font-weight:500',
+        title: 'Switch open ring or closed cylinder habitat geometry',
+      },
+      'Habitat',
+    );
     const habitatRow = h(
       'div',
       {
+        id: habitatRowId,
         class: 'aw-habitat-row',
         role: 'group',
         'aria-label': 'Habitat geometry',
@@ -332,6 +351,7 @@ const panel: Panel = {
       },
       h('span', { class: 'aw-habitat-label' }, 'Habitat'),
     );
+    habitatRow.hidden = true;
     for (const choice of HABITAT_CHOICES) {
       const btn = h(
         'button',
@@ -673,8 +693,30 @@ const panel: Panel = {
         // ignore game input release failures
       }
     });
-    header.heading.append(orreryBtn);
+    header.heading.append(habitatBtn, orreryBtn);
     el.append(header.heading, body);
+
+    const syncHabitatOpen = () => {
+      habitatBtn.setAttribute('aria-expanded', habitatOpen ? 'true' : 'false');
+      habitatRow.hidden = !habitatOpen;
+    };
+    habitatBtn.addEventListener('click', () => {
+      if (destroyed) return;
+      habitatOpen = !habitatOpen;
+      if (habitatOpen) {
+        releaseControlsForOverlay(api, doc);
+        if (!header.isExpanded()) header.setExpanded(true);
+      }
+      syncHabitatOpen();
+    });
+    habitatRow.addEventListener('keydown', (e) => {
+      if (destroyed || !habitatOpen || isComposingKey(e) || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      habitatOpen = false;
+      syncHabitatOpen();
+      if (canFocus(habitatBtn)) habitatBtn.focus();
+    });
 
     const syncTourUi = () => {
       tourBtn.setAttribute('aria-expanded', tourOpen ? 'true' : 'false');
