@@ -78,6 +78,8 @@ export interface FaunaGuideBridge {
   readonly quietObserve: boolean;
   sync(forceEmit?: boolean): void;
   setOpenDialog(open: boolean): void;
+  setExternalStatus(message: string): void;
+  setSeasonalContext(label: string | null): void;
   resetForRing(): void;
   getDiscoveredIds(rk: RingKey): readonly number[];
   stop(): void;
@@ -93,7 +95,7 @@ export function shouldIgnoreFaunaGuideHotkey(
   doc: Document | null | undefined,
 ): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== FAUNA_GUIDE_TOGGLE_KEY) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
@@ -295,6 +297,7 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
   let quietObserve = false;
   let selectedSpeciesId: number | null = null;
   let statusMessage = '';
+  let seasonalContext: string | null = null;
 
   let cachedCatalog: FaunaCatalog | null = null;
   let cachedMeta: readonly CachedSpeciesMeta[] = [];
@@ -406,7 +409,8 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       saveSightings(storage, sightings);
     }
 
-    const sunPhaseLabel = sunPhaseFromDotUp(state.sunDotUp);
+    const baseSunPhase = sunPhaseFromDotUp(state.sunDotUp);
+    const sunPhaseLabel = seasonalContext ? `${baseSunPhase} · ${seasonalContext}` : baseSunPhase;
     const changed =
       forceEmit ||
       sightingsChanged ||
@@ -584,11 +588,24 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       pendingDialogState = openDialog;
       sync(true);
     },
+    setExternalStatus(message: string) {
+      const trimmed = typeof message === 'string' ? message.trim() : '';
+      if (statusMessage === trimmed) return;
+      statusMessage = trimmed;
+      sync(true);
+    },
+    setSeasonalContext(label: string | null) {
+      const next = typeof label === 'string' && label.trim().length > 0 ? label.trim() : null;
+      if (seasonalContext === next) return;
+      seasonalContext = next;
+      sync(true);
+    },
     resetForRing() {
       openDialog = false;
       pendingDialogState = false;
       selectedSpeciesId = null;
       statusMessage = '';
+      seasonalContext = null;
       cachedCatalog = null;
       lastEmittedRingKey = null;
       ticksSinceEmit = 0;
