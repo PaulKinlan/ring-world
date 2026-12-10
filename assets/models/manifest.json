@@ -183,6 +183,52 @@
       ]
     },
     {
+      "id": "craft/maglev-transit-car",
+      "kind": "craft",
+      "file": "craft/maglev-transit-car/maglev-transit-car.c8e1a442.glb",
+      "bytes": 442976,
+      "vertexCount": 15876,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15876,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 15876,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 27876,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -1.9119999408721924,
+          0,
+          -5.699999809265137
+        ],
+        "max": [
+          1.9119999408721924,
+          3.5999999046325684,
+          6.849999904632568
+        ],
+        "radius": 6.9613356590271
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "craft/orbital-jump-ship",
       "kind": "craft",
       "file": "craft/orbital-jump-ship/orbital-jump-ship.f8cbe93f.glb",
@@ -410,6 +456,52 @@
       ]
     },
     {
+      "id": "prop/shared-wayfinder-cairn",
+      "kind": "prop",
+      "file": "prop/shared-wayfinder-cairn/shared-wayfinder-cairn.01c2be82.glb",
+      "bytes": 145236,
+      "vertexCount": 5244,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 5244,
+          "maxDistanceM": 40
+        },
+        {
+          "firstIndex": 5244,
+          "indexCount": 3000,
+          "maxDistanceM": 120
+        },
+        {
+          "firstIndex": 8244,
+          "indexCount": 750,
+          "maxDistanceM": 300
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.8559508919715881,
+          0,
+          -0.8600000143051147
+        ],
+        "max": [
+          0.8559508919715881,
+          2.8499999046325684,
+          1.2400000095367432
+        ],
+        "radius": 2.8500027656555176
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "prop/shelter-hearth-beacon",
       "kind": "prop",
       "file": "prop/shelter-hearth-beacon/shelter-hearth-beacon.072816f6.glb",
@@ -536,6 +628,52 @@
           0.8833252191543579
         ],
         "radius": 3.7473361492156982
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "prop/survival-supply-cache",
+      "kind": "prop",
+      "file": "prop/survival-supply-cache/survival-supply-cache.14b75f96.glb",
+      "bytes": 164268,
+      "vertexCount": 5976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 5976,
+          "maxDistanceM": 40
+        },
+        {
+          "firstIndex": 5976,
+          "indexCount": 3000,
+          "maxDistanceM": 120
+        },
+        {
+          "firstIndex": 8976,
+          "indexCount": 750,
+          "maxDistanceM": 300
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.8140000104904175,
+          0,
+          -0.6019999980926514
+        ],
+        "max": [
+          0.8140000104904175,
+          1.1100000143051147,
+          0.6499999761581421
+        ],
+        "radius": 1.3739556074142456
       },
       "materials": [
         "primary",
@@ -1147,6 +1285,52 @@
       ]
     },
     {
+      "id": "ruin/obsidian-monolith-beacon",
+      "kind": "ruin",
+      "file": "ruin/obsidian-monolith-beacon/obsidian-monolith-beacon.35656d39.glb",
+      "bytes": 294752,
+      "vertexCount": 10452,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10452,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10452,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19452,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.739999771118164,
+          0,
+          -4.349999904632568
+        ],
+        "max": [
+          4.739999771118164,
+          13.399999618530273,
+          5.659999847412109
+        ],
+        "radius": 13.400012969970703
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/pagoda-belvedere",
       "kind": "ruin",
       "file": "ruin/pagoda-belvedere/pagoda-belvedere.3dcbe67e.glb",
@@ -1321,6 +1505,52 @@
           4.441895961761475
         ],
         "radius": 10.600040435791016
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/starwell-observation-spire",
+      "kind": "ruin",
+      "file": "ruin/starwell-observation-spire/starwell-observation-spire.f61243de.glb",
+      "bytes": 367760,
+      "vertexCount": 13260,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 13260,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 13260,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 22260,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.462573051452637,
+          0,
+          -4.462573051452637
+        ],
+        "max": [
+          4.462573051452637,
+          12.600000381469727,
+          6.064338207244873
+        ],
+        "radius": 12.600049018859863
       },
       "materials": [
         "primary",
@@ -1785,6 +2015,52 @@
           8.039999961853027
         ],
         "radius": 13.00007438659668
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/axial-docking-ring",
+      "kind": "station",
+      "file": "station/axial-docking-ring/axial-docking-ring.3985e285.glb",
+      "bytes": 520688,
+      "vertexCount": 18588,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18588,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18588,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33588,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.46999979019165,
+          0,
+          -3.880000114440918
+        ],
+        "max": [
+          6.46999979019165,
+          12.600000381469727,
+          5.53000020980835
+        ],
+        "radius": 12.645522117614746
       },
       "materials": [
         "primary",
@@ -2349,6 +2625,52 @@
       ]
     },
     {
+      "id": "station/mangrove-stilt-outpost",
+      "kind": "station",
+      "file": "station/mangrove-stilt-outpost/mangrove-stilt-outpost.c91189f4.glb",
+      "bytes": 510704,
+      "vertexCount": 18204,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18204,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18204,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33204,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.639999866485596,
+          0,
+          -4.96999979019165
+        ],
+        "max": [
+          5.639999866485596,
+          11.800000190734863,
+          7.840000152587891
+        ],
+        "radius": 11.812823295593262
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/mirror-heliostat",
       "kind": "station",
       "file": "station/mirror-heliostat/mirror-heliostat.6123d243.glb",
@@ -2429,6 +2751,52 @@
           2.680000066757202
         ],
         "radius": 12.826578140258789
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/oneill-mirror-array-pylon",
+      "kind": "station",
+      "file": "station/oneill-mirror-array-pylon/oneill-mirror-array-pylon.62648644.glb",
+      "bytes": 511016,
+      "vertexCount": 18216,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18216,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18216,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33216,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.900000095367432,
+          0,
+          -3.556936264038086
+        ],
+        "max": [
+          6.900000095367432,
+          14.800000190734863,
+          6.199999809265137
+        ],
+        "radius": 14.800015449523926
       },
       "materials": [
         "primary",
