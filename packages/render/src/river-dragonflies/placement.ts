@@ -10,8 +10,8 @@
 // night (`sunElevRad < 0.08`), airless (`<= 0.02`), wrecked, high altitude (`AGL > 38 m`), and
 // O'Neill Option B glass window strips (even `6` & odd `3` bands, `1.5%` margin checked at cell
 // center, dragonfly anchor & dart excursion).
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating sunlit wetland & riverbank iridescent dragonfly darters. */
@@ -60,6 +60,9 @@ export const RIVER_DRAGONFLIES_MIN_LUMINOSITY_SUN = 0.25;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const RIVER_DRAGONFLIES_FROZEN_TIME_S = 12.4;
 
+/** WCAG-calm HDR per-channel ceiling (`<= 0.55`). */
+export const RIVER_DRAGONFLIES_HDR_CAP = 0.55;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
@@ -100,6 +103,8 @@ export interface RiverDragonfliesPassStats {
   lastCacheHit: boolean;
   lastSkippedReason: RiverDragonfliesSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable signed bathymetry/terrain height sampler `(ring, absS, u) -> signedHeightM`. */
@@ -145,22 +150,63 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * Returns the number of O'Neill Option B alternating `(land + window)` strip pairs for `ring`:
+ * explicit `bands >= 2` (even or odd) via `windowBandPairCount`, or `3` for defaulted capped
+ * `oneill-banded-v1` cylinders with omitted/non-finite `bands`; `0` for Option A (`bands <= 1`)
+ * or open rings.
+ */
+export function riverDragonfliesOneillBandPairCount(ring: RingSpec): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const gen = (ring.generator ?? '').trim().toLowerCase();
+  if (gen === 'oneill-banded-v1' && (ring.bands === undefined || !Number.isFinite(ring.bands))) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  const f = floorMod(sNorm, 1);
+  return floorMod(f * pairs, 1) >= 0.5;
+}
+
+/**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
- * Handles both even (`bands: 6`) and odd (`bands: 3`) band counts cleanly via `windowBandPairCount`.
+ * a transparent O'Neill Option B glass window strip (`ends === 'caps'` with explicit `bands >= 2`
+ * or defaulted `oneill-banded-v1`).
  */
 export function isRiverDragonfliesInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  const pairs = windowBandPairCount(ring);
-  if (pairs <= 0) return false;
+  const pairs = riverDragonfliesOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(absSM)) return false;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
   const sNorm = floorMod(absSM, C) / C;
   const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isWindowStripPhase(sNorm, pairs) ||
+    isWindowStripPhase(floorMod(sNorm - margin, 1), pairs) ||
+    isWindowStripPhase(floorMod(sNorm + margin, 1), pairs)
   );
+}
+
+/**
+ * Zero-allocation multi-tile wrapper around `isRiverDragonfliesInOneillWindow` accepting any
+ * `RingPos`-like `{ ts0, s }` coordinate.
+ */
+export function isRiverDragonfliesPosInOneillWindow(
+  ring: RingSpec,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = riverDragonfliesOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
+  if (!Number.isFinite(rawAbsS)) return false;
+  return isRiverDragonfliesInOneillWindow(ring, rawAbsS);
 }
 
 /**
@@ -173,11 +219,13 @@ export function riverDragonfliesStaticSkipReason(
   if (!enabled) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
   const airDensity = ring.atmosphere?.density ?? 1;
-  if (airDensity <= RIVER_DRAGONFLIES_MIN_AIR_DENSITY) return 'airless';
-  const generatorId = ring.generator ?? '';
+  if (!Number.isFinite(airDensity) || airDensity <= RIVER_DRAGONFLIES_MIN_AIR_DENSITY) {
+    return 'airless';
+  }
+  const generatorId = (ring.generator ?? '').trim().toLowerCase();
   if (BARREN_BIOME_GENERATORS.has(generatorId)) return 'barren-biome';
   const lum = ring.star?.luminositySun ?? 1;
-  if (lum < RIVER_DRAGONFLIES_MIN_LUMINOSITY_SUN) return 'barren-biome';
+  if (!Number.isFinite(lum) || lum < RIVER_DRAGONFLIES_MIN_LUMINOSITY_SUN) return 'barren-biome';
   return 'none';
 }
 
@@ -300,25 +348,29 @@ export interface PackRiverDragonfliesResult {
 }
 
 function matchesRingCellCache(scratch: RiverDragonfliesScratch, ring: RingSpec): boolean {
+  const bandPairs = riverDragonfliesOneillBandPairCount(ring);
+  const normGen = (ring.generator ?? '').trim().toLowerCase();
   return (
     scratch.cacheSeed === ring.seed &&
     scratch.cacheCirc === ring.circumferenceM &&
     scratch.cacheWidth === ring.widthM &&
     scratch.cacheEnds === (ring.ends ?? '') &&
-    scratch.cacheBands === (ring.bands ?? 0) &&
-    scratch.cacheGen === (ring.generator ?? '') &&
+    scratch.cacheBands === bandPairs &&
+    scratch.cacheGen === normGen &&
     scratch.cacheCond === (ring.condition ?? '')
   );
 }
 
 function matchesRingGroundCache(scratch: RiverDragonfliesScratch, ring: RingSpec): boolean {
+  const bandPairs = riverDragonfliesOneillBandPairCount(ring);
+  const normGen = (ring.generator ?? '').trim().toLowerCase();
   return (
     scratch.cacheGroundSeed === ring.seed &&
     scratch.cacheGroundCirc === ring.circumferenceM &&
     scratch.cacheGroundWidth === ring.widthM &&
     scratch.cacheGroundEnds === (ring.ends ?? '') &&
-    scratch.cacheGroundBands === (ring.bands ?? 0) &&
-    scratch.cacheGroundGen === (ring.generator ?? '') &&
+    scratch.cacheGroundBands === bandPairs &&
+    scratch.cacheGroundGen === normGen &&
     scratch.cacheGroundCond === (ring.condition ?? '')
   );
 }
@@ -347,6 +399,9 @@ export function resolveRiverDragonfliesAglM(
   scratch: RiverDragonfliesScratch,
   heightSampler: RiverDragonfliesHeightSampler = defaultRiverDragonfliesHeightSampler,
 ): number {
+  if (!Number.isFinite(camAbsS) || !Number.isFinite(camU) || !Number.isFinite(camHM)) {
+    return Number.POSITIVE_INFINITY;
+  }
   const circumferenceM = ring.circumferenceM;
   let needsGroundProbe = !scratch.cacheCamGroundValid || !matchesRingGroundCache(scratch, ring);
   if (!needsGroundProbe && Number.isFinite(circumferenceM) && circumferenceM > 0) {
@@ -366,8 +421,8 @@ export function resolveRiverDragonfliesAglM(
     scratch.cacheGroundCirc = ring.circumferenceM;
     scratch.cacheGroundWidth = ring.widthM;
     scratch.cacheGroundEnds = ring.ends ?? '';
-    scratch.cacheGroundBands = ring.bands ?? 0;
-    scratch.cacheGroundGen = ring.generator ?? '';
+    scratch.cacheGroundBands = riverDragonfliesOneillBandPairCount(ring);
+    scratch.cacheGroundGen = (ring.generator ?? '').trim().toLowerCase();
     scratch.cacheGroundCond = ring.condition ?? '';
   }
   return camHM - scratch.cacheCamGroundH;
@@ -399,7 +454,12 @@ export function packRiverDragonfliesInto(
   }
 
   const circumferenceM = ring.circumferenceM;
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0
+  ) {
     return writePackResult(scratch, 0, false, 'no-riverbanks');
   }
 
@@ -416,12 +476,13 @@ export function packRiverDragonfliesInto(
     scratch.cacheCellU === camCellU;
 
   if (!cacheHit) {
+    const normGen = (ring.generator ?? '').trim().toLowerCase();
     scratch.cacheSeed = ring.seed;
     scratch.cacheCirc = ring.circumferenceM;
     scratch.cacheWidth = ring.widthM;
     scratch.cacheEnds = ring.ends ?? '';
-    scratch.cacheBands = ring.bands ?? 0;
-    scratch.cacheGen = ring.generator ?? '';
+    scratch.cacheBands = riverDragonfliesOneillBandPairCount(ring);
+    scratch.cacheGen = normGen;
     scratch.cacheCond = ring.condition ?? '';
     scratch.cacheCellS = camCellS;
     scratch.cacheCellU = camCellU;
@@ -433,8 +494,7 @@ export function packRiverDragonfliesInto(
     const seedBig = (BigInt.asUintN(64, ring.seed) * 0x5851f42d4c957f2dn) & MASK64;
     const probeStep = 12.0;
     const invTwoStep = 1 / (2 * probeStep);
-    const genId = ring.generator ?? 'ring-v1';
-    const isWetlandRich = WETLAND_RICH_GENERATORS.has(genId) || genId === '';
+    const isWetlandRich = WETLAND_RICH_GENERATORS.has(normGen) || normGen === '';
     const spawnThreshold = isWetlandRich ? 0.82 : 0.66;
     const maxPerCell = isWetlandRich ? 4 : 3;
 

@@ -3,8 +3,22 @@
 // Uses exact `cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x)` from `CYLINDER_MATH_WGSL`.
 // Pure algebraic 4-wing cross-glint silhouette + piecewise hover-and-dart kinematics +
 // metallic emerald-teal & cobalt-blue iridescent shimmer (zero exponential calls, zero
-// derivatives, all smoothstep(lo < hi), premultiplied alpha WCAG-calm HDR clamp <= 0.55,
-// exact 0-px reducedMotion freeze).
+// derivatives, Early-Z-preserving premultiplied alpha cutoff, all smoothstep(lo < hi),
+// premultiplied alpha hue-preserving WCAG-calm HDR clamp <= 0.55, exact 0-px reducedMotion freeze).
+
+const RD_HDR_CAP: f32 = 0.55;
+
+fn clampRiverDragonfliesHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(RD_HDR_CAP, clamp(capIn, 0.0, RD_HDR_CAP), capIn >= 0.0);
+  let safeRgb = vec3<f32>(
+    select(0.0, max(0.0, rgbIn.x), rgbIn.x >= 0.0),
+    select(0.0, max(0.0, rgbIn.y), rgbIn.y >= 0.0),
+    select(0.0, max(0.0, rgbIn.z), rgbIn.z >= 0.0),
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return min(safeRgb * scale, vec3<f32>(cap));
+}
 
 struct RiverDragonfliesParams {
   // x = simTimeS, y = sunVisible [0, 1], z = hdrCap (0.55), w = daylight [0, 1]
@@ -65,8 +79,15 @@ fn vsMain(
   let phase = inst.dirWing.w;
 
   let dartFreq = inst.style.x;
-  let paletteMix = inst.style.y;
-  let distFade = inst.style.z;
+  let paletteMix = clamp(inst.style.y, 0.0, 1.0);
+  let distFade = clamp(inst.style.z, 0.0, 1.0);
+
+  if (distFade <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.wingCoord = rdvec4(rdf16(0.0), rdf16(0.0), rdf16(0.0), rdf16(0.0));
+    out.lightInfo = rdvec4(rdf16(0.0), rdf16(0.0), rdf16(0.0), rdf16(0.0));
+    return out;
+  }
 
   let simT = params.anim.x;
   let pRad = phase * 6.2831853;
@@ -108,7 +129,8 @@ fn vsMain(
   let rawRight = cross(upWorld, toCam);
   let rightLen = max(1e-4, length(rawRight));
   let camRight = rawRight / rightLen;
-  let camUp = normalize(cross(toCam, camRight));
+  let rawUp = cross(toCam, camRight);
+  let camUp = rawUp / max(1e-4, length(rawUp));
 
   let dartTilt = (dartOut - dartBack - 0.5) * 0.42 + 0.16 * sin(pRad * 3.0);
   let cosR = cos(dartTilt);
@@ -128,9 +150,9 @@ fn vsMain(
   out.clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
 
   // Rapid high-frequency 4-wing iridescent shimmer glint
-  let wingShimmer = 0.5 + 0.5 * sin(simT * 26.0 + pRad * 11.0);
+  let wingShimmer = clamp(0.5 + 0.5 * sin(simT * 26.0 + pRad * 11.0), 0.0, 1.0);
   let sunD = params.sunDir.xyz;
-  let sunCatch = clamp(0.45 + 0.55 * dot(tiltUp, sunD), 0.0, 1.0) * params.anim.y;
+  let sunCatch = clamp(clamp(0.45 + 0.55 * dot(tiltUp, sunD), 0.0, 1.0) * params.anim.y, 0.0, 1.0);
 
   out.wingCoord = rdvec4(rdf16(corner.x), rdf16(corner.y), rdf16(wingShimmer), rdf16(paletteMix));
   out.lightInfo = rdvec4(rdf16(distFade), rdf16(sunCatch), rdf16(dartEnergy), rdf16(0.0));
@@ -153,7 +175,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let goldenFactor = params.sunDir.w;
 
   if (distFade <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let ax = abs(x);
@@ -185,7 +207,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let wingAlpha = wingMask * (0.44 + 0.36 * wingShimmer + 0.12 * sunCatch);
   let alpha = clamp(max(solidBody * 0.94, wingAlpha) * distFade * (0.78 + 0.18 * daylight), 0.0, 0.94);
   if (alpha <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Iridescent metallic emerald-teal <-> electric cobalt-blue body coloration
@@ -194,13 +216,14 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let metallicBody = mix(emeraldCol, cobaltCol, paletteMix) * (0.58 + 0.52 * sunCatch);
 
   // Translucent gossamer silver-cyan wing glint catching bright sun
+  let safeStarRgb = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let sunTint = mix(vec3<f32>(0.92, 0.98, 1.0), vec3<f32>(1.0, 0.88, 0.66), goldenFactor)
-    * params.starRgb.xyz;
+    * safeStarRgb;
   let wingCol = mix(vec3<f32>(0.55, 0.84, 0.94), sunTint, 0.45 + 0.45 * wingShimmer)
     * (0.65 + 0.45 * sunCatch + 0.18 * dartEnergy);
 
   let rawRgb = mix(wingCol, metallicBody, solidBody) * (0.45 + 0.55 * daylight);
-  let clampedRgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let clampedRgb = clampRiverDragonfliesHdr(rawRgb, hdrCap);
 
   // Premultiplied alpha output
   return vec4<f32>(clampedRgb * alpha, alpha);
