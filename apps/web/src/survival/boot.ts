@@ -1,7 +1,7 @@
 // Lazy-loaded `?flags=survival` M5 Survival & Inventory HUD bridge
 // (`docs/tasks/web-survival-flag.md`, `#1379`, `27-survival.md`).
 // Keeps Explore mode (`?flags=survival` off) at zero runtime cost and zero bundle overhead.
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import type { RingPos, RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -19,7 +19,6 @@ import {
   INVENTORY_ACTION_EVENT,
   INVENTORY_HUD_EVENT,
   INVENTORY_READY_EVENT,
-  type InventoryActionDetail,
   type InventoryHudDetail,
   type InventoryPack,
   type InventoryRecipeStatus,
@@ -28,7 +27,6 @@ import {
   SURVIVAL_ACTION_EVENT,
   SURVIVAL_HUD_EVENT,
   SURVIVAL_READY_EVENT,
-  type SurvivalActionDetail,
   type SurvivalHudDetail,
   type SurvivalState,
   type SurvivalStepInputs,
@@ -50,6 +48,7 @@ import {
   createSurvivalProgressState,
   deployShelterBeacon,
   evaluateSurvivalMilestones,
+  exceedsSurvivalStorageLimit,
   formatSurvivalHabitatLabel,
   isSurvivalOnOptionBWindow,
   loadSurvivalProgressState,
@@ -59,6 +58,7 @@ import {
   performFieldHarvest,
   repairTransitRelay,
   resolveSafeAbsS,
+  resolveSafeDeltaS,
   resolveSurvivalBiomeProfile,
   SURVIVAL_BUILDING_ENCLOSURE_EVENT,
   SURVIVAL_CRAFT_ENVELOPE_EVENT,
@@ -68,7 +68,6 @@ import {
   type SurvivalBuildingEnclosureState,
   type SurvivalCraftEnvelopeState,
   type SurvivalEcologySeasonState,
-  type SurvivalFieldActionDetail,
   type SurvivalFieldActionKind,
   type SurvivalFieldOutcome,
   type SurvivalProgressionSnapshot,
@@ -148,16 +147,12 @@ function safeRingKey(spec: RingSpec | undefined): string {
   }
 }
 
-function safeAbsS(pos: RingPos, circumferenceM: number): number {
-  const raw = absS(pos);
-  if (Number.isFinite(raw)) return raw;
-  const tiles = circumferenceM / TILE_BASE_M;
-  if (!(tiles > 0) || !Number.isFinite(tiles)) return 0;
-  const wrapped = floorMod(
-    floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, circumferenceM),
-    circumferenceM,
-  );
-  return Number.isFinite(wrapped) ? wrapped : 0;
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
 /** Guards `KeyB` against editable controls, modifiers, IME, open modals, and Clean View. */
@@ -210,10 +205,18 @@ function seedStarterInventory(pack: InventoryPack): void {
   grantPackItem(pack, 'resin-wood', 2, true);
 }
 
-function loadPackFromStorage(specKey: string, pack: InventoryPack): void {
+function loadPackFromStorage(
+  specKey: string,
+  pack: InventoryPack,
+  store: Pick<Storage, 'getItem'> | null | undefined,
+): void {
+  if (!specKey || !store) {
+    seedStarterInventory(pack);
+    return;
+  }
   try {
-    const raw = globalThis.localStorage?.getItem(`${STORAGE_PREFIX}${specKey}`);
-    if (!raw) {
+    const raw = store.getItem(`${STORAGE_PREFIX}${specKey}`);
+    if (typeof raw !== 'string' || !raw || exceedsSurvivalStorageLimit(raw)) {
       seedStarterInventory(pack);
       return;
     }
@@ -226,12 +229,14 @@ function loadPackFromStorage(specKey: string, pack: InventoryPack): void {
   }
 }
 
-function savePackToStorage(specKey: string, pack: Readonly<InventoryPack>): void {
+function savePackToStorage(
+  specKey: string,
+  pack: Readonly<InventoryPack>,
+  store: Pick<Storage, 'setItem'> | null | undefined,
+): void {
+  if (!specKey || !store) return;
   try {
-    globalThis.localStorage?.setItem(
-      `${STORAGE_PREFIX}${specKey}`,
-      JSON.stringify(exportInventorySnapshot(pack)),
-    );
+    store.setItem(`${STORAGE_PREFIX}${specKey}`, JSON.stringify(exportInventorySnapshot(pack)));
   } catch {
     // Ignore storage quota or private-mode restrictions cleanly.
   }
@@ -348,7 +353,7 @@ export function attachSurvivalBridge(
     survival.sheltered = true;
     survival.hazards.sheltered = true;
     pack = createInventoryPack();
-    if (spec) loadPackFromStorage(curKey, pack);
+    if (spec) loadPackFromStorage(curKey, pack, storage);
     progress = spec ? loadSurvivalProgressState(curKey, storage) : createSurvivalProgressState();
     const curView = app.readCurrentView?.();
     const latestCamp = progress.camps[progress.camps.length - 1];
@@ -580,14 +585,14 @@ export function attachSurvivalBridge(
       const dtS = lastClockS !== null ? Math.max(0, nowTimeS - lastClockS) : 0;
       lastClockS = nowTimeS;
 
-      const alongM = safeAbsS(pos, spec.circumferenceM);
+      const alongM = resolveSafeAbsS(pos, spec.circumferenceM);
       safeCall(() => {
         lightAtInto(spec, alongM, pos.u, nowTimeS, lightScratch);
       });
 
       let campSheltered = false;
       if (shelterPos) {
-        const ds = deltaPosS(pos, shelterPos, spec.circumferenceM);
+        const ds = resolveSafeDeltaS(pos, shelterPos, spec.circumferenceM);
         const du = pos.u - shelterPos.u;
         const shelterDist = Math.hypot(ds, du);
         campSheltered = Number.isFinite(shelterDist) && shelterDist <= SHELTER_RADIUS_M;
@@ -616,7 +621,7 @@ export function attachSurvivalBridge(
 
       let speedMps = 0;
       if (prevPos && dtS > 0.001) {
-        const moveDs = deltaPosS(pos, prevPos, spec.circumferenceM);
+        const moveDs = resolveSafeDeltaS(pos, prevPos, spec.circumferenceM);
         const moveDu = pos.u - prevPos.u;
         const distM = Math.hypot(moveDs, moveDu);
         if (Number.isFinite(distM)) {
@@ -679,9 +684,11 @@ export function attachSurvivalBridge(
 
   const onSurvivalAction = (ev: Event): void => {
     if (stopped || !active) return;
-    const detail = (ev as CustomEvent<SurvivalActionDetail>).detail;
-    if (!detail) return;
-    if (detail.action === 'drink') {
+    const rawDetail = (ev as CustomEvent<unknown>).detail;
+    if (!isPlainRecord(rawDetail)) return;
+    const action = ownProp(rawDetail, 'action');
+    if (typeof action !== 'string') return;
+    if (action === 'drink') {
       const flaskIdx = pack.slots.findIndex(
         (s) => s.itemId === 'freshwater-flask' || s.itemId === 'filter-canteen',
       );
@@ -691,7 +698,7 @@ export function attachSurvivalBridge(
       } else {
         applyConsumable(survival.sheltered ? 35 : 20, 0, 0);
       }
-    } else if (detail.action === 'eat') {
+    } else if (action === 'eat') {
       const foodIdx = pack.slots.findIndex(
         (s) =>
           s.itemId === 'trail-ration' || s.itemId === 'native-fruit' || s.itemId === 'moss-kelp',
@@ -702,7 +709,7 @@ export function attachSurvivalBridge(
       } else if (survival.sheltered) {
         applyConsumable(5, 30, 0);
       }
-    } else if (detail.action === 'rest-warm') {
+    } else if (action === 'rest-warm') {
       if (survival.sheltered) {
         const hasWarmHearth =
           liveBuildingEnclosure?.sheltered === true &&
@@ -726,7 +733,7 @@ export function attachSurvivalBridge(
         audioBridge?.triggerActionCue('shelter-warmth');
         if (curSpec) saveSurvivalProgressState(curKey, progress, storage);
       }
-    } else if (detail.action === 'respawn') {
+    } else if (action === 'respawn') {
       survival.hydration = DEFAULT_SURVIVAL_TUNING.respawnHydration;
       survival.nutrition = DEFAULT_SURVIVAL_TUNING.respawnNutrition;
       survival.warmth = DEFAULT_SURVIVAL_TUNING.respawnWarmth;
@@ -745,8 +752,10 @@ export function attachSurvivalBridge(
       survival.hazards.incapacitated = false;
       survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
       audioBridge?.triggerActionCue(survival.pressurized ? 'visor-seal' : 'stamina-recover');
+    } else {
+      return;
     }
-    if (curSpec) savePackToStorage(curKey, pack);
+    if (curSpec) savePackToStorage(curKey, pack, storage);
     emitHud();
   };
 
@@ -812,15 +821,17 @@ export function attachSurvivalBridge(
         survival.hazards.sheltered = true;
         audioBridge?.triggerActionCue('shelter-warmth');
       }
-    } else {
+    } else if (action === 'repair-relay') {
       outcome = repairTransitRelay(curSpec, pos, pack, progress, nowFn());
       if (outcome.ok) {
         audioBridge?.triggerActionCue('visor-seal');
       }
+    } else {
+      return { ok: false, action, message: 'Unknown survival field action.' };
     }
 
     lastNotice = outcome.message;
-    savePackToStorage(curKey, pack);
+    savePackToStorage(curKey, pack, storage);
     saveSurvivalProgressState(curKey, progress, storage);
     emitHud();
     return outcome;
@@ -828,54 +839,78 @@ export function attachSurvivalBridge(
 
   const onFieldAction = (ev: Event): void => {
     if (stopped || !active) return;
-    const detail = (ev as CustomEvent<SurvivalFieldActionDetail>).detail;
-    if (!detail || typeof detail.action !== 'string') return;
-    performFieldAction(detail.action, detail.label);
+    const rawDetail = (ev as CustomEvent<unknown>).detail;
+    if (!isPlainRecord(rawDetail)) return;
+    const action = ownProp(rawDetail, 'action');
+    if (
+      action !== 'forage' &&
+      action !== 'gather' &&
+      action !== 'salvage' &&
+      action !== 'deploy-beacon' &&
+      action !== 'repair-relay' &&
+      action !== 'light-torch'
+    ) {
+      return;
+    }
+    const rawLabel = ownProp(rawDetail, 'label');
+    performFieldAction(action, typeof rawLabel === 'string' ? rawLabel : undefined);
   };
 
   const onWeatherUpdate = (ev: Event): void => {
     if (stopped || !active) return;
-    const d = (ev as CustomEvent<Record<string, unknown>>).detail;
-    if (!d || typeof d !== 'object') return;
+    const d = (ev as CustomEvent<unknown>).detail;
+    if (!isPlainRecord(d)) return;
+    const rawRain = ownProp(d, 'rain');
+    const rawPrecip = ownProp(d, 'precip');
+    const rawSnow = ownProp(d, 'snow');
+    const rawWind = ownProp(d, 'windMps');
     const rain =
-      typeof d.rain === 'number' && Number.isFinite(d.rain)
-        ? Math.max(0, Math.min(1, d.rain))
-        : typeof d.precip === 'number' && Number.isFinite(d.precip)
-          ? Math.max(0, Math.min(1, d.precip))
+      typeof rawRain === 'number' && Number.isFinite(rawRain)
+        ? Math.max(0, Math.min(1, rawRain))
+        : typeof rawPrecip === 'number' && Number.isFinite(rawPrecip)
+          ? Math.max(0, Math.min(1, rawPrecip))
           : null;
     const snow =
-      typeof d.snow === 'number' && Number.isFinite(d.snow) ? Math.max(0, Math.min(1, d.snow)) : 0;
+      typeof rawSnow === 'number' && Number.isFinite(rawSnow)
+        ? Math.max(0, Math.min(1, rawSnow))
+        : 0;
     if (rain !== null) {
       liveWeatherPrecipCooling = Math.max(0, Math.min(1, rain * 0.7 + snow));
     }
-    if (typeof d.windMps === 'number' && Number.isFinite(d.windMps)) {
-      liveWeatherWindMps = Math.max(0, Math.min(60, d.windMps));
+    if (typeof rawWind === 'number' && Number.isFinite(rawWind)) {
+      liveWeatherWindMps = Math.max(0, Math.min(60, rawWind));
     }
   };
 
   const onInventoryAction = (ev: Event): void => {
     if (stopped || !active) return;
-    const detail = (ev as CustomEvent<InventoryActionDetail>).detail;
-    if (!detail) return;
-    if (detail.action === 'craft' && detail.recipeId) {
-      const res = craftPackRecipe(pack, detail.recipeId, survival.sheltered, true);
+    const rawDetail = (ev as CustomEvent<unknown>).detail;
+    if (!isPlainRecord(rawDetail)) return;
+    const action = ownProp(rawDetail, 'action');
+    const recipeId = ownProp(rawDetail, 'recipeId');
+    const slotIndex = ownProp(rawDetail, 'slotIndex');
+    const quantity = ownProp(rawDetail, 'quantity');
+    if (action === 'craft' && typeof recipeId === 'string' && recipeId) {
+      const res = craftPackRecipe(pack, recipeId, survival.sheltered, true);
       lastNotice = res.crafted
-        ? `Crafted ${res.outputCount ?? 1}× ${res.outputItemId ?? detail.recipeId}.`
+        ? `Crafted ${res.outputCount ?? 1}× ${res.outputItemId ?? recipeId}.`
         : res.reason === 'requires-shelter'
           ? 'Return to a Shelter Beacon camp to craft shelter recipes.'
           : 'Missing ingredients or pack space to craft recipe.';
-    } else if (detail.action === 'consume' && typeof detail.slotIndex === 'number') {
-      const res = consumePackItem(pack, detail.slotIndex, true);
+    } else if (action === 'consume' && typeof slotIndex === 'number') {
+      const res = consumePackItem(pack, slotIndex, true);
       if (res.consumed) applyConsumable(res.hydrationGain, res.nutritionGain, res.warmthGain);
-    } else if (detail.action === 'drop-slot' && typeof detail.slotIndex === 'number') {
-      dropPackSlot(pack, detail.slotIndex, detail.quantity ?? 1);
-    } else if (detail.action === 'clear-overflow') {
+    } else if (action === 'drop-slot' && typeof slotIndex === 'number') {
+      dropPackSlot(pack, slotIndex, typeof quantity === 'number' ? quantity : 1);
+    } else if (action === 'clear-overflow') {
       let steps = 0;
       while (pack.weightKg > pack.maxWeightKg && pack.slots.length > 0 && steps++ < 4096) {
         if (!dropPackSlot(pack, pack.slots.length - 1, 1)) break;
       }
+    } else {
+      return;
     }
-    if (curSpec) savePackToStorage(curKey, pack);
+    if (curSpec) savePackToStorage(curKey, pack, storage);
     emitHud();
   };
 
@@ -903,7 +938,7 @@ export function attachSurvivalBridge(
     const view = app.readCurrentView?.();
     const pos = view && isFinitePos(view.pos) ? view.pos : prevPos;
     if (!pos) return false;
-    const ds = deltaPosS(pos, shelterPos, curSpec.circumferenceM);
+    const ds = resolveSafeDeltaS(pos, shelterPos, curSpec.circumferenceM);
     const du = pos.u - shelterPos.u;
     const dist = Math.hypot(ds, du);
     return Number.isFinite(dist) && dist <= SHELTER_RADIUS_M;
@@ -984,9 +1019,11 @@ export function attachSurvivalBridge(
     }
   ).sim;
   const offSim = simChannel?.on?.((msg) => {
-    if (stopped || !active || !msg || typeof msg !== 'object') return;
-    if (msg.type === 'craft' && msg.telemetry && typeof msg.telemetry === 'object') {
-      const nextPress = msg.telemetry.mounted === true && msg.telemetry.tier === 'ship';
+    if (stopped || !active || !isPlainRecord(msg)) return;
+    const telemetry = ownProp(msg, 'telemetry');
+    if (ownProp(msg, 'type') === 'craft' && isPlainRecord(telemetry)) {
+      const nextPress =
+        ownProp(telemetry, 'mounted') === true && ownProp(telemetry, 'tier') === 'ship';
       if (nextPress !== craftPressurized) {
         craftPressurized = nextPress;
         const effectivePress = craftPressurized || liveCraftEnvelope?.shielded === true;
@@ -1009,7 +1046,7 @@ export function attachSurvivalBridge(
   const unsubRing = app.onRingChange?.((next) => {
     if (stopped || !next || typeof next !== 'object') return;
     if (curSpec) {
-      savePackToStorage(curKey, pack);
+      savePackToStorage(curKey, pack, storage);
       saveSurvivalProgressState(curKey, progress, storage);
     }
     resetForRing(next.spec);
@@ -1094,7 +1131,7 @@ export function attachSurvivalBridge(
       }
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
       if (curSpec) {
-        savePackToStorage(curKey, pack);
+        savePackToStorage(curKey, pack, storage);
         saveSurvivalProgressState(curKey, progress, storage);
       }
       emitHud();

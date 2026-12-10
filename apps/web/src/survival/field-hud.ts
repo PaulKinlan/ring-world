@@ -34,6 +34,8 @@ export const SURVIVAL_FIELD_HUD_CSS = `
   cursor: pointer;
   min-height: 32px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .aw-sf-trigger:hover {
   background: rgba(20, 32, 48, 0.98);
@@ -157,6 +159,7 @@ dialog.aw-sf-dialog::backdrop {
   color: #cbd5e1;
   margin: 0 0 10px 0;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 .aw-sf-section {
   margin-top: 12px;
@@ -236,14 +239,20 @@ dialog.aw-sf-dialog::backdrop {
   border: 1px solid rgba(148, 163, 184, 0.28);
   background: #111b2b;
   font-size: 12px;
+  min-width: 0;
+}
+.aw-sf-row > div {
+  min-width: 0;
 }
 .aw-sf-row-label {
   font-weight: 600;
   color: #f8fafc;
+  overflow-wrap: anywhere;
 }
 .aw-sf-row-detail {
   color: #cbd5e1;
   font-size: 11px;
+  overflow-wrap: anywhere;
 }
 .aw-sf-craft-btn {
   appearance: none;
@@ -290,6 +299,15 @@ dialog.aw-sf-dialog::backdrop {
   min-height: 18px;
   font-size: 12px;
   color: #fde68a;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .aw-sf-trigger,
+  .aw-sf-btn,
+  .aw-sf-btn-primary,
+  .aw-sf-craft-btn {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-sf-trigger,

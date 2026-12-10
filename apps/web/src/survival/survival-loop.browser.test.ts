@@ -249,18 +249,36 @@ describe('survival M5 Field Craft & Progression HUD (browser)', () => {
     expect(liveEnvBadge?.textContent).not.toContain('Cabin Shield');
     expect(liveEnvBadge?.textContent).toContain('Winter Refuge -8°C');
 
-    // Mobile 390×844 viewport: trigger + open dialog stay strictly on-screen (0 px horizontal/vertical overflow)
+    // Mobile 390×844 viewport: trigger + open dialog stay strictly on-screen (0 px horizontal/vertical overflow),
+    // action/craft buttons meet >= 36 px mobile tap target height, and active captions + toast yield dialog height cleanly.
     await page.viewport(390, 844);
+    const capWrap = document.createElement('div');
+    capWrap.className = 'aw-p-audio-captions';
+    const capPill = document.createElement('div');
+    capPill.className = 'aw-cap-pill';
+    capWrap.appendChild(capPill);
+    const toastEl = document.createElement('div');
+    toastEl.className = 'aw-toast aw-show';
+    document.body.append(capWrap, toastEl);
     if (trigger && dialog) {
       const tr390 = trigger.getBoundingClientRect();
       const dlg390 = dialog.getBoundingClientRect();
       expect(tr390.left).toBeGreaterThanOrEqual(0);
       expect(tr390.right).toBeLessThanOrEqual(390.5);
+      expect(tr390.height).toBeGreaterThanOrEqual(36);
       expect(dlg390.left).toBeGreaterThanOrEqual(0);
       expect(dlg390.right).toBeLessThanOrEqual(390.5);
       expect(dlg390.top).toBeGreaterThanOrEqual(0);
       expect(dlg390.bottom).toBeLessThanOrEqual(844.5);
+      expect(dlg390.height).toBeLessThanOrEqual(844 - 248 + 2);
+      expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
+      const mobileCraftBtn = dialog.querySelector<HTMLButtonElement>('.aw-sf-craft-btn');
+      if (mobileCraftBtn) {
+        expect(mobileCraftBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(36);
+      }
     }
+    capWrap.remove();
+    toastEl.remove();
     await page.viewport(1440, 900);
 
     // Clean View hides both trigger and open dialog cleanly (all 4 selectors)
