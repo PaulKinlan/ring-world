@@ -246,7 +246,16 @@ body:has(.aw-ui.aw-clean) .aw-st-root,
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
+  box-sizing: border-box;
   max-width: calc(100vw - 24px);
+}
+@media (min-width: 981px) and (max-width: 1760px) {
+  .aw-st-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: 18px;
+    max-width: max(320px, calc(100vw - 728px));
+  }
 }
 @media (max-width: 980px) {
   .aw-st-bar {
