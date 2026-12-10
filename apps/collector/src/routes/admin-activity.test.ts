@@ -7,8 +7,11 @@ import type { Env } from '../env.ts';
 import { handleAdmin } from './admin.ts';
 import {
   type AdminActivityResponse,
+  buildActivityAgentCliJoinCommand,
   buildActivityVisitUrl,
+  buildAdminMilestoneBreakdown,
   classifyActivityHabitat,
+  classifyAdminActivityMilestone,
   extractAgentProvider,
   handleAdminActivity,
   isValidAdminRingKey,
@@ -633,5 +636,117 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       makeEnv(db),
     );
     expect(resColon.status).toBe(400);
+  });
+
+  it('computes M3/M4/M5/M6 milestoneBreakdown and strict AI Agent CLI Join commands (rejecting .. & :)', async () => {
+    expect(
+      buildActivityAgentCliJoinCommand(
+        {
+          ringKey: 'island-three-banded',
+          generator: 'oneill-banded-v1',
+          habitatType: 'oneill-option-b',
+        },
+        'https://preview.arcward.app/',
+      ),
+    ).toBe(
+      'node tools/mcp-explorer/src/cli.ts explore --url https://preview.arcward.app/mcp --ring island-three-banded --agent explorer --steps 6 --leave-beacon --generator oneill-banded-v1 --ends caps --bands 6 --avoid-windows',
+    );
+    expect(buildActivityAgentCliJoinCommand({ ringKey: '../evil' })).toBeNull();
+    expect(buildActivityAgentCliJoinCommand({ ringKey: 'ring..escape' })).toBeNull();
+    expect(buildActivityAgentCliJoinCommand({ ringKey: 'ring:colon' })).toBeNull();
+    expect(buildActivityAgentCliJoinCommand({ ringKey: 'amber; rm -rf /' })).toBeNull();
+
+    expect(
+      classifyAdminActivityMilestone({
+        kind: 'fauna',
+        action: 'call',
+        summary: 'fauna ecology sky-heron migration',
+      }),
+    ).toBe('m3-living-world');
+    expect(
+      classifyAdminActivityMilestone({
+        kind: 'transit',
+        action: 'repair',
+        summary: 'transit relay online',
+      }),
+    ).toBe('m4-shared-transit');
+    expect(
+      classifyAdminActivityMilestone({
+        kind: 'build',
+        action: 'place',
+        summary: 'build place (hearth)',
+      }),
+    ).toBe('m5-survival-building');
+    expect(
+      classifyAdminActivityMilestone({
+        kind: 'orbital',
+        action: 'launch',
+        summary: 'system-space orbital launch via mcp',
+      }),
+    ).toBe('m6-orbital-mcp');
+
+    const { db, raw } = makeSqliteD1();
+    const now = 1_765_000_000_000;
+    seedActivity(raw, now);
+    raw
+      .prepare(
+        `INSERT INTO world_ops
+           (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'amber-hollow',
+        0,
+        0,
+        'fauna',
+        'call',
+        'f-1',
+        'op-f1',
+        'explorer:paul',
+        'human',
+        70,
+        now - 300,
+        0,
+        '{}',
+      );
+    raw
+      .prepare(
+        `INSERT INTO world_ops
+           (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'island-three-banded',
+        1,
+        0,
+        'orbital',
+        'launch',
+        'o-1',
+        'op-o1',
+        'agent:gemini:pilot-1',
+        'agent',
+        80,
+        now - 100,
+        0,
+        '{}',
+      );
+
+    const res = await handleAdminActivity(
+      new Request('https://arcward.app/admin/api/activity'),
+      makeEnv(db),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as AdminActivityResponse;
+    expect(body.milestoneBreakdown.map((m) => m.milestone)).toEqual([
+      'm3-living-world',
+      'm4-shared-transit',
+      'm5-survival-building',
+      'm6-orbital-mcp',
+    ]);
+    expect(buildAdminMilestoneBreakdown(body.entries)).toEqual(body.milestoneBreakdown);
+    const islandRow = body.activeWorlds.find((w) => w.ringKey === 'island-three-banded');
+    expect(islandRow?.agentCliJoinCommand).toBe(
+      'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring island-three-banded --agent explorer --steps 6 --leave-beacon --generator oneill-banded-v1 --ends caps --bands 6 --avoid-windows',
+    );
   });
 });

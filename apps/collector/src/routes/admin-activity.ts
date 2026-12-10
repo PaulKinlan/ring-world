@@ -20,6 +20,11 @@ export type AdminActivityAuthorFilter = 'all' | 'agent' | 'human';
 export type AdminActivityAuthorType = 'agent' | 'human';
 export type AdminActivitySource = 'shared_edit' | 'world_op';
 export type AdminActivityHabitatType = 'open' | 'oneill-option-a' | 'oneill-option-b';
+export type AdminActivityMilestoneId =
+  | 'm3-living-world'
+  | 'm4-shared-transit'
+  | 'm5-survival-building'
+  | 'm6-orbital-mcp';
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -27,6 +32,28 @@ const MAX_ACTIVE_WORLDS = 25;
 const MAX_TOP_AGENTS = 10;
 const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VALID_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const VALID_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i;
+
+export const ADMIN_ACTIVITY_MILESTONE_LABELS: Readonly<Record<AdminActivityMilestoneId, string>> = {
+  'm3-living-world': 'M3 Living World',
+  'm4-shared-transit': 'M4 Shared Worlds & Transit',
+  'm5-survival-building': 'M5 Survival, Building & Digging',
+  'm6-orbital-mcp': 'M6 System Space, Orbital & MCP',
+};
+
+const MILESTONE_ORDER: readonly AdminActivityMilestoneId[] = [
+  'm3-living-world',
+  'm4-shared-transit',
+  'm5-survival-building',
+  'm6-orbital-mcp',
+];
+
+const M6_ACTIVITY_RE =
+  /\b(orbital|system[-_ ]?space|launch|gantry|jump[-_ ]?gate|builders[-_ ]?gate|mcp|webmcp|starship|docking|rim[-_ ]?port|axial|mirror)\b/i;
+const M5_ACTIVITY_RE =
+  /\b(build|dig|digging|excavat\w*|carve|voxel|survival|shelter|hearth|forag\w*|craft|workbench|enclosure|beacon[-_ ]?mount)\b/i;
+const M3_ACTIVITY_RE =
+  /\b(fauna|ecology|cave|caves|flora|migration|flock|wildlife|canopy|reef|cenote|sea[-_ ]?stack|waterfall|biome|glory)\b/i;
 
 /** Validates a canonical shared-world ring key, rejecting path traversal (`..`) and colons (`:`). */
 export function isValidAdminRingKey(raw: string): boolean {
@@ -54,6 +81,18 @@ export interface AdminActivityWorldRow {
   readonly worldOps: number;
   readonly lastActivityMs: number;
   readonly visitUrl: string | null;
+  readonly agentCliJoinCommand: string | null;
+}
+
+export interface AdminActivityMilestoneStat {
+  readonly milestone: AdminActivityMilestoneId;
+  readonly label: string;
+  readonly totalOps: number;
+  readonly humanOps: number;
+  readonly agentOps: number;
+  readonly sharePct: number;
+  readonly worldsCount: number;
+  readonly lastActivityMs: number;
 }
 
 export interface AdminActivityGeneratorStat {
@@ -141,6 +180,7 @@ export interface AdminActivityResponse {
   };
   readonly generatorBreakdown: readonly AdminActivityGeneratorStat[];
   readonly habitatBreakdown: readonly AdminActivityHabitatStat[];
+  readonly milestoneBreakdown: readonly AdminActivityMilestoneStat[];
   readonly agentSummary: AdminActivityAgentSummary;
   readonly activeWorlds: readonly AdminActivityWorldRow[];
   readonly entries: readonly AdminActivityEntry[];
@@ -195,6 +235,110 @@ export function buildActivityVisitUrl(ringKey: string): string | null {
   const k = typeof ringKey === 'string' ? ringKey.trim() : '';
   if (!isValidAdminRingKey(k)) return null;
   return `/w/${encodeURIComponent(k)}?flags=shared-edits`;
+}
+
+/**
+ * Builds a strict-ring-key-validated (`no .. or :`, zero shell injection) `tools/mcp-explorer`
+ * CLI join command for a shared `/w/` world row.
+ */
+export function buildActivityAgentCliJoinCommand(
+  world: {
+    readonly ringKey: string;
+    readonly generator?: string | null;
+    readonly habitatType?: AdminActivityHabitatType | null;
+  },
+  rawOrigin?: string | null,
+): string | null {
+  const k = typeof world.ringKey === 'string' ? world.ringKey.trim() : '';
+  if (!isValidAdminRingKey(k)) return null;
+
+  let origin = 'https://arcward.app';
+  if (typeof rawOrigin === 'string') {
+    const trimmed = rawOrigin.trim().replace(/\/+$/, '');
+    if (VALID_ORIGIN_RE.test(trimmed)) origin = trimmed;
+  }
+
+  const rawGen = typeof world.generator === 'string' ? world.generator.trim().toLowerCase() : '';
+  const safeGen =
+    rawGen && rawGen !== DEFAULT_WORLD_GENERATOR && VALID_GENERATOR_ID_RE.test(rawGen)
+      ? rawGen
+      : null;
+
+  const parts = [
+    'node tools/mcp-explorer/src/cli.ts explore',
+    `--url ${origin}/mcp`,
+    `--ring ${k}`,
+    '--agent explorer',
+    '--steps 6',
+    '--leave-beacon',
+  ];
+  if (safeGen) parts.push(`--generator ${safeGen}`);
+  if (world.habitatType === 'oneill-option-b') {
+    parts.push('--ends caps', '--bands 6', '--avoid-windows');
+  } else if (world.habitatType === 'oneill-option-a') {
+    parts.push('--ends caps', '--bands 1');
+  }
+  return parts.join(' ');
+}
+
+/** Classifies a shared-world activity entry into M3, M4, M5, or M6 feature buckets. */
+export function classifyAdminActivityMilestone(
+  entry: Pick<AdminActivityEntry, 'kind' | 'action' | 'summary'>,
+): AdminActivityMilestoneId {
+  const haystack = `${entry.kind} ${entry.action} ${entry.summary}`.toLowerCase();
+  if (M6_ACTIVITY_RE.test(haystack)) return 'm6-orbital-mcp';
+  if (M5_ACTIVITY_RE.test(haystack)) return 'm5-survival-building';
+  if (M3_ACTIVITY_RE.test(haystack)) return 'm3-living-world';
+  return 'm4-shared-transit';
+}
+
+/** Aggregates activity entries into an M3/M4/M5/M6 feature breakdown for `/admin#activity`. */
+export function buildAdminMilestoneBreakdown(
+  entries: readonly AdminActivityEntry[],
+): readonly AdminActivityMilestoneStat[] {
+  if (entries.length === 0) return [];
+  const buckets = new Map<
+    AdminActivityMilestoneId,
+    {
+      totalOps: number;
+      humanOps: number;
+      agentOps: number;
+      worlds: Set<string>;
+      lastActivityMs: number;
+    }
+  >();
+
+  for (const e of entries) {
+    const id = classifyAdminActivityMilestone(e);
+    let cur = buckets.get(id);
+    if (!cur) {
+      cur = { totalOps: 0, humanOps: 0, agentOps: 0, worlds: new Set(), lastActivityMs: 0 };
+      buckets.set(id, cur);
+    }
+    cur.totalOps += 1;
+    if (e.authorType === 'agent') cur.agentOps += 1;
+    else cur.humanOps += 1;
+    cur.worlds.add(e.ringKey);
+    if (e.createdAt > cur.lastActivityMs) cur.lastActivityMs = e.createdAt;
+  }
+
+  const total = entries.length;
+  const out: AdminActivityMilestoneStat[] = [];
+  for (const id of MILESTONE_ORDER) {
+    const cur = buckets.get(id);
+    if (!cur) continue;
+    out.push({
+      milestone: id,
+      label: ADMIN_ACTIVITY_MILESTONE_LABELS[id],
+      totalOps: cur.totalOps,
+      humanOps: cur.humanOps,
+      agentOps: cur.agentOps,
+      sharePct: Math.round((cur.totalOps / total) * 1000) / 10,
+      worldsCount: cur.worlds.size,
+      lastActivityMs: cur.lastActivityMs,
+    });
+  }
+  return out;
 }
 
 /** Classifies a habitat (`open` vs `oneill-option-a` vs `oneill-option-b`) from ends/bands/generator. */
@@ -452,6 +596,7 @@ function emptyActivityResponse(
     },
     generatorBreakdown: [],
     habitatBreakdown: [],
+    milestoneBreakdown: [],
     agentSummary: {
       totalAgentOps: 0,
       distinctAgents: 0,
@@ -796,6 +941,10 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
       habitatType: meta.habitatType,
       habitatLabel: meta.habitatLabel,
       visitUrl: buildActivityVisitUrl(w.ringKey),
+      agentCliJoinCommand: buildActivityAgentCliJoinCommand(
+        { ringKey: w.ringKey, generator: meta.generator, habitatType: meta.habitatType },
+        url.origin,
+      ),
     });
   }
 
@@ -969,6 +1118,8 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     )
     .slice(0, limit);
 
+  const milestoneBreakdown = buildAdminMilestoneBreakdown(entries);
+
   const payload: AdminActivityResponse = {
     db: dbParam,
     scope: ringKey ? 'ring' : 'global',
@@ -987,6 +1138,7 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     },
     generatorBreakdown,
     habitatBreakdown,
+    milestoneBreakdown,
     agentSummary: {
       totalAgentOps: agentOps,
       distinctAgents: distinctAgentsSet.size,
