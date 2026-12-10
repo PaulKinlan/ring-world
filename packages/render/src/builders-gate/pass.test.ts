@@ -1,0 +1,340 @@
+import { emptyViewState, type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import {
+  buildersGateWindowMask,
+  createBuildersGatePackResult,
+  createBuildersGateScratch,
+  packBuildersGateInto,
+  resolveBuildersGateHabitatMode,
+} from './model.ts';
+import {
+  BUILDERS_GATE_PASS_ORDER,
+  BUILDERS_GATE_SHADER_F16_WGSL,
+  BUILDERS_GATE_SHADER_WGSL,
+  BuildersGatePass,
+  flag,
+} from './pass.ts';
+import {
+  BUILDERS_GATE_FLAG,
+  BUILDERS_GATE_UNIFORM_BYTES,
+  BUILDERS_GATE_UNIFORM_FLOATS,
+} from './types.ts';
+
+function makeOpenRing(seed = 42n): RingSpec {
+  const base = debugRing();
+  return { ...base, seed };
+}
+
+function makeOneillRing(variant: 'option-a' | 'option-b', bandCount?: number): RingSpec {
+  const base = debugRing();
+  const radiusM = 3_200;
+  return {
+    ...base,
+    seed: 108n,
+    ends: 'caps',
+    bands: variant === 'option-a' ? 1 : (bandCount ?? 6),
+    circumferenceM: Math.round(2 * Math.PI * radiusM),
+    widthM: 32_000,
+  };
+}
+
+describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
+  it('auto-discovers behind ?flags=builders-gate at unused order 337 (PASS_ORDER.clouds + 27)', () => {
+    expect(flag).toBe(BUILDERS_GATE_FLAG);
+    expect(BUILDERS_GATE_PASS_ORDER).toBe(PASS_ORDER.clouds + 27);
+    expect(BUILDERS_GATE_PASS_ORDER).toBe(337);
+    expect(BUILDERS_GATE_PASS_ORDER).toBeGreaterThan(335);
+    expect(BUILDERS_GATE_PASS_ORDER).toBeLessThan(PASS_ORDER.post);
+
+    const discovered = discoverPasses();
+    const withFlag = enabledPasses(discovered, new Set([BUILDERS_GATE_FLAG]));
+    const withoutFlag = enabledPasses(discovered, new Set());
+    const found = withFlag.find((p) => p.id === 'builders-gate');
+    expect(found).toBeDefined();
+    expect(found?.module.flag).toBe(BUILDERS_GATE_FLAG);
+    expect(found?.module.default().order).toBe(337);
+    expect(withoutFlag.some((p) => p.id === 'builders-gate')).toBe(false);
+  });
+
+  it('classifies open-ring, O’Neill Option A, and Option B (normalizing even 6 & odd 3 bands)', () => {
+    expect(resolveBuildersGateHabitatMode(makeOpenRing())).toEqual({
+      mode: 'open-ring',
+      bandPairs: 0,
+    });
+    expect(resolveBuildersGateHabitatMode(makeOneillRing('option-a'))).toEqual({
+      mode: 'oneill-option-a',
+      bandPairs: 0,
+    });
+    expect(resolveBuildersGateHabitatMode(makeOneillRing('option-b', 6))).toEqual({
+      mode: 'oneill-option-b',
+      bandPairs: 3,
+    });
+    expect(resolveBuildersGateHabitatMode(makeOneillRing('option-b', 3))).toEqual({
+      mode: 'oneill-option-b',
+      bandPairs: 3,
+    });
+  });
+
+  it('culls 0-draw when looking away, underground, disabled, or zero-viewport, and reuses resultOut zero-alloc', () => {
+    const ring = makeOpenRing();
+    const scratch = createBuildersGateScratch();
+    const out = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
+    const res = createBuildersGatePackResult();
+
+    // Looking directly at explicit gateDir `(1, 0, 0)` -> active.
+    const viewLookAt = { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1 };
+    const rActive = packBuildersGateInto(
+      ring,
+      viewLookAt,
+      100,
+      1280,
+      720,
+      false,
+      { gateDir: [1, 0, 0], charge: 0.8 },
+      scratch,
+      out,
+      res,
+    );
+    expect(rActive).toBe(res);
+    expect(rActive.active).toBe(true);
+    expect(rActive.reason).toBe('active');
+    expect(rActive.charge).toBeCloseTo(0.8, 5);
+
+    // Looking strictly away (`yaw = Math.PI`) -> CPU frustum cull skip.
+    const viewAway = { ...viewLookAt, yaw: Math.PI };
+    const rAway = packBuildersGateInto(
+      ring,
+      viewAway,
+      100,
+      1280,
+      720,
+      false,
+      { gateDir: [1, 0, 0], charge: 0.8 },
+      scratch,
+      out,
+      res,
+    );
+    expect(rAway).toBe(res);
+    expect(rAway.active).toBe(false);
+    expect(rAway.reason).toBe('behind-camera');
+
+    // Underground (`h = -15`) with `jumpProgress = 0` -> underground skip.
+    const rUnder = packBuildersGateInto(
+      ring,
+      { ...viewLookAt, h: -15 },
+      100,
+      1280,
+      720,
+      false,
+      { gateDir: [1, 0, 0] },
+      scratch,
+      out,
+      res,
+    );
+    expect(rUnder.active).toBe(false);
+    expect(rUnder.reason).toBe('underground');
+
+    // Disabled -> disabled skip.
+    const rDisabled = packBuildersGateInto(
+      ring,
+      viewLookAt,
+      100,
+      1280,
+      720,
+      false,
+      { enabled: false },
+      scratch,
+      out,
+      res,
+    );
+    expect(rDisabled.active).toBe(false);
+    expect(rDisabled.reason).toBe('disabled');
+
+    // Zero viewport -> zero-viewport skip.
+    const rZero = packBuildersGateInto(
+      ring,
+      viewLookAt,
+      100,
+      0,
+      720,
+      false,
+      { gateDir: [1, 0, 0] },
+      scratch,
+      out,
+      res,
+    );
+    expect(rZero.active).toBe(false);
+    expect(rZero.reason).toBe('zero-viewport');
+  });
+
+  it('freezes animTimeS to exact 0 under reducedMotion and dilates aperture cleanly with jumpProgress', () => {
+    const ring = makeOpenRing();
+    const scratch = createBuildersGateScratch();
+    const outA = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
+    const outB = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
+    const view = { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1 };
+
+    packBuildersGateInto(ring, view, 12.5, 1280, 720, true, { gateDir: [1, 0, 0] }, scratch, outA);
+    packBuildersGateInto(ring, view, 999.9, 1280, 720, true, { gateDir: [1, 0, 0] }, scratch, outB);
+    expect(outA[24]).toBe(0);
+    expect(outA[27]).toBe(1);
+    expect(Array.from(outA)).toEqual(Array.from(outB));
+
+    const rIdle = packBuildersGateInto(
+      ring,
+      view,
+      10,
+      1280,
+      720,
+      false,
+      { gateDir: [1, 0, 0], jumpProgress: 0 },
+      scratch,
+      outA,
+    );
+    const rJump = packBuildersGateInto(
+      ring,
+      view,
+      10,
+      1280,
+      720,
+      false,
+      { gateDir: [1, 0, 0], jumpProgress: 1 },
+      scratch,
+      outB,
+    );
+    expect(rJump.angularRadiusRad).toBeGreaterThan(rIdle.angularRadiusRad * 3.0);
+    expect(outB[23]).toBeCloseTo(1, 5);
+  });
+
+  it('evaluates O’Neill Option B barrel Window Strip aperture mask and unmasks orbital exterior', () => {
+    const optB = makeOneillRing('option-b', 6);
+    const scratch = createBuildersGateScratch();
+    const out = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
+
+    // Interior surface view (`h = 10 m`): `optionBBandPairs === 3`.
+    packBuildersGateInto(
+      optB,
+      { ...emptyViewState(), h: 10, yaw: 0, pitch: 0, fovRad: 1.1 },
+      10,
+      1280,
+      720,
+      false,
+      { gateDir: [1, 0, 0] },
+      scratch,
+      out,
+    );
+    expect(out[31]).toBe(3);
+
+    // Orbital exterior view (`h = 2600 m > 0.65 * 3200 m`): unmasked (`optionBBandPairs === 0`).
+    packBuildersGateInto(
+      optB,
+      { ...emptyViewState(), h: 2_600, yaw: 0, pitch: 0, fovRad: 1.1 },
+      10,
+      1280,
+      720,
+      false,
+      { gateDir: [1, 0, 0] },
+      scratch,
+      out,
+    );
+    expect(out[31]).toBe(0);
+
+    // Analytic barrel mask: axial ray hits end-cap -> 0; window strip -> > 0.9.
+    expect(buildersGateWindowMask(0, 1, 0, 0, 0.99, 5, 0.25, 3)).toBe(0);
+    // Straight up (`ray = (0, 0, 1)`) from `camSNorm = 0.25` hits `sNorm = 0.75` -> `bandPhase = 0.25` (land -> 0)
+    // vs `camSNorm = 0.08` hits `sNorm = 0.58` -> `bandPhase = 0.74` (window -> ~1).
+    expect(buildersGateWindowMask(0, 0, 1, 0, 0.99, 5, 0.25, 3)).toBe(0);
+    expect(buildersGateWindowMask(0, 0, 1, 0, 0.99, 5, 0.08, 3)).toBeGreaterThan(0.95);
+  });
+
+  it('pairs standalone beginRenderPass with applySharedColorViewport and meets WGSL hygiene', async () => {
+    // WGSL hygiene: zero pow(), zero derivatives, strictly ascending smoothstep(lo < hi).
+    for (const src of [BUILDERS_GATE_SHADER_WGSL, BUILDERS_GATE_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bpow\s*\(/);
+      expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+      for (const m of src.matchAll(
+        /smoothstep\s*\(\s*([-+]?\d*\.?\d+)\s*,\s*([-+]?\d*\.?\d+)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+    expect(BUILDERS_GATE_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(BUILDERS_GATE_UNIFORM_BYTES).toBe(144);
+
+    // Mock device verifying standalone fallback calls setViewport + setScissorRect.
+    let viewportArgs: number[] | null = null;
+    let scissorArgs: number[] | null = null;
+    let drawCount = 0;
+    const fakePass = {
+      setViewport: (...a: number[]) => {
+        viewportArgs = a;
+      },
+      setScissorRect: (...a: number[]) => {
+        scissorArgs = a;
+      },
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {
+        drawCount++;
+      },
+      end: () => {},
+    };
+    const fakeDevice = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    const pass = new BuildersGatePass({ initialState: { gateDir: [1, 0, 0], charge: 0.9 } });
+    const ring = makeOpenRing();
+    await pass.init(fakeDevice, ring);
+    expect(pass.usingF16).toBe(true);
+
+    const ctx = {
+      device: fakeDevice,
+      encoder: { beginRenderPass: () => fakePass },
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1 },
+      ring,
+      timeS: 42,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+    } as unknown as FrameContext;
+
+    pass.encode(ctx);
+    expect(drawCount).toBe(1);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(viewportArgs).toEqual([0, 0, 1280, 720, 0, 1]);
+    expect(scissorArgs).toEqual([0, 0, 1280, 720]);
+    pass.destroy();
+  });
+
+  it('packs uniforms well inside CPU budget (real target < 0.05 ms/call)', async () => {
+    const ring = makeOpenRing();
+    const scratch = createBuildersGateScratch();
+    const out = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
+    const res = createBuildersGatePackResult();
+    const view = { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1 };
+    const state = { gateDir: [1, 0, 0] as const, charge: 0.75, jumpProgress: 0.2 };
+
+    // Real budget: < 0.05 ms/call; Rule-9 CI guard at 10x (0.5 ms).
+    const m = await measureBudget(() => {
+      packBuildersGateInto(ring, view, 42, 1920, 1080, false, state, scratch, out, res);
+    });
+    console.info(`packBuildersGateInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
+    expect(m.normalisedMs).toBeLessThan(0.5);
+  });
+});
