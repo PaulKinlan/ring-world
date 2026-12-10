@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { FAUNA_GUIDE_CSS } from './panel.ts';
 import {
   FAUNA_GUIDE_FLAG,
   formatFaunaGuidePillLabel,
@@ -121,5 +122,29 @@ describe('ui-fauna-guide types & normalization helpers', () => {
     expect(summarizeScatterStatus({ ...withNegZeroAndArrayItem, scatterCount: Number.NaN })).toBe(
       'Herds calm',
     );
+  });
+
+  it('ships complete forced-colors ButtonFace/Highlight/GrayText specificity, Clean View & #3053/#3088 HUD-yield CSS', () => {
+    expect(FAUNA_GUIDE_CSS).not.toContain('!important');
+    expect(FAUNA_GUIDE_CSS).toContain('body.aw-clean .aw-panel.aw-p-fauna-guide');
+    expect(FAUNA_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-fauna-guide');
+    expect(FAUNA_GUIDE_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-fguide-dialog',
+    );
+    expect(FAUNA_GUIDE_CSS).toContain(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-fguide-dialog',
+    );
+    const fcBlock = FAUNA_GUIDE_CSS.slice(
+      FAUNA_GUIDE_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-fguide-open:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-fguide-open[data-fguide-alert="true"]');
+    expect(fcBlock).toContain('background: ButtonFace;');
+    expect(fcBlock).toContain('color: ButtonText;');
+    expect(fcBlock).toContain('button.aw-fguide-card[aria-pressed="true"]');
+    expect(fcBlock).toContain('.aw-ui button.aw-fguide-action:disabled');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('button.aw-fguide-open:focus-visible');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

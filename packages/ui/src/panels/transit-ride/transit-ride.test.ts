@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { TRANSIT_RIDE_CSS } from './panel.ts';
 import { renderTransitRouteSvg } from './svg.ts';
 import {
   clampShadowFlickerHz,
@@ -204,5 +205,30 @@ describe('ui/panels/transit-ride pure helpers (#1322)', () => {
     const strokes = calls.filter(([k]) => k === 'stroke').map(([, v]) => v);
     expect(strokes).not.toContain('undefined');
     expect(calls.some(([, v]) => v.includes('NaN'))).toBe(false);
+  });
+
+  it('ships complete forced-colors hover/pressed/disabled specificity, Clean View & #3053/#3088 HUD-yield CSS', () => {
+    expect(TRANSIT_RIDE_CSS).not.toContain('!important');
+    expect(TRANSIT_RIDE_CSS).toContain('body.aw-clean .aw-panel.aw-p-transit-ride');
+    expect(TRANSIT_RIDE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-transit-ride');
+    expect(TRANSIT_RIDE_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-transit-dialog',
+    );
+    expect(TRANSIT_RIDE_CSS).toContain(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-transit-dialog',
+    );
+    const fcBlock = TRANSIT_RIDE_CSS.slice(
+      TRANSIT_RIDE_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-transit-open:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-transit-board:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-transit-repair:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-transit-tab[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('.aw-transit-gbadge[data-weightless="true"]');
+    expect(fcBlock).toContain('button.aw-transit-board:disabled');
+    expect(fcBlock).toContain('button.aw-transit-open:focus-visible');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

@@ -19,7 +19,7 @@ import {
 
 const STYLE_ID = 'aw-universe-chart-style';
 
-const CSS = `
+export const UNIVERSE_CHART_CSS = `
 .aw-panel.aw-p-universe-chart {
   padding: 0;
   background: transparent;
@@ -29,6 +29,8 @@ const CSS = `
 }
 .aw-panel.aw-p-universe-chart[hidden],
 html.aw-clean .aw-panel.aw-p-universe-chart,
+body.aw-clean .aw-panel.aw-p-universe-chart,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-universe-chart,
 .aw-ui.aw-clean .aw-panel.aw-p-universe-chart {
   display: none;
 }
@@ -66,6 +68,25 @@ dialog.aw-uchart-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-uchart-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-uchart-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -239,40 +260,81 @@ button.aw-uchart-jump:disabled {
   outline-offset: 2px;
 }
 @media (forced-colors: active) {
-  .aw-ui button.aw-uchart-open:focus-visible,
-  .aw-ui button.aw-uchart-close:focus-visible,
-  .aw-ui button.aw-uchart-launch:focus-visible,
-  .aw-ui button.aw-uchart-sys-btn:focus-visible,
-  .aw-ui button.aw-uchart-jump:focus-visible {
-    outline: 2px solid Highlight;
-  }
-  .aw-ui button.aw-uchart-jump:disabled {
-    color: GrayText;
-    border-color: GrayText;
-  }
-  dialog.aw-uchart-dialog {
+  dialog.aw-uchart-dialog,
+  .aw-uchart-map-pane,
+  .aw-uchart-list-pane,
+  .aw-uchart-svg {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 2px solid ButtonText;
   }
+  .aw-uchart-title,
+  .aw-uchart-sub {
+    color: CanvasText;
+  }
   .aw-ui button.aw-uchart-open,
+  button.aw-uchart-open,
+  .aw-ui button.aw-uchart-open:hover:not(:disabled),
+  button.aw-uchart-open:hover:not(:disabled),
   .aw-ui button.aw-uchart-close,
+  button.aw-uchart-close,
+  .aw-ui button.aw-uchart-close:hover:not(:disabled),
+  button.aw-uchart-close:hover:not(:disabled),
   .aw-ui button.aw-uchart-launch,
+  button.aw-uchart-launch,
+  .aw-ui button.aw-uchart-launch:hover:not(:disabled),
+  button.aw-uchart-launch:hover:not(:disabled),
   .aw-ui button.aw-uchart-sys-btn,
-  .aw-ui button.aw-uchart-jump {
+  button.aw-uchart-sys-btn,
+  .aw-ui button.aw-uchart-sys-btn:hover:not(:disabled),
+  button.aw-uchart-sys-btn:hover:not(:disabled),
+  .aw-ui button.aw-uchart-jump,
+  button.aw-uchart-jump,
+  .aw-ui button.aw-uchart-jump:hover:not(:disabled),
+  button.aw-uchart-jump:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
+    box-shadow: none;
   }
-  .aw-ui button.aw-uchart-sys-btn[aria-pressed="true"] {
+  .aw-uchart-sys-meta {
+    color: inherit;
+  }
+  .aw-ui button.aw-uchart-sys-btn[aria-pressed="true"],
+  button.aw-uchart-sys-btn[aria-pressed="true"],
+  .aw-ui button.aw-uchart-sys-btn[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-uchart-sys-btn[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-uchart-jump:disabled,
+  button.aw-uchart-jump:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-ui button.aw-uchart-open:focus-visible,
+  .aw-ui button.aw-uchart-close:focus-visible,
+  .aw-ui button.aw-uchart-launch:focus-visible,
+  .aw-ui button.aw-uchart-sys-btn:focus-visible,
+  .aw-ui button.aw-uchart-jump:focus-visible,
+  button.aw-uchart-open:focus-visible,
+  button.aw-uchart-close:focus-visible,
+  button.aw-uchart-launch:focus-visible,
+  button.aw-uchart-sys-btn:focus-visible,
+  button.aw-uchart-jump:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+const CSS = UNIVERSE_CHART_CSS;
 
 function injectStyle(doc: Document): void {
   if (doc.getElementById(STYLE_ID)) return;
