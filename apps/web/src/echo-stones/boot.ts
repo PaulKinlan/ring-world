@@ -7,7 +7,14 @@ import {
   type EchoStonePlayer,
   ringSeedToAudioSeed,
 } from '@arcward/audio';
-import { deltaPosS, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
+import {
+  deltaPosS,
+  floorMod,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
@@ -94,6 +101,84 @@ function monotonicNowMs(): number {
     : Date.now();
 }
 
+/** Conservative seam margin (fraction of one Option B pair) around glass skylight bays. */
+export const WEB_ECHO_STONE_OPTION_B_SEAM_MARGIN = 0.04;
+
+/** Atmosphere density at or below which acoustic Echo-Stone propagation is silent (vacuum). */
+export const WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD = 0.005;
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase `oneill-banded-v1`),
+ * returning `0` on open rings (`ends !== 'caps'`) and explicit Option A (`bands < 2`).
+ */
+export function resolveWebEchoStoneOptionBPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
+export function wrapWebEchoStoneAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
+  const wrappedTs0 = floorMod(ts0, tilesAround);
+  const wrappedS = floorMod(s, circumferenceM);
+  const w = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  return w === 0 ? 0 : w;
+}
+
+/** True when `pos` lies on an O'Neill Option B recessed glass window bay or seam margin. */
+export function isWebEchoStonePosOnOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  margin = WEB_ECHO_STONE_OPTION_B_SEAM_MARGIN,
+): boolean {
+  const pairs = resolveWebEchoStoneOptionBPairs(spec);
+  if (pairs <= 0 || !spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+    return false;
+  }
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0;
+  const sAbs = wrapWebEchoStoneAbsS(pos, spec.circumferenceM);
+  const phase = floorMod((sAbs / spec.circumferenceM) * pairs, 1);
+  return phase >= 0.5 - safeMargin || phase < safeMargin;
+}
+
+/**
+ * True when acoustic Echo-Stones cannot propagate on this ring: airless vacuum
+ * (`atmosphere.density <= 0.005`) or `'wrecked'` hulk condition.
+ */
+export function isEchoStoneRingSilent(
+  spec: Pick<RingSpec, 'atmosphere' | 'condition'> | null | undefined,
+): boolean {
+  if (!spec) return false;
+  if (spec.condition === 'wrecked') return true;
+  const rawDensity = spec.atmosphere?.density;
+  if (typeof rawDensity === 'number' && Number.isFinite(rawDensity)) {
+    return rawDensity <= WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD;
+  }
+  return false;
+}
+
 /**
  * Returns true when `KeyN` must be ignored because a modal dialog is open, an editable input
  * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
@@ -114,6 +199,7 @@ export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): bo
   }
   if (hasOpenModalDialog(doc)) return true;
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc?.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
       if (
@@ -350,13 +436,9 @@ export function attachEchoStones(
     }
 
     const pose = currentPose() ?? { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: 0 };
-    const nearby = currentLog.queryNearby(
-      spec,
-      pose.pos,
-      ECHO_AUDIBLE_RANGE_M,
-      MAX_VISIBLE_ECHO_MARKERS,
-      lastSimTimeS,
-    );
+    const nearby = currentLog
+      .queryNearby(spec, pose.pos, ECHO_AUDIBLE_RANGE_M, MAX_VISIBLE_ECHO_MARKERS, lastSimTimeS)
+      .filter((hit) => !isWebEchoStonePosOnOptionBWindow(spec, hit.stone.pos));
 
     const items: UiEchoStoneItem[] = nearby.map((hit) => {
       const pan = computeSpatialPan(spec, pose.pos, pose.yaw, hit.stone.pos, mono);
@@ -376,13 +458,35 @@ export function attachEchoStones(
 
     const nearestHit =
       items[0] && items[0].distanceM <= ECHO_PROXIMITY_HUM_RANGE_M ? items[0] : null;
+    const silentRing = isEchoStoneRingSilent(spec);
     const rawDensity = spec.atmosphere?.density;
-    const airDensity =
-      typeof rawDensity === 'number' && Number.isFinite(rawDensity) ? rawDensity : 1;
+    const airDensity = silentRing
+      ? 0
+      : typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+        ? rawDensity
+        : 1;
 
     // Update spatial player with either active playing stone or nearest proximity hum stone.
     const activeStone = playingStoneId ? currentLog.get(playingStoneId) : undefined;
-    if (activeStone && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0) {
+    if (silentRing) {
+      if (playingStoneId) {
+        player.stop();
+        playingStoneId = null;
+        clearPlaybackTimer();
+      }
+      player.updateSpatial({
+        active: false,
+        distanceM: ECHO_AUDIBLE_RANGE_M + 1,
+        pan: 0,
+        airDensity: 0,
+        mono,
+      });
+    } else if (
+      activeStone &&
+      !isWebEchoStonePosOnOptionBWindow(spec, activeStone.pos) &&
+      Number.isFinite(spec.circumferenceM) &&
+      spec.circumferenceM > 0
+    ) {
       const ds = deltaPosS(pose.pos, activeStone.pos, spec.circumferenceM);
       const distM = Math.hypot(ds, activeStone.pos.u - pose.pos.u, activeStone.pos.h - pose.pos.h);
       const pan = computeSpatialPan(spec, pose.pos, pose.yaw, activeStone.pos, mono);
@@ -459,9 +563,11 @@ export function attachEchoStones(
 
   const playStone = (id: string): boolean => {
     if (stopped || !activeSpec || !log || typeof id !== 'string' || !id) return false;
+    if (isEchoStoneRingSilent(activeSpec)) return false;
     if (!Number.isFinite(activeSpec.circumferenceM) || activeSpec.circumferenceM <= 0) return false;
     const stone = log.get(id);
     if (!stone) return false;
+    if (isWebEchoStonePosOnOptionBWindow(activeSpec, stone.pos)) return false;
     const pose = currentPose() ?? { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: 0 };
     const ds = deltaPosS(pose.pos, stone.pos, activeSpec.circumferenceM);
     const distM = Math.hypot(ds, stone.pos.u - pose.pos.u, stone.pos.h - pose.pos.h);
@@ -512,13 +618,13 @@ export function attachEchoStones(
   };
 
   const maybeAutoPlayNearby = (pos: RingPos): void => {
-    if (!activeSpec || !log || log.count === 0) {
+    if (!activeSpec || !log || log.count === 0 || isEchoStoneRingSilent(activeSpec)) {
       lastAutoPlayedId = null;
       return;
     }
     const hits = log.queryNearby(activeSpec, pos, ECHO_PROXIMITY_HUM_RANGE_M, 1, lastSimTimeS);
     const closest = hits[0];
-    if (!closest) {
+    if (!closest || isWebEchoStonePosOnOptionBWindow(activeSpec, closest.stone.pos)) {
       lastAutoPlayedId = null;
       return;
     }
@@ -606,20 +712,29 @@ export function attachEchoStones(
   const onAction = (evt: Event): void => {
     if (stopped || !activeSpec || !log) return;
     const detail = (evt as CustomEvent<EchoStonesActionDetail | undefined>).detail;
-    if (!detail) return;
+    if (
+      !detail ||
+      typeof detail !== 'object' ||
+      Array.isArray(detail) ||
+      !Object.hasOwn(detail, 'type')
+    ) {
+      return;
+    }
 
     switch (detail.type) {
       case 'play':
-        playStone(detail.id);
+        if (Object.hasOwn(detail, 'id')) playStone(detail.id);
         return;
       case 'stop':
         stopPlayback();
         return;
       case 'preview':
-        player.preview(detail.timbre, detail.cadence, ringSeedToAudioSeed(activeSpec.seed));
+        if (Object.hasOwn(detail, 'timbre') && Object.hasOwn(detail, 'cadence')) {
+          player.preview(detail.timbre, detail.cadence, ringSeedToAudioSeed(activeSpec.seed));
+        }
         return;
       case 'setPolicy':
-        setPolicy(detail.policy);
+        if (Object.hasOwn(detail, 'policy')) setPolicy(detail.policy);
         return;
       case 'place': {
         const pose = currentPose();
@@ -630,6 +745,17 @@ export function attachEchoStones(
           lastStatus = {
             kind: 'error',
             text: REJECT_MESSAGES['invalid-pos'],
+            nonce: ++statusNonce,
+          };
+          publish();
+          return;
+        }
+        if (isWebEchoStonePosOnOptionBWindow(activeSpec, pose.pos)) {
+          obs.count('echo_stones.rejected', 1);
+          obs.event('echo_stones.rejected', { reason: 'out-of-bounds' });
+          lastStatus = {
+            kind: 'error',
+            text: "Cannot place an Echo-Stone on an O'Neill glass window strip.",
             nonce: ++statusNonce,
           };
           publish();
@@ -671,7 +797,9 @@ export function attachEchoStones(
           activeSpec.circumferenceM,
           ECHO_STONE_AUTHOR_LOCAL,
         );
-        lastPlaceTick = tick;
+        if (Number.isFinite(tick)) {
+          lastPlaceTick = tick;
+        }
         // Mark placed stone as already auto-played so standing next to your own freshly
         // placed stone doesn't immediately ambush you even if auto-play is enabled.
         lastAutoPlayedId = stone.id;

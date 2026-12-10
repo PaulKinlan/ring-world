@@ -139,10 +139,20 @@ describe('web/echo-stones/render-bridge', () => {
     const ch = new MessageChannel();
     try {
       expect(isEchoStonesPortMessage({ __arcwardEchoStonesPort: true, port: ch.port2 })).toBe(true);
+      // Inherited prototype fields and array payloads must fail the boundary guard.
+      expect(
+        isEchoStonesPortMessage(Object.create({ __arcwardEchoStonesPort: true, port: ch.port2 })),
+      ).toBe(false);
+      expect(isEchoStonesPortMessage([])).toBe(false);
     } finally {
       ch.port1.close();
       ch.port2.close();
     }
+
+    const inheritedPos = Object.create({ ts0: 1, s: 2, u: 3, h: 4 });
+    expect(
+      sanitizeEchoStoneRenderItems([{ pos: inheritedPos, timbre: 'brass', cadence: 'beacon' }]),
+    ).toEqual([]);
 
     const oversized = new Array(MAX_VISIBLE_ECHO_STONES + 10).fill({
       pos: { ts0: 1, s: 2, u: 3, h: 4 },

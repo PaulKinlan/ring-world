@@ -14,6 +14,10 @@ export const ECHO_STONES_IDB_STORE = 'rings';
 export const ECHO_STONES_POLICY_STORAGE_KEY = 'arcward.echoStones.policy';
 /** Coalescing delay between debounced private persistence writes, ms. */
 export const DEFAULT_ECHO_STONE_SAVE_DEBOUNCE_MS = 5_000;
+/** Hard UTF-8 byte cap before `JSON.parse` when loading a private Echo-Stone ring snapshot. */
+export const MAX_ECHO_STONE_SNAPSHOT_BYTES = 65_536;
+
+const textEncoder = new TextEncoder();
 
 export type EchoStoneStorageBackend = 'opfs' | 'idb' | 'memory';
 
@@ -455,6 +459,13 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
           const queuedAfterOpfsRead = latestBuffered(ringKey);
           if (queuedAfterOpfsRead !== undefined) return queuedAfterOpfsRead;
           if (text !== null) {
+            if (
+              text.length > MAX_ECHO_STONE_SNAPSHOT_BYTES ||
+              textEncoder.encode(text).byteLength > MAX_ECHO_STONE_SNAPSHOT_BYTES
+            ) {
+              reportRejected(ringKey, { reason: 'invalid-snapshot' }, opts.onRejected);
+              return null;
+            }
             let parsed: unknown;
             try {
               parsed = JSON.parse(text);
@@ -495,7 +506,10 @@ export function createEchoStoneStore(opts: EchoStoneStoreOptions = {}): EchoSton
           if (queuedAfterIdbGet !== undefined) return queuedAfterIdbGet;
           if (raw !== undefined) {
             const candidate =
-              typeof raw === 'object' && raw !== null && 'snapshot' in raw
+              typeof raw === 'object' &&
+              raw !== null &&
+              !Array.isArray(raw) &&
+              Object.hasOwn(raw, 'snapshot')
                 ? (raw as { snapshot: unknown }).snapshot
                 : raw;
             const valid = validateSnapshotForRing(candidate, ringKey, circumferenceM);

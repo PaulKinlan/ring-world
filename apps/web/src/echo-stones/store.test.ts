@@ -5,6 +5,7 @@ import {
   ECHO_STONES_OPFS_DIR,
   echoStoneFileNameForRingKey,
   loadEchoPlaybackPolicy,
+  MAX_ECHO_STONE_SNAPSHOT_BYTES,
   type OpfsDirectoryHandleLike,
   saveEchoPlaybackPolicy,
 } from './store.ts';
@@ -390,6 +391,95 @@ describe('apps/web/src/echo-stones/store', () => {
       expect(await storeBadCb.load(RING_A, CIRC_M)).toBeNull();
     } finally {
       storeBadCb.dispose();
+    }
+  });
+
+  it('rejects oversized OPFS snapshots before JSON.parse and guards IDB wrapper own-property unwrap', async () => {
+    const opfs = makeMockOpfs();
+    const fileMap = new Map<string, string>();
+    const fileName = echoStoneFileNameForRingKey(RING_A);
+    // Exceed MAX_ECHO_STONE_SNAPSHOT_BYTES with valid-looking padding; JSON.parse must never run.
+    const huge = `{"pad":"${'a'.repeat(MAX_ECHO_STONE_SNAPSHOT_BYTES + 16)}"}`;
+    fileMap.set(fileName, huge);
+    opfs.dirs.set(`root/${ECHO_STONES_OPFS_DIR}`, fileMap);
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const rejected: string[] = [];
+    const store = createEchoStoneStore({
+      getOpfsRoot: async () => opfs.root,
+      indexedDB: null,
+      eventTarget: null,
+      onRejected: (_rk, info) => rejected.push(info.reason),
+    });
+
+    try {
+      expect(await store.load(RING_A, CIRC_M)).toBeNull();
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(rejected).toEqual(['invalid-snapshot']);
+
+      // Multi-byte UTF-8 payload under char limit but over byte limit is also rejected pre-parse.
+      const multiByte = 'é'.repeat(Math.floor(MAX_ECHO_STONE_SNAPSHOT_BYTES / 2) + 8);
+      expect(multiByte.length).toBeLessThanOrEqual(MAX_ECHO_STONE_SNAPSHOT_BYTES);
+      fileMap.set(fileName, multiByte);
+      expect(await store.load(RING_A, CIRC_M)).toBeNull();
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(rejected).toEqual(['invalid-snapshot', 'invalid-snapshot']);
+    } finally {
+      parseSpy.mockRestore();
+      store.dispose();
+    }
+
+    // Inherited-prototype `snapshot` property on an IDB record must NOT be unwrapped.
+    const validSnap = makeSampleSnapshot(RING_A);
+    const protoRecord = Object.create({ snapshot: validSnap });
+    const fakeIdb = {
+      open() {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            transaction() {
+              return {
+                objectStore() {
+                  return {
+                    get() {
+                      const getReq = {
+                        result: protoRecord,
+                        onsuccess: null as (() => void) | null,
+                        onerror: null as (() => void) | null,
+                      };
+                      queueMicrotask(() => getReq.onsuccess?.());
+                      return getReq;
+                    },
+                  };
+                },
+                oncomplete: null as (() => void) | null,
+                onerror: null as (() => void) | null,
+                onabort: null as (() => void) | null,
+              };
+            },
+            close() {},
+          },
+          onsuccess: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          onupgradeneeded: null as (() => void) | null,
+        };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    } as unknown as IDBFactory;
+
+    const idbRejected: string[] = [];
+    const idbStore = createEchoStoneStore({
+      getOpfsRoot: null,
+      indexedDB: fakeIdb,
+      eventTarget: null,
+      onRejected: (_rk, info) => idbRejected.push(info.reason),
+    });
+    try {
+      expect(await idbStore.load(RING_A, CIRC_M)).toBeNull();
+      expect(idbRejected).toEqual(['invalid-snapshot']);
+    } finally {
+      idbStore.dispose();
     }
   });
 });
