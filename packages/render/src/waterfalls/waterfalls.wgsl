@@ -98,6 +98,13 @@ fn wfClampHdr(rawCol: vec3<f32>) -> vec3<f32> {
 
 alias wf16 = f32;
 alias wf16v2 = vec2<f32>;
+alias wf16v3 = vec3<f32>;
+
+// Ordered Metal-3 fast-math-safe clamp before narrowing HDR/albedo vectors into `wf16v3`.
+fn wfSafeH3(v: vec3<f32>, maxVal: f32) -> wf16v3 {
+  let nonNeg = select(vec3<f32>(0.0), v, v >= vec3<f32>(0.0));
+  return wf16v3(min(nonNeg, vec3<f32>(maxVal)));
+}
 
 override WF_HAS_DEPTH: bool = true;
 override WF_HW_DEPTH: bool = false;
@@ -123,27 +130,27 @@ fn vnoise2W(p: vec2<f32>) -> f32 {
 
 fn vnoise2GradW(p: vec2<f32>) -> vec3<f32> {
   let i = floor(p);
-  let f = fract(p);
-  let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
-  let du = 6.0 * f * (vec2<f32>(1.0) - f);
-  let a = hash21W(i);
-  let b = hash21W(i + vec2<f32>(1.0, 0.0));
-  let c = hash21W(i + vec2<f32>(0.0, 1.0));
-  let d = hash21W(i + vec2<f32>(1.0, 1.0));
+  let f = wf16v2(fract(p));
+  let u = f * f * (wf16v2(wf16(3.0)) - wf16(2.0) * f);
+  let du = wf16(6.0) * f * (wf16v2(wf16(1.0)) - f);
+  let a = wf16(hash21W(i));
+  let b = wf16(hash21W(i + vec2<f32>(1.0, 0.0)));
+  let c = wf16(hash21W(i + vec2<f32>(0.0, 1.0)));
+  let d = wf16(hash21W(i + vec2<f32>(1.0, 1.0)));
   let ab = b - a;
   let ac = c - a;
   let k2 = d - b - ac;
   let val = a + ab * u.x + ac * u.y + k2 * u.x * u.y;
   let gx = du.x * (ab + k2 * u.y);
   let gy = du.y * (ac + k2 * u.x);
-  return vec3<f32>(val, gx, gy);
+  return vec3<f32>(f32(val), f32(gx), f32(gy));
 }
 
 fn fbm2W(p: vec2<f32>) -> f32 {
-  let n0 = vnoise2W(p);
+  let n0 = wf16(vnoise2W(p));
   let p1 = vec2<f32>(p.x * 2.03 - p.y * 0.42, p.x * 0.42 + p.y * 2.03) + vec2<f32>(13.7, 7.3);
-  let n1 = vnoise2W(p1);
-  return n0 * 0.65 + n1 * 0.35;
+  let n1 = wf16(vnoise2W(p1));
+  return f32(n0 * wf16(0.65) + n1 * wf16(0.35));
 }
 
 fn ignNoise(pixelPos: vec2<f32>, framePhase: f32) -> f32 {
@@ -165,9 +172,9 @@ fn safeNormalizeW(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 
 // Physical 42-degree antisolar mist rainbow dispersion (`dot(viewDir, -sunDir)` near cos(42 deg) ~= 0.743,
 // gated cleanly to daylight sunVis > 0.15 and sun above horizon). Mirrors `evaluateMistRainbowRgb` in mist.ts.
-fn wfRainbowBell(x: f32, center: f32, halfWidth: f32) -> f32 {
-  let u = clamp(abs(x - center) / max(halfWidth, 1e-4), 0.0, 1.0);
-  let m = 1.0 - u * u;
+fn wfRainbowBell(x: wf16, center: wf16, invHalfWidth: wf16) -> wf16 {
+  let u = clamp(abs(x - center) * invHalfWidth, wf16(0.0), wf16(1.0));
+  let m = wf16(1.0) - u * u;
   return m * m;
 }
 
@@ -179,22 +186,23 @@ fn evalMistRainbow(rd: vec3<f32>, sunDir: vec3<f32>, sunVis: f32) -> vec3<f32> {
   if (cosAnti <= 0.720 || cosAnti >= 0.772) {
     return vec3<f32>(0.0);
   }
-  let t = clamp((cosAnti - 0.720) / (0.772 - 0.720), 0.0, 1.0);
-  let env = smoothstep(0.0, 0.18, t) * (1.0 - smoothstep(0.82, 1.0, t));
-  let dayGate = smoothstep(0.15, 0.45, sunVis) * smoothstep(0.02, 0.22, sunDir.z);
-  let r = wfRainbowBell(t, 0.27, 0.24) + 0.34 * wfRainbowBell(t, 0.87, 0.16);
-  let g = wfRainbowBell(t, 0.50, 0.26);
-  let b = wfRainbowBell(t, 0.77, 0.24);
-  return vec3<f32>(r, g, b) * (env * dayGate);
+  let t = wf16(clamp((cosAnti - 0.720) / (0.772 - 0.720), 0.0, 1.0));
+  let env = wf16(smoothstep(0.0, 0.18, f32(t)) * (1.0 - smoothstep(0.82, 1.0, f32(t))));
+  let dayGate = wf16(smoothstep(0.15, 0.45, sunVis) * smoothstep(0.02, 0.22, sunDir.z));
+  let r = wfRainbowBell(t, wf16(0.27), wf16(1.0 / 0.24)) + wf16(0.34) * wfRainbowBell(t, wf16(0.87), wf16(1.0 / 0.16));
+  let g = wfRainbowBell(t, wf16(0.50), wf16(1.0 / 0.26));
+  let b = wfRainbowBell(t, wf16(0.77), wf16(1.0 / 0.24));
+  return vec3<f32>(wf16v3(r, g, b) * (env * dayGate));
 }
 
 fn evalWarmMistRim(rd: vec3<f32>, sunDir: vec3<f32>, sunVis: f32, warmth: f32) -> vec3<f32> {
   if (!WF_SUN_LIT || sunVis <= 0.05 || warmth <= 0.01) {
     return vec3<f32>(0.0);
   }
-  let rimAlign = clamp(dot(rd, sunDir) * 0.5 + 0.5, 0.0, 1.0);
-  let rimGate = smoothstep(0.05, 0.45, sunVis) * clamp(warmth, 0.0, 1.0) * (0.28 + 0.72 * rimAlign * rimAlign);
-  return vec3<f32>(1.22, 0.74, 0.42) * rimGate;
+  let rimAlign = clamp(wf16(dot(rd, sunDir)) * wf16(0.5) + wf16(0.5), wf16(0.0), wf16(1.0));
+  let rimGate = wf16(smoothstep(0.05, 0.45, sunVis) * clamp(warmth, 0.0, 1.0)) *
+    (wf16(0.28) + wf16(0.72) * rimAlign * rimAlign);
+  return vec3<f32>(wf16v3(wf16(1.22), wf16(0.74), wf16(0.42)) * rimGate);
 }
 
 struct LightPointW {
@@ -504,10 +512,12 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
       }
       return vec4<f32>(0.0);
     }
-    let stain = fbm2W(vec2<f32>(uNorm * 8.0, vNorm * 22.0));
-    let rockCol = mix(vec3<f32>(0.13, 0.14, 0.15), vec3<f32>(0.24, 0.22, 0.2), stain);
-    let ndl = max(dot(N, L), 0.0);
-    let lit = rockCol * (starCol * (ndl * sunVis * 0.9) + skyAmbient * 1.4);
+    let stain = wf16(fbm2W(vec2<f32>(uNorm * 8.0, vNorm * 22.0)));
+    let rockCol = mix(wf16v3(wf16(0.13), wf16(0.14), wf16(0.15)), wf16v3(wf16(0.24), wf16(0.22), wf16(0.2)), stain);
+    let ndl = max(dot(wf16v3(N), wf16v3(L)), wf16(0.0));
+    let starH = wfSafeH3(starCol, 256.0);
+    let skyAmbH = wfSafeH3(skyAmbient, 256.0);
+    let lit = vec3<f32>(rockCol * (starH * (ndl * wf16(sunVis * 0.9)) + skyAmbH * wf16(1.4)));
     return vec4<f32>(wfClampHdr((lit * in.atmos.w + in.atmos.xyz) * a), a);
   }
 
@@ -536,21 +546,22 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
   } else {
     fineNoise = vnoise2W(fineCoords);
   }
-  let streakVal = clamp(streakNoise * 0.65 + fineNoise * 0.35, 0.0, 1.0);
+  let streakValH = clamp(wf16(streakNoise) * wf16(0.65) + wf16(fineNoise) * wf16(0.35), wf16(0.0), wf16(1.0));
+  let streakVal = f32(streakValH);
 
   let ledgeNoise = vnoise2W(vec2<f32>(uNorm * 4.5 + 1.7, vDown * 6.5));
-  let ledgeBurst = smoothstep(0.56, 0.88, ledgeNoise) *
+  let ledgeBurst = wf16(smoothstep(0.56, 0.88, ledgeNoise) *
     smoothstep(0.08, 0.35, vDown) *
-    (1.0 - smoothstep(0.78, 0.98, vDown));
+    (1.0 - smoothstep(0.78, 0.98, vDown)));
   let aero = clamp(
-    smoothstep(0.12, 0.82, vNorm) * 0.62 + crestMask * 0.36 + ledgeBurst * 0.18 * (0.45 + 0.55 * distAtten),
-    0.0,
-    1.0,
+    wf16(smoothstep(0.12, 0.82, vNorm)) * wf16(0.62) + wf16(crestMask) * wf16(0.36) + ledgeBurst * wf16(0.18) * (wf16(0.45) + wf16(0.55) * wf16(distAtten)),
+    wf16(0.0),
+    wf16(1.0),
   );
   let foamMask = smoothstep(
     0.26,
     0.84,
-    clamp((streakVal * (0.58 + 0.56 * aero) + aero * 0.24) * foamGain, 0.0, 1.3),
+    f32(clamp((streakValH * (wf16(0.58) + wf16(0.56) * aero) + aero * wf16(0.24)) * wf16(foamGain), wf16(0.0), wf16(1.3))),
   );
 
   let ndotl = max(dot(pertN, L), 0.0);
@@ -569,24 +580,33 @@ fn fsRibbon(in: RibbonVOut, @builtin(front_facing) isFront: bool) -> @location(0
     spec = starCol * (min(D * fresnel * ndotl * 0.42, 12.0) * sunVis);
   }
 
-  let bodyRgb = wf.waterLook.xyz * 1.45 * (starCol * (sunVis * (0.48 + 0.78 * ndotl)) + skyAmbient * 2.2);
-  var backLit: f32 = 0.0;
+  let starH = wfSafeH3(starCol, 256.0);
+  let skyAmbH = wfSafeH3(skyAmbient, 256.0);
+  let ndotlH = wf16(ndotl);
+  let sunVisH = wf16(sunVis);
+  let foamMaskH = wf16(foamMask);
+  let waterLookH = wfSafeH3(wf.waterLook.xyz, 4.0);
+  let foamLookH = wfSafeH3(wf.foamLook.xyz, 4.0);
+  let bodyRgbH = waterLookH * wf16(1.45) * (starH * (sunVisH * (wf16(0.48) + wf16(0.78) * ndotlH)) + skyAmbH * wf16(2.2));
+  var backLitH = wf16(0.0);
   if (WF_SUN_LIT && sunVis > 1e-4) {
-    let backDot = max(0.0, dot(V, -L));
-    if (backDot > 1e-6) {
-      backLit = backDot * backDot * sqrt(backDot) * (0.65 + 0.18 * foamMask) * sunVis;
+    let backDot = max(wf16(0.0), dot(wf16v3(V), -wf16v3(L)));
+    if (backDot > wf16(1e-4)) {
+      backLitH = backDot * backDot * sqrt(backDot) * (wf16(0.65) + wf16(0.18) * foamMaskH) * sunVisH;
     }
   }
-  let foamRgb = wf.foamLook.xyz * wf.foamLook.w *
-    (starCol * (sunVis * (0.58 + 0.92 * ndotl + backLit)) + skyAmbient * 2.1);
-  let surfaceLit = mix(bodyRgb, foamRgb, clamp(0.18 + foamMask * 0.82, 0.0, 1.0)) + spec;
+  let foamGainH = wf16(min(select(0.0, wf.foamLook.w, wf.foamLook.w >= 0.0), 4.0));
+  let foamRgbH = foamLookH * foamGainH *
+    (starH * (sunVisH * (wf16(0.58) + wf16(0.92) * ndotlH + backLitH)) + skyAmbH * wf16(2.1));
+  let specH = wfSafeH3(spec, 256.0);
+  let surfaceLit = vec3<f32>(mix(bodyRgbH, foamRgbH, clamp(wf16(0.18) + foamMaskH * wf16(0.82), wf16(0.0), wf16(1.0))) + specH);
 
-  let rimVaporFade = select(1.0, 1.0 - smoothstep(0.45, 0.98, vNorm) * 0.72, isRim);
-  let rimDistanceBody = select(0.92, 0.94, isRim);
-  let coreAlpha = mix(0.68, 0.95, foamMask) * rimDistanceBody * rimVaporFade;
-  let edgeAlpha = smoothstep(0.0, 0.22, edgeTaper + 0.14 * streakVal);
-  let bottomBlend = select(1.0, 1.0 - smoothstep(0.86, 1.0, vNorm) * 0.55, !isRim);
-  let alpha = clamp(coreAlpha * edgeAlpha * bottomBlend * opacityScale, 0.0, 0.96);
+  let rimVaporFade = select(wf16(1.0), wf16(1.0) - wf16(smoothstep(0.45, 0.98, vNorm)) * wf16(0.72), isRim);
+  let rimDistanceBody = select(wf16(0.92), wf16(0.94), isRim);
+  let coreAlpha = mix(wf16(0.68), wf16(0.95), foamMaskH) * rimDistanceBody * rimVaporFade;
+  let edgeAlpha = wf16(smoothstep(0.0, 0.22, edgeTaper + 0.14 * streakVal));
+  let bottomBlend = select(wf16(1.0), wf16(1.0) - wf16(smoothstep(0.86, 1.0, vNorm)) * wf16(0.55), !isRim);
+  let alpha = f32(clamp(coreAlpha * edgeAlpha * bottomBlend * wf16(opacityScale), wf16(0.0), wf16(0.96)));
   if (alpha <= 0.003) {
     if (!WF_HW_DEPTH) {
       discard;
@@ -801,14 +821,14 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
       continue;
     }
 
-    let billowBase = fbm2W(bCoord);
+    let billowBase = wf16(fbm2W(bCoord));
     let basePlumeMask = select(1.0 - smoothstep(-0.25, 0.45, q.z), 0.25, isRim);
     var billow = billowBase;
     if (basePlumeMask > 0.0) {
-      let plumeCurl = vnoise2W(bCoord * 1.65 + vec2<f32>(radXY * 1.35, timeScroll * 1.35));
-      billow = mix(billowBase, billowBase * 0.76 + plumeCurl * 0.24, basePlumeMask);
+      let plumeCurl = wf16(vnoise2W(bCoord * 1.65 + vec2<f32>(radXY * 1.35, timeScroll * 1.35)));
+      billow = mix(billowBase, billowBase * wf16(0.76) + plumeCurl * wf16(0.24), wf16(basePlumeMask));
     }
-    let density = shapeScaled * clamp(billow * 1.38 - 0.16, 0.0, 1.0);
+    let density = shapeScaled * f32(clamp(billow * wf16(1.38) - wf16(0.16), wf16(0.0), wf16(1.0)));
     if (density <= 0.002) {
       continue;
     }
@@ -836,7 +856,12 @@ fn fsVolume(in: VolumeVOut) -> @location(0) vec4<f32> {
     rainbowRgb = evalMistRainbow(rd, sunDir, sunVis) * wf.starAndGain.xyz * (0.48 * wf.starAndGain.w);
     warmRim = evalWarmMistRim(rd, sunDir, sunVis, wf.sunInfo.y) * wf.starAndGain.xyz * (0.28 * wf.starAndGain.w);
   }
-  let mistBaseCol = in.mistStarAndIsRim.xyz * (0.72 + phase * 2.4) + in.mistSkyAndTime.xyz + warmRim + rainbowRgb;
+  let mistStarH = wfSafeH3(in.mistStarAndIsRim.xyz, 256.0);
+  let mistSkyH = wfSafeH3(in.mistSkyAndTime.xyz, 256.0);
+  let warmRimH = wfSafeH3(warmRim, 256.0);
+  let rainbowH = wfSafeH3(rainbowRgb, 256.0);
+  let phaseH = wf16(clamp(phase, 0.0, 16.0));
+  let mistBaseCol = vec3<f32>(mistStarH * (wf16(0.72) + phaseH * wf16(2.4)) + mistSkyH + warmRimH + rainbowH);
   let accumLight = mistBaseCol * accumWeight;
   return vec4<f32>(wfClampHdr(accumLight * in.atmos.w + in.atmos.xyz * alpha), alpha);
 }
@@ -946,9 +971,9 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let cloudBase = fbm2W(in.localAndDrift.zw);
-  let plumeCurl = vnoise2W(in.localAndDrift.zw * 1.85 + vec2<f32>(p.x * 0.65, -wf.slab1.w * 0.11));
-  let cloudTex = cloudBase * 0.80 + plumeCurl * 0.20;
+  let cloudBase = wf16(fbm2W(in.localAndDrift.zw));
+  let plumeCurl = wf16(vnoise2W(in.localAndDrift.zw * 1.85 + vec2<f32>(p.x * 0.65, -wf.slab1.w * 0.11)));
+  let cloudTex = f32(cloudBase * wf16(0.80) + plumeCurl * wf16(0.20));
   let density = softRadial * smoothstep(0.12, 0.86, cloudTex);
   let preAlpha = density * maxAlphaScale;
   if (preAlpha <= 0.003) {
@@ -991,8 +1016,13 @@ fn fsBillboard(in: BillboardVOut) -> @location(0) vec4<f32> {
     rainbowRgb = evalMistRainbow(rd, in.sunDir, sunVis) * wf.starAndGain.xyz * (0.42 * wf.starAndGain.w);
     warmRim = evalWarmMistRim(rd, in.sunDir, sunVis, wf.sunInfo.y) * wf.starAndGain.xyz * (0.24 * wf.starAndGain.w);
   }
-  let topHighlight = 0.88 + 0.26 * p.y;
-  let lit = (in.baseLitColor + in.sunPhaseScale * phase + warmRim + rainbowRgb) * topHighlight;
+  let topHighlightH = wf16(0.88) + wf16(0.26) * wf16(p.y);
+  let baseLitH = wfSafeH3(in.baseLitColor, 256.0);
+  let phaseScaleH = wfSafeH3(in.sunPhaseScale, 256.0);
+  let warmRimH = wfSafeH3(warmRim, 256.0);
+  let rainbowH = wfSafeH3(rainbowRgb, 256.0);
+  let phaseH = wf16(clamp(phase, 0.0, 16.0));
+  let lit = vec3<f32>((baseLitH + phaseScaleH * phaseH + warmRimH + rainbowH) * topHighlightH);
 
   return vec4<f32>(wfClampHdr((lit * in.atmos.w + in.atmos.xyz) * alpha), alpha);
 }

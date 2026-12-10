@@ -6,7 +6,7 @@ export { FRAME_UNIFORMS_BYTES, writeFrameUniforms } from '@arcward/core';
 
 import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
-import { FOLIAGE_WGSL } from './foliage.ts';
+import { buildFoliageWgsl, FOLIAGE_WGSL } from './foliage.ts';
 import { WIND_WGSL } from './wind.ts';
 
 export const PREVIEW_PARAMS_BYTES = 32; // two vec4<f32>
@@ -285,3 +285,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 }
 `,
 );
+
+/** Builds the standalone vegetation preview shader with optional `shader-f16` foliage shading. */
+export function buildVegetationPreviewWgsl(useF16: boolean): string {
+  if (!useF16) return VEGETATION_PREVIEW_WGSL;
+  return `enable f16;\n${VEGETATION_PREVIEW_WGSL.replace(FOLIAGE_WGSL.trim(), buildFoliageWgsl(true).trim())}`;
+}

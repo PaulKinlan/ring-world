@@ -6,6 +6,7 @@ import { createGpu } from '../device/device.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import {
+  buildVegetationLookWgsl,
   DEFAULT_IMPOSTOR_FADE_END_M,
   DEFAULT_IMPOSTOR_FADE_START_M,
   farForestTerrainColor,
@@ -18,7 +19,11 @@ import {
   windOffset,
   windTreeDisplacement,
 } from './index.ts';
-import { PREVIEW_PARAMS_BYTES, VEGETATION_PREVIEW_WGSL } from './preview-shader.ts';
+import {
+  buildVegetationPreviewWgsl,
+  PREVIEW_PARAMS_BYTES,
+  VEGETATION_PREVIEW_WGSL,
+} from './preview-shader.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -449,5 +454,29 @@ describe('vegetation-look (WebGPU)', () => {
     expect(lumaBack / canopyPixels).toBeGreaterThan((lumaOpaq / canopyPixels) * 1.1);
     expect(windDiff / (W * H * 3 * 255)).toBeGreaterThan(0.002);
     expect(stillMaxDiff).toBe(0);
+  });
+
+  it('compiles shader-f16 foliage and preview modules cleanly when supported (#736)', async () => {
+    if (!(await hasWebGpu())) return;
+    const gpu = await createGpu();
+    cleanups.push(() => gpu.device.destroy());
+    if (!gpu.device.features.has('shader-f16')) return;
+
+    const f16ParityWgsl = `enable f16;\n${composeWgsl(
+      FRAME_UNIFORMS_WGSL,
+      CYLINDER_MATH_WGSL,
+      buildVegetationLookWgsl(true).replace(/^enable f16;\n/, ''),
+      /* wgsl */ `
+@compute @workgroup_size(1)
+fn main() {
+  let c = foliageClumpDetail(vec3<f32>(0.24, 0.42, 0.14), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 2.0, 3.0), 0.5, 0.25, 18.0);
+  let s = shadeFoliage(vec3<f32>(0.2, 0.25, 0.18), c.albedo, c.normal, vec3<f32>(1.0, 0.0, 0.1), vec3<f32>(-1.0, 0.0, 0.2), vec3<f32>(3.0, 2.2, 1.6), c.thickness, 1.0);
+  let f = farForestTerrainColor(vec3<f32>(0.18, 0.22, 0.15), c.albedo, 0.85, 2400.0, 1800.0, 3000.0, c.normal, vec3<f32>(0.0, 0.0, 1.0));
+  _ = s + f;
+}
+`,
+    )}`;
+    await assertCompiles(gpu.device, 'vegetation-look-f16', f16ParityWgsl);
+    await assertCompiles(gpu.device, 'vegetation-preview-f16', buildVegetationPreviewWgsl(true));
   });
 });

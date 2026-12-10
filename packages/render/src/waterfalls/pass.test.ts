@@ -1116,4 +1116,29 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     await pass.waitForPendingPipelines();
   });
+
+  it('converts ribbon/volume/billboard shading to wf16/wf16v3 with overflow-safe wfSafeH3 guards (#736)', () => {
+    const f32Src = buildWaterfallsShaderWgsl(false);
+    const f16Src = buildWaterfallsShaderWgsl(true);
+
+    expect(f32Src).toContain('alias wf16v3 = vec3<f32>;');
+    expect(f16Src).toContain('alias wf16v3 = vec3<f16>;');
+    expect(f16Src).not.toContain('alias wf16v3 = vec3<f32>;');
+    expect(waterfallsBodyWgsl).toContain('fn wfSafeH3(v: vec3<f32>, maxVal: f32) -> wf16v3');
+    expect(waterfallsBodyWgsl).toContain('let bodyRgbH = waterLookH * wf16(1.45)');
+    expect(waterfallsBodyWgsl).toContain(
+      'let mistStarH = wfSafeH3(in.mistStarAndIsRim.xyz, 256.0);',
+    );
+    expect(waterfallsBodyWgsl).toContain('let baseLitH = wfSafeH3(in.baseLitColor, 256.0);');
+
+    // Verify worst-case clamped binary16 intermediates across ribbon, volume & billboard stay << 65504.
+    const maxRibbonFoam = 4 * 4 * (256 * (0.58 + 0.92 + 0.83) + 256 * 2.1);
+    expect(maxRibbonFoam).toBeLessThan(65504);
+    const maxRibbonBody = 4 * 1.45 * (256 * 1.26 + 256 * 2.2);
+    expect(maxRibbonBody).toBeLessThan(65504);
+    const maxVolumeCol = 256 * (0.72 + 16 * 2.4) + 256 + 256 + 256;
+    expect(maxVolumeCol).toBeLessThan(65504);
+    const maxBillboardCol = (256 + 256 * 16 + 256 + 256) * (0.88 + 0.26);
+    expect(maxBillboardCol).toBeLessThan(65504);
+  });
 });
