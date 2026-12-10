@@ -4,6 +4,7 @@ import {
   normalisePos,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { clamp, dexp, dhypot, dsqrt, floorMod } from '@arcward/detmath';
 import {
@@ -148,11 +149,75 @@ function safeSpinMps(spec: RingSpec | undefined, baseG: number, radiusM: number)
   return dsqrt(baseG * EARTH_G0_MPS2 * radiusM);
 }
 
-function safeRingPos(pos: RingPos, circM: number): RingPos {
+function resolveSafeProfile(profile: unknown): FlightDeckProfile {
+  if (typeof profile === 'string' && Object.hasOwn(PROFILE_ENVELOPES, profile)) {
+    return profile as FlightDeckProfile;
+  }
+  return 'flycycle';
+}
+
+/** Overflow-safe wrapped circumferential coordinate for `ts0 = 1e305` / `s = 1e308`. */
+export function wrapFlightDeckAbsS(pos: RingPos | null | undefined, circM: number): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return 0;
+  }
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(pos.ts0) && Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? floorMod(pos.ts0, tilesPerRing) * TILE_BASE_M
+      : 0;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(pos.s) ? floorMod(pos.s, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
+}
+
+/** Overflow-safe signed delta along `s`, using canonical `deltaPosS` on normal coordinates. */
+export function safeFlightDeckDeltaS(
+  from: RingPos | null | undefined,
+  to: RingPos | null | undefined,
+  circM: number,
+): number {
+  if (!from || !to || !Number.isFinite(circM) || circM <= 0) return 0;
+  const maxSafeTile = 1e11;
+  if (
+    Number.isFinite(from.ts0) &&
+    Number.isFinite(to.ts0) &&
+    Number.isFinite(from.s) &&
+    Number.isFinite(to.s) &&
+    Math.abs(from.ts0) <= maxSafeTile &&
+    Math.abs(to.ts0) <= maxSafeTile &&
+    Math.abs(from.s) <= circM * 4 &&
+    Math.abs(to.s) <= circM * 4
+  ) {
+    const fast = deltaPosS(from, to, circM);
+    if (Number.isFinite(fast)) return normZero(fast);
+  }
+  const a = wrapFlightDeckAbsS(from, circM);
+  const b = wrapFlightDeckAbsS(to, circM);
+  let d = floorMod(b - a, circM);
+  if (d > circM * 0.5) d -= circM;
+  return normZero(d);
+}
+
+function safeRingPos(pos: RingPos | null | undefined, circM: number): RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) {
+    return { ts0: 0, s: 0, u: 0, h: 0 };
+  }
   const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
   const rawS = Number.isFinite(pos.s) ? pos.s : 0;
   const rawU = Number.isFinite(pos.u) ? pos.u : 0;
   const rawH = Number.isFinite(pos.h) ? pos.h : 0;
+  if (Math.abs(rawTs0) > 1e11 || Math.abs(rawS) > circM * 4) {
+    return { ts0: 0, s: wrapFlightDeckAbsS(pos, circM), u: normZero(rawU), h: normZero(rawH) };
+  }
   return normalisePos({ ts0: rawTs0, s: rawS, u: rawU, h: rawH }, circM);
 }
 
@@ -161,7 +226,7 @@ function shortestAngleDiffRad(prevRad: number, nextRad: number): number {
 }
 
 export function getFlightProfileEnvelope(profile: FlightDeckProfile): ProfileEnvelope {
-  return PROFILE_ENVELOPES[profile];
+  return PROFILE_ENVELOPES[resolveSafeProfile(profile)];
 }
 
 export function profileFromCraftTier(tier: CraftTelemetry['tier'] | undefined): FlightDeckProfile {
@@ -180,7 +245,7 @@ export function stepBoostCharge01(
   const safeCur = clamp(finiteOr(current01, 1), 0, 1);
   const safeDt = clamp(finiteOr(dtS, 0), 0, 1);
   if (safeDt === 0) return normZero(safeCur);
-  const env = PROFILE_ENVELOPES[profile];
+  const env = PROFILE_ENVELOPES[resolveSafeProfile(profile)];
   const next = boosting
     ? safeCur - env.maxBoostDrainPerS * safeDt
     : safeCur + env.rechargePerS * safeDt;
@@ -192,28 +257,33 @@ export function stepBoostCharge01(
  * using `@arcward/detmath` (`0` raw `Math.*`, `Date`, or `**`).
  */
 export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTelemetry {
-  const circM = safeCircM(input.spec);
-  const radiusM = safeRadiusM(input.spec, circM);
-  const baseG = safeGravityG(input.spec);
-  const spinMps = safeSpinMps(input.spec, baseG, radiusM);
+  const safeSpec =
+    input?.spec && typeof input.spec === 'object' && !Array.isArray(input.spec)
+      ? input.spec
+      : undefined;
+  const circM = safeCircM(safeSpec);
+  const radiusM = safeRadiusM(safeSpec, circM);
+  const baseG = safeGravityG(safeSpec);
+  const spinMps = safeSpinMps(safeSpec, baseG, radiusM);
   const omega = spinMps / radiusM;
-  const profile: FlightDeckProfile =
-    input.profile ?? (input.craft ? profileFromCraftTier(input.craft.tier) : 'flycycle');
+  const profile: FlightDeckProfile = resolveSafeProfile(
+    input?.profile ?? (input?.craft ? profileFromCraftTier(input.craft.tier) : 'flycycle'),
+  );
   const envelope = PROFILE_ENVELOPES[profile];
 
-  const curPos = safeRingPos(input.pos, circM);
-  const dtS = finiteOr(input.dtS, 0);
+  const curPos = safeRingPos(input?.pos, circM);
+  const dtS = finiteOr(input?.dtS, 0);
 
   let velS = 0;
   let velU = 0;
   let velH = 0;
-  if (input.craft) {
+  if (input?.craft && typeof input.craft === 'object' && !Array.isArray(input.craft)) {
     velS = finiteOr(input.craft.velS, 0);
     velU = finiteOr(input.craft.velU, 0);
     velH = finiteOr(input.craft.velH, 0);
-  } else if (input.prevPos && dtS > 1e-4) {
+  } else if (input?.prevPos && dtS > 1e-4) {
     const prevPos = safeRingPos(input.prevPos, circM);
-    const ds = deltaPosS(prevPos, curPos, circM);
+    const ds = safeFlightDeckDeltaS(input.prevPos, input.pos, circM);
     velS = ds / dtS;
     velU = (curPos.u - prevPos.u) / dtS;
     velH = (curPos.h - prevPos.h) / dtS;
@@ -254,8 +324,9 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
   );
   const mach = airDensity >= 0.005 && soundSpeedMps > 1 ? normZero(speedMps / soundSpeedMps) : null;
 
-  const yawRad = finiteOr(input.look[0], 0);
-  const pitchRad = finiteOr(input.look[1], 0);
+  const lookArr = Array.isArray(input?.look) ? input.look : ([0, 0] as const);
+  const yawRad = finiteOr(lookArr[0], 0);
+  const pitchRad = finiteOr(lookArr[1], 0);
   const headingDeg = normZero(floorMod(yawRad * RAD_TO_DEG, 360));
   const pitchDeg = normZero(clamp(pitchRad * RAD_TO_DEG, -89.9, 89.9));
 
