@@ -187,4 +187,92 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top);
     expect(hintRect.bottom).toBeLessThanOrEqual(blRect.top);
   });
+
+  it('keeps expanded Performance HUD clear of Atlas, Cruise/Lock (.aw-iv2-pill), Privacy and Tools dock (.aw-p-tool-dock) at 1440x900', async () => {
+    await page.viewport(1440, 900);
+    const { root, panel, ui } = mountFake({ telemetry: true });
+    root.style.width = '1440px';
+    root.style.height = '900px';
+
+    // Show Tools dock in top-right, Atlas in bottom-right, and mount .aw-iv2-pill (Cruise | Lock)
+    // inside .aw-bottom-right alongside Privacy card (exact living-explore right-rail stack).
+    const toolDock = panel('tool-dock');
+    toolDock.hidden = false;
+    if (toolDock.childElementCount === 0) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Tools /';
+      btn.style.height = '38px';
+      toolDock.append(btn);
+    }
+
+    const atlasEl = panel('atlas');
+    atlasEl.hidden = false;
+    if (atlasEl.childElementCount === 0) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Atlas 0 J';
+      btn.style.height = '40px';
+      atlasEl.append(btn);
+    }
+
+    const bottomRight = root.querySelector<HTMLElement>('.aw-bottom-right');
+    expect(bottomRight).toBeTruthy();
+    const iv2Pill = document.createElement('div');
+    iv2Pill.className = 'aw-iv2-pill';
+    iv2Pill.style.height = '44px';
+    iv2Pill.style.flex = '0 0 auto';
+    iv2Pill.textContent = 'Cruise (V) | Lock (L)';
+    const privacyPanel = bottomRight?.querySelector('[data-panel="telemetry-notice"]');
+    if (privacyPanel) {
+      bottomRight?.insertBefore(iv2Pill, privacyPanel);
+    } else {
+      bottomRight?.append(iv2Pill);
+    }
+
+    ui.toggleHud(true);
+    const now = Date.now();
+    ui.sink.write(
+      [
+        'gpu.airglow',
+        'gpu.alpine',
+        'gpu.ambient',
+        'gpu.anticrepuscular',
+        'gpu.arch',
+        'gpu.atmo-hifi',
+        'gpu.atmosphere',
+        'gpu.clouds',
+        'gpu.contact',
+        'gpu.groundcover',
+        'gpu.reflections',
+        'gpu.shadows',
+        'gpu.sky',
+        'gpu.terrain',
+        'gpu.tonemap',
+        'gpu.trees',
+        'gpu.water',
+        'gpu.waterfalls',
+      ].map((name) => ({
+        k: 'hist' as const,
+        n: name,
+        th: 'render' as const,
+        t: now,
+        count: 60,
+        p50: 0.4,
+        p95: 0.8,
+        p99: 1.0,
+        max: 1.2,
+      })),
+    );
+    ui.flush();
+
+    const perfEl = panel('perf-hud');
+    const perfRect = perfEl.getBoundingClientRect();
+    const brRect = bottomRight?.getBoundingClientRect();
+    const atlasRect = atlasEl.getBoundingClientRect();
+    expect(brRect).toBeTruthy();
+    expect(getComputedStyle(perfEl).overflowY).toBe('auto');
+    expect(perfRect.bottom).toBeLessThanOrEqual((brRect?.top ?? 0) + 1);
+    expect(perfRect.bottom).toBeLessThanOrEqual(atlasRect.top + 1);
+  });
 });

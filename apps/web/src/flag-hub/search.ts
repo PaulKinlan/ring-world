@@ -139,7 +139,11 @@ dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
     color: CanvasText;
   }
   dialog.aw-flaghub-dialog button.aw-flaghub-search-clear,
-  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:hover,
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:focus-visible,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:hover,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:focus-visible {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;

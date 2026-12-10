@@ -76,7 +76,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'ring-v1',
     });
 
-    // Island Three Banded (3+3 windows) round-trip + all 4 presets, 14 showcase cards, 5 category filters & 16 generators
+    // Island Three Banded (3+3 windows) round-trip + all 4 presets, 20 showcase cards, 6 category filters & 20 generators
     expect(WORLD_LAB_PRESETS.map((p) => p.id)).toEqual([
       'open-ring',
       'island-three',
@@ -100,6 +100,10 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'fist-of-god-v1',
       'mesa-buttes-v1',
       'basalt-columns-v1',
+      'salt-flats-v1',
+      'cloud-forest-v1',
+      'badlands-hoodoos-v1',
+      'glacial-lagoons-v1',
     ]);
     expect(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.category)).toEqual([
       'Classic',
@@ -118,61 +122,81 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'Biomes',
       'Biomes',
       'Biomes',
+      'Biomes',
+      'Biomes',
+      'Biomes',
+      'Biomes',
     ]);
-    expect(WORLD_LAB_SHOWCASE_CARDS).toHaveLength(14);
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('volcanic-caldera-v1');
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('coral-atoll-v1');
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('desert-dunes-v1');
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('glacial-icecap-v1');
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('karst-towers-v1');
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('braided-delta-v1');
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('fist-of-god-v1');
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('mesa-buttes-v1');
-    expect(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator)).toContain('basalt-columns-v1');
+    expect(WORLD_LAB_SHOWCASE_CARDS).toHaveLength(20);
+    // 1:1 showcase parity across all 20 built-in generators.
+    expect(new Set(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator))).toEqual(
+      new Set(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.id)),
+    );
+    for (const card of WORLD_LAB_SHOWCASE_CARDS) {
+      expect(card.pairingFlags?.length ?? 0).toBeGreaterThanOrEqual(2);
+    }
 
-    // Showcase Category Filter partitions all 14 showcase cards cleanly across the 4 specific categories.
+    // Showcase Category Filter partitions all 20 showcase cards cleanly across the 5 specific categories (6 chips total).
     expect(WORLD_LAB_SHOWCASE_CATEGORIES.map((c) => c.id)).toEqual([
       'all',
       'habitats',
-      'water-coast',
+      'oceans-ice',
       'peaks-canyons',
-      'extreme',
+      'arid-volcanic',
+      'lush-wetlands',
     ]);
-    expect(filterWorldLabShowcaseCards('all')).toHaveLength(14);
+    expect(filterWorldLabShowcaseCards('all')).toHaveLength(20);
     expect(filterWorldLabShowcaseCards('habitats').map((c) => c.id)).toEqual([
+      'classic-ringworld',
       'island-three-banded',
       'rama-interior',
-      'terraced-canals',
     ]);
-    expect(filterWorldLabShowcaseCards('water-coast').map((c) => c.id)).toEqual([
+    expect(filterWorldLabShowcaseCards('oceans-ice').map((c) => c.id)).toEqual([
+      'volcanic-archipelago',
       'emerald-coral-atolls',
-      'braided-delta',
+      'polar-icecap',
       'basalt-columns',
+      'iceberg-glacial-lagoons',
     ]);
     expect(filterWorldLabShowcaseCards('peaks-canyons').map((c) => c.id)).toEqual([
       'glaciated-fjords',
       'red-rock-canyons',
       'karst-spires',
+      'fist-of-god',
       'mesa-buttes',
     ]);
-    expect(filterWorldLabShowcaseCards('extreme').map((c) => c.id)).toEqual([
+    expect(filterWorldLabShowcaseCards('arid-volcanic').map((c) => c.id)).toEqual([
       'volcanic-calderas',
       'golden-dune-ergs',
-      'polar-icecap',
-      'fist-of-god',
+      'salar-salt-flats',
+      'painted-badlands-hoodoos',
+    ]);
+    expect(filterWorldLabShowcaseCards('lush-wetlands').map((c) => c.id)).toEqual([
+      'terraced-canals',
+      'braided-delta',
+      'tepui-cloud-forest',
     ]);
 
-    // Case-insensitive Showcase Searchbox filtering composes cleanly with category filters.
+    // Case-insensitive Showcase Searchbox filtering composes cleanly with category filters and pairing flags.
     expect(filterWorldLabShowcaseCards('all', 'FIST').map((c) => c.id)).toEqual(['fist-of-god']);
     expect(filterWorldLabShowcaseCards('all', 'basalt-columns-v1').map((c) => c.id)).toEqual([
       'basalt-columns',
     ]);
+    expect(filterWorldLabShowcaseCards('all', 'salt-mirage').map((c) => c.id)).toEqual([
+      'salar-salt-flats',
+    ]);
+    expect(filterWorldLabShowcaseCards('all', 'glacier-calving').map((c) => c.id)).toEqual([
+      'iceberg-glacial-lagoons',
+    ]);
+    expect(filterWorldLabShowcaseCards('arid-volcanic', 'hoodoo').map((c) => c.id)).toEqual([
+      'painted-badlands-hoodoos',
+    ]);
     expect(filterWorldLabShowcaseCards('peaks-canyons', 'mesa').map((c) => c.id)).toEqual([
       'mesa-buttes',
     ]);
-    expect(filterWorldLabShowcaseCards('water-coast', 'mesa')).toHaveLength(0);
+    expect(filterWorldLabShowcaseCards('oceans-ice', 'mesa')).toHaveLength(0);
 
-    // Per-card shareable launch URL builder preserves seed & livingExplore toggles cleanly.
+    // Per-card shareable launch URL builder preserves seed, livingExplore & optional pairingFlags cleanly.
     const fistCard = WORLD_LAB_SHOWCASE_CARDS.find((c) => c.id === 'fist-of-god');
     if (!fistCard) throw new Error('expected fist-of-god showcase card');
     expect(
@@ -186,6 +210,21 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
         livingExplore: false,
       }),
     ).toBe('/r/amber?gen=fist-of-god-v1&flags=world-lab');
+    expect(
+      buildShowcaseCardUrl('https://arcward.app/r/amber?flags=world-lab', fistCard, {
+        livingExplore: false,
+        includePairings: true,
+      }),
+    ).toContain('subsun-glint');
+
+    // #3053 / #3088 HUD-yield CSS hygiene check.
+    expect(WORLD_LAB_CSS).not.toContain('!important');
+    expect(WORLD_LAB_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-worldlab-dialog',
+    );
+    expect(WORLD_LAB_CSS).toContain(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-worldlab-dialog',
+    );
 
     // Launch URLs for karst-towers-v1 & braided-delta-v1 with Living Explore ON vs OFF.
     expect(
