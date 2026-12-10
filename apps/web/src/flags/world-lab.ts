@@ -1,28 +1,115 @@
 // ?flags=world-lab (#2219): Geometry & Generator Switcher letting players jump between
-// Open Ringworlds, Island Three, Rama O'Neill cylinders (Option A continuous land vs
+// Open Rings, Island Three, enclosed O'Neill cylinders (Option A continuous land vs
 // Option B alternating land/window bands), and pluggable worldgen profiles in 1 click.
+// Explicit `?flags=world-lab` loads immediately; bare `/` boots keep `@arcward/worldgen`
+// and `world-lab/boot.ts` completely off the main thread until `Alt+Shift+0` or an explicit
+// open/apply event (#4765).
+import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
+const WORLD_LAB_FLAG = 'world-lab';
+const WORLD_LAB_APPLY_EVENT = 'arcward:world-lab-apply';
+const WORLD_LAB_OPEN_EVENT = 'arcward:open-world-lab';
+
+function isExplicitFlag(
+  app: { readonly address?: { readonly flags?: readonly string[] } },
+  name: string,
+): boolean {
+  const explicit = app.address?.flags;
+  return Array.isArray(explicit) && explicit.includes(name);
+}
+
 const flag: FeatureFlag = {
-  name: 'world-lab',
+  name: WORLD_LAB_FLAG,
   task: 'world-lab',
   defaultEnabled: true,
   turnsOn:
     'World Lab (Alt+Shift+W): 1-click switcher for Open Ring, Island Three, Rama cylinders & worldgen profiles',
   apply(app) {
     let stopped = false;
+    let loading = false;
     let detach: (() => void) | undefined;
-    void import('../world-lab/boot.ts').then(
-      ({ attachWorldLab }) => {
-        if (stopped) return;
-        detach = attachWorldLab(app);
-      },
-      () => {
-        // Optional experimental switcher; dynamic load failure never interrupts boot.
-      },
-    );
+    let stubAttached = false;
+    const doc = typeof document !== 'undefined' ? document : undefined;
+
+    const detachStub = (): void => {
+      if (!stubAttached || !doc) return;
+      stubAttached = false;
+      try {
+        doc.removeEventListener('keydown', onStubKeyDown);
+        doc.removeEventListener(WORLD_LAB_OPEN_EVENT, onStubOpen);
+        doc.removeEventListener(WORLD_LAB_APPLY_EVENT, onStubApply);
+      } catch {
+        // Ignore restricted host teardown errors.
+      }
+    };
+
+    const load = (openOnStart: boolean, replayApplyDetail?: unknown): void => {
+      if (stopped || loading || detach) return;
+      loading = true;
+      detachStub();
+      void import('../world-lab/boot.ts').then(
+        ({ attachWorldLab }) => {
+          loading = false;
+          if (stopped) return;
+          detach = attachWorldLab(app, openOnStart ? { openOnStart: true } : undefined);
+          if (replayApplyDetail !== undefined && doc && typeof CustomEvent === 'function') {
+            void Promise.resolve(app.started).then((ok) => {
+              if (!ok || stopped) return;
+              try {
+                doc.dispatchEvent(
+                  new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: replayApplyDetail }),
+                );
+              } catch {
+                // Isolate synthetic dispatch failures cleanly.
+              }
+            });
+          }
+        },
+        () => {
+          loading = false;
+          // Optional experimental switcher; dynamic load failure never interrupts boot.
+        },
+      );
+    };
+
+    function onStubKeyDown(ev: Event): void {
+      if (stopped || !doc) return;
+      const ke = ev as KeyboardEvent;
+      if (ke.defaultPrevented || ke.repeat || ke.isComposing || ke.keyCode === 229) return;
+      if (!ke.altKey || !ke.shiftKey || ke.ctrlKey || ke.metaKey) return;
+      if (ke.code !== 'Digit0' && ke.key !== '0' && ke.key !== ')') return;
+      if (isEditableKeyTarget(ke, doc) || hasOpenModalDialog(doc) || isCleanViewActive(doc)) return;
+      ke.preventDefault();
+      load(true);
+    }
+
+    function onStubOpen(): void {
+      if (stopped) return;
+      load(true);
+    }
+
+    function onStubApply(ev: Event): void {
+      if (stopped) return;
+      load(false, (ev as CustomEvent<unknown>).detail);
+    }
+
+    if (isExplicitFlag(app, WORLD_LAB_FLAG)) {
+      load(false);
+    } else if (doc && typeof doc.addEventListener === 'function') {
+      stubAttached = true;
+      try {
+        doc.addEventListener('keydown', onStubKeyDown);
+        doc.addEventListener(WORLD_LAB_OPEN_EVENT, onStubOpen);
+        doc.addEventListener(WORLD_LAB_APPLY_EVENT, onStubApply);
+      } catch {
+        stubAttached = false;
+      }
+    }
+
     return () => {
       stopped = true;
+      detachStub();
       detach?.();
       detach = undefined;
     };

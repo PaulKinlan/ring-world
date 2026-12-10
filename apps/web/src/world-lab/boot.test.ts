@@ -240,4 +240,32 @@ describe('attachWorldLab lifecycle & navigation', () => {
     detach();
     detach();
   });
+
+  it('publishes open: true on initial start when openOnStart is requested (#4765)', async () => {
+    const docTarget = new EventTarget();
+    globalThis.document = docTarget as unknown as Document;
+    globalThis.window = {
+      location: { href: 'https://arcward.app/r/amber-reach' },
+    } as unknown as Window & typeof globalThis;
+
+    const published: WorldLabDetail[] = [];
+    docTarget.addEventListener(WORLD_LAB_EVENT, (e) => {
+      published.push((e as CustomEvent<WorldLabDetail>).detail);
+    });
+
+    const app = {
+      spec: undefined,
+      flags: ['world-lab'],
+      started: Promise.resolve(true),
+    } as unknown as App;
+
+    const detach = attachWorldLab(app, { openOnStart: true });
+    await app.started;
+    await Promise.resolve();
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.active).toBe(true);
+    expect(published[0]?.open).toBe(true);
+    detach();
+  });
 });
