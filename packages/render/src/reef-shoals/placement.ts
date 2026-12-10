@@ -1,9 +1,16 @@
 // Deterministic shallow-lagoon fish shoals & gliding manta silhouettes (`?flags=reef-shoals`,
 // order 285 = PASS_ORDER.water + 5). Zero per-frame heap allocations on warm frames (cached per
 // 36 m camera cell; wrap-safe across s = 0 / C via `floorMod` / `wrapDeltaS`), strictly excludes
-// dry land, deep ocean, and O'Neill Option B window strips (`bands >= 2`).
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+// dry land, deep ocean, and O'Neill Option B window strips (explicit `bands >= 2` or defaulted
+// `ends: 'caps'` + `generator: 'oneill-banded-v1'`).
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating coastal shallow-lagoon fish shoals & gliding manta silhouettes. */
@@ -43,6 +50,9 @@ export const REEF_SHOALS_MIN_AIR_DENSITY = 0.02;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const REEF_SHOALS_FROZEN_TIME_S = 22.4;
 
+/** Linear HDR radiance ceiling for sunlit turquoise/silver dorsal glints (`RS_HDR_CAP`). */
+export const REEF_SHOALS_HDR_CAP = 1.35;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
@@ -62,6 +72,8 @@ export interface ReefShoalsPassStats {
   lastDaylight: number;
   lastSkippedReason: ReefShoalsSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable signed raw bathymetry sampler `(ring, absS, u) -> signedHeightM` (`< 0` underwater). */
@@ -103,20 +115,46 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`bands >= 2`).
+ * Returns the number of alternating `(land, window)` band pairs on an O'Neill Option B cylinder:
+ * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) return `0`.
+ * - Explicit even `bands` (`6` -> `3` pairs, `4` -> `2`, `2` -> `1`) and odd `bands` (`3` -> `3`
+ *   pairs) normalize cleanly.
+ * - Defaulted Option B (`ends === 'caps'` with omitted `bands` and `generator === 'oneill-banded-v1'`)
+ *   returns `3` (`3L + 3W`).
  */
-export function isReefInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+export function reefShoalsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  if (typeof ring.bands === 'number' && Number.isFinite(ring.bands)) {
+    const rounded = Math.round(ring.bands);
+    if (rounded <= 1) return 0;
+    return rounded % 2 === 0 ? rounded / 2 : rounded;
+  }
+  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
+ * a transparent O'Neill Option B glass window strip (`bands >= 2` or defaulted `oneill-banded-v1`).
+ */
+export function isReefInOneillWindow(ring: RingSpec | null | undefined, absSM: number): boolean {
+  const pairs = reefShoalsOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return false;
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
-  return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
-  );
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
+  const isStrip = (sn: number): boolean => floorMod(floorMod(sn, 1) * pairs, 1) >= 0.5;
+  return isStrip(sNorm) || isStrip(sNorm - margin) || isStrip(sNorm + margin);
+}
+
+/**
+ * Multi-tile overload checking whether a `RingPos` (`ts0 * TILE_BASE_M + s`) falls in an O'Neill
+ * Option B glass window strip.
+ */
+export function isReefPosInOneillWindow(ring: RingSpec | null | undefined, pos: RingPos): boolean {
+  const rawAbsS = absS(pos);
+  if (!Number.isFinite(rawAbsS)) return false;
+  return isReefInOneillWindow(ring, rawAbsS);
 }
 
 /**
@@ -231,12 +269,14 @@ export function packReefShoalsInto(
     return 0;
   }
 
+  const safeCamAbsS = Number.isFinite(camAbsS) ? camAbsS : 0;
+  const safeCamU = Number.isFinite(camU) ? camU : 0;
   const totalCellsS = Math.max(1, Math.round(C / REEF_SHOALS_CELL_M));
   const cellStepS = C / totalCellsS;
-  const wrappedCamS = floorMod(camAbsS, C);
+  const wrappedCamS = floorMod(safeCamAbsS, C);
   const centerCellS = Math.floor(wrappedCamS / cellStepS) % totalCellsS;
-  const centerCellU = Math.floor(camU / REEF_SHOALS_CELL_M);
-  const bands = typeof ring.bands === 'number' ? ring.bands : 0;
+  const centerCellU = Math.floor(safeCamU / REEF_SHOALS_CELL_M);
+  const bands = reefShoalsOneillBandPairCount(ring);
   const ends = ring.ends ?? 'rim';
 
   const cacheHit =
@@ -361,7 +401,7 @@ export function packReefShoalsInto(
     const aS = scratch.anchorAbsS[i] ?? 0;
     const aU = scratch.anchorU[i] ?? 0;
     const relS = wrapDeltaS(wrappedCamS, aS, C);
-    const relU = aU - camU;
+    const relU = aU - safeCamU;
     if (relS * relS + relU * relU > maxR2) continue;
 
     const base = visible * REEF_SHOALS_INSTANCE_FLOATS;
