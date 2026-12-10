@@ -42,5 +42,10 @@
 - `pnpm check --browser=none --no-shared-browser`: PASS in `26 s` (`17/17` repo checks; `11/11` affected tasks across `@arcward/sim`, `@arcward/web`, `@arcward/collector` lint/typecheck/build/node)
 - Hygiene scan: `0` banned math/clock/timer calls in code, `0` `/Users/` paths, `0` `#8544` IP hits.
 
-### Pending `[gpu-lock]`
-- Full `pnpm check` (including `@arcward/sim:test:browser` Chromium worker check) on latest `origin/main` merge.
+### Full GPU `pnpm check` (`[gpu-lock]`, `pnpm install --frozen-lockfile --prefer-offline`)
+- Merged latest `origin/main` (`ecae27d09`, merge commit `6544b2332`, `0` `.ts` edits beyond Part-1 PASS `040b0e458`).
+- **`pnpm check passed on 6544b2332 in 19 s`:**
+  - `repo checks`: `17/17` passed in `2.9 s`
+  - `typecheck, lint, Node tests, and build (affected)`: `11/11` tasks passed in `8.5 s` (`@arcward/sim` lint `345` clean / typecheck / node `79 passed | 1 skipped (80)` `614 passed | 1 skipped (615)`; `@arcward/web` `262/262` `1498/1498` + `vite build`; `@arcward/collector` `34/34` `278/278` + dry-run build)
+  - `browser tests (@arcward/sim)`: `1 passed (1)` file / `3 passed (3)` tests (`src/core/worker.browser.test.ts`) in `3.31 s`
+- Final log commit re-verified with `pnpm check` before push.
