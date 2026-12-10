@@ -6,6 +6,7 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createIceHaloPass, { flag, ICE_HALO_PASS_ORDER, type IceHaloPass } from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
@@ -175,6 +176,7 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
     const redA = await captureFrame(r);
     view.set({ timeS: 70 }, true);
     const redB = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(maxByteDiff(redA.rgba, redB.rgba)).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 10 }, true);
@@ -235,15 +237,18 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
     renderers.push(r1080);
     r1080.setRing(ring);
     await r1080.start();
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
     const budget = await measureBudget(() => r1080.frame(), {
       rounds: 8,
       warmups: 2,
       pauseMs: 5,
     });
+    const capMs = isSoftware ? 50.0 : 5.0;
     console.info(
-      `[ice-halo 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, halo=${perfPass.lastHaloStrength.toFixed(2)}, sundog=${perfPass.lastSundogStrength.toFixed(2)}`,
+      `[ice-halo 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.usingF16}, halo=${perfPass.lastHaloStrength.toFixed(2)}, sundog=${perfPass.lastSundogStrength.toFixed(2)}, sw=${isSoftware}, cap=${capMs} ms`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
-    expect(budget.normalisedMs).toBeLessThan(50);
+    expect(budget.normalisedMs).toBeLessThan(capMs);
   });
 });

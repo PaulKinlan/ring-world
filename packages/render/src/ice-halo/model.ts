@@ -1,7 +1,8 @@
 // Physical 22-degree atmospheric ice-crystal halo & twin sundogs (parhelia) math & uniform packing
 // (`?flags=ice-halo`). Zero GPU API dependencies; zero per-frame heap allocations.
-import { absS, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 
 export const ICE_HALO_FLAG = 'ice-halo';
@@ -22,6 +23,7 @@ export type IceHaloSkipReason =
   | 'inactive'
   | 'zero-viewport'
   | 'vacuum'
+  | 'wrecked'
   | 'night'
   | 'below-horizon'
   | 'behind-camera'
@@ -73,6 +75,37 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+/**
+ * Overflow-safe wrapped circumferential position `floorMod(ts0 * TILE_BASE_M + s, circM)`.
+ * Keeps extreme tile indices (e.g. `ts0 = 1e305`) finite and wrapped in `[0, circM)` with `-0 -> 0`.
+ */
+export function wrapIceHaloAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tileRem = floorMod(TILE_BASE_M, circM);
+  const ts0Rem = floorMod(ts0, circM);
+  const sRem = floorMod(s, circM);
+  const wrapped = floorMod(ts0Rem * tileRem + sRem, circM);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+}
+
+function isWreckedRing(ring: Readonly<RingSpec>): boolean {
+  const rec = ring as Readonly<RingSpec> & {
+    readonly condition?: unknown;
+    readonly wrecked?: unknown;
+  };
+  return (
+    (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+    rec.wrecked === true
+  );
 }
 
 /**
@@ -161,6 +194,10 @@ export function packIceHaloUniformsInto(
   if (!out || out.length < ICE_HALO_UNIFORM_FLOATS || !ring || !view) {
     return resultOut;
   }
+  if (isWreckedRing(ring)) {
+    resultOut.reason = 'wrecked';
+    return resultOut;
+  }
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
     resultOut.reason = 'zero-viewport';
     return resultOut;
@@ -195,9 +232,8 @@ export function packIceHaloUniformsInto(
 
   // Closed O'Neill cylinders: skip when enclosed (no sky window bands or artificial axial light)
   // or when looking into solid end-caps / downward into interior land.
-  if (ring.ends === 'caps') {
-    const hasWindowBands =
-      typeof ring.bands === 'number' && Number.isFinite(ring.bands) && ring.bands >= 2;
+  if (isCappedCylinder(ring)) {
+    const hasWindowBands = windowBandPairCount(ring) > 0;
     if (!hasWindowBands || ring.light?.kind === 'artificial' || Math.abs(fy) > 0.72 || fz < -0.15) {
       resultOut.reason = 'cylinder-enclosed';
       return resultOut;
@@ -226,8 +262,9 @@ export function packIceHaloUniformsInto(
     }
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    const camS = absS(view);
-    lightAtInto(ring, camS, view.u, safeTime, scratch.light);
+    const camS = wrapIceHaloAbsS(view, ring.circumferenceM);
+    const camU = Number.isFinite(view.u) ? view.u : 0;
+    lightAtInto(ring, camS, camU, safeTime, scratch.light);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];
@@ -301,11 +338,12 @@ export function packIceHaloUniformsInto(
   out[6] = rz;
   out[7] = aspect;
 
+  const wrappedTime = floorMod(safeTime, 3600);
   // vec4[2]: camUp + frozen timeS under reducedMotion
   out[8] = ux;
   out[9] = uy;
   out[10] = uz;
-  out[11] = reducedMotion ? 0 : safeTime % 3600;
+  out[11] = reducedMotion ? 0 : wrappedTime === 0 ? 0 : wrappedTime;
 
   // vec4[3]: sunDir + sunVis
   out[12] = sx;

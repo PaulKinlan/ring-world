@@ -1,6 +1,6 @@
 // Pure CPU fast-skip gates, conservative horizon-sun frustum check, left-handed Arcward camera basis,
 // and uniform packing for `?flags=green-flash`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
@@ -71,13 +71,42 @@ function smoothstepGF(lo: number, hi: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function isWreckedRing(ring: RingSpec): boolean {
-  const cond = (ring as RingSpec & { condition?: unknown }).condition;
-  return cond === 'wrecked';
+/**
+ * Overflow-safe wrapped circumferential position `floorMod(ts0 * TILE_BASE_M + s, circM)`.
+ * Keeps extreme tile indices (e.g. `ts0 = 1e305`) finite and wrapped in `[0, circM)` with `-0 -> 0`.
+ */
+export function wrapGreenFlashAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tileRem = floorMod(TILE_BASE_M, circM);
+  const ts0Rem = floorMod(ts0, circM);
+  const sRem = floorMod(s, circM);
+  const wrapped = floorMod(ts0Rem * tileRem + sRem, circM);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
 }
 
-function mixSeedPhase(seed: bigint): number {
-  const mixed = BigInt.asUintN(64, (seed ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n);
+function isWreckedRing(ring: RingSpec): boolean {
+  const rec = ring as RingSpec & { condition?: unknown; wrecked?: unknown };
+  return (
+    (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+    rec.wrecked === true
+  );
+}
+
+function mixSeedPhase(seed: unknown): number {
+  const s =
+    typeof seed === 'bigint'
+      ? seed
+      : typeof seed === 'number' && Number.isFinite(seed)
+        ? BigInt(Math.trunc(seed))
+        : 0n;
+  const mixed = BigInt.asUintN(64, (s ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n);
   return (Number(mixed & 0xffffffn) / 0x1000000) * Math.PI * 2;
 }
 
@@ -160,6 +189,7 @@ export function packGreenFlashInto(
     return setGreenFlashResult(scratch, false, 'zero-viewport', 0, 0, 0);
   }
   if (
+    !Number.isFinite(view.ts0) ||
     !Number.isFinite(view.s) ||
     !Number.isFinite(view.u) ||
     !Number.isFinite(view.h) ||
@@ -171,9 +201,9 @@ export function packGreenFlashInto(
     return setGreenFlashResult(scratch, false, 'invalid-view', 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
+  const camAbsS = wrapGreenFlashAbsS(view, ring.circumferenceM);
+  lightAtInto(ring, camAbsS, view.u, safeTimeS, scratch.light);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);
@@ -256,8 +286,9 @@ export function packGreenFlashInto(
 
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const rawAnimTimeS =
-    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : timeS;
-  const animPhase = effectiveReducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600) * 1.4;
+    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : safeTimeS;
+  const wrappedAnimT = floorMod(rawAnimTimeS, 3_600);
+  const animPhase = effectiveReducedMotion ? 0 : (wrappedAnimT === 0 ? 0 : wrappedAnimT) * 1.4;
   const seedPhase = mixSeedPhase(ring.seed);
   // Higher blue-cyan dispersion purity at denser atmospheres / crisp horizon grazing.
   const cyanPurity = clamp01(0.55 + 0.45 * airFactor);
