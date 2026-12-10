@@ -15,20 +15,17 @@
    - Dispatches `CORIOLIS_HOPS_EVENT` to the dormant `@arcward/ui` `coriolis-hops` panel, replays immediately on `CORIOLIS_HOPS_READY_EVENT` (`#959`), pauses/resumes rAF cleanly on `visibilitychange`, resets state on `onRingChange`, and emits `{ active: false, visible: false }` on idempotent `stop()`.
    - Adds collision-free capture-phase hotkeys **`Alt+Shift+\`** (`Backslash`, visibility toggle) and **`Alt+Shift+-`** (`Minus`, live sample anti-spin ballistic hop preview stepped via `stepCoriolisHop`), guarded against wrong modifiers, repeats, `defaultPrevented`, IME `229`, editable targets (including Shadow DOM `composedPath()`), open modals, and Clean View.
 3. **Tests & Flag Documentation:**
-   - `apps/web/src/coriolis-hops/coriolis-hops.test.ts`: 5 Node unit tests covering lazy opt-in flag cancellation, `ts0 = 1e308` / `s = 0` seam math, live anti-spin/spinward gravity + `READY` replay + preview hop + `visibilitychange` + `onRingChange` + `stop()`, complete `Alt+Shift+\` / `Alt+Shift+-` guard matrix, and Rule-9 `measureBudget`.
+   - `apps/web/src/coriolis-hops/coriolis-hops.test.ts`: 5 Node unit tests covering lazy opt-in flag cancellation, `ts0 = 1e308` / `s = 0` seam math, live anti-spin/spinward gravity + `+900 m` teleport velocity reset + `READY` replay + preview hop + `visibilitychange` + `onRingChange` + `stop()`, complete `Alt+Shift+\` / `Alt+Shift+-` guard matrix, and Rule-9 `measureBudget`.
    - `apps/web/src/coriolis-hops/coriolis-hops.browser.test.ts`: Chromium end-to-end integration test driving `@arcward/ui` `mountCoriolisHopsPanel` from `attachCoriolisHops`.
-   - `README.md`: regenerated via `pnpm --filter @arcward/web flags:doc` (`249 flags, 36 on by default`).
+   - `README.md`: regenerated via `pnpm --filter @arcward/web flags:doc` after merging latest `origin/main` (`057aa318f`) (`249 flags, 41 on by default`).
 
-## Off-GPU Verification
+## GPU Verification (`[gpu-lock]`)
 
-- `pnpm --filter @arcward/web lint` (`biome check .`): PASS (`949` files, `0` fixes)
-- `pnpm --filter @arcward/web typecheck`: PASS (`0` errors)
-- `pnpm --filter @arcward/web exec vitest run --project node --repeats 10 src/coriolis-hops/coriolis-hops.test.ts`: PASS (`1/1` file, `5/5` tests x10 in `921 ms`; `raw=0.0005-0.0006 ms`, `norm=0.0005-0.0006 ms` vs `0.05 ms` real budget / `0.50 ms` Rule-9 10x cap)
-- `pnpm --filter @arcward/web exec vitest run --project node src/skeleton/bundle-diet.test.ts src/skeleton/flags-doc.test.ts`: PASS (`2/2` files, `7/7` tests)
-- `pnpm --filter @arcward/web test:node`: PASS (`262/262` files, `1501/1501` tests in `4.18 s`)
-- `pnpm --filter @arcward/web build`: PASS (`built in 1.31 s`)
-- `node --experimental-strip-types tools/check/src/cli.ts`: PASS (`17/17` repo checks)
-
-## Pending `[gpu-lock]` Check
-
-- Merge latest `origin/main` (refreshing `README.md` via `flags:doc` if any flag PR lands ahead of us) and run `pnpm install --frozen-lockfile --prefer-offline && pnpm check` under `[gpu-lock]`.
+- Merged latest `origin/main` (`057aa318f`) and regenerated `README.md` via `pnpm --filter @arcward/web flags:doc` (`249 flags, 41 on by default`).
+- Ran `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on `cfc722783` (identical `.ts` / `README.md` to final pushed commit):
+  - **`pnpm check passed on cfc722783 in 45 s`**
+  - `repo checks`: `17/17` passed in `3.1 s`
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `8.7 s` (`@arcward/web:lint` `950` files clean, `@arcward/web:typecheck` clean, `@arcward/web:test:node` `263/263` files / `1503/1503` tests in `6.70 s` incl. `coriolis-hops.test.ts` `5/5` in `10 ms` with `sampleNow raw=0.0006ms norm=0.0006ms` vs `0.05 ms` real / `0.50 ms` Rule-9 10x cap, `@arcward/web:build` clean)
+  - `browser tests (@arcward/web)`: passed in `30.6 s`:
+    - `chromium-isolated`: `92/92` files, `241/241` tests in `18.66 s` (incl. `src/coriolis-hops/coriolis-hops.browser.test.ts` `1/1` in `3 ms`)
+    - `vitest.copy.config.ts`: `22 passed | 1 skipped (23)` files, `72 passed | 2 skipped (74)` tests in `10.56 s` (pre-existing copy-mode skip only)
