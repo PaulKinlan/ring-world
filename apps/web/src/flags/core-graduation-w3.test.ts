@@ -3,11 +3,11 @@ import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 
 const WAVE_3_FLAGS = [
+  'audio-ambience',
   'audio-stings',
   'field-journal',
   'ring-thermals',
   'ui-adaptive-scrim',
-  'ui-survey-callouts',
 ] as const;
 
 describe('flag graduation wave 3: core exploration, comfort & audio stings defaults', () => {

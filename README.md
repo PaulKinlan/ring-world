@@ -114,7 +114,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `arch-sightlines` | off | Overhead ring-arch landmark callouts, gaze readout, and shadow-square sightlines (O) | page |
 | `arch-sunbeams` | off | Volumetric crepuscular sunbeams & terminator light shafts along the Ringworld star vector (Alt+Shift+B) | page + render |
 | `atmo-hifi` | **on** | Hillaire multi-scattering atmosphere, froxel haze, light shafts, and sky light (replaces M1 sky and atmosphere) | page + render |
-| `audio-ambience` | off | Procedural AudioWorklet wind, thin-air attenuation, submersion muffling, and shoreline water ambience | page |
+| `audio-ambience` | **on** | Procedural AudioWorklet wind, thin-air attenuation, submersion muffling, and shoreline water ambience | page |
 | `audio-compass` | off | Spatial Audio Compass cardinal ear-cons, stereo landmark ping bell & airborne glide variometer (Alt+Shift+8) | page |
 | `audio-director` | off | Unified shared-context AudioDirector, ring-seeded generative ambient music blooms & WCAG AcousticCueBus captions (Alt+Shift+D mute) | page |
 | `audio-soundscape` | **on** | Procedural AudioWorklet rim shear, upper-slab air, cave & canyon acoustics, spatial water/waterfalls, living canopy/chorus, craft slipstream, shadow-edge stillness, and directional captions | page |
@@ -323,7 +323,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `ui-atlas-and-waypoints` | off | Explore HUD: named survey readout + Mark, waypoint markers, discovery toast and atlas | page |
 | `ui-mobile-layout` | **on** | Phone overlay: one Menu button, survey readout top centre, thumb zones clear | page |
 | `ui-onboarding-and-privacy` | **on** | Arcward overlay with onboarding hints, survey reticle and telemetry notice | page |
-| `ui-survey-callouts` | **on** | Diegetic HTML-in-canvas / projected world-space survey callout pins on ground and arch (KeyI) | page |
+| `ui-survey-callouts` | off | Diegetic HTML-in-canvas / projected world-space survey callout pins on ground and arch (KeyI) | page |
 | `ui-tool-dock` | off | Command & Tool Dock (/) for 1-click access to active tools without corner pill clutter | page |
 | `underground-caves` | off | Subterranean bioluminescent mineral/fungal cavern glow pass and dynamic CaveReverb acoustic coupling | page + render |
 | `upper-sprites` | off | Nocturnal Mesospheric Red Sprites & Blue Jets (render pass) | render |

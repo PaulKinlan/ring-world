@@ -10,7 +10,6 @@ export const SURVEY_CALLOUTS_FLAG = 'ui-survey-callouts';
 const flag: FeatureFlag = {
   name: SURVEY_CALLOUTS_FLAG,
   task: 'ui-survey-callouts',
-  defaultEnabled: true,
   turnsOn:
     'Diegetic HTML-in-canvas / projected world-space survey callout pins on ground and arch (KeyI)',
   apply(app) {
