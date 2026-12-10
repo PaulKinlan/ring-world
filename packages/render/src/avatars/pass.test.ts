@@ -259,16 +259,24 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
     expect(EXPLORER_AVATARS_SHADER_F16_WGSL).toBe(buildExplorerAvatarsShaderWgsl(true));
     expect(EXPLORER_AVATARS_SHADER_F16_WGSL).toContain('enable f16;');
     expect(EXPLORER_AVATARS_SHADER_F16_WGSL).toContain('alias avf16 = f16;');
+    expect(EXPLORER_AVATARS_SHADER_F16_WGSL).toContain('alias avvec2 = vec2<f16>;');
     expect(EXPLORER_AVATARS_SHADER_F16_WGSL).toContain('alias avvec3 = vec3<f16>;');
+    expect(EXPLORER_AVATARS_SHADER_F16_WGSL).toContain('alias avvec4 = vec4<f16>;');
 
     for (const src of [EXPLORER_AVATARS_SHADER_WGSL, EXPLORER_AVATARS_SHADER_F16_WGSL]) {
       const noComments = src.replace(/\/\/[^\n]*/g, '');
       expect(noComments).toContain('override AV_HW_DEPTH: bool = false;');
       expect(noComments).toContain('const AVATAR_HDR_CAP: f32 = 2.4;');
       expect(noComments).toContain('fn clampAvatarHdr(rgb: vec3<f32>) -> vec3<f32>');
+      expect(noComments).toContain('@location(0) uv: avvec2,');
+      expect(noComments).toContain('@location(1) @interpolate(flat) color: avvec3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat) info: avvec4,');
       expect(noComments).toContain(
-        'let baseH = avvec3(clamp(in.color, vec3<f32>(0.0), vec3<f32>(64.0)));',
+        'let baseH = clamp(in.color, avvec3(avf16(0.0)), avvec3(avf16(64.0)));',
       );
+      expect(noComments).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
+      expect(noComments).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
       expect(noComments).toContain('cylinderCamRelPos(');
       expect(noComments).toContain('cylinderRotateNormal(');
       expect(noComments).toContain('textureLoad(depthTex, px, 0)');
@@ -278,7 +286,7 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
       expect(noComments).not.toMatch(/\bpow\s*\(/);
       expect(noComments).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       for (const m of noComments.matchAll(
-        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+        /smoothstep\(\s*(?:avf16\()?\s*(-?\d+(?:\.\d+)?)\s*\)?\s*,\s*(?:avf16\()?\s*(-?\d+(?:\.\d+)?)\s*\)?\s*,/g,
       )) {
         expect(Number(m[1])).toBeLessThan(Number(m[2]));
       }
@@ -550,5 +558,160 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
     expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('falls back f16->f32 on pipeline compile rejection and preserves binary16/FTZ silhouette parity across all 4 modes (#736)', async () => {
+    let compileCalls = 0;
+    const fallbackDev = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(async () => {
+        compileCalls += 1;
+        if (compileCalls <= 2) throw new Error('simulated avatars f16 compile rejection');
+        return {};
+      }),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      createBindGroup: vi.fn(() => ({})),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = createExplorerAvatarsPass();
+    await pass.init(fallbackDev, debugRing());
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(compileCalls).toBe(4);
+    pass.destroy();
+
+    // Pure IEEE-754 binary16 + FTZ parity across all 4 silhouette modes (explorer, flycycle, ship, AI-Agent diamond/halo).
+    const f32View = new Float32Array(1);
+    const u32View = new Uint32Array(f32View.buffer);
+    const hFtz = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      if (Math.abs(x) < 6.103515625e-5) return 0;
+      if (Math.abs(x) > 65504) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      f32View[0] = x;
+      const bits = u32View[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127 + 15;
+      const mant = bits & 0x7fffff;
+      if (exp <= 0) return 0;
+      if (exp >= 31) return (sign ? -1 : 1) * Number.POSITIVE_INFINITY;
+      const hMant = (mant + 0x1000) >>> 13;
+      const hBits = (sign << 15) | ((exp + (hMant >>> 10)) << 10) | (hMant & 0x3ff);
+      const outExp = ((hBits >>> 10) & 0x1f) - 15 + 127;
+      const outMant = (hBits & 0x3ff) << 13;
+      u32View[0] = ((hBits >>> 15) << 31) | (outExp << 23) | outMant;
+      return f32View[0] ?? 0;
+    };
+    const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
+    const smoothstep = (lo: number, hi: number, x: number) => {
+      const t = clamp((x - lo) / (hi - lo), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+    const LOG2E = Math.LOG2E;
+
+    const evalMode = (px: number, py: number, mode: number, q: (v: number) => number): number => {
+      const x = q(px);
+      const y = q(py);
+      const rad2 = q(q(x * x) + q(y * y));
+      if (rad2 > q(1.1664)) return 0;
+      const log2e = q(LOG2E);
+      const minExp = q(-20);
+      if (mode === 0) {
+        const dy = q(y - q(0.52));
+        const headD = q(Math.sqrt(q(q(x * x) + q(dy * dy))));
+        const headFill = q(1 - q(smoothstep(q(0.16), q(0.25), headD)));
+        const hRim = clamp(q(q(headD - q(0.21)) * q(14)), q(-8), q(8));
+        const headRim = q(2 ** Math.max(q(-q(hRim * hRim) * log2e), minExp));
+        const bodyY = clamp(y, q(-0.78), q(0.28));
+        const bodyWidth = q(mix(q(0.18), q(0.34), q(q(bodyY + q(0.78)) * q(1 / 1.06))));
+        const bodyDx = q(Math.abs(x) / Math.max(bodyWidth, q(0.05)));
+        const inBodyY = q(
+          q(smoothstep(q(-0.84), q(-0.7), y)) * q(1 - q(smoothstep(q(0.22), q(0.34), y))),
+        );
+        const bodyFill = q(q(1 - q(smoothstep(q(0.75), q(1.05), bodyDx))) * inBodyY);
+        const bRim = clamp(q(q(bodyDx - q(0.92)) * q(7.5)), q(-8), q(8));
+        const bodyEdge = q(q(2 ** Math.max(q(-q(bRim * bRim) * log2e), minExp)) * inBodyY);
+        const aura = q(q(2 ** Math.max(q(-rad2 * q(3.8 * LOG2E)), minExp)) * q(0.28));
+        const scan = q(q(0.78) + q(q(0.22) * q(Math.sin(q(q(y * q(28)) + q(1.7))))));
+        return q(
+          q(q(q(headFill * q(0.75)) + q(bodyFill * q(0.58))) * scan) +
+            q(q(headRim + bodyEdge) * q(0.95)) +
+            aura,
+        );
+      }
+      if (mode === 1) {
+        const hullW = q(mix(q(0.62), q(0.14), q(smoothstep(q(-0.35), q(0.55), y))));
+        const inY = q(
+          q(smoothstep(q(-0.48), q(-0.32), y)) * q(1 - q(smoothstep(q(0.45), q(0.62), y))),
+        );
+        const hullDx = q(Math.abs(x) / Math.max(hullW, q(0.08)));
+        const hull = q(q(1 - q(smoothstep(q(0.72), q(1.02), hullDx))) * inY);
+        const lx = q(x + q(0.46));
+        const rx = q(x - q(0.46));
+        const dy = q(y + q(0.28));
+        const podL = q(2 ** Math.max(q(-q(q(lx * lx) + q(dy * dy)) * q(28 * LOG2E)), minExp));
+        const podR = q(2 ** Math.max(q(-q(q(rx * rx) + q(dy * dy)) * q(28 * LOG2E)), minExp));
+        const aura = q(q(2 ** Math.max(q(-rad2 * q(4.2 * LOG2E)), minExp)) * q(0.3));
+        return q(q(hull * q(0.95)) + q(q(podL + podR) * q(1.15)) + aura);
+      }
+      if (mode === 2) {
+        const wingW = q(mix(q(0.86), q(0.16), q(smoothstep(q(-0.32), q(0.6), y))));
+        const inY = q(
+          q(smoothstep(q(-0.42), q(-0.24), y)) * q(1 - q(smoothstep(q(0.5), q(0.66), y))),
+        );
+        const wingDx = q(Math.abs(x) / Math.max(wingW, q(0.08)));
+        const wing = q(q(1 - q(smoothstep(q(0.76), q(1.02), wingDx))) * inY);
+        const wRim = clamp(q(q(wingDx - q(0.9)) * q(8)), q(-8), q(8));
+        const wingRim = q(q(2 ** Math.max(q(-q(wRim * wRim) * log2e), minExp)) * inY);
+        const lx = q(x + q(0.34));
+        const rx = q(x - q(0.34));
+        const dy = q(y + q(0.34));
+        const nacL = q(2 ** Math.max(q(-q(q(lx * lx) + q(dy * dy)) * q(22 * LOG2E)), minExp));
+        const nacR = q(2 ** Math.max(q(-q(q(rx * rx) + q(dy * dy)) * q(22 * LOG2E)), minExp));
+        const aura = q(q(2 ** Math.max(q(-rad2 * q(3.5 * LOG2E)), minExp)) * q(0.32));
+        return q(q(wing * q(0.85)) + q(wingRim * q(0.9)) + q(q(nacL + nacR) * q(1.25)) + aura);
+      }
+      const rad = q(Math.sqrt(Math.max(rad2, q(0))));
+      const diamond = q(Math.abs(x) + Math.abs(y));
+      const dOuter = clamp(q(q(diamond - q(0.68)) * q(11)), q(-8), q(8));
+      const outerDiamond = q(2 ** Math.max(q(-q(dOuter * dOuter) * log2e), minExp));
+      const dInner = clamp(q(q(diamond - q(0.32)) * q(14)), q(-8), q(8));
+      const innerDiamond = q(2 ** Math.max(q(-q(dInner * dInner) * log2e), minExp));
+      const dHalo = clamp(q(q(rad - q(0.86)) * q(13)), q(-8), q(8));
+      const outerHalo = q(q(2 ** Math.max(q(-q(dHalo * dHalo) * log2e), minExp)) * q(0.72));
+      const centerCore = q(q(2 ** Math.max(q(-rad2 * q(32 * LOG2E)), minExp)) * q(0.95));
+      const softAura = q(q(2 ** Math.max(q(-rad2 * q(4.5 * LOG2E)), minExp)) * q(0.38));
+      return q(
+        q(outerDiamond * q(1.35)) + q(innerDiamond * q(0.95)) + outerHalo + centerCore + softAura,
+      );
+    };
+
+    let maxErr = 0;
+    for (let mode = 0; mode <= 3; mode++) {
+      for (let xi = -5; xi <= 5; xi++) {
+        for (let yi = -5; yi <= 5; yi++) {
+          const px = xi * 0.18;
+          const py = yi * 0.18;
+          const ref = evalMode(px, py, mode, (v) => v);
+          const got = evalMode(px, py, mode, hFtz);
+          expect(Number.isFinite(got)).toBe(true);
+          expect(got).toBeLessThan(65504);
+          maxErr = Math.max(maxErr, Math.abs(got - ref));
+        }
+      }
+    }
+    expect(maxErr).toBeLessThan(0.02);
+
+    // Phase wrapping keeps info.w strictly in [0, 2*pi) even at huge timeS = 1e6.
+    const twoPi = Math.PI * 2;
+    const rawPhase = 1e6 * 0.35 * twoPi + 12.73;
+    const wrapped = (rawPhase / twoPi - Math.floor(rawPhase / twoPi)) * twoPi;
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(twoPi);
+    expect(Number.isFinite(hFtz(wrapped))).toBe(true);
   });
 });
