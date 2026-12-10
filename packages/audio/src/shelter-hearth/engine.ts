@@ -20,6 +20,13 @@ import {
   type ShelterHearthTargets,
   sanitizeShelterHearthSample,
 } from './types.ts';
+import {
+  createShelterHearthWasmInstance,
+  getShelterHearthWasmGeneration,
+  isShelterHearthWasmDisabled,
+  SHELTER_HEARTH_CHUNK_FRAMES,
+  type ShelterHearthWasmInstance,
+} from './wasm/runtime.ts';
 
 const SILENT_ENV_EPS = 1e-6;
 const SMOOTH_TAU_S = 0.045;
@@ -53,13 +60,15 @@ export class ShelterHearthEngine {
   readonly #creakBp = new TptSvf();
   readonly #panScratch = new Float32Array(2);
 
-  // Fixed 6-voice ember-pop SoA pool (0 heap allocations in renderBlock).
-  readonly #emberAmp = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
-  readonly #emberDecay = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
-  readonly #emberPhase = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
-  readonly #emberFreq = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
-  readonly #emberPanL = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
-  readonly #emberPanR = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
+  // Fixed 6-voice ember-pop SoA pool (0 heap allocations in renderBlock; backed by WASM memory when active).
+  #emberAmp: Float32Array;
+  #emberDecay: Float32Array;
+  #emberPhase: Float32Array;
+  #emberFreq: Float32Array;
+  #emberPanL: Float32Array;
+  #emberPanR: Float32Array;
+  #wasm: ShelterHearthWasmInstance | null = null;
+  #wasmGen = -1;
   #nextEmberSlot = 0;
 
   #emberEnv = 0;
@@ -90,8 +99,54 @@ export class ShelterHearthEngine {
     this.#emberLp.set(240, 0.8, this.#sr);
     this.#lastCutoffHz = this.#targets.stormCutoffHz;
     this.#stormLpL.set(this.#lastCutoffHz, 0.72, this.#sr);
-    this.#stormLpR.set(this.#lastCutoffHz * 0.94, 0.72, this.#sr);
+    this.#stormLpR.set(Math.max(90, this.#lastCutoffHz * 0.94), 0.72, this.#sr);
     this.#creakBp.set(290, 4.2, this.#sr);
+
+    this.#emberAmp = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
+    this.#emberDecay = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
+    this.#emberPhase = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
+    this.#emberFreq = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
+    this.#emberPanL = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
+    this.#emberPanR = new Float32Array(SHELTER_HEARTH_MAX_EMBERS);
+    this.#syncWasmBackend();
+  }
+
+  get usingWasm(): boolean {
+    return this.#syncWasmBackend() !== null;
+  }
+
+  #syncWasmBackend(): ShelterHearthWasmInstance | null {
+    const gen = getShelterHearthWasmGeneration();
+    if (this.#wasmGen === gen) {
+      return isShelterHearthWasmDisabled() ? null : this.#wasm;
+    }
+    this.#wasmGen = gen;
+    if (isShelterHearthWasmDisabled()) {
+      return null;
+    }
+    if (this.#wasm === null) {
+      const inst = createShelterHearthWasmInstance();
+      if (inst !== null) {
+        inst.emberAmp.set(this.#emberAmp);
+        inst.emberDecay.set(this.#emberDecay);
+        inst.emberPhase.set(this.#emberPhase);
+        inst.emberFreq.set(this.#emberFreq);
+        inst.emberPanL.set(this.#emberPanL);
+        inst.emberPanR.set(this.#emberPanR);
+        this.#emberAmp = inst.emberAmp;
+        this.#emberDecay = inst.emberDecay;
+        this.#emberPhase = inst.emberPhase;
+        this.#emberFreq = inst.emberFreq;
+        this.#emberPanL = inst.emberPanL;
+        this.#emberPanR = inst.emberPanR;
+        inst.S[0] = this.#smoothAlpha;
+        inst.S[1] = this.#dt;
+        inst.S[5] = 196;
+        inst.S[6] = 293.66;
+        this.#wasm = inst;
+      }
+    }
+    return this.#wasm;
   }
 
   get sample(): Readonly<ShelterHearthSample> {
@@ -225,6 +280,115 @@ export class ShelterHearthEngine {
     const targetCreak = t.active ? t.structureCreak : 0;
     const targetBeacon = t.active ? t.beaconResonance : 0;
     const targetGain = t.active ? t.masterGain : 0;
+
+    const wasm = this.#syncWasmBackend();
+    if (wasm !== null) {
+      const S = wasm.S;
+      const I = wasm.I;
+      S[2] = rateScale;
+      S[3] = hearthHzA;
+      S[4] = hearthHzB;
+      S[7] = targetEmber;
+      S[8] = targetStorm;
+      S[9] = targetCreak;
+      S[10] = targetBeacon;
+      S[11] = targetGain;
+      S[12] = t.masterGain;
+      S[13] = this.#emberEnv;
+      S[14] = this.#stormEnv;
+      S[15] = this.#creakEnv;
+      S[16] = this.#beaconEnv;
+      S[17] = this.#gainEnv;
+      S[18] = this.#hearthPhaseA;
+      S[19] = this.#hearthPhaseB;
+      S[20] = this.#creakLfoPhase;
+      S[21] = this.#beaconPhaseA;
+      S[22] = this.#beaconPhaseB;
+      S[23] = this.#beaconLfoPhase;
+      S[24] = this.#peakAbs;
+
+      S[25] = this.#emberLp.ic1;
+      S[26] = this.#emberLp.ic2;
+      S[27] = this.#emberLp.a1;
+      S[28] = this.#emberLp.a2;
+      S[29] = this.#emberLp.a3;
+
+      S[30] = this.#stormLpL.ic1;
+      S[31] = this.#stormLpL.ic2;
+      S[32] = this.#stormLpL.a1;
+      S[33] = this.#stormLpL.a2;
+      S[34] = this.#stormLpL.a3;
+
+      S[35] = this.#stormLpR.ic1;
+      S[36] = this.#stormLpR.ic2;
+      S[37] = this.#stormLpR.a1;
+      S[38] = this.#stormLpR.a2;
+      S[39] = this.#stormLpR.a3;
+
+      S[40] = this.#creakBp.ic1;
+      S[41] = this.#creakBp.ic2;
+      S[42] = this.#creakBp.a1;
+      S[43] = this.#creakBp.a2;
+      S[44] = this.#creakBp.a3;
+
+      I[0] = this.#rng.rng | 0;
+      I[1] = mono ? 1 : 0;
+      I[2] = activeEmbers > 0 ? 1 : 0;
+
+      const wOutL = wasm.outL;
+      const wOutR = wasm.outR;
+      let off = 0;
+      while (off < n) {
+        const chunk = Math.min(SHELTER_HEARTH_CHUNK_FRAMES, n - off);
+        wasm.renderChunk(chunk);
+        if (outR) {
+          for (let i = 0; i < chunk; i++) {
+            outL[off + i] = wOutL[i] ?? 0;
+            outR[off + i] = wOutR[i] ?? 0;
+          }
+        } else {
+          for (let i = 0; i < chunk; i++) {
+            outL[off + i] = wOutL[i] ?? 0;
+          }
+        }
+        off += chunk;
+      }
+
+      this.#emberEnv = S[13] ?? 0;
+      this.#stormEnv = S[14] ?? 0;
+      this.#creakEnv = S[15] ?? 0;
+      this.#beaconEnv = S[16] ?? 0;
+      this.#gainEnv = S[17] ?? 0;
+      this.#hearthPhaseA = S[18] ?? 0;
+      this.#hearthPhaseB = S[19] ?? 0;
+      this.#creakLfoPhase = S[20] ?? 0;
+      this.#beaconPhaseA = S[21] ?? 0;
+      this.#beaconPhaseB = S[22] ?? 0;
+      this.#beaconLfoPhase = S[23] ?? 0;
+      this.#peakAbs = S[24] ?? 0;
+
+      this.#emberLp.ic1 = S[25] ?? 0;
+      this.#emberLp.ic2 = S[26] ?? 0;
+      this.#stormLpL.ic1 = S[30] ?? 0;
+      this.#stormLpL.ic2 = S[31] ?? 0;
+      this.#stormLpR.ic1 = S[35] ?? 0;
+      this.#stormLpR.ic2 = S[36] ?? 0;
+      this.#creakBp.ic1 = S[40] ?? 0;
+      this.#creakBp.ic2 = S[41] ?? 0;
+      this.#rng.rng = (I[0] ?? 1) >>> 0;
+
+      if (!t.active) {
+        if (this.#emberEnv <= SILENT_ENV_EPS) this.#emberEnv = 0;
+        if (this.#stormEnv <= SILENT_ENV_EPS) this.#stormEnv = 0;
+        if (this.#creakEnv <= SILENT_ENV_EPS) this.#creakEnv = 0;
+        if (this.#beaconEnv <= SILENT_ENV_EPS) this.#beaconEnv = 0;
+      }
+      this.#emberLp.flush();
+      this.#stormLpL.flush();
+      this.#stormLpR.flush();
+      this.#creakBp.flush();
+      return;
+    }
 
     let peak = this.#peakAbs;
 
