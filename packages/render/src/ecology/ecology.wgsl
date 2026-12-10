@@ -4,6 +4,7 @@
 // (zero depthStencilAttachment) so draws coalesce cleanly into depthless shared color passes.
 
 const ECO_TWO_PI: f32 = 6.283185307179586;
+const ECO_HDR_CAP: f32 = 2.2;
 
 struct EcologyUniforms {
   // xyz: camera torus wrap fractions in [0, 1), w: timeS
@@ -220,6 +221,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   return out;
 }
 
+fn ecoClampHdr(rawCol: ecovec3, cap: ecof16) -> ecovec3 {
+  let peak = max(rawCol.r, max(rawCol.g, rawCol.b));
+  return select(rawCol, rawCol * (cap / max(peak, ecof16(1e-4))), peak > cap);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let r2 = dot(in.uv, in.uv);
@@ -235,7 +241,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (in.pos.z < sceneDepth) {
     return vec4<f32>(0.0);
   }
-  // Pure polynomial Gaussian/core approximation avoiding pow(0, y) UB and exp() ALU.
+  // Pure polynomial Gaussian/core approximation avoiding power calls and exp() ALU.
   let w = 1.0 - r2;
   let w2 = w * w;
   let w4 = w2 * w2;
@@ -243,5 +249,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let isSeed = in.shape > 0.5;
   let falloff = select(w4 * w, w4, isSeed);
   let core = (w8 * w4 * w2) * select(0.70, 0.36, isSeed);
-  return vec4<f32>(in.color * (falloff + core), 0.0);
+  let rawRgb = ecovec3(in.color) * ecof16(clamp(falloff + core, 0.0, 2.0));
+  let rgb = ecoClampHdr(rawRgb, ecof16(ECO_HDR_CAP));
+  return vec4<f32>(vec3<f32>(rgb), 0.0);
 }
