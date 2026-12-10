@@ -17,9 +17,11 @@ Graduates 5 mature, cold-boot-safe craft, flight, and exploration tools to defau
 - `apps/web/src/flags/core-graduation-w2.test.ts`: Unit tests verifying `defaultEnabled: true`, `configure === undefined`, `flagsOn([], allFlags())` default activation, and independent `no-<name>` / `-<name>` opt-outs for all 5 Wave 2 flags.
 - `apps/web/src/instant-class-switch/bridge.ts` + `apps/web/src/instant-class-switch/swap.test.ts`: Fixed the `applyFlagsStaggered` / `mountUi` ordering race exposed once Wave 2 graduated 4 alphabetical flags (`craft`, `expedition-journal`, `field-guide`, `flight-autopilot`) before `instant-class-switch`. `instantClassSwitchUiApi(app)` now stays live while `'instant-class-switch'` is in `app.flags` (unless disposed) and queues pre-registration `switchPreset()` calls until `registerInstantClassSwitch()` runs.
 - `apps/web/src/craft/bridge.ts` + `apps/web/src/craft/craft.test.ts`: Applied the matching pre-registration `app.flags` + queued `setCraftTier` / `setCraftReducedMotion` guard to `craftUiApi(app)` so Craft HUD controls remain immune regardless of flag stagger order.
-- `README.md`: Regenerated via `pnpm --filter @arcward/web run flags:doc` (`238 flags, 31 on by default`).
+- `README.md`: Regenerated via `pnpm --filter @arcward/web run flags:doc` (`239 flags, 31 on by default`).
 
-## Off-GPU Verification (`origin/main` `6d14eeb4b`)
+## Verification (`origin/main` `717425863`)
 
-- `biome check --vcs-enabled=false` on touched `.ts` files, `@arcward/web` `tsc --noEmit` (`tsconfig.json` + `tsconfig.node.json`), `vitest run --project node --repeats 10 src/instant-class-switch/swap.test.ts src/craft/craft.test.ts` (`2/2` files, `14/14` tests x10 PASS), and `pnpm check --browser=none` (`repo checks` `17/17`, `biome` `893` files, `@arcward/web:test:node` `249/249` files / `1440/1440` tests PASS, `vite build` `2235` modules).
-- Browser suite (`src/flags/instant-class-switch.browser.test.ts` + full `@arcward/web:test:browser`) + full `pnpm check`: pending `[gpu-lock]` slot.
+- Uncached `pnpm check` (`pnpm install --frozen-lockfile --prefer-offline`) on `70719390e`: **`pnpm check passed on 70719390e in 50 s`**
+  - `repo checks`: `17/17` passed in `2.8 s`
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `7.9 s` (`biome` `899` files, `@arcward/web` `tsc --noEmit`, `vite build` `2239` modules, `@arcward/web:test:node` `250 passed (250)` files / `1448 passed (1448)` tests)
+  - `browser tests (@arcward/web)`: passed in `38.1 s` (`chromium-isolated` `91 passed (91)` files / `239 passed (239)` tests including `src/flags/instant-class-switch.browser.test.ts` + `src/flags/craft.browser.test.ts`; `chromium` copy fallback `22 passed | 1 skipped (23)` files / `71 passed | 2 skipped (73)` tests with pre-existing `skeleton-shared.browser.test.ts` skip).
