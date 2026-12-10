@@ -474,4 +474,171 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     );
     expect(perFrameMs).toBeLessThan(0.5);
   });
+
+  it('wires AR_HW_DEPTH, VERTEX|FRAGMENT BGL, standalone 640x360/fallback viewport, guards, and throw cleanup', async () => {
+    const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    let writeCount = 0;
+    let lastPassDesc: GPURenderPassDescriptor | null = null;
+    const readPassDesc = () => lastPassDesc as GPURenderPassDescriptor | null;
+    let rpViewport: number[] | null = null;
+    let rpScissor: number[] | null = null;
+    let rpEndCount = 0;
+    let throwOnDraw = false;
+    let drawnPipe: GPURenderPipeline | null = null;
+    const readDrawnLabel = () => (drawnPipe as GPURenderPipeline | null)?.label;
+    let sharedPipe: GPURenderPipeline | null = null;
+    const readSharedLabel = () => (sharedPipe as GPURenderPipeline | null)?.label;
+
+    const rpEnc = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        rpViewport = [x, y, w, h];
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        rpScissor = [x, y, w, h];
+      },
+      setPipeline(p: GPURenderPipeline) {
+        drawnPipe = p;
+      },
+      setBindGroup() {},
+      draw() {
+        if (throwOnDraw) throw new Error('boom-draw');
+      },
+      end() {
+        rpEndCount++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule() {
+        return {} as GPUShaderModule;
+      },
+      createBindGroupLayout(d: GPUBindGroupLayoutDescriptor) {
+        bglEntries.push([...d.entries]);
+        return {} as GPUBindGroupLayout;
+      },
+      createPipelineLayout() {
+        return {} as GPUPipelineLayout;
+      },
+      createRenderPipelineAsync(d: GPURenderPipelineDescriptor) {
+        pipelineDescs.push(d);
+        return Promise.resolve({ label: d.label } as unknown as GPURenderPipeline);
+      },
+      createBuffer() {
+        return { destroy() {} } as unknown as GPUBuffer;
+      },
+      createBindGroup() {
+        return {} as GPUBindGroup;
+      },
+      queue: {
+        writeBuffer() {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createAnticrepuscularRaysPass();
+    pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 20 });
+    await pass.init(device, openTwilightRing());
+
+    expect(bglEntries).toHaveLength(1);
+    expect(bglEntries[0]?.every((e) => (e.visibility & 0x3) === 0x3)).toBe(true);
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.vertex?.constants?.AR_HW_DEPTH).toBe(0);
+    expect(pipelineDescs[0]?.fragment?.constants?.AR_HW_DEPTH).toBe(0);
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipelineDescs[1]?.vertex?.constants?.AR_HW_DEPTH).toBe(1);
+    expect(pipelineDescs[1]?.fragment?.constants?.AR_HW_DEPTH).toBe(1);
+    expect(pipelineDescs[1]?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(pipelineDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+
+    const view = baseView();
+    const baseCtx = {
+      ring: openTwilightRing(),
+      view,
+      timeS: 20,
+      width: 640,
+      height: 360,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass(d: GPURenderPassDescriptor) {
+          lastPassDesc = d;
+          return rpEnc;
+        },
+      } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 320, internalHeight: 180 },
+    } as unknown as FrameContext;
+
+    // 1. Standalone uses ro-depth HW Early-Z pipeline, depthReadOnly, and internal viewport
+    pass.encode(baseCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(readDrawnLabel()).toBe('anticrepuscular-rays (ro-depth)');
+    expect(rpViewport).toEqual([0, 0, 320, 180]);
+    expect(rpScissor).toEqual([0, 0, 320, 180]);
+    const descAfterDraw = readPassDesc();
+    expect(descAfterDraw?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(
+      (descAfterDraw?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
+    ).toBeUndefined();
+    expect(descAfterDraw?.depthStencilAttachment?.view).toBeUndefined();
+
+    // 2. Invalid internal dims fall back cleanly to 640x360 on standalone & coalesced
+    pass.encode({
+      ...baseCtx,
+      targets: { internalWidth: Number.NaN, internalHeight: 0 },
+    } as unknown as FrameContext);
+    expect(rpViewport).toEqual([0, 0, 640, 360]);
+    expect(rpScissor).toEqual([0, 0, 640, 360]);
+
+    let sharedVp: number[] | null = null;
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined,
+      targets: { internalWidth: 0, internalHeight: Number.NaN },
+      sharedColorPass: {
+        encoder: {
+          setViewport(x: number, y: number, w: number, h: number) {
+            sharedVp = [x, y, w, h];
+          },
+          setScissorRect() {},
+          setPipeline(p: GPURenderPipeline) {
+            sharedPipe = p;
+          },
+          setBindGroup() {},
+          draw() {},
+        },
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as FrameContext);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedVp).toEqual([0, 0, 640, 360]);
+    expect(readSharedLabel()).toBe('anticrepuscular-rays (ro-depth)');
+
+    // 3. Guards skip cleanly before writeBuffer
+    const writesBeforeGuard = writeCount;
+    pass.encode({ ...baseCtx, frameUniforms: undefined } as unknown as FrameContext);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastDrawCalls).toBe(0);
+    pass.encode({ ...baseCtx, colorView: undefined } as unknown as FrameContext);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    pass.encode({ ...baseCtx, encoder: {} } as unknown as FrameContext);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(writesBeforeGuard);
+
+    // 4. Standalone draw throw still calls rp.end() and clears attachment views
+    throwOnDraw = true;
+    const endsBefore = rpEndCount;
+    expect(() => pass.encode(baseCtx)).toThrow('boom-draw');
+    expect(rpEndCount).toBe(endsBefore + 1);
+    const descAfterThrow = readPassDesc();
+    expect(
+      (descAfterThrow?.colorAttachments as GPURenderPassColorAttachment[] | undefined)?.[0]?.view,
+    ).toBeUndefined();
+    expect(descAfterThrow?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
+  });
 });
