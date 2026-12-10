@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   accumulation,
   culturePalette,
+  MODEL_MATERIAL_HELPERS_WGSL,
   MODEL_MATERIAL_SLOTS,
   MODEL_MATERIAL_UNIFORM_BYTES,
   MODEL_MATERIAL_UNIFORM_FLOATS,
@@ -162,6 +163,73 @@ describe('modelSurface WGSL', () => {
     expect(src).toContain('@group(2) @binding(1) var<uniform> modelMaterial');
     expect(src).toContain('fn modelSurface(');
     expect(src).not.toMatch(/texture|sampler/);
+    expect(src).not.toContain('enable f16;');
+    expect(src).toContain('alias mmf16 = f32;');
+    expect(MODEL_MATERIAL_HELPERS_WGSL).not.toContain('enable f16;');
+    expect(MODEL_MATERIAL_HELPERS_WGSL).toContain('alias mmf16 = f32;');
+  });
+
+  it('emits clean shader-f16 precision aliases with optional top-level enable directive and zero h-suffixes (#736)', () => {
+    const standalone = modelMaterialWgsl(1, 0, { useF16: true });
+    expect(standalone.trimStart().startsWith('enable f16;')).toBe(true);
+    expect(standalone.match(/\benable\s+f16\s*;/g)?.length).toBe(1);
+    expect(standalone).toContain('alias mmf16 = f16;');
+    expect(standalone).toContain('alias mmvec4 = vec4<f16>;');
+    expect(standalone).toContain('albedo: vec3<f32>');
+
+    const embedded = modelMaterialWgsl(3, 0, { useF16: true, emitEnableDirective: false });
+    expect(embedded).not.toContain('enable f16;');
+    expect(embedded).toContain('alias mmf16 = f16;');
+
+    for (const src of [modelMaterialWgsl(0), standalone, embedded, MODEL_MATERIAL_HELPERS_WGSL]) {
+      const noComments = src.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+      expect(noComments).not.toMatch(/\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*==\s*\1\b/);
+    }
+  });
+
+  it('keeps binary16 + FTZ weatherStages & accumulation parity within 0.004 across all conditions and covers', () => {
+    const toHalfFtz = (v: number): number => {
+      const f = Math.fround(v);
+      const a = Math.abs(f);
+      if (a < 2 ** -14) return 0;
+      if (a >= 65504) return Math.sign(f) * Number.POSITIVE_INFINITY;
+      const exp = Math.floor(Math.log2(a));
+      const step = 2 ** (exp - 10);
+      return Math.sign(f) * Math.round(a / step) * step;
+    };
+    const ssH = (e0: number, e1: number, x: number): number => {
+      const t = toHalfFtz(
+        Math.min(
+          1,
+          Math.max(0, (toHalfFtz(x) - toHalfFtz(e0)) / toHalfFtz(toHalfFtz(e1) - toHalfFtz(e0))),
+        ),
+      );
+      return toHalfFtz(toHalfFtz(t * t) * toHalfFtz(3 - toHalfFtz(2 * t)));
+    };
+    for (const cond of ['pristine', 'weathered', 'failing', 'wrecked'] as const) {
+      const amt = weatherAmount(cond);
+      const ref = weatherStages(amt);
+      expect(Math.abs(ssH(0, 0.35, amt) - ref.stain)).toBeLessThan(0.004);
+      expect(Math.abs(ssH(0.25, 0.7, amt) - ref.rust)).toBeLessThan(0.004);
+      expect(Math.abs(ssH(0.7, 1.0, amt) - ref.heavy)).toBeLessThan(0.004);
+    }
+    const buf = new Float32Array(MODEL_MATERIAL_UNIFORM_FLOATS);
+    for (const [province, kind] of [
+      ['blue-shelf', 'snow'],
+      ['redwold', 'moss'],
+      ['banded-reach', 'drift'],
+    ] as const) {
+      writeModelMaterialUniforms(buf, { cultureSeed: 7, condition: 'weathered', province });
+      const e0 = buf[52] ?? 0;
+      const e1 = buf[53] ?? 1;
+      const peak = buf[54] ?? 0;
+      for (const up of [-0.5, 0.0, 0.3, 0.55, 0.8, 1.0]) {
+        const ref = accumulation(kind, up);
+        const h = toHalfFtz(ssH(e0, e1, up) * toHalfFtz(peak));
+        expect(Math.abs(h - ref)).toBeLessThan(0.004);
+      }
+    }
   });
 });
 
