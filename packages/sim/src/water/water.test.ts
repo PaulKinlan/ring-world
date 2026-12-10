@@ -46,14 +46,19 @@ import {
   waterStep,
 } from './controller.ts';
 import {
+  activeWater,
   defaultWaterForRing,
   getWaterState,
   isSimWaterPosInOneillWindow,
   isSimWaterVacuumRing,
+  MAX_SIM_WATER_OPTION_B_PAIRS,
   NO_SIM_WATER_FLAG,
+  resetWaterIfPresent,
   resolveSimWaterOptionBBandPairs,
   SIM_WATER_FLAG,
   setWorldWater,
+  syncWaterStateForRing,
+  wrapSimWaterAbsS,
 } from './state.ts';
 import { system as waterSystem } from './system.ts';
 
@@ -745,5 +750,50 @@ describe('survey reads water', () => {
     const swimMove = { moveS: 11.7, moveU: 0, run: true, rise: false, dive: false };
     expect(waterStep(w, cap, flatDeep, C, swimMove, 1 / 60)).toBe(true);
     expect(cap.velS).toBeCloseTo(SWIM_RUN_SPEED_MPS, 6);
+  });
+
+  it('caps pathological Option B bands, normalizes generator, wraps extreme ts0/s, and guards nullish worlds', () => {
+    const base = ringSpecFromName('oneill-water-edge', presets.small).spec;
+    const oneillMixed: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+
+    expect(resolveSimWaterOptionBBandPairs(oneillMixed)).toBe(3);
+    expect(resolveSimWaterOptionBBandPairs({ ...oneillMixed, bands: 1e9 })).toBe(
+      MAX_SIM_WATER_OPTION_B_PAIRS,
+    );
+    expect(resolveSimWaterOptionBBandPairs({ ...oneillMixed, bands: 99 })).toBe(
+      MAX_SIM_WATER_OPTION_B_PAIRS,
+    );
+    expect(resolveSimWaterOptionBBandPairs({ ...oneillMixed, bands: 1 })).toBe(0);
+
+    const ringC = oneillMixed.circumferenceM;
+    const baseHuge = wrapSimWaterAbsS({ ts0: 1e308, s: 0, u: 0, h: 1 }, ringC);
+    expect(Number.isFinite(baseHuge)).toBe(true);
+    const desiredGlassS = ringC * (1.72 / 3);
+    const offsetS = (((desiredGlassS - baseHuge) % ringC) + ringC) % ringC;
+    const hugeGlassPos: RingPos = { ts0: 1e308, s: offsetS, u: 0, h: 1 };
+    expect(isSimWaterPosInOneillWindow(oneillMixed, hugeGlassPos)).toBe(true);
+    expect(isSimWaterPosInOneillWindow(oneillMixed, [] as never)).toBe(false);
+    expect(Number.isNaN(wrapSimWaterAbsS([] as never, ringC))).toBe(true);
+    expect(isSimWaterVacuumRing([] as never)).toBe(false);
+    expect(isSimWaterVacuumRing({ atmosphere: [] as never })).toBe(false);
+
+    // Nullish/array worlds never throw in WeakMap helpers or waterSystem.tick.
+    expect(() => resetWaterIfPresent(null as never)).not.toThrow();
+    expect(() => setWorldWater(null as never, null)).not.toThrow();
+    expect(activeWater(null as never)).toBeNull();
+    expect(getWaterState(null as never).mode).toBe('dry');
+    expect(syncWaterStateForRing(null as never, oneillMixed).mode).toBe('dry');
+    expect(() => waterSystem.tick(null as never, 1 / 60)).not.toThrow();
+    expect(() =>
+      waterSystem.tick({ ring: oneillMixed, flags: new Set() } as never, 1 / 60),
+    ).not.toThrow();
   });
 });

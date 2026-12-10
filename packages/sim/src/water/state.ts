@@ -15,28 +15,70 @@ import type { World } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
 
 const DEFAULT_OPTION_B_PAIR_COUNT = 3;
+/** Maximum O'Neill Option B land/window band pairs allowed (caps pathological `bands` inputs). */
+export const MAX_SIM_WATER_OPTION_B_PAIRS = 12;
 
 /** Seam margin fraction (`1.5%`) around O'Neill Option B alternating glass strips. */
 export const SIM_WATER_OPTION_B_MARGIN_FRAC = 0.015;
 
+function isOneillBandedGenerator(generator: unknown): boolean {
+  return typeof generator === 'string' && generator.trim().toLowerCase() === 'oneill-banded-v1';
+}
+
+function isPlainPos(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
+  return pos != null && typeof pos === 'object' && !Array.isArray(pos);
+}
+
+function isWorldObject(world: World | null | undefined): world is World {
+  return world != null && typeof world === 'object' && !Array.isArray(world);
+}
+
+/**
+ * Overflow-safe circumferential arc position `[0, circumferenceM)` handling both canonical
+ * coordinates and extreme `ts0`/`s` (e.g. `1e308`) or non-tile-quantised cylinders.
+ */
+export function wrapSimWaterAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !isPlainPos(pos) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const direct = pos.ts0 * TILE_BASE_M + pos.s;
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const tileTerm = floorMod(ts0Mod * TILE_BASE_M, circumferenceM);
+  return floorMod(tileTerm + sMod, circumferenceM);
+}
+
 /**
  * Normalizes O'Neill Option B land/window pair count (`3` for `3L+3W` on explicit `bands: 6`,
- * odd `bands: 3`, or omitted/non-finite `bands` on `ends === 'caps'` + `generator === 'oneill-banded-v1'`;
- * `0` on solid Option A cylinders `bands < 2` and open rings).
+ * odd `bands: 3`, or omitted/non-finite `bands` on `ends === 'caps'` + `generator === 'oneill-banded-v1'`,
+ * capped at `MAX_SIM_WATER_OPTION_B_PAIRS = 12`; `0` on solid Option A cylinders `bands < 2` and open rings).
  */
 export function resolveSimWaterOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   if (spec.bands === undefined || spec.bands === null) {
-    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+    return isOneillBandedGenerator(spec.generator) ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
   }
   if (typeof spec.bands !== 'number' || !Number.isFinite(spec.bands)) {
-    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+    return isOneillBandedGenerator(spec.generator) ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
   }
   const raw = Math.floor(spec.bands);
   if (raw < 2) return 0;
-  return raw % 2 === 0 ? Math.floor(raw / 2) : raw;
+  return Math.min(MAX_SIM_WATER_OPTION_B_PAIRS, raw % 2 === 0 ? Math.floor(raw / 2) : raw);
 }
 
 /**
@@ -48,13 +90,10 @@ export function isSimWaterPosInOneillWindow(
   pos: Readonly<RingPos> | null | undefined,
 ): boolean {
   const pairs = resolveSimWaterOptionBBandPairs(spec);
-  if (pairs <= 0 || !spec || !pos || !isFiniteRingPos(pos)) return false;
+  if (pairs <= 0 || !spec || !isPlainPos(pos) || !isFiniteRingPos(pos)) return false;
   const C = spec.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
-  const tilesPerRing = C / TILE_BASE_M;
-  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return false;
-  const wrappedTs0 = floorMod(pos.ts0, tilesPerRing);
-  const absSM = floorMod(wrappedTs0 * TILE_BASE_M + pos.s, C);
+  const absSM = wrapSimWaterAbsS(pos, C);
   if (!Number.isFinite(absSM)) return false;
   const stripCount = pairs * 2;
   const phase = (absSM / C) * stripCount;
@@ -77,8 +116,10 @@ export function isSimWaterVacuumRing(
   if (
     !spec ||
     typeof spec !== 'object' ||
+    Array.isArray(spec) ||
     !spec.atmosphere ||
-    typeof spec.atmosphere !== 'object'
+    typeof spec.atmosphere !== 'object' ||
+    Array.isArray(spec.atmosphere)
   ) {
     return false;
   }
@@ -198,6 +239,7 @@ function runtime(world: World): WaterRuntime {
 
 /** Resets any existing water runtime to dry without allocating on dormant/disabled worlds. */
 export function resetWaterIfPresent(world: World): void {
+  if (!isWorldObject(world)) return;
   const rt = runtimes.get(world);
   if (!rt) return;
   rt.lastRing = null;
@@ -206,6 +248,7 @@ export function resetWaterIfPresent(world: World): void {
 
 /** Returns the world's water state, resetting stale swim/wade state on ring transitions. */
 export function syncWaterStateForRing(world: World, ring: RingSpec): WaterState {
+  if (!isWorldObject(world)) return dryWaterState();
   const rt = runtime(world);
   if (rt.lastRing !== ring) {
     rt.lastRing = ring;
@@ -216,11 +259,13 @@ export function syncWaterStateForRing(world: World, ring: RingSpec): WaterState 
 
 /** Attaches a `Water` to `world` (a fake in tests); null goes back to the ring's own water. */
 export function setWorldWater(world: World, water: Water | null): void {
-  runtime(world).custom = water;
+  if (!isWorldObject(world)) return;
+  runtime(world).custom = water ?? null;
 }
 
 /** The `Water` the sim samples for `world`, or null when there is none. */
 export function activeWater(world: World): Water | null {
+  if (!isWorldObject(world)) return null;
   const rt = runtimes.get(world);
   if (rt?.custom) return rt.custom;
   return world.ring ? defaultWaterForRing(world.ring) : null;
@@ -228,5 +273,6 @@ export function activeWater(world: World): Water | null {
 
 /** The live water state for `world`: the water at the player, and how they move in it. */
 export function getWaterState(world: World): WaterState {
+  if (!isWorldObject(world)) return dryWaterState();
   return runtime(world).state;
 }

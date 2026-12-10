@@ -6,6 +6,7 @@ export const system: System = {
   name: 'clock',
   order: 0,
   tick(world, dtS) {
+    if (!world?.clock) return;
     advanceClock(world.clock, dtS);
   },
 };

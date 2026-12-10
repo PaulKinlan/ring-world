@@ -65,4 +65,12 @@ describe('clock', () => {
     expect(Number.isFinite(c.timeS)).toBe(true);
     expect(c.timeS).toBe(1e308);
   });
+
+  it('guards nullish clock and world objects without throwing', () => {
+    expect(() => setTimeScale(null as never, 10)).not.toThrow();
+    expect(() => setTime(null as never, 42)).not.toThrow();
+    expect(() => advanceClock(null as never, 1 / 60)).not.toThrow();
+    expect(() => system.tick(null as never, 1 / 60)).not.toThrow();
+    expect(() => system.tick({} as never, 1 / 60)).not.toThrow();
+  });
 });
