@@ -23,7 +23,16 @@ import bodyWgsl from './weather-terminator.wgsl?raw';
 beforeAll(() => {
   const g = globalThis as Record<string, unknown>;
   g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-  g.GPUBufferUsage ??= { COPY_DST: 8, UNIFORM: 64 };
+  g.GPUBufferUsage ??= {
+    MAP_READ: 1,
+    COPY_SRC: 4,
+    COPY_DST: 8,
+    INDEX: 16,
+    VERTEX: 32,
+    UNIFORM: 64,
+    STORAGE: 128,
+    QUERY_RESOLVE: 512,
+  };
 });
 
 function testRing(): RingSpec {

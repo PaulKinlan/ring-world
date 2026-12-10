@@ -528,7 +528,16 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     let syncPipelines = 0;
     const g = globalThis as Record<string, unknown>;
     g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-    g.GPUBufferUsage ??= { COPY_DST: 8, UNIFORM: 64 };
+    g.GPUBufferUsage ??= {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+      QUERY_RESOLVE: 512,
+    };
     g.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4 };
 
     const syncDevice = {
