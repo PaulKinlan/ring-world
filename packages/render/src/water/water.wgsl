@@ -609,14 +609,13 @@ struct WaterPrepassOut {
 // 2026-12-08-water-surface-depth-precision): colour 0 is reversed-Z clip depth (`r32float`,
 // 0 where dry); colour 1 is `rgba8unorm` (`.rg` = octahedral normal, `.b` = base roughness,
 // `.a` = encoded water kind/flags, 0 where dry).
-@fragment
-fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
+fn passesPrepassCoverageAndFar(in: PrepassVOut) -> bool {
   if (W_PREPASS_DISCARD) {
     if (in.flowDepthCov.w <= 0.02 || in.flowDepthCov.z <= 0.0) {
-      discard;
+      return false;
     }
     if (W_HAS_ONEILL_PREPASS && water.oneillWindow.x > 0.5 && fract(in.oneillBandPhase) >= 0.5) {
-      discard;
+      return false;
     }
   }
   let camRelPos = in.camRelAndAct.xyz;
@@ -625,15 +624,20 @@ fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
     let farStart = max(water.tuning.x, 0.0);
     let farEnd = max(water.tuning.y, farStart + 1.0);
     if (farDistSq >= farEnd * farEnd) {
-      discard;
+      return false;
     }
     if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
       let farAlpha = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
       if (farAlpha <= 0.01) {
-        discard;
+        return false;
       }
     }
   }
+  return true;
+}
+
+fn shadePrepassWater(in: PrepassVOut) -> WaterPrepassOut {
+  let camRelPos = in.camRelAndAct.xyz;
   let worldN = evaluatePrepassWaterNormal(in, dot(camRelPos, camRelPos));
   let kindByte = max(1.0, round(in.worldCoordInfo.w));
   var out: WaterPrepassOut;
@@ -644,6 +648,38 @@ fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
     (kindByte + 0.5) / 16.0,
   );
   return out;
+}
+
+@fragment
+fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
+  if (!passesPrepassCoverageAndFar(in)) {
+    discard;
+  }
+  return shadePrepassWater(in);
+}
+
+// Half-res prepass entry point (#4722): keeps any 2x2 internal cell containing >= 1 unoccluded
+// water pixel (min reversed-Z across the 2x2 cell) without attaching full-res depth32float.
+@fragment
+fn fsPrepassHalf(in: PrepassVOut) -> WaterPrepassOut {
+  if (!passesPrepassCoverageAndFar(in)) {
+    discard;
+  }
+  let dims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
+  if (dims.x > 0 && dims.y > 0) {
+    let maxPx = dims - vec2<i32>(1);
+    let basePx = vec2<i32>(in.pos.xy) * 2;
+    let p00 = min(basePx, maxPx);
+    let p11 = min(basePx + vec2<i32>(1, 1), maxPx);
+    let d00 = textureLoad(sceneDepthTex, p00, 0);
+    let d10 = textureLoad(sceneDepthTex, vec2<i32>(p11.x, p00.y), 0);
+    let d01 = textureLoad(sceneDepthTex, vec2<i32>(p00.x, p11.y), 0);
+    let d11 = textureLoad(sceneDepthTex, p11, 0);
+    if (in.pos.z <= min(min(d00, d10), min(d01, d11))) {
+      discard;
+    }
+  }
+  return shadePrepassWater(in);
 }
 
 // 4-tap diagonal bilinear filter over `reflectionTex` removes quarter/checker-trace SSR dither

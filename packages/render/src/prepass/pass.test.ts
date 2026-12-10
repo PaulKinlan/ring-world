@@ -5,7 +5,7 @@ import {
   type HifiFrameContext,
   prepassCanEncode,
 } from '../frame/hifi-hooks.ts';
-import { PrepassPass } from './pass.ts';
+import { PrepassPass, WATER_PREPASS_HALF_RES_MIN_WIDTH } from './pass.ts';
 
 function makeContext(passes: FrameHookPass[]): {
   ctx: HifiFrameContext;
@@ -553,5 +553,166 @@ describe('PrepassPass scheduling and dry-water guard (#794)', () => {
     expect(prepassCanEncode({ ...ctx, targets: undefined } as unknown as HifiFrameContext)).toBe(
       false,
     );
+  });
+
+  it('routes prepass.waterSurface into half-res depthless targets >= 640px once water drawers are ready (#4722)', async () => {
+    const prepass = new PrepassPass();
+    expect(prepass.supportsHalfWaterPrepass).toBe(false);
+
+    interface TexRec {
+      label: string;
+      width: number;
+      height: number;
+      format: GPUTextureFormat;
+      view: GPUTextureView;
+      destroyed: boolean;
+    }
+    const createdTex: TexRec[] = [];
+    const device = {
+      createTexture(desc: GPUTextureDescriptor) {
+        const size = desc.size as GPUExtent3DDictStrict;
+        const rec: TexRec = {
+          label: desc.label ?? '',
+          width: size.width,
+          height: size.height ?? 1,
+          format: desc.format,
+          view: { tag: `${desc.label}:${size.width}x${size.height}` } as unknown as GPUTextureView,
+          destroyed: false,
+        };
+        createdTex.push(rec);
+        return {
+          createView: () => rec.view,
+          destroy: () => {
+            rec.destroyed = true;
+          },
+        } as unknown as GPUTexture;
+      },
+    } as unknown as GPUDevice;
+
+    await prepass.init(device, {} as never);
+    expect(prepass.supportsHalfWaterPrepass).toBe(true);
+
+    let wet = true;
+    let halfReady = false;
+    const prepassDrawn: Array<{ halfRes: boolean | undefined }> = [];
+    const water: FrameHookPass = {
+      name: 'water',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      get hasPrepassWork() {
+        return wet;
+      },
+      get prepassHalfResReady() {
+        return halfReady;
+      },
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      prepass: (ctx) => {
+        prepassDrawn.push({ halfRes: (ctx as HifiFrameContext).waterPrepassHalfRes });
+      },
+      destroy: () => {},
+    };
+
+    const fullView = { tag: 'full' } as unknown as GPUTextureView;
+    const captured: Array<{
+      label: string | undefined;
+      depthAttachment: unknown;
+      viewport: unknown[];
+    }> = [];
+    const runFrame = (iw: number, ih: number) => {
+      captured.length = 0;
+      const ctx = {
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            const vp: unknown[] = [];
+            captured.push({
+              label: desc.label,
+              depthAttachment: desc.depthStencilAttachment,
+              viewport: vp,
+            });
+            return {
+              setViewport: (...args: unknown[]) => vp.push(args),
+              setScissorRect: () => {},
+              end: () => {},
+            } as unknown as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+        depthView: fullView,
+        width: iw,
+        height: ih,
+        passes: [prepass, water],
+        targets: {
+          internalWidth: iw,
+          internalHeight: ih,
+          views: {
+            normalRoughness: fullView,
+            motion: fullView,
+            waterDepth: fullView,
+            waterSurface: fullView,
+          },
+        },
+      } as unknown as HifiFrameContext;
+      prepass.encode(ctx);
+      return ctx;
+    };
+
+    // 1. < 640 px stays on full-res hardware depth with 0 half-res allocations.
+    const cSmall = runFrame(320, 180);
+    expect(createdTex).toHaveLength(0);
+    expect(cSmall.waterPrepassHalfRes).toBe(false);
+    expect(captured.find((c) => c.label === 'prepass.waterSurface')?.depthAttachment).toBeDefined();
+
+    // 2. >= 640 px while half-res pipeline not yet compiled still stays safely on full-res.
+    const cNotReady = runFrame(2429, 1518);
+    expect(createdTex).toHaveLength(0);
+    expect(cNotReady.waterPrepassHalfRes).toBe(false);
+
+    // 3. Once water drawer signals prepassHalfResReady, allocates 1215x759 depthless targets.
+    halfReady = true;
+    const cHalf1 = runFrame(2429, 1518);
+    expect(createdTex).toHaveLength(2);
+    expect(createdTex.map((t) => [t.label, t.width, t.height, t.format])).toEqual([
+      ['prepass.halfWaterDepth', 1215, 759, 'r32float'],
+      ['prepass.halfWaterSurface', 1215, 759, 'rgba8unorm'],
+    ]);
+    const halfPass1 = captured.find((c) => c.label === 'prepass.waterSurface');
+    expect(halfPass1?.depthAttachment).toBeUndefined();
+    expect(halfPass1?.viewport).toEqual([[0, 0, 1215, 759, 0, 1]]);
+    expect(cHalf1.waterPrepassHalfRes).toBe(true);
+    expect(cHalf1.waterSurfaceWidth).toBe(1215);
+    expect(cHalf1.waterSurfaceHeight).toBe(759);
+    expect(cHalf1.waterDepthView).toBe(createdTex[0]?.view);
+    expect(cHalf1.waterSurfaceView).toBe(createdTex[1]?.view);
+    expect(prepassDrawn.at(-1)?.halfRes).toBe(true);
+
+    // 4. Steady-state frame reuses cached 1215x759 textures with zero new allocations.
+    runFrame(2429, 1518);
+    expect(createdTex).toHaveLength(2);
+
+    // 5. Wet -> dry transition clears half-res targets once without depthStencil, then skips.
+    wet = false;
+    const cDry1 = runFrame(2429, 1518);
+    expect(cDry1.waterPrepassHalfRes).toBe(false);
+    expect(cDry1.waterSurfaceView).toBeUndefined();
+    expect(
+      captured.filter((c) => c.label === 'prepass.waterSurface').map((c) => c.viewport),
+    ).toEqual([[[0, 0, 1215, 759, 0, 1]], [[0, 0, 2429, 1518, 0, 1]]]);
+    const cDry2 = runFrame(2429, 1518);
+    expect(cDry2.waterPrepassHalfRes).toBe(false);
+    expect(captured.some((c) => c.label === 'prepass.waterSurface')).toBe(false);
+
+    // 6. Dropping below WATER_PREPASS_HALF_RES_MIN_WIDTH destroys half-res textures cleanly.
+    wet = true;
+    runFrame(WATER_PREPASS_HALF_RES_MIN_WIDTH - 1, 360);
+    expect(createdTex.every((t) => t.destroyed)).toBe(true);
+
+    // 7. Re-allocating and calling destroy() releases half-res textures and disables support flag.
+    runFrame(1280, 720);
+    expect(createdTex).toHaveLength(4);
+    expect(createdTex.slice(2).every((t) => !t.destroyed)).toBe(true);
+    prepass.destroy();
+    expect(prepass.supportsHalfWaterPrepass).toBe(false);
+    expect(createdTex.every((t) => t.destroyed)).toBe(true);
   });
 });

@@ -89,6 +89,8 @@ export interface StandaloneReflectionsOptions {
   readonly copyToReflectionTexture?: GPUTexture | null;
   readonly sceneWidth: number;
   readonly sceneHeight: number;
+  readonly waterWidth?: number;
+  readonly waterHeight?: number;
   readonly quality: Quality;
   readonly camUM: number;
   readonly camHM: number;
@@ -173,6 +175,8 @@ export class ReflectionsPass implements FrameHookPass {
     probeSampler: GPUSampler;
     sceneWidth: number;
     sceneHeight: number;
+    waterWidth: number;
+    waterHeight: number;
     quality: Quality;
     waterHeightCamRelM: number;
     ringRadiusM: number;
@@ -196,6 +200,8 @@ export class ReflectionsPass implements FrameHookPass {
     probeSampler: undefined as unknown as GPUSampler,
     sceneWidth: 1,
     sceneHeight: 1,
+    waterWidth: 1,
+    waterHeight: 1,
     quality: 'high',
     waterHeightCamRelM: -2,
     ringRadiusM: 1e8,
@@ -225,6 +231,8 @@ export class ReflectionsPass implements FrameHookPass {
     copyToReflectionTexture: GPUTexture | null;
     sceneWidth: number;
     sceneHeight: number;
+    waterWidth: number;
+    waterHeight: number;
     quality: Quality;
     camUM: number;
     camHM: number;
@@ -254,6 +262,8 @@ export class ReflectionsPass implements FrameHookPass {
     copyToReflectionTexture: null,
     sceneWidth: 1,
     sceneHeight: 1,
+    waterWidth: 1,
+    waterHeight: 1,
     quality: 'high',
     camUM: 0,
     camHM: 2,
@@ -378,10 +388,16 @@ export class ReflectionsPass implements FrameHookPass {
     }
     const targets = ctx.targets;
     const sceneCopy = targets?.views.sceneCopy;
-    const waterSurface = targets?.views.waterSurface;
+    const useHalfWater =
+      ctx.waterPrepassHalfRes === true &&
+      ctx.waterSurfaceView !== undefined &&
+      ctx.waterSurfaceWidth !== undefined &&
+      ctx.waterSurfaceHeight !== undefined;
+    const waterSurface = useHalfWater ? ctx.waterSurfaceView : targets?.views.waterSurface;
     if (
       !sceneCopy ||
       !waterSurface ||
+      !targets ||
       !Number.isFinite(targets.internalWidth) ||
       targets.internalWidth < 1 ||
       !Number.isFinite(targets.internalHeight) ||
@@ -395,7 +411,11 @@ export class ReflectionsPass implements FrameHookPass {
     o.sceneCopyView = sceneCopy;
     o.depthView = ctx.depthView;
     o.waterSurfaceView = waterSurface;
-    o.waterDepthView = targets.views.waterDepth ?? null;
+    o.waterDepthView = useHalfWater
+      ? (ctx.waterDepthView ?? null)
+      : (targets.views.waterDepth ?? null);
+    o.waterWidth = useHalfWater ? (ctx.waterSurfaceWidth as number) : targets.internalWidth;
+    o.waterHeight = useHalfWater ? (ctx.waterSurfaceHeight as number) : targets.internalHeight;
     o.normalRoughnessView = targets.views.normalRoughness ?? null;
     o.motionView = targets.views.motion ?? null;
     o.colorViewForWetAdd = ctx.colorView;
@@ -616,6 +636,8 @@ export class ReflectionsPass implements FrameHookPass {
     so.probeSampler = probe.sampler;
     so.sceneWidth = opts.sceneWidth;
     so.sceneHeight = opts.sceneHeight;
+    so.waterWidth = opts.waterWidth ?? opts.sceneWidth;
+    so.waterHeight = opts.waterHeight ?? opts.sceneHeight;
     so.quality = opts.quality;
     so.waterHeightCamRelM = opts.waterHeightCamRelM;
     so.ringRadiusM = ring.radiusM;

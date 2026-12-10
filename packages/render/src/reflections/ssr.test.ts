@@ -276,4 +276,14 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
       'textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(probeCol), 0.0));',
     );
   });
+
+  it('supports half-resolution waterSurface/waterDepth inputs matching quarter-trace texels (#4722)', () => {
+    expect(SSR_CLASSIFY_WGSL).toContain('let tileZBits = u32(sp.tile.z + 0.5);');
+    expect(SSR_CLASSIFY_WGSL).toContain('let waterHalf = (tileZBits & 2u) != 0u;');
+    expect(SSR_CLASSIFY_WGSL).toContain('else if (halfWater)');
+    expect(SSR_WGSL).toContain('let waterHalf = (u32(sp.tile.z + 0.5) & 2u) != 0u;');
+    expect(SSR_WGSL).toContain('if (waterW == traceW && waterH == traceH)');
+    expect(SSR_RESOLVE_WGSL).toContain('let waterHalf = (u32(rp.quarterTrace + 0.5) & 2u) != 0u;');
+    expect(SSR_RESOLVE_WGSL).toContain('else if (halfWater)');
+  });
 });

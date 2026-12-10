@@ -490,4 +490,154 @@ describe('WaterPass prepass scheduling and stride-2 mid-range mesh (#794)', () =
     expect(waterWgsl).toContain('wf16(1e-4)');
     expect(waterWgsl).toContain('if (farDistSq >= farEnd * farEnd)');
   });
+
+  it('pre-warms depthless fsPrepassHalf lazily when PrepassPass supports half-res and binds sceneDepthTex at group 1 (#4722)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 0x04, COPY_DST: 0x02 });
+
+    try {
+      const ring = debugRing();
+      const asyncDescs: GPURenderPipelineDescriptor[] = [];
+      const pipeToDesc = new Map<GPURenderPipeline, GPURenderPipelineDescriptor>();
+      let resolveHalfBase!: (pipe: GPURenderPipeline) => void;
+      let halfBasePromise: Promise<GPURenderPipeline> | null = null;
+      const syncPrePipe = { tag: 'pre-base' } as unknown as GPURenderPipeline;
+      const halfBasePipe = { tag: 'pre-half-base' } as unknown as GPURenderPipeline;
+      const halfVariantPipe = { tag: 'pre-half-variant' } as unknown as GPURenderPipeline;
+
+      const device = {
+        limits: { maxTextureArrayLayers: 64 },
+        createBindGroupLayout: vi.fn((desc?: { label?: string }) => ({
+          label: desc?.label ?? '',
+        })) as unknown as GPUDevice['createBindGroupLayout'],
+        createPipelineLayout: vi.fn((desc: GPUPipelineLayoutDescriptor) => ({
+          layouts: desc.bindGroupLayouts,
+        })) as unknown as GPUDevice['createPipelineLayout'],
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          asyncDescs.push(desc);
+          const ep = desc.fragment?.entryPoint;
+          if (ep === 'fsPrepassHalf') {
+            if (!halfBasePromise) {
+              halfBasePromise = new Promise<GPURenderPipeline>((res) => {
+                resolveHalfBase = (p) => {
+                  pipeToDesc.set(p, desc);
+                  res(p);
+                };
+              });
+              return halfBasePromise;
+            }
+            pipeToDesc.set(halfVariantPipe, desc);
+            return Promise.resolve(halfVariantPipe);
+          }
+          const p = { tag: `${desc.label}:${ep}` } as unknown as GPURenderPipeline;
+          pipeToDesc.set(p, desc);
+          if (ep === 'fsPrepass') return Promise.resolve(syncPrePipe);
+          return Promise.resolve(p);
+        }),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        createTexture: vi.fn(
+          () =>
+            ({
+              createView: () => ({}) as GPUTextureView,
+              destroy: vi.fn(),
+            }) as unknown as GPUTexture,
+        ),
+        createBindGroup: vi.fn((desc: GPUBindGroupDescriptor) => ({
+          label: desc.label,
+        })) as unknown as GPUDevice['createBindGroup'],
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ initialQuality: 'high', cacheCapacity: 16 });
+      await pass.init(device, ring);
+      // init() preserves exact 5 base pipelines and waits to compile fsPrepassHalf until needed.
+      expect(asyncDescs).toHaveLength(5);
+      expect(pass.prepassHalfResReady).toBe(false);
+
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:w', { level: 0, ts: 0, tu: 0 }, 'stormy-sea'),
+      );
+      const passes = [
+        { order: PASS_ORDER.prepass, name: 'prepass', supportsHalfWaterPrepass: true },
+        { order: PASS_ORDER.reflections, name: 'reflections' },
+      ];
+      const baseCtx = {
+        device,
+        encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: { tag: 'scene-depth' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 2429,
+        height: 1518,
+        targets: { internalWidth: 2429, internalHeight: 1518, views: {} },
+        quality: 'high',
+        timeS: 1,
+        frameSeq: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: 12 },
+        view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.05, fovRad: 1.0 },
+        passes,
+      } as unknown as WaterFrameContext;
+
+      // Frame 1 kicks off async fsPrepassHalf compile while keeping prepassHalfResReady false.
+      pass.preparePrepass(baseCtx);
+      expect(pass.hasPrepassWork).toBe(true);
+      expect(pass.prepassHalfResReady).toBe(false);
+      const halfInitDesc = asyncDescs.find((d) => d.fragment?.entryPoint === 'fsPrepassHalf');
+      expect(halfInitDesc).toBeDefined();
+      expect(halfInitDesc?.depthStencil).toBeUndefined();
+
+      // Once compiled, next preparePrepass flips prepassHalfResReady to true.
+      resolveHalfBase(halfBasePipe);
+      await Promise.resolve();
+      pass.preparePrepass({ ...baseCtx, frameSeq: 2 } as unknown as WaterFrameContext);
+      expect(pass.prepassHalfResReady).toBe(true);
+
+      // Encoding with waterPrepassHalfRes uses fsPrepassHalf pipeline and binds group(1) depthTex.
+      const boundPipelines: GPURenderPipeline[] = [];
+      const boundGroups: Array<{ index: number; label?: string }> = [];
+      const enc = {
+        setPipeline: vi.fn((p: GPURenderPipeline) => boundPipelines.push(p)),
+        setBindGroup: vi.fn((index: number, bg: { label?: string }) =>
+          boundGroups.push({ index, label: bg.label }),
+        ),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+      } as unknown as GPURenderPassEncoder;
+      pass.prepass(
+        { ...baseCtx, frameSeq: 2, waterPrepassHalfRes: true } as unknown as WaterFrameContext,
+        enc,
+      );
+      expect(boundPipelines.length).toBeGreaterThan(0);
+      expect(pipeToDesc.get(boundPipelines[0] as GPURenderPipeline)?.fragment?.entryPoint).toBe(
+        'fsPrepassHalf',
+      );
+      expect(boundGroups.some((g) => g.index === 1)).toBe(true);
+
+      // WGSL keeps fsPrepass free of sceneDepthTex static usage and tests 2x2 min in fsPrepassHalf.
+      const fsFullBody = waterWgsl.slice(
+        waterWgsl.indexOf('fn fsPrepass('),
+        waterWgsl.indexOf('fn fsPrepassHalf('),
+      );
+      const fsHalfBody = waterWgsl.slice(waterWgsl.indexOf('fn fsPrepassHalf('));
+      expect(fsFullBody).not.toContain('sceneDepthTex');
+      expect(fsHalfBody).toContain('textureLoad(sceneDepthTex');
+      expect(fsHalfBody).toContain('min(min(d00, d10), min(d01, d11))');
+
+      pass.destroy();
+      expect(pass.prepassHalfResReady).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

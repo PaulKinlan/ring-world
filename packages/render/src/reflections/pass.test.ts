@@ -1943,4 +1943,140 @@ describe('ReflectionsPass contract', () => {
     expect(fbPass.lastUsedF16).toBe(false);
     fbPass.destroy();
   });
+
+  it('binds half-res waterSurface/waterDepth from PrepassPass context and sets tile.z bit 1 within exact 160-byte uniforms (#4722)', async () => {
+    const writes: Array<{ label: string; bytes: Float32Array }> = [];
+    const boundWaterViews: unknown[] = [];
+    const device = {
+      features: { has: () => false },
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: () => ({}),
+      createRenderPipeline: () => ({}),
+      createBindGroup: (desc: GPUBindGroupDescriptor) => {
+        if (desc.label === 'reflections.classify.bg') {
+          const entries = Array.from(desc.entries);
+          boundWaterViews.push(entries.find((e) => e.binding === 1)?.resource);
+        }
+        return {};
+      },
+      createTexture: (desc: GPUTextureDescriptor) => {
+        const sz = desc.size as GPUExtent3DDict;
+        return {
+          width: sz.width,
+          height: sz.height ?? 1,
+          createView: () => ({}),
+          destroy: () => {},
+        };
+      },
+      createBuffer: (desc: GPUBufferDescriptor) => ({
+        label: desc.label ?? '',
+        destroy: () => {},
+      }),
+      queue: {
+        writeTexture: () => {},
+        writeBuffer: (
+          buf: { label?: string },
+          _off: number,
+          data: ArrayBufferLike | ArrayBufferView,
+          byteOff = 0,
+          byteLen = 0,
+        ) => {
+          const arr = ArrayBuffer.isView(data)
+            ? new Float32Array(
+                data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+              )
+            : new Float32Array(data.slice(byteOff, byteOff + byteLen));
+          writes.push({ label: buf.label ?? '', bytes: arr });
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromSeed(11n, 'refl-half-water', presets.great).spec;
+    const pass = new ReflectionsPass();
+    await pass.init(device, ring);
+    const enc = {
+      clearBuffer: () => {},
+      copyBufferToBuffer: () => {},
+      copyTextureToTexture: () => {},
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        dispatchWorkgroups: () => {},
+        dispatchWorkgroupsIndirect: () => {},
+        end: () => {},
+      }),
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        setVertexBuffer: () => {},
+        draw: () => {},
+        drawIndirect: () => {},
+        end: () => {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    const fullWs = { tag: 'fullWs' } as unknown as GPUTextureView;
+    const halfWs = { tag: 'halfWs' } as unknown as GPUTextureView;
+    const halfWd = { tag: 'halfWd' } as unknown as GPUTextureView;
+    const fakeView = { tag: 'fake' } as unknown as GPUTextureView;
+    const baseCtx = {
+      encoder: enc,
+      colorView: fakeView,
+      depthView: fakeView,
+      frameUniforms: {} as GPUBuffer,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 2 },
+      ring,
+      timeS: 0,
+      quality: 'high' as const,
+      width: 2429,
+      height: 1518,
+      sunDir: [0, 0, 1] as const,
+      skyLight: 1,
+      warmth: 0.2,
+      sunVisible: 1,
+      targets: {
+        internalWidth: 2429,
+        internalHeight: 1518,
+        outputWidth: 2880,
+        outputHeight: 1800,
+        views: {
+          sceneCopy: fakeView,
+          waterSurface: fullWs,
+          waterDepth: fakeView,
+          motion: fakeView,
+        },
+      },
+    };
+
+    // Frame 0: half-res prepass active (1215x759) -> tile.z === 3 (quarter=1 | half=2), rp.quarterTrace === 3.
+    pass.encode({
+      ...baseCtx,
+      waterPrepassHalfRes: true,
+      waterSurfaceView: halfWs,
+      waterDepthView: halfWd,
+      waterSurfaceWidth: 1215,
+      waterSurfaceHeight: 759,
+    } as unknown as ReflectionFrameContext);
+    expect(pass.lastUploadedBytes).toBe(160);
+    expect(boundWaterViews.at(-1)).toBe(halfWs);
+    const ssr0 = writes.filter((w) => w.label === 'reflections.ssr.params').at(-1)?.bytes;
+    const res0 = writes.filter((w) => w.label === 'reflections.resolve.params').at(-1)?.bytes;
+    expect(ssr0?.[26]).toBe(3);
+    expect(res0?.[3]).toBe(3);
+
+    // Frame 1: falling back to full-res reverts cleanly to targets.views.waterSurface and tile.z === 1.
+    pass.encode({
+      ...baseCtx,
+      waterPrepassHalfRes: false,
+    } as unknown as ReflectionFrameContext);
+    expect(boundWaterViews.at(-1)).toBe(fullWs);
+    const ssr1 = writes.filter((w) => w.label === 'reflections.ssr.params').at(-1)?.bytes;
+    const res1 = writes.filter((w) => w.label === 'reflections.resolve.params').at(-1)?.bytes;
+    expect(ssr1?.[26]).toBe(1);
+    expect(res1?.[3]).toBe(1);
+    pass.destroy();
+  });
 });

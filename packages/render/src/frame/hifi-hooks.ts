@@ -93,6 +93,16 @@ export interface FrameHookPass extends RenderPass {
    */
   readonly hasPrepassWork?: boolean;
   /**
+   * Optional flag set on `WaterPass` once its soft-depth half-res prepass pipeline is compiled,
+   * gating `PrepassPass`'s half-resolution `prepass.waterSurface` subpass (#4722).
+   */
+  readonly prepassHalfResReady?: boolean;
+  /**
+   * Optional flag exposed by `PrepassPass` when `init()` succeeded on a real texture-creating
+   * `GPUDevice`, allowing `WaterPass.preparePrepass` to pre-warm its soft-depth half-res pipeline.
+   */
+  readonly supportsHalfWaterPrepass?: boolean;
+  /**
    * Optional hint that this pass's `prepass()` uses `discard` (e.g. alpha-tested impostors or
    * dithered LOD fades). `PrepassPass` schedules non-discard opaque passes first so Hi-Z / HSR
    * rejects occluded discard fragments before they fetch textures.
@@ -240,6 +250,16 @@ export interface HifiFrameContext extends FrameContext {
    * owning pass's timer segment, so `PrepassPass` does not run them again (#4730).
    */
   prepassPreparedSeq?: number;
+  /** True when `prepass.waterSurface` rendered at half internal resolution this frame (#4722). */
+  waterPrepassHalfRes?: boolean;
+  /** Active `waterDepth` view populated by `PrepassPass` (overrides `targets.views.waterDepth` when half-res). */
+  waterDepthView?: GPUTextureView;
+  /** Active `waterSurface` view populated by `PrepassPass` (overrides `targets.views.waterSurface` when half-res). */
+  waterSurfaceView?: GPUTextureView;
+  /** Width (px) of `waterDepthView` / `waterSurfaceView` when half-res is active. */
+  waterSurfaceWidth?: number;
+  /** Height (px) of `waterDepthView` / `waterSurfaceView` when half-res is active. */
+  waterSurfaceHeight?: number;
   /** True when a resolve pass at `PASS_ORDER.resolve` (800) ran and wrote `targets.historyWrite`. */
   resolvedHistory?: boolean;
   /** Frame interval (seconds) derived from `frame(nowMs)` timestamps. */

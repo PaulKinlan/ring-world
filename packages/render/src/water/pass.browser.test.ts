@@ -25,9 +25,13 @@ import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
+import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { PrepassPass } from '../prepass/pass.ts';
+import { ReflectionsPass } from '../reflections/pass.ts';
+import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
@@ -930,5 +934,80 @@ describe('WaterPass (WebGPU)', () => {
     await water.waitForPendingPipelines();
     await device.queue.onSubmittedWorkDone();
     expect(errors).toEqual([]);
+  });
+
+  it('executes PrepassPass half-res fsPrepassHalf + ReflectionsPass SSR at 640x360 with zero WebGPU validation errors (#4722)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const prepass = new PrepassPass();
+    const terrain = new TerrainPass({ initialQuality: 'high' });
+    const sceneCopy = new SceneCopyPass();
+    const reflections = new ReflectionsPass();
+    const water = new WaterPass({ initialQuality: 'high' });
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 12, u: 0, h: 12, yaw: 0.25, pitch: -0.35, fovRad: 1.1 }, true);
+
+    const r = new Renderer({
+      size: { width: 640, height: 360 },
+      flags: new Set([HIFI_FLAG, 'render-terrain', 'render-reflections', waterFlag]),
+      quality: 'high',
+      passes: [
+        { id: 'prepass', module: { default: () => prepass } },
+        { id: 'terrain', module: { default: () => terrain } },
+        { id: 'scene-copy', module: { default: () => sceneCopy } },
+        { id: 'reflections', module: { default: () => reflections } },
+        { id: 'water', module: { default: () => water } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 5);
+
+    const flatHeights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(2);
+    const dryMat = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+    for (let ts = 0; ts <= 2; ts++) {
+      for (let tu = -1; tu <= 1; tu++) {
+        terrain.preloadTile({
+          key: { level: 0, ts, tu },
+          ringKey: rk,
+          heights: flatHeights,
+          material: dryMat,
+          minH: 2,
+          maxH: 2,
+        });
+        water.upsertTile(generateSyntheticWaterTile(ring, rk, { level: 0, ts, tu }, 'river-bend'));
+      }
+    }
+
+    const dev = r.device as GPUDevice;
+    dev.pushErrorScope('validation');
+    await captureFrame(r);
+    await water.waitForPendingPipelines();
+    await captureFrame(r);
+    expect(water.prepassHalfResReady).toBe(true);
+    expect(prepass.stats.waterDrawers).toBe(1);
+
+    const wetShot = (await captureFrame(r)).rgba;
+    expect(wetShot.some((v) => v > 0)).toBe(true);
+    expect(prepass.supportsHalfWaterPrepass).toBe(true);
+
+    // Dry transition -> re-wet cycle must cleanly clear and re-enable half-res prepass.
+    water.clearTiles();
+    await captureFrame(r);
+    expect(prepass.stats.waterDrawers).toBe(0);
+    water.upsertTile(
+      generateSyntheticWaterTile(ring, rk, { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+    );
+    await captureFrame(r);
+    expect(prepass.stats.waterDrawers).toBe(1);
+
+    await dev.queue.onSubmittedWorkDone();
+    const err = await dev.popErrorScope();
+    expect(err).toBeNull();
   });
 });

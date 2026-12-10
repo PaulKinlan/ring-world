@@ -770,4 +770,140 @@ describe('render-reflections (WebGPU)', () => {
     expect(pass.lastUsedF16).toBe(false);
     expect(pass.lastUploadedBytes).toBe(0);
   });
+
+  it('runs quarter-trace SSR + temporal resolve at 640x360 against half-res 320x180 waterSurface (#4722)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { device } = await getSharedGpu();
+    const w = 640;
+    const h = 360;
+    const ww = 320;
+    const wh = 180;
+    const view = { ...emptyViewState(), pitch: -0.25 };
+    const vp = mat4();
+    const invVp = mat4();
+    viewProjection(view.yaw, view.pitch, view.fovRad, w / h, vp);
+    invert(vp, invVp);
+    const frameData = new Float32Array(FRAME_UNIFORM_FLOATS);
+    const sunDir = [0.6, 0.3, Math.sqrt(1 - 0.36 - 0.09)] as const;
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: invVp,
+        originToCamera: [0, 0, 0, 2],
+        ring: [1e8, 2e7, 3.5e5, 1],
+        cameraRing: [0, 0, 2, 0],
+        sunDir: [sunDir[0], sunDir[1], sunDir[2], 1],
+        sunColor: [1, 0.882, 0.828, 0.005],
+        light: new Float32Array(LIGHT_BLOCK_FLOATS),
+        viewport: [w, h, 1 / w, 1 / h],
+        time: [0, 0.25, 0, 1],
+      },
+      frameData,
+    );
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const depthTex = device.createTexture({
+      size: { width: w, height: h },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const sceneCopyTex = device.createTexture({
+      size: { width: w, height: h },
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const wsTex = device.createTexture({
+      size: { width: ww, height: wh },
+      format: RENDER_TARGETS.waterSurface.format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const motionTex = device.createTexture({
+      size: { width: w, height: h },
+      format: RENDER_TARGETS.motion.format,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    const pass = createReflectionsPass();
+    await pass.init(device, skyPresetById('tuned').spec);
+    cleanups.push(() => {
+      pass.destroy();
+      frameBuf.destroy();
+      depthTex.destroy();
+      sceneCopyTex.destroy();
+      wsTex.destroy();
+      motionTex.destroy();
+    });
+
+    device.queue.writeBuffer(frameBuf, 0, frameData);
+    const wsWet = new Uint8Array(ww * wh * 4);
+    const [nx, ny] = octEncode(0, 0, 1);
+    for (let y = wh / 2; y < wh; y++) {
+      for (let x = 0; x < ww; x++) {
+        const o = (y * ww + x) * 4;
+        wsWet[o] = Math.round(nx * 255);
+        wsWet[o + 1] = Math.round(ny * 255);
+        wsWet[o + 3] = 255;
+      }
+    }
+    device.queue.writeTexture(
+      { texture: wsTex },
+      wsWet,
+      { bytesPerRow: ww * 4 },
+      { width: ww, height: wh },
+    );
+
+    device.pushErrorScope('validation');
+    for (let f = 0; f < 2; f++) {
+      const enc = device.createCommandEncoder();
+      if (f === 0) {
+        const dp = enc.beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: {
+            view: depthTex.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        dp.end();
+      }
+      pass.setTuning({ temporalAlpha: 0.8, waterRoughness: 0.02, enableWetOpaque: false });
+      pass.encodeReflections({
+        encoder: enc,
+        frameUniforms: frameBuf,
+        sceneCopyView: sceneCopyTex.createView(),
+        depthView: depthTex.createView(),
+        waterSurfaceView: wsTex.createView(),
+        waterDepthView: null,
+        normalRoughnessView: null,
+        motionView: motionTex.createView(),
+        sceneWidth: w,
+        sceneHeight: h,
+        waterWidth: ww,
+        waterHeight: wh,
+        quality: 'high',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir,
+        skyLight: 1.0,
+        warmth: 0.25,
+        frameIndex: f,
+        resetHistory: f === 0,
+      });
+      device.queue.submit([enc.finish()]);
+    }
+    const img = await readRgba16Tex(device, pass.reflectionTexture as GPUTexture);
+    const wetIdx = (Math.floor(h * 0.75) * w + Math.floor(w * 0.5)) * 4;
+    const dryIdx = (Math.floor(h * 0.25) * w + Math.floor(w * 0.5)) * 4;
+    expect(
+      (img.data[wetIdx] ?? 0) + (img.data[wetIdx + 1] ?? 0) + (img.data[wetIdx + 2] ?? 0),
+    ).toBeGreaterThan(0.01);
+    expect(
+      (img.data[dryIdx] ?? 0) + (img.data[dryIdx + 1] ?? 0) + (img.data[dryIdx + 2] ?? 0),
+    ).toBe(0);
+    await device.queue.onSubmittedWorkDone();
+    expect(await device.popErrorScope()).toBeNull();
+  });
 });

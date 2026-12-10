@@ -214,6 +214,12 @@ fn csClassifyTiles(
   let sceneW = u32(sp.sceneSize.x);
   let sceneH = u32(sp.sceneSize.y);
   let maxScenePx = vec2<i32>(i32(sceneW) - 1, i32(sceneH) - 1);
+  let tileZBits = u32(sp.tile.z + 0.5);
+  let waterHalf = (tileZBits & 2u) != 0u;
+  let waterW = select(sceneW, (sceneW + 1u) >> 1u, waterHalf);
+  let waterH = select(sceneH, (sceneH + 1u) >> 1u, waterHalf);
+  let waterSizeF = vec2<f32>(f32(waterW), f32(waterH));
+  let maxWaterPx = vec2<i32>(i32(waterW) - 1, i32(waterH) - 1);
   let wetW = u32(sp.wetSize.x);
   let wetH = u32(sp.wetSize.y);
   let scaleWetHalf = wetW > tilesX * 8u;
@@ -228,12 +234,24 @@ fn csClassifyTiles(
     if (!wetOnly) {
       let bx = tx * 16u + lid.x * 2u;
       let by = ty * 16u + lid.y * 2u;
-      if (outW == sceneW && outH == sceneH && bx + 1u < outW && by + 1u < outH) {
-        let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * sp.sceneSize.zw;
+      let halfWater = waterW == ((outW + 1u) >> 1u) && waterH == ((outH + 1u) >> 1u);
+      if (outW == waterW && outH == waterH && bx + 1u < outW && by + 1u < outH) {
+        let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) / waterSizeF;
         let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
         let hit4 = wsA > vec4<f32>(0.001);
         foundW = any(hit4);
         hasDry = !all(hit4);
+      } else if (halfWater) {
+        let wpx = vec2<u32>(tx * 8u + lid.x, ty * 8u + lid.y);
+        if (wpx.x < waterW && wpx.y < waterH) {
+          if (textureLoad(waterSurface, vec2<i32>(wpx), 0).a > 0.001) {
+            foundW = true;
+          } else {
+            hasDry = true;
+          }
+        } else {
+          hasDry = true;
+        }
       } else {
         if (bx + 1u >= outW || by + 1u >= outH) {
           hasDry = true;
@@ -249,8 +267,8 @@ fn csClassifyTiles(
               continue;
             }
             let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * sp.reflSize.zw;
-            let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-            if (textureLoad(waterSurface, scenePx, 0).a > 0.001) {
+            let wpx = clamp(vec2<i32>(uv * waterSizeF), vec2<i32>(0), maxWaterPx);
+            if (textureLoad(waterSurface, wpx, 0).a > 0.001) {
               foundW = true;
             } else {
               hasDry = true;
@@ -311,7 +329,7 @@ fn csClassifyTiles(
     let allW = curW && ((flags & 4u) == 0u);
     let packed = (ty << 16u) | tx;
     let packedWater = packed | select(0u, 0x80000000u, allW);
-    let quarter = sp.tile.z > 0.5;
+    let quarter = (tileZBits & 1u) != 0u;
     let wStep = select(4u, 1u, quarter);
     if (!wetOnly) {
       if (curW) {
@@ -381,7 +399,8 @@ fn csClearResolveTiles(
   @builtin(workgroup_id) wid: vec3<u32>,
   @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
-  let quarter = rp.quarterTrace > 0.5;
+  let qtFlags = u32(rp.quarterTrace + 0.5);
+  let quarter = (qtFlags & 1u) != 0u;
   let packed = clearWaterTiles[select(wid.x >> 2u, wid.x, quarter)];
   let tx = packed & 0xffffu;
   let ty = (packed >> 16u) & 0x7fffu;
@@ -432,9 +451,12 @@ fn csResolve(
   let px = vec2<i32>(pxU);
   let uv = (vec2<f32>(pxU) + vec2<f32>(0.5)) / vec2<f32>(f32(rp.width), f32(rp.height));
   if (!allWater) {
-    let maxScenePx = vec2<i32>(i32(rp.sceneW) - 1, i32(rp.sceneH) - 1);
-    let scenePx = clamp(vec2<i32>(uv * vec2<f32>(f32(rp.sceneW), f32(rp.sceneH))), vec2<i32>(0), maxScenePx);
-    if (textureLoad(waterSurface, scenePx, 0).a <= 0.001) {
+    let waterHalf = (u32(rp.quarterTrace + 0.5) & 2u) != 0u;
+    let waterW = select(rp.sceneW, (rp.sceneW + 1u) >> 1u, waterHalf);
+    let waterH = select(rp.sceneH, (rp.sceneH + 1u) >> 1u, waterHalf);
+    let maxWaterPx = vec2<i32>(i32(waterW) - 1, i32(waterH) - 1);
+    let wpx = clamp(vec2<i32>(uv * vec2<f32>(f32(waterW), f32(waterH))), vec2<i32>(0), maxWaterPx);
+    if (textureLoad(waterSurface, wpx, 0).a <= 0.001) {
       textureStore(dstTex, px, vec4<f32>(0.0));
       return;
     }
@@ -545,9 +567,13 @@ fn csResolveQuarter(
     motion = textureSampleLevel(motionTex, linSampler, qUv, 0.0).xy;
   }
   let blend = sr_hf(clamp(rp.alpha, 0.0, 0.95));
-  let sceneSz = vec2<f32>(f32(rp.sceneW), f32(rp.sceneH));
-  let maxScenePx = vec2<i32>(i32(rp.sceneW) - 1, i32(rp.sceneH) - 1);
-  let sameSize = rp.width == rp.sceneW && rp.height == rp.sceneH;
+  let waterHalf = (u32(rp.quarterTrace + 0.5) & 2u) != 0u;
+  let waterW = select(rp.sceneW, (rp.sceneW + 1u) >> 1u, waterHalf);
+  let waterH = select(rp.sceneH, (rp.sceneH + 1u) >> 1u, waterHalf);
+  let waterSz = vec2<f32>(f32(waterW), f32(waterH));
+  let maxWaterPx = vec2<i32>(i32(waterW) - 1, i32(waterH) - 1);
+  let sameSize = rp.width == waterW && rp.height == waterH;
+  let halfWater = waterW == ((rp.width + 1u) >> 1u) && waterH == ((rp.height + 1u) >> 1u);
 
   if (interior && doTemp) {
     let ibx = i32(bx);
@@ -593,11 +619,17 @@ fn csResolveQuarter(
         w10 = wsA.z > 0.001;
         w01 = wsA.x > 0.001;
         w11 = wsA.y > 0.001;
+      } else if (halfWater) {
+        let wsHalf = textureLoad(waterSurface, clamp(cq, vec2<i32>(0), maxWaterPx), 0).a > 0.001;
+        w00 = wsHalf;
+        w10 = wsHalf;
+        w01 = wsHalf;
+        w11 = wsHalf;
       } else {
-        w00 = textureLoad(waterSurface, clamp(vec2<i32>(uv00 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
-        w10 = textureLoad(waterSurface, clamp(vec2<i32>(uv10 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
-        w01 = textureLoad(waterSurface, clamp(vec2<i32>(uv01 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
-        w11 = textureLoad(waterSurface, clamp(vec2<i32>(uv11 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
+        w00 = textureLoad(waterSurface, clamp(vec2<i32>(uv00 * waterSz), vec2<i32>(0), maxWaterPx), 0).a > 0.001;
+        w10 = textureLoad(waterSurface, clamp(vec2<i32>(uv10 * waterSz), vec2<i32>(0), maxWaterPx), 0).a > 0.001;
+        w01 = textureLoad(waterSurface, clamp(vec2<i32>(uv01 * waterSz), vec2<i32>(0), maxWaterPx), 0).a > 0.001;
+        w11 = textureLoad(waterSurface, clamp(vec2<i32>(uv11 * waterSz), vec2<i32>(0), maxWaterPx), 0).a > 0.001;
       }
       if (!(w00 || w10 || w01 || w11)) {
         textureStore(dstTex, p00, vec4<f32>(0.0));
@@ -637,8 +669,8 @@ fn csResolveQuarter(
       let pxi = vec2<i32>(i32(px), i32(py));
       let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * invRefl;
       if (!allWater) {
-        let scenePx = clamp(vec2<i32>(uv * sceneSz), vec2<i32>(0), maxScenePx);
-        if (textureLoad(waterSurface, scenePx, 0).a <= 0.001) {
+        let wpx = clamp(vec2<i32>(uv * waterSz), vec2<i32>(0), maxWaterPx);
+        if (textureLoad(waterSurface, wpx, 0).a <= 0.001) {
           textureStore(dstTex, pxi, vec4<f32>(0.0));
           continue;
         }
@@ -1002,6 +1034,8 @@ export interface SsrPrepareOptions {
   readonly probeSampler: GPUSampler;
   readonly sceneWidth: number;
   readonly sceneHeight: number;
+  readonly waterWidth?: number;
+  readonly waterHeight?: number;
   readonly quality: Quality;
   readonly waterHeightCamRelM: number;
   readonly ringRadiusM: number;
@@ -1858,6 +1892,14 @@ export class SsrEngine {
       Number.isFinite(opts.sceneWidth) && opts.sceneWidth >= 1 ? Math.floor(opts.sceneWidth) : 1;
     const sceneH =
       Number.isFinite(opts.sceneHeight) && opts.sceneHeight >= 1 ? Math.floor(opts.sceneHeight) : 1;
+    const waterW =
+      opts.waterWidth !== undefined && Number.isFinite(opts.waterWidth) && opts.waterWidth >= 1
+        ? Math.floor(opts.waterWidth)
+        : sceneW;
+    const waterH =
+      opts.waterHeight !== undefined && Number.isFinite(opts.waterHeight) && opts.waterHeight >= 1
+        ? Math.floor(opts.waterHeight)
+        : sceneH;
     const reflW = renderTargetExtent(sceneW, tier.scale);
     const reflH = renderTargetExtent(sceneH, tier.scale);
     this.#ensureTargets(sceneW, sceneH, reflW, reflH);
@@ -1932,7 +1974,12 @@ export class SsrEngine {
     p[23] = this.#runHiZ && (waterActive || this.#waterDirty) ? 1 : 0;
     p[24] = this.#tilesX;
     p[25] = this.#tilesY;
-    p[26] = quarterTrace ? 1 : 0;
+    const waterHalf =
+      (waterW < sceneW || waterH < sceneH) &&
+      waterW === renderTargetExtent(sceneW, 0.5) &&
+      waterH === renderTargetExtent(sceneH, 0.5);
+    const qtMask = (quarterTrace ? 1 : 0) | (waterHalf ? 2 : 0);
+    p[26] = qtMask;
     p[27] = wetOnlyClassify ? 2 : wetClassify ? 1 : 0;
     p[28] = this.#wetW;
     p[29] = this.#wetH;
@@ -1970,7 +2017,7 @@ export class SsrEngine {
     this.#resolveParamsU32[0] = reflW;
     this.#resolveParamsU32[1] = reflH;
     this.#resolveParamsF32[2] = alpha;
-    this.#resolveParamsF32[3] = quarterTrace ? 1 : 0;
+    this.#resolveParamsF32[3] = qtMask;
     this.#resolveParamsU32[4] = sceneW;
     this.#resolveParamsU32[5] = sceneH;
     this.#resolveParamsF32[6] = 1 / sceneW;

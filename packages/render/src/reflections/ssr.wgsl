@@ -507,11 +507,18 @@ fn traceSsr(
 fn evalWaterSsrSample(
   reflPx: vec2<u32>,
   outPx: vec2<i32>,
-  scenePx: vec2<i32>,
+  waterPx: vec2<i32>,
   ws: vec4<f32>,
 ) {
   let pxF = vec2<f32>(reflPx) + vec2<f32>(0.5);
-  let ndc = pixelToNdc(vec2<f32>(scenePx) + vec2<f32>(0.5), sp.sceneSize.zw);
+  let waterHalf = (u32(sp.tile.z + 0.5) & 2u) != 0u;
+  let waterDims = select(
+    vec2<u32>(u32(sp.sceneSize.x), u32(sp.sceneSize.y)),
+    (vec2<u32>(u32(sp.sceneSize.x), u32(sp.sceneSize.y)) + vec2<u32>(1u)) >> vec2<u32>(1u),
+    waterHalf,
+  );
+  let invWater = select(sp.sceneSize.zw, vec2<f32>(1.0) / vec2<f32>(waterDims), waterHalf);
+  let ndc = pixelToNdc(vec2<f32>(waterPx) + vec2<f32>(0.5), invWater);
 
   let waveN = octDecode(clamp(ws.rg, vec2<f32>(0.0), vec2<f32>(1.0)));
   let roughness = clamp(max(sp.trace.w, ws.b), 0.0, 1.0);
@@ -531,7 +538,7 @@ fn evalWaterSsrSample(
   var originDist = -1.0;
   var viewRay = vec3<f32>(0.0, 0.0, -1.0);
   if (select(sp.flags.x > 0.5, SSR_USE_WATER_DEPTH, SSR_USE_SPEC || SSR_SPEC_WATER_DEPTH)) {
-    let wd = textureLoad(waterDepthTex, scenePx, 0).r;
+    let wd = textureLoad(waterDepthTex, waterPx, 0).r;
     if (wd > 1e-6) {
       originPos = unprojectReversedZ(ndc, wd, frame.invViewProj);
       let d2 = dot(originPos, originPos);
@@ -590,20 +597,23 @@ fn evalWaterSsrSample(
 }
 
 fn evalWaterSsrPixel(reflPx: vec2<u32>, outPx: vec2<i32>) {
-  var scenePx: vec2<i32>;
-  if (SSR_SAME_RES) {
-    scenePx = vec2<i32>(reflPx);
+  let waterHalf = (u32(sp.tile.z + 0.5) & 2u) != 0u;
+  let sceneDims = vec2<u32>(u32(sp.sceneSize.x), u32(sp.sceneSize.y));
+  let waterDims = select(sceneDims, (sceneDims + vec2<u32>(1u)) >> vec2<u32>(1u), waterHalf);
+  var waterPx: vec2<i32>;
+  if (!waterHalf && SSR_SAME_RES) {
+    waterPx = vec2<i32>(reflPx);
   } else {
-    let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
+    let maxWaterPx = vec2<i32>(i32(waterDims.x) - 1, i32(waterDims.y) - 1);
     let uv = (vec2<f32>(reflPx) + vec2<f32>(0.5)) * sp.reflSize.zw;
-    scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+    waterPx = clamp(vec2<i32>(uv * vec2<f32>(waterDims)), vec2<i32>(0), maxWaterPx);
   }
-  let ws = textureLoad(waterSurface, scenePx, 0);
+  let ws = textureLoad(waterSurface, waterPx, 0);
   if (ws.a <= 0.001) {
     textureStore(rawOut, outPx, vec4<f32>(0.0));
     return;
   }
-  evalWaterSsrSample(reflPx, outPx, scenePx, ws);
+  evalWaterSsrSample(reflPx, outPx, waterPx, ws);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -611,7 +621,7 @@ fn csClearWaterTiles(
   @builtin(workgroup_id) wid: vec3<u32>,
   @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
-  if (sp.tile.z > 0.5) {
+  if ((u32(sp.tile.z + 0.5) & 1u) != 0u) {
     let packed = clearWaterTiles[wid.x];
     let tx = packed & 0xffffu;
     let ty = (packed >> 16u) & 0x7fffu;
@@ -662,15 +672,33 @@ fn traceQuarterWaterTexel(rawPx: vec2<u32>, outW: u32, outH: u32, allWater: bool
   let maxRefl = vec2<u32>(outW - 1u, outH - 1u);
   let j = u32(sp.flags.w) & 3u;
   var picked = min(baseRefl + vec2<u32>(j & 1u, (j >> 1u) & 1u), maxRefl);
-  let maxScenePx = vec2<i32>(i32(sp.sceneSize.x) - 1, i32(sp.sceneSize.y) - 1);
-  var scenePx: vec2<i32>;
-  if (SSR_SAME_RES) {
-    scenePx = vec2<i32>(picked);
+  let waterHalf = (u32(sp.tile.z + 0.5) & 2u) != 0u;
+  let sceneDims = vec2<u32>(u32(sp.sceneSize.x), u32(sp.sceneSize.y));
+  let waterDims = select(sceneDims, (sceneDims + vec2<u32>(1u)) >> vec2<u32>(1u), waterHalf);
+  let waterW = waterDims.x;
+  let waterH = waterDims.y;
+  let traceW = (outW + 1u) >> 1u;
+  let traceH = (outH + 1u) >> 1u;
+  if (waterW == traceW && waterH == traceH) {
+    let waterPx = vec2<i32>(min(rawPx, vec2<u32>(waterW - 1u, waterH - 1u)));
+    let ws = textureLoad(waterSurface, waterPx, 0);
+    if (!allWater && ws.a <= 0.001) {
+      textureStore(rawOut, vec2<i32>(rawPx), vec4<f32>(0.0));
+      return;
+    }
+    evalWaterSsrSample(picked, vec2<i32>(rawPx), waterPx, ws);
+    return;
+  }
+  let maxWaterPx = vec2<i32>(i32(waterW) - 1, i32(waterH) - 1);
+  let waterSizeF = vec2<f32>(waterDims);
+  var waterPx: vec2<i32>;
+  if (!waterHalf && SSR_SAME_RES) {
+    waterPx = vec2<i32>(picked);
   } else {
     let uv = (vec2<f32>(picked) + vec2<f32>(0.5)) * sp.reflSize.zw;
-    scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+    waterPx = clamp(vec2<i32>(uv * waterSizeF), vec2<i32>(0), maxWaterPx);
   }
-  var ws = textureLoad(waterSurface, scenePx, 0);
+  var ws = textureLoad(waterSurface, waterPx, 0);
   if (!allWater && ws.a <= 0.001) {
     var found = false;
     for (var k = 0u; k < 4u; k++) {
@@ -678,17 +706,17 @@ fn traceQuarterWaterTexel(rawPx: vec2<u32>, outW: u32, outH: u32, allWater: bool
         continue;
       }
       let cand = min(baseRefl + vec2<u32>(k & 1u, k >> 1u), maxRefl);
-      var cspx: vec2<i32>;
-      if (SSR_SAME_RES) {
-        cspx = vec2<i32>(cand);
+      var cwpx: vec2<i32>;
+      if (!waterHalf && SSR_SAME_RES) {
+        cwpx = vec2<i32>(cand);
       } else {
         let cuv = (vec2<f32>(cand) + vec2<f32>(0.5)) * sp.reflSize.zw;
-        cspx = clamp(vec2<i32>(cuv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+        cwpx = clamp(vec2<i32>(cuv * waterSizeF), vec2<i32>(0), maxWaterPx);
       }
-      let cws = textureLoad(waterSurface, cspx, 0);
+      let cws = textureLoad(waterSurface, cwpx, 0);
       if (cws.a > 0.001) {
         picked = cand;
-        scenePx = cspx;
+        waterPx = cwpx;
         ws = cws;
         found = true;
         break;
@@ -699,7 +727,7 @@ fn traceQuarterWaterTexel(rawPx: vec2<u32>, outW: u32, outH: u32, allWater: bool
       return;
     }
   }
-  evalWaterSsrSample(picked, vec2<i32>(rawPx), scenePx, ws);
+  evalWaterSsrSample(picked, vec2<i32>(rawPx), waterPx, ws);
 }
 
 @compute @workgroup_size(8, 8, 1)
