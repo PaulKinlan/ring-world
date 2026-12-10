@@ -340,8 +340,53 @@ describe('HaloSundogsPass (?flags=halo-sundogs, order 360)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc3.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.draw).toHaveBeenCalledWith(HALO_SUNDOGS_VERTEX_COUNT, 1, 0, 0);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
+
+    // 3b. packHaloSundogsInto reuses pre-allocated resultOut without heap allocations.
+    const reusableOut = new Float32Array(HALO_SUNDOGS_UNIFORM_FLOATS);
+    const reusableResult = { skipReason: 'uninitialized' as const, strength: 0 };
+    const rOk = packHaloSundogsInto(
+      {
+        ring,
+        view: baseView(),
+        width: 1280,
+        height: 720,
+        sunDir: [0.95, 0, 0.31],
+        sunVisible: 1,
+        overcast: 0,
+        timeS: 10,
+        active: true,
+        reducedMotion: false,
+      },
+      reusableOut,
+      reusableResult,
+    );
+    expect(rOk).toBe(reusableResult);
+    expect(reusableResult.skipReason).toBe('ok');
+    expect(reusableResult.strength).toBeGreaterThan(0);
+
+    const rSkip = packHaloSundogsInto(
+      {
+        ring,
+        view: baseView(),
+        width: 0,
+        height: 720,
+        sunDir: [0.95, 0, 0.31],
+        sunVisible: 1,
+        overcast: 0,
+        timeS: 10,
+        active: true,
+        reducedMotion: false,
+      },
+      reusableOut,
+      reusableResult,
+    );
+    expect(rSkip).toBe(reusableResult);
+    expect(reusableResult.skipReason).toBe('zero-viewport');
+    expect(reusableResult.strength).toBe(0);
 
     pass.destroy();
     expect(destroyed).toContain('halo-sundogs.uniforms');
