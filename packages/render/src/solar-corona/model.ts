@@ -12,7 +12,7 @@
 // - Computes tight projected NDC quad bounds covering the eclipsed solar corona (~14 deg) so
 //   >90% of off-sun screen pixels are skipped at rasterization.
 // - WCAG-calm HDR cap (`<= 0.45`), exact `0`-byte `reducedMotion` freeze, zero per-frame allocs.
-import { absS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder } from '../sky/oneill.ts';
 
@@ -89,6 +89,19 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function clamp01(v: number): number {
   return clamp(v, 0, 1);
+}
+
+/** Overflow-safe modular circumferential coordinate `absS(view) mod circM` for huge `ts0`. */
+function wrapSolarCoronaAbsS(view: Readonly<RingPos>, circM: number): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const sMod = Number.isFinite(view.s) ? floorMod(view.s, circM) : 0;
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  if (ts0 === 0) return sMod;
+  const tilesPerWrap = circM / TILE_BASE_M;
+  if (Number.isFinite(tilesPerWrap) && tilesPerWrap > 0) {
+    return floorMod(floorMod(ts0, tilesPerWrap) * TILE_BASE_M + sMod, circM);
+  }
+  return floorMod(floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM) + sMod, circM);
 }
 
 function smoothstep(e0: number, e1: number, x: number): number {
@@ -212,28 +225,40 @@ export function packSolarCoronaUniformsInto(
   let sunVis: number;
 
   if (override?.sunDir) {
-    const ox = override.sunDir[0];
-    const oy = override.sunDir[1];
-    const oz = override.sunDir[2];
-    const len = Math.hypot(ox, oy, oz) || 1;
-    sx = ox / len;
-    sy = oy / len;
-    sz = oz / len;
+    const ox = Number.isFinite(override.sunDir[0]) ? override.sunDir[0] : 0;
+    const oy = Number.isFinite(override.sunDir[1]) ? override.sunDir[1] : 0;
+    const oz = Number.isFinite(override.sunDir[2]) ? override.sunDir[2] : 0;
+    const len = Math.hypot(ox, oy, oz);
+    if (len > 1e-6 && Number.isFinite(len)) {
+      sx = ox / len;
+      sy = oy / len;
+      sz = oz / len;
+    } else {
+      sx = 1;
+      sy = 0;
+      sz = 0;
+    }
     sunVis =
       override.sunVisible !== undefined && override.sunVisible !== null
         ? clamp01(override.sunVisible)
         : 0.0;
   } else {
-    const camS = absS(view);
+    const camS = wrapSolarCoronaAbsS(view, ring.circumferenceM);
     const camU = Number.isFinite(view.u) ? view.u : 0;
     lightAtInto(ring, camS, camU, safeTime, scratch.light);
-    const lx = scratch.light.sunDirLocal[0];
-    const ly = scratch.light.sunDirLocal[1];
-    const lz = scratch.light.sunDirLocal[2];
-    const len = Math.hypot(lx, ly, lz) || 1;
-    sx = lx / len;
-    sy = ly / len;
-    sz = lz / len;
+    const lx = Number.isFinite(scratch.light.sunDirLocal[0]) ? scratch.light.sunDirLocal[0] : 0;
+    const ly = Number.isFinite(scratch.light.sunDirLocal[1]) ? scratch.light.sunDirLocal[1] : 0;
+    const lz = Number.isFinite(scratch.light.sunDirLocal[2]) ? scratch.light.sunDirLocal[2] : 0;
+    const len = Math.hypot(lx, ly, lz);
+    if (len > 1e-6 && Number.isFinite(len)) {
+      sx = lx / len;
+      sy = ly / len;
+      sz = lz / len;
+    } else {
+      sx = 1;
+      sy = 0;
+      sz = 0;
+    }
     sunVis =
       override?.sunVisible !== undefined && override.sunVisible !== null
         ? clamp01(override.sunVisible)
@@ -366,15 +391,20 @@ export function packSolarCoronaUniformsInto(
     }
   }
 
-  const starR = override?.starColor?.[0] ?? ring.star.colorRGB[0];
-  const starG = override?.starColor?.[1] ?? ring.star.colorRGB[1];
-  const starB = override?.starColor?.[2] ?? ring.star.colorRGB[2];
-  const rawDisc = override?.discRadiusRad ?? ring.star.angularRadiusRad;
+  const starR = override?.starColor?.[0] ?? ring.star?.colorRGB?.[0] ?? 1.0;
+  const starG = override?.starColor?.[1] ?? ring.star?.colorRGB?.[1] ?? 1.0;
+  const starB = override?.starColor?.[2] ?? ring.star?.colorRGB?.[2] ?? 1.0;
+  const rawDisc = override?.discRadiusRad ?? ring.star?.angularRadiusRad;
   // Clamp disc radius cleanly so even compact stars show a sculptural eclipse ring.
-  const discRadiusRad = clamp(Number.isFinite(rawDisc) ? rawDisc : 0.014, 0.009, 0.042);
+  const discRadiusRad = clamp(
+    typeof rawDisc === 'number' && Number.isFinite(rawDisc) ? rawDisc : 0.014,
+    0.009,
+    0.042,
+  );
 
-  // Exact 0-byte reducedMotion freeze: animTimeS locked to 0.0 when reducedMotion is enabled.
-  const animTimeS = reducedMotion ? 0.0 : safeTime;
+  // Exact 0-byte reducedMotion freeze: animTimeS locked to 0.0 when reducedMotion is enabled,
+  // and wrapped to [0, 3600) otherwise so f32 trig stays sharp at large elapsed times.
+  const animTimeS = reducedMotion ? 0.0 : floorMod(safeTime, 3_600);
 
   // Pack 8 x vec4<f32> = 128 bytes.
   // 0: camForward (fx, fy, fz, tanHalfY)

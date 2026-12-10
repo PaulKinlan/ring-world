@@ -44,6 +44,16 @@ struct VOut {
 // cos(14.5 deg) ~ 0.9681: fast angular early-out before reading depthTex.
 const SC_OUTER_COS_MIN: f32 = 0.9681;
 
+// Metal-3-fast-math-safe ordered-comparison NaN/Inf stripping + hue-preserving HDR peak cap.
+fn clampSolarCoronaHdr(rgb: vec3<f32>, hdrCap: f32) -> vec3<f32> {
+  let cap = select(0.0, min(hdrCap, 64.0), hdrCap >= 0.0);
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let safe = min(nonNeg, vec3<f32>(1e20));
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let b = sc.quadBounds;
@@ -161,22 +171,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let polarBrush = 0.55 + 0.45 * sin(ca * 18.0 + animT * 0.30);
   let polarPlumes = polarMask * polarDecay * polarBrush * 0.46;
 
-  let totality = sc.sunEqRightAndTotal.w;
+  let totality = clamp(select(0.0, sc.sunEqRightAndTotal.w, sc.sunEqRightAndTotal.w >= 0.0), 0.0, 4.0);
   let coronaIntensity = (innerHalo * 0.78 + helmetStreamers * 0.66 + polarPlumes) * plasmaBreath * totality;
 
   // Pearly-ivory corona blended softly with star color tint.
-  let starTint = sc.starTintAndCap.xyz;
+  let starTint = min(select(vec3<f32>(0.0), sc.starTintAndCap.xyz, sc.starTintAndCap.xyz >= vec3<f32>(0.0)), vec3<f32>(4.0));
   let pearlColor = mix(vec3<f32>(0.93, 0.96, 1.0), starTint, 0.32);
   let outerCool = vec3<f32>(0.76, 0.86, 1.0);
   let coronaColor = mix(pearlColor, outerCool, smoothstep(1.2, 6.5, rNorm) * 0.45);
 
   // 4) Subtle ruby-rose chromospheric rim hugging the eclipsed limb (rNorm in 0.96..1.42).
+  let diamondStrength = clamp(select(0.0, sc.sunPolarUpAndDiamond.w, sc.sunPolarUpAndDiamond.w >= 0.0), 0.0, 4.0);
   let chromoEnv = smoothstep(0.94, 1.03, rNorm) * (1.0 - smoothstep(1.06, 1.48, rNorm));
   let chromoProm = 0.55 + 0.45 * sin(cos3a * 3.8 + sin2a * 4.2 + 0.7);
-  let chromoRgb = vec3<f32>(1.0, 0.28, 0.42) * chromoEnv * chromoProm * (0.32 * totality + 0.48 * sc.sunPolarUpAndDiamond.w);
+  let chromoRgb = vec3<f32>(1.0, 0.28, 0.42) * chromoEnv * chromoProm * (0.32 * totality + 0.48 * diamondStrength);
 
   // 5) Grazing-contact Diamond-Ring flare bead + subtle gold diffraction cross on solar limb.
-  let diamondStrength = sc.sunPolarUpAndDiamond.w;
   var diamondRgb = vec3<f32>(0.0);
   if (diamondStrength > 0.002) {
     // Contact bead positioned at limb (ca = 0.866, sa = 0.5 -> +30 deg above solar equator).
@@ -194,8 +204,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let horizonVis = smoothstep(-0.02, 0.06, rd.z);
   let rawRgb = (coronaColor * coronaIntensity + chromoRgb + diamondRgb) * limbMask * outerMask * horizonVis * (0.85 + 0.15 * outerFade);
 
-  // Strict WCAG-calm HDR clamp <= 0.45.
+  // Strict WCAG-calm hue-preserving HDR clamp <= 0.45.
   let hdrCap = sc.starTintAndCap.w;
-  let clamped = scvec3(min(rawRgb, vec3<f32>(hdrCap)));
+  let clamped = scvec3(clampSolarCoronaHdr(rawRgb, hdrCap));
   return vec4<f32>(vec3<f32>(clamped), 0.0);
 }

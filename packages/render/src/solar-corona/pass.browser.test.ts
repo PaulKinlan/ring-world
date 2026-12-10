@@ -148,6 +148,7 @@ describe('SolarCoronaPass (WebGPU browser, ?flags=solar-corona)', () => {
       const totalRgb = sumRgb(totalFrame.rgba);
       expect(pass.lastDrawCalls).toBe(1);
       expect(pass.lastCoalesced).toBe(true);
+      expect(pass.lastUsedF16).toBe(pass.usedF16);
       expect(pass.lastTotalityStrength).toBeGreaterThan(0.8);
       expect(totalRgb.sum).toBeGreaterThan(8000);
 
@@ -173,6 +174,7 @@ describe('SolarCoronaPass (WebGPU browser, ?flags=solar-corona)', () => {
       view.set({ timeS: 43.0 }, true);
       const rmB = await captureFrame(renderer);
       expect(sumRgb(rmA.rgba).sum).toBeGreaterThan(8000);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(diffPixels(rmA.rgba, rmB.rgba)).toBe(0);
       pass.setReducedMotion(false);
 
