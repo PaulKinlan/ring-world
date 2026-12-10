@@ -1,30 +1,33 @@
-// `pnpm check`: the merge gate every agent runs itself (decision 2026-12-10-agents-run-the-check).
+// `pnpm check`: the local merge gate every agent and contributor runs (decision 2026-12-10-agents-run-the-check).
 //
-// It does only what the change needs:
-//   1. repo checks (layers, imports, determinism, ...) - a few seconds;
-//   2. typecheck and lint of packages the branch affects;
-//   3. tests of affected packages. Browser (Chromium/WebGPU) tests run only in packages whose
-//      own files changed; packages that merely depend on a change run their Node tests.
-// "Affected" is measured from the merge base with origin/main, never a stale local `main`.
-// Turbo's cache skips any package whose inputs did not change since its last green run.
+// It does only what the change needs, as fast as possible:
+//   1. Repo checks (`tools/check/src/cli.ts`) using a shared file snapshot;
+//   2. Overlapped Turbo DAG: `typecheck`, `lint`, `test:node`, and `build` (`apps/web` Vite build
+//      + `apps/collector` Wrangler dry-run) for affected packages, overlapped with `test:browser`
+//      for packages whose own files changed (using one shared Playwright Chromium server when
+//      available via `ARCWARD_BROWSER_WS_ENDPOINT`);
+//   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass so `.githooks/pre-push` and
+//      `pnpm pr:merge <pr>` can verify the exact commit was checked.
 //
 //   pnpm check                 the gate
-//   pnpm check --all           every package, every test (what CI used to run on main)
+//   pnpm check --strict        also fail if working tree is dirty or origin/main is not merged
+//   pnpm check --all           every package, every test (Node + Browser + Build)
 //   pnpm check --browser=all   browser tests in every affected package
-//   pnpm check --browser=none  Node tests only
-//
-// At the end it prints the slowest test files, so whoever touches one can make it faster.
-// Wall-clock time depends on the machine and its load, so it never fails the check
-// (AGENTS.md rule 9).
-import { spawnSync } from 'node:child_process';
+//   pnpm check --browser=none  Node tests + build only
+//   pnpm check --no-build      skip build tasks during fast local iteration
+//   pnpm check --no-shared-browser  disable shared Chromium server reuse
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
-// A change to one of these can affect every package, so every package's Node tests run.
-const ROOT_INPUTS = [
+
+// Exact root files whose edits can affect every package.
+export const ROOT_INPUTS = [
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
@@ -32,9 +35,12 @@ const ROOT_INPUTS = [
   'tsconfig.base.json',
   'biome.json',
   '.nvmrc',
-];
+] as const;
 
-type BrowserMode = 'changed' | 'all' | 'none';
+// Repo-wide asset/hook directories whose edits should trigger broad verification.
+export const ROOT_INPUT_PREFIXES = ['assets/models/', 'assets/surfaces/', '.githooks/'] as const;
+
+export type BrowserMode = 'changed' | 'all' | 'none';
 
 function git(args: string[]): string | undefined {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
@@ -48,6 +54,17 @@ export function findBase(): string | undefined {
     if (base) return base;
   }
   return undefined;
+}
+
+/** True when any changed file is a root config or global asset input. */
+export function isRootInputChanged(files: readonly string[]): boolean {
+  for (const f of files) {
+    if ((ROOT_INPUTS as readonly string[]).includes(f)) return true;
+    for (const prefix of ROOT_INPUT_PREFIXES) {
+      if (f.startsWith(prefix)) return true;
+    }
+  }
+  return false;
 }
 
 /** Workspace package directories (e.g. packages/render) with files changed since base. */
@@ -66,24 +83,39 @@ function changedFiles(base: string): string[] {
   return [...committed.split('\n'), ...untracked.split('\n')].filter(Boolean);
 }
 
-function packageName(dir: string): string | undefined {
+interface PackageMeta {
+  readonly name: string;
+  readonly hasBrowserTest: boolean;
+}
+
+function readPackageMeta(dir: string): PackageMeta | undefined {
   try {
-    return JSON.parse(readFileSync(join(ROOT, dir, 'package.json'), 'utf8')).name;
+    const parsed = JSON.parse(readFileSync(join(ROOT, dir, 'package.json'), 'utf8')) as {
+      name?: unknown;
+      scripts?: Record<string, unknown>;
+    };
+    if (typeof parsed.name !== 'string' || !parsed.name) return undefined;
+    const scripts = parsed.scripts && typeof parsed.scripts === 'object' ? parsed.scripts : {};
+    return {
+      name: parsed.name,
+      hasBrowserTest:
+        typeof scripts['test:browser'] === 'string' && scripts['test:browser'].length > 0,
+    };
   } catch {
     return undefined;
   }
 }
 
-interface FileTime {
+export interface FileTime {
   pkg: string;
   file: string;
   seconds: number;
 }
 
-// Vitest's default reporter prints "✓ [project] src/x.test.ts (12 tests) 3456ms" per file;
-// turbo prefixes each line with "<package>:test: ".
+// Vitest's default reporter prints "✓ [|project|] src/x.test.ts (12 tests) 3456ms" per file;
+// turbo prefixes each line with "<package>:test: " / "<package>:test:node: " / "<package>:test:browser: ".
 const FILE_LINE =
-  /^(\S+):test:\s+[✓❯×↓]\s+(?:\S+\s+)?(\S+\.test\.ts)\s+\(\d+ tests?[^)]*\)\s+([\d.]+)(ms|s)\s*$/;
+  /^(\S+):test(?::(?:node|browser))?:\s+[✓❯×↓]\s+(?:\|[^|]+\|\s+|\S+\s+)?(\S+\.test\.ts)\s+\(\d+ tests?[^)]*\)\s+([\d.]+)(ms|s)\s*$/;
 
 export function parseFileTimes(output: string): FileTime[] {
   const times: FileTime[] = [];
@@ -97,102 +129,261 @@ export function parseFileTimes(output: string): FileTime[] {
   return times;
 }
 
-function run(label: string, cmd: string, args: string[], env: NodeJS.ProcessEnv = {}) {
+function runStreaming(
+  label: string,
+  cmd: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = {},
+): Promise<{ ok: boolean; output: string; seconds: number }> {
   const start = performance.now();
   console.log(`\n▶ ${label}`);
-  const r = spawnSync(cmd, args, {
-    cwd: ROOT,
-    env: { ...process.env, ...env },
-    encoding: 'utf8',
-    stdio: ['inherit', 'pipe', 'inherit'],
-    maxBuffer: 256 * 1024 * 1024,
+  return new Promise((resolve) => {
+    const chunks: string[] = [];
+    const child = spawn(cmd, args, {
+      cwd: ROOT,
+      env: { ...process.env, ...env },
+      stdio: ['inherit', 'pipe', 'pipe'],
+      shell: process.platform === 'win32',
+    });
+    child.stdout?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      chunks.push(text);
+      process.stdout.write(text);
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      process.stderr.write(chunk);
+    });
+    child.on('error', (err) => {
+      const seconds = (performance.now() - start) / 1000;
+      console.error(`  ${label}: FAILED to spawn (${err.message})`);
+      resolve({ ok: false, output: chunks.join(''), seconds });
+    });
+    child.on('close', (code) => {
+      const seconds = (performance.now() - start) / 1000;
+      const ok = code === 0;
+      console.log(`  ${label}: ${ok ? 'passed' : 'FAILED'} in ${seconds.toFixed(1)} s`);
+      resolve({ ok, output: chunks.join(''), seconds });
+    });
   });
-  process.stdout.write(r.stdout ?? '');
-  const seconds = (performance.now() - start) / 1000;
-  console.log(`  ${label}: ${r.status === 0 ? 'passed' : 'FAILED'} in ${seconds.toFixed(0)} s`);
-  return { ok: r.status === 0, output: r.stdout ?? '' };
 }
 
-function main() {
+interface SharedBrowserHandle {
+  readonly wsEndpoint: string;
+  close(): Promise<void>;
+}
+
+/**
+ * Starts one shared Playwright Chromium server (`ARCWARD_BROWSER_WS_ENDPOINT`) so multiple
+ * workspace packages running `test:browser` reuse one browser + GPU process instead of
+ * spawning Chromium per package. Gracefully returns `null` if unavailable (e.g. sandbox).
+ */
+async function startSharedBrowserServer(): Promise<SharedBrowserHandle | null> {
+  if (process.env.ARCWARD_BROWSER_WS_ENDPOINT) {
+    return null;
+  }
+  try {
+    const pw = await import('playwright');
+    const executablePath = process.env.ARCWARD_CHROMIUM?.trim();
+    const args =
+      process.platform === 'linux'
+        ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
+        : ['--enable-unsafe-webgpu'];
+    const server = await pw.chromium.launchServer({
+      headless: true,
+      ...(executablePath
+        ? { executablePath }
+        : process.platform === 'darwin'
+          ? { channel: 'chromium' as const }
+          : {}),
+      args,
+    });
+    const wsEndpoint = server.wsEndpoint();
+    let closed = false;
+    return {
+      wsEndpoint,
+      async close() {
+        if (closed) return;
+        closed = true;
+        try {
+          await server.close();
+        } catch {
+          // Best-effort browser server shutdown.
+        }
+      },
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.log(
+      `  [shared-browser] skipped shared Chromium server (${msg.split('\n')[0] ?? 'unavailable'}); packages will launch directly.`,
+    );
+    return null;
+  }
+}
+
+async function main() {
   const args = process.argv.slice(2);
   const all = args.includes('--all');
+  const strict = args.includes('--strict');
+  const noBuild = args.includes('--no-build');
+  const noSharedBrowser = args.includes('--no-shared-browser');
   const browserArg = args.find((a) => a.startsWith('--browser='))?.split('=')[1];
   const browser: BrowserMode =
     browserArg === 'all' || browserArg === 'none' ? browserArg : all ? 'all' : 'changed';
   const start = performance.now();
 
+  const gitState = readGitState(ROOT);
+  if (gitState.dirty) {
+    const msg = 'Working tree has uncommitted changes (receipt will be marked dirty).';
+    if (strict) {
+      console.error(`pnpm check --strict FAILED: ${msg}`);
+      process.exit(1);
+    }
+    console.warn(`⚠ ${msg}`);
+  }
+  if (gitState.originMainSha && !gitState.originMainMerged) {
+    const msg = `HEAD is behind origin/main (${gitState.originMainSha.slice(0, 8)}); merge origin/main before merging.`;
+    if (strict) {
+      console.error(`pnpm check --strict FAILED: ${msg}`);
+      process.exit(1);
+    }
+    console.warn(`⚠ ${msg}`);
+  }
+
   const base = all ? undefined : findBase();
   const env: NodeJS.ProcessEnv = base ? { TURBO_SCM_BASE: base } : {};
   if (!all && !base) console.log('No origin/main to compare with: checking everything.');
-  const scope = base ? ['--affected'] : [];
-  const turbo = ['exec', 'turbo', 'run'];
-  // --continue: run every package even after one fails, so a failure in one package can
-  // never hide another package's tests (they would otherwise be cancelled, not failed).
-  const quiet = ['--output-logs=new-only', '--continue'];
-  // Each package's Vitest already uses every core; running many packages at once on top
-  // of that oversubscribes the machine and tests time out. Half the cores is faster.
-  const tests = [...quiet, '--concurrency=50%'];
 
-  let ok = run('repo checks', 'node', ['tools/check/src/cli.ts']).ok;
-  ok =
-    run('typecheck and lint', 'pnpm', [...turbo, 'typecheck', 'lint', ...scope, ...quiet], env)
-      .ok && ok;
+  const files = base ? changedFiles(base) : [];
+  const rootChanged = base ? isRootInputChanged(files) : true;
+  const changedMetas = base
+    ? changedPackageDirs(files)
+        .map(readPackageMeta)
+        .filter((m): m is PackageMeta => !!m)
+    : [];
+  const changedBrowserSet = new Set(
+    changedMetas.filter((m) => m.hasBrowserTest).map((m) => m.name),
+  );
+  if (
+    base &&
+    browser === 'changed' &&
+    files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))
+  ) {
+    changedBrowserSet.add('@arcward/render');
+    changedBrowserSet.add('@arcward/web');
+  }
+  const changedBrowserNames = [...changedBrowserSet].sort();
+
+  const runAllBrowser = browser === 'all' || (!base && browser !== 'none');
+  const willRunBrowser = runAllBrowser || (browser === 'changed' && changedBrowserNames.length > 0);
+
+  const turboPrefix = ['exec', 'turbo', 'run'];
+  const quiet = ['--output-logs=new-only', '--continue'];
+  // Each Vitest package spawns its own worker pool; capping Turbo package concurrency to
+  // ~cores/4 (minimum 2, max 4) avoids 80+ concurrent Node forks oversubscribing the host.
+  const dagConcurrency = String(Math.min(4, Math.max(2, Math.floor(availableParallelism() / 4))));
+  const coreTasks = ['typecheck', 'lint', 'test:node', ...(noBuild ? [] : ['build'])];
+  const recordedTasks = ['repo-checks', ...coreTasks, ...(willRunBrowser ? ['test:browser'] : [])];
+
+  // Phase 1: fast repository static checks (~1-2 s with shared RepoSnapshot).
+  const repoRes = await runStreaming('repo checks', 'node', ['tools/check/src/cli.ts']);
+  let ok = repoRes.ok;
+
+  // Phase 2: overlapped Turbo DAG + optional shared Playwright Chromium server.
+  let sharedBrowser: SharedBrowserHandle | null = null;
+  const onSignal = () => {
+    void sharedBrowser?.close().finally(() => process.exit(130));
+  };
+  if (willRunBrowser && !noSharedBrowser) {
+    sharedBrowser = await startSharedBrowserServer();
+    if (sharedBrowser) {
+      process.once('SIGINT', onSignal);
+      process.once('SIGTERM', onSignal);
+    }
+  }
 
   const outputs: string[] = [];
-  if (browser === 'all' || !base) {
-    const nodeOnly = browser === 'none' ? { ARCWARD_NODE_ONLY: '1' } : {};
-    const r = run('tests', 'pnpm', [...turbo, 'test', ...scope, ...tests], { ...env, ...nodeOnly });
-    ok = r.ok && ok;
-    outputs.push(r.output);
-  } else {
-    // Browser tests where the code changed; Node tests in everything that depends on it.
-    const files = changedFiles(base);
-    const rootChanged = files.some((f) => ROOT_INPUTS.includes(f));
-    const names =
-      browser === 'changed'
-        ? changedPackageDirs(files)
-            .map(packageName)
-            .filter((n): n is string => !!n)
-        : [];
-    if (names.length > 0) {
-      const filters = names.map((n) => `--filter=${n}`);
-      const r = run(
-        'tests with browser (changed packages)',
+  try {
+    const turboEnv: NodeJS.ProcessEnv = sharedBrowser
+      ? { ...env, ARCWARD_BROWSER_WS_ENDPOINT: sharedBrowser.wsEndpoint }
+      : env;
+    const coreScope = !base || rootChanged ? [] : ['--affected'];
+
+    if (runAllBrowser || !willRunBrowser) {
+      // Single overlapped Turbo DAG covering typecheck, lint, test:node, build, and (if runAllBrowser) test:browser.
+      const dagTasks = runAllBrowser ? [...coreTasks, 'test:browser'] : coreTasks;
+      const label = runAllBrowser
+        ? 'typecheck, lint, Node + Browser tests, and build'
+        : 'typecheck, lint, Node tests, and build';
+      const r = await runStreaming(
+        label,
         'pnpm',
-        [...turbo, 'test', ...filters, ...tests],
-        env,
+        [...turboPrefix, ...dagTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
+        turboEnv,
       );
       ok = r.ok && ok;
       outputs.push(r.output);
+    } else {
+      // Overlap the main DAG (typecheck + lint + test:node + build) with `test:browser`
+      // strictly for the packages whose own files (or global assets) changed.
+      const browserFilters = changedBrowserNames.map((n) => `--filter=${n}`);
+      const [mainRes, browserRes] = await Promise.all([
+        runStreaming(
+          rootChanged
+            ? 'typecheck, lint, Node tests, and build (all packages)'
+            : 'typecheck, lint, Node tests, and build (affected)',
+          'pnpm',
+          [...turboPrefix, ...coreTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
+          env,
+        ),
+        runStreaming(
+          `browser tests (${changedBrowserNames.join(', ')})`,
+          'pnpm',
+          [...turboPrefix, 'test:browser', ...browserFilters, ...quiet, '--concurrency=2'],
+          turboEnv,
+        ),
+      ]);
+      ok = mainRes.ok && browserRes.ok && ok;
+      outputs.push(mainRes.output, browserRes.output);
     }
-    const exclude = names.map((n) => `--filter=!${n}`);
-    const r = run(
-      'Node tests (packages that depend on the change)',
-      'pnpm',
-      [
-        ...turbo,
-        'test',
-        rootChanged ? '--filter=*' : `--filter=...[${base}]`,
-        ...exclude,
-        ...tests,
-      ],
-      { ...env, ARCWARD_NODE_ONLY: '1' },
-    );
-    ok = r.ok && ok;
-    outputs.push(r.output);
+  } finally {
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    await sharedBrowser?.close();
   }
 
   const times = outputs.flatMap(parseFileTimes).sort((a, b) => b.seconds - a.seconds);
   if (times.length > 0) {
     console.log('\nSlowest test files this run (if you touch one, make it faster):');
-    for (const t of times.slice(0, 8))
+    for (const t of times.slice(0, 8)) {
       console.log(`  ${t.seconds.toFixed(1)} s  ${t.pkg} ${t.file}`);
+    }
   }
 
   const total = (performance.now() - start) / 1000;
-  const head = git(['rev-parse', '--short', 'HEAD']);
+  const finalState = readGitState(ROOT);
+  const head = finalState.shortSha ?? 'unknown';
+
+  if (ok && finalState.headSha && finalState.treeHash) {
+    writeCheckReceipt(ROOT, {
+      version: RECEIPT_VERSION,
+      headSha: finalState.headSha,
+      shortSha: head,
+      treeHash: finalState.treeHash,
+      originMainSha: finalState.originMainSha,
+      originMainMerged: finalState.originMainMerged,
+      dirty: finalState.dirty,
+      mode: !base || all ? 'all' : 'affected',
+      browser,
+      tasks: recordedTasks,
+      durationSec: Number(total.toFixed(2)),
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   console.log(`\npnpm check ${ok ? 'passed' : 'FAILED'} on ${head} in ${total.toFixed(0)} s`);
   process.exit(ok ? 0 : 1);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  void main();
+}
