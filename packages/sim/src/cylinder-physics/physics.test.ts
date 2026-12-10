@@ -1,3 +1,4 @@
+import { rotatingFrameAcceleration } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +9,6 @@ import {
   coriolisAccelerationInto,
   cylinderAngularVelocityRadS,
   cylinderRimSpeedMps,
-  DEFAULT_CORIOLIS_COMFORT_SCALE,
   effectiveGravityAt,
   isClosedCylinderPhysics,
 } from './physics.ts';
@@ -25,7 +25,7 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
       expect(effectiveGravityAt(spec, spec.radiusM * 0.5, 50)).toBeCloseTo(g0, 10);
       expect(effectiveGravityAt(spec, spec.radiusM, -100)).toBeCloseTo(g0, 10);
 
-      expect(coriolisAcceleration(spec, { vs: 40, vu: 20, vh: 15 }, { comfortScale: 1 })).toEqual({
+      expect(coriolisAcceleration(spec, { vs: 40, vu: 20, vh: 15 })).toEqual({
         as: 0,
         au: 0,
         ah: 0,
@@ -56,19 +56,34 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
     expect(cylinderRimSpeedMps(island)).toBeCloseTo(vRimIsland, 6);
     expect(cylinderAngularVelocityRadS(island)).toBeCloseTo(vRimIsland / island.radiusM, 8);
 
-    // Exact linear altitude taper: h = 0 -> g_0, h = R/2 -> 0.5 g_0, h = R -> 0, h > R -> 0
+    // At rest the frame's centrifugal term omega^2 (R - h) falls linearly to the axis:
+    // h = 0 -> g_0, h = R/2 -> 0.5 g_0, h = 0.9 R -> 0.1 g_0. On the axis the radius is floored at
+    // the 1 m clearance the core frame uses (so 1 / r stays bounded): g_0 / R, not exactly 0.
     expect(effectiveGravityAt(island, 0)).toBeCloseTo(gIsland, 10);
     expect(effectiveGravityAt(island, -25)).toBeCloseTo(gIsland, 10); // below datum clamps to 1
     expect(effectiveGravityAt(island, island.radiusM * 0.5)).toBeCloseTo(gIsland * 0.5, 10);
     expect(effectiveGravityAt(island, island.radiusM * 0.9)).toBeCloseTo(gIsland * 0.1, 10);
-    expect(effectiveGravityAt(island, island.radiusM)).toBe(0);
-    expect(effectiveGravityAt(island, island.radiusM * 1.25)).toBe(0);
+    const axisG = gIsland / island.radiusM;
+    expect(effectiveGravityAt(island, island.radiusM)).toBeCloseTo(axisG, 10);
+    expect(effectiveGravityAt(island, island.radiusM * 1.25)).toBeCloseTo(axisG, 10);
 
-    // Exact spinward / anti-spinward weight shift: (1 + v_s / v_rim)^2
+    // Exact spinward / anti-spinward weight shift at the floor: (omega R + v_s)^2 / R
+    // = g_0 (1 + v_s / v_rim)^2 there.
     const spinward20 = effectiveGravityAt(island, 0, 20);
     const antiSpinward20 = effectiveGravityAt(island, 0, -20);
     expect(spinward20).toBeCloseTo(gIsland * (1 + 20 / vRimIsland) ** 2, 10);
     expect(antiSpinward20).toBeCloseTo(gIsland * (1 - 20 / vRimIsland) ** 2, 10);
+
+    // Higher up the same speed shifts the weight more, because the local spin speed is only
+    // omega (R - h): halfway to the axis it is (omega R / 2 + v_s)^2 / (R / 2), which exceeds the
+    // old rim-speed formula g_0 (R - h)/R (1 + v_s / v_rim)^2.
+    const half = island.radiusM / 2;
+    const omegaIsland = cylinderAngularVelocityRadS(island);
+    const exactHalf = (omegaIsland * half + 20) ** 2 / half;
+    expect(effectiveGravityAt(island, half, 20)).toBeCloseTo(exactHalf, 9);
+    expect(effectiveGravityAt(island, half, 20)).toBeGreaterThan(
+      gIsland * 0.5 * (1 + 20 / vRimIsland) ** 2,
+    );
     expect(spinward20).toBeGreaterThan(gIsland);
     expect(antiSpinward20).toBeLessThan(gIsland);
     // Exact cancellation at v_s = -v_rim -> weightless!
@@ -80,7 +95,7 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
     expect(gRama).toBeCloseTo(0.7 * CYLINDER_G0_MPS2, 8);
     expect(effectiveGravityAt(rama, 0)).toBeCloseTo(gRama, 10);
     expect(effectiveGravityAt(rama, rama.radiusM * 0.5)).toBeCloseTo(gRama * 0.5, 10);
-    expect(effectiveGravityAt(rama, rama.radiusM)).toBe(0);
+    expect(effectiveGravityAt(rama, rama.radiusM)).toBeCloseTo(gRama / rama.radiusM, 10);
 
     // Analytical sanity check with exact synthetic R = 3,260 m & R = 8,000 m specs
     const exact3260 = { ends: 'caps' as const, radiusM: 3_260, gravityG: 1 };
@@ -93,53 +108,49 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
     expect(effectiveGravityAt(exact8000, 4_000, 0)).toBeCloseTo(0.35 * CYLINDER_G0_MPS2, 10);
   });
 
-  it('computes exact right-handed Coriolis acceleration -2(omega x v) and comfort scaling', () => {
+  it('computes the exact rotating-frame acceleration, with no scale, and agrees with the core frame', () => {
     const island = ringSpecFromName('island-coriolis', cylinderPresets.islandThree).spec;
     const omega = cylinderAngularVelocityRadS(island);
+    const R = island.radiusM;
     expect(omega).toBeGreaterThan(0.05); // ~0.05485 rad/s
 
-    // Full physical Coriolis (comfortScale = 1):
-    // 1. Jumping/rising straight up (vh = +10 m/s) drifts spinward (+s): as = +2 * omega * 10
-    const rise = coriolisAcceleration(island, { vs: 0, vu: 0, vh: 10 }, { comfortScale: 1 });
+    // 1. Rising straight up (vh = +10 m/s) drifts spinward (+s): as = +2 * omega * 10
+    const rise = coriolisAcceleration(island, { vs: 0, vu: 0, vh: 10 });
     expect(rise.as).toBeCloseTo(2 * omega * 10, 10);
     expect(rise.au).toBe(0);
     expect(rise.ah).toBe(0);
 
     // 2. Falling (vh = -10 m/s) drifts anti-spinward (-s)
-    const fall = coriolisAcceleration(island, { vs: 0, vu: 0, vh: -10 }, { comfortScale: 1 });
+    const fall = coriolisAcceleration(island, { vs: 0, vu: 0, vh: -10 });
     expect(fall.as).toBeCloseTo(-2 * omega * 10, 10);
-    expect(fall.au).toBe(0);
     expect(fall.ah).toBe(0);
 
-    // 3. Gliding spinward (vs = +25 m/s) feels heavier (ah = -2 * omega * 25)
-    const spinward = coriolisAcceleration(island, { vs: 25, vu: 0, vh: 0 }, { comfortScale: 1 });
+    // 3. Moving spinward (vs = +25 m/s) feels heavier: ah = -(2 omega vs + vs^2 / r)
+    const spinward = coriolisAcceleration(island, { vs: 25, vu: 0, vh: 0 });
     expect(spinward.as).toBe(0);
-    expect(spinward.au).toBe(0);
-    expect(spinward.ah).toBeCloseTo(-2 * omega * 25, 10);
+    expect(spinward.ah).toBeCloseTo(-(2 * omega * 25 + (25 * 25) / R), 10);
 
-    // 4. Gliding anti-spinward (vs = -25 m/s) feels lighter (ah = +2 * omega * 25)
-    const anti = coriolisAcceleration(island, { vs: -25, vu: 0, vh: 0 }, { comfortScale: 1 });
-    expect(anti.ah).toBeCloseTo(2 * omega * 25, 10);
+    // 4. Anti-spinward (vs = -25 m/s) feels lighter by the Coriolis term, heavier by v^2 / r
+    const anti = coriolisAcceleration(island, { vs: -25, vu: 0, vh: 0 });
+    expect(anti.ah).toBeCloseTo(2 * omega * 25 - (25 * 25) / R, 10);
 
-    // 5. Pure axial motion (vu = 50 m/s) has zero Coriolis force
-    expect(coriolisAcceleration(island, { vs: 0, vu: 50, vh: 0 }, { comfortScale: 1 })).toEqual({
-      as: 0,
-      au: 0,
-      ah: 0,
-    });
+    // 5. Pure axial motion (vu = 50 m/s) has zero rotating-frame force
+    expect(coriolisAcceleration(island, { vs: 0, vu: 50, vh: 0 })).toEqual({ as: 0, au: 0, ah: 0 });
 
-    // 6. Default comfort scale (0.35) & clamping ([0, 1])
-    const def = coriolisAcceleration(island, { vs: 20, vu: 5, vh: 10 });
-    expect(def.as).toBeCloseTo(2 * omega * 10 * DEFAULT_CORIOLIS_COMFORT_SCALE, 10);
-    expect(def.ah).toBeCloseTo(-2 * omega * 20 * DEFAULT_CORIOLIS_COMFORT_SCALE, 10);
-    expect(coriolisAcceleration(island, { vs: 20, vu: 0, vh: 10 }, { comfortScale: 0 })).toEqual({
-      as: 0,
-      au: 0,
-      ah: 0,
-    });
-    expect(coriolisAcceleration(island, { vs: 20, vu: 0, vh: 10 }, { comfortScale: 5 })).toEqual(
-      coriolisAcceleration(island, { vs: 20, vu: 0, vh: 10 }, { comfortScale: 1 }),
-    );
+    // 6. Curvature terms depend on the radius: at half height the same velocity gets twice the
+    // v_s v_h / r drift, and the result is unscaled (no comfort factor exists).
+    const mixed = coriolisAcceleration(island, { altitudeM: R / 2, vs: 20, vu: 5, vh: 10 });
+    expect(mixed.as).toBeCloseTo(2 * omega * 10 + (20 * 10) / (R / 2), 10);
+    expect(mixed.ah).toBeCloseTo(-(2 * omega * 20 + (20 * 20) / (R / 2)), 10);
+
+    // 7. Together with the at-rest centrifugal term this is the core's rotating frame, term for term.
+    for (const h of [0, R * 0.25, R * 0.8]) {
+      const vel = { altitudeM: h, vs: 12, vu: 0, vh: -7 };
+      const cor = coriolisAcceleration(island, vel);
+      const core = rotatingFrameAcceleration(R, omega, h, vel.vs, vel.vh);
+      expect(cor.as).toBeCloseTo(core.aS, 9);
+      expect(-effectiveGravityAt(island, h, 0) + cor.ah).toBeCloseTo(core.aH, 9);
+    }
   });
 
   it('tracks axial microgravity zones, local spin speed, and HUD hints smoothly from floor to axis', () => {
@@ -155,7 +166,7 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
     expect(floor.effectiveGravityG).toBeCloseTo(1, 8);
     expect(floor.localSpinSpeedMps).toBeCloseTo(vRim, 6);
     expect(floor.coriolisDeflectionHint.riseDriftSign).toBe(1);
-    expect(floor.coriolisDeflectionHint.intensity).toBe('moderate');
+    expect(floor.coriolisDeflectionHint.intensity).toBe('strong');
     expect(floor.coriolisDeflectionHint.weightShiftAt10Mps).toBeCloseTo(
       (1 + 10 / vRim) ** 2 - 1,
       8,
@@ -232,10 +243,8 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
       ah: 0,
     });
     const scratch = { as: 99, au: 99, ah: 99 };
-    coriolisAccelerationInto(island, { vs: 20, vu: 5, vh: 10 }, scratch, { comfortScale: 0.5 });
-    expect(scratch).toEqual(
-      coriolisAcceleration(island, { vs: 20, vu: 5, vh: 10 }, { comfortScale: 0.5 }),
-    );
+    coriolisAccelerationInto(island, { vs: 20, vu: 5, vh: 10 }, scratch);
+    expect(scratch).toEqual(coriolisAcceleration(island, { vs: 20, vu: 5, vh: 10 }));
     expect(() =>
       coriolisAccelerationInto(island, { vs: 10, vu: 0, vh: 5 }, null as unknown as typeof scratch),
     ).not.toThrow();
@@ -249,17 +258,13 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
 
     // Huge spinward/vertical speed must not overflow effectiveGravityAt or coriolisAcceleration to Infinity.
     expect(Number.isFinite(effectiveGravityAt(island, 0, 1e200))).toBe(true);
-    const extremeCor = coriolisAcceleration(
-      island,
-      { vs: 1e308, vu: 0, vh: 1e308 },
-      { comfortScale: 1 },
-    );
+    const extremeCor = coriolisAcceleration(island, { vs: 1e308, vu: 0, vh: 1e308 });
     expect(Number.isFinite(extremeCor.as)).toBe(true);
     expect(Number.isFinite(extremeCor.ah)).toBe(true);
 
     // Tiny spinMps = 1e-200 must not overflow weightShiftAt10Mps to Infinity.
     const tinySpin = { ends: 'caps' as const, radiusM: 3260, gravityG: 1, spinMps: 1e-200 };
-    const micro = axialMicrogravityState(tinySpin, 0, null as unknown as { comfortScale?: number });
+    const micro = axialMicrogravityState(tinySpin, 0);
     expect(Number.isFinite(micro.coriolisDeflectionHint.weightShiftAt10Mps)).toBe(true);
     expect(Number.isFinite(micro.angularVelocityRadS)).toBe(true);
   });
