@@ -18,8 +18,9 @@ import {
 } from '@arcward/core';
 import { cylinderPresets, ringKey as ringKeyForSpec, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
+import { resolveMcpGeneratorProfile } from './catalog.ts';
 import { classifyHabitatLabel, normalizeOptionBBandPairs } from './compare-brief.ts';
-import { classifyHabitatStrip, type HabitatStripStatus } from './habitat.ts';
+import { classifyHabitatStrip, type HabitatStripStatus, resolveHabitatBands } from './habitat.ts';
 import { resolveOptionBSafePos } from './world-activity.ts';
 import { resolveRingRuntime } from './world-session.ts';
 
@@ -151,7 +152,7 @@ function posFromAbsS(spec: Readonly<RingSpec>, absS: number, u: number, h: numbe
   return { ts0, s, u: round1(u), h: round1(h) };
 }
 
-/** Curated live render flags tailored to the active generator & habitat geometry. */
+/** Curated live render flags tailored to all 26/26 generators (+ 27+ fallback) & habitat geometry. */
 export function recommendRenderFlagsForSpec(
   generatorId: string,
   ends: RingEnds,
@@ -168,26 +169,17 @@ export function recommendRenderFlagsForSpec(
   } else {
     flags.push('arch-earthshine');
   }
-  if (generatorId === 'volcanic-caldera-v1' || generatorId === 'basalt-columns-v1') {
-    flags.push('volcanic-embers');
-  } else if (
-    generatorId === 'glacial-icecap-v1' ||
-    generatorId === 'glacial-lagoons-v1' ||
-    generatorId === 'alpine-fjord-v1'
-  ) {
-    flags.push('glacier-calving', 'diamond-dust');
-  } else if (generatorId === 'salt-flats-v1') {
-    flags.push('salt-mirage');
-  } else if (
-    generatorId === 'canyon-rift-v1' ||
-    generatorId === 'badlands-hoodoos-v1' ||
-    generatorId === 'mesa-buttes-v1'
-  ) {
-    flags.push('canyon-swifts');
-  } else if (generatorId === 'coral-atoll-v1' || generatorId === 'archipelago-v1') {
-    flags.push('ocean-dolphins', 'lagoon-manta');
-  } else if (generatorId === 'cloud-forest-v1' || generatorId === 'terraced-garden-v1') {
-    flags.push('blossom-drift');
+  const profile = resolveMcpGeneratorProfile(generatorId);
+  for (const flag of profile.recommendedRenderFlags) {
+    if (
+      flag === 'oneill-cylinder' ||
+      flag === 'oneill-mirror-glint' ||
+      flag === 'endcap-veil' ||
+      flag === 'arch-earthshine'
+    ) {
+      continue;
+    }
+    if (!flags.includes(flag)) flags.push(flag);
   }
   return flags;
 }
@@ -553,7 +545,7 @@ export function findLandmarkVista(
       generatorId: genEntry.id,
       generatorLabel: genEntry.label,
       ends: effectiveEnds,
-      bands: effectiveSpec.bands ?? DEFAULT_RING_BANDS,
+      bands: resolveHabitatBands(effectiveSpec),
       normalizedBandPairs: bandPairs,
       requestedFeature: feature,
       optionBSafe: vistas.every((v) => v.stripKind !== 'window'),
@@ -578,7 +570,7 @@ export function buildWorldTerrainProfile(ringKey: string): WorldTerrainProfile |
   const genId = spec.generator ?? DEFAULT_WORLD_GENERATOR;
   const genEntry = catalog.find((g) => g.id === genId);
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const bands = spec.bands ?? DEFAULT_RING_BANDS;
+  const bands = resolveHabitatBands(spec);
   const bandPairs = normalizeOptionBBandPairs(spec);
   const isCylinder = ends === 'caps';
   const isOptionB = bandPairs > 0;
