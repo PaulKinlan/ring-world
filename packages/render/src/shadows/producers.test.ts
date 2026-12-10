@@ -15,6 +15,7 @@ import {
   HeightfieldPart,
 } from './heightfield.ts';
 import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
+import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 import shadowSampleWgsl from './shadow-sample.wgsl?raw';
@@ -83,15 +84,15 @@ function createMockDevice() {
 }
 
 describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () => {
-  it('dispatches workgroups matching @compute @workgroup_size(8, 8) in contact.wgsl', () => {
+  it('dispatches workgroups matching @compute @workgroup_size(8, 32) in contact.wgsl', () => {
     const wgMatch = /@compute\s+@workgroup_size\((\d+),\s*(\d+)\)/.exec(contactBodyWgsl);
     expect(wgMatch).not.toBeNull();
     const wgX = Number(wgMatch?.[1] ?? 0);
     const wgY = Number(wgMatch?.[2] ?? 0);
-    expect([wgX, wgY]).toEqual([8, 8]);
-    expect(wgX * wgY).toBe(64);
-    expect(CONTACT_SHADER_WGSL).toContain('@compute @workgroup_size(8, 8)');
-    expect(CONTACT_SHADER_F16_WGSL).toContain('@compute @workgroup_size(8, 8)');
+    expect([wgX, wgY]).toEqual([8, 32]);
+    expect(wgX * wgY).toBe(256);
+    expect(CONTACT_SHADER_WGSL).toContain('@compute @workgroup_size(8, 32)');
+    expect(CONTACT_SHADER_F16_WGSL).toContain('@compute @workgroup_size(8, 32)');
 
     const device = createMockDevice();
     const resources = ShadowResources.acquire(device);
@@ -693,5 +694,163 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
       const isOccluded = ground > rayH - w;
       expect(vFull < 1).toBe(isOccluded);
     }
+  });
+
+  it('skips heightfield blits, mid-frame queue.submit, and shadowHf lookups at zenith sun (0, 0, 1) and resumes when tilted', async () => {
+    let submitCalls = 0;
+    let computePasses = 0;
+    const dev = {
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 8192, minUniformBufferOffsetAlignment: 256 },
+      queue: {
+        writeBuffer: () => {},
+        writeTexture: () => {},
+        submit: () => {
+          submitCalls++;
+        },
+      },
+      createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createRenderPipeline: () => ({}),
+      createComputePipeline: () => ({}),
+      createShaderModule: () => ({}),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+        beginComputePass: () => {
+          computePasses++;
+          return {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            dispatchWorkgroups: () => {},
+            end: () => {},
+          };
+        },
+        copyBufferToBuffer: () => {},
+        copyTextureToTexture: () => {},
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const resources = ShadowResources.acquire(dev);
+    let starX = 0;
+    let starZ = 1;
+    const hf = new HeightfieldPart((_ctx, out) => {
+      out.x = starX;
+      out.y = 0;
+      out.z = starZ;
+      out.visible = 1;
+      out.angularRadius = 0.0045;
+      return out;
+    });
+    hf.init(dev, ring, resources);
+    hf.setTerrainSource({
+      heightView: {} as GPUTextureView,
+      generation: 1,
+      layerOf: () => 0,
+    });
+    const ctx = {
+      device: dev,
+      encoder: dev.createCommandEncoder(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.2, timeS: 0 },
+      ring,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<HeightfieldPart['encode']>[0];
+
+    // Exact zenith sun: zero blit submits, zero march compute dispatches, hfInfo.x == 0.
+    hf.encode(ctx, resources);
+    expect(submitCalls).toBe(0);
+    expect(computePasses).toBe(0);
+    expect(hf.stats.activeLevel).toBe(-1);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.hfInfo]).toBe(0);
+
+    // Tilted sun immediately resumes normal heightfield job + publishes level count.
+    starX = 0.4;
+    starZ = Math.sqrt(1 - starX * starX);
+    hf.encode(ctx, resources);
+    expect(submitCalls).toBe(1);
+    expect(computePasses).toBeGreaterThanOrEqual(2);
+    expect(hf.stats.activeLevel).toBeGreaterThanOrEqual(0);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.hfInfo]).toBe(8);
+
+    hf.destroy();
+    resources.release();
+  });
+
+  it('uses half-res contact shadows above 1080p (Retina/4K) and full-res at <= 1080p', async () => {
+    const createdSizes: Array<[number, number]> = [];
+    const dev = {
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 8192 },
+      queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+      createTexture: (desc: { label?: string; size: { width: number; height: number } }) => {
+        if (desc.label === 'contact shadows') {
+          createdSizes.push([desc.size.width, desc.size.height]);
+        }
+        return {
+          width: desc.size.width,
+          height: desc.size.height,
+          createView: () => ({}),
+          destroy: () => {},
+        };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createComputePipeline: () => ({}),
+      createShaderModule: () => ({}),
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const pass = new ContactShadowsRenderPass();
+    await pass.init(dev, ring);
+    const enc = {
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        dispatchWorkgroups: () => {},
+        end: () => {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    const makeCtx = (w: number, h: number) =>
+      ({
+        device: dev,
+        encoder: enc,
+        frameUniforms: {} as GPUBuffer,
+        depthView: {} as GPUTextureView,
+        prepassRan: true,
+        quality: 'high' as const,
+        width: w,
+        height: h,
+        targets: {
+          internalWidth: w,
+          internalHeight: h,
+          views: { normalRoughness: {} as GPUTextureView },
+        },
+      }) as unknown as Parameters<ContactShadowsRenderPass['encode']>[0];
+
+    pass.encode(makeCtx(1920, 1080));
+    pass.encode(makeCtx(2429, 1518));
+    expect(createdSizes).toEqual([
+      [1920, 1080],
+      [1215, 759],
+    ]);
+
+    pass.destroy();
   });
 });
