@@ -19,6 +19,7 @@ export interface SystemSpaceRenderSnapshot {
   readonly launchArcProgress?: number;
   readonly gateAnglesRad?: readonly number[];
   readonly shadowPhaseRad?: number;
+  readonly mirrorDeploy?: number;
 }
 
 export interface SystemSpacePortMessage {
