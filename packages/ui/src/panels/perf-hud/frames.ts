@@ -1,5 +1,10 @@
 // A fixed ring of frame times. No allocation per frame.
 
+/** Upper bound on FrameRing capacity to prevent accidental multi-GB Float32Array allocations. */
+export const MAX_FRAME_RING_CAPACITY = 65_536;
+/** Maximum finite millisecond duration that fits in Float32 without overflowing to Infinity. */
+const MAX_FRAME_F32_MS = 3.4e38;
+
 export class FrameRing {
   readonly capacity: number;
   private readonly buf: Float32Array;
@@ -7,12 +12,15 @@ export class FrameRing {
   length = 0;
 
   constructor(capacity: number) {
-    this.capacity = Number.isFinite(capacity) && capacity >= 1 ? Math.floor(capacity) : 1;
+    this.capacity =
+      Number.isFinite(capacity) && capacity >= 1
+        ? Math.min(Math.floor(capacity), MAX_FRAME_RING_CAPACITY)
+        : 1;
     this.buf = new Float32Array(this.capacity);
   }
 
   push(ms: number): void {
-    if (!Number.isFinite(ms) || ms < 0) return;
+    if (!Number.isFinite(ms) || ms < 0 || ms > MAX_FRAME_F32_MS) return;
     if (this.length < this.capacity) {
       this.buf[(this.start + this.length) % this.capacity] = ms;
       this.length++;
