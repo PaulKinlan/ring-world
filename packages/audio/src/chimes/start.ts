@@ -47,6 +47,30 @@ interface PlaybackStats {
   underrunEvents: number;
 }
 
+function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsCount(name: string, delta: number): void {
+  try {
+    obs.count(name, delta);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsError(err: unknown, context?: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
 function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
   const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
   return s && typeof s.underrunEvents === 'number' ? s : null;
@@ -58,7 +82,7 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
  */
 export function startChimeAudio(
   ctx: BaseAudioContext,
-  opts: StartChimeOptions = {},
+  opts: StartChimeOptions | null = {},
 ): ChimeAudioHandle {
   const safeOpts: StartChimeOptions = opts && typeof opts === 'object' ? opts : {};
   const output = ctx.createGain();
@@ -122,8 +146,8 @@ export function startChimeAudio(
       underruns ?? 0,
     );
     if (delta > 0) {
-      obs.count('audio.underruns', delta);
-      obs.event('audio.underrun', { events: delta, total, source: 'chimes' });
+      safeObsCount('audio.underruns', delta);
+      safeObsEvent('audio.underrun', { events: delta, total, source: 'chimes' });
     }
     underruns = total;
   };
@@ -142,9 +166,17 @@ export function startChimeAudio(
     safeTeardownWorklet(current, output, wasConnected, sendStop);
   };
 
+  const isClosed = (): boolean => ctx.state === 'closed';
+
   const ready = (async () => {
+    if (isClosed()) {
+      throw new Error('chimes audio context closed');
+    }
     await ctx.audioWorklet.addModule(chimesUrl);
     if (stopped || failed) return;
+    if (isClosed()) {
+      throw new Error('chimes audio context closed');
+    }
     const processorOptions: ChimeWorkletOptions = {
       paramsBuffer: sharedParamsBuf,
       initialParams: { ...currentParams },
@@ -172,7 +204,7 @@ export function startChimeAudio(
       if (failed || stopped) return;
       failed = true;
       teardown(true);
-      obs.error(new Error('chimes audio processor error'));
+      safeObsError(new Error('chimes audio processor error'));
       rejectWaiting('audio processor error');
     };
     const queued = pending.splice(0, pending.length);
@@ -196,7 +228,7 @@ export function startChimeAudio(
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
       (timer as { unref?: () => void }).unref?.();
     }
-    obs.event('audio.chimes.start', {
+    safeObsEvent('audio.chimes.start', {
       sharedParams: sharedParamsBuf !== null,
       sampleRate: ctx.sampleRate,
       underrunsMeasured: pStats !== null,
@@ -206,7 +238,7 @@ export function startChimeAudio(
     if (!failed && !stopped) {
       failed = true;
       teardown(node !== null);
-      obs.error(err, { where: 'audio.chimes.start' });
+      safeObsError(err, { where: 'audio.chimes.start' });
       rejectWaiting('chimes audio failed to start');
     }
   });
@@ -218,14 +250,24 @@ export function startChimeAudio(
       return underruns;
     },
     setVolume(v: number) {
-      if (stopped || failed) return;
+      if (stopped || failed || ctx.state === 'closed') return;
       const safe = clampFinite(v, 0, 2, 0);
-      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      const rawTime = ctx.currentTime;
+      const t = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+      const param = output.gain as AudioParam & {
+        cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+        cancelScheduledValues?: (cancelTime: number) => AudioParam;
+      };
       try {
-        output.gain.setTargetAtTime(safe, t, 0.05);
+        if (typeof param.cancelAndHoldAtTime === 'function') {
+          param.cancelAndHoldAtTime(t);
+        } else if (typeof param.cancelScheduledValues === 'function') {
+          param.cancelScheduledValues(t);
+        }
+        param.setTargetAtTime(safe, t, 0.05);
       } catch {
         try {
-          output.gain.value = safe;
+          param.value = safe;
         } catch {
           // Ignore InvalidStateError if the AudioContext closed concurrently.
         }
@@ -263,7 +305,7 @@ export function startChimeAudio(
       pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      obs.event('audio.chimes.stop', { underruns });
+      safeObsEvent('audio.chimes.stop', { underruns });
     },
   };
 }

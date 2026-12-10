@@ -31,9 +31,13 @@ class ChimeProcessor extends AudioWorkletProcessor {
   #paramReads = 0;
   #failedParamReads = 0;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<ChimeWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts: Partial<ChimeWorkletOptions> =
+      rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts)
+        ? (rawOpts as Partial<ChimeWorkletOptions>)
+        : {};
     if (opts.initialParams) sanitizeChimeParams(opts.initialParams, this.#params);
     let views: ChimeViews | null = null;
     if (opts.paramsBuffer) {
@@ -44,8 +48,11 @@ class ChimeProcessor extends AudioWorkletProcessor {
       }
     }
     this.#paramViews = views;
-    this.#voice = new ChimeVoice(sampleRate, this.#params);
-    this.port.onmessage = (ev: MessageEvent<ChimeIn>) => this.#onMessage(ev?.data);
+    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    this.#voice = new ChimeVoice(sr, this.#params);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<ChimeIn>) => this.#onMessage(ev?.data);
+    }
   }
 
   #onMessage(m: ChimeIn | null | undefined): void {
@@ -65,7 +72,7 @@ class ChimeProcessor extends AudioWorkletProcessor {
           sharedParams: this.#paramViews !== null,
         };
         try {
-          this.port.postMessage(out);
+          this.port?.postMessage(out);
         } catch {
           // Ignore closed-port errors if main thread tore down mid-reply.
         }
@@ -79,8 +86,9 @@ class ChimeProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
-    const out = outputs[0];
-    const left = out?.[0];
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
+    if (!Array.isArray(out)) return true;
+    const left = out[0];
     if (!left) return true;
     const right = out[1] ?? null;
 
@@ -108,4 +116,6 @@ class ChimeProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(CHIME_PROCESSOR, ChimeProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor(CHIME_PROCESSOR, ChimeProcessor);
+}

@@ -295,6 +295,7 @@ describe('audio/chimes — startChimeAudio teardown lifecycle (#194)', () => {
   afterEach(() => {
     restoreWorklet?.();
     restoreWorklet = null;
+    vi.restoreAllMocks();
   });
 
   it('cleans up node, port, output, and pending stats idempotently on processorerror and stop()', async () => {
@@ -723,5 +724,71 @@ describe('audio/chimes — startChimeAudio teardown lifecycle (#194)', () => {
     expect(() => lastNode?.port.onmessage?.(null as unknown as MessageEvent)).not.toThrow();
     expect(() => lastNode?.port.onmessage?.({ data: null } as MessageEvent)).not.toThrow();
     handle.stop();
+  });
+
+  it('short-circuits closed contexts, ramps click-free with cancelAndHoldAtTime & >= 0 currentTime, and isolates throwing obs', async () => {
+    const { obs } = await import('@arcward/obs');
+    const original = globalThis.AudioWorkletNode;
+    class OkNode {
+      readonly port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = OkNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    // 1. Closed context rejects ready before calling addModule and skips setVolume.
+    const addModuleClosed = vi.fn(() => Promise.resolve());
+    const setTargetClosed = vi.fn();
+    const closedCtx = {
+      state: 'closed',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 0.7, setTargetAtTime: setTargetClosed },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }),
+      audioWorklet: { addModule: addModuleClosed },
+    } as unknown as BaseAudioContext;
+    const closedHandle = startChimeAudio(closedCtx, null);
+    closedHandle.setVolume(0.4);
+    await expect(closedHandle.ready).rejects.toThrow(/closed/i);
+    expect(addModuleClosed).not.toHaveBeenCalled();
+    expect(setTargetClosed).not.toHaveBeenCalled();
+
+    // 2. Active context clamps negative currentTime to 0, invokes cancelAndHoldAtTime, and isolates throwing obs.
+    const cancelAndHoldAtTime = vi.fn();
+    const setTargetAtTime = vi.fn();
+    const ctx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: -4,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 0.7, cancelAndHoldAtTime, setTargetAtTime },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }),
+      audioWorklet: { addModule: vi.fn(() => Promise.resolve()) },
+    } as unknown as BaseAudioContext;
+
+    vi.spyOn(obs, 'event').mockImplementation(() => {
+      throw new Error('obs event down');
+    });
+    vi.spyOn(obs, 'error').mockImplementation(() => {
+      throw new Error('obs error down');
+    });
+
+    const handle = startChimeAudio(ctx, { forceCopyParams: true });
+    await handle.ready;
+    handle.setVolume(0.55);
+    expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+    expect(setTargetAtTime).toHaveBeenCalledWith(0.55, 0, 0.05);
+    expect(() => handle.stop()).not.toThrow();
   });
 });
