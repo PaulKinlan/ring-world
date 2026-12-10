@@ -6,6 +6,7 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createTransitRidePass, {
   flag,
   TRANSIT_RIDE_PASS_ORDER,
@@ -18,6 +19,34 @@ function sumRgb(rgba: Uint8Array): number {
     total += (rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0);
   }
   return total;
+}
+
+function sumRegionRgb(
+  rgba: Uint8Array,
+  width: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): number {
+  let total = 0;
+  for (let y = y0; y < y1; y++) {
+    const row = y * width * 4;
+    for (let x = x0; x < x1; x++) {
+      const i = row + x * 4;
+      total += (rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0);
+    }
+  }
+  return total;
+}
+
+function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
+  let maxD = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
 }
 
 describe('TransitRidePass (WebGPU, #1334)', () => {
@@ -93,7 +122,35 @@ describe('TransitRidePass (WebGPU, #1334)', () => {
     const tubeFrame = await captureFrame(r);
     expect(pass.lastActive).toBe(true);
     expect(pass.lastClampedFlickerHz).toBe(2.5);
-    expect(sumRgb(tubeFrame.rgba)).toBeGreaterThan(150);
+    expect(sumRgb(tubeFrame.rgba)).toBeGreaterThan(250);
+    // Overhead arched skylight crown & lower-floor maglev rails light up the top/bottom periphery.
+    expect(sumRegionRgb(tubeFrame.rgba, 160, 40, 0, 120, 26)).toBeGreaterThan(80);
+    expect(sumRegionRgb(tubeFrame.rgba, 160, 20, 64, 140, 90)).toBeGreaterThan(80);
+
+    // 2b. Exact center sightline remains 0-pixel unobstructed when sky flicker is off, and reducedMotion freezes 0-byte across +60 s.
+    pass.setRideTelemetry({
+      phase: 'riding',
+      direction: 'spinward',
+      isRimExpress: false,
+      progress: 0.45,
+      visualSpeedMps: 850_000,
+      effectiveG: 0.95,
+      weightless: false,
+      altitudeM: -200,
+      flicker: { sunVisible: 0.9, flickerHz: 0, bandPhase: 0.0, safePulseGain: 0 },
+    });
+    const noFlickerTube = await captureFrame(r);
+    expect(sumRegionRgb(noFlickerTube.rgba, 160, 72, 38, 88, 52)).toBe(0);
+    expect(sumRgb(noFlickerTube.rgba)).toBeGreaterThan(150);
+
+    pass.setReducedMotion(true);
+    view.set({ timeS: 400 }, true);
+    const rmA = await captureFrame(r);
+    view.set({ timeS: 460 }, true);
+    const rmB = await captureFrame(r);
+    expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    pass.setReducedMotion(false);
+    view.set({ timeS: 400 }, true);
 
     // 3. Anti-spinward weightless rim-express mode.
     pass.setRideTelemetry({
@@ -160,11 +217,13 @@ describe('TransitRidePass (WebGPU, #1334)', () => {
     expect(coalPass.lastCoalesced).toBe(true);
     expect(sumRgb(coalFrame.rgba)).toBeGreaterThan(150);
 
-    // 5. Frame encode CPU timing well below 10x budget.
+    // 5. Frame encode CPU timing well below 10x budget (software-adapter guarded).
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
     const m = await measureBudget(() => r.frame(), { rounds: 5, warmups: 1 });
     console.log(
-      `[transit-ride] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)} (GPU budget <= 0.30 ms hero / 0.15 ms laptop)`,
+      `[transit-ride] warm frame encode best=${m.ms.toFixed(3)} ms, ${m.normalisedMs.toFixed(3)} ms after factor ${m.runnerFactor.toFixed(2)}, f16=${pass.usingF16}, sw=${isSoftware} (GPU budget <= 0.30 ms hero / 0.15 ms laptop)`,
     );
-    expect(m.normalisedMs).toBeLessThan(10 * 0.5);
+    expect(m.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
   });
 });

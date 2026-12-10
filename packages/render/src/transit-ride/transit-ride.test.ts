@@ -5,7 +5,9 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   buildTransitRideShaderWgsl,
   flag,
+  TRANSIT_RIDE_HDR_CAP,
   TRANSIT_RIDE_PASS_ORDER,
+  TRANSIT_RIDE_SHADER_F16_WGSL,
   TRANSIT_RIDE_SHADER_WGSL,
   TransitRidePass,
 } from './pass.ts';
@@ -27,8 +29,11 @@ function stubWebGpuGlobals(): void {
   });
 }
 
-function makeMockDevice(options: { failBuffer?: boolean; delayPipeline?: Promise<void> } = {}) {
+function makeMockDevice(
+  options: { failBuffer?: boolean; delayPipeline?: Promise<void>; hasF16?: boolean } = {},
+) {
   const device = {
+    features: new Set(options.hasF16 ? ['shader-f16'] : []),
     createShaderModule: vi.fn(() => ({})),
     createBindGroupLayout: vi.fn(() => ({})),
     createPipelineLayout: vi.fn(() => ({})),
@@ -156,9 +161,11 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
     expect(sharedEnc.draw).toHaveBeenCalledWith(3);
 
-    // Standalone failure still calls rp.end() and clears #colorAttachment.view.
+    // Standalone failure still calls applySharedColorViewport, rp.end(), and clears #colorAttachment.view.
     let capturedDesc: GPURenderPassDescriptor | undefined;
     const throwingRp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
       setPipeline: vi.fn(),
       setBindGroup: vi.fn(),
       draw: vi.fn(() => {
@@ -177,10 +184,12 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
       pass.encode({
         ...baseCtx,
         sharedColorPass: undefined,
-        targets: undefined,
+        targets: { internalWidth: 960, internalHeight: 540 },
         encoder: standaloneEncoder,
       } as unknown as HifiFrameContext),
     ).toThrow('encode boom');
+    expect(throwingRp.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(throwingRp.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
     expect(throwingRp.end).toHaveBeenCalledTimes(1);
     const firstAtt = capturedDesc?.colorAttachments
       ? Array.from(capturedDesc.colorAttachments)[0]
@@ -284,6 +293,8 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
       beginRenderPass: vi.fn(() => {
         standaloneBeginCount++;
         return {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
           setPipeline: vi.fn(),
           setBindGroup: vi.fn(),
           draw: vi.fn(),
@@ -313,6 +324,8 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
       beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
         capturedDesc = desc;
         return {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
           setPipeline: vi.fn(),
           setBindGroup: vi.fn(),
           draw: vi.fn(),
@@ -383,6 +396,8 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
 
     const setPipeline = vi.fn();
     const rp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
       setPipeline,
       setBindGroup: vi.fn(),
       draw: vi.fn(),
@@ -460,18 +475,32 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     pass.destroy();
   });
 
-  it('opts into f16 only when device supports shader-f16, applies 5-arg standalone viewport, and guards missing frameUniforms', async () => {
+  it('opts into f16 only when device supports shader-f16, packs v2 tube-rib/skylight/cylinder/reducedMotion uniforms, applies 5-arg standalone viewport, and guards missing frameUniforms', async () => {
+    expect(TRANSIT_RIDE_HDR_CAP).toBeLessThanOrEqual(0.42);
     expect(TRANSIT_RIDE_SHADER_WGSL).not.toContain('enable f16;');
     expect(buildTransitRideShaderWgsl(false)).not.toContain('enable f16;');
     const f16Wgsl = buildTransitRideShaderWgsl(true);
+    expect(f16Wgsl).toBe(TRANSIT_RIDE_SHADER_F16_WGSL);
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('alias trf16 = f16;');
     expect(f16Wgsl).toContain('trFastAtan2Turns');
+    for (const wgsl of [TRANSIT_RIDE_SHADER_WGSL, TRANSIT_RIDE_SHADER_F16_WGSL]) {
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
+      for (const m of wgsl.matchAll(
+        /\bsmoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
 
-    const { device, raw } = makeMockDevice();
-    (raw as unknown as Record<string, unknown>).features = new Set(['shader-f16']);
+    const { device, raw } = makeMockDevice({ hasF16: true });
     const pass = new TransitRidePass();
     await pass.init(device, debugRing());
+    expect(pass.usingF16).toBe(true);
+    expect(raw.createShaderModule).toHaveBeenCalledWith(
+      expect.objectContaining({ label: 'transit-ride.f16' }),
+    );
     const shaderCode = (
       (raw.createShaderModule.mock.calls as unknown[][])[0]?.[0] as { code?: string } | undefined
     )?.code;
@@ -483,24 +512,25 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     )?.entries;
     expect(layoutEntries?.[1]?.visibility).toBe(3); // VERTEX | FRAGMENT for hoisted p
 
-    pass.setRideTelemetry(sampleRide());
     const setViewport = vi.fn();
     const setScissorRect = vi.fn();
+    const draw = vi.fn();
     const beginRenderPass = vi.fn(() => ({
       setViewport,
       setScissorRect,
       setPipeline: vi.fn(),
       setBindGroup: vi.fn(),
-      draw: vi.fn(),
+      draw,
       end: vi.fn(),
     }));
-    const ctx = {
+    const cylRing = { ...debugRing(), ends: 'caps' as const, bands: 6 };
+    const baseCtx = {
       frame: 1,
-      timeS: 20,
+      timeS: 42.5,
       width: 1920,
       height: 1080,
       quality: 'high',
-      ring: debugRing(),
+      ring: cylRing,
       view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
       flags: new Set([flag]),
       encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
@@ -510,15 +540,46 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
       targets: { internalWidth: 1280, internalHeight: 720 },
     } as unknown as HifiFrameContext;
 
+    pass.setRideTelemetry(sampleRide({ isRimExpress: false }));
+
     // Missing frameUniforms skips cleanly.
-    pass.encode({ ...ctx, frameUniforms: undefined as unknown as GPUBuffer } as HifiFrameContext);
+    pass.encode({
+      ...baseCtx,
+      frameUniforms: undefined as unknown as GPUBuffer,
+    } as HifiFrameContext);
+    expect(pass.lastActive).toBe(false);
     expect(beginRenderPass).not.toHaveBeenCalled();
 
-    // Standalone pass applies 5-arg viewport + scissor from internal target dimensions.
-    pass.encode(ctx);
+    // Under-floor tube on O'Neill cylinder enables skylightGain (u[23]), isCylinder (u[27]), ribGain (u[31]), live animTimeS (u[35]), and 5-arg standalone viewport.
+    let lastUpload: Float32Array | null = null;
+    raw.queue.writeBuffer.mockImplementation((_b: unknown, _o: unknown, data: Float32Array) => {
+      lastUpload = new Float32Array(data);
+    });
+    pass.encode(baseCtx);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.usingF16).toBe(true);
     expect(beginRenderPass).toHaveBeenCalledTimes(1);
     expect(setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
     expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
+    expect(lastUpload?.[23]).toBeGreaterThan(0.1);
+    expect(lastUpload?.[27]).toBe(1);
+    expect(lastUpload?.[31]).toBeGreaterThan(0.1);
+    expect(lastUpload?.[35]).toBeCloseTo(42.5, 4);
+
+    // Reduced motion freezes animTimeS (u[35]) to exact 0.
+    pass.setReducedMotion(true);
+    pass.encode({ ...baseCtx, timeS: 102.5 } as unknown as HifiFrameContext);
+    expect(lastUpload?.[35]).toBe(0);
+
+    // Rim-express disables under-floor skylightGain (u[23] === 0) while keeping rim pylon ribGain (u[31] > 0).
+    pass.setReducedMotion(false);
+    pass.setRideTelemetry(sampleRide({ isRimExpress: true, weightless: true, effectiveG: 0 }));
+    pass.encode({ ...baseCtx, ring: debugRing() } as unknown as HifiFrameContext);
+    expect(lastUpload?.[23]).toBe(0);
+    expect(lastUpload?.[27]).toBe(0);
+    expect(lastUpload?.[31]).toBeGreaterThan(0.1);
+
     pass.destroy();
+    expect(pass.usingF16).toBe(false);
   });
 });
