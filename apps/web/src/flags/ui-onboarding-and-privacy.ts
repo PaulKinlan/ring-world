@@ -17,6 +17,8 @@ import { presets as ringPresets } from '@arcward/ringspec';
 import type { DebugHopKind } from '@arcward/ui';
 import { DEFAULT_START_DAY_FRACTION } from '../app.ts';
 import { craftUiApi, subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { attachLauncherDock } from '../hud/launcher-dock.ts';
+import { ensureHudLadderStyle } from '../hud/z-ladder.ts';
 import { instantClassSwitchUiApi } from '../instant-class-switch/bridge.ts';
 import { createExploreBinding, totalRingSectors } from '../integration/explore-api.ts';
 import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
@@ -24,7 +26,11 @@ import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { buildPerfDeviceInfo } from '../perf-profiler/device.ts';
 import { FrameProfilerRing, formatPerfSnapshotJson } from '../perf-profiler/model.ts';
-import { attachPerfProfilerColdHotkey, setPerfProfilerSource } from '../perf-profiler/toggle.ts';
+import {
+  attachPerfProfilerColdHotkey,
+  disposePerfProfiler,
+  setPerfProfilerSource,
+} from '../perf-profiler/toggle.ts';
 import { parseQualityParam } from '../quality.ts';
 import { createShareActionsUiApi } from '../share/api.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -192,9 +198,15 @@ const flag: FeatureFlag = {
           const liveSpec = curSpec();
           const root = document.createElement('div');
           root.id = 'arcward-ui';
-          root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10';
+          // Stacking comes from the HUD ladder (`hud/z-ladder.ts`): 30 at rest, 60 while a flyout is
+          // open, so resting launcher pills (15) never paint over `Presence` / `Atlas` (#4734).
+          root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+          cleanups.push(ensureHudLadderStyle(document));
           document.body.append(root);
           cleanups.push(() => root.remove());
+          // Graduated launcher pills live in one bottom-center dock, keeping the compass and
+          // the RING / Presence corner clear (#4734).
+          cleanups.push(attachLauncherDock(document));
 
           const initialPlace = placeFromAddress(liveSpec, app.address);
           let lastPos = initialPlace?.pos ?? fromAbsS(0, liveSpec.circumferenceM, 0, 0);
@@ -246,7 +258,7 @@ const flag: FeatureFlag = {
             }
           });
           cleanups.push(attachPerfProfilerColdHotkey(app));
-          cleanups.push(() => setPerfProfilerSource(app, 'option', false));
+          cleanups.push(() => disposePerfProfiler(app));
           const fourTierQuality = fourTierQualityUiBridge(app);
           const ui = uiPkg.mountUi(root, {
             ...fourTierQuality.api,

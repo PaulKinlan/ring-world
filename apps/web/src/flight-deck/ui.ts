@@ -16,7 +16,7 @@ export const FLIGHT_DECK_CSS = `
   left: 50%;
   bottom: 12px;
   transform: translateX(-50%);
-  z-index: 18;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(368px, calc(100dvw - 32px));
   max-height: calc(100dvh - 108px);
   overflow-y: auto;
@@ -32,6 +32,11 @@ export const FLIGHT_DECK_CSS = `
   font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
+}
+.aw-flight-deck[data-open="true"],
+.aw-flight-deck:has([data-open="true"]),
+.aw-flight-deck:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 :where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck {
   bottom: 64px;

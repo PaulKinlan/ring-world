@@ -54,7 +54,7 @@ export const FLIGHT_TRIALS_CSS = `
   left: 50%;
   top: 60px;
   transform: translateX(-50%);
-  z-index: 22;
+  z-index: var(--aw-z-hud-pill, 15);
   max-width: calc(100vw - 16px);
   font: 13px/1.35 system-ui, -apple-system, sans-serif;
   color: #f4f6f8;
@@ -62,6 +62,11 @@ export const FLIGHT_TRIALS_CSS = `
   display: grid;
   justify-items: center;
   gap: 0.45rem;
+}
+.aw-trials-root[data-open="true"],
+.aw-trials-root:has([data-open="true"]),
+.aw-trials-root:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 body:has(.aw-oneill-pill:not([hidden])) .aw-trials-root,
 body:has(.aw-first-light:not([hidden])) .aw-trials-root {

@@ -24,6 +24,8 @@ import type { App } from '../app.ts';
 import { buildFlagHubUrl } from '../flag-hub/url.ts';
 import { appendKeptQueryExtras } from '../instant-class-switch/transform.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { PERF_PROFILER_FLAG } from '../perf-profiler/model.ts';
+import { PERF_HUD_CHANGE_EVENT, type PerfHudChangeDetail } from '../perf-profiler/toggle.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { timeForT } from '../world.ts';
 import {
@@ -116,7 +118,7 @@ export const OPTIONS_DRAWER_CSS = `
   position: fixed;
   top: max(14px, env(safe-area-inset-top, 0px));
   left: calc(50% + 172px);
-  z-index: 16;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1671,6 +1673,22 @@ export function attachOptionsDrawer(
     removers.push(() =>
       doc.removeEventListener(HABITAT_SELECT_EVENT, onHabitatSelect as EventListener),
     );
+
+    // FPS counter hidden from another control (⚙ Options chip, Alt+Shift+O): clear the
+    // Drawer's saved "FPS & Perf HUD" override too, so it does not come back next boot (#4741).
+    const onPerfHudChange = (ev: Event) => {
+      if (stopped) return;
+      const detail = (ev as CustomEvent<Partial<PerfHudChangeDetail> | null>)?.detail;
+      if (detail?.active !== false || detail.source === 'flag') return;
+      if (
+        resolveEffectiveOptionEnabled(PERF_PROFILER_FLAG, prefs, urlRequested, activeFlagsSet) ||
+        prefs.flagOverrides[PERF_PROFILER_FLAG] === true
+      ) {
+        toggleOption(PERF_PROFILER_FLAG, false);
+      }
+    };
+    doc.addEventListener(PERF_HUD_CHANGE_EVENT, onPerfHudChange);
+    removers.push(() => doc.removeEventListener(PERF_HUD_CHANGE_EVENT, onPerfHudChange));
 
     syncUi();
   }

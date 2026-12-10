@@ -28,7 +28,9 @@ import {
   writeView,
 } from '@arcward/core';
 import { initObs, installWorkerErrorHooks, nowEpoch, obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward/transport';
+import type { VolumeBrushOp } from '@arcward/worldgen';
 import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas/state.ts';
 import { setTime, setTimeScale } from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
@@ -47,6 +49,8 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
+import { diggingEnabled, setWorldDigging } from './digging/state.ts';
+import { applyDigOp, undoWorldDig } from './digging/system.ts';
 import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -110,18 +114,254 @@ interface Running {
   stopped: boolean;
 }
 
+export interface DiggingSimPortMessage {
+  readonly __arcwardDiggingSimPort: true;
+  readonly port: MessagePort;
+}
+
+export type DiggingSimPortPayload =
+  | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
+  | { readonly type: 'undo'; readonly ringKey?: string }
+  | { readonly type: 'clear'; readonly ringKey?: string }
+  | {
+      readonly type: 'restore';
+      readonly ringKey?: string;
+      readonly ops: readonly VolumeBrushOp[];
+    };
+
+const MAX_DIG_SIM_PENDING = 512;
+const MAX_DIG_SIM_RESTORE_OPS = 2_048;
+const MAX_DIG_SIM_RING_KEY_CHARS = 256;
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function isValidDigRingKey(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_DIG_SIM_RING_KEY_CHARS;
+}
+
+/** Type guard identifying private `__arcwardDiggingSimPort` handoff messages. */
+export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPortMessage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (ownProp(rec, '__arcwardDiggingSimPort') !== true) return false;
+  const port = ownProp(rec, 'port');
+  return (
+    typeof port === 'object' &&
+    port !== null &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
+  );
+}
+
+function sanitizeDigSimPayload(raw: unknown): DiggingSimPortPayload | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const type = ownProp(rec, 'type');
+  const rk = ownProp(rec, 'ringKey');
+  if (rk !== undefined && !isValidDigRingKey(rk)) return null;
+  const ringKeyOpt = rk !== undefined ? { ringKey: rk } : {};
+  if (type === 'undo' || type === 'clear') {
+    return { type, ...ringKeyOpt };
+  }
+  if (type === 'applyOp') {
+    const op = ownProp(rec, 'op');
+    if (typeof op !== 'object' || op === null || Array.isArray(op)) return null;
+    return { type: 'applyOp', ...ringKeyOpt, op: op as VolumeBrushOp };
+  }
+  if (type === 'restore') {
+    const ops = ownProp(rec, 'ops');
+    if (!Array.isArray(ops)) return null;
+    return { type: 'restore', ...ringKeyOpt, ops: ops as VolumeBrushOp[] };
+  }
+  return null;
+}
+
+function createChannelPortSkippingDigPort(scope: WorkerScope): PortLike {
+  const rawScope = scope as unknown as PortLike;
+  const wrappedMap = new Map<(ev: MessageEvent) => void, (ev: MessageEvent) => void>();
+  return {
+    postMessage(msg: unknown, transfer?: Transferable[]) {
+      if (transfer) rawScope.postMessage(msg, transfer);
+      else rawScope.postMessage(msg);
+    },
+    addEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
+      const wrapped = (ev: MessageEvent) => {
+        if (isDiggingSimPortMessage(ev?.data)) return;
+        listener(ev);
+      };
+      wrappedMap.set(listener, wrapped);
+      rawScope.addEventListener?.(type, wrapped);
+    },
+    removeEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
+      const wrapped = wrappedMap.get(listener);
+      if (wrapped) {
+        wrappedMap.delete(listener);
+        rawScope.removeEventListener?.(type, wrapped);
+      } else {
+        rawScope.removeEventListener?.(type, listener);
+      }
+    },
+    start: typeof rawScope.start === 'function' ? () => rawScope.start?.() : undefined,
+  };
+}
+
 export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
-  const channel = new Channel<MainToSim, SimToMain>(scope as unknown as PortLike, {
+  const channel = new Channel<MainToSim, SimToMain>(createChannelPortSkippingDigPort(scope), {
     types: IN_TYPES,
   });
   let run: Running | null = null;
   let disposed = false;
+  let diggingPort: MessagePort | null = null;
+  let activeDigRingKey: string | null = null;
+  const pendingDigMessages: DiggingSimPortPayload[] = [];
   const inputState: InputState = emptyInputState();
   const scratchInput: InputState = emptyInputState();
   const viewState: ViewState = emptyViewState();
   const consumed: LookConsumed = { x: 0, y: 0 };
   const step: LoopStep = { ticks: 0, droppedMs: 0 };
   const tickHist = obs.hist(tickMetric('sim'));
+
+  const safeRingKeyForDig = (spec: Parameters<typeof ringKey>[0]): string | null => {
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
+  function applyDigOpToLiveWorld(world: World, op: VolumeBrushOp): void {
+    if (!world.ring || !isFullRingSpec(world.ring)) return;
+    const centre = op?.centre;
+    if (
+      !centre ||
+      typeof centre !== 'object' ||
+      !Number.isFinite(centre.ts0) ||
+      !Number.isFinite(centre.s) ||
+      !Number.isFinite(centre.u) ||
+      !Number.isFinite(centre.h)
+    ) {
+      return;
+    }
+    if (!diggingEnabled(world)) {
+      setWorldDigging(world, true);
+    }
+    // Temporarily place view.pos at op.centre (without altering view.prev) so reach-gated
+    // applyDigOp accepts both restored remote edits and edge-of-reach live anchors without
+    // triggering a false teleport in player/system.ts.
+    const pos = world.view.pos;
+    const savedTs0 = pos.ts0;
+    const savedS = pos.s;
+    const savedU = pos.u;
+    const savedH = pos.h;
+    pos.ts0 = centre.ts0;
+    pos.s = centre.s;
+    pos.u = centre.u;
+    pos.h = centre.h;
+    try {
+      applyDigOp(world, op, { ignoreCadence: true });
+    } finally {
+      pos.ts0 = savedTs0;
+      pos.s = savedS;
+      pos.u = savedU;
+      pos.h = savedH;
+    }
+  }
+
+  function handleDigSimPayload(msg: DiggingSimPortPayload): void {
+    if (disposed) return;
+    if (!run?.world.ring || !isFullRingSpec(run.world.ring)) {
+      if (pendingDigMessages.length >= MAX_DIG_SIM_PENDING) {
+        pendingDigMessages.shift();
+      }
+      pendingDigMessages.push(msg);
+      return;
+    }
+    if (
+      msg.ringKey !== undefined &&
+      activeDigRingKey !== null &&
+      msg.ringKey !== activeDigRingKey
+    ) {
+      return;
+    }
+    const { world } = run;
+    switch (msg.type) {
+      case 'applyOp':
+        applyDigOpToLiveWorld(world, msg.op);
+        break;
+      case 'undo':
+        if (diggingEnabled(world)) {
+          undoWorldDig(world);
+        }
+        break;
+      case 'clear':
+        setWorldDigging(world, false);
+        setWorldDigging(world, true);
+        break;
+      case 'restore': {
+        setWorldDigging(world, false);
+        setWorldDigging(world, true);
+        const limit = Math.min(msg.ops.length, MAX_DIG_SIM_RESTORE_OPS);
+        for (let i = 0; i < limit; i++) {
+          const op = msg.ops[i];
+          if (op) applyDigOpToLiveWorld(world, op);
+        }
+        break;
+      }
+    }
+  }
+
+  const onDiggingPortMessage = (ev: MessageEvent): void => {
+    const clean = sanitizeDigSimPayload(ev?.data);
+    if (clean) handleDigSimPayload(clean);
+  };
+
+  const closeDiggingPort = (): void => {
+    if (!diggingPort) return;
+    const prev = diggingPort;
+    diggingPort = null;
+    try {
+      prev.removeEventListener('message', onDiggingPortMessage);
+    } catch {
+      // Ignore stale listener removal errors.
+    }
+    try {
+      prev.close();
+    } catch {
+      // Ignore already-closed ports.
+    }
+  };
+
+  const bindDiggingPort = (port: MessagePort): void => {
+    if (disposed) {
+      try {
+        port.close();
+      } catch {
+        // Ignore already-closed ports.
+      }
+      return;
+    }
+    if (diggingPort === port) return;
+    closeDiggingPort();
+    diggingPort = port;
+    try {
+      port.addEventListener('message', onDiggingPortMessage);
+      port.start?.();
+    } catch {
+      // Isolate stubbed or closed port errors.
+    }
+  };
+
+  const onDiggingPortHandoff = (ev: MessageEvent): void => {
+    if (disposed || !isDiggingSimPortMessage(ev?.data)) return;
+    bindDiggingPort(ev.data.port);
+  };
+
+  try {
+    scope.addEventListener('message', onDiggingPortHandoff as EventListener);
+  } catch {
+    // Isolate worker scope listener registration failures.
+  }
 
   function writeViewSnapshot(r: Running): void {
     const { world } = r;
@@ -381,6 +621,14 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
           : { altM: m.altM, maxSearchRadiusM: searchM },
       );
     }
+    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
+      const queued = pendingDigMessages.splice(0);
+      for (let i = 0; i < queued.length; i++) {
+        const item = queued[i];
+        if (item) handleDigSimPayload(item);
+      }
+    }
     resetReplayAnchor(run);
   });
   channel.on('setTimeScale', (m) => {
@@ -552,6 +800,17 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     },
     stop() {
       disposed = true;
+      pendingDigMessages.length = 0;
+      closeDiggingPort();
+      try {
+        (
+          scope as WorkerScope & {
+            removeEventListener?: (type: string, listener: EventListener) => void;
+          }
+        ).removeEventListener?.('message', onDiggingPortHandoff as EventListener);
+      } catch {
+        // Isolate scope listener cleanup failures.
+      }
       if (run) {
         run.stopped = true;
         clearTimeout(run.timer);

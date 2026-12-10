@@ -52,7 +52,7 @@ export const STARSHIP_HANGAR_CSS = `
   position: fixed;
   left: 14px;
   top: 204px;
-  z-index: 26;
+  z-index: var(--aw-z-hud-pill, 15);
   width: min(264px, calc(100vw - 28px));
   box-sizing: border-box;
   border-radius: 12px;
@@ -64,6 +64,11 @@ export const STARSHIP_HANGAR_CSS = `
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 12px;
   line-height: 1.35;
+}
+.aw-hangar-host[data-open="true"],
+.aw-hangar-host:has([data-open="true"]),
+.aw-hangar-host:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 body:has(.aw-sky-patrol-hud:not([hidden])) .aw-hangar-host {
   top: 224px;

@@ -1,6 +1,10 @@
 import { PASS_ORDER, type PrepassKind, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
-import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  type FrameHookPass,
+  type HifiFrameContext,
+  prepassCanEncode,
+} from '../frame/hifi-hooks.ts';
 import { PrepassPass } from './pass.ts';
 
 function makeContext(passes: FrameHookPass[]): {
@@ -491,5 +495,63 @@ describe('PrepassPass scheduling and dry-water guard (#794)', () => {
     expect(prepass.stats.opaqueDrawers).toBe(1);
     expect(prepass.stats.waterDrawers).toBe(0);
     prepass.destroy();
+  });
+
+  it('skips preparePrepass hooks the Renderer already ran this frame, but still runs them standalone or on a stale stamp (#4730)', () => {
+    const events: string[] = [];
+    const prepass = new PrepassPass();
+    const terrain = makePass({ name: 'terrain', order: PASS_ORDER.terrain, events });
+    const groundcover = makePass({ name: 'groundcover', order: PASS_ORDER.groundcover, events });
+    const { ctx, begunPasses } = makeContext([prepass, terrain, groundcover]);
+
+    // 1. Renderer stamped this frame: hooks are not re-run, draws still happen in phase order.
+    ctx.frameSeq = 7;
+    ctx.prepassPreparedSeq = 7;
+    prepass.encode(ctx);
+    expect(events).toEqual(['prepass:groundcover', 'prepass:terrain']);
+    expect(begunPasses).toEqual(['prepass.opaque']);
+
+    // 2. Stale stamp from an earlier frame: hooks run again exactly once each.
+    events.length = 0;
+    ctx.frameSeq = 8;
+    prepass.encode(ctx);
+    expect(events).toEqual([
+      'prepare:terrain',
+      'prepare:groundcover',
+      'prepass:groundcover',
+      'prepass:terrain',
+    ]);
+
+    // 3. Standalone (workbench/test) with no frameSeq: hooks run as before.
+    events.length = 0;
+    ctx.frameSeq = undefined;
+    ctx.prepassPreparedSeq = undefined;
+    prepass.encode(ctx);
+    expect(events.filter((e) => e.startsWith('prepare:'))).toEqual([
+      'prepare:terrain',
+      'prepare:groundcover',
+    ]);
+    prepass.destroy();
+  });
+
+  it('prepassCanEncode mirrors the encode() preconditions (#4730)', () => {
+    const view = {} as GPUTextureView;
+    const { ctx } = makeContext([]);
+    expect(prepassCanEncode(ctx)).toBe(true);
+    expect(prepassCanEncode({ ...ctx, depthView: undefined } as unknown as HifiFrameContext)).toBe(
+      false,
+    );
+    expect(
+      prepassCanEncode({ ...ctx, encoder: {} as GPUCommandEncoder } as unknown as HifiFrameContext),
+    ).toBe(false);
+    expect(
+      prepassCanEncode({
+        ...ctx,
+        targets: { views: { normalRoughness: view } },
+      } as unknown as HifiFrameContext),
+    ).toBe(false);
+    expect(prepassCanEncode({ ...ctx, targets: undefined } as unknown as HifiFrameContext)).toBe(
+      false,
+    );
   });
 });

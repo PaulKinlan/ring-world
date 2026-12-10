@@ -43,7 +43,7 @@ export const EXPLORE_MODES_CSS = `
   position: fixed;
   top: 60px;
   right: 12px;
-  z-index: 41;
+  z-index: var(--aw-z-hud-pill, 15);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -53,6 +53,11 @@ export const EXPLORE_MODES_CSS = `
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
+}
+.${WRAP_CLASS}[data-open="true"],
+.${WRAP_CLASS}:has([data-open="true"]),
+.${WRAP_CLASS}:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 /* Yield cleanly below the live bare-/ .aw-top-right stack (Share, Help, Options, Tool Dock) + co-mounted overlays. */
 :where(body:has(.aw-p-help:not([hidden]))) .${WRAP_CLASS},

@@ -7,6 +7,7 @@ import { A11Y_SETTINGS_CHANGE_EVENT, A11Y_SETTINGS_STORAGE_KEY } from '@arcward/
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import optionsDrawerFlag from '../flags/options-drawer.ts';
+import { PERF_HUD_CHANGE_EVENT } from '../perf-profiler/toggle.ts';
 import { allFlags, type FeatureFlag } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import {
@@ -1187,5 +1188,62 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       `[options-drawer/web] filter+count normalised=${perCallMs.toFixed(5)} ms/call (raw=${(m.ms / ITERS).toFixed(5)} ms, factor=${m.runnerFactor.toFixed(2)}, budget=0.10 ms)`,
     );
     expect(perCallMs).toBeLessThan(0.1 * 10);
+  });
+
+  it('shares arcward.options.v1 with the ⚙ Options panel and clears its FPS override when the counter is hidden elsewhere (#4741)', () => {
+    const env = createFakeDom();
+    // ⚙ Options panel keys already in the shared object must survive a Drawer save.
+    env.storage.setItem(
+      OPTIONS_STORAGE_KEY,
+      '{"quality":"low","uiScale":1.5,"showPerfHud":true,"__proto__":{"x":1}}',
+    );
+    const app = {
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      flags: [],
+      onRingChange: () => () => undefined,
+    } as unknown as App;
+    const perfStops: string[] = [];
+    const ctrl = attachOptionsDrawer(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      storage: env.storage,
+      availableFlags: [
+        {
+          name: 'perf-profiler',
+          task: 'perf-profiler',
+          turnsOn: 'fps',
+          apply: () => () => perfStops.push('perf-profiler'),
+        },
+      ],
+    });
+    expect(ctrl.toggleOption('perf-profiler', true)).toBe(true);
+    const raw = JSON.parse(env.storage.getItem(OPTIONS_STORAGE_KEY) ?? '{}');
+    expect(raw).toMatchObject({ quality: 'low', uiScale: 1.5, showPerfHud: true, version: 1 });
+    expect(raw.flagOverrides['perf-profiler']).toBe(true);
+
+    const fire = (detail: unknown) => {
+      for (const fn of env.docListeners.get(PERF_HUD_CHANGE_EVENT) ?? []) {
+        fn({ type: PERF_HUD_CHANGE_EVENT, detail });
+      }
+    };
+    // Its own flag stop and "on" events are ignored (no feedback loop).
+    fire({ active: false, source: 'flag', flag: 'perf-profiler' });
+    fire({ active: true, source: 'option', flag: 'perf-profiler' });
+    expect(loadOptionsPreferences(env.storage).flagOverrides['perf-profiler']).toBe(true);
+    // Chip Off: Drawer override cleared, live flag stopped, panel keys still intact.
+    fire({ active: false, source: 'option', flag: 'perf-profiler' });
+    expect(loadOptionsPreferences(env.storage).flagOverrides['perf-profiler']).toBe(false);
+    expect(perfStops).toEqual(['perf-profiler']);
+    expect(JSON.parse(env.storage.getItem(OPTIONS_STORAGE_KEY) ?? '{}').uiScale).toBe(1.5);
+
+    ctrl.stop();
+    expect(env.docListeners.get(PERF_HUD_CHANGE_EVENT)?.size ?? 0).toBe(0);
+
+    // setItem-only storage still saves (no merge source).
+    const writes: string[] = [];
+    expect(
+      saveOptionsPreferences(DEFAULT_OPTIONS_PREFERENCES, { setItem: (_k, v) => writes.push(v) }),
+    ).toBe(true);
+    expect(JSON.parse(writes[0] ?? '{}')).toEqual(DEFAULT_OPTIONS_PREFERENCES);
   });
 });
