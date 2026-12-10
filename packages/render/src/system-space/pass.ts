@@ -89,6 +89,8 @@ export class SystemSpacePass implements RenderPass {
     lastCoalesced: false,
     lastBindGroupRebuilds: 0,
     lastHabitatMode: null,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -115,6 +117,13 @@ export class SystemSpacePass implements RenderPass {
   #snapshot: SystemSpaceSnapshot | null = null;
   #reducedMotion = false;
   readonly #uniformData = new Float32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+  readonly #uniformDataU32 = new Uint32Array(
+    this.#uniformData.buffer,
+    this.#uniformData.byteOffset,
+    SYSTEM_SPACE_UNIFORM_FLOATS,
+  );
+  readonly #lastUploadedUniforms = new Uint32Array(SYSTEM_SPACE_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #frustumNormals = new Float32Array(12);
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -148,12 +157,6 @@ export class SystemSpacePass implements RenderPass {
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = Boolean(device.features?.has('shader-f16'));
-      const mod = device.createShaderModule({
-        label: 'system-space',
-        code: useF16 ? SYSTEM_SPACE_SHADER_F16_WGSL : SYSTEM_SPACE_SHADER_WGSL,
-      });
-
       const layout = device.createBindGroupLayout({
         label: 'system-space',
         entries: [
@@ -171,39 +174,71 @@ export class SystemSpacePass implements RenderPass {
 
       const initIsOneill = resolveSystemSpaceHabitatMode(ring) !== 'open-ring';
       const baseConstants = initIsOneill ? { SS_IS_ONEILL: 1, SS_HAS_SHADOWS: 0 } : undefined;
-      const colorDesc: GPURenderPipelineDescriptor = {
-        label: 'system-space-color',
-        layout: pipelineLayout,
-        vertex: { module: mod, entryPoint: 'vs' },
-        fragment: {
-          module: mod,
-          entryPoint: 'fs',
-          ...(baseConstants ? { constants: baseConstants } : {}),
-          targets: SYSTEM_SPACE_TARGETS_BLEND,
-        },
-        primitive: { topology: 'triangle-list' },
-      };
-      const depthDesc: GPURenderPipelineDescriptor = {
-        label: 'system-space-depth',
-        layout: pipelineLayout,
-        vertex: { module: mod, entryPoint: 'vs' },
-        fragment: {
-          module: mod,
-          entryPoint: 'fs',
-          ...(baseConstants ? { constants: baseConstants } : {}),
-          targets: SYSTEM_SPACE_TARGETS_BLEND,
-        },
-        depthStencil: SYSTEM_SPACE_DEPTH_STENCIL,
-        primitive: { topology: 'triangle-list' },
+
+      const compileBase = async (
+        useF16: boolean,
+      ): Promise<{
+        mod: GPUShaderModule;
+        pipelineColorOnly: GPURenderPipeline;
+        pipelineWithDepth: GPURenderPipeline;
+      }> => {
+        const mod = device.createShaderModule({
+          label: 'system-space',
+          code: useF16 ? SYSTEM_SPACE_SHADER_F16_WGSL : SYSTEM_SPACE_SHADER_WGSL,
+        });
+        const colorDesc: GPURenderPipelineDescriptor = {
+          label: 'system-space-color',
+          layout: pipelineLayout,
+          vertex: { module: mod, entryPoint: 'vs' },
+          fragment: {
+            module: mod,
+            entryPoint: 'fs',
+            ...(baseConstants ? { constants: baseConstants } : {}),
+            targets: SYSTEM_SPACE_TARGETS_BLEND,
+          },
+          primitive: { topology: 'triangle-list' },
+        };
+        const depthDesc: GPURenderPipelineDescriptor = {
+          label: 'system-space-depth',
+          layout: pipelineLayout,
+          vertex: { module: mod, entryPoint: 'vs' },
+          fragment: {
+            module: mod,
+            entryPoint: 'fs',
+            ...(baseConstants ? { constants: baseConstants } : {}),
+            targets: SYSTEM_SPACE_TARGETS_BLEND,
+          },
+          depthStencil: SYSTEM_SPACE_DEPTH_STENCIL,
+          primitive: { topology: 'triangle-list' },
+        };
+        const [pipelineColorOnly, pipelineWithDepth] =
+          typeof device.createRenderPipelineAsync === 'function'
+            ? await Promise.all([
+                device.createRenderPipelineAsync(colorDesc),
+                device.createRenderPipelineAsync(depthDesc),
+              ])
+            : [device.createRenderPipeline(colorDesc), device.createRenderPipeline(depthDesc)];
+        return { mod, pipelineColorOnly, pipelineWithDepth };
       };
 
-      const [pipelineColorOnly, pipelineWithDepth] =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await Promise.all([
-              device.createRenderPipelineAsync(colorDesc),
-              device.createRenderPipelineAsync(depthDesc),
-            ])
-          : [device.createRenderPipeline(colorDesc), device.createRenderPipeline(depthDesc)];
+      const wantF16 = Boolean(device.features?.has('shader-f16'));
+      let usedF16 = wantF16;
+      let compiled: {
+        mod: GPUShaderModule;
+        pipelineColorOnly: GPURenderPipeline;
+        pipelineWithDepth: GPURenderPipeline;
+      };
+      if (wantF16) {
+        try {
+          compiled = await compileBase(true);
+        } catch {
+          if (this.#initToken !== token || this.#destroyed) return;
+          usedF16 = false;
+          compiled = await compileBase(false);
+        }
+      } else {
+        compiled = await compileBase(false);
+      }
 
       if (this.#initToken !== token || this.#destroyed) {
         return;
@@ -221,16 +256,24 @@ export class SystemSpacePass implements RenderPass {
         entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
       });
 
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(uniformBuffer);
+        return;
+      }
+
       this.#device = device;
-      this.#usingF16 = useF16;
-      this.#shaderModule = mod;
+      this.#usingF16 = usedF16;
+      this.stats.lastUsedF16 = usedF16;
+      this.stats.lastUploadedBytes = 0;
+      this.#hasUploadedUniforms = false;
+      this.#shaderModule = compiled.mod;
       this.#pipelineLayout = pipelineLayout;
-      this.#pipelineColorOnly = pipelineColorOnly;
-      this.#pipelineWithDepth = pipelineWithDepth;
+      this.#pipelineColorOnly = compiled.pipelineColorOnly;
+      this.#pipelineWithDepth = compiled.pipelineWithDepth;
       this.#baseIsOneill = initIsOneill;
       const oneillBit = initIsOneill ? 64 : 0;
-      this.#specPipes[oneillBit | SPEC_KEY_COLOR_BASE] = pipelineColorOnly;
-      this.#specPipes[oneillBit | SPEC_KEY_DEPTH_BASE] = pipelineWithDepth;
+      this.#specPipes[oneillBit | SPEC_KEY_COLOR_BASE] = compiled.pipelineColorOnly;
+      this.#specPipes[oneillBit | SPEC_KEY_DEPTH_BASE] = compiled.pipelineWithDepth;
       this.#uniformBuffer = uniformBuffer;
       this.#bindGroup = bindGroup;
       this.stats.lastBindGroupRebuilds++;
@@ -256,6 +299,8 @@ export class SystemSpacePass implements RenderPass {
     this.stats.lastActive = false;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastUsedF16 = this.#usingF16;
 
     if (
       this.#destroyed ||
@@ -303,13 +348,27 @@ export class SystemSpacePass implements RenderPass {
     }
     this.stats.lastHabitatMode = resolveSystemSpaceHabitatMode(this.#ring);
 
-    this.#device.queue.writeBuffer(
-      this.#uniformBuffer,
-      0,
-      this.#uniformData.buffer,
-      this.#uniformData.byteOffset,
-      SYSTEM_SPACE_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < SYSTEM_SPACE_UNIFORM_FLOATS; i++) {
+        if (this.#uniformDataU32[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      this.#device.queue.writeBuffer(
+        this.#uniformBuffer,
+        0,
+        this.#uniformData.buffer,
+        this.#uniformData.byteOffset,
+        SYSTEM_SPACE_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniforms.set(this.#uniformDataU32);
+      this.#hasUploadedUniforms = true;
+      this.stats.lastUploadedBytes = SYSTEM_SPACE_UNIFORM_BYTES;
+    }
 
     const hasDepth = Boolean(shared?.hasDepth);
     const d = this.#uniformData;
@@ -673,6 +732,9 @@ export class SystemSpacePass implements RenderPass {
     this.#initToken++;
     this.#destroyed = true;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     safeDestroy(this.#uniformBuffer);
     this.#uniformBuffer = null;

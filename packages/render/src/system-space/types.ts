@@ -63,4 +63,6 @@ export interface SystemSpacePassStats {
   lastCoalesced: boolean;
   lastBindGroupRebuilds: number;
   lastHabitatMode: SystemSpaceHabitatMode | null;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
