@@ -18,6 +18,7 @@ function safeObsError(err: unknown, source: string): void {
 const flag: FeatureFlag = {
   name: SOUND_MIXER_FLAG,
   task: 'feat-web-sound-mixer',
+  defaultEnabled: true,
   turnsOn:
     'Interactive live soundscape & acoustic mixer with per-bus sliders, mono fold-down, 1-click mute & acoustic environment badge (Alt+Shift+4)',
   apply(app) {
