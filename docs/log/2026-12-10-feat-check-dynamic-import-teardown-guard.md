@@ -61,4 +61,5 @@ The 12 with no wait at all: `contextual-hud`, `controls-guide`, `eclipse-watch`,
   - Full suite: `11/11` files, `85/85` tests.
   - `tsc` clean; `biome` clean.
 - `node --experimental-strip-types tools/check/src/cli.ts`: `17/17` repo checks pass (incl. `test-hygiene`).
-- `pnpm check --browser=none --no-shared-browser` on the committed SHA: see the PR comment and the board post.
+- `pnpm check --browser=none --no-shared-browser` on `d297db109` (latest `origin/main` merged in): **`pnpm check passed on d297db109 in 14 s`**: `17/17` repo checks; `@arcward/tool-check:test:node` `11/11` / `85/85`; `@arcward/web:test:node` `268/268` / `1,527/1,527`; build passes.
+  - The first run on the same SHA failed `1` of `1,527` `@arcward/web` Node tests while other agents' checks were loading the host. I had filtered that run's output, so I can't name the test. A standalone `vitest --project node` re-run (`268/268`, `1,527/1,527`) and the `pnpm check` re-run above both passed with no code changes. The `52` files this change touches all passed on their own as well (`52/52`, `241/241`). If it recurs and turns out to be a teardown error, Gate 3 is the mechanism meant to catch it at check time.
