@@ -26,4 +26,14 @@ Replaced remaining `#8544` external IP terms (`Kzin`, `Kzinti`, `kzin-wing`, `La
 - `pnpm --filter @arcward/render exec vitest run --project node src/{rim-spires,shadow-squares,sky-riders,starship-docks}/pass.test.ts`: **PASS (`4/4` files, `24/24` tests)**
 - `node --experimental-strip-types tools/check/src/cli.ts`: **all `17` repo checks PASS**
 - `pnpm --filter @arcward/web build`: **PASS (`built in 1.40s`)**
-- Final `[gpu-lock]` `pnpm check`: pending `[gpu-lock]` turn.
+- Final `[gpu-lock]` `pnpm check` after merging `origin/main` (incl. `#4635`, `#4628`, `#4639`, `#4632`, `#4634`, `#4631`, `#4613`):
+  - `repo checks`: **`17/17` PASS** (`2.3 s`)
+  - `typecheck, lint, Node tests, and build (affected)` (`10/10` in `13.9 s`):
+    - `@arcward/ui`: `lint` (`251` files), `typecheck`, `test:node` **`62/62` files `299/299` tests PASS**
+    - `@arcward/web`: `lint` (`892` files), `typecheck`, `build` (`3.42 s`), `test:node` **`248/248` files `1436/1436` tests PASS**
+    - `@arcward/render`: `lint` (`1134` files), `typecheck`, `test:node` **`292/292` files `2024/2024` tests PASS**
+  - `browser tests (@arcward/render, @arcward/ui, @arcward/web)` (`3/3` in `54.8 s`):
+    - `@arcward/ui:test:browser`: **`50/50` files, `271/271` tests PASS**
+    - `@arcward/render:test:browser`: **`177 passed | 1 skipped (178)` files, `524 passed | 1 skipped (525)` tests PASS** (`1` pre-existing skip in `screenshots.browser.test.ts`)
+    - `@arcward/web:test:browser`: `chromium-isolated` **`90/90` files `238/238` tests** + `chromium` (`vitest.copy.config.ts`) **`22 passed | 1 skipped (23)` files `71 passed | 2 skipped (73)` tests PASS**
+  - **`pnpm check passed on 72056b156 in 72 s`** (and cached `pnpm check` re-verified on final log commit HEAD)
