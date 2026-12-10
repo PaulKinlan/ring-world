@@ -3,6 +3,7 @@ import type { Condition, LightScheme, RingSpec } from '@arcward/core';
 import type { ViewMode } from '../core/types.ts';
 import {
   CRASH_REPLAY_FORMAT_VERSION,
+  CRASH_REPLAY_MAX_DECODE_CHARS,
   CRASH_REPLAY_MAX_ENCODED_BYTES,
   type CrashReplayAnchor,
   type CrashReplayTick,
@@ -247,6 +248,9 @@ class ByteReader {
 
   str(): string {
     const len = this.varUint();
+    if (len > 4_096) {
+      throw new RangeError(`crash replay string length ${len} exceeds 4096-byte limit`);
+    }
     this.#ensure(len);
     const slice = this.#buf.subarray(this.#off, this.#off + len);
     this.#off += len;
@@ -284,6 +288,11 @@ function encodeBase64Url(bytes: Uint8Array): string {
 function decodeBase64Url(str: string): Uint8Array {
   if (typeof str !== 'string' || str.length === 0) {
     throw new Error('empty crash replay string');
+  }
+  if (str.length > CRASH_REPLAY_MAX_DECODE_CHARS) {
+    throw new RangeError(
+      `crash replay payload (${str.length} chars) exceeds decode limit (${CRASH_REPLAY_MAX_DECODE_CHARS})`,
+    );
   }
   const rem = str.length & 3;
   if (rem === 1) throw new Error('invalid base64url length in crash replay');
@@ -836,7 +845,17 @@ function decodeTickStream(r: ByteReader, initialButtons: number): CrashReplayTic
 
 /** Pure TypeScript reference implementation of `encodeCrashReplay` (also `workerd` fallback). */
 export function encodeCrashReplayTs(trace: CrashReplayTrace): string {
-  if (!trace || typeof trace !== 'object' || !trace.anchor || !trace.anchor.spec) {
+  if (
+    !trace ||
+    typeof trace !== 'object' ||
+    Array.isArray(trace) ||
+    !trace.anchor ||
+    typeof trace.anchor !== 'object' ||
+    Array.isArray(trace.anchor) ||
+    !trace.anchor.spec ||
+    typeof trace.anchor.spec !== 'object' ||
+    Array.isArray(trace.anchor.spec)
+  ) {
     throw new TypeError('encodeCrashReplay requires a valid CrashReplayTrace with anchor.spec');
   }
   const ticks = Array.isArray(trace.ticks) ? trace.ticks : [];
@@ -886,7 +905,17 @@ export function encodeCrashReplayTs(trace: CrashReplayTrace): string {
  * Uses the synchronous zero-import WASM kernel when available and falls back cleanly to pure TS.
  */
 export function encodeCrashReplay(trace: CrashReplayTrace): string {
-  if (!trace || typeof trace !== 'object' || !trace.anchor || !trace.anchor.spec) {
+  if (
+    !trace ||
+    typeof trace !== 'object' ||
+    Array.isArray(trace) ||
+    !trace.anchor ||
+    typeof trace.anchor !== 'object' ||
+    Array.isArray(trace.anchor) ||
+    !trace.anchor.spec ||
+    typeof trace.anchor.spec !== 'object' ||
+    Array.isArray(trace.anchor.spec)
+  ) {
     throw new TypeError('encodeCrashReplay requires a valid CrashReplayTrace with anchor.spec');
   }
   const ticks = Array.isArray(trace.ticks) ? trace.ticks : [];
