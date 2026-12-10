@@ -113,14 +113,24 @@ describe('headers on every response', () => {
     expect(manifest.status).toBe(200);
     expect(manifest.headers.get('content-type')).toMatch(/^application\/json/);
     expect(manifest.headers.get('cache-control')).toContain('max-age=300');
-    for (const h of REQUIRED) expect(manifest.headers.get(h), h).toBeTruthy();
+    expect(manifest.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+    expect(manifest.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(manifest.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(manifest.headers.get('vary')).toBeNull();
+    expect(manifest.headers.get('cross-origin-opener-policy')).toBeNull();
+    expect(manifest.headers.get('reporting-endpoints')).toBeNull();
+    expect(manifest.headers.get('document-policy')).toBeNull();
     expect(await manifest.json()).toEqual({ version: 1 });
 
     const ktx = await w.fetch('/assets/surfaces/1k/bc/rock-layered.normal.ktx2');
     expect(ktx.status).toBe(200);
     expect(ktx.headers.get('content-type')).toBe('image/ktx2');
     expect(ktx.headers.get('cache-control')).toContain('immutable');
-    for (const h of REQUIRED) expect(ktx.headers.get(h), h).toBeTruthy();
+    expect(ktx.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+    expect(ktx.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(ktx.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(ktx.headers.get('vary')).toBeNull();
+    expect(ktx.headers.get('cross-origin-opener-policy')).toBeNull();
     expect(Array.from(new Uint8Array(await ktx.arrayBuffer()).slice(0, 4))).toEqual([
       0xab, 0x4b, 0x54, 0x58,
     ]);
@@ -143,14 +153,22 @@ describe('headers on every response', () => {
     expect(manifest.status).toBe(200);
     expect(manifest.headers.get('content-type')).toMatch(/^application\/json/);
     expect(manifest.headers.get('cache-control')).toContain('max-age=300');
-    for (const h of REQUIRED) expect(manifest.headers.get(h), h).toBeTruthy();
+    expect(manifest.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+    expect(manifest.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(manifest.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(manifest.headers.get('vary')).toBeNull();
+    expect(manifest.headers.get('cross-origin-opener-policy')).toBeNull();
     expect(await manifest.json()).toEqual({ version: 1, models: [] });
 
     const glb = await w.fetch('/assets/models/ruins/plinth-1.deadbeef.glb');
     expect(glb.status).toBe(200);
     expect(glb.headers.get('content-type')).toBe('model/gltf-binary');
     expect(glb.headers.get('cache-control')).toContain('immutable');
-    for (const h of REQUIRED) expect(glb.headers.get(h), h).toBeTruthy();
+    expect(glb.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+    expect(glb.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(glb.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(glb.headers.get('vary')).toBeNull();
+    expect(glb.headers.get('cross-origin-opener-policy')).toBeNull();
     expect(Array.from(new Uint8Array(await glb.arrayBuffer()).slice(0, 4))).toEqual([
       0x67, 0x6c, 0x54, 0x46,
     ]);
@@ -168,6 +186,61 @@ describe('headers on every response', () => {
     expect(postRes.status).toBe(405);
     expect(postRes.headers.get('allow')).toBe('GET, HEAD');
     await postRes.arrayBuffer();
+  });
+
+  it('serves hashed Vite assets as immutable without Vary: Cookie, /sw.js as no-cache, and HTML as no-cache', async () => {
+    for (const path of ['/assets/main-Ab12Cd34.js', '/assets/style-Ef56_Gh8.css']) {
+      const res = await w.fetch(path, { headers: { Cookie: 'arcward_telemetry=off' } });
+      await res.arrayBuffer();
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get('cache-control'), path).toBe('public, max-age=31536000, immutable');
+      expect(res.headers.get('cross-origin-embedder-policy'), path).toBe('require-corp');
+      expect(res.headers.get('cross-origin-resource-policy'), path).toBe('same-origin');
+      expect(res.headers.get('x-content-type-options'), path).toBe('nosniff');
+      expect(res.headers.get('vary'), path).toBeNull();
+      expect(res.headers.get('cross-origin-opener-policy'), path).toBeNull();
+      expect(res.headers.get('reporting-endpoints'), path).toBeNull();
+      expect(res.headers.get('document-policy'), path).toBeNull();
+    }
+
+    // Missing hashed Vite chunk must 404 JSON instead of serving SPA index.html.
+    const missingChunk = await w.fetch('/assets/missing-12345678.js');
+    expect(missingChunk.status).toBe(404);
+    expect(missingChunk.headers.get('content-type')).toMatch(/^application\/json/);
+    await missingChunk.arrayBuffer();
+
+    const sw = await w.fetch('/sw.js');
+    await sw.arrayBuffer();
+    expect(sw.status).toBe(200);
+    expect(sw.headers.get('cache-control')).toBe('no-cache');
+    expect(sw.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+    expect(sw.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(sw.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(sw.headers.get('vary')).toBeNull();
+    expect(sw.headers.get('cross-origin-opener-policy')).toBeNull();
+
+    const swPost = await w.fetch('/sw.js', { method: 'POST' });
+    expect(swPost.status).toBe(405);
+    await swPost.arrayBuffer();
+
+    for (const staticPath of ['/icon.svg', '/manifest.webmanifest']) {
+      const res = await w.fetch(staticPath);
+      await res.arrayBuffer();
+      expect(res.status, staticPath).toBe(200);
+      expect(res.headers.get('cross-origin-embedder-policy'), staticPath).toBe('require-corp');
+      expect(res.headers.get('cross-origin-resource-policy'), staticPath).toBe('same-origin');
+      expect(res.headers.get('x-content-type-options'), staticPath).toBe('nosniff');
+      expect(res.headers.get('vary'), staticPath).toBeNull();
+    }
+
+    for (const docPath of ['/', '/r/amber-hollow', '/w/kestrel']) {
+      const res = await w.fetch(docPath);
+      await res.arrayBuffer();
+      expect(res.status, docPath).toBe(200);
+      expect(res.headers.get('cache-control'), docPath).toBe('no-cache');
+      expect(res.headers.get('vary'), docPath).toContain('Cookie');
+      for (const h of REQUIRED) expect(res.headers.get(h), `${docPath} ${h}`).toBeTruthy();
+    }
   });
 
   it('leaves out reporting headers for the opt-out cookie and for GPC', async () => {
