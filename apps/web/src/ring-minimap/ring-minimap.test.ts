@@ -12,6 +12,7 @@ import {
   buildArcPathD,
   buildHeadingConePathD,
   buildMinimapShareUrl,
+  buildSectorWedgePathD,
   classifyDayZone,
   computeCylinderStripSegments,
   computeMinimapSnapshot,
@@ -29,6 +30,20 @@ import {
   shouldHandleRingMinimapEscape,
   shouldIgnoreRingMinimapHotkey,
 } from './diagram.ts';
+import {
+  formatMinimapPinsSummary,
+  MAX_MINIMAP_TACTICAL_PINS,
+  MINIMAP_BEACON_EVENT,
+  MINIMAP_FAUNA_CALL_EVENT,
+  MINIMAP_FAUNA_CALL_TTL_MS,
+  MINIMAP_SHELTER_EVENT,
+  MINIMAP_TACTICAL_EVENTS,
+  MINIMAP_TRANSIT_RELAY_EVENT,
+  parseMinimapTacticalEvent,
+  projectTacticalPinToSvg,
+  pruneExpiredMinimapPins,
+  upsertMinimapTacticalPin,
+} from './pins.ts';
 
 function makeRingSpec(over: Partial<RingSpec> = {}): RingSpec {
   const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
@@ -85,6 +100,7 @@ function makeFakeApp(initialSpec: RingSpec) {
 
 function makeStubDom() {
   const winListeners = new Map<string, Map<(ev: unknown) => void, boolean>>();
+  const docListeners = new Map<string, Map<(ev: unknown) => void, boolean>>();
   const createdNodes: Array<{
     tag: string;
     id: string;
@@ -101,6 +117,7 @@ function makeStubDom() {
   let hasOpenDialog = false;
   let hasAriaModal = false;
   let hasHtmlClean = false;
+  let hasBodyClean = false;
   let hasUiClean = false;
   let removedRoot = false;
 
@@ -162,9 +179,13 @@ function makeStubDom() {
     return node;
   };
 
+  const bodyEl = Object.assign(makeEl('body'), {
+    classList: { contains: (cls: string) => cls === 'aw-clean' && hasBodyClean },
+  });
+
   const doc = {
     head: makeEl('head'),
-    body: makeEl('body'),
+    body: bodyEl,
     documentElement: {
       classList: { contains: (cls: string) => cls === 'aw-clean' && hasHtmlClean },
     },
@@ -178,21 +199,53 @@ function makeStubDom() {
     getElementById: (id: string) => createdNodes.find((n) => n.id === id) ?? null,
     createElement: (tag: string) => makeEl(tag),
     createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    addEventListener(
+      type: string,
+      fn: (ev: unknown) => void,
+      opts?: boolean | { capture?: boolean },
+    ) {
+      const cap = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      let map = docListeners.get(type);
+      if (!map) {
+        map = new Map();
+        docListeners.set(type, map);
+      }
+      map.set(fn, cap);
+    },
+    removeEventListener(
+      type: string,
+      fn: (ev: unknown) => void,
+      opts?: boolean | { capture?: boolean },
+    ) {
+      const cap = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const map = docListeners.get(type);
+      if (map && map.get(fn) === cap) map.delete(fn);
+    },
     dispatchEvent: (_ev: unknown) => true,
   };
 
   const win = {
-    addEventListener(type: string, fn: (ev: unknown) => void, capture?: boolean) {
+    addEventListener(
+      type: string,
+      fn: (ev: unknown) => void,
+      opts?: boolean | { capture?: boolean },
+    ) {
+      const cap = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
       let map = winListeners.get(type);
       if (!map) {
         map = new Map();
         winListeners.set(type, map);
       }
-      map.set(fn, Boolean(capture));
+      map.set(fn, cap);
     },
-    removeEventListener(type: string, fn: (ev: unknown) => void, capture?: boolean) {
+    removeEventListener(
+      type: string,
+      fn: (ev: unknown) => void,
+      opts?: boolean | { capture?: boolean },
+    ) {
+      const cap = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
       const map = winListeners.get(type);
-      if (map && map.get(fn) === Boolean(capture)) map.delete(fn);
+      if (map && map.get(fn) === cap) map.delete(fn);
     },
     dispatchKey(over: Partial<KeyboardEvent>) {
       const ev = {
@@ -221,6 +274,20 @@ function makeStubDom() {
     win,
     createdNodes,
     winListeners,
+    docListeners,
+    dispatchDocEvent(type: string, detail: unknown, bubbleToWin = false) {
+      const ev = { type, detail };
+      for (const fn of docListeners.get(type)?.keys() ?? []) fn(ev);
+      if (bubbleToWin) {
+        for (const fn of winListeners.get(type)?.keys() ?? []) fn(ev);
+      }
+      return ev;
+    },
+    dispatchWinEvent(type: string, detail: unknown) {
+      const ev = { type, detail };
+      for (const fn of winListeners.get(type)?.keys() ?? []) fn(ev);
+      return ev;
+    },
     setHasOpenDialog(v: boolean) {
       hasOpenDialog = v;
     },
@@ -229,6 +296,9 @@ function makeStubDom() {
     },
     setHasHtmlClean(v: boolean) {
       hasHtmlClean = v;
+    },
+    setHasBodyClean(v: boolean) {
+      hasBodyClean = v;
     },
     setHasUiClean(v: boolean) {
       hasUiClean = v;
@@ -916,5 +986,220 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     expect(copied[0]).toContain('gen=salt-flats-v1');
     expect(copied[0]).toContain('s=500');
     ctrl.stop();
+  });
+
+  it('v4: renders Option B Land/Glass radial sector shading, parses & projects M3/M4/M5 tactical pins with 15s fauna TTL, doc->win dedup, ring-swap reset & forced-colors/Clean View parity', () => {
+    // Radial sector wedge path helper emits clean SVG wedge from center with zero NaN.
+    const wedge = buildSectorWedgePathD(80, 80, 56, 0, Math.PI / 3);
+    expect(wedge).toMatch(/^M 80\.00 80\.00 L .+ A 56\.00 56\.00 0 0 1 .+ Z$/);
+
+    // Pure tactical pin parser & radial O'Neill projection checks.
+    const optBSpec = makeRingSpec({
+      ends: 'caps',
+      bands: 3,
+      generator: 'oneill-banded-v1',
+      radiusM: 3200,
+      circumferenceM: 20_480,
+      widthM: 32_000,
+    });
+    const fallbackPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+    const axisProj = projectTacticalPinToSvg(optBSpec, { ts0: 0, s: 5120, u: 0, h: 3200 });
+    expect(axisProj.svgX).toBeCloseTo(80, 2);
+    expect(axisProj.svgY).toBeCloseTo(80, 2);
+
+    const shelterPin = parseMinimapTacticalEvent(
+      MINIMAP_SHELTER_EVENT,
+      {
+        shelterId: 'camp-1',
+        enclosureFactor: 0.85,
+        hearthActive: true,
+        pos: { ts0: 0, s: 5120, u: 0, h: 0 },
+      },
+      optBSpec,
+      fallbackPos,
+      1000,
+    );
+    expect(shelterPin?.kind).toBe('shelter');
+    expect(shelterPin?.label).toBe('Shelter (85% · Hearth)');
+    expect(shelterPin?.expiresAtMs).toBeNull();
+    expect(shelterPin?.svgX).toBeCloseTo(136, 1);
+
+    const beaconPin = parseMinimapTacticalEvent(
+      MINIMAP_BEACON_EVENT,
+      { beaconId: 'b-7', label: 'Ridge Beacon', worldPos: { ts0: 0, s: 10240, u: 120, h: 1600 } },
+      optBSpec,
+      fallbackPos,
+      1000,
+    );
+    expect(beaconPin?.kind).toBe('beacon');
+    expect(beaconPin?.expiresAtMs).toBeNull();
+    expect(beaconPin?.svgX).toBeCloseTo(80, 1);
+    expect(beaconPin?.svgY).toBeCloseTo(108, 1);
+
+    const faunaPin = parseMinimapTacticalEvent(
+      MINIMAP_FAUNA_CALL_EVENT,
+      { speciesId: 'sky-heron', callKind: 'chorus', pos: { ts0: 0, s: 15360, u: 0, h: 0 } },
+      optBSpec,
+      fallbackPos,
+      2000,
+    );
+    expect(faunaPin?.kind).toBe('fauna');
+    expect(faunaPin?.label).toBe('Sky Heron (chorus)');
+    expect(faunaPin?.expiresAtMs).toBe(2000 + MINIMAP_FAUNA_CALL_TTL_MS);
+
+    const relayPin = parseMinimapTacticalEvent(
+      MINIMAP_TRANSIT_RELAY_EVENT,
+      { stationId: 'rim-north', stage: 'repaired', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
+      optBSpec,
+      fallbackPos,
+      2500,
+    );
+    expect(relayPin?.kind).toBe('transit');
+    expect(relayPin?.label).toBe('Rim North (repaired)');
+    expect(relayPin?.expiresAtMs).toBeNull();
+
+    // Malformed payloads are rejected cleanly without throwing.
+    expect(
+      parseMinimapTacticalEvent(MINIMAP_SHELTER_EVENT, null, optBSpec, fallbackPos, 1000),
+    ).toBeNull();
+    expect(
+      parseMinimapTacticalEvent(MINIMAP_FAUNA_CALL_EVENT, {}, optBSpec, fallbackPos, 1000),
+    ).toBeNull();
+    expect(
+      parseMinimapTacticalEvent(MINIMAP_TRANSIT_RELAY_EVENT, {}, optBSpec, fallbackPos, 1000),
+    ).toBeNull();
+    expect(
+      parseMinimapTacticalEvent('arcward:unknown', { id: 'x' }, optBSpec, fallbackPos, 1000),
+    ).toBeNull();
+
+    // TTL pruning & pin capacity cap.
+    expect(shelterPin && faunaPin).toBeTruthy();
+    if (shelterPin && faunaPin) {
+      expect(
+        pruneExpiredMinimapPins([shelterPin, faunaPin], 2000 + MINIMAP_FAUNA_CALL_TTL_MS - 1),
+      ).toHaveLength(2);
+      const afterExpiry = pruneExpiredMinimapPins(
+        [shelterPin, faunaPin],
+        2000 + MINIMAP_FAUNA_CALL_TTL_MS,
+      );
+      expect(afterExpiry.map((p) => p.kind)).toEqual(['shelter']);
+      expect(formatMinimapPinsSummary([shelterPin, faunaPin])).toBe('Pins: Shelter 1 · Fauna 1');
+    }
+    let capped: ReturnType<typeof upsertMinimapTacticalPin> = [];
+    for (let i = 0; i < MAX_MINIMAP_TACTICAL_PINS + 5; i += 1) {
+      const pin = parseMinimapTacticalEvent(
+        MINIMAP_BEACON_EVENT,
+        { beaconId: `b-${i}`, pos: { ts0: 0, s: i * 100, u: 0, h: 0 } },
+        optBSpec,
+        fallbackPos,
+        1000 + i,
+      );
+      if (pin) capped = upsertMinimapTacticalPin(capped, pin, 1000 + i);
+    }
+    expect(capped).toHaveLength(MAX_MINIMAP_TACTICAL_PINS);
+
+    // Live controller integration: Option B strip shading, doc->win bubbling dedup, 15s fauna TTL,
+    // onRingChange reset, Clean View body.aw-clean & forced-colors CSS parity, full stop() detach.
+    let nowMs = 10_000;
+    const openSpec = makeRingSpec({ ends: 'rim' });
+    const fake = makeFakeApp(openSpec);
+    const dom = makeStubDom();
+    const ctrl = attachRingMinimap(fake.app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      refreshMs: 60_000,
+      nowMs: () => nowMs,
+    });
+
+    const shadingLayer = dom.createdNodes.find((n) => n.attrs['data-layer'] === 'strip-shading');
+    const pinsLayer = dom.createdNodes.find((n) => n.attrs['data-layer'] === 'tactical-pins');
+    const pinsSummary = dom.createdNodes.find((n) => n.dataset.minimapPinsSummary === 'true');
+    expect(shadingLayer?.attrs.display).toBe('none');
+    expect(pinsSummary?.hidden).toBe(true);
+
+    // Switch to Option B (`bands: 3` & `bands: 6`) -> 3 land + 3 window shaded sectors + 6 spokes.
+    for (const bands of [6, 3]) {
+      fake.switchRing({ ...optBSpec, bands });
+      expect(shadingLayer?.attrs.display).toBeUndefined();
+      const children = (shadingLayer?.children ?? []) as Array<{ attrs: Record<string, string> }>;
+      expect(children.filter((c) => c.attrs['data-strip-sector'] === 'land')).toHaveLength(3);
+      expect(children.filter((c) => c.attrs['data-strip-sector'] === 'window')).toHaveLength(3);
+      expect(children).toHaveLength(6);
+    }
+
+    // Dispatch bubbling doc->win events + win-only event; WeakSet<Event> prevents double-processing.
+    dom.dispatchDocEvent(
+      MINIMAP_SHELTER_EVENT,
+      {
+        shelterId: 'hub',
+        enclosureFactor: 0.9,
+        hearthActive: true,
+        pos: { ts0: 0, s: 1000, u: 0, h: 0 },
+      },
+      true,
+    );
+    dom.dispatchDocEvent(
+      MINIMAP_FAUNA_CALL_EVENT,
+      { speciesId: 'glider-flock', callKind: 'duet', pos: { ts0: 0, s: 5120, u: 0, h: 400 } },
+      true,
+    );
+    dom.dispatchWinEvent(MINIMAP_BEACON_EVENT, {
+      beaconId: 'home-beacon',
+      label: 'Camp Beacon',
+      pos: { ts0: 0, s: 10240, u: 0, h: 0 },
+    });
+    dom.dispatchDocEvent(
+      MINIMAP_TRANSIT_RELAY_EVENT,
+      { stationId: 'spindle-east', stage: 'online', pos: { ts0: 0, s: 15360, u: 0, h: 0 } },
+      false,
+    );
+
+    expect(ctrl.tacticalPins()).toHaveLength(4);
+    expect(pinsLayer?.children).toHaveLength(4);
+    expect(pinsSummary?.hidden).toBe(false);
+    expect(pinsSummary?.textContent).toBe('Pins: Shelter 1 · Beacon 1 · Fauna 1 · Relay 1');
+
+    // Advance clock past 15 s TTL -> fauna pin expires cleanly on refresh, other 3 persist.
+    nowMs += MINIMAP_FAUNA_CALL_TTL_MS;
+    ctrl.refresh();
+    expect(
+      ctrl
+        .tacticalPins()
+        .map((p) => p.kind)
+        .sort(),
+    ).toEqual(['beacon', 'shelter', 'transit']);
+    expect(pinsLayer?.children).toHaveLength(3);
+    expect(pinsSummary?.textContent).toBe('Pins: Shelter 1 · Beacon 1 · Relay 1');
+
+    // Switching rings clears stale pins cleanly and hides summary.
+    fake.switchRing(openSpec);
+    expect(ctrl.tacticalPins()).toHaveLength(0);
+    expect(pinsLayer?.children).toHaveLength(0);
+    expect(pinsSummary?.hidden).toBe(true);
+    expect(shadingLayer?.attrs.display).toBe('none');
+
+    // Clean View `body.aw-clean` guard + CSS rules + forced-colors parity (`:disabled`, `[aria-pressed="true"]:focus-visible`, zero `!important`).
+    dom.setHasBodyClean(true);
+    expect(isRingMinimapCleanViewActive(dom.doc as unknown as Document)).toBe(true);
+    dom.setHasBodyClean(false);
+    const styleNode = dom.createdNodes.find((n) => n.tag === 'style');
+    expect(styleNode?.textContent).toContain('body.aw-clean .aw-rm-root');
+    expect(styleNode?.textContent).toContain('.aw-rm-trigger:disabled');
+    expect(styleNode?.textContent).toContain('.aw-rm-zoom-btn:disabled');
+    expect(styleNode?.textContent).toContain('.aw-rm-copy-btn:disabled');
+    expect(styleNode?.textContent).toContain('GrayText');
+    expect(styleNode?.textContent).toContain('opacity: 1;');
+    expect(styleNode?.textContent).toContain('[aria-pressed="true"]:focus-visible');
+    expect(styleNode?.textContent).toContain('color: inherit;');
+    expect(styleNode?.textContent).not.toContain('!important');
+
+    // Full stop() detaches ALL tactical listeners from BOTH doc and win cleanly.
+    ctrl.stop();
+    for (const evType of MINIMAP_TACTICAL_EVENTS) {
+      expect(dom.docListeners.get(evType)?.size ?? 0).toBe(0);
+      expect(dom.winListeners.get(evType)?.size ?? 0).toBe(0);
+    }
+    expect(ctrl.tacticalPins()).toHaveLength(0);
   });
 });

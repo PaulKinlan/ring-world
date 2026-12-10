@@ -1,4 +1,4 @@
-// Lazy-loaded Live Ringworld Orbital & O'Neill Cross-Section Mini-Map widget (`?flags=ring-minimap`, #3377, v2 #3872, v3 Wave 700).
+// Lazy-loaded Live Ringworld Orbital & O'Neill Cross-Section Mini-Map widget (`?flags=ring-minimap`, #3377, v2 #3872, v3 Wave 700, v4 M3/M4/M5 tactical pins).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -18,6 +18,14 @@ import {
   shouldHandleRingMinimapEscape,
   shouldIgnoreRingMinimapHotkey,
 } from './diagram.ts';
+import {
+  formatMinimapPinsSummary,
+  MINIMAP_TACTICAL_EVENTS,
+  type MinimapTacticalPin,
+  parseMinimapTacticalEvent,
+  pruneExpiredMinimapPins,
+  upsertMinimapTacticalPin,
+} from './pins.ts';
 
 const STYLE_ID = 'aw-ring-minimap-style';
 const CARD_ID = 'aw-ring-minimap-card';
@@ -329,7 +337,21 @@ const RING_MINIMAP_CSS = `
 .aw-rm-copy-status:empty {
   display: none;
 }
+.aw-rm-pins-summary {
+  width: 100%;
+  font-size: 10px;
+  font-weight: 600;
+  text-align: center;
+  color: #bae6fd;
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: rgba(22, 36, 53, 0.88);
+}
+.aw-rm-pins-summary[hidden] {
+  display: none;
+}
 html.aw-clean .aw-rm-root,
+body.aw-clean .aw-rm-root,
 body:has(.aw-ui.aw-clean) .aw-rm-root,
 .aw-clean .aw-rm-root {
   display: none;
@@ -337,11 +359,22 @@ body:has(.aw-ui.aw-clean) .aw-rm-root,
 @media (forced-colors: active) {
   .aw-rm-card,
   .aw-rm-mode-badge,
-  .aw-rm-gen {
+  .aw-rm-gen,
+  .aw-rm-pins-summary {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
+  }
+  .aw-rm-title,
+  .aw-rm-readout,
+  .aw-rm-sub,
+  .aw-rm-habitat-class,
+  .aw-rm-strip-status,
+  .aw-rm-next-window,
+  .aw-rm-alt,
+  .aw-rm-copy-status {
+    color: inherit;
   }
   .aw-rm-trigger,
   .aw-rm-trigger:hover,
@@ -359,8 +392,20 @@ body:has(.aw-ui.aw-clean) .aw-rm-root,
   .aw-rm-copy-btn:hover {
     border-color: Highlight;
   }
+  .aw-rm-trigger:disabled,
+  .aw-rm-trigger:disabled:hover,
+  .aw-rm-zoom-btn:disabled,
+  .aw-rm-zoom-btn:disabled:hover,
+  .aw-rm-copy-btn:disabled,
+  .aw-rm-copy-btn:disabled:hover {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-rm-zoom-btn[aria-pressed="true"],
-  .aw-rm-zoom-btn[aria-pressed="true"]:hover {
+  .aw-rm-zoom-btn[aria-pressed="true"]:hover,
+  .aw-rm-zoom-btn[aria-pressed="true"]:focus-visible {
     forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
@@ -391,6 +436,7 @@ export interface RingMinimapController {
   setOpen(open: boolean): void;
   setZoom(zoom: MinimapZoomScale): void;
   copyPositionLink(): Promise<boolean>;
+  tacticalPins(): readonly MinimapTacticalPin[];
   refresh(): MinimapSnapshot | null;
   stop(): void;
 }
@@ -402,6 +448,7 @@ export interface AttachRingMinimapOptions {
   readonly initialZoom?: MinimapZoomScale;
   readonly refreshMs?: number;
   readonly copyText?: (text: string) => Promise<void> | void;
+  readonly nowMs?: () => number;
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -482,6 +529,7 @@ interface MinimapDom {
   readonly subEl: HTMLElement;
   readonly genEl: HTMLElement;
   readonly altEl: HTMLElement;
+  readonly pinsSummaryEl: HTMLElement;
   readonly copyStatusEl: HTMLElement;
   readonly remove: () => void;
 }
@@ -646,6 +694,14 @@ function mountMinimapDom(
     captionEl.appendChild(altEl);
     card.appendChild(captionEl);
 
+    const pinsSummaryEl = doc.createElement('div');
+    pinsSummaryEl.className = 'aw-rm-pins-summary';
+    pinsSummaryEl.dataset.minimapPinsSummary = 'true';
+    pinsSummaryEl.setAttribute('role', 'status');
+    pinsSummaryEl.setAttribute('aria-live', 'polite');
+    pinsSummaryEl.hidden = true;
+    card.appendChild(pinsSummaryEl);
+
     const actionsEl = doc.createElement('div');
     actionsEl.className = 'aw-rm-actions';
     const copyBtn = doc.createElement('button') as HTMLButtonElement;
@@ -706,6 +762,7 @@ function mountMinimapDom(
       subEl,
       genEl,
       altEl,
+      pinsSummaryEl,
       copyStatusEl,
       remove() {
         safeCall(() => trigger.removeEventListener('click', onToggle));
@@ -742,6 +799,9 @@ export function attachRingMinimap(
       : 'full';
   let activeSpec: RingSpec | undefined = app?.spec;
   let lastSnapshot: MinimapSnapshot | null = null;
+  let pins: MinimapTacticalPin[] = [];
+  const seenTacticalEvents = new WeakSet<Event>();
+  const getNowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
   let dom: MinimapDom | null = null;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -776,7 +836,10 @@ export function attachRingMinimap(
     for (const [id, btn] of dom.zoomButtons.entries()) {
       btn.setAttribute('aria-pressed', id === zoom ? 'true' : 'false');
     }
-    dom.diagram.update(snap, zoom);
+    dom.diagram.update(snap, zoom, pins);
+    const pinsSummary = formatMinimapPinsSummary(pins);
+    dom.pinsSummaryEl.textContent = pinsSummary;
+    dom.pinsSummaryEl.hidden = pinsSummary.length === 0;
     dom.readoutEl.textContent = snap.isCylinder
       ? `${snap.stripLabel} · ${snap.effectiveGravityG.toFixed(2)}g`
       : `${snap.stripLabel} · ${snap.lightingZone === 'day' ? 'Sunlit' : snap.lightingZone === 'terminator' ? 'Terminator' : 'Shadow'}`;
@@ -802,6 +865,7 @@ export function attachRingMinimap(
     if (stopped) return null;
     const spec = activeSpec ?? app?.spec;
     if (!spec) return null;
+    pins = pruneExpiredMinimapPins(pins, getNowMs());
     const { pos, timeS, yawRad } = readPoseAndTime(app);
     const snap = computeMinimapSnapshot(spec, pos, timeS, yawRad);
     lastSnapshot = snap;
@@ -912,11 +976,33 @@ export function attachRingMinimap(
     );
   }
 
+  const onTacticalSignal = (ev: Event): void => {
+    if (stopped || !ev) return;
+    if (seenTacticalEvents.has(ev)) return;
+    seenTacticalEvents.add(ev);
+    const spec = activeSpec ?? app?.spec;
+    if (!spec) return;
+    const now = getNowMs();
+    const { pos } = readPoseAndTime(app);
+    const detail = (ev as CustomEvent<unknown>).detail;
+    const parsed = parseMinimapTacticalEvent(ev.type, detail, spec, pos, now);
+    if (!parsed) return;
+    pins = upsertMinimapTacticalPin(pins, parsed, now);
+    if (open && lastSnapshot) {
+      applySnapshotToDom(lastSnapshot);
+    }
+  };
+  for (const eventName of MINIMAP_TACTICAL_EVENTS) {
+    doc?.addEventListener?.(eventName, onTacticalSignal as EventListener);
+    win?.addEventListener?.(eventName, onTacticalSignal as EventListener);
+  }
+
   const offRingChange =
     typeof app?.onRingChange === 'function'
       ? app.onRingChange((update) => {
           if (stopped || !update?.spec) return;
           activeSpec = update.spec;
+          pins = [];
           refresh();
           emitState();
         })
@@ -966,17 +1052,26 @@ export function attachRingMinimap(
     setOpen,
     setZoom,
     copyPositionLink,
+    tacticalPins() {
+      pins = pruneExpiredMinimapPins(pins, getNowMs());
+      return pins.map((p) => ({ ...p, pos: { ...p.pos } }));
+    },
     refresh,
     stop() {
       if (stopped) return;
       stopped = true;
       open = false;
+      pins = [];
       if (copyResetTimer !== null) {
         safeCall(() => clearTimeout(copyResetTimer ?? undefined));
         copyResetTimer = null;
       }
       if (timer !== null) safeCall(() => clearInterval(timer));
       safeCall(offRingChange);
+      for (const eventName of MINIMAP_TACTICAL_EVENTS) {
+        safeCall(() => doc?.removeEventListener?.(eventName, onTacticalSignal as EventListener));
+        safeCall(() => win?.removeEventListener?.(eventName, onTacticalSignal as EventListener));
+      }
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       safeCall(() => dom?.remove());
       dom = null;
