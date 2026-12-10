@@ -519,7 +519,8 @@ describe('craft-ghost boot guards, lifecycle, flag wiring & bridge hardening', (
 
     // apply() in Node (no globalThis.document) hits .catch() cleanly and closes port without unhandledRejection.
     const stopFlag = flag.apply?.({} as App);
-    await new Promise((r) => setTimeout(r, 25));
+    await import('./boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     stopFlag?.();
     cleanupCfg?.();
   });

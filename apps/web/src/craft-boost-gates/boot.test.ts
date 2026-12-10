@@ -347,6 +347,7 @@ describe('craft-boost-gates boot (#5106 guards & lazy flag)', () => {
     expect(typeof stopApply).toBe('function');
     stopApply?.();
     cleanupConfig?.();
-    await new Promise((r) => setTimeout(r, 25));
+    await import('./boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
   });
 });
