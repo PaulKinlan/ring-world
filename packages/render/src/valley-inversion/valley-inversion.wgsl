@@ -41,6 +41,24 @@ struct VOut {
 @group(0) @binding(2) var<storage, read> basins: array<ValleyBasinInstance>;
 
 const VI_TAU: f32 = 6.28318530718;
+const VI_HDR_CAP: f32 = 0.32;
+
+fn clampValleyInversionHdr(rgb: vec3<f32>, cap: f32) -> vec3<f32> {
+  // Metal-3-fast-math-safe ordered-comparison guard: maps NaN/negative -> 0, +Inf -> safeCap,
+  // and scales high luminance uniformly to preserve valley mist hue.
+  let safeCap = select(VI_HDR_CAP, clamp(cap, 0.0, VI_HDR_CAP), (cap >= 0.0) & (cap <= 1e20));
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let safeRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(safeCap), rgb > vec3<f32>(1e20)),
+    rgb,
+    ok,
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  if (peak <= safeCap) {
+    return safeRgb;
+  }
+  return safeRgb * (safeCap / max(peak, 1e-5));
+}
 
 @vertex
 fn vs(
@@ -90,6 +108,15 @@ fn vs(
   // Softly fade near camera so flying through the inversion deck stays comfortable, and at far edge.
   let distFade = (1.0 - smoothstep(maxDistM * 0.65, maxDistM, distM)) *
     smoothstep(14.0, 48.0, distM);
+  let intensityFade = intensity * distFade;
+
+  var out: VOut;
+  if (!(intensityFade > 0.01) || !(intensityFade <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uvFadePhase = vivec4(vif16(0.0), vif16(0.0), vif16(0.0), vif16(0.0));
+    out.scatterInfo = vivec4(vif16(0.0), vif16(0.0), vif16(0.0), vif16(0.0));
+    return out;
+  }
 
   // Algebraic Henyey-Greenstein forward Mie scatter (g = 0.56, zero power calls).
   let viewDir = rel / max(1.0, distM);
@@ -97,19 +124,19 @@ fn vs(
   let g = 0.56;
   let denom = max(0.19, 1.0 + g * g - 2.0 * g * cosTheta);
   let hg = (1.0 - g * g) / (denom * sqrt(denom));
-  let mieGain = clamp(hg * 0.13, 0.0, 1.0) * vi.params.y;
+  let sunIntensity = clamp(vi.params.y, 0.0, 1.0);
+  let mieGain = clamp(hg * 0.13, 0.0, 1.0) * sunIntensity;
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(rel, 1.0);
   out.uvFadePhase = vivec4(
     vif16(u),
     vif16(v),
-    vif16(intensity * distFade),
-    vif16(phase01),
+    vif16(clamp(intensityFade, 0.0, 64.0)),
+    vif16(clamp(phase01, 0.0, 1.0)),
   );
   out.scatterInfo = vivec4(
-    vif16(mieGain),
-    vif16(vi.params.y),
+    vif16(clamp(mieGain, 0.0, 1.0)),
+    vif16(sunIntensity),
     vif16(0.0),
     vif16(0.0),
   );
@@ -130,7 +157,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let radialEnv = 1.0 - smoothstep(0.22, 0.96, r2);
   let env = radialEnv * fade;
   if (env <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let phase = phase01 * VI_TAU;
@@ -146,20 +173,33 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let wisp = smoothstep(0.18, 0.92, strataA * 0.58 + strataB * 0.42);
   let density = clamp((0.36 + 0.64 * wisp) * env, 0.0, 1.0);
   if (density <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let alpha = clamp(density * 0.72, 0.0, 0.78);
-  let ambientFloor = vif16(0.26 + 0.74 * vi.params.z);
-  let silverBase = vivec3(vi.silverColor.xyz) * ambientFloor;
-  let goldGlow = vivec3(vi.goldColor.xyz);
+  let skyLight = clamp(vi.params.z, 0.0, 1.0);
+  let ambientFloor = vif16(0.26 + 0.74 * skyLight);
+  let silverOk = (vi.silverColor.xyz >= vec3<f32>(0.0)) & (vi.silverColor.xyz <= vec3<f32>(1e20));
+  let goldOk = (vi.goldColor.xyz >= vec3<f32>(0.0)) & (vi.goldColor.xyz <= vec3<f32>(1e20));
+  let safeSilver = select(
+    vec3<f32>(0.24, 0.31, 0.42),
+    clamp(vi.silverColor.xyz, vec3<f32>(0.0), vec3<f32>(16.0)),
+    silverOk,
+  );
+  let safeGold = select(
+    vec3<f32>(0.54, 0.43, 0.30),
+    clamp(vi.goldColor.xyz, vec3<f32>(0.0), vec3<f32>(16.0)),
+    goldOk,
+  );
+  let silverBase = vivec3(safeSilver) * ambientFloor;
+  let goldGlow = vivec3(safeGold);
 
   // Backlit golden Mie scatter turns sunward fog basins warm amber-gold; shaded valleys remain cool silver-blue.
   let warmMix = vif16(clamp(sunVis * 0.30 + mieGain * 0.70, 0.0, 1.0));
   let rgb = mix(silverBase, goldGlow, warmMix) +
     vivec3(vif16(0.96), vif16(0.84), vif16(0.64)) * vif16(mieGain * 0.28);
 
-  // Premultiplied alpha with WCAG-calm HDR clamp (<= 0.32).
-  let premul = min(vec3<f32>(rgb) * alpha, vec3<f32>(vi.params.w));
+  // Premultiplied alpha with WCAG-calm hue-preserving HDR clamp (<= 0.32).
+  let premul = clampValleyInversionHdr(vec3<f32>(rgb) * alpha, vi.params.w);
   return vec4<f32>(premul, alpha);
 }
