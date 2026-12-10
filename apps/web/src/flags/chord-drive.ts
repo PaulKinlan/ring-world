@@ -12,6 +12,7 @@ export const CHORD_DRIVE_FLAG = 'chord-drive';
 const flag: FeatureFlag = {
   name: CHORD_DRIVE_FLAG,
   task: 'sim-suborbital-chord-drive',
+  defaultEnabled: true,
   turnsOn:
     'Tier 4 Sub-Orbital Pulse / Ballistic Chord Drive above the air slab (KeyG lock, KeyH launch/abort)',
   apply(app) {
