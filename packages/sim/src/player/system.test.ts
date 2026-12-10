@@ -620,7 +620,11 @@ describe('player system', () => {
       const { spec } = ringSpecFromName(name, over);
       const ground = defaultGroundForRing(spec);
 
-      for (const flags of [['traversal-feel', 'sim-water'], ['sim-water']] as const) {
+      const flagSets: readonly (readonly string[])[] = [
+        ['traversal-feel', 'sim-water'],
+        ['sim-water'],
+      ];
+      for (const flags of flagSets) {
         const world = createWorld(flags);
         setRing(world, spec, { ts0: 0, s: 0, u: 0, h: 0 }, [yaw, 0]);
         const placed = placePlayer(world, ground, { ts0: 0, s: 0, u: 0, h: 0 }, [yaw, 0], {
