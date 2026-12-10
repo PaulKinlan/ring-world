@@ -104,10 +104,49 @@ describe('SignalCairnsPass (WebGPU, ?flags=signal-cairns)', () => {
     expect(pass.lastSkipReason).toBe('ok');
     expect(sumRgb(litFrame.rgba)).toBeGreaterThan(200);
 
-    // 3. Reduced motion still draws cairns/beacons calmly.
+    // 3. Reduced motion freezes the 0.25 Hz lantern pulse exact 0-byte across +60 s (with static solar angle).
+    const staticSunRing = {
+      ...ring,
+      light: { kind: 'orbital' as const, orbit: { tiltRad: 0.4, dayLengthS: 1e12, phase: 0.25 } },
+    };
+    r.setRing(staticSunRing);
     pass.setReducedMotion(true);
-    const reducedFrame = await captureFrame(r);
-    expect(sumRgb(reducedFrame.rgba)).toBeGreaterThan(200);
+    await captureFrame(r);
+    await pass.waitForPendingPipelines();
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 1.7,
+        yaw: 0,
+        pitch: 0.05,
+        fovRad: 1.15,
+        timeS: 12.0,
+      },
+      true,
+    );
+    const reducedA = await captureFrame(r);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 1.7,
+        yaw: 0,
+        pitch: 0.05,
+        fovRad: 1.15,
+        timeS: 72.0,
+      },
+      true,
+    );
+    const reducedB = await captureFrame(r);
+    expect(sumRgb(reducedA.rgba)).toBeGreaterThan(200);
+    let reducedDiff = 0;
+    for (let i = 0; i < reducedA.rgba.length; i++) {
+      if (reducedA.rgba[i] !== reducedB.rgba[i]) reducedDiff++;
+    }
+    expect(reducedDiff).toBe(0);
 
     // 4. Reversed-Z near occluder (depth = 0.99) occludes every cairn behind it cleanly.
     const occPass = createSignalCairnsPass() as SignalCairnsPass;
@@ -166,9 +205,10 @@ describe('SignalCairnsPass (WebGPU, ?flags=signal-cairns)', () => {
     expect(sumRgb(coalFrame.rgba)).toBeGreaterThan(150);
 
     // 6. Rule-9 budget verification via measureBudget (real budget <= 0.30 ms; 10x CI cap 30 ms).
+    await coalPass.waitForPendingPipelines();
     const m = await measureBudget(() => rCoal.frame());
     console.info(
-      `[render-signal-cairns] frame CPU+submit: best=${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, factor ${m.runnerFactor.toFixed(2)}, 10x CI cap 30 ms)`,
+      `[render-signal-cairns] frame CPU+submit: best=${m.ms.toFixed(3)} ms (${m.normalisedMs.toFixed(3)} ms norm, f16=${coalPass.usingF16}, factor ${m.runnerFactor.toFixed(2)}, 10x CI cap 30 ms)`,
     );
     expect(m.normalisedMs).toBeLessThan(30);
   });
