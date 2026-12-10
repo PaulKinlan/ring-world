@@ -53,6 +53,16 @@ export function buildBuildingShaderWgsl(useF16 = false): string {
 export const BUILDING_SHADER_WGSL = buildBuildingShaderWgsl(false);
 export const BUILDING_SHADER_F16_WGSL = buildBuildingShaderWgsl(true);
 
+/** Hue-preserving linear HDR radiance ceiling for sunlit masonry/alloy specular & hearth beacons. */
+export const BUILDING_HDR_CAP = 3.2;
+
+export interface BuildingPassOptions {
+  /** Freezes hearth beacon warmth breathing for `prefers-reduced-motion: reduce`. */
+  readonly reducedMotion?: boolean;
+  /** Optional initial draw distance override (metres, clamped to `[60, 800]`). */
+  readonly drawDistanceM?: number;
+}
+
 const BUILDING_PARAMS_BYTES = 16;
 const SPEC_SLOT_COUNT = 64;
 // WGSL defaults: hasAmbient=1, hasWeathering=2, hasBeacon=4, hasPitch=8, uniformScale=0, largeRing=0.
@@ -126,6 +136,13 @@ export class BuildingPass implements RenderPass {
   #reducedMotion = false;
   #drawDistanceM = BUILDING_DRAW_DISTANCE_M;
 
+  constructor(opts: BuildingPassOptions = {}) {
+    this.#reducedMotion = opts.reducedMotion === true;
+    if (opts.drawDistanceM !== undefined) {
+      this.setDrawDistance(opts.drawDistanceM);
+    }
+  }
+
   readonly #scratch = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
   readonly #paramsData = new Float32Array(4);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -158,8 +175,12 @@ export class BuildingPass implements RenderPass {
     this.#batch = batch;
   }
 
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
   setReducedMotion(reduced: boolean): void {
-    this.#reducedMotion = reduced;
+    this.#reducedMotion = Boolean(reduced);
   }
 
   setDrawDistance(distM: number): void {
@@ -169,6 +190,11 @@ export class BuildingPass implements RenderPass {
 
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** Number of in-flight asynchronous specialized building pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
   }
 
   /** Waits for any in-flight specialized building pipeline compilations to settle cleanly. */
@@ -421,6 +447,7 @@ export class BuildingPass implements RenderPass {
       this.#ring.circumferenceM,
       this.#scratch,
       this.#drawDistanceM,
+      this.#ring,
     );
     if (visible <= 0) return;
 
@@ -456,18 +483,6 @@ export class BuildingPass implements RenderPass {
     const activePipeline = this.#resolvePipeline(visible, this.#pipeline);
 
     const hifi = ctx as HifiFrameContext;
-    const rawW =
-      hifi.targets && Number.isFinite(hifi.targets.internalWidth) && hifi.targets.internalWidth >= 1
-        ? hifi.targets.internalWidth
-        : ctx.width;
-    const rawH =
-      hifi.targets &&
-      Number.isFinite(hifi.targets.internalHeight) &&
-      hifi.targets.internalHeight >= 1
-        ? hifi.targets.internalHeight
-        : ctx.height;
-    const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-    const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
 
     // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
     // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
@@ -480,12 +495,24 @@ export class BuildingPass implements RenderPass {
       if (shared) {
         pass = shared.encoder;
         this.stats.lastCoalesced = true;
-        applySharedColorViewport(pass, fbW, fbH);
+        applySharedColorViewport(
+          pass,
+          hifi.targets?.internalWidth,
+          hifi.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
-        applySharedColorViewport(pass, fbW, fbH);
+        applySharedColorViewport(
+          pass,
+          hifi.targets?.internalWidth,
+          hifi.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
       pass.setPipeline(activePipeline);
@@ -698,6 +725,10 @@ export class BuildingPass implements RenderPass {
   }
 }
 
-const createBuildingPass: RenderPassFactory = () => new BuildingPass();
+export function createBuildingPass(opts?: BuildingPassOptions): BuildingPass {
+  return new BuildingPass(opts);
+}
 
-export default createBuildingPass;
+const factory: RenderPassFactory = () => new BuildingPass();
+
+export default factory;

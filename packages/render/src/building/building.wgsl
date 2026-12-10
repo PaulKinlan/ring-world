@@ -8,6 +8,19 @@ override BLDG_HAS_PITCH: bool = true;
 override BLDG_UNIFORM_SCALE: bool = false;
 override BLDG_LARGE_RING: bool = false;
 
+const BUILDING_HDR_CAP: f32 = 3.2;
+
+fn clampBuildingHdr(rgb: b_v3) -> b_v3 {
+  let clean = max(rgb, b_v3(b_f(0.0)));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(
+    b_f(1.0),
+    b_f(BUILDING_HDR_CAP) / max(peak, b_f(1e-4)),
+    peak > b_f(BUILDING_HDR_CAP),
+  );
+  return clean * scale;
+}
+
 struct BuildingParams {
   // x: drawDistanceM, y: fadeStartM, z: motionScale, w: reserved
   config: vec4<f32>,
@@ -223,6 +236,7 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
 
   var direct = b_v3(b_f(0.0));
   var specAmt = b_f(0.0);
+  var sunRim = b_v3(b_f(0.0));
   if (sunVis > 1e-5) {
     let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
     let L = select(
@@ -253,26 +267,32 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
         if (!hasV) {
           let invDist = inverseSqrt(max(distSq, 1e-8));
           cachedV = -camRel * invDist;
+          hasV = true;
           let hv = L + cachedV;
           maybeSpecCached = rawNdotL + dot(N, cachedV) > 0.0 || dot(hv, hv) <= 1e-8;
         }
-        // Architectural alloy/slate specular glint (stronger on low-roughness alloy struts/collars).
+        let oneMinusRough = clamp(1.0 - in.matMeta.x, 0.0, 1.0);
+        // Power-free architectural alloy/slate specular glint (stronger on low-roughness struts/collars).
         if (maybeSpecCached) {
           let hv = L + cachedV;
           let hvLen2 = dot(hv, hv);
           let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
           let ndoth = max(dot(N, H), 0.0);
           if (ndoth > 1e-6) {
-            let oneMinusRough = 1.0 - in.matMeta.x;
-            let specPow = mix(6.0, 48.0, oneMinusRough);
-            specAmt = b_f(
-              select(0.0, pow(max(ndoth, 1e-6), specPow), ndoth > 1e-6) *
-                oneMinusRough *
-                0.28 *
-                sunLit,
-            );
+            let ndh2 = ndoth * ndoth;
+            let ndh4 = ndh2 * ndh2;
+            let ndh8 = ndh4 * ndh4;
+            let ndh16 = ndh8 * ndh8;
+            let ndh32 = ndh16 * ndh16;
+            let specLobe = mix(ndh8, ndh32, smoothstep(0.2, 0.9, oneMinusRough));
+            specAmt = b_f(specLobe * oneMinusRough * 0.28 * sunLit);
           }
         }
+        // Power-free sunlit architectural bevel rim highlight (strictly 0 in shadow or at night).
+        let omv = clamp(1.0 - max(dot(N, cachedV), 0.0), 0.0, 1.0);
+        let omv2 = omv * omv;
+        let rimLobe = omv2 * omv2;
+        sunRim = sunCol * b_f(rimLobe * (0.04 + 0.10 * oneMinusRough) * (0.25 + 0.75 * ndotl) * sunLit);
       }
     }
   }
@@ -282,14 +302,19 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   let groundBounce = b_v3(b_f(0.065), b_f(0.058), b_f(0.046)) * b_f(0.3 + 0.7 * sunVis);
   let hemi = mix(groundBounce, skyCol, b_f(upFactor));
 
-  // Steady non-flashing warm hearth/beacon light + gentle sheltered-interior warmth bounce.
+  // Calm WCAG-safe warm hearth/beacon glow (freezes bit-exact at motionScale == 0 under reducedMotion).
   var hearth = b_v3(b_f(0.0));
-  if (BLDG_HAS_BEACON) {
-    hearth = b_v3(b_f(1.15), b_f(0.72), b_f(0.28)) * b_f(in.matMeta.z);
+  if (BLDG_HAS_BEACON && in.matMeta.z > 0.001) {
+    let pulse = 1.0 + 0.07 * sin(frame.time.x * 1.13 + in.localMeta.w * 6.2831853) * bParams.config.z;
+    hearth = b_v3(b_f(1.15), b_f(0.72), b_f(0.28)) * b_f(in.matMeta.z * pulse);
   }
   let shelterWarmth =
     albedo * b_v3(b_f(0.11), b_f(0.072), b_f(0.034)) * b_f(in.matMeta.w * (1.0 - 0.5 * upFactor));
 
-  let color = albedo * hemi * b_f(ao) + direct + sunCol * specAmt + hearth + shelterWarmth;
-  return vec4<f32>(max(vec3<f32>(color), vec3<f32>(0.0)), 1.0);
+  let rawColor = vec3<f32>(
+    albedo * hemi * b_f(ao) + direct + sunCol * specAmt + sunRim + hearth + shelterWarmth,
+  );
+  let safeColor = min(max(rawColor, vec3<f32>(0.0)), vec3<f32>(65000.0));
+  let cappedColor = vec3<f32>(clampBuildingHdr(b_v3(safeColor)));
+  return vec4<f32>(cappedColor, 1.0);
 }
