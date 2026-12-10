@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import { OrbitalRelaysPass } from './pass.ts';
+import {
+  ORBITAL_RELAYS_SHADER_F16_WGSL,
+  ORBITAL_RELAYS_SHADER_WGSL,
+  OrbitalRelaysPass,
+} from './pass.ts';
 import type { OrbitalRelaysOverride } from './types.ts';
 
 const W = 256;
@@ -212,7 +216,7 @@ describe('OrbitalRelaysPass WebGPU hardware verification', () => {
       });
       expect(occluded.litPixels).toBe(0);
 
-      // 4. Accessibility: `reducedMotion: true` yields exact 0-byte diff across +600 s.
+      // 4. Accessibility: `reducedMotion: true` yields exact 0-byte diff & 0 B GPU upload across +600 s.
       const rmA = await renderFrameRgba16f(device, pass, ring, {
         override: baseOverride,
         timeS: 10,
@@ -225,9 +229,19 @@ describe('OrbitalRelaysPass WebGPU hardware verification', () => {
       });
       expect(rmA.litPixels).toBeGreaterThan(80);
       expect(countDiffPixels(rmA.data, rmB.data)).toBe(0);
+      expect(pass.lastUploadedBytes).toBe(0);
+      for (let i = 0; i < rmA.data.length; i++) {
+        expect((rmA.data[i] ?? 0) & 0x7c00).not.toBe(0x7c00);
+      }
 
-      // 5. O'Neill Option B barrel Window Strip vs Land Strip masking (forward-up ray hits opposite barrel at sNorm + ~0.41).
+      // 5. O'Neill Option B (both explicit bands=6 AND defaulted oneill-banded-v1) Window Strip vs Land Strip masking.
       const optB = makeOneillOptionB();
+      const defaultedOptB = {
+        ...optB,
+        ends: 'caps' as const,
+        generator: 'oneill-banded-v1',
+        bands: undefined,
+      } as unknown as RingSpec;
       const landBlocked = await renderFrameRgba16f(device, pass, optB, {
         s: optB.circumferenceM * 0.08,
         h: 10,
@@ -244,6 +258,36 @@ describe('OrbitalRelaysPass WebGPU hardware verification', () => {
       });
       expect(landBlocked.litPixels).toBe(0);
       expect(windowOpen.litPixels).toBeGreaterThan(200);
+
+      const defLandBlocked = await renderFrameRgba16f(device, pass, defaultedOptB, {
+        s: defaultedOptB.circumferenceM * 0.08,
+        h: 10,
+        yaw: 0,
+        pitch: Math.PI * 0.47,
+        override: { laneAzimuthRad: 0, intensity: 1.0 },
+      });
+      const defWindowOpen = await renderFrameRgba16f(device, pass, defaultedOptB, {
+        s: defaultedOptB.circumferenceM * 0.25,
+        h: 10,
+        yaw: 0,
+        pitch: Math.PI * 0.47,
+        override: { laneAzimuthRad: 0, intensity: 1.0 },
+      });
+      expect(defLandBlocked.litPixels).toBe(0);
+      expect(defWindowOpen.litPixels).toBeGreaterThan(200);
+      expect(pass.lastBandPairs).toBe(3);
+
+      // 5b. Both prebuilt f32 & f16 WGSL modules compile cleanly on Apple Metal 3.
+      const f32Info = await device
+        .createShaderModule({ code: ORBITAL_RELAYS_SHADER_WGSL })
+        .getCompilationInfo();
+      expect(f32Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
+      if (adapter.features.has('shader-f16')) {
+        const f16Info = await device
+          .createShaderModule({ code: ORBITAL_RELAYS_SHADER_F16_WGSL })
+          .getCompilationInfo();
+        expect(f16Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
+      }
 
       // 6. Real GPU encode+submit budget via `@arcward/perfkit` `measureBudget` (SwiftShader-safe).
       const colorTex = device.createTexture({

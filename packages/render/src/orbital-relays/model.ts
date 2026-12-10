@@ -1,7 +1,7 @@
 // Pure zero-allocation CPU fast-skip gates, dual-habitat placement (open-ring solar-collector
 // relay satellites & traffic lanes; O'Neill Cylinder external mirror-maintenance drones & beacon
 // trains), analytic O(1) Option B barrel window mask, and 128 B uniform packer for `?flags=orbital-relays`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { absS, floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
@@ -73,8 +73,41 @@ function hashSeedUnit(seed: bigint, salt: bigint): number {
 }
 
 /**
- * Classifies habitat mode for `OrbitalRelaysPass`, normalizing O'Neill Option B even `6` & odd `3`
- * bands via `windowBandPairCount(ring)`.
+ * Resolves O'Neill Option B strip pair count (`0` on open rings or explicit Option A `bands < 2`):
+ * normalizes explicit `bands >= 2` via `windowBandPairCount(ring)` and defaults omitted or
+ * non-finite `bands` on `ends === 'caps'` + trimmed case-insensitive `'oneill-banded-v1'` to `3` (`3L+3W`).
+ */
+export function orbitalRelaysOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const raw = 'bands' in ring ? ring.bands : undefined;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return windowBandPairCount(ring);
+  }
+  const gen = 'generator' in ring && typeof ring.generator === 'string' ? ring.generator : '';
+  return gen.trim().toLowerCase() === 'oneill-banded-v1' ? 3 : 0;
+}
+
+function wrapOrbitalRelaysAbsS(view: Readonly<ViewState>, circM: number): number {
+  const rawAbsS = absS(view);
+  if (Number.isFinite(rawAbsS)) return floorMod(rawAbsS, circM);
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  const s = Number.isFinite(view.s) ? view.s : 0;
+  const tilesPerCirc = circM / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0) {
+    return floorMod(floorMod(ts0, tilesPerCirc) * TILE_BASE_M + s, circM);
+  }
+  return floorMod(s, circM);
+}
+
+/**
+ * Classifies habitat mode for `OrbitalRelaysPass`, normalizing explicit & defaulted O'Neill Option B
+ * `oneill-banded-v1` cylinders cleanly.
  */
 export function resolveOrbitalRelaysHabitatMode(ring: RingSpec | null | undefined): {
   readonly mode: OrbitalRelaysHabitatMode;
@@ -83,7 +116,7 @@ export function resolveOrbitalRelaysHabitatMode(ring: RingSpec | null | undefine
   if (!ring || !isCappedCylinder(ring)) {
     return { mode: 'open-ring', bandPairs: 0 };
   }
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = orbitalRelaysOneillBandPairCount(ring);
   return bandPairs > 0
     ? { mode: 'oneill-option-b', bandPairs }
     : { mode: 'oneill-option-a', bandPairs: 0 };
@@ -237,9 +270,11 @@ export function packOrbitalRelaysInto(
   const tanHalfY = Math.tan(safeFov * 0.5);
   const tanHalfX = tanHalfY * aspect;
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
+  const safeLightTimeS = effectiveReducedMotion ? 0 : finiteOr(lightTimeS, 0);
+
+  const camAbsS = wrapOrbitalRelaysAbsS(view, ring.circumferenceM);
+  lightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light);
   const sunZ = clamp(finiteOr(scratch.light.sunDirLocal[2], 0.25), -1, 1);
   // High-orbit solar collectors catch starlight well into twilight & night (`sunZ > -0.35`).
   const sunlitFactor = smoothstepOR(-0.35, 0.15, sunZ);
@@ -257,9 +292,10 @@ export function packOrbitalRelaysInto(
         ? (seedUnit - 0.5) * 0.12
         : Math.PI * 0.5 + (seedUnit - 0.5) * 0.08;
 
-  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const rawAnimTimeS =
-    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : lightTimeS;
+    override?.timeS !== undefined && Number.isFinite(override.timeS)
+      ? override.timeS
+      : safeLightTimeS;
   // Exact 0-byte freeze under reducedMotion: phase locks to 0.0 and reducedFlag = 1.0.
   const animTimeS = effectiveReducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600);
   const reducedFlag = effectiveReducedMotion ? 1 : 0;
