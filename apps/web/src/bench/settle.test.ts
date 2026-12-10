@@ -8,8 +8,9 @@ import {
   SHOT_FIRST_FRAME_MIN_MS,
   SHOT_FIRST_FRAME_SOFTWARE_MS,
   SHOT_SETTLE_BASE_MS,
-  SHOT_SETTLE_HARD_CAP_MS,
+  SHOT_SETTLE_MAX_UPLOADS,
   SHOT_SETTLE_PROGRESS_GRACE_MS,
+  SHOT_SETTLE_STALL_FLUSHES,
 } from './settle.ts';
 
 function flushRecords(resident: number, queued: number, uploaded: number, t = 1000): ObsRecord[] {
@@ -37,14 +38,14 @@ describe('createShotSettleTracker (#858)', () => {
     // At 120 s base deadline, recent upload (2 s ago) grants a grace extension rather than failing.
     const d1 = tracker.evaluateTimeout(0, SHOT_SETTLE_BASE_MS);
     expect(d1.timedOut).toBe(false);
-    expect(d1.retryInMs).toBe(SHOT_SETTLE_PROGRESS_GRACE_MS - 2_000);
+    expect(d1.retryInMs).toBe(SHOT_SETTLE_PROGRESS_GRACE_MS);
 
     // Next flush uploads the remaining tiles -> settles immediately via softwareUploadedFloor (119 >= 112).
     expect(tracker.ingest(flushRecords(119, 0, 10), 126_000)).toBe(true);
     expect(tracker.snapshot().settled).toBe(true);
   });
 
-  it('times out promptly at the 120 s base deadline when streaming genuinely stalls', () => {
+  it('times out at the base deadline when streaming genuinely stalls (flushes with no upload)', () => {
     const tracker = createShotSettleTracker({ fullSettle: false });
     tracker.setAdapter({
       vendor: 'google',
@@ -52,9 +53,11 @@ describe('createShotSettleTracker (#858)', () => {
       description: 'Google SwiftShader',
     });
 
-    // Last upload occurred at 30 s (> 45 s grace before 120 s).
+    // One upload, then SHOT_SETTLE_STALL_FLUSHES flushes that upload nothing: streaming stopped.
     expect(tracker.ingest(flushRecords(40, 12, 40), 30_000)).toBe(false);
-    expect(tracker.ingest(flushRecords(40, 12, 0), 90_000)).toBe(false);
+    for (let i = 0; i < SHOT_SETTLE_STALL_FLUSHES; i++) {
+      expect(tracker.ingest(flushRecords(40, 12, 0), 40_000 + i * 1_000)).toBe(false);
+    }
 
     const decision = tracker.evaluateTimeout(0, SHOT_SETTLE_BASE_MS);
     expect(decision.timedOut).toBe(true);
@@ -62,13 +65,42 @@ describe('createShotSettleTracker (#858)', () => {
     expect(decision.message).toContain('resident=40, queued=12, uploaded=0, totalUploaded=40');
   });
 
-  it('enforces the 240 s hard ceiling even if uploads keep trickling', () => {
+  it('keeps waiting through a few quiet flushes: a starved runner flushes rarely', () => {
     const tracker = createShotSettleTracker({ fullSettle: false });
-    expect(tracker.ingest(flushRecords(50, 5, 1), SHOT_SETTLE_HARD_CAP_MS - 1_000)).toBe(false);
+    expect(tracker.ingest(flushRecords(40, 12, 40), 30_000)).toBe(false);
+    for (let i = 0; i < SHOT_SETTLE_STALL_FLUSHES - 1; i++) {
+      expect(tracker.ingest(flushRecords(40, 12, 0), 60_000 + i * 20_000)).toBe(false);
+    }
+    // 100 s since the last flush is inside the base window and below the stall count.
+    expect(
+      tracker.evaluateTimeout(0, 100_000 + (SHOT_SETTLE_STALL_FLUSHES - 2) * 20_000).timedOut,
+    ).toBe(false);
+  });
 
-    const decision = tracker.evaluateTimeout(0, SHOT_SETTLE_HARD_CAP_MS);
+  it('times out when the renderer stops flushing at all (a hang)', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    expect(tracker.ingest(flushRecords(40, 12, 40), 10_000)).toBe(false);
+    const decision = tracker.evaluateTimeout(0, 10_000 + SHOT_SETTLE_BASE_MS);
     expect(decision.timedOut).toBe(true);
-    expect(decision.message).toContain('240000 ms');
+  });
+
+  it('keeps waiting past 240 s while uploads keep progressing and the work stays bounded', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    const longMs = 600_000;
+    expect(tracker.ingest(flushRecords(50, 0, 5), longMs - 1_000)).toBe(false);
+
+    const decision = tracker.evaluateTimeout(0, longMs);
+    expect(decision.timedOut).toBe(false);
+    expect(decision.retryInMs).toBe(SHOT_SETTLE_PROGRESS_GRACE_MS);
+  });
+
+  it('gives up when uploads keep trickling past the work bound', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    expect(tracker.ingest(flushRecords(50, 5, SHOT_SETTLE_MAX_UPLOADS + 1), 10_000)).toBe(false);
+
+    const decision = tracker.evaluateTimeout(0, 11_000);
+    expect(decision.timedOut).toBe(true);
+    expect(decision.message).toContain(`totalUploaded=${SHOT_SETTLE_MAX_UPLOADS + 1}`);
   });
 
   it('respects fullSettle=true by waiting for uploaded===0 even on software adapters', () => {
