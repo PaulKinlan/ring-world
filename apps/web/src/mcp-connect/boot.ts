@@ -42,6 +42,7 @@ export const MCP_CONNECT_DIALOG_CLASS = 'aw-mcpc-dialog';
 
 export const MCP_CONNECT_CSS = `
 button.aw-mcpc-trigger {
+  box-sizing: border-box;
   position: fixed;
   top: 60px;
   left: 50%;
@@ -103,10 +104,17 @@ dialog.aw-mcpc-dialog button:focus-visible {
 html.aw-clean button.aw-mcpc-trigger,
 body.aw-clean button.aw-mcpc-trigger,
 body:has(.aw-ui.aw-clean) button.aw-mcpc-trigger,
-.aw-clean button.aw-mcpc-trigger {
+.aw-ui.aw-clean button.aw-mcpc-trigger,
+.aw-clean button.aw-mcpc-trigger,
+html.aw-clean dialog.aw-mcpc-dialog,
+body.aw-clean dialog.aw-mcpc-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-mcpc-dialog,
+.aw-ui.aw-clean dialog.aw-mcpc-dialog,
+.aw-clean dialog.aw-mcpc-dialog {
   display: none;
 }
 dialog.aw-mcpc-dialog {
+  box-sizing: border-box;
   width: min(44rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
@@ -347,6 +355,25 @@ dialog.aw-mcpc-dialog::backdrop {
   min-height: 1.2em;
   font-size: 12px;
   color: #86e0a2;
+}
+@media (max-width: 600px) {
+  dialog.aw-mcpc-dialog {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+    padding: 0.85rem;
+  }
+  .aw-mcpc-btn {
+    min-height: 36px;
+  }
+}
+:where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-mcpc-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-mcpc-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-mcpc-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-mcpc-dialog,
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-mcpc-dialog {
+  max-height: calc(100dvh - 240px);
 }
 @media (prefers-reduced-motion: reduce) {
   button.aw-mcpc-trigger,

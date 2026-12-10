@@ -214,7 +214,7 @@ export function describeOptionBBands(
   const rawBands =
     typeof spec?.bands === 'number' && Number.isFinite(spec.bands)
       ? Math.max(1, Math.min(12, Math.floor(spec.bands)))
-      : isCylinder && spec?.bands === undefined && gen === 'oneill-banded-v1'
+      : isCylinder && gen === 'oneill-banded-v1'
         ? 6
         : 1;
   if (!isCylinder || rawBands < 2) {
@@ -450,9 +450,12 @@ export function buildMcpServerConfigJson(
   agentId = 'agent:claude:explorer',
 ): string {
   const origin = sanitizeOrigin(rawOrigin);
-  const safeAgent = /^agent:[a-z0-9-]+:[a-z0-9-]+$/.test(agentId)
-    ? agentId
-    : 'agent:claude:explorer';
+  const safeAgent =
+    typeof agentId === 'string' &&
+    agentId.length <= 64 &&
+    /^agent:[a-z0-9-]+:[a-z0-9-]+$/.test(agentId)
+      ? agentId
+      : 'agent:claude:explorer';
   const payload = {
     mcpServers: {
       arcward: {
@@ -519,9 +522,17 @@ const HEALTH_COMMIT_URL_RE =
   /^https:\/\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/commit\/[a-f0-9]{7,40}$/i;
 const SAFE_COORD_SEGMENT_RE = /^(?:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?|[a-z0-9][a-z0-9._,-]{0,47})$/i;
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function safeHealthStr(v: unknown, maxLen = 128): string | null {
   if (typeof v !== 'string') return null;
-  const trimmed = v.trim();
+  const trimmed = v
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL control bytes before rendering or prompt interpolation.
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   return trimmed.length > 0 ? trimmed.slice(0, maxLen) : null;
 }
 
@@ -529,29 +540,30 @@ function safeHealthStr(v: unknown, maxLen = 128): string | null {
 export function parseMcpConnectHealth(payload: unknown): McpConnectHealthMetadata | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const rec = payload as Record<string, unknown>;
-  if (typeof rec.ok !== 'boolean') return null;
-  const status = safeHealthStr(rec.status, 32);
+  const rawOk = own(rec, 'ok');
+  if (typeof rawOk !== 'boolean') return null;
+  const status = safeHealthStr(own(rec, 'status'), 32);
   if (status !== 'ok' && status !== 'degraded') return null;
-  const rawCommit = safeHealthStr(rec.commit, 64);
+  const rawCommit = safeHealthStr(own(rec, 'commit'), 64);
   const commit = rawCommit && HEALTH_COMMIT_SHA_RE.test(rawCommit) ? rawCommit.toLowerCase() : null;
-  const rawShort = safeHealthStr(rec.shortCommit, 16);
+  const rawShort = safeHealthStr(own(rec, 'shortCommit'), 16);
   const shortCommit =
     rawShort && HEALTH_COMMIT_SHA_RE.test(rawShort)
       ? rawShort.toLowerCase()
       : commit
         ? commit.slice(0, 8)
         : null;
-  const rawUrl = safeHealthStr(rec.commitUrl, 200);
+  const rawUrl = safeHealthStr(own(rec, 'commitUrl'), 200);
   const commitUrl = rawUrl && HEALTH_COMMIT_URL_RE.test(rawUrl) ? rawUrl : null;
   return {
-    ok: rec.ok,
+    ok: rawOk,
     status,
-    env: safeHealthStr(rec.env, 32),
+    env: safeHealthStr(own(rec, 'env'), 32),
     commit,
     shortCommit,
     commitUrl,
-    branch: safeHealthStr(rec.branch, 96),
-    builtAt: safeHealthStr(rec.builtAt, 64),
+    branch: safeHealthStr(own(rec, 'branch'), 96),
+    builtAt: safeHealthStr(own(rec, 'builtAt'), 64),
   };
 }
 
@@ -681,12 +693,20 @@ export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string 
     params.set('flags', [...flagSet].join(','));
   }
   const qs = params.toString();
-  const hash = typeof input.hash === 'string' && input.hash.startsWith('#') ? input.hash : '';
+  const hash =
+    typeof input.hash === 'string' && input.hash.startsWith('#') && !/[\r\n\0]/.test(input.hash)
+      ? input.hash
+      : '';
   return `/w/${slug}${coordTail}${qs ? `?${qs}` : ''}${hash}`;
 }
 
 export function isSafeRelativeNavigationUrl(url: string): boolean {
-  return url.startsWith('/') && !url.startsWith('//');
+  return (
+    typeof url === 'string' &&
+    url.startsWith('/') &&
+    !url.startsWith('//') &&
+    !/[\r\n\0\\]/.test(url)
+  );
 }
 
 /** Formats a concise human-readable world/habitat summary for the explorer prompt. */
@@ -728,7 +748,8 @@ export function buildExplorerPrompt(input: ExplorerPromptInput): string {
     ? input.sharedRelativeUrl
     : `/w/${slug}?flags=${SHARED_WORLD_CORE_FLAGS.join(',')}`;
   const fullSharedUrl = `${origin}${rel}`;
-  const sM = input.pos ? Math.round(absS(input.pos)) : 0;
+  const rawAbsS = input.pos ? absS(input.pos) : 0;
+  const sM = Number.isFinite(rawAbsS) ? Math.round(rawAbsS) : 0;
   const uM = input.pos && Number.isFinite(input.pos.u) ? Math.round(input.pos.u) : 0;
   const hM = input.pos && Number.isFinite(input.pos.h) ? Math.round(input.pos.h) : 12;
   const genCount =
@@ -778,7 +799,7 @@ export function detectWebMcpStatus(
   } catch {
     apiAvailable = false;
   }
-  const flagEnabled = activeFlags.includes('webmcp');
+  const flagEnabled = Array.isArray(activeFlags) && activeFlags.includes('webmcp');
   const inSharedWorld = typeof pathname === 'string' && /^\/w\/[^/]+/i.test(pathname);
   return {
     apiAvailable,
@@ -857,7 +878,7 @@ export function shouldToggleMcpConnectKey(
   doc: Document | null | undefined = typeof document !== 'undefined' ? document : undefined,
   ownDialog: Element | null = null,
 ): boolean {
-  if (e.defaultPrevented || e.repeat) return false;
+  if (!e || e.defaultPrevented || e.repeat) return false;
   if (e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== MCP_CONNECT_HOTKEY_CODE) {
     return false;
