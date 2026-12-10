@@ -29,6 +29,13 @@
 - `pnpm --filter @arcward/web typecheck` + `bundle-diet.test.ts` (`3/3`): PASS
 - `node --experimental-strip-types tools/check/src/cli.ts`: PASS (`17/17` repo checks)
 
-## Pending `[gpu-lock]` Check
+## Verification
 
-- Merge latest `origin/main` and run `pnpm install --frozen-lockfile --prefer-offline && pnpm check` under `[gpu-lock]` (executing `coriolis-hops.browser.test.ts` and the full `@arcward/ui:test:browser` suite).
+- **Merged latest `origin/main` (`89260a4dc`) + uncached `pnpm check` (`6abd7b0e2`, `pnpm install --frozen-lockfile --prefer-offline`):**
+  - `pnpm check passed on 6abd7b0e2 in 21 s`
+  - `repo checks`: `17/17` passed in `3.1 s`
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `10.9 s` (`@arcward/ui:test:node` `63/63` files `309/309` tests, `@arcward/web:test:node` `261/261` files `1496/1496` tests, `@arcward/web:build` PASS)
+  - `@arcward/ui:test:browser`: `51/51` files, `278/278` tests passed in `5.5 s`:
+    - `[coriolis-hops-ui node] update raw=0.0018ms norm=0.0017ms (runner 1.77x, real budget <= 0.05ms, 10x cap 0.50ms)`
+    - `[coriolis-hops-ui browser] DOM update raw=0.0061ms norm=0.0061ms (runner 1.00x, real budget <= 0.05ms, 10x cap 0.50ms)`
+    - `mount.browser.test.ts`: `ui panel coriolis-hops: raw=0.0001 ms, norm=0.0001 ms/frame (runner 1.00x)`
