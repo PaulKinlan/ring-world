@@ -322,16 +322,16 @@ export const PHOTO_STUDIO_CSS = `
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show)) .aw-ps-dock {
   bottom: 112px;
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]):has(.aw-cap-pill))) .aw-ps-dock {
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ps-dock {
   bottom: 116px;
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]):has(.aw-cap-pill ~ .aw-cap-pill))) .aw-ps-dock {
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-ps-dock {
   bottom: 152px;
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]):has(.aw-cap-pill)):has(.aw-toast.aw-show)) .aw-ps-dock {
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ps-dock {
   bottom: 162px;
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]):has(.aw-cap-pill ~ .aw-cap-pill)):has(.aw-toast.aw-show)) .aw-ps-dock {
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ps-dock {
   bottom: 198px;
 }
 :where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden]))) .aw-ps-panel {
