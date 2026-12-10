@@ -54,6 +54,29 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
 .aw-p-ring-picker .aw-keep-view-row[hidden] {
   display: none;
 }
+.aw-p-ring-picker .aw-habitat-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35em;
+  margin-top: 0.35em;
+}
+.aw-p-ring-picker .aw-habitat-label {
+  font-size: 0.85em;
+  opacity: 0.85;
+  margin-right: 0.15em;
+}
+.aw-p-ring-picker button.aw-habitat-btn {
+  padding: 0.16em 0.55em;
+  min-height: 24px;
+  font-size: 0.82em;
+}
+.aw-p-ring-picker button.aw-habitat-btn[aria-pressed="true"] {
+  background: var(--aw-accent);
+  color: #0d111a;
+  border-color: var(--aw-accent);
+  font-weight: 700;
+}
 .aw-p-ring-picker input.aw-keep-view {
   -webkit-appearance: none;
   appearance: none;
@@ -118,7 +141,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
     border-color: CanvasText;
   }
   .aw-p-ring-picker button,
-  .aw-p-ring-picker button:hover:not(:disabled) {
+  .aw-p-ring-picker button:hover:not(:disabled),
+  .aw-p-ring-picker button.aw-habitat-btn,
+  .aw-p-ring-picker button.aw-habitat-btn:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
@@ -131,7 +156,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
     color: FieldText;
   }
   .aw-p-ring-picker button[aria-pressed="true"],
-  .aw-p-ring-picker button[aria-pressed="true"]:hover:not(:disabled) {
+  .aw-p-ring-picker button[aria-pressed="true"]:hover:not(:disabled),
+  .aw-p-ring-picker button.aw-habitat-btn[aria-pressed="true"],
+  .aw-p-ring-picker button.aw-habitat-btn[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
@@ -245,6 +272,113 @@ const panel: Panel = {
       keepViewRow.hidden = typeof api.switchPreset !== 'function';
     };
     syncKeepView();
+
+    type HabitatChoiceId = 'open' | 'closed-habitat' | 'banded-habitat';
+    interface HabitatChoiceMeta {
+      readonly id: HabitatChoiceId;
+      readonly label: string;
+      readonly ends: 'rim' | 'caps';
+      readonly bands: number;
+    }
+    const HABITAT_CHOICES: readonly HabitatChoiceMeta[] = [
+      { id: 'open', label: 'Open Ring', ends: 'rim', bands: 1 },
+      { id: 'closed-habitat', label: 'Closed Habitat', ends: 'caps', bands: 1 },
+      { id: 'banded-habitat', label: '3-Land / 3-Window', ends: 'caps', bands: 6 },
+    ];
+    let selectedHabitat: HabitatChoiceId =
+      state.address?.overrides?.ends === 'caps'
+        ? (state.address?.overrides?.bands ?? 1) >= 2
+          ? 'banded-habitat'
+          : 'closed-habitat'
+        : 'open';
+    const habitatButtons = new Map<HabitatChoiceId, HTMLButtonElement>();
+    const syncHabitatButtons = () => {
+      for (const [id, btn] of habitatButtons) {
+        btn.setAttribute('aria-pressed', id === selectedHabitat ? 'true' : 'false');
+      }
+    };
+    const habitatRow = h(
+      'div',
+      {
+        class: 'aw-habitat-row',
+        role: 'group',
+        'aria-label': 'Habitat geometry',
+        'data-role': 'habitat-row',
+      },
+      h('span', { class: 'aw-habitat-label' }, 'Habitat'),
+    );
+    for (const choice of HABITAT_CHOICES) {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'aw-habitat-btn',
+          'data-habitat': choice.id,
+          'aria-pressed': choice.id === selectedHabitat ? 'true' : 'false',
+        },
+        choice.label,
+      );
+      btn.addEventListener('click', () => {
+        if (destroyed) return;
+        selectedHabitat = choice.id;
+        syncHabitatButtons();
+        let intercepted = false;
+        if (typeof doc.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          const ev = new CustomEvent('arcward:select-habitat', {
+            cancelable: true,
+            detail: { presetId: choice.id, ends: choice.ends, bands: choice.bands },
+          });
+          doc.dispatchEvent(ev);
+          intercepted = ev.defaultPrevented;
+        }
+        if (!intercepted) {
+          const nextOverrides: WorldAddress['overrides'] =
+            choice.ends === 'caps'
+              ? { ringClass: state.ring.ringClass, ends: 'caps', bands: choice.bands }
+              : { ringClass: state.ring.ringClass };
+          const formatted = formatAddress({
+            ring: state.ring.name,
+            overrides: nextOverrides,
+            flags: state.address.flags,
+          });
+          const dest = new URL(formatted, 'https://arcward.app');
+          if (choice.ends === 'caps') {
+            dest.searchParams.set('ends', 'caps');
+            dest.searchParams.set('bands', String(choice.bands));
+          } else {
+            dest.searchParams.delete('ends');
+            dest.searchParams.delete('bands');
+          }
+          const finalPath = `${dest.pathname}${dest.search}${dest.hash}`;
+          if (api.navigate) api.navigate(finalPath);
+          else (win ?? globalThis).location.assign(finalPath);
+        }
+      });
+      habitatButtons.set(choice.id, btn);
+      habitatRow.append(btn);
+    }
+    const onHabitatChanged = (ev: Event) => {
+      if (destroyed) return;
+      const detail = (
+        ev as CustomEvent<{ presetId?: HabitatChoiceId; ends?: 'rim' | 'caps'; bands?: number }>
+      )?.detail;
+      if (!detail || typeof detail !== 'object') return;
+      if (
+        detail.presetId === 'open' ||
+        detail.presetId === 'closed-habitat' ||
+        detail.presetId === 'banded-habitat'
+      ) {
+        selectedHabitat = detail.presetId;
+      } else if (detail.ends === 'caps') {
+        selectedHabitat = (detail.bands ?? 1) >= 2 ? 'banded-habitat' : 'closed-habitat';
+      } else if (detail.ends === 'rim') {
+        selectedHabitat = 'open';
+      }
+      syncHabitatButtons();
+    };
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('arcward:habitat-changed', onHabitatChanged as EventListener);
+    }
 
     const locSearch = win?.location?.search ?? '';
     if (isTourInSearch(locSearch)) setTourStored(true);
@@ -479,6 +613,7 @@ const panel: Panel = {
         tourBtn,
       ),
       keepViewRow,
+      habitatRow,
       dl,
       orreryBox,
       tourBox,
@@ -656,6 +791,16 @@ const panel: Panel = {
           setText(facts.day, formatDuration(r.dayLengthS));
           setText(facts.gravity, formatGravity(r.gravityG));
         }
+        if (changed.size === 0 || changed.has('address')) {
+          const ov = state.address?.overrides;
+          if (ov?.ends === 'caps') {
+            selectedHabitat = (ov.bands ?? 1) >= 2 ? 'banded-habitat' : 'closed-habitat';
+            syncHabitatButtons();
+          } else if (ov?.ends === 'rim') {
+            selectedHabitat = 'open';
+            syncHabitatButtons();
+          }
+        }
         if (
           changed.size === 0 ||
           changed.has('ring') ||
@@ -670,6 +815,9 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         returnTourFocusEl = null;
+        if (typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener('arcward:habitat-changed', onHabitatChanged as EventListener);
+        }
         if (styleAcquired) {
           styleAcquired = false;
           releaseStyle(doc);
