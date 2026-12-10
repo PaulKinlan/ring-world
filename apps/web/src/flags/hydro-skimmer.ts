@@ -1,6 +1,6 @@
 // ?flags=hydro-skimmer (Refs #173 Mechanic #5):
 // Enables the river hydro-skimmer hydrofoil lift physics, rim-cascade glider handoff
-// preview, and optional procedural foil audio cues (`Alt+Shift+F8` toggle, `Alt+Shift+/`
+// preview, and optional procedural foil audio cues (`Alt+Shift+Home` toggle, `Alt+Shift+/`
 // skim preview) behind a lazy dynamic import so bare `/` pays zero bundle bytes and zero CPU.
 import { obs } from '@arcward/obs';
 import type { HydroSkimmerController } from '../hydro-skimmer/boot.ts';
@@ -12,7 +12,7 @@ const flag: FeatureFlag = {
   name: HYDRO_SKIMMER_FLAG,
   task: 'sim-hydro-skimmer',
   turnsOn:
-    'River hydro-skimmer hydrofoil lift physics, rim-cascade glider handoff preview & foil audio cues (Alt+Shift+F8 toggle, Alt+Shift+/ skim preview)',
+    'River hydro-skimmer hydrofoil lift physics, rim-cascade glider handoff preview & foil audio cues (Alt+Shift+Home toggle, Alt+Shift+/ skim preview)',
   apply(app) {
     if (!app.spec) return undefined;
     let stopped = false;

@@ -379,7 +379,7 @@ describe('?flags=hydro-skimmer lazy flag, seam math, physics/audio bridge & hotk
     expect(finalEvent.visible).toBe(false);
   });
 
-  it('guards Alt+Shift+F8 and Alt+Shift+/ strictly against wrong modifiers, repeats, IME 229, editables, modals, and Clean View', () => {
+  it('guards Alt+Shift+Home and Alt+Shift+/ strictly against wrong modifiers, repeats, IME 229, editables, modals, and Clean View', () => {
     const env = makeFakeDocAndWin();
     const spec = ringSpecFromName('bishop', presets.bishop).spec;
     const ctrl = attachHydroSkimmer(
@@ -488,7 +488,7 @@ describe('?flags=hydro-skimmer lazy flag, seam math, physics/audio bridge & hotk
     ).toBe(false);
     env.setCleanRoot(false);
 
-    // Valid Alt+Shift+F8 toggles visibility; valid Alt+Shift+/ launches skim preview & reveals HUD.
+    // Valid Alt+Shift+Home toggles visibility; valid Alt+Shift+/ launches skim preview & reveals HUD.
     expect(ctrl.visible).toBe(true);
     expect(
       env.dispatchKey({ code: HYDRO_SKIMMER_TOGGLE_CODE, altKey: true, shiftKey: true }).prevented,

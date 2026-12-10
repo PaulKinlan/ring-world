@@ -30,11 +30,11 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 /** Default live telemetry sampling cadence in milliseconds (10 Hz). */
 export const HYDRO_SKIMMER_SAMPLE_MS = 100;
 
-/** Collision-free capture-phase hotkey code toggling hydro-skimmer HUD visibility (`Alt+Shift+F8`). */
-export const HYDRO_SKIMMER_TOGGLE_CODE = 'F8';
+/** Collision-free capture-phase hotkey code toggling hydro-skimmer HUD visibility (`Alt+Shift+Home`). */
+export const HYDRO_SKIMMER_TOGGLE_CODE = 'Home';
 
 /** Human-readable label for the visibility toggle shortcut. */
-export const HYDRO_SKIMMER_TOGGLE_LABEL = 'Alt+Shift+F8';
+export const HYDRO_SKIMMER_TOGGLE_LABEL = 'Alt+Shift+Home';
 
 /** Collision-free capture-phase hotkey code launching a river-skim + cascade launch preview (`Alt+Shift+/`). */
 export const HYDRO_SKIMMER_PREVIEW_CODE = 'Slash';
@@ -204,7 +204,7 @@ export function deriveLocalRiverChannelInto(
 }
 
 /**
- * Guards collision-free `Alt+Shift+F8` / `Alt+Shift+/` hotkeys against wrong modifiers,
+ * Guards collision-free `Alt+Shift+Home` / `Alt+Shift+/` hotkeys against wrong modifiers,
  * repeats, `defaultPrevented`, IME `229`, editable targets (including Shadow DOM),
  * open modal dialogs, and all Clean View markers.
  */
