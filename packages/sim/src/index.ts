@@ -18,6 +18,7 @@ export * from './ecology/public.ts';
 export * from './fauna/public.ts';
 export * from './fly/public.ts';
 export * from './gear/public.ts';
+export * from './hydro-skimmer/public.ts';
 export * from './inventory/public.ts';
 export * from './journal/public.ts';
 export * from './maneuvers/public.ts';
