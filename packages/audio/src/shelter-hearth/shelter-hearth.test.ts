@@ -278,4 +278,106 @@ describe('packages/audio/src/shelter-hearth (23rd AudioWorklet, M5)', () => {
       else g.AudioWorkletNode = origNode;
     }
   });
+
+  it('guards nullish opts, closed ctx, per-URL cache, NaN ember args, onprocessorerror & zero-alloc mono worklet > 128 frames', async () => {
+    const closedCtx = {
+      state: 'closed',
+      audioWorklet: { addModule: vi.fn(async () => {}) },
+      destination: {},
+    } as unknown as BaseAudioContext;
+    const closedHandle = startShelterHearth(closedCtx, null, null);
+    await expect(closedHandle.ready).rejects.toThrow(/closed/i);
+    expect(closedCtx.audioWorklet.addModule).not.toHaveBeenCalled();
+
+    const addModule = vi.fn(async () => {});
+    const posted: Array<Record<string, unknown>> = [];
+    const closePort = vi.fn();
+    const capturedNodes: Array<{
+      onprocessorerror: ((ev: Event) => void) | null;
+      port: { onmessage: ((ev: MessageEvent) => void) | null };
+    }> = [];
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class FakeNode {
+        onprocessorerror: ((ev: Event) => void) | null = null;
+        readonly port = {
+          onmessage: null as ((ev: MessageEvent) => void) | null,
+          postMessage: (m: Record<string, unknown>) => posted.push(m),
+          close: closePort,
+        };
+        constructor() {
+          capturedNodes.push(this);
+        }
+        connect() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const ctx = {
+        state: 'running',
+        audioWorklet: { addModule },
+        destination: {},
+      } as unknown as BaseAudioContext;
+      const h1 = startShelterHearth(ctx, null, { workletUrl: 'https://example.test/hearth-a.js' });
+      await h1.ready;
+      const h2 = startShelterHearth(ctx, null, { workletUrl: 'https://example.test/hearth-b.js' });
+      await h2.ready;
+      expect(addModule).toHaveBeenCalledTimes(2);
+
+      h2.triggerEmberPop(Number.NaN, Number.POSITIVE_INFINITY);
+      const ember = posted.find((m) => m.type === 'ember');
+      expect(ember?.strength).toBe(0.72);
+      expect(ember?.pan).toBe(0);
+
+      const pendingStats = h2.stats();
+      capturedNodes[capturedNodes.length - 1]?.onprocessorerror?.(new Event('processorerror'));
+      expect((await pendingStats).blocks).toBe(0);
+      expect(closePort).toHaveBeenCalled();
+      h1.stop();
+      h2.stop();
+
+      type ProcCtor = new (
+        opts?: AudioWorkletNodeOptions,
+      ) => {
+        process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean;
+      };
+      let Ctor: ProcCtor | null = null;
+      class StubProc {
+        readonly port = { onmessage: null, postMessage: vi.fn() };
+      }
+      vi.stubGlobal('AudioWorkletProcessor', StubProc);
+      vi.stubGlobal('sampleRate', 48_000);
+      vi.stubGlobal('registerProcessor', (_name: string, c: ProcCtor) => {
+        Ctor = c;
+      });
+      vi.resetModules();
+      await import('./worklet.ts');
+      expect(Ctor).not.toBeNull();
+      if (!Ctor) return;
+      const proc = new (Ctor as ProcCtor)({ processorOptions: [] });
+      const out128 = new Float32Array(128);
+      const out256 = new Float32Array(256);
+      const RealF32 = globalThis.Float32Array;
+      let f32Allocs = 0;
+      vi.stubGlobal(
+        'Float32Array',
+        new Proxy(RealF32, {
+          construct(target, args, newTarget) {
+            f32Allocs++;
+            return Reflect.construct(target, args, newTarget);
+          },
+        }),
+      );
+      try {
+        expect(proc.process([], [[out128]])).toBe(true);
+        expect(proc.process([], [[out256]])).toBe(true);
+        expect(proc.process([], null as unknown as Float32Array[][])).toBe(true);
+        expect(f32Allocs).toBe(0);
+      } finally {
+        vi.stubGlobal('Float32Array', RealF32);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

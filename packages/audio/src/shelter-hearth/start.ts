@@ -14,7 +14,8 @@ import {
 } from './types.ts';
 
 const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
-const loadedContexts = new WeakMap<BaseAudioContext, Promise<void>>();
+const loadedModules = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
+const STATS_TIMEOUT_MS = 500;
 
 export interface StartShelterHearthOptions {
   readonly initialSample?: Readonly<ShelterHearthSampleInput>;
@@ -51,10 +52,12 @@ const EMPTY_STATS: ShelterHearthStats = {
 export function startShelterHearth(
   ctx: BaseAudioContext,
   destination?: AudioNode | null,
-  opts: StartShelterHearthOptions = {},
+  opts: StartShelterHearthOptions | null = {},
 ): ShelterHearthHandle {
+  const safeOpts: StartShelterHearthOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const sample: ShelterHearthSample = sanitizeShelterHearthSample(
-    opts.initialSample,
+    safeOpts.initialSample,
     emptyShelterHearthSample(),
   );
   let targets: ShelterHearthTargets = computeShelterHearthTargets(sample);
@@ -63,20 +66,62 @@ export function startShelterHearth(
   let nextStatsId = 1;
   const statsWaiters = new Map<number, (s: ShelterHearthStats) => void>();
 
-  const url = opts.workletUrl ?? WORKLET_URL;
+  const isClosed = (): boolean => ctx.state === 'closed';
+  const url =
+    typeof safeOpts.workletUrl === 'string' && safeOpts.workletUrl.length > 0
+      ? safeOpts.workletUrl
+      : WORKLET_URL;
   const loadModule = (): Promise<void> => {
+    if (isClosed()) {
+      return Promise.reject(new Error('AudioContext is closed'));
+    }
     if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       return Promise.reject(new Error('AudioWorklet unavailable on AudioContext'));
     }
-    let promise = loadedContexts.get(ctx);
+    let byUrl = loadedModules.get(ctx);
+    if (!byUrl) {
+      byUrl = new Map<string, Promise<void>>();
+      loadedModules.set(ctx, byUrl);
+    }
+    let promise = byUrl.get(url);
     if (!promise) {
-      promise = ctx.audioWorklet.addModule(url).catch((err: unknown) => {
-        loadedContexts.delete(ctx);
-        throw err;
-      });
-      loadedContexts.set(ctx, promise);
+      promise = Promise.resolve()
+        .then(() => ctx.audioWorklet.addModule(url))
+        .catch((err: unknown) => {
+          byUrl?.delete(url);
+          throw err;
+        });
+      byUrl.set(url, promise);
     }
     return promise;
+  };
+
+  const teardownNode = (active: AudioWorkletNode): void => {
+    try {
+      active.onprocessorerror = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.onmessage = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.postMessage({ type: 'stop' });
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.port.close?.();
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.disconnect();
+    } catch {
+      // Ignore already-disconnected node.
+    }
   };
 
   const postQuietly = (msg: Record<string, unknown>): void => {
@@ -90,7 +135,7 @@ export function startShelterHearth(
 
   const ready = loadModule()
     .then(() => {
-      if (stopped) return;
+      if (stopped || isClosed()) return;
       const WorkletCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
         .AudioWorkletNode;
       if (typeof WorkletCtor !== 'function') {
@@ -104,22 +149,48 @@ export function startShelterHearth(
           initialSample: { ...sample },
         },
       });
+      created.onprocessorerror = (ev: Event) => {
+        try {
+          obs.error(ev, { where: 'audio.shelter_hearth.processor' });
+        } catch {
+          // Isolate telemetry errors.
+        }
+        if (node === created) {
+          node = null;
+          for (const resolve of statsWaiters.values()) {
+            resolve({ ...EMPTY_STATS });
+          }
+          statsWaiters.clear();
+          teardownNode(created);
+        }
+      };
       created.port.onmessage = (ev: MessageEvent<Record<string, unknown> | null>) => {
         const msg = ev?.data;
         if (!msg || typeof msg !== 'object' || msg.type !== 'stats') return;
-        const id = typeof msg.id === 'number' ? msg.id : 0;
+        const id = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : 0;
         const resolve = statsWaiters.get(id);
         if (!resolve) return;
         statsWaiters.delete(id);
         resolve({
-          blocks: typeof msg.blocks === 'number' ? msg.blocks : 0,
-          activeEmbers: typeof msg.activeEmbers === 'number' ? msg.activeEmbers : 0,
-          emberCount: typeof msg.emberCount === 'number' ? msg.emberCount : 0,
-          emberEnv: typeof msg.emberEnv === 'number' ? msg.emberEnv : 0,
-          stormEnv: typeof msg.stormEnv === 'number' ? msg.stormEnv : 0,
-          creakEnv: typeof msg.creakEnv === 'number' ? msg.creakEnv : 0,
-          beaconEnv: typeof msg.beaconEnv === 'number' ? msg.beaconEnv : 0,
-          peakAbs: typeof msg.peakAbs === 'number' ? msg.peakAbs : 0,
+          blocks: typeof msg.blocks === 'number' && Number.isFinite(msg.blocks) ? msg.blocks : 0,
+          activeEmbers:
+            typeof msg.activeEmbers === 'number' && Number.isFinite(msg.activeEmbers)
+              ? msg.activeEmbers
+              : 0,
+          emberCount:
+            typeof msg.emberCount === 'number' && Number.isFinite(msg.emberCount)
+              ? msg.emberCount
+              : 0,
+          emberEnv:
+            typeof msg.emberEnv === 'number' && Number.isFinite(msg.emberEnv) ? msg.emberEnv : 0,
+          stormEnv:
+            typeof msg.stormEnv === 'number' && Number.isFinite(msg.stormEnv) ? msg.stormEnv : 0,
+          creakEnv:
+            typeof msg.creakEnv === 'number' && Number.isFinite(msg.creakEnv) ? msg.creakEnv : 0,
+          beaconEnv:
+            typeof msg.beaconEnv === 'number' && Number.isFinite(msg.beaconEnv) ? msg.beaconEnv : 0,
+          peakAbs:
+            typeof msg.peakAbs === 'number' && Number.isFinite(msg.peakAbs) ? msg.peakAbs : 0,
         });
       };
 
@@ -127,12 +198,13 @@ export function startShelterHearth(
       try {
         created.connect(target);
       } catch (err: unknown) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore close error.
-        }
+        teardownNode(created);
         throw err;
+      }
+
+      if (stopped || isClosed()) {
+        teardownNode(created);
+        return;
       }
 
       node = created;
@@ -167,7 +239,7 @@ export function startShelterHearth(
       return targets;
     },
     setSample(patch): ShelterHearthTargets {
-      if (stopped) return targets;
+      if (stopped || !patch || typeof patch !== 'object') return targets;
       mergeShelterHearthSample(sample, patch);
       targets = computeShelterHearthTargets(sample);
       postQuietly({ type: 'sample', patch: { ...sample } });
@@ -175,7 +247,9 @@ export function startShelterHearth(
     },
     triggerEmberPop(strength = 0.72, pan = 0): void {
       if (stopped) return;
-      postQuietly({ type: 'ember', strength, pan });
+      const safeStrength = Number.isFinite(strength) ? Math.max(0, Math.min(2, strength)) : 0.72;
+      const safePan = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
+      postQuietly({ type: 'ember', strength: safeStrength, pan: safePan });
     },
     reset(): void {
       if (stopped) return;
@@ -187,10 +261,19 @@ export function startShelterHearth(
       }
       const id = nextStatsId++;
       return new Promise<ShelterHearthStats>((resolve) => {
-        statsWaiters.set(id, resolve);
+        const timeout = setTimeout(() => {
+          if (!statsWaiters.delete(id)) return;
+          resolve({ ...EMPTY_STATS });
+        }, STATS_TIMEOUT_MS);
+        (timeout as { unref?: () => void }).unref?.();
+        statsWaiters.set(id, (res) => {
+          clearTimeout(timeout);
+          resolve(res);
+        });
         try {
           node?.port.postMessage({ type: 'stats', id });
         } catch {
+          clearTimeout(timeout);
           statsWaiters.delete(id);
           resolve({ ...EMPTY_STATS });
         }
@@ -203,18 +286,10 @@ export function startShelterHearth(
         resolve({ ...EMPTY_STATS });
       }
       statsWaiters.clear();
-      if (node) {
-        try {
-          node.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore already-closed port.
-        }
-        try {
-          node.disconnect();
-        } catch {
-          // Ignore already-disconnected node.
-        }
-        node = null;
+      const active = node;
+      node = null;
+      if (active) {
+        teardownNode(active);
       }
     },
   };

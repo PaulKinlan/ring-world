@@ -13,7 +13,8 @@ import {
 } from './types.ts';
 
 const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
-const loadedContexts = new WeakMap<BaseAudioContext, Promise<void>>();
+const loadedModules = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
+const STATS_TIMEOUT_MS = 500;
 
 export interface StartVolcanicGeothermalOptions {
   readonly initialSample?: Readonly<Partial<VolcanicGeothermalSample>>;
@@ -46,10 +47,12 @@ const EMPTY_STATS: VolcanicGeothermalStats = {
 export function startVolcanicGeothermal(
   ctx: BaseAudioContext,
   destination?: AudioNode | null,
-  opts: StartVolcanicGeothermalOptions = {},
+  opts: StartVolcanicGeothermalOptions | null = {},
 ): VolcanicGeothermalHandle {
+  const safeOpts: StartVolcanicGeothermalOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const sample: VolcanicGeothermalSample = sanitizeVolcanicGeothermalSample(
-    opts.initialSample,
+    safeOpts.initialSample,
     emptyVolcanicGeothermalSample(),
   );
   let targets: VolcanicGeothermalTargets = computeVolcanicGeothermalTargets(sample);
@@ -58,20 +61,62 @@ export function startVolcanicGeothermal(
   let nextStatsId = 1;
   const statsWaiters = new Map<number, (s: VolcanicGeothermalStats) => void>();
 
-  const url = opts.workletUrl ?? WORKLET_URL;
+  const isClosed = (): boolean => ctx.state === 'closed';
+  const url =
+    typeof safeOpts.workletUrl === 'string' && safeOpts.workletUrl.length > 0
+      ? safeOpts.workletUrl
+      : WORKLET_URL;
   const loadModule = (): Promise<void> => {
+    if (isClosed()) {
+      return Promise.reject(new Error('AudioContext is closed'));
+    }
     if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       return Promise.reject(new Error('AudioWorklet unavailable on AudioContext'));
     }
-    let promise = loadedContexts.get(ctx);
+    let byUrl = loadedModules.get(ctx);
+    if (!byUrl) {
+      byUrl = new Map<string, Promise<void>>();
+      loadedModules.set(ctx, byUrl);
+    }
+    let promise = byUrl.get(url);
     if (!promise) {
-      promise = ctx.audioWorklet.addModule(url).catch((err: unknown) => {
-        loadedContexts.delete(ctx);
-        throw err;
-      });
-      loadedContexts.set(ctx, promise);
+      promise = Promise.resolve()
+        .then(() => ctx.audioWorklet.addModule(url))
+        .catch((err: unknown) => {
+          byUrl?.delete(url);
+          throw err;
+        });
+      byUrl.set(url, promise);
     }
     return promise;
+  };
+
+  const teardownNode = (active: AudioWorkletNode): void => {
+    try {
+      active.onprocessorerror = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.onmessage = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.postMessage({ type: 'stop' });
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.port.close?.();
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.disconnect();
+    } catch {
+      // Ignore already-disconnected node.
+    }
   };
 
   const postQuietly = (msg: Record<string, unknown>): void => {
@@ -85,7 +130,7 @@ export function startVolcanicGeothermal(
 
   const ready = loadModule()
     .then(() => {
-      if (stopped) return;
+      if (stopped || isClosed()) return;
       const WorkletCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
         .AudioWorkletNode;
       if (typeof WorkletCtor !== 'function') {
@@ -99,19 +144,40 @@ export function startVolcanicGeothermal(
           initialSample: { ...sample },
         },
       });
+      created.onprocessorerror = (ev: Event) => {
+        try {
+          obs.error(ev, { where: 'audio.volcanic_geothermal.processor' });
+        } catch {
+          // Isolate telemetry errors.
+        }
+        if (node === created) {
+          node = null;
+          for (const resolve of statsWaiters.values()) {
+            resolve({ ...EMPTY_STATS });
+          }
+          statsWaiters.clear();
+          teardownNode(created);
+        }
+      };
       created.port.onmessage = (ev: MessageEvent<Record<string, unknown> | null>) => {
         const msg = ev?.data;
         if (!msg || typeof msg !== 'object' || msg.type !== 'stats') return;
-        const id = typeof msg.id === 'number' ? msg.id : 0;
+        const id = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : 0;
         const resolve = statsWaiters.get(id);
         if (!resolve) return;
         statsWaiters.delete(id);
         resolve({
-          blocks: typeof msg.blocks === 'number' ? msg.blocks : 0,
-          activeBubbles: typeof msg.activeBubbles === 'number' ? msg.activeBubbles : 0,
-          steamEnv: typeof msg.steamEnv === 'number' ? msg.steamEnv : 0,
-          tremorEnv: typeof msg.tremorEnv === 'number' ? msg.tremorEnv : 0,
-          peakAbs: typeof msg.peakAbs === 'number' ? msg.peakAbs : 0,
+          blocks: typeof msg.blocks === 'number' && Number.isFinite(msg.blocks) ? msg.blocks : 0,
+          activeBubbles:
+            typeof msg.activeBubbles === 'number' && Number.isFinite(msg.activeBubbles)
+              ? msg.activeBubbles
+              : 0,
+          steamEnv:
+            typeof msg.steamEnv === 'number' && Number.isFinite(msg.steamEnv) ? msg.steamEnv : 0,
+          tremorEnv:
+            typeof msg.tremorEnv === 'number' && Number.isFinite(msg.tremorEnv) ? msg.tremorEnv : 0,
+          peakAbs:
+            typeof msg.peakAbs === 'number' && Number.isFinite(msg.peakAbs) ? msg.peakAbs : 0,
         });
       };
 
@@ -119,12 +185,13 @@ export function startVolcanicGeothermal(
       try {
         created.connect(target);
       } catch (err: unknown) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore close error.
-        }
+        teardownNode(created);
         throw err;
+      }
+
+      if (stopped || isClosed()) {
+        teardownNode(created);
+        return;
       }
 
       node = created;
@@ -158,7 +225,7 @@ export function startVolcanicGeothermal(
       return targets;
     },
     setSample(patch): VolcanicGeothermalTargets {
-      if (stopped) return targets;
+      if (stopped || !patch || typeof patch !== 'object') return targets;
       mergeVolcanicGeothermalSample(sample, patch);
       targets = computeVolcanicGeothermalTargets(sample);
       postQuietly({ type: 'sample', patch: { ...sample } });
@@ -174,10 +241,19 @@ export function startVolcanicGeothermal(
       }
       const id = nextStatsId++;
       return new Promise<VolcanicGeothermalStats>((resolve) => {
-        statsWaiters.set(id, resolve);
+        const timeout = setTimeout(() => {
+          if (!statsWaiters.delete(id)) return;
+          resolve({ ...EMPTY_STATS });
+        }, STATS_TIMEOUT_MS);
+        (timeout as { unref?: () => void }).unref?.();
+        statsWaiters.set(id, (res) => {
+          clearTimeout(timeout);
+          resolve(res);
+        });
         try {
           node?.port.postMessage({ type: 'stats', id });
         } catch {
+          clearTimeout(timeout);
           statsWaiters.delete(id);
           resolve({ ...EMPTY_STATS });
         }
@@ -190,18 +266,10 @@ export function startVolcanicGeothermal(
         resolve({ ...EMPTY_STATS });
       }
       statsWaiters.clear();
-      if (node) {
-        try {
-          node.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore already-closed port.
-        }
-        try {
-          node.disconnect();
-        } catch {
-          // Ignore already-disconnected node.
-        }
-        node = null;
+      const active = node;
+      node = null;
+      if (active) {
+        teardownNode(active);
       }
     },
   };
