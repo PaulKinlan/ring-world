@@ -3,9 +3,26 @@
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(6, visible)`), premultiplied alpha blending,
 // depthWriteEnabled: false, reversed-Z depthCompare: 'greater-equal', exact cylinderCamRelPos,
-// algebraic downstream chevron V-wakes & sunlit foam sparkle, zero power calls, zero fragment
-// derivatives, strict smoothstep(lo < hi), WCAG-calm HDR cap (<= 0.34), and exact 0-px
-// reducedMotion freeze.
+// zero `discard` (preserving Metal TBDR Early-Z), algebraic downstream chevron V-wakes & sunlit
+// foam sparkle, zero power calls, zero fragment derivatives, strict smoothstep(lo < hi),
+// `NaN`-safe hue-preserving WCAG-calm HDR cap (`RR_HDR_CAP <= 0.34`), and exact 0-px
+// `reducedMotion` freeze.
+
+const RR_HDR_CAP: f32 = 0.34;
+
+fn clampRiverRapidHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(RR_HDR_CAP, clamp(capIn, 0.05, RR_HDR_CAP), capIn > 0.0 && capIn == capIn);
+  let safe = vec3<f32>(
+    select(0.0, max(0.0, rgb.x), rgb.x == rgb.x && rgb.x < 1e6),
+    select(0.0, max(0.0, rgb.y), rgb.y == rgb.y && rgb.y < 1e6),
+    select(0.0, max(0.0, rgb.z), rgb.z == rgb.z && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  if (peak <= cap) {
+    return safe;
+  }
+  return safe * (cap / peak);
+}
 
 struct RiverRapidsUniforms {
   // x: animTimeS (0 under reducedMotion), y: sunIntensity (0..1), z: skyLight (0..1), w: hdrCap (0.34)
@@ -99,16 +116,17 @@ fn vs(
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(rel, 1.0);
+  // Pre-cast bounds keep shader-f16 varyings strictly finite and overflow-free.
   out.uvFadePhase = rrvec4(
-    rrf16(across),
-    rrf16(along),
-    rrf16(intensity * distFade),
-    rrf16(phase01),
+    rrf16(clamp(across, -1.0, 1.0)),
+    rrf16(clamp(along, -1.0, 1.0)),
+    rrf16(clamp(intensity * distFade, 0.0, 2.0)),
+    rrf16(clamp(phase01, 0.0, 1.0)),
   );
   out.motionInfo = rrvec4(
-    rrf16(speedMps),
-    rrf16(sparkleGain),
-    rrf16(halfLen * 0.1),
+    rrf16(clamp(speedMps, 0.0, 32.0)),
+    rrf16(clamp(sparkleGain, 0.0, 4.0)),
+    rrf16(clamp(halfLen * 0.1, 0.0, 64.0)),
     rrf16(0.0),
   );
   return out;
@@ -127,8 +145,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let edgeAcross = 1.0 - smoothstep(0.32, 0.98, abs(across));
   let edgeAlong = 1.0 - smoothstep(0.45, 0.98, abs(along));
   let env = edgeAcross * edgeAlong * fade;
+  // Premultiplied zero output preserves Metal TBDR Early-Z (`depthWriteEnabled: false`).
   if (env <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let phase = phase01 * RR_TAU;
@@ -155,17 +174,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let foamMask = clamp((chevronCrest * 0.58 + streaks * 0.46 + chevron * streaks * 0.34) * env, 0.0, 1.0);
   if (foamMask <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let alpha = clamp(foamMask * 0.82, 0.0, 0.86);
   let sunMix = rrf16(clamp(rr.params.y * 0.78 + sparkle * 0.35, 0.0, 1.0));
-  let ambientFloor = rrf16(0.28 + 0.72 * rr.params.z);
-  let shadeRgb = rrvec3(rr.shadeColor.xyz) * ambientFloor;
-  let sunRgb = rrvec3(rr.sunColor.xyz);
-  let baseRgb = mix(shadeRgb, sunRgb, sunMix) + rrvec3(rrf16(0.95), rrf16(0.97), rrf16(1.0)) * rrf16(sparkle * 0.32);
+  let ambientFloor = rrf16(0.28 + 0.72 * clamp(rr.params.z, 0.0, 1.0));
+  let shadeRgb = rrvec3(clamp(rr.shadeColor.xyz, vec3<f32>(0.0), vec3<f32>(64.0))) * ambientFloor;
+  let sunRgb = rrvec3(clamp(rr.sunColor.xyz, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let baseRgb = mix(shadeRgb, sunRgb, sunMix) + rrvec3(rrf16(0.95), rrf16(0.97), rrf16(1.0)) * rrf16(clamp(sparkle * 0.32, 0.0, 4.0));
 
-  // Premultiplied alpha with WCAG-calm HDR clamp (<= 0.34).
-  let premul = min(vec3<f32>(baseRgb) * alpha, vec3<f32>(rr.params.w));
+  // Premultiplied alpha with NaN-safe hue-preserving WCAG-calm HDR clamp (<= 0.34).
+  let premul = clampRiverRapidHdr(vec3<f32>(baseRgb) * alpha, rr.params.w);
   return vec4<f32>(premul, alpha);
 }
