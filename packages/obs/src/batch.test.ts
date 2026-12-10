@@ -151,4 +151,47 @@ describe('takeNextBatch', () => {
     expect(back[0]?.k === 'error' && back[0].src?.length).toBeLessThanOrEqual(500);
     expect(back[1]?.k === 'event' && back[1].n.length).toBeLessThanOrEqual(200);
   });
+
+  it('guards non-array inputs, counts malformed slots in takeNextBatch, and avoids lone surrogates when shrinking', () => {
+    expect(takeNextBatch(ctx, null as never)).toEqual({ body: undefined, consumed: 0, dropped: 0 });
+    expect(splitBatches(ctx, undefined as never)).toEqual({ bodies: [], covers: [], dropped: 0 });
+
+    const ok: ObsRecord = { k: 'event', n: 'valid', th: 'main', t: 1 };
+    const next = takeNextBatch(ctx, [null as never, 'bad' as never, ok, undefined as never], 4096);
+    expect(next.consumed).toBe(4);
+    expect(next.dropped).toBe(3);
+    expect(parseBatch(next.body ?? '').records).toEqual([ok]);
+
+    const astralErr: ObsRecord = {
+      k: 'error',
+      th: 'sim',
+      t: 2,
+      msg: `${'a'.repeat(499)}🪐tail`,
+      src: `${'b'.repeat(499)}🪐src`,
+      stack: `${'c'.repeat(3999)}🪐stack`,
+      d: { blob: 'z'.repeat(100_000) },
+    };
+    const astralEvent: ObsRecord = {
+      k: 'event',
+      n: `${'e'.repeat(199)}🪐name`,
+      th: 'sim',
+      t: 3,
+      d: { blob: 'w'.repeat(100_000) },
+    };
+    const shrunk = splitBatches(ctx, [astralErr, astralEvent]);
+    expect(shrunk.dropped).toBe(0);
+    const recs = parseBatch(shrunk.bodies[0] ?? '').records;
+    const e0 = recs[0];
+    const e1 = recs[1];
+    expect(e0?.k).toBe('error');
+    if (e0?.k === 'error') {
+      expect(e0.msg.length).toBe(499);
+      expect(e0.src?.length).toBe(499);
+      expect(e0.stack?.length).toBe(3999);
+    }
+    expect(e1?.k).toBe('event');
+    if (e1?.k === 'event') {
+      expect(e1.n.length).toBe(199);
+    }
+  });
 });

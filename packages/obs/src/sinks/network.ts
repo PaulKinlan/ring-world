@@ -44,8 +44,13 @@ function defaultBeacon(url: string, body: string): boolean {
 }
 
 export function networkSink(opts: NetworkSinkOptions): NetworkSink {
-  const doFetch = opts.fetch ?? globalThis.fetch.bind(globalThis);
-  const beacon = opts.beacon ?? defaultBeacon;
+  const doFetch: typeof fetch | undefined =
+    typeof opts.fetch === 'function'
+      ? opts.fetch
+      : typeof globalThis.fetch === 'function'
+        ? globalThis.fetch.bind(globalThis)
+        : undefined;
+  const beacon = typeof opts.beacon === 'function' ? opts.beacon : defaultBeacon;
   const maxBytes =
     typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
       ? Math.floor(opts.maxBytes)
@@ -54,7 +59,13 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let held = 0;
   let errorTimer: ReturnType<typeof setTimeout> | undefined;
   const stats = { sent: 0, failed: 0, dropped: 0 };
-  const now = opts.now ?? (() => performance.now());
+  const now =
+    typeof opts.now === 'function'
+      ? opts.now
+      : () =>
+          typeof performance !== 'undefined' && typeof performance.now === 'function'
+            ? performance.now()
+            : Date.now();
   function safeNow(): number {
     try {
       const t = now();
@@ -115,6 +126,10 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   let closed = false;
 
   function post(body: string): Promise<void> {
+    if (!doFetch) {
+      stats.failed++;
+      return Promise.resolve();
+    }
     let req: Promise<Response>;
     try {
       req = doFetch(opts.endpoint, {
