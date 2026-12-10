@@ -40,4 +40,7 @@ On `origin/main` (`1e9bad1d6`), the Sim Worker eagerly loaded `1,385,894 B` (`1,
 - `pnpm --filter @arcward/sim exec vitest run --project node --repeats 10 src/core/systems-lazy.test.ts`: `7/7` × 10 PASS (`1.17 s`, `0` flakes).
 - `pnpm --filter @arcward/sim exec vitest run --project node src/core/systems-lazy.test.ts src/worker.test.ts src/core/sim.test.ts`: `3/3` files / `34/34` tests PASS.
 - `pnpm --filter @arcward/web exec vitest run --project node src/integration/detmath-seed.test.ts`: `9/9` tests PASS.
-- Full `[chromium-slot]` `pnpm check`: running next.
+- Full `[chromium-slot]` `pnpm install --frozen-lockfile --prefer-offline && pnpm check` after merging green `origin/main` (`e94ac091e`, post-`#4792`): **`pnpm check passed on 866551f2d in 55 s`**:
+  - `19/19` repo checks PASS.
+  - `@arcward/sim`, `@arcward/web`, `@arcward/collector` `lint`/`typecheck`/`build`/`test:node` (`@arcward/web:test:node` `278/278` files / `1,565/1,565` tests) PASS.
+  - Browser tests (`34.9 s`): `@arcward/sim:test:browser` PASS; `@arcward/web:test:browser` uncached (`chromium-isolated` `96/96` files / `257/257` tests PASS; `vitest.copy.config.ts` `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)` PASS).
