@@ -21,6 +21,36 @@ export interface BrowserTestOptions {
   isolated?: boolean;
   /** Override max parallel browser tabs per Vitest package. */
   maxWorkers?: number;
+  /** Override Vite's persistent pre-bundle cache directory for browser test runs. */
+  cacheDir?: string;
+  /**
+   * Isolate each Node test file in its own module graph (default: `true`).
+   * Pass `false` on packages whose Node tests do not share/mutate module-level or global
+   * state across files to reuse compiled ESM modules on the default `forks` pool (3–5× faster).
+   */
+  nodeIsolate?: boolean;
+}
+
+/** Env var pointing at a shared Playwright Chromium BrowserServer (`ws://...`) to reuse across packages. */
+export const BROWSER_WS_ENDPOINT_ENV = 'ARCWARD_BROWSER_WS_ENDPOINT';
+
+/** Resolves a validated WebSocket endpoint (`ws://` or `wss://`) from `ARCWARD_BROWSER_WS_ENDPOINT`. */
+export function resolveBrowserWsEndpoint(
+  env: Record<string, string | undefined> | null | undefined = process.env,
+): string | undefined {
+  if (
+    !env ||
+    typeof env !== 'object' ||
+    Array.isArray(env) ||
+    !Object.hasOwn(env, BROWSER_WS_ENDPOINT_ENV)
+  ) {
+    return undefined;
+  }
+  const raw = env[BROWSER_WS_ENDPOINT_ENV];
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!/^wss?:\/\/\S+$/i.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 /** Headers the game is served with; the collector sends the same ones. */
@@ -109,10 +139,26 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
       : defaultBrowserMaxWorkers();
   // ARCWARD_CHROMIUM points at a Chromium binary when Playwright's own download is not there.
   const launchOptions = webgpuLaunchOptions(process.env.ARCWARD_CHROMIUM);
+  // ARCWARD_BROWSER_WS_ENDPOINT lets `pnpm check` share one warm Chromium BrowserServer across
+  // packages instead of cold-launching Chromium + Metal GPU processes once per package.
+  const wsEndpoint = resolveBrowserWsEndpoint(process.env);
+  const cacheDir =
+    typeof opts.cacheDir === 'string' && opts.cacheDir.trim().length > 0
+      ? opts.cacheDir.trim()
+      : isolated
+        ? 'node_modules/.vite-vitest-isolated'
+        : 'node_modules/.vite-vitest-copy';
+  const nodeIsolate = typeof opts.nodeIsolate === 'boolean' ? opts.nodeIsolate : true;
   // `pnpm check` sets ARCWARD_NODE_ONLY=1 for packages that only depend on a change, so
   // their Chromium tests are skipped there (decision 2026-12-10-agents-run-the-check).
   const nodeOnly = process.env.ARCWARD_NODE_ONLY === '1';
   return defineConfig({
+    cacheDir,
+    optimizeDeps: {
+      // Avoid stalling browser module delivery behind a full workspace crawl on packages with
+      // hundreds of `.ts` files; Vite serves ESM workspace modules directly.
+      holdUntilCrawlEnd: false,
+    },
     server: isolated ? { headers: { ...ISOLATION_HEADERS } } : {},
     test: {
       // Whole-workspace CI runs many packages at once on two cores, where a 1 s test has
@@ -127,6 +173,7 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
           extends: true,
           test: {
             name: 'node',
+            isolate: nodeIsolate,
             include: nodeInclude,
             exclude: include,
           },
@@ -146,7 +193,10 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
                     headless: true,
                     screenshotFailures: false,
                     connectTimeout: BROWSER_CONNECT_TIMEOUT_MS,
-                    provider: resilientPlaywright({ launchOptions }),
+                    provider: resilientPlaywright({
+                      launchOptions,
+                      ...(wsEndpoint ? { connectOptions: { wsEndpoint } } : {}),
+                    }),
                     instances: [{ browser: 'chromium' as const }],
                   },
                 },
