@@ -445,7 +445,21 @@ export function attachThermalRadar(
 
   const onKeydown = (ev: KeyboardEvent): void => {
     if (stopped) return;
-    if ((ev.code === 'Escape' || ev.key === 'Escape') && openState && ui?.containsFocus()) {
+    if (
+      (ev.code === 'Escape' || ev.key === 'Escape') &&
+      openState &&
+      !ev.defaultPrevented &&
+      !ev.repeat &&
+      !ev.isComposing &&
+      ev.keyCode !== 229 &&
+      !ev.altKey &&
+      !ev.shiftKey &&
+      !ev.ctrlKey &&
+      !ev.metaKey &&
+      !hasCleanModeActive(doc) &&
+      !hasBlockingModal(doc) &&
+      ui?.containsFocus()
+    ) {
       ev.preventDefault?.();
       setOpen(false);
       return;

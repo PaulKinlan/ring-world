@@ -569,7 +569,7 @@ describe('thermal-radar 2D polar/chord sweep & #5106 HUD (#2330)', () => {
     expect(ctrl.open).toBe(true);
     expect(dom.rafQueue.size).toBe(1);
 
-    // Scoped Escape collapses only when widget contains focus.
+    // Scoped Escape collapses only when widget contains focus and guards IME/Clean View/modals.
     dom.win.dispatchKeydown({ code: 'Escape', key: 'Escape' });
     expect(ctrl.open).toBe(true);
     const asideNode = (dom.doc.body as unknown as FakeNode).children.find(
@@ -578,6 +578,8 @@ describe('thermal-radar 2D polar/chord sweep & #5106 HUD (#2330)', () => {
     expect(asideNode).toBeDefined();
     (dom.doc as unknown as { activeElement: unknown }).activeElement =
       asideNode?.children[0] ?? asideNode;
+    dom.win.dispatchKeydown({ code: 'Escape', key: 'Escape', isComposing: true, keyCode: 229 });
+    expect(ctrl.open).toBe(true);
     dom.win.dispatchKeydown({ code: 'Escape', key: 'Escape' });
     expect(ctrl.open).toBe(false);
 
