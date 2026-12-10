@@ -28,6 +28,7 @@ export const UNIVERSE_CHART_CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-universe-chart[hidden],
+.aw-clean .aw-panel.aw-p-universe-chart,
 html.aw-clean .aw-panel.aw-p-universe-chart,
 body.aw-clean .aw-panel.aw-p-universe-chart,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-universe-chart,
@@ -57,7 +58,7 @@ button.aw-uchart-open:hover:not(:disabled) {
   border-color: #baefff;
 }
 dialog.aw-uchart-dialog {
-  width: min(44rem, calc(100vw - 2rem));
+  width: min(44rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -336,12 +337,47 @@ button.aw-uchart-jump:disabled {
 `;
 const CSS = UNIVERSE_CHART_CSS;
 
-function injectStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyle(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const parent = doc.head ?? doc.documentElement;
+      parent?.appendChild(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  parent.appendChild(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseStyle(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
 }
 
 export interface UniverseChartPanelHandle extends PanelInstance {
@@ -366,6 +402,7 @@ export function mountUniverseChartPanel(
   host.replaceChildren();
 
   let built = false;
+  let ownsStyle = false;
   let destroyed = false;
   let selectedSystemId: string | null = null;
   let lastDetail: UniverseChartPanelDetail | null = null;
@@ -420,11 +457,19 @@ export function mountUniverseChartPanel(
     if (destroyed || !dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
-      if (opts?.exitPointerLock) opts.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (opts?.exitPointerLock) opts.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer lock exit errors when opening modal.
       }
-      opts?.releaseGameInput?.();
+      try {
+        opts?.releaseGameInput?.();
+      } catch {
+        // Ignore input release errors when opening modal.
+      }
       let modal = false;
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
@@ -459,7 +504,7 @@ export function mountUniverseChartPanel(
   function buildDom(): void {
     if (built || destroyed) return;
     built = true;
-    injectStyle(doc);
+    ownsStyle = acquireStyle(doc);
 
     openSpan = h('span', undefined, 'Universe · 0/0') as HTMLSpanElement;
     openBtn = h(
@@ -679,7 +724,11 @@ export function mountUniverseChartPanel(
     applySnapshot((ev as CustomEvent<UniverseChartPanelDetail>).detail);
   }
 
-  doc.addEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
+  try {
+    doc.addEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
   try {
     doc.dispatchEvent(new CustomEvent(UNIVERSE_CHART_READY_EVENT));
   } catch {
@@ -694,11 +743,19 @@ export function mountUniverseChartPanel(
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      doc.removeEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
+      try {
+        doc.removeEventListener(UNIVERSE_CHART_EVENT, onChartEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog();
       host.replaceChildren();
       host.hidden = true;
       built = false;
+      if (ownsStyle) {
+        ownsStyle = false;
+        releaseStyle(doc);
+      }
       selectedSystemId = null;
       lastDetail = null;
       lastMsg = '';
