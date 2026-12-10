@@ -10,12 +10,12 @@ Strictly additive contract additions inside `packages/core/src/` (no edits to `p
 
 1. [`packages/core/src/quality.ts`](../../packages/core/src/quality.ts)
    - Added `QualityPreset = 'low' | 'medium' | 'high' | 'ultra'`, `QUALITY_PRESETS`, and `isQualityPreset`.
-   - Added `QUALITY_PRESET_BASE` (`low`/`medium` -> `'laptop'`, `high`/`ultra` -> `'hero'`) and `QUALITY_PRESET_MAX_DPR` (`low: 1.0`, `medium: 1.5`, `high: 2.0`, `ultra: 2.0`).
-   - Added `QUALITY_PRESET_SETTINGS: Record<QualityPreset, QualityTierSettings>`:
+   - Added `QUALITY_PRESET_BASE: Readonly<Record<QualityPreset, Quality>>` (`low` / `medium` -> `'low'`, `high` / `ultra` -> `'high'`) and `QUALITY_PRESET_MAX_DPR: Readonly<Record<QualityPreset, number>>` (`low: 1.5`, `medium: 1.5`, `high: 2`, `ultra: 2`).
+   - Added `QUALITY_PRESET_SETTINGS: Readonly<Record<QualityPreset, Readonly<QualityTierSettings>>>`:
      - `low`: equals `QUALITY_TIERS.laptop`
-     - `medium`: intermediate tier (`renderScale: 0.85`, `maxDpr: 1.5`, `shadowSize: 2048`, `cascadeCount: 3`, `cascadeRangeM: 12000`, `bloomRadius: 4`, `bloomMips: 5`, `autoExposure: true`, `fogEnabled: true`, `cloudsEnabled: true`, `cloudSteps: 24`, `cloudHalfRes: true`, `cloudShadowSize: 512`, `grassFadeM: 280`, `grassMaxInstances: 131072`, `farTerrainMaxLod: 5`, `treeImpostorDistM: 320`, `cloudImpostorDistM: 12000`, `lodMorphFraction: 0.25`)
+     - `medium`: intermediate tier (`outputHeightPx: 1080`, `internalScaleMin: 0.65`, `internalScaleMax: 0.85`, `taa: true`, `aerialSlices: 24`, `lightShafts: true`, `cloudScale: 0.25`, `cloudSteps: 48`, `cloudLightSteps: 4`, `cloudHistoryFrames: 16`, `shadowCascades: 3`, `shadowMapSize: 1024`, `contactShadows: false`, `gtao: false`, `ssrOpaque: false`, `reflectionScale: 0.5`, `surfaceLayers: 3`, `surfaceDetailMapSize: 1024`, `plants: 'low'`)
      - `high`: equals `QUALITY_TIERS.hero`
-     - `ultra`: max-fidelity tier (`renderScale: 1.0`, `maxDpr: 2.0`, `shadowSize: 4096`, `cascadeCount: 4`, `cascadeRangeM: 24000`, `bloomRadius: 6`, `bloomMips: 5`, `autoExposure: true`, `fogEnabled: true`, `cloudsEnabled: true`, `cloudSteps: 48`, `cloudHalfRes: false`, `cloudShadowSize: 1024`, `grassFadeM: 500`, `grassMaxInstances: 393284`, `farTerrainMaxLod: 7`, `treeImpostorDistM: 600`, `cloudImpostorDistM: 20000`, `lodMorphFraction: 0.25`)
+     - `ultra`: max-fidelity tier (`outputHeightPx: 2160`, `internalScaleMin: 0.85`, `internalScaleMax: 1`, `taa: true`, `aerialSlices: 32`, `lightShafts: true`, `cloudScale: 0.35`, `cloudSteps: 128`, `cloudLightSteps: 6`, `cloudHistoryFrames: 12`, `shadowCascades: 4`, `shadowMapSize: 2048`, `contactShadows: true`, `gtao: true`, `ssrOpaque: true`, `reflectionScale: 1`, `surfaceLayers: 4`, `surfaceDetailMapSize: 2048`, `plants: 'high'`)
    - Added `stepDownQualityPreset`, `stepUpQualityPreset`, `qualityPresetFromLegacy`, and `resolveQualityPreset`.
 2. [`packages/core/src/messages.ts`](../../packages/core/src/messages.ts)
    - Added optional `preset?: QualityPreset;` on `RenderInit` and `MainToRender`'s `'setQuality'` message variant (`M<'setQuality', { quality: Quality; preset?: QualityPreset }>`).
