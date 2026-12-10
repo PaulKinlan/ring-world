@@ -20,12 +20,31 @@ export interface ParsedCairnPreview {
 }
 
 export interface BuildCairnPermalinkOptions {
-  /** Base origin (e.g. `https://arcward.app`). When omitted, returns a path+query URL. */
+  /** Base origin (e.g. `https://arcward.app`). When omitted or non-http(s), returns a path+query URL. */
   readonly origin?: string;
   /** Optional ring overrides to preserve in the formatted address (e.g. `{ class: 'ringlet' }`). */
   readonly overrides?: RingOverrides;
   /** Feature flags to include on the shared URL. Defaults to `[SIGNAL_CAIRNS_FLAG]`. */
   readonly flags?: readonly string[];
+  /** Preserve shared `/w/` world prefix when active on a shared world. */
+  readonly shared?: boolean;
+}
+
+/** Maximum accepted URL search string length for `?cairn=` parsing. */
+export const MAX_CAIRN_SEARCH_LENGTH = 4_096;
+
+function parseSafeHttpOrigin(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.origin || parsed.origin === 'null') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
 }
 
 function roundKm(v: number): number {
@@ -58,14 +77,15 @@ export function buildCairnPermalink(
     x: roundKm(sec.x),
     y: roundKm(sec.y),
     flags,
+    ...(opts.shared === true ? { shared: true } : {}),
   });
 
   const code = encodeCairnPhraseCode(cairn.phrase);
   const sep = path.includes('?') ? '&' : '?';
   const relative = `${path}${sep}${CAIRN_QUERY_PARAM}=${cairn.kind}.${code}`;
-  if (!opts.origin) return relative;
-  const trimmedOrigin = opts.origin.endsWith('/') ? opts.origin.slice(0, -1) : opts.origin;
-  return `${trimmedOrigin}${relative}`;
+  const safeOrigin = parseSafeHttpOrigin(opts.origin);
+  if (!safeOrigin) return relative;
+  return `${safeOrigin}${relative}`;
 }
 
 const CAIRN_TOKEN_RE = /^(trail|beacon)\.([0-9a-z]{4})$/;
@@ -75,7 +95,13 @@ const CAIRN_TOKEN_RE = /^(trail|beacon)\.([0-9a-z]{4})$/;
  * any malformed, tampered, or out-of-range token so raw URL strings are never displayed.
  */
 export function parseCairnPermalinkParam(search: string): ParsedCairnPreview | null {
-  if (!search) return null;
+  if (
+    typeof search !== 'string' ||
+    search.length === 0 ||
+    search.length > MAX_CAIRN_SEARCH_LENGTH
+  ) {
+    return null;
+  }
   let raw: string | null = null;
   try {
     raw = new URLSearchParams(search).get(CAIRN_QUERY_PARAM);

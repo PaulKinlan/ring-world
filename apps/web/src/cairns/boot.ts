@@ -23,7 +23,6 @@ import {
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
   SIGNAL_CAIRNS_READY_EVENT,
-  type SignalCairnsActionDetail,
   type SignalCairnsPanelDetail,
   type SignalCairnsStatusMessage,
   type UiCairnItem,
@@ -115,6 +114,7 @@ export function shouldIgnoreCairnHotkey(e: KeyboardEvent, doc: Document): boolea
   }
   if (hasOpenModalDialog(doc)) return true;
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc?.body?.classList?.contains?.('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
       if (
@@ -405,7 +405,8 @@ export function attachSignalCairns(
       distanceM: v.distanceM,
       permalink: buildCairnPermalink(spec, v.cairn, {
         origin,
-        overrides: app.address.overrides,
+        overrides: app.address?.overrides,
+        shared: app.address?.shared,
       }),
       author: v.cairn.author,
     }));
@@ -549,11 +550,16 @@ export function attachSignalCairns(
 
   const onAction = (evt: Event): void => {
     if (stopped || !activeSpec || !log) return;
-    const detail = (evt as CustomEvent<SignalCairnsActionDetail | undefined>).detail;
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const rawDetail = (evt as CustomEvent<unknown>).detail;
+    if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) return;
+    const d = rawDetail as Record<string, unknown>;
+    const type = Object.hasOwn(d, 'type') ? d.type : undefined;
 
-    switch (detail.type) {
+    switch (type) {
       case 'place': {
+        const kind = Object.hasOwn(d, 'kind') ? (d.kind as CairnRecord['kind']) : undefined;
+        const phrase = Object.hasOwn(d, 'phrase') ? (d.phrase as CairnRecord['phrase']) : undefined;
+        if (kind === undefined || phrase === undefined) return;
         const pos = currentPose();
         const live = app.readLiveView();
         const tick =
@@ -570,9 +576,9 @@ export function attachSignalCairns(
         const reason = validateCairnPlacement(
           log,
           {
-            kind: detail.kind,
+            kind,
             pos,
-            phrase: detail.phrase,
+            phrase,
           },
           {
             spec: activeSpec,
@@ -585,7 +591,7 @@ export function attachSignalCairns(
         );
         if (reason !== null) {
           obs.count('cairns.rejected', 1);
-          obs.event('cairns.rejected', { reason, kind: detail.kind });
+          obs.event('cairns.rejected', { reason, kind });
           lastStatus = {
             kind: 'error',
             text: REJECT_MESSAGES[reason],
@@ -596,8 +602,8 @@ export function attachSignalCairns(
         }
         const { cairn } = log.applyPlace(
           pos,
-          detail.kind,
-          detail.phrase,
+          kind,
+          phrase,
           lastSimTimeS,
           activeSpec.circumferenceM,
           CAIRN_AUTHOR_LOCAL,
@@ -616,10 +622,12 @@ export function attachSignalCairns(
         return;
       }
       case 'remove': {
-        const removed = log.applyRemove(detail.id, lastSimTimeS, CAIRN_AUTHOR_LOCAL);
+        const id = Object.hasOwn(d, 'id') ? d.id : undefined;
+        if (typeof id !== 'string' || id.length === 0) return;
+        const removed = log.applyRemove(id, lastSimTimeS, CAIRN_AUTHOR_LOCAL);
         if (!removed) return;
         ringDirty = true;
-        groundCache.delete(`${activeRingKey}:${detail.id}`);
+        groundCache.delete(`${activeRingKey}:${id}`);
         store.save(log.exportSnapshot());
         lastStatus = {
           kind: 'info',
@@ -631,11 +639,26 @@ export function attachSignalCairns(
         return;
       }
       case 'track': {
+        const rawPos = Object.hasOwn(d, 'pos') ? d.pos : undefined;
+        if (!rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos)) return;
+        const pr = rawPos as Record<string, unknown>;
+        const pos: RingPos = {
+          ts0: Object.hasOwn(pr, 'ts0') ? (pr.ts0 as number) : Number.NaN,
+          s: Object.hasOwn(pr, 's') ? (pr.s as number) : Number.NaN,
+          u: Object.hasOwn(pr, 'u') ? (pr.u as number) : Number.NaN,
+          h: Object.hasOwn(pr, 'h') ? (pr.h as number) : Number.NaN,
+        };
+        if (!isFinitePos(pos)) return;
+        const rawLabel = Object.hasOwn(d, 'label') ? d.label : undefined;
+        const label =
+          typeof rawLabel === 'string' && rawLabel.trim().length > 0
+            ? rawLabel.trim().slice(0, 120)
+            : 'Signal Cairn';
         app.sim?.send({
           v: 1,
           type: 'setWaypoint',
-          pos: detail.pos,
-          label: detail.label,
+          pos,
+          label,
         });
         return;
       }
@@ -687,14 +710,19 @@ export function attachSignalCairns(
   }
 
   const onA11ySettings = (ev: Event): void => {
-    const detail = (
-      ev as CustomEvent<{ readonly preferences?: { readonly reducedMotion?: boolean } } | undefined>
-    ).detail;
-    if (detail && (typeof detail !== 'object' || Array.isArray(detail))) {
+    const rawDetail = (ev as CustomEvent<unknown>).detail;
+    if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) {
       syncReducedMotion();
       return;
     }
-    const pref = detail?.preferences?.reducedMotion;
+    const d = rawDetail as Record<string, unknown>;
+    const rawPrefs = Object.hasOwn(d, 'preferences') ? d.preferences : undefined;
+    const pref =
+      rawPrefs && typeof rawPrefs === 'object' && !Array.isArray(rawPrefs)
+        ? Object.hasOwn(rawPrefs, 'reducedMotion')
+          ? (rawPrefs as Record<string, unknown>).reducedMotion
+          : undefined
+        : undefined;
     if (typeof pref === 'boolean') {
       let mediaReduced = false;
       try {
