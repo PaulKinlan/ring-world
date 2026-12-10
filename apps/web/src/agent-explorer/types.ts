@@ -14,7 +14,12 @@ export const AGENT_EXPLORER_HOTKEY_CODE = 'KeyG';
 export const MAX_AGENT_COMPANIONS = 3;
 export const MAX_REASONING_ENTRIES = 3;
 
-export type AgentExplorerGoal = 'landmark' | 'follow' | 'high_peak' | 'orbit_horizon';
+export type AgentExplorerGoal =
+  | 'landmark'
+  | 'follow'
+  | 'high_peak'
+  | 'orbit_horizon'
+  | 'scenic_circuit';
 export type AgentExplorerPresetId = 'scout' | 'surveyor' | 'glider';
 export type AgentAvatarForm = 'explorer' | 'flycycle' | 'ship';
 export type AgentExplorerPersonaId =
@@ -89,7 +94,24 @@ export const AGENT_GOAL_LABELS: Readonly<Record<AgentExplorerGoal, string>> = {
   follow: 'Follow Me',
   high_peak: 'Scout High Peak',
   orbit_horizon: 'Orbit Horizon',
+  scenic_circuit: 'Scenic Circuit',
 };
+
+export interface AgentScenicCircuitStop {
+  readonly index: number;
+  readonly label: string;
+  readonly pos: RingPos;
+  readonly stripStatus: AgentHabitatStripStatus;
+}
+
+export interface AgentScenicCircuitProgress {
+  readonly stopIndex: number;
+  readonly totalStops: number;
+  readonly stopLabel: string;
+  readonly bearingDeg: number;
+  readonly distanceM: number;
+  readonly stops: readonly AgentScenicCircuitStop[];
+}
 
 export interface AgentReasoningEntry {
   readonly simTimeS: number;
@@ -128,6 +150,7 @@ export interface AgentExplorerSnapshot {
   readonly stripCount: number;
   readonly avoidedWindowStrips: number;
   readonly isCylinder: boolean;
+  readonly circuit: AgentScenicCircuitProgress | null;
   readonly reasoning: readonly AgentReasoningEntry[];
   readonly grid: AgentLocalGrid | null;
   readonly surroundings: AgentSurroundings | null;

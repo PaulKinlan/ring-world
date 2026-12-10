@@ -14,20 +14,47 @@ import {
   type GreenFlashSkipReason,
 } from './types.ts';
 
+export interface GreenFlashPackResult {
+  active: boolean;
+  reason: GreenFlashSkipReason;
+  sunElevRad: number;
+  sunVisible: number;
+  strength: number;
+}
+
 export interface GreenFlashScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  /** Preallocated result slot mutated cleanly per call (0 per-frame heap allocations). */
+  readonly result: GreenFlashPackResult;
 }
 
 export function createGreenFlashScratch(): GreenFlashScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      sunElevRad: 0,
+      sunVisible: 0,
+      strength: 0,
+    },
+  };
 }
 
-export interface GreenFlashPackResult {
-  readonly active: boolean;
-  readonly reason: GreenFlashSkipReason;
-  readonly sunElevRad: number;
-  readonly sunVisible: number;
-  readonly strength: number;
+function setGreenFlashResult(
+  scratch: GreenFlashScratch,
+  active: boolean,
+  reason: GreenFlashSkipReason,
+  sunElevRad: number,
+  sunVisible: number,
+  strength: number,
+): GreenFlashPackResult {
+  scratch.result.active = active;
+  scratch.result.reason = reason;
+  scratch.result.sunElevRad = sunElevRad;
+  scratch.result.sunVisible = sunVisible;
+  scratch.result.strength = strength;
+  return scratch.result;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -112,41 +139,17 @@ export function packGreenFlashInto(
   out: Float32Array,
 ): GreenFlashPackResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      sunElevRad: 0,
-      sunVisible: 0,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'uninitialized', 0, 0, 0);
   }
   if (isCappedCylinder(ring)) {
-    return {
-      active: false,
-      reason: 'cylinder',
-      sunElevRad: 0,
-      sunVisible: 0,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'cylinder', 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      sunElevRad: 0,
-      sunVisible: 0,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'wrecked', 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 1);
   if (density <= GREEN_FLASH_VACUUM_DENSITY) {
-    return {
-      active: false,
-      reason: 'vacuum',
-      sunElevRad: 0,
-      sunVisible: 0,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'vacuum', 0, 0, 0);
   }
   if (
     !(widthPx > 0) ||
@@ -154,13 +157,7 @@ export function packGreenFlashInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      sunElevRad: 0,
-      sunVisible: 0,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'zero-viewport', 0, 0, 0);
   }
   if (
     !Number.isFinite(view.s) ||
@@ -171,13 +168,7 @@ export function packGreenFlashInto(
     !Number.isFinite(view.fovRad) ||
     !(ring.circumferenceM > 0)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      sunElevRad: 0,
-      sunVisible: 0,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'invalid-view', 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -202,13 +193,7 @@ export function packGreenFlashInto(
     sunElevRad > GREEN_FLASH_MAX_SUN_ELEV_RAD ||
     sunVisible <= GREEN_FLASH_MIN_SUN_VISIBLE
   ) {
-    return {
-      active: false,
-      reason: 'out-of-window',
-      sunElevRad,
-      sunVisible,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'out-of-window', sunElevRad, sunVisible, 0);
   }
 
   // Smooth rise & fall across the narrow grazing-horizon window `[-0.018, +0.028]`, peaking near `+0.004 rad`.
@@ -223,13 +208,7 @@ export function packGreenFlashInto(
   const strength = clamp01(riseEnv * fallEnv * visEnv * (0.55 + 0.45 * airFactor) * strengthScale);
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
-      sunElevRad,
-      sunVisible,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'disabled', sunElevRad, sunVisible, 0);
   }
 
   let sunHorizX: number;
@@ -272,13 +251,7 @@ export function packGreenFlashInto(
   const tanHalfX = tanHalfY * (widthPx / heightPx);
 
   if (!isGreenFlashInFrustum(fx, fy, fz, tanHalfX, tanHalfY, sunHorizX, sunHorizY, limbZ)) {
-    return {
-      active: false,
-      reason: 'away-from-sun',
-      sunElevRad,
-      sunVisible,
-      strength: 0,
-    };
+    return setGreenFlashResult(scratch, false, 'away-from-sun', sunElevRad, sunVisible, 0);
   }
 
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
@@ -322,11 +295,5 @@ export function packGreenFlashInto(
     out[23] = 1 / heightPx;
   }
 
-  return {
-    active: true,
-    reason: 'active',
-    sunElevRad,
-    sunVisible,
-    strength,
-  };
+  return setGreenFlashResult(scratch, true, 'active', sunElevRad, sunVisible, strength);
 }

@@ -155,8 +155,11 @@ function makeFakeContext(opts: {
     }),
   };
 
+  const standaloneViewports: number[][] = [];
   const standalonePass = {
-    setViewport: vi.fn(),
+    setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
+      standaloneViewports.push([x, y, w, h]);
+    }),
     setScissorRect: vi.fn(),
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
@@ -215,7 +218,13 @@ function makeFakeContext(opts: {
         : undefined,
   } as HifiFrameContext;
 
-  return { ctx: ctx as FrameContext, sharedDraws, sharedViewports, standaloneDraws };
+  return {
+    ctx: ctx as FrameContext,
+    sharedDraws,
+    sharedViewports,
+    standaloneDraws,
+    standaloneViewports,
+  };
 }
 
 describe('SummitAlpenglowPass', () => {
@@ -590,12 +599,15 @@ describe('SummitAlpenglowPass', () => {
     const standalone = makeFakeContext({
       width: 1280,
       height: 720,
+      internalWidth: 640,
+      internalHeight: 360,
       sharedDepth: false,
       sharedReadOnlyDepth: false,
     });
     pass.encode(standalone.ctx);
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(standalone.standaloneViewports).toEqual([[0, 0, 640, 360]]);
     expect(standalone.standaloneDraws).toEqual([[6, pass.lastSummitCount]]);
 
     const slow = makeFakeDevice({ delayMs: 25 });
@@ -604,5 +616,48 @@ describe('SummitAlpenglowPass', () => {
     await pending;
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(destroyedBuffers.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('produces independent, decorrelated 24-bit PRNG spread across summit attributes (#3058 / #3145)', () => {
+    const scratch = createSummitAlpenglowScratch();
+    const out = makePackOut();
+    const view = makeView({ s: 1200, u: 0, h: 120 });
+    const halfWs = new Set<number>();
+    const phases = new Set<number>();
+    const crimsons = new Set<number>();
+    let total = 0;
+
+    for (let sIdx = 0; sIdx < 24; sIdx++) {
+      const ring = makeAlpineRing({ seed: BigInt(9001 + sIdx * 97) });
+      packSummitAlpenglowInto(
+        scratch,
+        ring,
+        view,
+        4.0,
+        1920,
+        1080,
+        true,
+        false,
+        'high',
+        alpinePeaksSampler,
+        { sunDir: [0.998, 0.05, 0.02] },
+        out,
+      );
+      for (let i = 0; i < out.summitCount; i++) {
+        const base = i * SUMMIT_ALPENGLOW_INSTANCE_FLOATS;
+        const hw = scratch.instances[base + 4] ?? 0;
+        const ph = scratch.instances[base + 6] ?? 0;
+        const cr = scratch.instances[base + 8] ?? 0;
+        halfWs.add(hw);
+        crimsons.add(cr);
+        phases.add(ph);
+        total++;
+      }
+    }
+
+    expect(total).toBeGreaterThan(24);
+    expect(halfWs.size).toBe(total);
+    expect(phases.size).toBe(total);
+    expect(crimsons.size).toBe(total);
   });
 });

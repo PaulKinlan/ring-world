@@ -39,8 +39,16 @@ export const flag = CRAFT_BOOST_GATES_FLAG;
 
 export { CRAFT_BOOST_GATES_PASS_ORDER };
 
+/** Composed WGSL source builder with optional `shader-f16` fragment aliases and pure-`f32` fallback. */
+export function buildCraftBoostGatesWgsl(useF16 = false): string {
+  const header = useF16
+    ? 'enable f16;\nalias gf16 = f16;\nalias gvec3 = vec3<f16>;'
+    : 'alias gf16 = f32;\nalias gvec3 = vec3<f32>;';
+  return `${header}\n${FRAME_UNIFORMS_WGSL}\n${gatesBodyWgsl}`;
+}
+
 /** Composed WGSL source exported for inspection & shader compilation verification. */
-export const CRAFT_BOOST_GATES_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${gatesBodyWgsl}`;
+export const CRAFT_BOOST_GATES_SHADER_WGSL = buildCraftBoostGatesWgsl(false);
 
 export type CraftBoostGatesSkipReason =
   | 'ok'
@@ -126,10 +134,11 @@ export class CraftBoostGatesPass implements RenderPass {
     this.#ring = ring;
 
     let paramsBuffer: GPUBuffer | null = null;
+    const useF16 = device.features?.has?.('shader-f16') === true;
     try {
       const module = device.createShaderModule({
         label: 'craft-boost-gates',
-        code: CRAFT_BOOST_GATES_SHADER_WGSL,
+        code: buildCraftBoostGatesWgsl(useF16),
       });
       const layout = device.createBindGroupLayout({
         label: 'craft-boost-gates',
@@ -214,7 +223,16 @@ export class CraftBoostGatesPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.encoder || !ctx.view) {
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx.encoder ||
+      !ctx.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -301,7 +319,7 @@ export class CraftBoostGatesPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, w, h, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instanceCount);
@@ -320,12 +338,16 @@ export class CraftBoostGatesPass implements RenderPass {
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
-      rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(4, packed.instanceCount);
+      try {
+        rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(rp, w, h, ctx.width, ctx.height);
+        rp.setPipeline(pipeline);
+        rp.setBindGroup(0, this.#bindGroup);
+        rp.draw(4, packed.instanceCount);
+      } finally {
+        rp?.end();
+      }
     } finally {
-      rp?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
     this.lastInstanceCount = packed.instanceCount;

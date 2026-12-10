@@ -309,7 +309,16 @@ export class KelpForestPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const storageBuf = this.#storageBuffer;
-    if (!device || !pipeline || !uniformBuf || !storageBuf || !this.#layout) {
+    if (
+      !device ||
+      !pipeline ||
+      !uniformBuf ||
+      !storageBuf ||
+      !this.#layout ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!ctx.sharedColorPass?.hasDepth && (!ctx.encoder || !ctx.colorView || !ctx.depthView))
+    ) {
       this.#recordSkip('uninitialized');
       return;
     }
@@ -445,6 +454,13 @@ export class KelpForestPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(KELP_FOREST_VERTS_PER_INSTANCE, visible, 0, 0);

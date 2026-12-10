@@ -4,6 +4,13 @@
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  type KeyboardEventLike,
+  type KeyboardGuardDocumentLike,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
+import {
   buildExpeditionBriefUri,
   buildExplorerPrompt,
   buildMcpExplorerCliSnippets,
@@ -311,9 +318,7 @@ dialog.aw-mcpc-dialog::backdrop {
   }
 }
 @media (forced-colors: active) {
-  button.aw-mcpc-trigger,
   dialog.aw-mcpc-dialog,
-  .aw-mcpc-btn,
   .aw-mcpc-code,
   .aw-mcpc-tool,
   .aw-mcpc-badge,
@@ -325,10 +330,25 @@ dialog.aw-mcpc-dialog::backdrop {
     color: CanvasText;
     border-color: ButtonText;
   }
-  .aw-mcpc-btn-primary {
+  button.aw-mcpc-trigger,
+  button.aw-mcpc-trigger:hover,
+  .aw-mcpc-btn,
+  .aw-mcpc-btn:hover {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-mcpc-btn-primary,
+  .aw-mcpc-btn-primary:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  button.aw-mcpc-trigger:focus-visible,
+  dialog.aw-mcpc-dialog button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -817,8 +837,29 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       ev.preventDefault();
       if (!stopped) close();
     });
+    dlg.addEventListener('close', () => {
+      if (stopped || !openState) return;
+      syncClosedUiState();
+      obs.event('mcp_connect.toggle', { open: false });
+    });
     dlg.addEventListener('click', (ev) => {
       if (stopped || ev.target !== dlg) return;
+      if (typeof dlg.getBoundingClientRect === 'function') {
+        try {
+          const rect = dlg.getBoundingClientRect();
+          if (rect && rect.width > 0 && rect.height > 0) {
+            const me = ev as MouseEvent;
+            const inside =
+              me.clientX >= rect.left &&
+              me.clientX <= rect.right &&
+              me.clientY >= rect.top &&
+              me.clientY <= rect.bottom;
+            if (inside) return;
+          }
+        } catch {
+          // Fall through on minimal DOM stubs.
+        }
+      }
       close();
     });
 
@@ -829,6 +870,25 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     webMcpDescEl = s2Desc;
     statusEl = status;
     syncDialogContent();
+  }
+
+  function restoreFocusIfVisible(): void {
+    const target = returnFocusEl;
+    returnFocusEl = null;
+    if (isCleanViewActive(doc)) return;
+    if (target?.isConnected && typeof target.focus === 'function') {
+      try {
+        target.focus();
+      } catch {
+        // Ignore focus errors on detached or minimal DOM stubs.
+      }
+    }
+  }
+
+  function syncClosedUiState(): void {
+    openState = false;
+    triggerBtn?.setAttribute('aria-expanded', 'false');
+    restoreFocusIfVisible();
   }
 
   function open(): void {
@@ -858,8 +918,9 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
   }
 
   function close(): void {
-    if (!openState && !dialog?.open) return;
-    openState = false;
+    const isDomOpen = Boolean(dialog?.open || dialog?.hasAttribute?.('open'));
+    if (!openState && !isDomOpen) return;
+    syncClosedUiState();
     if (dialog) {
       if (typeof dialog.close === 'function' && dialog.open) {
         try {
@@ -870,12 +931,6 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       } else {
         dialog.removeAttribute('open');
       }
-    }
-    triggerBtn?.setAttribute('aria-expanded', 'false');
-    const target = returnFocusEl;
-    returnFocusEl = null;
-    if (target?.isConnected && typeof target.focus === 'function') {
-      target.focus();
     }
     if (!stopped) {
       obs.event('mcp_connect.toggle', { open: false });
@@ -889,6 +944,41 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     return openState;
   }
 
+  function hasStackedModalOpen(): boolean {
+    if (!doc) return false;
+    if (typeof doc.querySelectorAll === 'function') {
+      try {
+        for (const el of doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])')) {
+          if (el !== dialog) return true;
+        }
+        return false;
+      } catch {
+        // Fall through.
+      }
+    }
+    if (hasOpenModalDialog(doc)) return true;
+    return false;
+  }
+
+  // Guarded document view excluding our own `<dialog>` so shared `shouldHandlePanelEscape`
+  // enforces stacked-modal, IME 229, editable-control, modifier, and Clean View guards cleanly.
+  const escapeGuardDoc: KeyboardGuardDocumentLike | undefined = doc
+    ? {
+        get activeElement() {
+          return doc.activeElement;
+        },
+        get documentElement() {
+          return doc.documentElement;
+        },
+        querySelector(selector: string) {
+          if (selector === 'dialog[open]' || selector === '[aria-modal="true"]:not([hidden])') {
+            return hasStackedModalOpen() ? ({} as Element) : null;
+          }
+          return typeof doc.querySelector === 'function' ? doc.querySelector(selector) : null;
+        },
+      }
+    : undefined;
+
   const onCaptureKeyDown = (ev: Event): void => {
     if (stopped) return;
     const ke = ev as unknown as McpConnectKeyEvent & {
@@ -896,7 +986,9 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       preventDefault?: () => void;
       stopPropagation?: () => void;
     };
-    if (openState && (ke.code === 'Escape' || ke.key === 'Escape')) {
+    const isCurrentlyOpen = openState || Boolean(dialog?.open || dialog?.hasAttribute?.('open'));
+    if (isCurrentlyOpen && (ke.code === 'Escape' || ke.key === 'Escape')) {
+      if (!shouldHandlePanelEscape(ke as KeyboardEventLike, escapeGuardDoc)) return;
       ke.preventDefault?.();
       ke.stopPropagation?.();
       close();

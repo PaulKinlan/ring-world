@@ -9,6 +9,9 @@ import {
   PASS_ORDER,
   type RenderPass,
   type RingSpec,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  wrapTs,
 } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -18,6 +21,8 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { TerrainPass, flag as terrainFlag } from '../terrain/pass.ts';
+import { wireTerrainGroundSamplers } from '../worker.ts';
 import createHeroLandmarksPass, {
   buildHeroLandmarksShaderWgsl,
   flag,
@@ -510,5 +515,68 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
       readBuf?.destroy();
       device.destroy();
     }
+  });
+
+  it('grounds landmarks onto live TerrainPass resident tiles via wireTerrainGroundSamplers and skips unloaded cells (#3153)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+
+    const ring = debugRing();
+    const view = new FakeView();
+    const targetGroundH = 140.0;
+    view.set(aimAtNearestLandmark(ring, targetGroundH), true);
+
+    const fatalErrors: string[] = [];
+    const terrainPass = new TerrainPass({
+      initialQuality: 'high',
+      ringKey: 'hero-terrain-live-test',
+    });
+    const hlPass = new HeroLandmarksPass();
+
+    const r = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      flags: new Set([terrainFlag, flag]),
+      passes: [
+        { id: 'backdrop', module: { default: () => backdropWithDepthPass(0.0) } },
+        { id: terrainFlag, module: { default: () => terrainPass, flag: terrainFlag } },
+        { id: 'hero-landmarks', module: { default: () => hlPass, flag } },
+      ],
+      quality: 'high',
+      onPasses: (passes) => wireTerrainGroundSamplers(passes),
+      onFatal: (m) => fatalErrors.push(m),
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('hero-landmarks'));
+
+    // Frame 1 with zero resident terrain tiles: zero draws, zero mid-air landmarks.
+    await captureFrame(r);
+    expect(terrainPass.sampleResidentHeight(0, 60, 0)).toBeNull();
+    expect(hlPass.stats.lastVisibleCount).toBe(0);
+    expect(hlPass.stats.lastDrawCalls).toBe(0);
+
+    // Preload elevated 140 m resident tiles covering the visible disk around the camera.
+    const level = 5; // 2,048 m tiles
+    const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(targetGroundH);
+    const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2);
+    for (let ts = -2; ts <= 3; ts++) {
+      for (let tu = -3; tu <= 2; tu++) {
+        terrainPass.preloadTile({
+          key: { level, ts: wrapTs(ts, level, ring.circumferenceM), tu },
+          ringKey: 'hero-terrain-live-test',
+          heights,
+          material,
+          minH: targetGroundH,
+          maxH: targetGroundH,
+        });
+      }
+    }
+
+    await captureFrame(r);
+    expect(terrainPass.sampleResidentHeight(0, 60, 0)).toBeCloseTo(targetGroundH, 4);
+    expect(hlPass.stats.lastVisibleCount).toBeGreaterThan(0);
+    expect(hlPass.stats.lastDrawCalls).toBeGreaterThan(0);
+    expect(fatalErrors).toEqual([]);
   });
 });

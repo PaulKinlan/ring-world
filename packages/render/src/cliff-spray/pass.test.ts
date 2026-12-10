@@ -126,8 +126,9 @@ describe('CliffSprayPass (Node)', () => {
       return steepSeaCliffSampler(r, s, u);
     };
 
-    // Cold frame across wrap seam populates cache
+    // Cold frame across wrap seam populates cache and reuses scratch.result without allocation
     const cold = packCliffSprayInto(ring, C - 16, 20, 128, countedCliff, scratch);
+    expect(cold).toBe(scratch.result);
     expect(cold.cacheHit).toBe(false);
     expect(cold.visibleCount).toBeGreaterThan(15);
     expect(probes).toBeGreaterThan(0);
@@ -136,9 +137,10 @@ describe('CliffSprayPass (Node)', () => {
       scratch.packed.slice(0, cold.visibleCount * CLIFF_SPRAY_INSTANCE_FLOATS),
     );
 
-    // Warm frame in same cell -> EXACT 0 height probes & identical output
+    // Warm frame in same cell -> EXACT 0 height probes & identical output (same scratch.result identity)
     const probesAfterCold = probes;
     const warm = packCliffSprayInto(ring, C - 16, 20, 128, countedCliff, scratch);
+    expect(warm).toBe(scratch.result);
     expect(warm.cacheHit).toBe(true);
     expect(warm.visibleCount).toBe(cold.visibleCount);
     expect(probes).toBe(probesAfterCold);
@@ -296,6 +298,50 @@ describe('CliffSprayPass (Node)', () => {
       `[cliff-spray] CPU warm pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
     );
     expect(bench.normalisedMs).toBeLessThan(1.5);
+
+    // Standalone fallback reuses pre-allocated render pass descriptor, calls setViewport, and closes pass in try/finally on throw.
+    const standalonePass = {
+      setViewport: mock.setViewport,
+      setScissorRect: mock.setScissorRect,
+      setPipeline: mock.setPipeline,
+      setBindGroup: mock.setBindGroup,
+      draw: mock.draw,
+      end: mock.end,
+    };
+    const seenDescs: GPURenderPassDescriptor[] = [];
+    const standaloneBegin = vi.fn((desc: GPURenderPassDescriptor) => {
+      seenDescs.push(desc);
+      return standalonePass;
+    });
+    const standaloneCtx: HifiFrameContext = {
+      ...ctx,
+      sharedColorPass: undefined,
+      encoder: { beginRenderPass: standaloneBegin } as unknown as GPUCommandEncoder,
+    };
+    pass.setReducedMotion(false);
+    mock.end.mockClear();
+    mock.setViewport.mockClear();
+    pass.encode(standaloneCtx);
+    pass.encode(standaloneCtx);
+    expect(seenDescs).toHaveLength(2);
+    expect(seenDescs[0]).toBe(seenDescs[1]);
+    expect(mock.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(mock.end).toHaveBeenCalledTimes(2);
+    const firstDesc = seenDescs[0];
+    expect(firstDesc).toBeDefined();
+    const firstColor = (
+      firstDesc?.colorAttachments as GPURenderPassColorAttachment[] | undefined
+    )?.[0];
+    expect(firstColor?.view).toBeUndefined();
+    expect(firstDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    mock.draw.mockImplementationOnce(() => {
+      throw new Error('injected draw failure');
+    });
+    expect(() => pass.encode(standaloneCtx)).toThrow('injected draw failure');
+    expect(mock.end).toHaveBeenCalledTimes(3);
+    expect(firstColor?.view).toBeUndefined();
+    expect(firstDesc?.depthStencilAttachment?.view).toBeUndefined();
 
     pass.destroy();
   });

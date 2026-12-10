@@ -14,6 +14,7 @@ import type {
   WebMcpObserveSurroundingsResponse,
   WebMcpPlanRouteResponse,
   WebMcpPreviewWorldGeneratorResponse,
+  WebMcpScenicCircuitResponse,
   WebMcpToolDefinition,
   WebMcpWorldGeneratorsResponse,
 } from './types.ts';
@@ -87,8 +88,8 @@ describe('webmcp v2 (Chromium)', () => {
     const ctrl = attachWebMcp(app, { modelContext, now: () => clockMs });
 
     try {
-      expect(ctrl.tools.length).toBe(15);
-      expect(registered.length).toBe(15);
+      expect(ctrl.tools.length).toBe(16);
+      expect(registered.length).toBe(16);
 
       const pill = document.querySelector('.aw-webmcp-pill') as HTMLElement | null;
       expect(pill).not.toBeNull();
@@ -181,11 +182,24 @@ describe('webmcp v2 (Chromium)', () => {
       expect(brief.habitatClass).toBe('Island Three');
       expect(brief.landStripCount).toBe(3);
       expect(brief.briefMarkdown).toContain('Land Strip 1/3');
+
+      clockMs += 600;
+      const circuitRes = await ctrl.invoke('arcward_plan_scenic_circuit', {
+        stops: 4,
+        mode: 'soar',
+        loop: true,
+        startNow: false,
+      });
+      expect(circuitRes.isError).toBeUndefined();
+      const circuit = circuitRes.structuredContent as WebMcpScenicCircuitResponse;
+      expect(circuit.waypoints).toHaveLength(4);
+      expect(circuit.optionBSafe).toBe(true);
+      expect(circuit.waypoints.every((w) => w.stripKind === 'land')).toBe(true);
     } finally {
       ctrl.stop();
     }
 
-    expect(unregistered.length).toBe(15);
+    expect(unregistered.length).toBe(16);
     expect(document.querySelector('.aw-webmcp-pill')).toBeNull();
   });
 });

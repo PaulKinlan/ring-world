@@ -132,6 +132,20 @@ export class CanyonSwiftsPass implements RenderPass {
   readonly #scratch = createCanyonSwiftsScratch();
   readonly #paramsData = new Float32Array(SW_PARAMS_FLOATS);
   readonly #lightSample = createLightSample();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'canyon-swifts-standalone',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -268,13 +282,18 @@ export class CanyonSwiftsPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
 
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const hasCoalesced = Boolean(shared?.hasDepth && shared.encoder);
     if (
       this.#destroyed ||
       !this.#device ||
       !this.#pipeline ||
       !this.#layout ||
       !this.#instanceBuffer ||
-      !this.#paramsBuffer
+      !this.#paramsBuffer ||
+      !ctx?.frameUniforms ||
+      (!hasCoalesced && (!ctx.colorView || !ctx.depthView || !ctx.encoder))
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -388,14 +407,11 @@ export class CanyonSwiftsPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-
     if (shared?.hasDepth) {
       applySharedColorViewport(
         shared.encoder,
-        hifiCtx.targets?.internalWidth,
-        hifiCtx.targets?.internalHeight,
+        hifiCtx?.targets?.internalWidth,
+        hifiCtx?.targets?.internalHeight,
         ctx.width,
         ctx.height,
       );
@@ -404,26 +420,28 @@ export class CanyonSwiftsPass implements RenderPass {
       shared.encoder.draw(6, packed.visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
-      const pass = ctx.encoder.beginRenderPass({
-        label: 'canyon-swifts-standalone',
-        colorAttachments: [
-          {
-            view: ctx.colorView,
-            loadOp: 'load',
-            storeOp: 'store',
-          },
-        ],
-        depthStencilAttachment: {
-          view: ctx.depthView,
-          depthReadOnly: true,
-        },
-      });
+      let pass: GPURenderPassEncoder | null = null;
       try {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx?.targets?.internalWidth,
+          hifiCtx?.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(6, packed.visibleCount, 0, 0);
       } finally {
-        pass.end();
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
       this.stats.lastCoalesced = false;
     }

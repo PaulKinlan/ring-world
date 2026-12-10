@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
   type ActivityReport,
+  filterActivityReport,
   formatActivityReport,
   parseActivityReport,
   queryLocalActivity,
@@ -322,5 +323,244 @@ describe('pnpm logs activity (local SQLite & runOnce)', () => {
     expect(agentOnlyText).toContain('ring island-three-banded, filter: agent');
     expect(agentOnlyText).toContain('agent:claude:scout-1');
     expect(agentOnlyText).not.toContain('explorer:paul');
+  });
+
+  it('renders v2 generatorBreakdown, habitatBreakdown, and agentSummary while staying v1-compatible', async () => {
+    const v2Payload: ActivityReport = {
+      ...SAMPLE_REPORT,
+      activeWorlds: [
+        {
+          ringKey: 'island-three-banded',
+          generator: 'oneill-banded-v1',
+          habitatType: 'oneill-option-b',
+          habitatLabel: "O'Neill Option B",
+          totalOps: 2,
+          humanOps: 0,
+          agentOps: 2,
+          sharedEdits: 1,
+          worldOps: 1,
+          lastActivityMs: NOW - 1_000,
+          visitUrl: '/?r=island-three-banded&flags=shared-edits',
+        },
+        {
+          ringKey: 'amber-hollow',
+          generator: 'ring-v1',
+          habitatType: 'open',
+          habitatLabel: 'Open Ringworld',
+          totalOps: 2,
+          humanOps: 2,
+          agentOps: 0,
+          sharedEdits: 1,
+          worldOps: 1,
+          lastActivityMs: NOW - 3_000,
+          visitUrl: '/?r=amber-hollow&flags=shared-edits',
+        },
+      ],
+      generatorBreakdown: [
+        {
+          generator: 'oneill-banded-v1',
+          worldsCount: 1,
+          totalOps: 2,
+          humanOps: 0,
+          agentOps: 2,
+          sharedEdits: 1,
+          worldOps: 1,
+          lastActivityMs: NOW - 1_000,
+        },
+        {
+          generator: 'ring-v1',
+          worldsCount: 1,
+          totalOps: 2,
+          humanOps: 2,
+          agentOps: 0,
+          sharedEdits: 1,
+          worldOps: 1,
+          lastActivityMs: NOW - 3_000,
+        },
+      ],
+      habitatBreakdown: [
+        {
+          habitatType: 'oneill-option-b',
+          habitatLabel: "O'Neill Option B",
+          worldsCount: 1,
+          totalOps: 2,
+          humanOps: 0,
+          agentOps: 2,
+          sharedEdits: 1,
+          worldOps: 1,
+          lastActivityMs: NOW - 1_000,
+        },
+        {
+          habitatType: 'open',
+          habitatLabel: 'Open Ringworld',
+          worldsCount: 1,
+          totalOps: 2,
+          humanOps: 2,
+          agentOps: 0,
+          sharedEdits: 1,
+          worldOps: 1,
+          lastActivityMs: NOW - 3_000,
+        },
+      ],
+      agentSummary: {
+        totalAgentOps: 2,
+        distinctAgents: 2,
+        agentSharePct: 50,
+        agentActiveWorlds: 1,
+        providers: [
+          {
+            provider: 'gemini',
+            distinctAgents: 1,
+            totalOps: 1,
+            sharedEdits: 1,
+            worldOps: 0,
+            lastActivityMs: NOW - 1_000,
+          },
+          {
+            provider: 'claude',
+            distinctAgents: 1,
+            totalOps: 1,
+            sharedEdits: 0,
+            worldOps: 1,
+            lastActivityMs: NOW - 2_000,
+          },
+        ],
+        topAgents: [
+          {
+            authorId: 'agent:gemini:builder-1',
+            provider: 'gemini',
+            totalOps: 1,
+            sharedEdits: 1,
+            worldOps: 0,
+            worldsCount: 1,
+            lastActivityMs: NOW - 1_000,
+          },
+        ],
+      },
+    };
+
+    const parsedV2 = parseActivityReport(v2Payload as unknown as Record<string, unknown>);
+    expect(parsedV2).not.toBeNull();
+    expect(parsedV2?.generatorBreakdown).toHaveLength(2);
+    expect(parsedV2?.habitatBreakdown).toHaveLength(2);
+    expect(parsedV2?.agentSummary?.agentSharePct).toBe(50);
+
+    // Full v2 remote rendering includes AI/MCP summary, Habitat breakdown, and Generator breakdown
+    const v2Text = await runRemote(args('activity', '--remote'), ENV, fakeFetch(200, v2Payload).fn);
+    expect(v2Text).toContain(
+      'AI & MCP Explorer summary: 50% of ops · 2 distinct agent(s) across 1 world(s)',
+    );
+    expect(v2Text).toContain('Agent & MCP providers:');
+    expect(v2Text).toContain('Top active AI agents:');
+    expect(v2Text).toContain('Habitat breakdown:');
+    expect(v2Text).toContain("O'Neill Option B");
+    expect(v2Text).toContain('Generator breakdown:');
+    expect(v2Text).toContain('oneill-banded-v1');
+
+    // v1 payload omitting v2 sections still renders cleanly without v2 headers
+    const v1Text = formatActivityReport(SAMPLE_REPORT);
+    expect(v1Text).not.toContain('AI & MCP Explorer summary:');
+    expect(v1Text).not.toContain('Habitat breakdown:');
+    expect(v1Text).not.toContain('Generator breakdown:');
+
+    // Remote --generator & --habitat filters narrow v2 payloads accurately
+    const filteredJson = await runRemote(
+      args(
+        'activity',
+        '--remote',
+        '--generator',
+        'oneill-banded-v1',
+        '--habitat',
+        'oneill-option-b',
+        '--json',
+      ),
+      ENV,
+      fakeFetch(200, v2Payload).fn,
+    );
+    const filtered = JSON.parse(filteredJson) as ActivityReport;
+    expect(filtered.activeWorlds.map((w) => w.ringKey)).toEqual(['island-three-banded']);
+    expect(filtered.entries.map((e) => e.ringKey)).toEqual(['island-three-banded']);
+    expect(filtered.generatorBreakdown?.map((g) => g.generator)).toEqual(['oneill-banded-v1']);
+    expect(filtered.habitatBreakdown?.map((h) => h.habitatType)).toEqual(['oneill-option-b']);
+    expect(filtered.summary.totalOps).toBe(2);
+
+    // --since filter narrows remote entries cleanly
+    const sinceFiltered = filterActivityReport(v2Payload, { since: NOW - 2_000 });
+    expect(sinceFiltered.entries.map((e) => e.ringKey)).toEqual(['island-three-banded']);
+    expect(sinceFiltered.activeWorlds.map((w) => w.ringKey)).toEqual(['island-three-banded']);
+  });
+
+  it('validates --generator and --habitat CLI flags and filters local SQLite activity', () => {
+    const parsed = args(
+      'activity',
+      '--generator',
+      'volcanic-caldera-v1',
+      '--habitat',
+      'open',
+      '--since',
+      '10m',
+    );
+    expect(parsed.generator).toBe('volcanic-caldera-v1');
+    expect(parsed.habitat).toBe('open');
+    expect(parsed.since).toBe(NOW - 600_000);
+
+    expect(() => args('activity', '--generator', '../evil')).toThrow(ArgError);
+    expect(() => args('activity', '--habitat', 'space-station')).toThrow(ArgError);
+
+    const db = makeLocalDb();
+    db.prepare(
+      `INSERT INTO world_ops
+         (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'island-three-banded',
+      0,
+      0,
+      'cairn',
+      'place',
+      'c-b',
+      'op-b',
+      'agent:mcp-explorer:scout-1',
+      'agent',
+      12,
+      NOW - 1_000,
+      0,
+      JSON.stringify({ motif: 'rim' }),
+    );
+    db.prepare(
+      `INSERT INTO shared_edit_ops
+         (ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'caldera-ridge',
+      0,
+      0,
+      0,
+      0,
+      0,
+      'build',
+      'place',
+      'e-v',
+      'ed-v',
+      'explorer:ada',
+      'human',
+      18,
+      NOW - 2_000,
+      0,
+      JSON.stringify({ partId: 'vent-mast', generator: 'volcanic-caldera-v1', ends: 'rim' }),
+    );
+
+    const localBanded = JSON.parse(
+      runOnce(db, args('activity', '--habitat', 'oneill-option-b', '--json')),
+    ) as ActivityReport;
+    expect(localBanded.activeWorlds.map((w) => w.ringKey)).toEqual(['island-three-banded']);
+    expect(localBanded.agentSummary?.providers[0]?.provider).toBe('mcp-explorer');
+    expect(localBanded.habitatBreakdown?.[0]?.habitatType).toBe('oneill-option-b');
+
+    const localVolcanic = JSON.parse(
+      runOnce(db, args('activity', '--generator', 'volcanic-caldera-v1', '--json')),
+    ) as ActivityReport;
+    expect(localVolcanic.activeWorlds.map((w) => w.ringKey)).toEqual(['caldera-ridge']);
+    expect(localVolcanic.entries.map((e) => e.authorId)).toEqual(['explorer:ada']);
   });
 });

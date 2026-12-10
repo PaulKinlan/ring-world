@@ -121,33 +121,37 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
     const view = baseView();
 
     // Open ring deep night — airless clarity strictly exceeds dense atmosphere clarity
-    const airless = packGalacticRiftInto(
-      openRingSpec(0.0),
-      view,
-      0,
-      1280,
-      720,
-      false,
-      { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
-      scratch,
-      out,
-    );
+    const airless = {
+      ...packGalacticRiftInto(
+        openRingSpec(0.0),
+        view,
+        0,
+        1280,
+        720,
+        false,
+        { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
+        scratch,
+        out,
+      ),
+    };
     expect(airless.active).toBe(true);
     expect(airless.mode).toBe('open-ring');
     expect(airless.atmoClarity).toBeCloseTo(1.0, 5);
     expect(out[31]).toBeCloseTo(GALACTIC_RIFT_MAX_HDR, 6);
 
-    const dense = packGalacticRiftInto(
-      openRingSpec(1.0),
-      view,
-      0,
-      1280,
-      720,
-      false,
-      { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
-      scratch,
-      out,
-    );
+    const dense = {
+      ...packGalacticRiftInto(
+        openRingSpec(1.0),
+        view,
+        0,
+        1280,
+        720,
+        false,
+        { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
+        scratch,
+        out,
+      ),
+    };
     expect(dense.active).toBe(true);
     expect(dense.atmoClarity).toBeLessThan(airless.atmoClarity);
     expect(dense.strength).toBeLessThan(airless.strength);
@@ -392,12 +396,38 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
     expect(draw).toHaveBeenCalledWith(3, 1);
     expect(writeBuffer).toHaveBeenCalledTimes(1);
 
-    // Option A cylinder must emit 0 draws and 0 writeBuffers
+    // Standalone fallback also invokes 5-arg applySharedColorViewport cleanly
+    const standaloneSetViewport = vi.fn();
+    const standaloneSetScissorRect = vi.fn();
+    const standaloneDraw = vi.fn();
+    const standaloneEnd = vi.fn();
+    const standaloneCtx = {
+      ...baseCtx,
+      sharedColorPass: undefined,
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: standaloneSetViewport,
+          setScissorRect: standaloneSetScissorRect,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: standaloneDraw,
+          end: standaloneEnd,
+        })),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext;
+    pass.encode(standaloneCtx);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(standaloneSetViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(standaloneSetScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(standaloneEnd).toHaveBeenCalledTimes(1);
+
+    // Option A cylinder must emit 0 draws and 0 writeBuffers (still 2 writes from coalesced + standalone above)
     pass.setRing(islandThreeRing(1));
     pass.encode(baseCtx as unknown as FrameContext);
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('option-a');
-    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
 
     // Destroy cleans buffer and prevents further draws
     pass.destroy();
@@ -423,6 +453,19 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
     const view = baseView();
     const scratch = createGalacticRiftScratch();
     const out = new Float32Array(GALACTIC_RIFT_UNIFORM_FLOATS);
+
+    const sampleRes = packGalacticRiftInto(
+      ring,
+      view,
+      0,
+      1920,
+      1080,
+      false,
+      { daylight: 0, sunElevRad: -0.4, sunVisible: 0 },
+      scratch,
+      out,
+    );
+    expect(sampleRes).toBe(scratch.result);
 
     const sample = await measureBudget(() => {
       packGalacticRiftInto(
