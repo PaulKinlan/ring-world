@@ -1,12 +1,13 @@
-// Deterministic Node tests for Unified In-Game Options Drawer & Wave 1 Flag Graduation
-// (decisions 2026-12-09-graduate-flags-to-core-with-options & #2219).
+// Deterministic Node tests for Unified In-Game Options Drawer & Wave 1–3 Flag Graduation
+// & Field Exploration Pack (#2330, decisions 2026-12-09-graduate-flags-to-core-with-options & #2219).
 import { parseFlags, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { A11Y_SETTINGS_CHANGE_EVENT, A11Y_SETTINGS_STORAGE_KEY } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import optionsDrawerFlag from '../flags/options-drawer.ts';
-import type { FeatureFlag } from '../skeleton/flags.ts';
+import { allFlags, type FeatureFlag } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import {
   attachOptionsDrawer,
@@ -19,9 +20,14 @@ import {
   shouldToggleOptionsDrawerKey,
 } from './boot.ts';
 import {
+  buildFieldPackOverrides,
   buildOptionsReloadFlagList,
+  countOptionsByCategory,
   DEFAULT_OPTIONS_PREFERENCES,
+  FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
+  GRADUATED_CORE_FLAGS,
+  isFieldPackFullyEnabled,
   isOptionOptedOut,
   loadOptionsPreferences,
   normalizeOptionsPreferences,
@@ -30,9 +36,12 @@ import {
   OPTIONS_DRAWER_FLAG,
   OPTIONS_STORAGE_KEY,
   resolveEffectiveOptionEnabled,
+  resolveGraduatedBootFlags,
   resolveWave1BootFlags,
   saveOptionsPreferences,
   WAVE1_GRADUATED_CORE_FLAGS,
+  WAVE2_GRADUATED_CORE_FLAGS,
+  WAVE3_GRADUATED_CORE_FLAGS,
 } from './preferences.ts';
 
 function makeMemoryStorage(): Storage & { store: Map<string, string> } {
@@ -682,5 +691,304 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     for (const f of WAVE1_GRADUATED_CORE_FLAGS) {
       expect(stoppedEvents).toContain(f);
     }
+  });
+
+  it('enforces Wave 2/3 & Field Pack (#2330) catalog uniqueness, immutability, live-vs-reload fidelity, and IP cleanliness (#8544)', () => {
+    expect(Object.isFrozen(OPTION_CATEGORIES)).toBe(true);
+    expect(Object.isFrozen(OPTION_TOGGLE_CATALOG)).toBe(true);
+    expect(Object.isFrozen(WAVE1_GRADUATED_CORE_FLAGS)).toBe(true);
+    expect(Object.isFrozen(WAVE2_GRADUATED_CORE_FLAGS)).toBe(true);
+    expect(Object.isFrozen(WAVE3_GRADUATED_CORE_FLAGS)).toBe(true);
+    expect(Object.isFrozen(GRADUATED_CORE_FLAGS)).toBe(true);
+    expect(Object.isFrozen(FIELD_EXPLORATION_PACK_FLAGS)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_OPTIONS_PREFERENCES)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_OPTIONS_PREFERENCES.flagOverrides)).toBe(true);
+    expect(FIELD_EXPLORATION_PACK_FLAGS).toHaveLength(10);
+
+    const validCategories = new Set(OPTION_CATEGORIES.map((c) => c.id));
+    const seenIds = new Set<string>();
+    const seenFlags = new Set<string>();
+    const registeredMap = new Map(allFlags().map((f) => [f.name, f]));
+    const ipBannedRe = /\b(niven|ringworld|kzin|scrith|rama|gundam|nms)\b/i;
+
+    for (const cat of OPTION_CATEGORIES) {
+      expect(Object.isFrozen(cat)).toBe(true);
+      expect(ipBannedRe.test(`${cat.label} ${cat.summary}`)).toBe(false);
+    }
+    expect(ipBannedRe.test(OPTIONS_DRAWER_CSS)).toBe(false);
+
+    for (const item of OPTION_TOGGLE_CATALOG) {
+      expect(Object.isFrozen(item)).toBe(true);
+      expect(seenIds.has(item.id)).toBe(false);
+      expect(seenFlags.has(item.flag)).toBe(false);
+      seenIds.add(item.id);
+      seenFlags.add(item.flag);
+      expect(validCategories.has(item.category)).toBe(true);
+      expect(item.label.trim().length).toBeGreaterThan(0);
+      expect(item.description.trim().length).toBeGreaterThan(0);
+      expect(ipBannedRe.test(`${item.label} ${item.description}`)).toBe(false);
+
+      const registered = registeredMap.get(item.flag);
+      if (registered && item.applyMode === 'live') {
+        expect(registered.configure).toBeUndefined();
+      }
+    }
+
+    // Verify every required Wave 2, Wave 3, Field Exploration Pack (#2330), and utility entry exists.
+    const byFlag = new Map(OPTION_TOGGLE_CATALOG.map((item) => [item.flag, item]));
+    for (const f of GRADUATED_CORE_FLAGS) {
+      expect(byFlag.get(f)?.defaultOn).toBe(true);
+    }
+    const expectedShortcuts: Record<string, string> = {
+      'field-guide': 'Alt+Shift+3',
+      'expedition-journal': 'Alt+Shift+1',
+      'ring-minimap': 'Alt+Shift+5',
+      'flight-autopilot': 'Alt+Shift+=',
+      'ring-thermals': 'L',
+      'field-journal': 'J',
+      'echo-stones': 'N',
+      waypoints: 'Shift+M',
+      'eclipse-watch': 'Shift+E',
+      'star-compass': 'Alt+Shift+C',
+      'biome-scanner': 'Shift+J',
+      'outpost-radio': 'Alt+Shift+R',
+      'thermal-radar': 'Alt+Shift+.',
+      'arch-lens': 'Alt+Shift+X',
+      'ring-codex': 'Alt+Shift+[',
+      'flythrough-tours': 'Shift+Z',
+      'ambient-mixer': 'Alt+Shift+]',
+      'sound-mixer': 'Alt+Shift+4',
+      'perf-profiler': 'Alt+Shift+O',
+      'photo-mode': 'Shift+P',
+      'sky-arch-beacons': 'U',
+    };
+    for (const [flag, shortcut] of Object.entries(expectedShortcuts)) {
+      expect(byFlag.get(flag)?.shortcut).toBe(shortcut);
+    }
+    expect(byFlag.get('four-tier-quality')?.applyMode).toBe('reload');
+    expect(byFlag.get('weather-precip')?.applyMode).toBe('reload');
+    expect(byFlag.get('echo-stones')?.applyMode).toBe('reload');
+    expect(byFlag.get('models')?.applyMode).toBe('reload');
+    expect(byFlag.get('perf-profiler')?.label).toBe('FPS & Perf HUD');
+    expect(byFlag.get('four-tier-quality')?.label).toBe('4-Tier Quality Preset');
+
+    // Hardened storage normalization blocks __proto__, constructor, prototype and returns frozen objects.
+    const poisoned = JSON.parse(
+      '{"flagOverrides":{"__proto__":true,"constructor":true,"prototype":true,"waypoints":true,"outpost-radio":false}}',
+    );
+    const norm = normalizeOptionsPreferences(poisoned);
+    expect(Object.isFrozen(norm)).toBe(true);
+    expect(Object.isFrozen(norm.flagOverrides)).toBe(true);
+    expect(Object.hasOwn(norm.flagOverrides, '__proto__')).toBe(false);
+    expect(Object.hasOwn(norm.flagOverrides, 'constructor')).toBe(false);
+    expect(Object.hasOwn(norm.flagOverrides, 'prototype')).toBe(false);
+    expect(norm.flagOverrides.waypoints).toBe(true);
+    expect(norm.flagOverrides['outpost-radio']).toBe(false);
+
+    // Wave 1–3 boot flag resolver honors activeAppFlags, no-<name>/-<name>, and persisted overrides.
+    const gradBoot = resolveGraduatedBootFlags('?flags=no-ring-thermals,-audio-stings', norm, [
+      'craft',
+      'field-guide',
+    ]);
+    expect(gradBoot).not.toContain('ring-thermals');
+    expect(gradBoot).not.toContain('audio-stings');
+    expect(gradBoot).not.toContain('craft');
+    expect(gradBoot).not.toContain('field-guide');
+    expect(gradBoot).toContain('expedition-journal');
+    expect(gradBoot).toContain('audio-ambience');
+    expect(gradBoot).toContain('field-journal');
+    expect(gradBoot).toContain('waypoints');
+
+    // Search/filter matches label, description, flag, and shortcut accurately.
+    expect(filterOptionCatalog('Alt+Shift+]').map((i) => i.flag)).toEqual(['ambient-mixer']);
+    expect(filterOptionCatalog('Shift+Z').map((i) => i.flag)).toEqual(['flythrough-tours']);
+    expect(filterOptionCatalog('polar sweep').map((i) => i.flag)).toEqual(['thermal-radar']);
+    expect(filterOptionCatalog('perf-profiler').map((i) => i.flag)).toEqual(['perf-profiler']);
+
+    // Category count badges sum to `all` for empty and filtered queries.
+    const allCounts = countOptionsByCategory('');
+    expect(allCounts.all).toBe(OPTION_TOGGLE_CATALOG.length);
+    expect(
+      allCounts['world-visuals'] +
+        allCounts['craft-exploration'] +
+        allCounts['audio-captions'] +
+        allCounts['hud-comfort'],
+    ).toBe(allCounts.all);
+    const radioCounts = countOptionsByCategory('outpost-radio');
+    expect(radioCounts.all).toBe(1);
+    expect(radioCounts['craft-exploration']).toBe(1);
+    expect(radioCounts['audio-captions']).toBe(0);
+
+    // Field Pack helper enables/disables all 10 cleanly.
+    const packOn = buildFieldPackOverrides(DEFAULT_OPTIONS_PREFERENCES, true);
+    expect(isFieldPackFullyEnabled(packOn, new Set(), new Set())).toBe(true);
+    const packOff = buildFieldPackOverrides(packOn, false);
+    expect(isFieldPackFullyEnabled(packOff, new Set(), new Set())).toBe(false);
+  });
+
+  it('updates category count badges, clears search on first Escape and closes on second, toggles Field Pack (All 10), and resets to core defaults', () => {
+    const env = createFakeDom();
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const app = {
+      spec,
+      address: { ring: 'amber-hollow', overrides: { ringClass: 'tuned' }, flags: [] },
+      flags: ['craft'],
+      onRingChange: () => () => undefined,
+    } as unknown as App;
+
+    const applied: string[] = [];
+    const stopped: string[] = [];
+    // Provide a mix of registered flags and intentionally omit some in-flight #2330 flags to test graceful handling.
+    const liveMockNames = [
+      ...WAVE1_GRADUATED_CORE_FLAGS,
+      'expedition-journal',
+      'ring-thermals',
+      'waypoints',
+      'eclipse-watch',
+      'star-compass',
+      'biome-scanner',
+    ];
+    const mockFlags: FeatureFlag[] = liveMockNames.map((name) => ({
+      name,
+      task: `t-${name}`,
+      turnsOn: name,
+      apply: () => {
+        applied.push(name);
+        return () => stopped.push(name);
+      },
+    }));
+
+    const ctrl = attachOptionsDrawer(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      storage: env.storage,
+      availableFlags: mockFlags,
+    });
+    ctrl.setOpen(true);
+
+    const dialog = env.body.children.find((c) => c.tag === 'DIALOG');
+    expect(dialog).toBeDefined();
+    const findAll = (root: FakeEl, pred: (e: FakeEl) => boolean): FakeEl[] => {
+      const out: FakeEl[] = [];
+      const walk = (n: FakeEl) => {
+        if (pred(n)) out.push(n);
+        for (const ch of n.children) walk(ch);
+      };
+      walk(root);
+      return out;
+    };
+
+    // Wave 2/3 live defaults hydrated while already-active `craft` was not double-applied.
+    expect(applied).toContain('expedition-journal');
+    expect(applied).toContain('ring-thermals');
+    expect(applied).not.toContain('craft');
+
+    // Category count badges match total catalog initially.
+    const allBadge = dialog
+      ? findAll(dialog, (e) => e.dataset.categoryCount === 'all')[0]
+      : undefined;
+    const audioBadge = dialog
+      ? findAll(dialog, (e) => e.dataset.categoryCount === 'audio-captions')[0]
+      : undefined;
+    expect(allBadge?.textContent).toBe(String(OPTION_TOGGLE_CATALOG.length));
+    expect(audioBadge?.textContent).toBe(String(countOptionsByCategory('')['audio-captions']));
+
+    // Typing search query updates count badges live; non-matching query renders empty state.
+    const searchBox = dialog
+      ? findAll(dialog, (e) => e.className === 'aw-opt-search')[0]
+      : undefined;
+    expect(searchBox).toBeDefined();
+    if (searchBox && dialog) {
+      searchBox.value = 'Alt+Shift+]';
+      searchBox.dispatch('input');
+      expect(allBadge?.textContent).toBe('1');
+      expect(audioBadge?.textContent).toBe('1');
+
+      searchBox.value = 'zzzz-no-match';
+      searchBox.dispatch('input');
+      expect(allBadge?.textContent).toBe('0');
+      expect(findAll(dialog, (e) => e.className === 'aw-opt-empty')).toHaveLength(1);
+
+      const fireEscape = () => {
+        for (const fn of env.winListeners.get('keydown') ?? []) {
+          fn({
+            code: 'Escape',
+            key: 'Escape',
+            keyCode: 27,
+            altKey: false,
+            shiftKey: false,
+            ctrlKey: false,
+            metaKey: false,
+            repeat: false,
+            isComposing: false,
+            defaultPrevented: false,
+            preventDefault: () => undefined,
+            stopPropagation: () => undefined,
+          });
+        }
+      };
+      // First Escape clears filter without closing drawer; second Escape closes drawer.
+      fireEscape();
+      expect(ctrl.open).toBe(true);
+      expect(searchBox.value).toBe('');
+      expect(allBadge?.textContent).toBe(String(OPTION_TOGGLE_CATALOG.length));
+      fireEscape();
+      expect(ctrl.open).toBe(false);
+    }
+
+    // One-click Field Pack (All 10) toggles all 10 cleanly (graceful for unregistered flags too).
+    ctrl.setOpen(true);
+    const fieldPackBtn = dialog
+      ? findAll(dialog, (e) => e.dataset.role === 'field-pack-toggle')[0]
+      : undefined;
+    expect(fieldPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    fieldPackBtn?.click();
+    expect(fieldPackBtn?.getAttribute('aria-pressed')).toBe('true');
+    const savedAfterPack = loadOptionsPreferences(env.storage);
+    for (const f of FIELD_EXPLORATION_PACK_FLAGS) {
+      expect(savedAfterPack.flagOverrides[f]).toBe(true);
+    }
+    expect(applied).toContain('waypoints');
+    expect(applied).toContain('biome-scanner');
+
+    // Clicking Field Pack again turns all 10 off and stops the live ones.
+    fieldPackBtn?.click();
+    expect(fieldPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(stopped).toContain('waypoints');
+    expect(stopped).toContain('biome-scanner');
+
+    // Re-enable pack, then click Reset to Core Defaults to verify clean full restoration.
+    fieldPackBtn?.click();
+    const resetBtn = dialog
+      ? findAll(dialog, (e) => e.dataset.role === 'reset-options')[0]
+      : undefined;
+    expect(resetBtn?.textContent).toBe('Reset to Core Defaults');
+    resetBtn?.click();
+    expect(loadOptionsPreferences(env.storage)).toEqual(DEFAULT_OPTIONS_PREFERENCES);
+    expect(fieldPackBtn?.getAttribute('aria-pressed')).toBe('false');
+
+    ctrl.stop();
+  });
+
+  it('meets search/filter + category count CPU budget (< 0.10 ms real) via measureBudget', async () => {
+    // Real budget: < 0.10 ms/call for live keystroke filtering + category badge counting (Rule 9 10x CI cap = 1.0 ms).
+    const queries = ['', 'minimap', 'Alt+Shift+]', 'thermal', 'compass', 'eclipse', 'perf'];
+    const ITERS = 400;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < ITERS; i++) {
+          const q = queries[i % queries.length] ?? '';
+          filterOptionCatalog(q, 'all');
+          countOptionsByCategory(q);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 10 },
+    );
+    const perCallMs = m.normalisedMs / ITERS;
+    // eslint-disable-next-line no-console
+    console.log(
+      `[options-drawer/web] filter+count normalised=${perCallMs.toFixed(5)} ms/call (raw=${(m.ms / ITERS).toFixed(5)} ms, factor=${m.runnerFactor.toFixed(2)}, budget=0.10 ms)`,
+    );
+    expect(perCallMs).toBeLessThan(0.1 * 10);
   });
 });
