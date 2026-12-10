@@ -576,6 +576,21 @@ describe('world-lab panel', () => {
       document.removeEventListener(WORLD_LAB_APPLY_EVENT, onApply);
     }
 
+    // Verify #3075 forced-colors CSSOM rules parse cleanly in Chromium with matching specificity.
+    const styleEl = document.getElementById(WORLD_LAB_STYLE_ID) as HTMLStyleElement | null;
+    expect(styleEl?.sheet).not.toBeNull();
+    const fcRule = [...(styleEl?.sheet?.cssRules ?? [])].find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCssText = [...(fcRule?.cssRules ?? [])].map((r) => r.cssText).join('\n');
+    expect(fcCssText).toContain('button.aw-worldlab-open:hover:not(:disabled)');
+    expect(fcCssText).toContain('button.aw-worldlab-showcase-copy:hover');
+    expect(fcCssText).toContain('button.aw-worldlab-band:disabled');
+    expect(fcCssText).toContain('.aw-worldlab-search::placeholder');
+    expect(fcCssText).toContain(':focus-visible');
+
     // Deactivating clears DOM & removes ref-counted style cleanly.
     document.dispatchEvent(new CustomEvent(WORLD_LAB_EVENT, { detail: { active: false } }));
     expect(el.hidden).toBe(true);
