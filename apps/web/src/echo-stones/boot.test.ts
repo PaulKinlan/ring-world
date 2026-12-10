@@ -6,7 +6,7 @@ import type {
 } from '@arcward/audio';
 import type { RingPos, RingSpec, SimToMain, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { type EchoStoneSnapshot, RingEchoStoneLog } from '@arcward/sim';
 import {
   AUDIO_SOUNDSCAPE_CUE_EVENT,
@@ -745,6 +745,212 @@ describe('apps/web/src/echo-stones/boot lifecycle, hardening & budgets', () => {
     expect(ctrl.playStone(placed.stone.id)).toBe(false);
     expect(calls.some((c) => c.startsWith('play:'))).toBe(false);
     expect(spatialUpdates.every((u) => u.active === false && u.airDensity === 0)).toBe(true);
+    ctrl.stop();
+  });
+
+  it('makes ZERO fetch calls on /r/ untouched worlds across startup, movement, placement, reporting, and teardown', async () => {
+    const { spec } = ringSpecFromName('amber-reach');
+    const doc = new FakeDoc();
+    const win = new FakeWin();
+    const { player } = makeFakePlayer();
+    const { store } = makeMockStore();
+    const fetchSpy = vi.fn<typeof fetch>();
+
+    const harness = makeMockApp(spec, { ts0: 0, s: 500, u: 0, h: 0 });
+    const ctrl = attachEchoStones(harness.app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      player,
+      policyStorage: null,
+      pathname: '/r/amber-reach',
+      remoteOrigin: 'https://arcward.app',
+      fetchFn: fetchSpy,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 0 },
+    });
+    await ctrl.ready;
+    expect(ctrl.remote.sharedMode).toBe(false);
+
+    // Move across regions, place a stone, and report it — fetch must NEVER be called.
+    harness.emitView({ ts0: 0, s: 2200, u: 0, h: 0 }, 25);
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          timbre: 'crystal',
+          cadence: 'beacon',
+          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+        },
+      }),
+    );
+    const reportRes = await ctrl.reportStone('es:1', 'test');
+    expect(reportRes.ok).toBe(true);
+    if (reportRes.ok) expect(reportRes.localOnly).toBe(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+    ctrl.stop();
+    expect(fetchSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('syncs /w/ shared-world Echo-Stones, enforces one-click reportStone & muteAuthor immediate audio/UI stop, and rolls back 403 protected_zone', async () => {
+    const { spec } = ringSpecFromName('amber-reach');
+    const rk = ringKey(spec);
+    const doc = new FakeDoc();
+    const win = new FakeWin();
+    const { player, calls } = makeFakePlayer();
+    const { store } = makeMockStore();
+    const events: EchoStonesPanelDetail[] = [];
+    doc.addEventListener(ECHO_STONES_EVENT, (ev) => {
+      events.push((ev as CustomEvent<EchoStonesPanelDetail>).detail);
+    });
+
+    const remoteStoneA = {
+      seq: 10,
+      ringKey: rk,
+      objectId: 'es-other-a',
+      rs: 0,
+      ru: 0,
+      authorId: 'explorer-lyra',
+      authorKind: 'human' as const,
+      timbre: 'brass' as const,
+      cadence: 'welcome' as const,
+      pos: { ts0: 0, s: 510, u: 0, h: 0 },
+      normal: [0, 0, 1] as const,
+      audioKey: null,
+      transcript: 'Lookout ridge welcomes travelers',
+      createdSimS: 10,
+      createdAt: 1_700_000_000_000,
+    };
+    const remoteStoneB = {
+      ...remoteStoneA,
+      seq: 11,
+      objectId: 'es-other-b',
+      authorId: 'explorer-orion',
+      pos: { ts0: 0, s: 512, u: 0, h: 0 },
+      transcript: 'Water cascade spinward',
+    };
+
+    let placeReject403 = false;
+    const postedReports: string[] = [];
+    const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
+      const u = String(url);
+      if (init?.method === 'GET' && u.includes('/echo-stones/0/0?')) {
+        return new Response(
+          JSON.stringify({
+            ringKey: rk,
+            rs: 0,
+            ru: 0,
+            since: 0,
+            nextSeq: 11,
+            stones: [remoteStoneA, remoteStoneB],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (init?.method === 'POST' && u.endsWith('/report')) {
+        postedReports.push(u);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            reported: true,
+            duplicate: false,
+            reportCount: 1,
+            hiddenForReporter: true,
+            hiddenGlobally: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (init?.method === 'POST' && u.endsWith('/echo-stones')) {
+        if (placeReject403) {
+          return new Response(
+            JSON.stringify({ ok: false, code: 'protected_zone', error: 'within 35 m spawn' }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, duplicate: false, seq: 12, stone: null }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ ok: false, code: 'not_found', error: 'nope' }), {
+        status: 404,
+      });
+    });
+
+    const harness = makeMockApp(spec, { ts0: 0, s: 500, u: 0, h: 0 });
+    const sharedApp = Object.assign(harness.app, { route: { kind: 'shared' as const } });
+    const ctrl = attachEchoStones(sharedApp, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      store,
+      player,
+      policyStorage: null,
+      authorId: 'explorer-self',
+      remoteOrigin: 'https://arcward.app',
+      remotePollIntervalMs: 0,
+      fetchFn: fetchSpy,
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 0 },
+    });
+    await ctrl.ready;
+    await vi.waitFor(
+      () => {
+        expect((events.at(-1)?.stones ?? []).map((s) => s.id)).toEqual([
+          'es-other-a',
+          'es-other-b',
+        ]);
+      },
+      { interval: 1 },
+    );
+
+    expect(ctrl.remote.sharedMode).toBe(true);
+    expect(events.at(-1)?.stones?.[0]?.label).toBe('Lookout ridge welcomes travelers');
+
+    // Play remoteStoneA, then immediately mute its author -> stops playback & drops from UI list.
+    expect(ctrl.playStone('es-other-a')).toBe(true);
+    expect(calls.includes('play:brass:welcome')).toBe(true);
+    expect(ctrl.muteAuthor('explorer-lyra')).toBe(true);
+    expect(calls.at(-1)).toBe('stop');
+    expect((events.at(-1)?.stones ?? []).map((s) => s.id)).toEqual(['es-other-b']);
+    expect(ctrl.playStone('es-other-a')).toBe(false);
+
+    // Play remoteStoneB, then one-click reportStone -> stops playback immediately & POSTs report.
+    expect(ctrl.playStone('es-other-b')).toBe(true);
+    const reportPromise = ctrl.reportStone('es-other-b', 'noise spam');
+    expect(calls.at(-1)).toBe('stop');
+    expect((events.at(-1)?.stones ?? []).map((s) => s.id)).toEqual([]);
+    expect(ctrl.playStone('es-other-b')).toBe(false);
+    const reportRes = await reportPromise;
+    expect(reportRes.ok).toBe(true);
+    expect(postedReports.length).toBe(1);
+    expect(postedReports[0]).toContain('/echo-stones/es-other-b/report');
+
+    // Placing on /w/ when server returns 403 protected_zone rolls back cleanly without throwing.
+    placeReject403 = true;
+    doc.dispatchEvent(
+      new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, {
+        detail: {
+          type: 'place',
+          timbre: 'crystal',
+          cadence: 'beacon',
+          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'compass' },
+        },
+      }),
+    );
+    await vi.waitFor(
+      () => {
+        expect(events.at(-1)?.statusMessage?.kind).toBe('error');
+      },
+      { interval: 1 },
+    );
+    expect(events.at(-1)?.statusMessage?.text).toContain('35 m');
+    expect(events.at(-1)?.totalCount).toBe(0);
+
+    // Switching ring resets remote ringKey cleanly without leaking previous ring stones.
+    const { spec: nextSpec } = ringSpecFromName('obsidian-vale');
+    harness.emitRingChange(nextSpec, { ts0: 0, s: 500, u: 0, h: 0 });
+    expect(ctrl.remote.ringKey).toBe(ringKey(nextSpec));
+
     ctrl.stop();
   });
 });
