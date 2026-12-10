@@ -24,17 +24,26 @@ export interface LivePresenceHealthInput {
   readonly reconnectAttempt: number;
 }
 
+function finiteNonNeg(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function formatDetailsTitle(q: LinkQualitySnapshot): string {
   const parts: string[] = [];
-  if (q.sampleCount > 0) {
-    parts.push(`RTT ${Math.round(q.rttMs)} ms`);
-    parts.push(`jitter ${Math.round(q.jitterMs)} ms`);
+  const sampleCount = finiteNonNeg(q.sampleCount) ?? 0;
+  const rttMs = finiteNonNeg(q.rttMs);
+  const jitterMs = finiteNonNeg(q.jitterMs);
+  const lossPct = finiteNonNeg(q.packetLossPct);
+  const timeouts = finiteNonNeg(q.consecutiveTimeouts) ?? 0;
+  if (sampleCount > 0 && rttMs !== null) {
+    parts.push(`RTT ${Math.round(rttMs)} ms`);
+    if (jitterMs !== null) parts.push(`jitter ${Math.round(jitterMs)} ms`);
   }
-  if (q.packetLossPct > 0) {
-    parts.push(`loss ${q.packetLossPct.toFixed(1)}%`);
+  if (lossPct !== null && lossPct > 0) {
+    parts.push(`loss ${lossPct.toFixed(1)}%`);
   }
-  if (q.consecutiveTimeouts > 0) {
-    parts.push(`${q.consecutiveTimeouts} missed`);
+  if (timeouts > 0) {
+    parts.push(`${Math.round(timeouts)} missed`);
   }
   return parts.length > 0 ? `Link ${q.state} (${parts.join(' · ')})` : `Link ${q.state}`;
 }
@@ -46,7 +55,7 @@ function formatDetailsTitle(q: LinkQualitySnapshot): string {
 export function formatLivePresenceHealth(
   input: Readonly<LivePresenceHealthInput>,
 ): LivePresenceHealthDisplay {
-  if (!input.sharedMode) {
+  if (!input?.sharedMode) {
     return {
       text: '',
       tone: 'offline',
@@ -56,7 +65,10 @@ export function formatLivePresenceHealth(
 
   if (input.reconnecting && input.reconnectInMs !== null && Number.isFinite(input.reconnectInMs)) {
     const secs = (Math.max(0, input.reconnectInMs) / 1000).toFixed(1);
-    const attempt = Math.max(1, input.reconnectAttempt);
+    const attempt =
+      typeof input.reconnectAttempt === 'number' && Number.isFinite(input.reconnectAttempt)
+        ? Math.max(1, Math.floor(input.reconnectAttempt))
+        : 1;
     return {
       text: `Reconnecting in ${secs} s…`,
       tone: 'reconnecting',
@@ -65,10 +77,20 @@ export function formatLivePresenceHealth(
   }
 
   const q = input.linkQuality;
+  if (!q) {
+    return {
+      text: 'Offline',
+      tone: 'offline',
+      title: 'Link offline',
+    };
+  }
+  const sampleCount = finiteNonNeg(q.sampleCount) ?? 0;
+  const rttMs = finiteNonNeg(q.rttMs);
+  const timeouts = finiteNonNeg(q.consecutiveTimeouts) ?? 0;
   const anyConnected = input.presenceConnected || input.connectedShards > 0;
 
   if (q.state === 'offline') {
-    if (!anyConnected && q.sampleCount === 0 && q.consecutiveTimeouts === 0) {
+    if (!anyConnected && sampleCount === 0 && timeouts === 0) {
       return {
         text: 'Connecting…',
         tone: 'connecting',
@@ -83,7 +105,8 @@ export function formatLivePresenceHealth(
   }
 
   if (q.state === 'degraded') {
-    const text = q.sampleCount > 0 ? `Degraded · ${Math.round(q.rttMs)} ms` : 'Degraded';
+    const text =
+      sampleCount > 0 && rttMs !== null ? `Degraded · ${Math.round(rttMs)} ms` : 'Degraded';
     return {
       text,
       tone: 'degraded',
@@ -92,7 +115,8 @@ export function formatLivePresenceHealth(
   }
 
   if (q.state === 'excellent') {
-    const text = q.sampleCount > 0 ? `Excellent · ${Math.round(q.rttMs)} ms` : 'Excellent';
+    const text =
+      sampleCount > 0 && rttMs !== null ? `Excellent · ${Math.round(rttMs)} ms` : 'Excellent';
     return {
       text,
       tone: 'excellent',
@@ -100,7 +124,7 @@ export function formatLivePresenceHealth(
     };
   }
 
-  const text = q.sampleCount > 0 ? `Good · ${Math.round(q.rttMs)} ms` : 'Good';
+  const text = sampleCount > 0 && rttMs !== null ? `Good · ${Math.round(rttMs)} ms` : 'Good';
   return {
     text,
     tone: 'good',

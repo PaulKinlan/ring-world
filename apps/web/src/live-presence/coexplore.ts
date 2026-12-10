@@ -37,13 +37,13 @@ export function resolvePresenceOptionBPairCount(
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (raw === undefined) {
-    const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
-    return gen === 'oneill-banded-v1' ? 3 : 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /**
@@ -214,7 +214,14 @@ function extractSafeCoordinateTail(pathname: string | undefined | null): string 
 }
 
 export function isSafeRelativeWorldUrl(url: string): boolean {
-  if (url.startsWith('//') || url.includes('..') || /[\r\n\0\\]/.test(url)) return false;
+  if (
+    typeof url !== 'string' ||
+    url.startsWith('//') ||
+    url.includes('..') ||
+    /[\r\n\0\\]/.test(url)
+  ) {
+    return false;
+  }
   return /^\/(?:r|w)\/[a-z0-9%._:-]+(?:\/[a-z0-9%._,-]+){0,2}(?:[?#].*)?$/i.test(url);
 }
 
@@ -412,25 +419,30 @@ export function formatCoExplorerRoster(
     let dh = 0;
     if (localPos) {
       if (Number.isFinite(circumferenceM) && circumferenceM > 0) {
-        ds = deltaPosS(localPos, actor.pos, circumferenceM);
+        const rawDs = deltaPosS(localPos, actor.pos, circumferenceM);
+        ds = Number.isFinite(rawDs) ? rawDs : 0;
       } else {
-        ds =
+        const rawDs =
           ((Number.isFinite(actor.pos.ts0) ? actor.pos.ts0 : 0) -
             (Number.isFinite(localPos.ts0) ? localPos.ts0 : 0)) *
-            64 +
+            TILE_BASE_M +
           ((Number.isFinite(actor.pos.s) ? actor.pos.s : 0) -
             (Number.isFinite(localPos.s) ? localPos.s : 0));
+        ds = Number.isFinite(rawDs) ? rawDs : 0;
       }
-      du =
+      const rawDu =
         (Number.isFinite(actor.pos.u) ? actor.pos.u : 0) -
         (Number.isFinite(localPos.u) ? localPos.u : 0);
-      dh =
+      const rawDh =
         (Number.isFinite(actor.pos.h) ? actor.pos.h : 0) -
         (Number.isFinite(localPos.h) ? localPos.h : 0);
+      du = Number.isFinite(rawDu) ? rawDu : 0;
+      dh = Number.isFinite(rawDh) ? rawDh : 0;
     }
-    const distanceM = localPos ? Math.hypot(ds, du, dh) : 0;
+    const rawDist = localPos ? Math.hypot(ds, du, dh) : 0;
+    const distanceM = Number.isFinite(rawDist) ? rawDist : 0;
     const rawDeg = localPos ? (Math.atan2(du, ds) * 180) / Math.PI : 0;
-    const bearingDeg = Math.round(((rawDeg % 360) + 360) % 360);
+    const bearingDeg = Number.isFinite(rawDeg) ? Math.round(((rawDeg % 360) + 360) % 360) % 360 : 0;
     const strip = habitatSpec
       ? classifyPresenceOneillStrip(actor.pos, {
           ...habitatSpec,
