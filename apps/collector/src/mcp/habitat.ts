@@ -41,21 +41,52 @@ export function safeAbsS(pos: Readonly<RingPos>, circumferenceM: number): number
   return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
 }
 
+/**
+ * Resolves effective Option B band count for a habitat spec:
+ * - Open rings (`ends !== 'caps'`) always return `1` (continuous).
+ * - Enclosed cylinders (`ends === 'caps'`) with an explicit finite `bands >= 1` honor that value
+ *   (including explicit `bands: 1` for Option A continuous cylinders).
+ * - Enclosed cylinders with `bands === undefined` and `generator === 'oneill-banded-v1'`
+ *   default to `6` alternating strips (`3L+3W`), matching `ring-spec.ts` / WebMCP v9 / MCP Connect v7.
+ */
+export function resolveHabitatBands(
+  spec: Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: RingSpec['generator'] },
+): number {
+  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
+  if (ends !== 'caps') return DEFAULT_RING_BANDS;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1) {
+    return Math.floor(spec.bands);
+  }
+  const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
+  if (generator === 'oneill-banded-v1') return 6;
+  return DEFAULT_RING_BANDS;
+}
+
+/**
+ * Normalizes even (`6`), odd (`3`), and defaulted `oneill-banded-v1` (omitted `bands`) Option B
+ * cylinder configurations to exact Land/Window pair count (`0` for continuous rings/cylinders).
+ */
+export function resolveOptionBPairCount(
+  spec: Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: RingSpec['generator'] },
+): number {
+  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
+  const rawBands = resolveHabitatBands(spec);
+  if (ends !== 'caps' || rawBands <= 1) return 0;
+  return rawBands % 2 === 0 ? rawBands / 2 : rawBands;
+}
+
 /** Computes exact land-vs-window strip classification matching `ring-spec.ts` & `#3109`/`#3112`. */
 export function classifyHabitatStrip(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & {
+    readonly generator?: RingSpec['generator'];
+  },
   pos: Readonly<RingPos>,
 ): { stripStatus: HabitatStripStatus; stripIndex: number; windowPairCount: number } {
-  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands)
-      ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
-  if (ends !== 'caps' || rawBands <= 1) {
+  const windowPairCount = resolveOptionBPairCount(spec);
+  if (windowPairCount <= 0) {
     return { stripStatus: 'continuous', stripIndex: 0, windowPairCount: 0 };
   }
-  const stripCount = rawBands % 2 === 0 ? rawBands : rawBands * 2;
-  const windowPairCount = stripCount / 2;
+  const stripCount = windowPairCount * 2;
   const absS = safeAbsS(pos, spec.circumferenceM);
   const f = spec.circumferenceM > 0 ? absS / spec.circumferenceM : 0;
   const stripIndex = Math.floor(f * stripCount) % stripCount;
@@ -72,10 +103,7 @@ export function describeHabitatGeometry(
   pos: Readonly<RingPos>,
 ): HabitatGeometryInfo {
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const bands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1
-      ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
+  const bands = resolveHabitatBands(spec);
   const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
   const isCylinder = ends === 'caps';
   const halfW = spec.widthM * 0.5;

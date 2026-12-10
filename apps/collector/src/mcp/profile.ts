@@ -16,7 +16,12 @@ import {
 } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
-import { classifyHabitatStrip, type HabitatStripStatus } from './habitat.ts';
+import {
+  classifyHabitatStrip,
+  type HabitatStripStatus,
+  resolveHabitatBands,
+  resolveOptionBPairCount,
+} from './habitat.ts';
 
 const STANDARD_GRAVITY_MPS2 = 9.80665;
 const PREVIEW_GRID_S = 8;
@@ -141,10 +146,7 @@ function deriveDayLengthS(spec: RingSpec): number {
  */
 export function buildHabitatProfile(spec: RingSpec, pos: Readonly<RingPos>): HabitatPhysicsProfile {
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const bands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1
-      ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
+  const bands = resolveHabitatBands(spec);
   const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
   const isCylinder = ends === 'caps';
 
@@ -187,13 +189,14 @@ export function buildHabitatProfile(spec: RingSpec, pos: Readonly<RingPos>): Hab
   };
 
   let optionBStrips: OptionBStripProfile | null = null;
-  if (isCylinder && bands >= 2) {
-    const stripCount = bands % 2 === 0 ? bands : bands * 2;
+  const windowPairCount = resolveOptionBPairCount(spec);
+  if (isCylinder && windowPairCount > 0) {
+    const stripCount = windowPairCount * 2;
     const classified = classifyHabitatStrip(spec, pos);
     optionBStrips = {
       stripCount,
-      landStripCount: stripCount / 2,
-      windowStripCount: stripCount / 2,
+      landStripCount: windowPairCount,
+      windowStripCount: windowPairCount,
       stripWidthM: round1(spec.circumferenceM / stripCount),
       stripArcDeg: round1(360 / stripCount),
       currentStripStatus: classified.stripStatus,

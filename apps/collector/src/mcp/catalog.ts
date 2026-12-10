@@ -9,6 +9,7 @@ import {
 } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
+import { resolveHabitatBands } from './habitat.ts';
 
 const STANDARD_GRAVITY_MPS2 = 9.80665;
 
@@ -17,6 +18,8 @@ export interface WorldGeneratorCatalogEntry {
   readonly label: string;
   readonly summary: string;
   readonly supportsEnds: readonly RingEnds[];
+  readonly supportsCaps: boolean;
+  readonly defaultBands: number;
 }
 
 export interface WorldPresetCatalogEntry {
@@ -89,12 +92,20 @@ function round3(n: number): number {
 
 /** Builds the live catalog of registered `@arcward/worldgen` generators and curated habitat presets. */
 export function buildWorldGeneratorCatalog(): WorldGeneratorCatalog {
-  const generators: WorldGeneratorCatalogEntry[] = listWorldGenerators().map((g) => ({
-    id: g.id,
-    label: g.label,
-    summary: g.summary,
-    supportsEnds: [...g.supportsEnds],
-  }));
+  const generators: WorldGeneratorCatalogEntry[] = listWorldGenerators().map((g) => {
+    const supportsCaps = g.supportsEnds.includes('caps');
+    const isBanded =
+      supportsCaps &&
+      (g.id === 'oneill-banded-v1' || g.id.includes('banded') || /band|window/i.test(g.summary));
+    return {
+      id: g.id,
+      label: g.label,
+      summary: g.summary,
+      supportsEnds: [...g.supportsEnds],
+      supportsCaps,
+      defaultBands: isBanded ? 6 : DEFAULT_RING_BANDS,
+    };
+  });
 
   const presets: WorldPresetCatalogEntry[] = CURATED_PRESET_SPECS.map((entry) => {
     const { spec } = ringSpecFromName(entry.id, entry.overrides);
@@ -106,7 +117,7 @@ export function buildWorldGeneratorCatalog(): WorldGeneratorCatalog {
       label: entry.label,
       description: entry.description,
       ends: spec.ends ?? DEFAULT_RING_ENDS,
-      bands: spec.bands ?? DEFAULT_RING_BANDS,
+      bands: resolveHabitatBands(spec),
       generator: spec.generator ?? DEFAULT_WORLD_GENERATOR,
       radiusM: round1(spec.radiusM),
       interiorDiameterM: round1(spec.radiusM * 2),

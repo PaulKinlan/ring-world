@@ -494,7 +494,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'plan_scenic_circuit',
     description:
-      "Deterministically computes a wrap-safe multi-waypoint scenic expedition circuit (3..6 stops) across any Ringworld or O'Neill cylinder (all 20+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands so waypoints never land on glass windows), cylinder ceiling clamping, total distance, estimated duration, and a shareable Arcward URL.",
+      "Deterministically computes a wrap-safe multi-waypoint scenic expedition circuit (3..6 stops) across any Ringworld or O'Neill cylinder (all 24+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting (normalizing even 6, odd 3, and defaulted oneill-banded-v1 bands so waypoints never land on glass windows), cylinder ceiling clamping, total distance, estimated duration, and a shareable Arcward URL.",
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -513,7 +513,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'find_landmark_vista',
     description:
-      'Deterministically probes the live @arcward/worldgen heightfield across all 20+ registered generators to find top-ranked scenic viewpoints (1..5 vistas: peak, shoreline, valley, ridge, or option-b-seam) with Option B land-strip safety (normalizing even 6 & odd 3 bands -> 3L+3W), cylinder altitude clamping <= 0.85 R, look heading, local relief, and shareable URL.',
+      'Deterministically probes the live @arcward/worldgen heightfield across all 24+ registered generators to find top-ranked scenic viewpoints (1..5 vistas: peak, shoreline, valley, ridge, or option-b-seam) with Option B land-strip safety (normalizing even 6, odd 3, and defaulted oneill-banded-v1 bands -> 3L+3W), cylinder altitude clamping <= 0.85 R, look heading, local relief, and shareable URL.',
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
