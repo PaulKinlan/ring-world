@@ -384,10 +384,16 @@ describe('ring-atlas v2 HUD (browser)', () => {
         ),
       ).toBe(false);
 
-      // Mobile 390x844 clamp: open dialog stays strictly within 8..382px (0 px horizontal overflow).
+      // Mobile 390x844 clamp: rapid close -> reopen survives async stale <dialog> 'close' task,
+      // trigger meets >= 36px touch target, and open dialog stays strictly within 8..382px (0 px horizontal overflow).
       await page.viewport(390, 844);
       ctrl.setOpen(true);
+      ctrl.setOpen(false);
+      ctrl.setOpen(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(ctrl.open).toBe(true);
       expect(dialog?.open).toBe(true);
+      expect((trigger as HTMLElement).getBoundingClientRect().height).toBeGreaterThanOrEqual(35.5);
       if (dialog) {
         const dr = dialog.getBoundingClientRect();
         expect(dr.width).toBeGreaterThan(280);
