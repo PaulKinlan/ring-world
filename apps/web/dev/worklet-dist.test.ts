@@ -56,8 +56,9 @@ describe('production dist AudioWorklet build output (#4780)', () => {
         if (code.includes('video/mp2t')) {
           videoMp2tBundles.push(file);
         }
-        const isWorklet = /\bregisterProcessor\s*\(/.test(code);
-        if (isWorklet) {
+        // Identify AudioWorklets by `registerProcessor(` so non-worklet chunks such as
+        // `wind-params-*.js` or split render `wind-*.js` passes are not misclassified.
+        if (/\bregisterProcessor\s*\(/.test(code)) {
           workletJsFiles.push(file);
           if (/\bimport\s+[^;]+from\s+['"][^'"]+['"]/.test(code)) {
             workletsWithExternalImports.push(file);

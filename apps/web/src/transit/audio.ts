@@ -22,6 +22,7 @@ import {
   readStoredAudioA11yPreferences,
   subscribeAudioA11yPreferences,
 } from '../audio/a11y-bridge.ts';
+import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import type { UiTransitDirection } from './contract.ts';
 
 export {
@@ -146,7 +147,7 @@ function defaultCreateContext(): BaseAudioContext | null {
 
 function resumeContextQuietly(ctx: BaseAudioContext): void {
   const maybeResume = (ctx as { resume?: () => Promise<void> }).resume;
-  if (typeof maybeResume === 'function' && ctx.state === 'suspended') {
+  if (typeof maybeResume === 'function' && !isAudioContextSettled(ctx)) {
     void Promise.resolve(maybeResume.call(ctx)).catch(() => {});
   }
 }
@@ -306,25 +307,26 @@ export function createTransitAudioBridge(
     { doc, storage: safeOpts.storage },
   );
 
-  const onGesture = (): void => {
-    if (stopped) return;
-    unlocked = true;
-    win?.removeEventListener('pointerdown', onGesture);
-    win?.removeEventListener('keydown', onGesture);
-    // Resume or initialize synchronously inside the user activation turn when audio is enabled,
-    // staying dormant (`active: false`) with zero AudioWorkletNode until riding or triggering a chime.
-    if (ownedCtx) resumeContextQuietly(ownedCtx);
-    if (enabled && !handle) ensureHandle();
-  };
-
-  win?.addEventListener('pointerdown', onGesture, { passive: true });
-  win?.addEventListener('keydown', onGesture, { passive: true });
+  const gestureUnlock = unlockAudioContextOnGesture(
+    () => {
+      if (stopped) return true;
+      unlocked = true;
+      // Resume or initialize synchronously inside the user activation turn when audio is enabled,
+      // staying dormant (`active: false`) with zero AudioWorkletNode until riding or triggering a chime.
+      if (ownedCtx) resumeContextQuietly(ownedCtx);
+      if (enabled && !handle) ensureHandle();
+    },
+    {
+      target: win,
+      getContext: () => ownedCtx,
+    },
+  );
 
   return {
     unlocked: () => unlocked,
     hasHandle: () => handle !== null,
     unlock(): void {
-      onGesture();
+      gestureUnlock.trigger();
     },
     onDeparture(
       from: TransitStation,
@@ -449,12 +451,7 @@ export function createTransitAudioBridge(
       if (stopped) return;
       stopped = true;
       lastRiding = false;
-      try {
-        win?.removeEventListener('pointerdown', onGesture);
-        win?.removeEventListener('keydown', onGesture);
-      } catch {
-        // Ignore teardown errors.
-      }
+      gestureUnlock.dispose();
       try {
         a11ySub.stop();
       } catch {

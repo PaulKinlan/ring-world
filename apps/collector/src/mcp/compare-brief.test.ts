@@ -196,7 +196,7 @@ describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-br
     expect(badEndsBody.error?.message).toContain('does not support ends="rim"');
   });
 
-  it('normalizes even (6) & odd (3) Option B bands and classifies Ringworld / Island Three / Rama', () => {
+  it('normalizes even (6) & odd (3) Option B bands and classifies Open Ring / Island Three / Deep Cylinder', () => {
     const banded6 = ringSpecFromName('island-three-banded', {
       ...cylinderPresets.islandThree,
       ends: 'caps',
@@ -210,13 +210,13 @@ describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-br
     expect(normalizeOptionBBandPairs(banded3)).toBe(3);
     expect(normalizeOptionBBandPairs(openRing)).toBe(0);
 
-    expect(classifyHabitatLabel(openRing)).toBe('Ringworld');
+    expect(classifyHabitatLabel(openRing)).toBe('Open Ring');
     expect(classifyHabitatLabel(banded6)).toBe('Island Three');
-    expect(classifyHabitatLabel(rama)).toBe('Rama');
+    expect(classifyHabitatLabel(rama)).toBe('Deep Cylinder');
   });
 
   it('synthesizes 1-page Markdown expedition-brief for open rings (absent D1) and banded cylinders (live D1)', async () => {
-    // 1. Open Ringworld with absent D1 fallback
+    // 1. Open Ring with absent D1 fallback
     const openRes = await handleMcp(
       rpcReq('resources/read', { uri: 'arcward://world/amber-hollow/expedition-brief' }),
       makeEnv(undefined),
@@ -229,7 +229,7 @@ describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-br
     expect(openItem?.uri).toBe('arcward://world/amber-hollow/expedition-brief');
     expect(openItem?.mimeType).toBe('text/markdown');
     expect(openItem?.text).toContain('# Arcward Expedition Brief — `amber-hollow`');
-    expect(openItem?.text).toContain('Ringworld');
+    expect(openItem?.text).toContain('Open Ring');
     expect(openItem?.text).toContain('stripStatus: "continuous"');
     expect(openItem?.text).toContain('`0` recent shared-world ops recorded');
     expect(openItem?.text).toContain('observe_surroundings(');
