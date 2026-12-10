@@ -36,4 +36,5 @@
   - **Pure TS fallback:** **`0.0449–0.0467 ms`** raw (`norm = 0.0449–0.0467 ms`).
   - **Measured WASM vs TS speedup:** **`4.09×–4.73×`**!
 - **Node test suite (`--project node --repeats 10`):** `2/2` files (`tidal-estuary.test.ts`, `wasm.test.ts`), `14/14` tests × `10` repeats PASS in `1.93 s`.
-- **Full GPU / browser `pnpm check`:** Pending `[gpu-lock]` FIFO turn.
+- **Full GPU / browser `pnpm check` (`pnpm install --frozen-lockfile --prefer-offline`):**
+  - Uncached on merge commit **`ecb8fe815`** (merged latest `origin/main` `4b7c78e90` post-`#4725`, `0` edits in `packages/audio/` beyond Part-1 PASS `dff9eed62`): **`pnpm check passed on ecb8fe815 in 28 s`** (`17/17` repo checks `2.9 s`, affected `@arcward/audio` + `@arcward/web` tasks PASS, uncached `@arcward/audio:test:browser` **`14 passed (14)` files / `32 passed (32)` tests in `5.96 s`**).
