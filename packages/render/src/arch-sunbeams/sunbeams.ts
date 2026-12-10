@@ -1,12 +1,15 @@
 // Deterministic volumetric crepuscular light-shaft & god-ray GPU data packing
 // (`?flags=arch-sunbeams`, order 342, Refs #736). Zero GPU API dependencies.
 import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { isCappedCylinder } from '../sky/oneill.ts';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
 
 export const ARCH_SUNBEAMS_FLAG = 'arch-sunbeams';
 export const ARCH_SUNBEAMS_PASS_ORDER = PASS_ORDER.clouds + 32; // 342, < PASS_ORDER.resolve (800)
 export const MAX_SUNBEAM_SHAFTS = 16;
 export const ARCH_SUNBEAMS_WCAG_MAX_DRIFT_HZ = 0.25;
+/** Hue-preserving HDR radiance ceiling for volumetric crepuscular sunbeam shafts. */
+export const ARCH_SUNBEAMS_HDR_CAP = 1.85;
 export const ARCH_SUNBEAMS_UNIFORM_FLOATS = 12; // 48 bytes (info, sunDir, tint)
 export const ARCH_SUNBEAMS_UNIFORM_BYTES = ARCH_SUNBEAMS_UNIFORM_FLOATS * 4;
 export const ARCH_SUNBEAMS_FLOATS_PER_SHAFT = 8; // 32 bytes (2 x vec4f)
@@ -54,7 +57,13 @@ export function sunbeamPaletteToId(palette: unknown): number {
   return 0;
 }
 
-export type SunbeamPackSkipReason = 'ok' | 'empty' | 'vacuum' | 'full-eclipse' | 'invalid';
+export type SunbeamPackSkipReason =
+  | 'ok'
+  | 'empty'
+  | 'cylinder-shielded'
+  | 'vacuum'
+  | 'full-eclipse'
+  | 'invalid';
 
 export interface SunbeamPackResult {
   readonly instances: number;
@@ -82,6 +91,10 @@ export function packSunbeamShaftsInto(
     storageOut.length < ARCH_SUNBEAMS_STORAGE_FLOATS
   ) {
     return { instances: 0, reason: 'invalid' };
+  }
+
+  if (isCappedCylinder(ring)) {
+    return { instances: 0, reason: 'cylinder-shielded' };
   }
 
   const airDensity = Number.isFinite(ring?.atmosphere?.density)
@@ -183,7 +196,7 @@ export function packSunbeamShaftsInto(
     sz = 0.976;
   }
 
-  const safeTime = cleanFinite(timeS, 0);
+  const safeTime = reducedMotion ? 0 : cleanFinite(timeS, 0);
   const starRgb = ring.star?.colorRGB;
   const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.2, 2) : 1;
   const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.2, 2) : 1;

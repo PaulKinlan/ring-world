@@ -17,9 +17,11 @@ import {
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import {
   ARCH_SUNBEAMS_FLAG,
   ARCH_SUNBEAMS_FLOATS_PER_SHAFT,
+  ARCH_SUNBEAMS_HDR_CAP,
   ARCH_SUNBEAMS_PASS_ORDER,
   ARCH_SUNBEAMS_STORAGE_BYTES,
   ARCH_SUNBEAMS_STORAGE_FLOATS,
@@ -39,6 +41,9 @@ const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 
+const SB_F32_ALIASES = 'alias sbf16 = f32;\nalias sbvec3 = vec3<f32>;';
+const SB_F16_ALIASES = 'enable f16;\nalias sbf16 = f16;\nalias sbvec3 = vec3<f16>;';
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -48,9 +53,20 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export const flag = ARCH_SUNBEAMS_FLAG;
-export { ARCH_SUNBEAMS_PASS_ORDER };
+export { ARCH_SUNBEAMS_HDR_CAP, ARCH_SUNBEAMS_PASS_ORDER };
 
-export const ARCH_SUNBEAMS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${sunbeamsBodyWgsl}`;
+/** Composes WGSL for `ArchSunbeamsPass` (`shader-f16` packed color/varyings or `f32` fallback). */
+export function buildArchSunbeamsShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? SB_F16_ALIASES : SB_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    sunbeamsBodyWgsl,
+  );
+}
+
+export const ARCH_SUNBEAMS_SHADER_WGSL = buildArchSunbeamsShaderWgsl(false);
+export const ARCH_SUNBEAMS_SHADER_F16_WGSL = buildArchSunbeamsShaderWgsl(true);
 
 export type ArchSunbeamsSkipReason =
   | SunbeamPackSkipReason
@@ -76,6 +92,7 @@ export class ArchSunbeamsPass implements RenderPass {
 
   #active = true;
   #reducedMotion = false;
+  #usingF16 = false;
   #shafts: readonly SunbeamShaftRenderInput[] = [];
   #lighting: SunbeamLightingInput = {
     skyLight: 0.65,
@@ -96,6 +113,7 @@ export class ArchSunbeamsPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
   lastSkipReason: ArchSunbeamsSkipReason = 'uninitialized';
 
   constructor() {
@@ -111,6 +129,10 @@ export class ArchSunbeamsPass implements RenderPass {
 
   get reducedMotion(): boolean {
     return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   setActive(active: boolean): void {
@@ -152,9 +174,10 @@ export class ArchSunbeamsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const useF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
-      label: 'arch-sunbeams',
-      code: ARCH_SUNBEAMS_SHADER_WGSL,
+      label: useF16 ? 'arch-sunbeams-f16' : 'arch-sunbeams-f32',
+      code: buildArchSunbeamsShaderWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'arch-sunbeams',
@@ -245,6 +268,8 @@ export class ArchSunbeamsPass implements RenderPass {
     this.#storageBuffer = storageBuffer;
     this.#pipeline = depthlessPipe;
     this.#readOnlyDepthPipeline = readOnlyDepthPipe;
+    this.#usingF16 = useF16;
+    this.lastUsedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -260,7 +285,7 @@ export class ArchSunbeamsPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
-    const ring = this.#ring;
+    const ring = this.#ring ?? ctx?.ring;
     if (
       !device ||
       !pipeline ||
@@ -389,9 +414,11 @@ export class ArchSunbeamsPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
