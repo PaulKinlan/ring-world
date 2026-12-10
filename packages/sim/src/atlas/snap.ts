@@ -1,5 +1,6 @@
 // Angular snapping of a survey ray to the best notable feature within 2 degrees (20).
 import { deltaPosS, type Feature, type RingPos, type RingSpec } from '@arcward/core';
+import { hypot3, snapObjectCandidatesWasm } from './wasm/runtime.ts';
 
 /** Angular cone half-angle within which the survey pointer snaps to a feature (degrees). */
 export const SURVEY_SNAP_DEG = 2;
@@ -35,7 +36,7 @@ export function snapFeatureOnRay(
   if (!spec || !origin || !dir || !Array.isArray(candidates) || candidates.length === 0) {
     return null;
   }
-  const dirLen = Math.hypot(dir[0], dir[1], dir[2]);
+  const dirLen = hypot3(dir[0], dir[1], dir[2]);
   const C = spec.circumferenceM;
   if (
     !Number.isFinite(dirLen) ||
@@ -56,6 +57,22 @@ export function snapFeatureOnRay(
   const dz = dir[2] / dirLen;
   const cosLimit = Math.cos(Math.min(Math.PI, snapRad));
   const hasHitLimit = hitDistM !== undefined && Number.isFinite(hitDistM);
+  if (candidates.length >= 24) {
+    return snapObjectCandidatesWasm(
+      candidates,
+      origin.ts0,
+      origin.s,
+      origin.u,
+      origin.h,
+      dx,
+      dy,
+      dz,
+      C,
+      hasHitLimit,
+      hasHitLimit ? (hitDistM as number) : 0,
+      cosLimit,
+    );
+  }
 
   let best: Feature | null = null;
   let bestScore = Number.NEGATIVE_INFINITY;
@@ -77,7 +94,7 @@ export function snapFeatureOnRay(
     const ds = deltaPosS(origin, f.pos, C);
     const du = f.pos.u - origin.u;
     const dh = f.pos.h - origin.h;
-    const dist = Math.hypot(ds, du, dh);
+    const dist = hypot3(ds, du, dh);
     if (!Number.isFinite(dist) || !(dist > 1e-3)) continue;
     const safeSizeM = Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 0;
     if (hasHitLimit && dist > (hitDistM as number) + Math.max(safeSizeM, 25)) continue;
