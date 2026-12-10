@@ -29,19 +29,19 @@ const flag: FeatureFlag = {
     let repairedMask = 0;
     let lastQuantized = -1;
     let lightMod: typeof import('@arcward/light') | undefined;
-    let uiMod: typeof import('@arcward/ui') | undefined;
+    let sceneLuminanceKeys: { readonly datasetKey: string; readonly eventName: string } | undefined;
     let scratch: LightSample | undefined;
 
     const sync = () => {
       const spec = app.spec;
-      if (stopped || !spec || !lastPos || !lightMod || !uiMod || !scratch) return;
+      if (stopped || !spec || !lastPos || !lightMod || !sceneLuminanceKeys || !scratch) return;
       lightMod.lightAtInto(spec, absS(lastPos), lastPos.u, lastTimeS, scratch, repairedMask);
       const q = Math.round(sceneLuminanceFromLight(scratch) * 100) / 100;
       if (q === lastQuantized) return;
       lastQuantized = q;
       if (typeof document !== 'undefined') {
-        document.documentElement.dataset[uiMod.SCENE_LUMINANCE_DATASET_KEY] = String(q);
-        document.dispatchEvent(new CustomEvent(uiMod.SCENE_LUMINANCE_EVENT, { detail: q }));
+        document.documentElement.dataset[sceneLuminanceKeys.datasetKey] = String(q);
+        document.dispatchEvent(new CustomEvent(sceneLuminanceKeys.eventName, { detail: q }));
       }
     };
 
@@ -75,11 +75,17 @@ const flag: FeatureFlag = {
       sync();
     });
 
-    void Promise.all([import('@arcward/light'), import('@arcward/ui')])
-      .then(([lightPkg, uiPkg]) => {
+    void Promise.all([
+      import('@arcward/light'),
+      import('@arcward/ui').then(({ SCENE_LUMINANCE_DATASET_KEY, SCENE_LUMINANCE_EVENT }) => ({
+        datasetKey: SCENE_LUMINANCE_DATASET_KEY,
+        eventName: SCENE_LUMINANCE_EVENT,
+      })),
+    ])
+      .then(([lightPkg, keys]) => {
         if (stopped) return;
         lightMod = lightPkg;
-        uiMod = uiPkg;
+        sceneLuminanceKeys = keys;
         scratch = lightPkg.createLightSample();
         sync();
       })
@@ -92,9 +98,11 @@ const flag: FeatureFlag = {
       offView?.();
       offRepairs?.();
       offRing?.();
-      if (uiMod && typeof document !== 'undefined') {
-        delete document.documentElement.dataset[uiMod.SCENE_LUMINANCE_DATASET_KEY];
-        document.dispatchEvent(new CustomEvent(uiMod.SCENE_LUMINANCE_EVENT, { detail: undefined }));
+      if (sceneLuminanceKeys && typeof document !== 'undefined') {
+        delete document.documentElement.dataset[sceneLuminanceKeys.datasetKey];
+        document.dispatchEvent(
+          new CustomEvent(sceneLuminanceKeys.eventName, { detail: undefined }),
+        );
       }
     };
   },
