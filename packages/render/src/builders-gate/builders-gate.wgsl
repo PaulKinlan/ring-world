@@ -89,6 +89,16 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 const BG_TWO_PI: f32 = 6.28318530718;
 const BG_INV_TWO_PI: f32 = 0.15915494309;
 
+fn clampBuildersGateHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let clean = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let cap = clamp(select(0.85, maxHdr, maxHdr >= 0.0), 0.0, 64.0);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > cap) {
+    return clean * (cap / peak);
+  }
+  return clean;
+}
+
 // Analytic O(1) O'Neill Option B barrel Window Strip mask matching `buildersGateWindowMask` in model.ts.
 fn bg_oneill_window_mask(ray: vec3<f32>) -> f32 {
   let u0OverR = bg.cyl.x;
@@ -190,7 +200,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let spinB = -animTimeS * 0.27 + seedPhase * 1.37;
   let calmPulse = 0.90 + 0.10 * sin(animTimeS * 0.95 + seedPhase);
 
-  let dstStar = bg_vec3(bg_f(bg.targetStar.x), bg_f(bg.targetStar.y), bg_f(bg.targetStar.z));
+  let safeStar = clamp(select(vec3<f32>(0.0), bg.targetStar.xyz, bg.targetStar.xyz >= vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  let dstStar = bg_vec3(bg_f(safeStar.x), bg_f(safeStar.y), bg_f(safeStar.z));
   let cyanArc = bg_vec3(bg_f(0.32), bg_f(0.84), bg_f(1.00));
   let goldAlloy = bg_vec3(bg_f(0.95), bg_f(0.76), bg_f(0.46));
   let photonWhite = bg_vec3(bg_f(0.94), bg_f(0.97), bg_f(1.00));
@@ -206,8 +217,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let chevSharp = smoothstep(0.55, 0.92, chevWave);
     let bevel = 1.0 - abs(r - 0.99) * 7.5;
     let bevelMask = clamp(bevel, 0.0, 1.0);
-    let alloyShade = bg_f(ringBand * (0.14 + 0.22 * bevelMask) * (0.72 + 0.28 * chevSharp));
-    let nodeGlow = bg_f(ringBand * chevSharp * (0.20 + 0.65 * charge) * calmPulse);
+    let alloyShade = bg_f(clamp(ringBand * (0.14 + 0.22 * bevelMask) * (0.72 + 0.28 * chevSharp), 0.0, 64.0));
+    let nodeGlow = bg_f(clamp(ringBand * chevSharp * (0.20 + 0.65 * charge) * calmPulse, 0.0, 64.0));
     col = col + goldAlloy * alloyShade + cyanArc * nodeGlow;
   }
 
@@ -218,9 +229,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let arcB = 0.5 + 0.5 * sin(phi * 5.0 + spinB - r * 3.0);
     let arcTightA = arcA * arcA * arcA;
     let arcTightB = arcB * arcB * arcB;
-    let ribWeight = bg_f(ribbonEnv * (0.18 + 0.82 * charge) * calmPulse);
-    col = col + cyanArc * (bg_f(arcTightA * 0.42) * ribWeight)
-              + goldAlloy * (bg_f(arcTightB * 0.28) * ribWeight);
+    let ribWeight = bg_f(clamp(ribbonEnv * (0.18 + 0.82 * charge) * calmPulse, 0.0, 64.0));
+    col = col + cyanArc * (bg_f(clamp(arcTightA * 0.42, 0.0, 64.0)) * ribWeight)
+              + goldAlloy * (bg_f(clamp(arcTightB * 0.28, 0.0, 64.0)) * ribWeight);
   }
 
   // C. Einstein-ring gravitational photon sphere & outer lensing aureole (`r in [0.85, 2.38]`).
@@ -228,9 +239,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let photonSharp = 1.0 / (1.0 + dPhoton * dPhoton * 520.0);
   let outerFade = 1.0 - smoothstep(1.0, 2.38, r);
   let haloSoft = outerFade * outerFade * (0.12 + 0.28 * charge + 0.35 * jumpSmooth);
-  let einsteinStrength = bg_f(photonSharp * (0.32 + 0.62 * charge + 0.40 * jumpSmooth) * calmPulse);
-  let haloColor = mix(cyanArc, dstStar, bg_f(0.45 + 0.40 * jumpSmooth));
-  col = col + photonWhite * einsteinStrength + haloColor * bg_f(haloSoft);
+  let einsteinStrength = bg_f(clamp(photonSharp * (0.32 + 0.62 * charge + 0.40 * jumpSmooth) * calmPulse, 0.0, 64.0));
+  let haloColor = mix(cyanArc, dstStar, bg_f(clamp(0.45 + 0.40 * jumpSmooth, 0.0, 1.0)));
+  col = col + photonWhite * einsteinStrength + haloColor * bg_f(clamp(haloSoft, 0.0, 64.0));
 
   // D. Destination-system wormhole event horizon mirage (`r < 0.96`).
   let irisMask = 1.0 - smoothstep(0.84, 0.96, r);
@@ -244,17 +255,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let miniArcDist = abs((localY / angRadius) - 0.14 * (localX / angRadius) * (localX / angRadius) + 0.06);
     let miniArc = (1.0 - smoothstep(0.018, 0.065, miniArcDist)) * smoothstep(0.15, 0.45, coreDepth);
 
-    let irisGlow = bg_f(irisMask * horizonActivity * (0.14 + 0.20 * coreDepth + 0.12 * swirl * ripple));
-    let arcGlow = bg_f(irisMask * miniArc * (0.28 + 0.55 * charge + 0.45 * jumpSmooth));
-    let deepTint = mix(bg_vec3(bg_f(0.08), bg_f(0.18), bg_f(0.32)), dstStar, bg_f(0.45 + 0.45 * coreDepth));
+    let irisGlow = bg_f(clamp(irisMask * horizonActivity * (0.14 + 0.20 * coreDepth + 0.12 * swirl * ripple), 0.0, 64.0));
+    let arcGlow = bg_f(clamp(irisMask * miniArc * (0.28 + 0.55 * charge + 0.45 * jumpSmooth), 0.0, 64.0));
+    let deepTint = mix(bg_vec3(bg_f(0.08), bg_f(0.18), bg_f(0.32)), dstStar, bg_f(clamp(0.45 + 0.45 * coreDepth, 0.0, 1.0)));
     col = col + deepTint * irisGlow + mix(dstStar, photonWhite, bg_f(0.45)) * arcGlow;
   }
 
-  // Apply Option B window aperture & hue-preserving HDR luminance ceiling (`<= maxHdr`).
-  var outRgb = vec3<f32>(col) * windowMask;
-  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
-  if (peak > maxHdr) {
-    outRgb = outRgb * (maxHdr / peak);
-  }
+  // Apply Option B window aperture & NaN-safe hue-preserving HDR luminance ceiling (`<= maxHdr`).
+  let outRgb = clampBuildersGateHdr(vec3<f32>(col) * windowMask, maxHdr);
   return vec4<f32>(outRgb, 1.0);
 }
