@@ -586,6 +586,28 @@ describe('outpost-radio VHF receiver, SVG spectrum meter, and #5106 lifecycle (#
     expect(env.headChildren.length).toBe(1);
     ui2.destroy();
     expect(env.headChildren.length).toBe(0);
+
+    // Partial WebAudio init failure closes AudioContext cleanly without leaking resources.
+    let partialClosed = 0;
+    const partialEnv = makeFakeDom();
+    (partialEnv.win as unknown as { AudioContext: unknown }).AudioContext = class {
+      createOscillator() {
+        throw new Error('oscillator blocked');
+      }
+      close() {
+        partialClosed += 1;
+        return Promise.resolve();
+      }
+    };
+    const partialCtrl = attachOutpostRadio(app, {
+      doc: partialEnv.doc as unknown as Document,
+      win: partialEnv.win as unknown as Window,
+      storage: partialEnv.storage,
+    });
+    const partialMonitorBtn = partialEnv.bodyChildren[0]?.children[1]?.children[1]?.children[2];
+    partialMonitorBtn?.click();
+    expect(partialClosed).toBe(1);
+    partialCtrl.stop();
   });
 
   it('registers lazy opt-in FeatureFlag without touching bare / defaults and aborts cleanly on immediate stop()', async () => {

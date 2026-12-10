@@ -17,7 +17,7 @@
 - **`apps/web/src/outpost-radio/boot.ts` & `apps/web/src/flags/outpost-radio.ts`**:
   - Opt-in lazy `FeatureFlag` (`?flags=outpost-radio`, zero bytes on bare `/`).
   - Collision-free `Alt+Shift+R` (`shouldIgnoreOutpostRadioHotkey`) + widget-scoped `Escape` collapse guarding `defaultPrevented`, `repeat`, IME `229`, `composedPath()`/`activeElement` editables, `dialog[open]`/`[aria-modal="true"]`, and Clean View.
-  - Mute-safe optional WebAudio carrier monitor created strictly on explicit `Monitor` user click, synchronized with `AUDIO_MUTE_CHANGE_EVENT` / `AUDIO_A11Y_CHANGE_EVENT`, and closed on `stop()`, alongside `visibilitychange` rAF pause/resume and `onRingChange`.
+  - Mute-safe optional WebAudio carrier monitor created strictly on explicit `Monitor` user click, synchronized with `AUDIO_MUTE_CHANGE_EVENT` / `AUDIO_A11Y_CHANGE_EVENT`, and closed cleanly on partial-init error or `stop()`, alongside `visibilitychange` rAF pause/resume and `onRingChange`.
 - **`README.md`**: Regenerated via `pnpm --filter @arcward/web flags:doc` (`240 flags, 26 on by default`, adding `outpost-radio`). Will re-run during `[gpu-lock]` pass after upstream merges if needed.
 
 ## 2. Verification (Off-GPU)

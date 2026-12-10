@@ -184,6 +184,22 @@ function createMonitorAudioSynth(
     osc.start();
     void ctx.resume?.().catch(() => {});
   } catch {
+    try {
+      osc?.stop();
+      osc?.disconnect();
+      gain?.disconnect();
+    } catch {
+      // Ignore partial node cleanup failures.
+    }
+    try {
+      void ctx?.close?.();
+    } catch {
+      // Ignore close failures on partial AudioContext.
+    }
+    osc = null;
+    gain = null;
+    ctx = null;
+    closed = true;
     return {
       update() {},
       stop() {},
