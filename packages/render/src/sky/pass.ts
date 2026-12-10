@@ -13,11 +13,17 @@ import {
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
-import { clampSkyBasinHeightM, writeSkyCameraUniforms } from './geometry.ts';
+import {
+  clampSkyBasinHeightM,
+  SKY_FRUSTUM_PLATES_BIT,
+  SKY_FRUSTUM_WALL_BIT,
+  skyFrustumVisibilityMask,
+  writeSkyCameraUniforms,
+} from './geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from './light-compat.ts';
 import { isCappedCylinder, SKY_ENDCAP_WGSL } from './oneill.ts';
 import {
@@ -792,14 +798,55 @@ export class SkyPass implements RenderPass {
     const kindIdx: SkyLightKindIndex = lightKind < 0.5 ? 0 : lightKind < 1.5 ? 1 : 2;
     const eh = finiteOr(d[1], 0);
     const cCyl = finiteOr(d[3], 0);
+    const halfWOverR = finiteNonNeg(d[4], 0);
     const u0Norm = finiteOr(d[6], 0);
     const wallOverR = finiteOr(d[8], 0);
     const isCapped = wallOverR < -0.5;
-    const hasWall = wallOverR > 0 || isCapped;
+    const baseHasWall = wallOverR > 0 || isCapped;
     const hasAtmos = finiteNonNeg(d[63], 0) > 0;
-    const hasPlates = kindIdx === 0 && finiteNonNeg(d[48], 0) > 0 && finiteNonNeg(d[49], 0) > 0;
+    const platePOverR = finiteNonNeg(d[49], 0);
+    const baseHasPlates = kindIdx === 0 && finiteNonNeg(d[48], 0) > 0 && platePOverR > 0;
     const camInside =
       cCyl > 0 && Math.abs(u0Norm) <= 1 && (!hasAtmos || (eh >= 0 && eh < airOverR));
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const targetW = hifiCtx.targets?.internalWidth;
+    const targetH = hifiCtx.targets?.internalHeight;
+    const effW =
+      typeof targetW === 'number' && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const effH =
+      typeof targetH === 'number' && Number.isFinite(targetH) && targetH >= 1
+        ? targetH
+        : ctx.height;
+
+    let hasWall = baseHasWall;
+    let hasPlates = baseHasPlates;
+    if ((baseHasWall && !isCapped) || baseHasPlates) {
+      const visMask = skyFrustumVisibilityMask(
+        ctx.view.yaw,
+        ctx.view.pitch,
+        ctx.view.fovRad,
+        effW,
+        effH,
+        camInside,
+        isCapped,
+        rc,
+        cCyl,
+        u0Norm,
+        u0OverR,
+        halfWOverR,
+        wallOverR,
+        platePOverR,
+        starAlpha,
+      );
+      if (baseHasWall && !isCapped && (visMask & SKY_FRUSTUM_WALL_BIT) === 0) {
+        hasWall = false;
+      }
+      if (baseHasPlates && (visMask & SKY_FRUSTUM_PLATES_BIT) === 0) {
+        hasPlates = false;
+      }
+    }
+
     const pipeline = this.#getSpecializedPipeline(
       device,
       kindIdx,
@@ -810,28 +857,9 @@ export class SkyPass implements RenderPass {
       isCapped,
     );
     // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const shared = hifiCtx.sharedColorPass;
     if (shared?.hasDepth) {
-      const targetW = ctx.targets?.internalWidth;
-      const targetH = ctx.targets?.internalHeight;
-      const rawW =
-        typeof targetW === 'number' && Number.isFinite(targetW) && targetW >= 1
-          ? targetW
-          : ctx.width;
-      const rawH =
-        typeof targetH === 'number' && Number.isFinite(targetH) && targetH >= 1
-          ? targetH
-          : ctx.height;
-      const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
@@ -841,6 +869,7 @@ export class SkyPass implements RenderPass {
         this.#color.view = ctx.colorView;
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(pass, targetW, targetH, ctx.width, ctx.height);
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(3);
