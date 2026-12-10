@@ -196,4 +196,84 @@ describe('web weather-coupled flag & living storms runtime', () => {
     ctrl.setPreviewMode('dust');
     expect(sent).toHaveLength(2);
   });
+
+  it('hardens prototype-inherited payloads, ringKey bounds, invalid preview modes & throwing hooks', async () => {
+    const { isWeatherCoupledPortMessage, MAX_WEATHER_COUPLED_RING_KEY_CHARS } = await import(
+      './render-bridge.ts'
+    );
+
+    const inheritedSample = Object.create({ precipKind: 'rain', precipRate: 0.9, stormAzRad: 1.1 });
+    expect(sanitizeWeatherCoupledSample(inheritedSample)).toBeNull();
+
+    const ch = new MessageChannel();
+    try {
+      const inheritedPortMsg = Object.create({
+        [WEATHER_COUPLED_PORT_FLAG]: true,
+        port: ch.port2,
+      });
+      expect(isWeatherCoupledPortMessage(inheritedPortMsg)).toBe(false);
+      expect(isWeatherCoupledPortMessage({ [WEATHER_COUPLED_PORT_FLAG]: true, port: [] })).toBe(
+        false,
+      );
+
+      const posted: unknown[] = [];
+      const mockPort = {
+        postMessage: (m: unknown) => posted.push(m),
+        close: () => {},
+      } as unknown as MessagePort;
+      const sender = createWeatherCoupledRenderSender(mockPort);
+      sender.send('x'.repeat(MAX_WEATHER_COUPLED_RING_KEY_CHARS + 1), {
+        precipKind: 'rain',
+        precipRate: 0.5,
+        windS_mps: 0,
+        windU_mps: 0,
+        cloudCover: 0.5,
+        visibilityM: 2_000,
+        stormCellDistM: 5_000,
+        seasonPhase: 0.2,
+        tempC: 10,
+        airDensity: 1,
+      });
+      expect(posted).toHaveLength(0);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+
+    // Throwing readCurrentView, missing atmosphere, invalid previewMode, and throwing dispatchEvent are isolated.
+    const specNoAtmo = { ...baseSpec, atmosphere: undefined } as unknown as RingSpec;
+    const sent: WeatherCoupledSample[] = [];
+    const ctrl = attachWeatherCoupled(
+      {
+        spec: specNoAtmo,
+        readCurrentView: () => {
+          throw new Error('view unavailable');
+        },
+        onRingChange: () => () => {
+          throw new Error('unsub boom');
+        },
+      } as unknown as App,
+      {
+        sender: {
+          send: (_k, s) => sent.push(s),
+          setEnabled: () => {},
+          clear: () => {},
+          close: () => {},
+        },
+        search: '?storm=squall',
+        pollMs: 10_000,
+        document: {
+          dispatchEvent: () => {
+            throw new Error('listener boom');
+          },
+        } as unknown as Document,
+      },
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.airDensity).toBe(0);
+    ctrl.setPreviewMode('invalid-mode' as unknown as 'live');
+    expect(ctrl.previewMode).toBe('squall');
+    expect(sent).toHaveLength(1);
+    expect(() => ctrl.stop()).not.toThrow();
+  });
 });

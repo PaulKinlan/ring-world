@@ -199,4 +199,53 @@ describe('apps/web/weather-terminator/render-bridge', () => {
     sender2.close();
     ch2.port2.close();
   });
+
+  it('rejects prototype-polluted port/payload messages and isolates null passes & throwing baseHooks', async () => {
+    const { MAX_TERMINATOR_RING_KEY_CHARS } = await import('./render-bridge.ts');
+    const ch = new MessageChannel();
+    try {
+      expect(
+        isTerminatorWeatherPortMessage(
+          Object.create({ [TERMINATOR_WEATHER_PORT_FLAG]: true, port: ch.port2 }),
+        ),
+      ).toBe(false);
+      expect(
+        isTerminatorWeatherPortMessage({ [TERMINATOR_WEATHER_PORT_FLAG]: true, port: [] }),
+      ).toBe(false);
+
+      const scope = new EventTarget();
+      const hooks = attachTerminatorWeatherRenderBridge(scope as unknown as WorkerScope, {
+        onInit: () => {
+          throw new Error('init boom');
+        },
+        onRing: () => {
+          throw new Error('ring boom');
+        },
+        onPasses: () => {
+          throw new Error('passes boom');
+        },
+      });
+      const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+      const pass = makeFakePass();
+      expect(() =>
+        hooks.onInit?.({} as Parameters<NonNullable<typeof hooks.onInit>>[0]),
+      ).not.toThrow();
+      expect(() => hooks.onPasses?.([null as unknown as RenderPass, pass], spec)).not.toThrow();
+      expect(() =>
+        hooks.onRing?.(null as unknown as Parameters<NonNullable<typeof hooks.onRing>>[0]),
+      ).not.toThrow();
+
+      // Oversized ringKey is ignored by sender.
+      const posted: unknown[] = [];
+      const sender = createTerminatorWeatherSender({
+        postMessage: (m: unknown) => posted.push(m),
+        close: () => {},
+      } as unknown as MessagePort);
+      sender.send('k'.repeat(MAX_TERMINATOR_RING_KEY_CHARS + 1), 1);
+      expect(posted).toHaveLength(0);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+  });
 });

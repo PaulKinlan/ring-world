@@ -420,4 +420,42 @@ describe('weather-terminator/boot (#1106, #1873)', () => {
       channel.port2.close();
     }
   });
+
+  it('wraps extreme ts0 = 1e305 without NaN and isolates prototype-inherited sim payloads & throwing hooks', async () => {
+    const { wrapTerminatorAbsS } = await import('./boot.ts');
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const wrapped = wrapTerminatorAbsS({ ts0: 1e305, s: 12.5, u: 0, h: 6 }, spec.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(spec.circumferenceM);
+
+    const stub = makeStubApp(spec, timeForDayFraction(spec, 0, 0.25));
+    stub.setPose({
+      tick: 200,
+      pos: { ts0: 1e305, s: 12.5, u: 0, h: 6 },
+      look: undefined as unknown as [number, number],
+    });
+    const ctrl = attachTerminatorWeather(stub.app, {
+      doc: {
+        dispatchEvent: () => {
+          throw new Error('caption listener boom');
+        },
+      },
+      pollMs: 0,
+      climateProvider: () => {
+        throw new Error('climate provider boom');
+      },
+    });
+    // Prototype-inherited view / artificialRepairs messages must be ignored.
+    for (const fn of stub.viewListeners) {
+      fn(Object.create({ type: 'view', timeS: 99_999 }));
+    }
+    for (const fn of stub.repairListeners) {
+      fn(Object.create({ type: 'artificialRepairs', repairedMask: 0xffff }));
+    }
+    const sample = ctrl.evaluateNow();
+    expect(sample).not.toBeNull();
+    expect(Number.isFinite(sample?.mistDensity ?? Number.NaN)).toBe(true);
+    expect(() => ctrl.stop()).not.toThrow();
+  });
 });

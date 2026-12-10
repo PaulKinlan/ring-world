@@ -18,11 +18,48 @@ export const WEATHER_COUPLED_EVENT = 'arcward:weather-coupled';
 
 /** Default coupled weather poll cadence (2 Hz). */
 export const WEATHER_COUPLED_POLL_MS = 500;
+/** Upper cap on coupled weather poll interval (ms). */
+export const MAX_WEATHER_COUPLED_POLL_MS = 60_000;
 
 /** Compass probe radius (m) for measuring the live storm-front gradient around the camera. */
 export const STORM_GRADIENT_PROBE_M = 8_000;
 
 export type StormPreviewMode = 'live' | 'squall' | 'snow' | 'dust';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownFiniteNumber(rec: Record<string, unknown>, key: string, fallback: number): number {
+  if (!Object.hasOwn(rec, key)) return fallback;
+  const v = rec[key];
+  return typeof v === 'number' && Number.isFinite(v) ? (v === 0 ? 0 : v) : fallback;
+}
+
+function normalizePreviewMode(value: unknown): StormPreviewMode | null {
+  if (value === 'live' || value === 'squall' || value === 'snow' || value === 'dust') {
+    return value;
+  }
+  return null;
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): string {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
+  try {
+    return ringKey(spec);
+  } catch {
+    return '';
+  }
+}
+
+function safeRingContext(spec: RingSpec | null | undefined): RingContext | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+  try {
+    return sharedMainRingContext(spec);
+  } catch {
+    return null;
+  }
+}
 
 export interface WeatherCoupledDetail {
   readonly ringKey: string;
@@ -62,10 +99,13 @@ export function resolveStormPreviewMode(search: string | undefined): StormPrevie
 }
 
 function stormScore(precipRate: number, cloudCover: number, stormCellDistM: number): number {
-  const prox = Number.isFinite(stormCellDistM)
-    ? Math.max(0, 1 - Math.min(stormCellDistM, 32_000) / 32_000)
-    : 0;
-  return precipRate * 0.55 + prox * 0.35 + cloudCover * 0.1;
+  const safePrecip = Number.isFinite(precipRate) ? Math.max(0, Math.min(1, precipRate)) : 0;
+  const safeCloud = Number.isFinite(cloudCover) ? Math.max(0, Math.min(1, cloudCover)) : 0;
+  const prox =
+    Number.isFinite(stormCellDistM) && stormCellDistM >= 0
+      ? Math.max(0, 1 - Math.min(stormCellDistM, 32_000) / 32_000)
+      : 0;
+  return safePrecip * 0.55 + prox * 0.35 + safeCloud * 0.1;
 }
 
 /**
@@ -78,18 +118,32 @@ export function estimateStormFrontAzimuthRad(
   timeS: number,
   probeDistM = STORM_GRADIENT_PROBE_M,
 ): number {
+  if (!isPlainRecord(ctx) || !isPlainRecord(ctx.spec)) return 0;
   const scratch = createWeatherSample();
-  const baseTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const baseS = Number.isFinite(pos.s) ? pos.s : 0;
-  const baseU = Number.isFinite(pos.u) ? pos.u : 0;
-  const baseH = Number.isFinite(pos.h) ? pos.h : 0;
-  const halfW = Math.max(1, ctx.spec.widthM * 0.5);
-  const d = Math.max(500, Number.isFinite(probeDistM) ? probeDistM : STORM_GRADIENT_PROBE_M);
+  const posRec = isPlainRecord(pos) ? pos : {};
+  const baseTs0 = ownFiniteNumber(posRec, 'ts0', 0);
+  const baseS = ownFiniteNumber(posRec, 's', 0);
+  const baseU = ownFiniteNumber(posRec, 'u', 0);
+  const baseH = ownFiniteNumber(posRec, 'h', 0);
+  const safeTimeS = typeof timeS === 'number' && Number.isFinite(timeS) ? timeS : 0;
+  const rawWidth = ctx.spec.widthM;
+  const halfW =
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) ? Math.max(1, rawWidth * 0.5) : 1;
+  const d =
+    typeof probeDistM === 'number' && Number.isFinite(probeDistM)
+      ? Math.max(500, Math.min(100_000, probeDistM))
+      : STORM_GRADIENT_PROBE_M;
 
   const probe = (ds: number, du: number): number => {
+    const nextS = baseS + ds;
+    const clampedS = Number.isFinite(nextS) ? nextS : baseS;
     const clampedU = Math.max(-halfW, Math.min(halfW, baseU + du));
-    weatherInto(ctx, { ts0: baseTs0, s: baseS + ds, u: clampedU, h: baseH }, timeS, scratch);
-    return stormScore(scratch.precipRate, scratch.cloudCover, scratch.stormCellDistM);
+    try {
+      weatherInto(ctx, { ts0: baseTs0, s: clampedS, u: clampedU, h: baseH }, safeTimeS, scratch);
+      return stormScore(scratch.precipRate, scratch.cloudCover, scratch.stormCellDistM);
+    } catch {
+      return 0;
+    }
   };
 
   const sPos = probe(d, 0);
@@ -98,18 +152,28 @@ export function estimateStormFrontAzimuthRad(
   const uNeg = probe(0, -d);
   const gs = sPos - sNeg;
   const gu = uPos - uNeg;
-  if (Math.hypot(gs, gu) > 1e-4) {
-    return Math.atan2(gu, gs);
+  if (Number.isFinite(gs) && Number.isFinite(gu) && Math.hypot(gs, gu) > 1e-4) {
+    const az = Math.atan2(gu, gs);
+    return Number.isFinite(az) ? (az === 0 ? 0 : az) : 0;
   }
   // Fall back smoothly to upwind bearing if the synoptic storm gradient is flat locally.
-  weatherInto(
-    ctx,
-    { ts0: baseTs0, s: baseS, u: Math.max(-halfW, Math.min(halfW, baseU)), h: baseH },
-    timeS,
-    scratch,
-  );
-  if (Math.hypot(scratch.windS_mps, scratch.windU_mps) > 1e-3) {
-    return Math.atan2(-scratch.windU_mps, -scratch.windS_mps);
+  try {
+    weatherInto(
+      ctx,
+      { ts0: baseTs0, s: baseS, u: Math.max(-halfW, Math.min(halfW, baseU)), h: baseH },
+      safeTimeS,
+      scratch,
+    );
+    if (
+      Number.isFinite(scratch.windS_mps) &&
+      Number.isFinite(scratch.windU_mps) &&
+      Math.hypot(scratch.windS_mps, scratch.windU_mps) > 1e-3
+    ) {
+      const az = Math.atan2(-scratch.windU_mps, -scratch.windS_mps);
+      return Number.isFinite(az) ? (az === 0 ? 0 : az) : 0;
+    }
+  } catch {
+    // Ignore probe errors on malformed ring contexts.
   }
   return 0;
 }
@@ -120,7 +184,12 @@ function buildPreviewSample(
   baseAzRad: number,
   reducedMotion: boolean,
 ): WeatherCoupledSample {
-  const airDensity = spec.atmosphere.density > 0 ? Math.min(1, spec.atmosphere.density) : 0;
+  const rawDensity = spec?.atmosphere?.density;
+  const airDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity) && rawDensity > 0
+      ? Math.min(1, rawDensity)
+      : 0;
+  const safeAz = Number.isFinite(baseAzRad) ? (baseAzRad === 0 ? 0 : baseAzRad) : 0;
   if (mode === 'snow') {
     return {
       precipKind: 'snow',
@@ -133,7 +202,7 @@ function buildPreviewSample(
       seasonPhase: 0.1,
       tempC: -4,
       airDensity,
-      stormAzRad: baseAzRad,
+      stormAzRad: safeAz,
       coupledStrength: 1,
     };
   }
@@ -149,7 +218,7 @@ function buildPreviewSample(
       seasonPhase: 0.5,
       tempC: 36,
       airDensity,
-      stormAzRad: baseAzRad,
+      stormAzRad: safeAz,
       coupledStrength: 1,
     };
   }
@@ -164,7 +233,7 @@ function buildPreviewSample(
     seasonPhase: 0.3,
     tempC: 12,
     airDensity,
-    stormAzRad: baseAzRad,
+    stormAzRad: safeAz,
     coupledStrength: 1,
   };
 }
@@ -174,22 +243,28 @@ export function attachWeatherCoupled(
   app: App,
   opts: AttachWeatherCoupledOptions = {},
 ): WeatherCoupledController {
-  const doc = opts.document ?? globalThis.document;
+  const safeOpts: AttachWeatherCoupledOptions = isPlainRecord(opts)
+    ? (opts as AttachWeatherCoupledOptions)
+    : {};
+  const doc = safeOpts.document !== undefined ? safeOpts.document : globalThis.document;
   const sender =
-    opts.sender ?? (opts.renderPort ? createWeatherCoupledRenderSender(opts.renderPort) : null);
+    safeOpts.sender ??
+    (safeOpts.renderPort ? createWeatherCoupledRenderSender(safeOpts.renderPort) : null);
   const pollMs =
-    typeof opts.pollMs === 'number' && Number.isFinite(opts.pollMs) && opts.pollMs >= 50
-      ? opts.pollMs
+    typeof safeOpts.pollMs === 'number' && Number.isFinite(safeOpts.pollMs) && safeOpts.pollMs >= 50
+      ? Math.min(safeOpts.pollMs, MAX_WEATHER_COUPLED_POLL_MS)
       : WEATHER_COUPLED_POLL_MS;
-  let previewMode: StormPreviewMode = resolveStormPreviewMode(opts.search);
+  let previewMode: StormPreviewMode = resolveStormPreviewMode(
+    typeof safeOpts.search === 'string' ? safeOpts.search : undefined,
+  );
   let stopped = false;
   let activeSpec: RingSpec | undefined = app?.spec;
-  let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
-  let activeCtx: RingContext | null = activeSpec ? sharedMainRingContext(activeSpec) : null;
+  let activeRingKey = safeRingKey(activeSpec);
+  let activeCtx: RingContext | null = safeRingContext(activeSpec);
   const scratch = createWeatherSample();
 
   const isReducedMotion = (): boolean => {
-    if (typeof opts.reducedMotion === 'boolean') return opts.reducedMotion;
+    if (typeof safeOpts.reducedMotion === 'boolean') return safeOpts.reducedMotion;
     try {
       return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
     } catch {
@@ -203,21 +278,41 @@ export function attachWeatherCoupled(
     if (!spec) return;
     if (spec !== activeSpec || !activeCtx) {
       activeSpec = spec;
-      activeRingKey = ringKey(spec);
-      activeCtx = sharedMainRingContext(spec);
+      activeRingKey = safeRingKey(spec);
+      activeCtx = safeRingContext(spec);
     }
 
-    const view = app.readCurrentView?.() ?? null;
-    const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 10 };
-    const timeS = view?.timeS ?? 0;
-    const lookYaw = view?.look?.[0] ?? 0;
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | null = null;
+    try {
+      view = app.readCurrentView?.() ?? null;
+    } catch {
+      view = null;
+    }
+    const rawPos = view && isPlainRecord(view.pos) ? view.pos : null;
+    const pos: RingPos = {
+      ts0: rawPos ? ownFiniteNumber(rawPos, 'ts0', 0) : 0,
+      s: rawPos ? ownFiniteNumber(rawPos, 's', 0) : 0,
+      u: rawPos ? ownFiniteNumber(rawPos, 'u', 0) : 0,
+      h: rawPos ? ownFiniteNumber(rawPos, 'h', 10) : 10,
+    };
+    const timeS =
+      view && typeof view.timeS === 'number' && Number.isFinite(view.timeS) ? view.timeS : 0;
+    const rawYaw = view?.look?.[0];
+    const lookYaw = typeof rawYaw === 'number' && Number.isFinite(rawYaw) ? rawYaw : 0;
 
     let sample: WeatherCoupledSample;
     let stormAzRad: number;
-    if (previewMode === 'live') {
-      const halfW = Math.max(1, spec.widthM * 0.5);
+    if (previewMode === 'live' && activeCtx) {
+      const halfW =
+        typeof spec.widthM === 'number' && Number.isFinite(spec.widthM)
+          ? Math.max(1, spec.widthM * 0.5)
+          : 1;
       const clampedU = Math.max(-halfW, Math.min(halfW, pos.u));
-      weatherInto(activeCtx, { ...pos, u: clampedU }, timeS, scratch);
+      try {
+        weatherInto(activeCtx, { ...pos, u: clampedU }, timeS, scratch);
+      } catch {
+        return;
+      }
       stormAzRad = estimateStormFrontAzimuthRad(activeCtx, pos, timeS);
       sample = {
         precipKind: scratch.precipKind,
@@ -236,12 +331,20 @@ export function attachWeatherCoupled(
         stormAzRad,
         coupledStrength: 1,
       };
+    } else if (previewMode === 'live') {
+      return;
     } else {
       stormAzRad = lookYaw;
       sample = buildPreviewSample(previewMode, spec, stormAzRad, isReducedMotion());
     }
 
-    sender?.send(activeRingKey, sample);
+    if (activeRingKey) {
+      try {
+        sender?.send(activeRingKey, sample);
+      } catch {
+        // Ignore sender failures on torn-down ports.
+      }
+    }
     if (doc && typeof doc.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
       const stormIntensity = Number.isFinite(sample.stormCellDistM)
         ? Math.max(0, Math.min(1, 1 - (sample.stormCellDistM - 2_000) / 30_000))
@@ -253,23 +356,43 @@ export function attachWeatherCoupled(
         stormIntensity,
         sample,
       };
-      doc.dispatchEvent(new CustomEvent(WEATHER_COUPLED_EVENT, { detail }));
+      try {
+        doc.dispatchEvent(new CustomEvent(WEATHER_COUPLED_EVENT, { detail }));
+      } catch {
+        // Never allow external event listeners to crash the polling loop.
+      }
     }
   };
 
-  sender?.setEnabled(true);
-  const offRing = app?.onRingChange?.((next) => {
-    if (stopped) return;
-    const prevKey = activeRingKey;
-    activeSpec = next.spec;
-    activeRingKey = ringKey(next.spec);
-    activeCtx = sharedMainRingContext(next.spec);
-    if (prevKey) sender?.clear(prevKey);
-    emit();
-  });
+  try {
+    sender?.setEnabled(true);
+  } catch {
+    // Ignore sender failures.
+  }
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.((next) => {
+      if (stopped || !next || !next.spec) return;
+      const prevKey = activeRingKey;
+      activeSpec = next.spec;
+      activeRingKey = safeRingKey(next.spec);
+      activeCtx = safeRingContext(next.spec);
+      if (prevKey) {
+        try {
+          sender?.clear(prevKey);
+        } catch {
+          // Ignore sender failures.
+        }
+      }
+      emit();
+    });
+  } catch {
+    offRing = undefined;
+  }
 
   emit();
   const timer = setInterval(emit, pollMs);
+  (timer as { unref?: () => void }).unref?.();
 
   return {
     get previewMode() {
@@ -277,17 +400,35 @@ export function attachWeatherCoupled(
     },
     setPreviewMode(mode) {
       if (stopped) return;
-      previewMode = mode;
+      const cleanMode = normalizePreviewMode(mode);
+      if (!cleanMode) return;
+      previewMode = cleanMode;
       emit();
     },
     stop() {
       if (stopped) return;
       stopped = true;
       clearInterval(timer);
-      offRing?.();
-      if (activeRingKey) sender?.clear(activeRingKey);
-      sender?.setEnabled(false);
-      sender?.close();
+      try {
+        offRing?.();
+      } catch {
+        // Ignore unsubscribe failures.
+      }
+      try {
+        if (activeRingKey) sender?.clear(activeRingKey);
+      } catch {
+        // Ignore sender teardown failures.
+      }
+      try {
+        sender?.setEnabled(false);
+      } catch {
+        // Ignore sender teardown failures.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore sender teardown failures.
+      }
     },
   };
 }
