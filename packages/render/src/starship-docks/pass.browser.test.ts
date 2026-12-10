@@ -467,6 +467,7 @@ describe('StarshipDocksPass (WebGPU, ?flags=starship-docks)', () => {
         }
 
         await device.queue.onSubmittedWorkDone();
+        expect(pass.usingF16).toBe(hasF16);
         expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(2);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
