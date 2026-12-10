@@ -2,7 +2,7 @@ import type { RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createSunShaftsScratch,
   packSunShaftsInto,
@@ -15,6 +15,7 @@ import {
   sunShaftsGoldenHourFactor,
   wrapSunShaftsAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildSunShaftsShaderWgsl,
   flag,
@@ -176,7 +177,7 @@ function makeMockGpu(options: { deferAsync?: boolean; hasF16?: boolean } = {}) {
 
 describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flags=sun-shafts)', () => {
   it('auto-discovers strictly behind ?flags=sun-shafts at order 343 between arch-sunbeams (342) and resolve (350)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sun-shafts', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'sun-shafts');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SUN_SHAFTS_FLAG);

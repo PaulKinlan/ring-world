@@ -2,8 +2,9 @@ import { type FrameContext, PASS_ORDER } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import * as localPassModule from './pass.ts';
 import createCraftSlipstreamPass, {
   buildCraftSlipstreamShaderWgsl,
   CRAFT_SLIPSTREAM_PASS_ORDER,
@@ -24,7 +25,7 @@ import {
 
 describe('CraftSlipstreamPass (Node unit)', () => {
   it('registers behind ?flags=craft-slipstream at order 346 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-slipstream', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft-slipstream');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

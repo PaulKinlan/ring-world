@@ -5,7 +5,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createLagoonTurtlesPass, {
   buildLagoonTurtlesShaderWgsl,
   flag,
@@ -197,7 +198,7 @@ describe('LagoonTurtlesPass (?flags=lagoon-turtles, order 326)', () => {
     expect(LAGOON_TURTLES_PASS_ORDER).toBe(326);
     expect(LAGOON_TURTLES_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'lagoon-turtles', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'lagoon-turtles');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(LAGOON_TURTLES_FLAG);

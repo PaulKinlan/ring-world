@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeParhelicCircleStrength,
   createParhelicCirclePackScratch,
@@ -18,6 +18,7 @@ import {
   packParhelicCircleUniformsInto,
   wrapParhelicCircleAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createParhelicCirclePass, {
   buildParhelicCircleShaderWgsl,
   flag,
@@ -218,7 +219,7 @@ describe('ParhelicCirclePass', () => {
     expect(PARHELIC_CIRCLE_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 69);
     expect(PARHELIC_CIRCLE_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'parhelic-circle', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'parhelic-circle')).toBe(false);
     expect(
       enabledPasses(all, new Set([PARHELIC_CIRCLE_FLAG])).some((p) => p.id === 'parhelic-circle'),

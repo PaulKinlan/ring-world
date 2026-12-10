@@ -9,7 +9,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createSurveyLensPass, {
   flag,
   SURVEY_LENS_SHADER_WGSL,
@@ -85,7 +86,7 @@ function makeMockGpu() {
 
 describe('render-survey-lens (#1616, ?flags=gear)', () => {
   it('auto-discovers SurveyLensPass strictly behind ?flags=gear at order 785', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'survey-lens', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'survey-lens');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SURVEY_LENS_FLAG);

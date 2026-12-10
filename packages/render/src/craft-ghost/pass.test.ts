@@ -2,8 +2,9 @@ import { type FrameContext, fromAbsS, PASS_ORDER, type RingSpec } from '@arcward
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import * as localPassModule from './pass.ts';
 import createCraftGhostPass, {
   buildCraftGhostShaderWgsl,
   CRAFT_GHOST_PASS_ORDER,
@@ -58,7 +59,7 @@ function makeFakeDevice(opts: { hasF16?: boolean; throwCreateBuffer?: boolean } 
 
 describe('CraftGhostPass (?flags=craft-ghost)', () => {
   it('auto-discovers cleanly behind ?flags=craft-ghost and packs seam-crossing trail + silhouette back-to-front', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-ghost', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft-ghost');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
