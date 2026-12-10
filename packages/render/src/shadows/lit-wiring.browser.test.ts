@@ -68,6 +68,10 @@ describe('live ShadowResources hook wiring (WebGPU)', () => {
         }
       }
 
+      // Prime TerrainPass specialized async pipeline compilation before capturing baseline
+      // so frame 1 and the restored frame render through the identical compiled pipeline (#3014).
+      await captureFrame(r);
+      await terrain.waitForPendingPipelines();
       const lit = (await captureFrame(r)).rgba;
       expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
 
@@ -152,6 +156,10 @@ describe('live ShadowResources hook wiring (WebGPU)', () => {
         }
       }
 
+      // Prime TerrainPass specialized async pipeline compilation before capturing baseline
+      // so frame 1 and afterDestroy render through the identical compiled pipeline (#3014).
+      await captureFrame(r);
+      await terrain.waitForPendingPipelines();
       const baseline = (await captureFrame(r)).rgba;
       if (!device) throw new Error('device unavailable');
       const gpuDevice = device as GPUDevice;

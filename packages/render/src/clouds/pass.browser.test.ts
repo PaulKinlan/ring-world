@@ -1028,6 +1028,11 @@ fn main() {
 
       gpuDevice.pushErrorScope('validation');
 
+      // Prime TerrainPass specialized async pipeline compilation before capturing baseline
+      // so frame 1 and the restored frame render through the identical compiled pipeline (#3014).
+      await captureFrame(r);
+      await terrain.waitForPendingPipelines();
+
       const baseline = await captureFrame(r);
 
       // Enabling CloudsPass takes effect on the very next frame (0-frame lag) via
@@ -1060,6 +1065,7 @@ fn main() {
 
       r.setQuality('low');
       clouds.enabled = false;
+      await terrain.waitForPendingPipelines();
       const restored = await captureFrame(r);
 
       let restoredDiffs = 0;
