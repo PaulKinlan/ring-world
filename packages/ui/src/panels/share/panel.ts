@@ -22,6 +22,20 @@ export function shareUrl(origin: string, address: Parameters<typeof formatAddres
   return new URL(formatAddress(address), origin).href;
 }
 
+/** The canonical live multiplayer `/w/<ring>/...` join URL at the exact current location and view. */
+export function liveShareUrl(origin: string, address: Parameters<typeof formatAddress>[0]): string {
+  const existingFlags = Array.isArray(address.flags) ? address.flags : [];
+  const mergedFlags = [...new Set([...existingFlags, 'live-presence', 'shared-edits'])];
+  return new URL(
+    formatAddress({
+      ...address,
+      shared: true,
+      flags: mergedFlags,
+    }),
+    origin,
+  ).href;
+}
+
 export const SHARE_STYLE_ID = 'aw-share-style';
 
 export const SHARE_CSS = `
@@ -39,6 +53,14 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
 .aw-p-share .aw-share-bar {
   display: inline-flex;
   align-items: center;
+}
+.aw-p-share .aw-share-live[aria-pressed="true"] {
+  color: #8bf7be;
+}
+@media (max-width: 560px) {
+  .aw-p-share .aw-share-compact-label {
+    display: none;
+  }
 }
 .aw-p-share .aw-share-sep {
   width: 1px;
@@ -191,6 +213,8 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
   }
   .aw-p-share .aw-bm-toggle[aria-expanded="true"],
   .aw-p-share .aw-bm-toggle[aria-expanded="true"]:hover:not(:disabled),
+  .aw-p-share .aw-share-live[aria-pressed="true"],
+  .aw-p-share .aw-share-live[aria-pressed="true"]:hover:not(:disabled),
   .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])) .aw-share-btn.aw-bm-toggle[aria-expanded="true"] {
     border: 2px solid Highlight;
     background: Highlight;
@@ -287,6 +311,85 @@ function shareIcon(doc: Document): SVGSVGElement {
   return svg;
 }
 
+function cameraIcon(doc: Document): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of [
+    'M2.5 5.2h2l1.1-1.7h4.8l1.1 1.7h2a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z',
+    'M8 11.4a2.4 2.4 0 1 0 0-4.8 2.4 2.4 0 0 0 0 4.8Z',
+  ]) {
+    const p = doc.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+function liveLocationIcon(doc: Document): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = doc.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of [
+    'M8 9.2a1.2 1.2 0 1 0 0-2.4 1.2 1.2 0 0 0 0 2.4Z',
+    'M5.1 10.9a4.1 4.1 0 0 1 0-5.8',
+    'M10.9 5.1a4.1 4.1 0 0 1 0 5.8',
+    'M3 13a7.1 7.1 0 0 1 0-10',
+    'M13 3a7.1 7.1 0 0 1 0 10',
+  ]) {
+    const p = doc.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
+  return svg;
+}
+
+function isAbortError(err: unknown): boolean {
+  return Boolean(
+    err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError',
+  );
+}
+
+function defaultScreenshotFilename(ring: string): string {
+  const safe = ring.replace(/[^a-z0-9-]+/gi, '-').replace(/^-+|-+$/g, '') || 'arcward';
+  return `arcward-${safe}.png`;
+}
+
+function triggerStandaloneDownload(doc: Document, blob: Blob, filename: string): void {
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return;
+  const href = URL.createObjectURL(blob);
+  const a = doc.createElement('a') as HTMLAnchorElement;
+  a.href = href;
+  a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  try {
+    doc.body?.append(a);
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => {
+      if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(href);
+    }, 1000);
+  }
+}
+
 function resolveStorage(explicit: BookmarkStorage | undefined): BookmarkStorage | null {
   if (explicit) return explicit;
   try {
@@ -318,6 +421,31 @@ const panel: Panel = {
       h('span', {}, 'Share'),
     );
 
+    const photoBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-share-btn aw-share-photo',
+        'aria-label': 'Capture screenshot and share',
+        title: 'Capture a PNG screenshot and share',
+      },
+      cameraIcon(doc),
+      h('span', { class: 'aw-share-compact-label' }, 'Photo'),
+    );
+
+    const liveBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-share-btn aw-share-live',
+        'aria-label': 'Share live multiplayer location',
+        'aria-pressed': state.address.shared ? 'true' : 'false',
+        title: 'Activate live /w/ world and share your exact location',
+      },
+      liveLocationIcon(doc),
+      h('span', { class: 'aw-share-compact-label' }, 'Live'),
+    );
+
     const drawerId = uid('saved-vistas');
     const bmToggleLabel = h('span', {}, 'Saved');
     const bmToggle = h(
@@ -337,6 +465,10 @@ const panel: Panel = {
       'div',
       { class: 'aw-share-bar' },
       button,
+      h('span', { class: 'aw-share-sep' }),
+      photoBtn,
+      h('span', { class: 'aw-share-sep' }),
+      liveBtn,
       h('span', { class: 'aw-share-sep' }),
       bmToggle,
     );
@@ -572,6 +704,15 @@ const panel: Panel = {
     el.append(bar, field, drawer);
     syncBookmarksUi();
 
+    const showFallbackLink = (url: string, msg: string) => {
+      releaseControlsForOverlay(api, doc);
+      field.value = url;
+      field.hidden = false;
+      field.focus();
+      field.select();
+      toast(msg);
+    };
+
     button.addEventListener('click', async () => {
       if (destroyed) return;
       const url = shareUrl(api.origin ?? getLocation().origin, state.address);
@@ -582,16 +723,168 @@ const panel: Panel = {
         field.hidden = true;
       } catch {
         if (destroyed) return;
-        // No clipboard permission: release pointer lock/held keys before focusing fallback link.
-        releaseControlsForOverlay(api, doc);
-        field.value = url;
-        field.hidden = false;
-        field.focus();
-        field.select();
-        toast('Copy the link from the box');
+        showFallbackLink(url, 'Copy the link from the box');
       }
     });
+
+    let photoBusy = false;
+    photoBtn.addEventListener('click', async () => {
+      if (destroyed || photoBusy) return;
+      photoBusy = true;
+      photoBtn.disabled = true;
+      photoBtn.setAttribute('aria-busy', 'true');
+      try {
+        if (api.shareScreenshot) {
+          const result = await api.shareScreenshot(state.address);
+          if (destroyed) return;
+          if (result.outcome === 'shared-file') toast('Screenshot shared');
+          else if (result.outcome === 'shared-link') toast('Screenshot saved & link shared');
+          else if (result.outcome === 'downloaded') {
+            toast(result.copiedUrl ? 'Screenshot saved & link copied' : 'Screenshot saved');
+          }
+          return;
+        }
+        // Built-in standalone fallback when mounted outside apps/web: capture first <canvas> PNG.
+        const url = shareUrl(api.origin ?? getLocation().origin, state.address);
+        const filename = defaultScreenshotFilename(state.address.ring);
+        const canvas = doc.querySelector('canvas') as HTMLCanvasElement | null;
+        if (!canvas || typeof canvas.toBlob !== 'function') {
+          toast('Screenshot unavailable');
+          return;
+        }
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/png'),
+        );
+        if (destroyed) return;
+        if (!blob) {
+          toast('Screenshot unavailable');
+          return;
+        }
+        const nav = (win?.navigator ?? globalThis.navigator) as
+          | (Navigator & {
+              share?: (data: ShareData) => Promise<void>;
+              canShare?: (data?: ShareData) => boolean;
+            })
+          | undefined;
+        const title = `Arcward — ${state.address.ring}`;
+        const text = `Exploring ${state.address.ring} on Arcward`;
+        if (nav && typeof nav.share === 'function') {
+          const file =
+            typeof File === 'function' ? new File([blob], filename, { type: 'image/png' }) : null;
+          if (file && typeof nav.canShare === 'function' && nav.canShare({ files: [file] })) {
+            try {
+              await nav.share({ files: [file], title, text, url });
+              if (!destroyed) toast('Screenshot shared');
+              return;
+            } catch (err) {
+              if (isAbortError(err)) return;
+            }
+          }
+          triggerStandaloneDownload(doc, blob, filename);
+          try {
+            await nav.share({ title, text, url });
+            if (!destroyed) toast('Screenshot saved & link shared');
+            return;
+          } catch (err) {
+            if (isAbortError(err)) {
+              if (!destroyed) toast('Screenshot saved');
+              return;
+            }
+          }
+        } else {
+          triggerStandaloneDownload(doc, blob, filename);
+        }
+        try {
+          await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
+          if (!destroyed) toast('Screenshot saved & link copied');
+        } catch {
+          if (!destroyed) toast('Screenshot saved');
+        }
+      } catch (err) {
+        if (!destroyed && !isAbortError(err)) toast('Screenshot failed');
+      } finally {
+        photoBusy = false;
+        if (!destroyed) {
+          photoBtn.disabled = false;
+          photoBtn.removeAttribute('aria-busy');
+        }
+      }
+    });
+
+    let liveBusy = false;
+    liveBtn.addEventListener('click', async () => {
+      if (destroyed || liveBusy) return;
+      liveBusy = true;
+      liveBtn.disabled = true;
+      liveBtn.setAttribute('aria-busy', 'true');
+      try {
+        if (api.shareLiveLocation) {
+          const result = await api.shareLiveLocation(state.address);
+          if (destroyed) return;
+          if (result.liveSyncActivated) {
+            liveBtn.setAttribute('aria-pressed', 'true');
+          }
+          if (result.outcome === 'shared') {
+            field.hidden = true;
+            toast('Live location shared');
+          } else if (result.outcome === 'copied') {
+            field.hidden = true;
+            toast('Live /w/ link copied');
+          } else if (result.outcome === 'fallback') {
+            showFallbackLink(result.url, 'Copy the live link from the box');
+          }
+          return;
+        }
+        const url = liveShareUrl(api.origin ?? getLocation().origin, state.address);
+        liveBtn.setAttribute('aria-pressed', 'true');
+        const nav = (win?.navigator ?? globalThis.navigator) as
+          | (Navigator & { share?: (data: ShareData) => Promise<void> })
+          | undefined;
+        if (nav && typeof nav.share === 'function') {
+          try {
+            await nav.share({
+              title: `Join me on Arcward — ${state.address.ring}`,
+              text: `Meet me live in /w/${state.address.ring} on Arcward`,
+              url,
+            });
+            if (!destroyed) {
+              field.hidden = true;
+              toast('Live location shared');
+            }
+            return;
+          } catch (err) {
+            if (isAbortError(err)) return;
+          }
+        }
+        try {
+          await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
+          if (!destroyed) {
+            field.hidden = true;
+            toast('Live /w/ link copied');
+          }
+        } catch {
+          if (!destroyed) showFallbackLink(url, 'Copy the live link from the box');
+        }
+      } catch (err) {
+        if (!destroyed && !isAbortError(err)) toast('Live share failed');
+      } finally {
+        liveBusy = false;
+        if (!destroyed) {
+          liveBtn.disabled = false;
+          liveBtn.removeAttribute('aria-busy');
+        }
+      }
+    });
+
     return {
+      render(changed) {
+        if (destroyed) return;
+        if (changed.size === 0 || changed.has('address')) {
+          if (state.address.shared) {
+            liveBtn.setAttribute('aria-pressed', 'true');
+          }
+        }
+      },
       destroy() {
         if (destroyed) return;
         destroyed = true;
