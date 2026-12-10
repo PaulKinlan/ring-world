@@ -98,12 +98,12 @@ export function normalizeOptionBBandPairs(spec: Readonly<RingSpec>): number {
   return resolveOptionBPairCount(spec);
 }
 
-/** Derives a human-readable habitat class label (`Ringworld` | `Island Three` | `Rama`). */
+/** Derives a human-readable habitat class label (`Open Ring` | `Island Three` | `Deep Cylinder`). */
 export function classifyHabitatLabel(
   spec: Readonly<RingSpec>,
-): 'Ringworld' | 'Island Three' | 'Rama' {
-  if ((spec.ends ?? DEFAULT_RING_ENDS) !== 'caps') return 'Ringworld';
-  if (spec.radiusM >= 6_000 || spec.widthM >= 45_000) return 'Rama';
+): 'Open Ring' | 'Island Three' | 'Deep Cylinder' {
+  if ((spec.ends ?? DEFAULT_RING_ENDS) !== 'caps') return 'Open Ring';
+  if (spec.radiusM >= 6_000 || spec.widthM >= 45_000) return 'Deep Cylinder';
   return 'Island Three';
 }
 

@@ -146,7 +146,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         ringKey: {
           type: 'string',
           description:
-            'Canonical ring key or preset (e.g. "amber-hollow", "island-three", "island-three-banded", "rama").',
+            'Canonical ring key or preset (e.g. "amber-hollow", "island-three", "island-three-banded").',
         },
         ends: { type: 'string', enum: ['rim', 'caps'] },
         bands: { type: 'integer', minimum: 1, maximum: 12 },
@@ -377,7 +377,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'list_world_generators',
     description:
-      "Returns the live catalog of pluggable @arcward/worldgen generators and curated Ringworld / O'Neill Cylinder presets (with R, W, C, g, ends, bands) so agents can discover and spawn into any world geometry.",
+      "Returns the live catalog of pluggable @arcward/worldgen generators and curated Open Ring / O'Neill Cylinder presets (with R, W, C, g, ends, bands) so agents can discover and spawn into any world geometry.",
     annotations: { readOnlyHint: true, idempotentHint: true },
     inputSchema: {
       type: 'object',
@@ -494,7 +494,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'plan_scenic_circuit',
     description:
-      "Deterministically computes a wrap-safe multi-waypoint scenic expedition circuit (3..6 stops) across any Ringworld or O'Neill cylinder (all 24+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting (normalizing even 6, odd 3, and defaulted oneill-banded-v1 bands so waypoints never land on glass windows), cylinder ceiling clamping, total distance, estimated duration, and a shareable Arcward URL.",
+      "Deterministically computes a wrap-safe multi-waypoint scenic expedition circuit (3..6 stops) across any Open Ring or O'Neill cylinder (all 24+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting (normalizing even 6, odd 3, and defaulted oneill-banded-v1 bands so waypoints never land on glass windows), cylinder ceiling clamping, total distance, estimated duration, and a shareable Arcward URL.",
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -531,7 +531,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'plan_orbital_launch',
     description:
-      "Plans an M6 Beyond-the-Ring orbital launch from any Ringworld or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
+      "Plans an M6 Beyond-the-Ring orbital launch from any Open Ring or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
