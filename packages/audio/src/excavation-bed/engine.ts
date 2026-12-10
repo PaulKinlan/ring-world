@@ -16,6 +16,11 @@ import {
   mergeExcavationBedSample,
   STRATUM_ACOUSTIC_PROFILES,
 } from './types.ts';
+import {
+  EXCAVATION_BED_WASM_MAX_FRAMES,
+  type ExcavationBedWasmKernel,
+  getExcavationBedWasmKernel,
+} from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
 const SMOOTH_TAU_S = 0.045;
@@ -121,6 +126,8 @@ export class ExcavationBedEngine {
         : 48_000;
     this.#invSr = 1 / this.#sampleRate;
     this.#smoothAlpha = 1 - Math.exp(-this.#invSr / SMOOTH_TAU_S);
+    // Pre-warm static WASM kernel & typed-array views once so hot `render()` does 0 allocations.
+    getExcavationBedWasmKernel();
     if (initial) {
       this.setSample(initial);
     } else {
@@ -345,6 +352,32 @@ export class ExcavationBedEngine {
     const alpha = this.#smoothAlpha;
     const mono = t.monoAudio;
 
+    const wasm = getExcavationBedWasmKernel();
+    if (wasm) {
+      this.#renderWasm(
+        wasm,
+        outL,
+        outR,
+        frames,
+        t,
+        alpha,
+        a1Cr,
+        a2Cr,
+        a3Cr,
+        a1Du,
+        a2Du,
+        a3Du,
+        panL,
+        panR,
+        solidInc,
+        alloyInc1,
+        alloyInc2,
+        mono,
+        anyVoice,
+      );
+      return;
+    }
+
     let crEnv = this.#crunchEnv;
     let duEnv = this.#dustEnv;
     let soEnv = this.#solidEnv;
@@ -498,6 +531,151 @@ export class ExcavationBedEngine {
     this.#alloyPhase1 = alPhase1;
     this.#alloyPhase2 = alPhase2;
     this.#peakAbs = peak;
+  }
+
+  #renderWasm(
+    wasm: ExcavationBedWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    t: ExcavationBedTargets,
+    alpha: number,
+    a1Cr: number,
+    a2Cr: number,
+    a3Cr: number,
+    a1Du: number,
+    a2Du: number,
+    a3Du: number,
+    panL: number,
+    panR: number,
+    solidInc: number,
+    alloyInc1: number,
+    alloyInc2: number,
+    mono: boolean,
+    anyVoice: boolean,
+  ): void {
+    const s = wasm.stateF64;
+    const iv = wasm.stateI32;
+
+    s[0] = t.surfaceCrunch;
+    s[1] = t.airborneDust;
+    s[2] = t.solidConduct;
+    s[3] = t.alloyShimmer;
+    s[4] = t.masterGain;
+    s[5] = alpha;
+    s[6] = a1Cr;
+    s[7] = a2Cr;
+    s[8] = a3Cr;
+    s[9] = a1Du;
+    s[10] = a2Du;
+    s[11] = a3Du;
+    s[12] = panL;
+    s[13] = panR;
+    s[14] = solidInc;
+    s[15] = alloyInc1;
+    s[16] = alloyInc2;
+    s[17] = this.#crunchEnv;
+    s[18] = this.#dustEnv;
+    s[19] = this.#solidEnv;
+    s[20] = this.#alloyEnv;
+    s[21] = this.#gainEnv;
+    s[22] = this.#crL1;
+    s[23] = this.#crL2;
+    s[24] = this.#crR1;
+    s[25] = this.#crR2;
+    s[26] = this.#duL1;
+    s[27] = this.#duL2;
+    s[28] = this.#duR1;
+    s[29] = this.#duR2;
+    s[30] = this.#solidPhase;
+    s[31] = this.#alloyPhase1;
+    s[32] = this.#alloyPhase2;
+    s[33] = this.#peakAbs;
+
+    iv[0] = this.#rngL | 0;
+    iv[1] = this.#rngR | 0;
+    iv[2] = mono ? 1 : 0;
+    iv[3] = anyVoice ? 1 : 0;
+
+    if (anyVoice) {
+      const vi = wasm.voiceI32;
+      const vf = wasm.voiceF64;
+      for (let vIdx = 0; vIdx < EXCAVATION_BED_MAX_VOICES; vIdx++) {
+        const v = this.#voices[vIdx];
+        const iBase = vIdx * 2;
+        if (!v?.active) {
+          vi[iBase] = 0;
+          continue;
+        }
+        vi[iBase] = 1;
+        vi[iBase + 1] = v.isGlassPing ? 1 : 0;
+        const fBase = vIdx * 14;
+        vf[fBase] = v.env;
+        vf[fBase + 1] = v.decayPerSample;
+        vf[fBase + 2] = v.phase1;
+        vf[fBase + 3] = v.phase2;
+        vf[fBase + 4] = v.inc1;
+        vf[fBase + 5] = v.inc2;
+        vf[fBase + 6] = v.noiseMix;
+        vf[fBase + 7] = v.panL;
+        vf[fBase + 8] = v.panR;
+        vf[fBase + 9] = v.ic1;
+        vf[fBase + 10] = v.ic2;
+        const a1 = 1 / (1 + v.g * (v.g + v.k));
+        const a2 = v.g * a1;
+        const a3 = v.g * a2;
+        vf[fBase + 11] = a1;
+        vf[fBase + 12] = a2;
+        vf[fBase + 13] = a3;
+      }
+    }
+
+    let offset = 0;
+    while (offset < frames) {
+      const remaining = frames - offset;
+      const chunk = Math.min(remaining, EXCAVATION_BED_WASM_MAX_FRAMES);
+      const flushEnd = offset + chunk >= frames ? 1 : 0;
+      wasm.renderBlock(chunk, flushEnd);
+      wasm.copyOutputs(outL, outR, offset, chunk);
+      offset += chunk;
+    }
+
+    this.#crunchEnv = s[17] ?? 0;
+    this.#dustEnv = s[18] ?? 0;
+    this.#solidEnv = s[19] ?? 0;
+    this.#alloyEnv = s[20] ?? 0;
+    this.#gainEnv = s[21] ?? 0;
+    this.#crL1 = s[22] ?? 0;
+    this.#crL2 = s[23] ?? 0;
+    this.#crR1 = s[24] ?? 0;
+    this.#crR2 = s[25] ?? 0;
+    this.#duL1 = s[26] ?? 0;
+    this.#duL2 = s[27] ?? 0;
+    this.#duR1 = s[28] ?? 0;
+    this.#duR2 = s[29] ?? 0;
+    this.#solidPhase = s[30] ?? 0;
+    this.#alloyPhase1 = s[31] ?? 0;
+    this.#alloyPhase2 = s[32] ?? 0;
+    this.#peakAbs = s[33] ?? 0;
+    this.#rngL = (iv[0] ?? 1) >>> 0;
+    this.#rngR = (iv[1] ?? 3) >>> 0;
+
+    if (anyVoice) {
+      const vi = wasm.voiceI32;
+      const vf = wasm.voiceF64;
+      for (let vIdx = 0; vIdx < EXCAVATION_BED_MAX_VOICES; vIdx++) {
+        const v = this.#voices[vIdx];
+        if (!v?.active) continue;
+        const active = (vi[vIdx * 2] ?? 0) !== 0;
+        const fBase = vIdx * 14;
+        v.active = active;
+        v.env = vf[fBase] ?? 0;
+        v.phase1 = vf[fBase + 2] ?? 0;
+        v.phase2 = vf[fBase + 3] ?? 0;
+        v.ic1 = vf[fBase + 9] ?? 0;
+        v.ic2 = vf[fBase + 10] ?? 0;
+      }
+    }
   }
 
   stats(): ExcavationBedStats {
