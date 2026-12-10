@@ -115,6 +115,9 @@ describe('featureName', () => {
     }
     expect(featureName('peak', -0)).toBe(featureName('peak', 0));
     expect(featureName('peak', Number.NaN)).toBe(featureName('peak', 0));
+    expect(featureName('peak', undefined as unknown as number)).toBe(featureName('peak', 0));
+    expect(featureName('peak', null as unknown as number)).toBe(featureName('peak', 0));
+    expect(featureName('peak', 'bad' as unknown as number)).toBe(featureName('peak', 0));
     expect(featureName('peak', Number.POSITIVE_INFINITY)).toBe(
       featureName('peak', Number.POSITIVE_INFINITY),
     );

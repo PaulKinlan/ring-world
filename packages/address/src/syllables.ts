@@ -97,7 +97,15 @@ export function numberToWord(n: number): string {
 
 /** Decodes a word made by numberToWord; null if it is not one. */
 export function wordToNumber(word: string, maxSyllables: number): number | null {
-  if (!Number.isFinite(maxSyllables) || maxSyllables < 1) return null;
+  if (
+    typeof word !== 'string' ||
+    !Number.isFinite(maxSyllables) ||
+    maxSyllables < 1 ||
+    word.length === 0 ||
+    word.length > Math.floor(maxSyllables) * 3
+  ) {
+    return null;
+  }
   const digits = splitSyllables(word);
   if (digits === null || digits.length > maxSyllables) return null;
   let v = 0;
