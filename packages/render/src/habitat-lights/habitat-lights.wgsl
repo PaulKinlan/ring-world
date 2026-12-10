@@ -33,6 +33,8 @@ struct VOut {
   @location(1) radiance: hlvec3,
 };
 
+const HABITAT_LIGHTS_HDR_CAP: f32 = 2.4;
+
 const QUAD_CORNERS = array<vec2<f32>, 6>(
   vec2<f32>(-1.0, -1.0),
   vec2<f32>(1.0, -1.0),
@@ -41,6 +43,16 @@ const QUAD_CORNERS = array<vec2<f32>, 6>(
   vec2<f32>(1.0, 1.0),
   vec2<f32>(-1.0, 1.0),
 );
+
+// Hue-preserving NaN-safe HDR clamp for nocturnal settlement lamps & harbor lanterns.
+fn clampHabitatLightHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let finite = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak <= HABITAT_LIGHTS_HDR_CAP) {
+    return finite;
+  }
+  return finite * (HABITAT_LIGHTS_HDR_CAP / peak);
+}
 
 @vertex
 fn vsHabitatLight(
@@ -113,8 +125,8 @@ fn vsHabitatLight(
 
   let corner = QUAD_CORNERS[vertIdx];
   let clipXY = centerClip.xy + vec2<f32>(corner.x * ndcHalfX, corner.y * ndcHalfY) * centerClip.w;
-  // Cap HDR radiance conservatively for WCAG-calm night legibility & bloom friendliness.
-  let radiance = min(light.colorPhase.rgb * (nightGain * distAtten * twinkle), vec3<f32>(2.4));
+  // Cap HDR radiance hue-safely before f16 varying cast for WCAG-calm night legibility & bloom friendliness.
+  let radiance = clampHabitatLightHdr(light.colorPhase.rgb * (nightGain * distAtten * twinkle));
 
   out.clipPos = vec4<f32>(clipXY, centerClip.z, centerClip.w);
   out.uv = hlvec2(corner);
@@ -135,6 +147,6 @@ fn fsHabitatLight(in: VOut) -> @location(0) vec4<f32> {
   let core = exp(r2 * hlf16(-13.5));
   let edge = hlf16(1.0) - r2;
   let halo = edge * edge * edge * hlf16(0.36);
-  let col = max(vec3<f32>(in.radiance) * f32(core + halo), vec3<f32>(0.0));
+  let col = clampHabitatLightHdr(vec3<f32>(in.radiance) * f32(core + halo));
   return vec4<f32>(col, 0.0);
 }
