@@ -12,7 +12,7 @@
 // - v4: full 26/26 live generator parity (`Object.hasOwn`-safe + 27+ fallback), defaulted Option B
 //   `3L+3W` (`ends === 'caps'` + `oneill-banded-v1` with omitted/non-finite `bands`, honoring
 //   explicit Option A `bands: 1`), and `html.aw-clean`/`body.aw-clean` hotkey guards.
-import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Canonical query flag enabling Live Habitat & Microgravity Flight Telemetry. */
 export const HABITAT_TELEMETRY_FLAG = 'habitat-telemetry';
@@ -31,6 +31,43 @@ export const LEVEL5_REGION_EDGE_M = 2_048;
 
 const STANDARD_G_MPS2 = 9.80665;
 const DEFAULT_SOLAR_DAY_FRACTION = 0.38;
+export const MAX_HABITAT_LABEL_CHARS = 96;
+
+function sanitizeHabitatText(
+  raw: unknown,
+  fallback: string,
+  maxLen = MAX_HABITAT_LABEL_CHARS,
+): string {
+  if (typeof raw !== 'string') return fallback;
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  const trimmed = out.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+/**
+ * Overflow-safe circumferential position wrap in `[0, circumferenceM)` using `TILE_BASE_M`
+ * modular tile reduction so extreme `ts0 = 1e305` never overflows `ts0 * TILE_BASE_M` to `NaN`.
+ */
+export function wrapHabitatAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    return 0;
+  }
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(ts0, tilesPerRing) : 0;
+  const s = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
+  const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + s, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 export type MicrogravityZone = 'surface' | 'low-g' | 'micro-g' | 'zero-g';
 
@@ -211,8 +248,7 @@ export function resolveHabitatModeLabel(
     if (pairs > 0) return `O'Neill Option B (${pairs}L+${pairs}W)`;
     return "O'Neill Option A (Solid)";
   }
-  const cls =
-    typeof spec?.ringClass === 'string' && spec.ringClass.trim() ? spec.ringClass : 'orbital';
+  const cls = sanitizeHabitatText(spec?.ringClass, 'orbital', 48);
   return `Open Ring (${cls})`;
 }
 
@@ -364,44 +400,39 @@ function titleCaseToken(raw: string): string {
 
 /** Extracts a concise live weather summary from an `arcward:weather` event detail (`WeatherHudSnapshot`). */
 export function extractHabitatWeather(detail: unknown): HabitatWeatherSummary | null {
-  if (!detail || typeof detail !== 'object') return null;
-  const d = detail as {
-    windSpeedMps?: unknown;
-    precipKind?: unknown;
-    precipRate?: unknown;
-    severity?: unknown;
-    stormCellDistM?: unknown;
-  };
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const rec = detail as Record<string, unknown>;
+  const rawWind = Object.hasOwn(rec, 'windSpeedMps') ? rec.windSpeedMps : undefined;
+  const rawPrecipRate = Object.hasOwn(rec, 'precipRate') ? rec.precipRate : undefined;
+  const rawPrecipKind = Object.hasOwn(rec, 'precipKind') ? rec.precipKind : undefined;
+  const rawSeverity = Object.hasOwn(rec, 'severity') ? rec.severity : undefined;
+  const rawStormDist = Object.hasOwn(rec, 'stormCellDistM') ? rec.stormCellDistM : undefined;
   const hasAnyMetric =
-    typeof d.windSpeedMps === 'number' ||
-    typeof d.precipRate === 'number' ||
-    typeof d.precipKind === 'string' ||
-    typeof d.severity === 'string' ||
-    typeof d.stormCellDistM === 'number';
+    typeof rawWind === 'number' ||
+    typeof rawPrecipRate === 'number' ||
+    typeof rawPrecipKind === 'string' ||
+    typeof rawSeverity === 'string' ||
+    typeof rawStormDist === 'number';
   if (!hasAnyMetric) return null;
 
   const windSpeedMps =
-    typeof d.windSpeedMps === 'number' && Number.isFinite(d.windSpeedMps) && d.windSpeedMps >= 0
-      ? Math.round(d.windSpeedMps * 10) / 10
+    typeof rawWind === 'number' && Number.isFinite(rawWind) && rawWind >= 0
+      ? Math.round(rawWind * 10) / 10
       : 0;
   const precipRate =
-    typeof d.precipRate === 'number' && Number.isFinite(d.precipRate) && d.precipRate >= 0
-      ? Math.round(d.precipRate * 100) / 100
+    typeof rawPrecipRate === 'number' && Number.isFinite(rawPrecipRate) && rawPrecipRate >= 0
+      ? Math.round(rawPrecipRate * 100) / 100
       : 0;
-  const precipKind =
-    typeof d.precipKind === 'string' && d.precipKind.trim()
-      ? d.precipKind.trim().toLowerCase()
-      : 'none';
-  let stormSeverity =
-    typeof d.severity === 'string' && d.severity.trim() ? d.severity.trim().toLowerCase() : 'calm';
+  const precipKind = sanitizeHabitatText(rawPrecipKind, 'none', 32).toLowerCase();
+  let stormSeverity = sanitizeHabitatText(rawSeverity, 'calm', 32).toLowerCase();
   if (
     stormSeverity === 'calm' &&
-    typeof d.stormCellDistM === 'number' &&
-    Number.isFinite(d.stormCellDistM)
+    typeof rawStormDist === 'number' &&
+    Number.isFinite(rawStormDist)
   ) {
-    if (d.stormCellDistM <= 12_000 || windSpeedMps >= 18 || precipRate >= 0.6) {
+    if (rawStormDist <= 12_000 || windSpeedMps >= 18 || precipRate >= 0.6) {
       stormSeverity = 'storm';
-    } else if (d.stormCellDistM <= 28_000 || windSpeedMps >= 11 || precipRate >= 0.25) {
+    } else if (rawStormDist <= 28_000 || windSpeedMps >= 11 || precipRate >= 0.25) {
       stormSeverity = 'advisory';
     }
   }
@@ -431,14 +462,10 @@ export function computeLevel5Region(
   pos: Readonly<RingPos>,
   circumferenceM: number,
 ): { readonly rs: number; readonly ru: number } {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (!pos || typeof pos !== 'object' || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
     return { rs: 0, ru: 0 };
   }
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
-  const wrappedS = Number.isFinite(rawS) ? floorMod(rawS, circumferenceM) : 0;
+  const wrappedS = wrapHabitatAbsS(pos, circumferenceM);
   const regionsAround = Math.max(1, Math.round(circumferenceM / LEVEL5_REGION_EDGE_M));
   const rs = floorMod(Math.floor(wrappedS / LEVEL5_REGION_EDGE_M), regionsAround);
   const ru = Math.floor((Number.isFinite(pos.u) ? pos.u : 0) / LEVEL5_REGION_EDGE_M);
@@ -471,16 +498,18 @@ export function computeHabitatTelemetry(
   const { effectiveGravityG, zeroGFactor } = computeEffectiveGravityG(spec, h, vs);
   const coriolisG = computeCoriolisShiftG(spec, vs);
   const microgravityZone = classifyMicrogravityZone(zeroGFactor);
-  const circ = spec && Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 262_144;
+  const circ =
+    spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
   const radiusM =
     spec && typeof spec.radiusM === 'number' && Number.isFinite(spec.radiusM) && spec.radiusM > 0
       ? spec.radiusM
       : isCyl
         ? 3_200
         : 3e9;
-  const rawAbsS = absS(pos);
-  const absSM = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, circ > 0 ? circ : 262_144) : 0;
-  const generatorId = resolveGeneratorId(spec);
+  const absSM = wrapHabitatAbsS(pos, circ);
+  const generatorId = sanitizeHabitatText(resolveGeneratorId(spec), 'ring-v1', 64);
   const generatorLabel = formatGeneratorLabel(generatorId);
   const surfaceGravityG =
     spec &&
@@ -498,7 +527,7 @@ export function computeHabitatTelemetry(
 
   return {
     isCylinder: isCyl,
-    ringName: spec?.name ?? 'ring',
+    ringName: sanitizeHabitatText(spec?.name, 'ring'),
     generatorId,
     generatorLabel,
     habitatModeLabel: resolveHabitatModeLabel(spec),
@@ -603,10 +632,19 @@ function isEditableNode(node: unknown): boolean {
   const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   if (typeof el.getAttribute === 'function') {
-    const role = el.getAttribute('role');
-    if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
-    const ce = el.getAttribute('contenteditable');
-    if (ce !== null && ce !== 'false') return true;
+    try {
+      const role = el.getAttribute('role');
+      if (typeof role === 'string') {
+        const normRole = role.trim().toLowerCase();
+        if (normRole === 'textbox' || normRole === 'searchbox' || normRole === 'combobox') {
+          return true;
+        }
+      }
+      const ce = el.getAttribute('contenteditable');
+      if (typeof ce === 'string' && ce.trim().toLowerCase() !== 'false') return true;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -653,6 +691,7 @@ export function shouldToggleHabitatTelemetry(
     if (typeof doc.querySelector === 'function') {
       try {
         if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
+        if (doc.querySelector('.aw-clean') !== null) return false;
         if (doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null) {
           return false;
         }
