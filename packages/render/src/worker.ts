@@ -225,11 +225,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       }
     }
     pendingUsedTimeout = true;
-    const handle = setTimeout(() => cb(performance.now()), 16);
-    if (typeof (handle as { unref?: () => void }).unref === 'function') {
+    const handle: unknown = setTimeout(() => cb(performance.now()), 16);
+    if (
+      handle !== null &&
+      typeof handle === 'object' &&
+      typeof (handle as { unref?: () => void }).unref === 'function'
+    ) {
       (handle as { unref: () => void }).unref();
     }
-    pendingFrameId = handle as unknown as number;
+    pendingFrameId = handle as number;
   };
   const cancelScheduledFrame = (): void => {
     if (pendingFrameId === null) return;
