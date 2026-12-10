@@ -1,5 +1,7 @@
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
+import { inThumbZone } from '../../mobile-layout.ts';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 import {
@@ -309,5 +311,48 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
     expect(styleText).toContain('outline: 2px solid Highlight;');
 
     ui.destroy();
+  });
+
+  it('stays inside the middle third and clear of phone thumb zones across landscape and portrait (#3807)', async () => {
+    const viewports: readonly (readonly [number, number])[] = [
+      [844, 390],
+      [740, 360],
+      [390, 844],
+    ];
+    try {
+      for (const [w, h] of viewports) {
+        await page.viewport(w, h);
+        const { panel, root, ui } = mountFake({
+          storage: memoryStorage(),
+          initial: fakeState({
+            address: { ring: 'amber-hollow', overrides: {}, flags: ['audio-soundscape'] },
+          }),
+        });
+        root.querySelector('.aw-ui')?.classList.add('aw-phone');
+        document.dispatchEvent(
+          new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+            detail: {
+              kind: 'rim-shear',
+              label: 'Rim-wall shear echoing across the canyon',
+              direction: 'left',
+              tsMs: 12_000,
+            },
+          }),
+        );
+        const el = panel('audio-captions');
+        const boxes = [el, ...el.querySelectorAll<HTMLElement>('*')].filter((node) => {
+          const cs = getComputedStyle(node);
+          return !node.hidden && cs.display !== 'none' && cs.visibility !== 'hidden';
+        });
+        expect(boxes.length).toBeGreaterThan(2);
+        for (const node of boxes) {
+          const rect = node.getBoundingClientRect();
+          expect(inThumbZone(rect, w, h), `${w}x${h} ${node.className}`).toBe(false);
+        }
+        ui.destroy();
+      }
+    } finally {
+      await page.viewport(1280, 720);
+    }
   });
 });

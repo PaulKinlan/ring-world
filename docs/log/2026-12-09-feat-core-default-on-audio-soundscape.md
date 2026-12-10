@@ -29,3 +29,7 @@
   - `@arcward/ui`: `audio-captions/captions.browser.test.ts` (`5/5`, `[audio-captions bench] DOM cue update: raw=0.0035 ms, norm=0.0035 ms, budget < 0.20 ms`) + `layout-overlap.browser.test.ts` (`6/6`) = `2/2` files, `11/11` tests PASS.
   - `@arcward/web`: `flags/audio-soundscape.browser.test.ts` (`3/3`) + `skeleton/skeleton.browser.test.ts` (`13/13`, Apple Metal 3) = `2/2` files, `16/16` tests PASS.
 - `node --experimental-strip-types tools/check/src/cli.ts`, `pnpm --filter @arcward/tool-check test`, and `pnpm --filter @arcward/web run build`: verified post-log.
+
+3. **Phone thumb-zone constraint (`#3807` follow-up, `packages/ui/src/panels/audio-captions/panel.ts`, `captions.browser.test.ts`):**
+   - Added `.aw-ui.aw-phone` rules constraining `.aw-panel.aw-p-audio-captions` (`width: fit-content`, `max-width: calc(100dvw / 3 - 16px)`, wrapping pills/controls with `overflow-wrap: anywhere` inside the middle third) so default-on `audio-soundscape` HUD controls and live captions remain clear of both phone thumb zones across landscape (`844x390`, `740x360`) and portrait (`390x844`) layouts.
+   - Added emulated landscape & portrait phone regression test in `packages/ui/src/panels/audio-captions/captions.browser.test.ts`; verified sequential `chromium-isolated --no-file-parallelism` suites (`@arcward/ui` `3/3` files `32/32` tests incl. `captions`, `layout-overlap`, `mobile-layout` + `@arcward/web` `2/2` files `5/5` tests incl. `mobile/integration.browser.test.ts` & `audio-soundscape.browser.test.ts`).
