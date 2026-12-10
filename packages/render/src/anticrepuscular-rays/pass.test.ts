@@ -349,7 +349,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     expect(out[19]).toBeCloseTo(42, 5);
     expect(out[26]).toBe(0);
 
-    // reducedMotion freezes animTimeS to exact 0
+    // reducedMotion freezes animTimeS to exact 0 and reuses scratch.result with 0 heap allocations (#2928)
     const frozen = packAnticrepuscularRaysInto(
       ring,
       baseView({ yaw: 0, pitch: 0 }),
@@ -361,6 +361,8 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(frozen).toBe(scratch.result);
+    expect(frozen).toBe(res);
     expect(frozen.active).toBe(true);
     expect(out[19]).toBe(0);
     expect(out[26]).toBe(1);

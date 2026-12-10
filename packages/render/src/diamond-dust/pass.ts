@@ -1,5 +1,5 @@
 // Sunlit Frigid-Air Alpine Diamond-Dust Ice Crystal Sparkle render pass (`?flags=diamond-dust`,
-// order 358). Auto-discovered by `packages/render/src/frame/passes.ts`.
+// order 401). Auto-discovered by `packages/render/src/frame/passes.ts`.
 // Uses hardware reversed-Z depth testing (`depthCompare: 'greater-equal'`, `depthWriteEnabled:
 // false`, never sampling writable depth), coalesces into depth-attached `ctx.sharedColorPass`
 // with HiFi-TAA-safe `applySharedColorViewport`, enables `shader-f16` automatically with `f32`
@@ -365,6 +365,7 @@ export class DiamondDustPass implements RenderPass {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.crystalCount);
