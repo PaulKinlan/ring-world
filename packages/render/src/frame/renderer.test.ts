@@ -1,9 +1,10 @@
-import type { RenderPass } from '@arcward/core';
-import { flushObs, initObs, stopObs } from '@arcward/obs';
+import { PASS_ORDER, type RenderPass } from '@arcward/core';
+import { flushObs, initObs, obs, stopObs } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NoWebGpuError } from '../device/device.ts';
-import { resolveInternalSize } from './hifi-hooks.ts';
+import { PrepassPass } from '../prepass/pass.ts';
+import { type FrameHookPass, resolveInternalSize } from './hifi-hooks.ts';
 import { CLOSED_CYLINDER_AUTO_FLAGS, type PassEntry } from './pass-filter.ts';
 import { Renderer } from './renderer.ts';
 
@@ -385,10 +386,21 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       failDeviceDestroy?: boolean;
       failUnmapOnce?: boolean;
       failSubmitOnce?: boolean;
+      /** GPU duration (ns) reported by timestamp readback for each timed pass, keyed by its label. */
+      timestampDurationNs?: (label: string) => number;
     } = {},
   ) {
     let failUnmapRemaining = opts.failUnmapOnce ? 1 : 0;
     let failSubmitRemaining = opts.failSubmitOnce ? 1 : 0;
+    // Timed-frame slot -> pass label, captured from `timestampWrites` on begin*Pass.
+    const slotLabels: string[] = [];
+    const recordTimestampSlot = (
+      desc: GPURenderPassDescriptor | GPUComputePassDescriptor | undefined,
+    ) => {
+      const tw = desc?.timestampWrites;
+      const begin = tw?.beginningOfPassWriteIndex;
+      if (typeof begin === 'number') slotLabels[begin >> 1] = desc?.label ?? '';
+    };
     const stats = {
       querySetDestroyed: 0,
       uniformDestroyed: 0,
@@ -439,7 +451,17 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
             stats.mapAsyncCalls++;
             return Promise.resolve();
           },
-          getMappedRange() {
+          getMappedRange(offset = 0, size?: number) {
+            if (opts.timestampDurationNs && label.startsWith('gpu-timer readback')) {
+              // 4 u32 words per timed pass: begin lo/hi, end lo/hi (ns).
+              const words = new Uint32Array((size ?? backing.byteLength) / 4);
+              for (let k = 0; k * 4 + 3 < words.length; k++) {
+                const dur = opts.timestampDurationNs(slotLabels[k] ?? '');
+                words[k * 4] = 1000;
+                words[k * 4 + 2] = 1000 + dur;
+              }
+              return words.buffer.slice(offset, offset + words.byteLength);
+            }
             return backing;
           },
           unmap() {
@@ -473,15 +495,19 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       },
       createCommandEncoder() {
         return {
-          beginRenderPass() {
+          beginRenderPass(desc?: GPURenderPassDescriptor) {
+            recordTimestampSlot(desc);
             return {
               setPipeline() {},
               setBindGroup() {},
+              setViewport() {},
+              setScissorRect() {},
               draw() {},
               end() {},
             } as unknown as GPURenderPassEncoder;
           },
-          beginComputePass() {
+          beginComputePass(desc?: GPUComputePassDescriptor) {
+            recordTimestampSlot(desc);
             return { end() {} } as unknown as GPUComputePassEncoder;
           },
           copyTextureToBuffer() {},
@@ -668,6 +694,68 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       for (let i = 0; i < uploaded.length; i++) {
         expect(Number.isFinite(uploaded[i])).toBe(true);
       }
+    } finally {
+      r.destroy();
+    }
+  });
+
+  it('charges preparePrepass compute to the owning pass segment, not gpu.prepass (#4730)', async () => {
+    // Every timed pass reports a known GPU duration by label: owner compute = 5 ms,
+    // the prepass opaque render pass = 1 ms, everything else = 0.
+    const fake = makeFrameCapableFakeGpu({
+      timestamps: true,
+      timestampDurationNs: (label) =>
+        label === 'attr-owner.scatter' ? 5_000_000 : label === 'prepass.opaque' ? 1_000_000 : 0,
+    });
+    const calls: string[] = [];
+    const ownerPass: FrameHookPass = {
+      name: 'attr-owner',
+      order: PASS_ORDER.groundcover,
+      async init() {},
+      setRing() {},
+      preparePrepass(ctx) {
+        calls.push('preparePrepass');
+        ctx.encoder.beginComputePass({ label: 'attr-owner.scatter' }).end();
+      },
+      prepass() {
+        calls.push('prepass');
+      },
+      encode() {},
+      destroy() {},
+    };
+    const passes: PassEntry[] = [
+      { id: 'prepass', module: { default: () => new PrepassPass() } },
+      { id: 'attr-owner', module: { default: () => ownerPass } },
+    ];
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'high',
+      passes,
+      gpu: fake.gpu,
+    });
+    try {
+      await r.start();
+      r.setRing(debugRing());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(r.stats.passes).toEqual(['prepass', 'attr-owner']);
+      // GpuTimer times 1 frame in 4; run 8 frames so at least one timed frame is read back.
+      for (let i = 0; i < 8; i++) r.frame(16 * (i + 1));
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+
+      // Hook ran exactly once per frame (Renderer hoist), never a second time inside PrepassPass.
+      expect(calls.filter((c) => c === 'preparePrepass')).toHaveLength(8);
+      expect(calls.filter((c) => c === 'prepass')).toHaveLength(8);
+
+      const owner = obs.hist('gpu.attr-owner').summary();
+      const prepass = obs.hist('gpu.prepass').summary();
+      expect(owner.count).toBeGreaterThanOrEqual(1);
+      expect(prepass.count).toBeGreaterThanOrEqual(1);
+      // 5 ms compute lands on the owner; gpu.prepass is the 1 ms raster pass only (not 6 ms).
+      expect(owner.max).toBeGreaterThan(4.5);
+      expect(owner.max).toBeLessThan(5.5);
+      expect(prepass.max).toBeGreaterThan(0.9);
+      expect(prepass.max).toBeLessThan(1.5);
     } finally {
       r.destroy();
     }
