@@ -28,6 +28,83 @@ export interface AgentRowFilterable {
   readonly authorId?: string;
 }
 
+export interface ActivityWorldFilterable {
+  readonly ringKey?: string;
+  readonly generator?: string;
+  readonly habitatLabel?: string;
+  readonly habitatType?: string;
+}
+
+export interface ActivityEntryFilterable {
+  readonly ringKey?: string;
+  readonly authorId?: string;
+  readonly authorType?: string;
+  readonly summary?: string;
+  readonly source?: string;
+}
+
+export interface LogsActivityCommandOptions {
+  readonly db?: string;
+  readonly ring?: string;
+  readonly author?: string;
+  readonly limit?: number;
+}
+
+/**
+ * Builds a validated copy-ready `pnpm logs activity --remote` CLI command matching the
+ * current `/admin#activity` filter controls. Rejects unsafe ring keys so shell injection
+ * is impossible.
+ */
+export function buildLogsActivityCommand(opts: LogsActivityCommandOptions = {}): string {
+  const parts = ['pnpm', 'logs', 'activity', '--remote'];
+  if (opts.db === 'preview') parts.push('--preview');
+  const ring = typeof opts.ring === 'string' ? opts.ring.trim() : '';
+  if (ring && VALID_RING_KEY_RE.test(ring)) {
+    parts.push('--ring', ring);
+  }
+  const author = typeof opts.author === 'string' ? opts.author.trim().toLowerCase() : '';
+  if (author === 'agent' || author === 'human') {
+    parts.push('--author', author);
+  }
+  if (
+    typeof opts.limit === 'number' &&
+    Number.isSafeInteger(opts.limit) &&
+    opts.limit >= 1 &&
+    opts.limit <= 100 &&
+    opts.limit !== 50
+  ) {
+    parts.push('--limit', String(opts.limit));
+  }
+  return parts.join(' ');
+}
+
+/** Filters `/admin#activity` world rows and activity feed entries case-insensitively by `query`. */
+export function filterActivityRecords<
+  W extends ActivityWorldFilterable,
+  E extends ActivityEntryFilterable,
+>(
+  worlds: readonly W[],
+  entries: readonly E[],
+  query: string,
+): { readonly worlds: readonly W[]; readonly entries: readonly E[] } {
+  const q = query.trim().toLowerCase();
+  if (!q) return { worlds, entries };
+  return {
+    worlds: worlds.filter((w) =>
+      [w.ringKey ?? '', w.generator ?? '', w.habitatLabel ?? '', w.habitatType ?? '']
+        .join(' ')
+        .toLowerCase()
+        .includes(q),
+    ),
+    entries: entries.filter((e) =>
+      [e.ringKey ?? '', e.authorId ?? '', e.authorType ?? '', e.summary ?? '', e.source ?? '']
+        .join(' ')
+        .toLowerCase()
+        .includes(q),
+    ),
+  };
+}
+
 /** Filters active shared-world rows and AI-agent rows case-insensitively by `query`. */
 export function filterWorldRecords<R extends WorldRowFilterable, A extends AgentRowFilterable>(
   rings: readonly R[],
@@ -110,6 +187,41 @@ export function adminPage(who: string, env: string): string {
   .role-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); }
   .role-agent { color: var(--accent); border-color: var(--accent); }
   .role-human { color: var(--ok); border-color: var(--ok); }
+  .habitat-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); white-space: nowrap; }
+  .habitat-oneill { color: var(--accent); border-color: var(--accent); }
+  .habitat-open { color: var(--ok); border-color: var(--ok); }
+  .split-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .cli-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--card);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-top: 8px; }
+  .cli-bar code { font: 12px/1.4 ui-monospace, monospace; background: var(--bg); border: 1px solid var(--line);
+    border-radius: 5px; padding: 3px 7px; word-break: break-all; }
+  button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (forced-colors: active) {
+    body, header, .tile, .card-form, .cli-bar, .cli-bar code, .role-badge, .habitat-badge {
+      background: Canvas; color: CanvasText; border-color: CanvasText;
+    }
+    a, a:hover, a:focus-visible { color: LinkText; }
+    button, button:hover, button:focus-visible,
+    nav a, nav a:hover, nav a:focus-visible,
+    .card-form button.danger, .card-form button.danger:hover, .card-form button.danger:focus-visible {
+      background: ButtonFace; color: ButtonText; border: 1px solid ButtonText;
+    }
+    nav a[aria-current], nav a[aria-current]:hover, nav a[aria-current]:focus-visible,
+    .filter-group button[aria-pressed="true"], .filter-group button[aria-pressed="true"]:hover, .filter-group button[aria-pressed="true"]:focus-visible {
+      background: Highlight; color: HighlightText; border-color: Highlight;
+    }
+    button:disabled, button:disabled:hover, button:disabled:focus-visible,
+    .card-form button.danger:disabled, .card-form button.danger:disabled:hover, .card-form button.danger:disabled:focus-visible {
+      background: ButtonFace; color: GrayText; border-color: GrayText; opacity: 1;
+    }
+    input, select, input:focus-visible, select:focus-visible {
+      background: Field; color: FieldText; border-color: FieldText;
+    }
+    input::placeholder { color: GrayText; opacity: 1; }
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 2px solid Highlight; outline-offset: 2px;
+    }
+  }
 </style>
 <header>
   <h1><span>Arcward</span> admin</h1>
@@ -450,19 +562,79 @@ const views = {
   },
   async activity({ q }) {
     let activeAuthor = 'all';
+    let lastData = null;
+    let copyResetTimer = null;
     const ringFilterInput = el('input', {
       type: 'search',
       name: 'activityRing',
-      value: q || '',
-      placeholder: 'Optional ring key (e.g. island-three-banded)',
+      value: '',
+      placeholder: 'Optional exact ring key (e.g. island-three-banded)',
       size: '30',
-      'aria-label': 'Filter activity by ring key',
+      'aria-label': 'Query activity for exact ring key',
+    });
+    const searchInput = el('input', {
+      type: 'search',
+      name: 'activitySearch',
+      value: q || '',
+      placeholder: 'Live filter worlds, generators, habitats, or authors…',
+      size: '34',
+      'aria-label': 'Live filter worlds, generators, habitats, or authors',
     });
     const applyBtn = el('button', { type: 'button' }, 'Apply');
     const statusLine = el('span', { class: 'note', role: 'status', 'aria-live': 'polite' });
+    const searchStatus = el('span', { class: 'note', role: 'status', 'aria-live': 'polite' });
+    const cliCode = el('code', { 'data-activity-cli-cmd': '' }, 'pnpm logs activity --remote');
+    const copyCmdBtn = el('button', { type: 'button', 'data-activity-copy-cmd': '' }, 'Copy pnpm logs activity');
+    const copyStatus = el('span', { class: 'note', role: 'status', 'aria-live': 'polite' });
     const tilesBox = el('div', { class: 'tiles' });
+    const agentSummaryBox = el('div', {});
+    const habitatBox = el('div', {});
+    const generatorBox = el('div', {});
     const worldsBox = el('div', {});
     const feedBox = el('div', {});
+
+    const formatCliCmd = () => {
+      const parts = ['pnpm', 'logs', 'activity', '--remote'];
+      if ($('db').value === 'preview') parts.push('--preview');
+      const ring = ringFilterInput.value.trim();
+      if (ring && /^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(ring)) parts.push('--ring', ring);
+      if (activeAuthor === 'agent' || activeAuthor === 'human') parts.push('--author', activeAuthor);
+      return parts.join(' ');
+    };
+    const updateCliCmd = () => {
+      cliCode.textContent = formatCliCmd();
+    };
+    const copyTextFallback = async (text) => {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      try {
+        ta.select();
+        document.execCommand('copy');
+      } finally {
+        ta.remove();
+      }
+    };
+    copyCmdBtn.onclick = async () => {
+      const cmd = formatCliCmd();
+      try {
+        await copyTextFallback(cmd);
+        copyStatus.className = 'note ok';
+        copyStatus.textContent = 'Copied: ' + cmd;
+      } catch {
+        copyStatus.className = 'note bad';
+        copyStatus.textContent = 'Copy failed — select command text manually.';
+      }
+      if (copyResetTimer) clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => { copyStatus.textContent = ''; }, 3500);
+    };
 
     const authorButtons = [
       ['all', 'All'],
@@ -477,6 +649,7 @@ const views = {
           for (const b of authorButtons) {
             b.setAttribute('aria-pressed', b.dataset.author === activeAuthor ? 'true' : 'false');
           }
+          updateCliCmd();
           loadActivity().catch(show);
         },
       }, label);
@@ -488,32 +661,36 @@ const views = {
     const roleBadge = (r) => el('span', {
       class: r.authorType === 'agent' ? 'role-badge role-agent' : 'role-badge role-human',
     }, r.authorType === 'agent' ? 'AI Agent' : 'Human');
+    const habitatBadge = (r) => el('span', {
+      class: r.habitatType === 'open' ? 'habitat-badge habitat-open' : 'habitat-badge habitat-oneill',
+    }, r.habitatLabel || 'Open Ring');
     const activityVisitLink = (r) => {
       const k = String(r.ringKey || '');
       if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)) return '';
-      const href = '/?r=' + encodeURIComponent(k) + '&flags=shared-edits';
+      const href = (typeof r.visitUrl === 'string' && r.visitUrl.startsWith('/w/'))
+        ? r.visitUrl
+        : '/w/' + encodeURIComponent(k) + '?flags=shared-edits';
       return el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, 'Visit World');
     };
 
-    const loadActivity = async () => {
-      const ring = ringFilterInput.value.trim();
-      const params = { author: activeAuthor, limit: 50 };
-      if (ring) params.ring = ring;
-      statusLine.textContent = 'Loading live activity…';
-      const data = await api('/activity', params);
-      const s = data.summary || {};
-      tilesBox.replaceChildren(
-        tile(s.totalOps ?? 0, 'total ops'),
-        tile(s.humanOps ?? 0, 'human ops', 'ok'),
-        tile(s.agentOps ?? 0, 'AI agent ops'),
-        tile(s.distinctHumans ?? 0, 'distinct humans'),
-        tile(s.distinctAgents ?? 0, 'distinct AI agents'),
-        tile(s.activeWorldsCount ?? 0, 'active worlds'),
-        tile(s.sharedEditsCount ?? 0, 'shared edits'),
-        tile(s.worldOpsCount ?? 0, 'world ops'),
-      );
-      worldsBox.replaceChildren(table(data.activeWorlds || [], [
+    const renderFilteredLists = () => {
+      if (!lastData) return;
+      const term = searchInput.value.trim().toLowerCase();
+      const allWorlds = lastData.activeWorlds || [];
+      const allEntries = lastData.entries || [];
+      const worlds = term
+        ? allWorlds.filter((w) => [w.ringKey || '', w.generator || '', w.habitatLabel || '', w.habitatType || ''].join(' ').toLowerCase().includes(term))
+        : allWorlds;
+      const entries = term
+        ? allEntries.filter((e) => [e.ringKey || '', e.authorId || '', e.authorType || '', e.summary || '', e.source || ''].join(' ').toLowerCase().includes(term))
+        : allEntries;
+      searchStatus.textContent = term
+        ? 'Filtered: ' + worlds.length + '/' + allWorlds.length + ' worlds, ' + entries.length + '/' + allEntries.length + ' entries.'
+        : '';
+      worldsBox.replaceChildren(table(worlds, [
         ['ringKey', 'World'],
+        ['generator', 'Generator'],
+        [habitatBadge, 'Habitat'],
         ['totalOps', 'Total ops', 'num'],
         ['humanOps', 'Human ops', 'num'],
         ['agentOps', 'AI agent ops', 'num'],
@@ -522,7 +699,7 @@ const views = {
         ['lastActivityMs', 'Last activity', 'time'],
         [activityVisitLink, 'Launch'],
       ]));
-      feedBox.replaceChildren(table(data.entries || [], [
+      feedBox.replaceChildren(table(entries, [
         ['createdAt', 'Time', 'time'],
         [roleBadge, 'Actor'],
         ['ringKey', 'World'],
@@ -531,27 +708,119 @@ const views = {
         ['authorId', 'Author'],
         [activityVisitLink, 'Launch'],
       ]));
+    };
+
+    const loadActivity = async () => {
+      const ring = ringFilterInput.value.trim();
+      const params = { author: activeAuthor, limit: 50 };
+      if (ring) params.ring = ring;
+      updateCliCmd();
+      statusLine.textContent = 'Loading live activity…';
+      const data = await api('/activity', params);
+      lastData = data;
+      const s = data.summary || {};
+      const ag = data.agentSummary || { totalAgentOps: 0, distinctAgents: 0, agentSharePct: 0, agentActiveWorlds: 0, providers: [], topAgents: [] };
+      tilesBox.replaceChildren(
+        tile(s.totalOps ?? 0, 'total ops'),
+        tile(s.humanOps ?? 0, 'human ops', 'ok'),
+        tile(s.agentOps ?? 0, 'AI agent ops'),
+        tile(String(ag.agentSharePct ?? 0) + '%', 'AI agent share'),
+        tile(s.distinctHumans ?? 0, 'distinct humans'),
+        tile(s.distinctAgents ?? 0, 'distinct AI agents'),
+        tile(s.activeWorldsCount ?? 0, 'active worlds'),
+        tile(s.sharedEditsCount ?? 0, 'shared edits'),
+        tile(s.worldOpsCount ?? 0, 'world ops'),
+      );
+      agentSummaryBox.replaceChildren(
+        el('p', { class: 'note' },
+          fmtNum(ag.distinctAgents ?? 0) + ' distinct AI / MCP Explorer agent(s) active across ' +
+          fmtNum(ag.agentActiveWorlds ?? 0) + ' world(s) (' + String(ag.agentSharePct ?? 0) + '% of ops).'),
+        el('div', { class: 'split-grid' },
+          el('div', {},
+            el('h2', {}, 'Agent & MCP Providers'),
+            table(ag.providers || [], [
+              ['provider', 'Provider'],
+              ['distinctAgents', 'Agents', 'num'],
+              ['totalOps', 'Total ops', 'num'],
+              ['sharedEdits', 'Shared edits', 'num'],
+              ['worldOps', 'World ops', 'num'],
+              ['lastActivityMs', 'Last activity', 'time'],
+            ]),
+          ),
+          el('div', {},
+            el('h2', {}, 'Top Active AI & MCP Agents'),
+            table(ag.topAgents || [], [
+              ['authorId', 'Agent ID'],
+              ['provider', 'Provider'],
+              ['worldsCount', 'Worlds', 'num'],
+              ['totalOps', 'Total ops', 'num'],
+              ['lastActivityMs', 'Last activity', 'time'],
+            ]),
+          ),
+        ),
+      );
+      habitatBox.replaceChildren(table(data.habitatBreakdown || [], [
+        [habitatBadge, 'Habitat'],
+        ['worldsCount', 'Worlds', 'num'],
+        ['totalOps', 'Total ops', 'num'],
+        ['humanOps', 'Humans', 'num'],
+        ['agentOps', 'AI Agents', 'num'],
+        ['lastActivityMs', 'Last activity', 'time'],
+      ]));
+      generatorBox.replaceChildren(table(data.generatorBreakdown || [], [
+        ['generator', 'Generator'],
+        ['worldsCount', 'Worlds', 'num'],
+        ['totalOps', 'Total ops', 'num'],
+        ['humanOps', 'Humans', 'num'],
+        ['agentOps', 'AI Agents', 'num'],
+        ['lastActivityMs', 'Last activity', 'time'],
+      ]));
+      renderFilteredLists();
       const scopeText = data.ringKey ? 'ring ' + data.ringKey : 'all shared worlds';
       statusLine.textContent = 'Showing ' + (data.entries?.length ?? 0) + ' entries for ' + scopeText + ' (' + activeAuthor + ').';
     };
 
     applyBtn.onclick = () => loadActivity().catch(show);
+    ringFilterInput.oninput = updateCliCmd;
     ringFilterInput.onkeydown = (ev) => {
       if (ev.key === 'Enter') { ev.preventDefault(); loadActivity().catch(show); }
     };
+    searchInput.oninput = renderFilteredLists;
+    updateCliCmd();
     await loadActivity();
 
     const filterBar = el('div', { class: 'card-form' },
       el('div', { class: 'filter-group', role: 'group', 'aria-label': 'Filter by actor type' }, ...authorButtons),
-      el('label', {}, 'Ring key (optional)', ringFilterInput),
+      el('label', {}, 'Exact ring key (server query)', ringFilterInput),
       applyBtn,
+      el('label', {}, 'Live world-slug / generator / author search', searchInput),
+      searchStatus,
       statusLine,
+    );
+    const cliBar = el('div', { class: 'cli-bar' },
+      el('span', { class: 'note' }, 'CLI:'),
+      cliCode,
+      copyCmdBtn,
+      copyStatus,
     );
 
     return [
       tilesBox,
       el('h2', {}, 'Filter Live Multiplayer & AI-Agent Activity'),
       filterBar,
+      cliBar,
+      el('h2', {}, 'Agent & MCP Explorer Activity Summary'),
+      agentSummaryBox,
+      el('div', { class: 'split-grid' },
+        el('div', {},
+          el('h2', {}, 'Habitat Breakdown'),
+          habitatBox,
+        ),
+        el('div', {},
+          el('h2', {}, 'World Generator Breakdown'),
+          generatorBox,
+        ),
+      ),
       el('h2', {}, 'Active Shared Worlds'),
       worldsBox,
       el('h2', {}, 'Recent Shared Activity Feed'),

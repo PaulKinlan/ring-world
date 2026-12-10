@@ -1,5 +1,5 @@
 import type { RingSpec } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
 import { attachSharedEdits } from './boot.ts';
 import { SHARED_EDITS_OP_EVENT } from './types.ts';
@@ -75,11 +75,13 @@ describe('shared-edits HUD (browser)', () => {
       return new Response(JSON.stringify({ snapshot: null, ops: [], nextSeq: 0 }), { status: 200 });
     }) as unknown as typeof fetch;
 
+    const copyText = vi.fn().mockResolvedValue(undefined);
     const ctrl = attachSharedEdits(makeFakeApp(), {
       pathname: '/w/amber-arch',
       origin: 'https://arcward.app',
       fetchFn,
       pollIntervalMs: 0,
+      copyText,
     });
 
     const root = document.querySelector<HTMLElement>('[data-panel="shared-edits"]');
@@ -99,16 +101,37 @@ describe('shared-edits HUD (browser)', () => {
 
     const oneillPill = document.createElement('div');
     oneillPill.className = 'aw-oneill-pill';
+    oneillPill.style.position = 'fixed';
+    oneillPill.style.top = '64px';
+    oneillPill.style.left = '50%';
+    oneillPill.style.transform = 'translateX(-50%)';
+    oneillPill.style.width = '360px';
+    oneillPill.style.height = '36px';
     document.body.appendChild(oneillPill);
     expect(getComputedStyle(root as HTMLElement).top).toBe('108px');
-    oneillPill.hidden = true;
-    expect(getComputedStyle(root as HTMLElement).top).toBe('60px');
-    oneillPill.remove();
+    expect((root as HTMLElement).getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      oneillPill.getBoundingClientRect().bottom,
+    );
 
     const firstLight = document.createElement('div');
     firstLight.className = 'aw-first-light';
+    firstLight.style.position = 'fixed';
+    firstLight.style.top = '108px';
+    firstLight.style.left = '50%';
+    firstLight.style.transform = 'translateX(-50%)';
+    firstLight.style.width = '360px';
+    firstLight.style.height = '38px';
     document.body.appendChild(firstLight);
+    // Double top-center yield (#3088): both `.aw-oneill-pill` AND `.aw-first-light` visible -> `top: 152px`, 0 px overlap.
+    expect(getComputedStyle(root as HTMLElement).top).toBe('152px');
+    expect((root as HTMLElement).getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      firstLight.getBoundingClientRect().bottom,
+    );
+
+    oneillPill.hidden = true;
     expect(getComputedStyle(root as HTMLElement).top).toBe('108px');
+    oneillPill.remove();
+
     firstLight.hidden = true;
     expect(getComputedStyle(root as HTMLElement).top).toBe('60px');
     firstLight.remove();
@@ -210,6 +233,95 @@ describe('shared-edits HUD (browser)', () => {
       const st = getComputedStyle(filterHuman);
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     }
+
+    // v3 Category filter chips (`All | Pins | Notes | Routes`), searchbox + empty/clear & 1-click Copy Summary
+    filterAll?.click();
+    ctrl.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'route-ridge-path',
+      authorId: 'explorer-paul',
+      authorKind: 'human',
+      payload: { pos: { ts0: 0, s: 160, u: 12, h: 8 }, radiusM: 1.5, strength: 1 },
+    });
+
+    const catPins = drawer?.querySelector<HTMLButtonElement>('button[data-category="pins"]');
+    const catNotes = drawer?.querySelector<HTMLButtonElement>('button[data-category="notes"]');
+    const catRoutes = drawer?.querySelector<HTMLButtonElement>('button[data-category="routes"]');
+    const catAll = drawer?.querySelector<HTMLButtonElement>('button[data-category="all"]');
+    const searchInput = drawer?.querySelector<HTMLInputElement>('input.aw-se-search');
+    const searchClear = drawer?.querySelector<HTMLButtonElement>(
+      'button[data-action="clear-search"]',
+    );
+    const emptyMsg = drawer?.querySelector<HTMLElement>('[data-se-empty="true"]');
+    expect(searchInput?.getAttribute('role')).toBe('searchbox');
+    expect(emptyMsg?.hidden).toBe(true);
+    expect(searchClear?.hidden).toBe(true);
+
+    catPins?.click();
+    expect(ctrl.getCategoryFilter()).toBe('pins');
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(1);
+    catNotes?.click();
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(1);
+    catRoutes?.click();
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(1);
+    catAll?.click();
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(3);
+
+    if (searchInput) {
+      const sSt = getComputedStyle(searchInput);
+      expect(contrastRatio(sSt.color, sSt.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      searchInput.value = 'cairn';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(searchClear?.hidden).toBe(false);
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(1);
+
+    if (searchInput) {
+      searchInput.value = 'zzz-missing';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(emptyMsg?.hidden).toBe(false);
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(0);
+
+    searchClear?.click();
+    expect(searchInput?.value).toBe('');
+    expect(emptyMsg?.hidden).toBe(true);
+    expect(drawer?.querySelectorAll('.aw-se-feed-item').length).toBe(3);
+
+    const copyBtn = drawer?.querySelector<HTMLButtonElement>('button[data-action="copy-summary"]');
+    const copyStatus = drawer?.querySelector<HTMLElement>('[data-se-copy-status]');
+    expect(copyBtn).not.toBeNull();
+    expect(copyStatus?.getAttribute('aria-live')).toBe('polite');
+    if (copyBtn) {
+      const cSt = getComputedStyle(copyBtn);
+      expect(contrastRatio(cSt.color, cSt.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      copyBtn.click();
+    }
+    await vi.waitFor(() => {
+      expect(copyText).toHaveBeenCalledTimes(1);
+      expect(copyStatus?.textContent).toContain('Copied shared edits summary.');
+    });
+    expect(copyText.mock.calls[0]?.[0]).toContain('1 Pins · 1 Notes · 1 Routes');
+
+    // Forced Colors Mode CSSOM covers (0,2,0) :hover/:focus-visible, ButtonFace/Highlight/GrayText.
+    const seStyle = document.querySelector<HTMLStyleElement>('style[data-aw-shared-edits-style]');
+    expect(seStyle?.sheet).not.toBeNull();
+    const fcRule = Array.from(seStyle?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCss = (fcRule?.cssText ?? '').toLowerCase();
+    expect(fcCss).toContain('.aw-se-pill:hover');
+    expect(fcCss).toContain('.aw-se-btn:hover');
+    expect(fcCss).toContain('.aw-se-copy-btn:hover');
+    expect(fcCss).toContain('.aw-se-filter-btn:hover');
+    expect(fcCss).toContain(':focus-visible');
+    expect(fcCss).toContain('buttonface');
+    expect(fcCss).toContain('buttontext');
+    expect(fcCss).toContain('highlight');
+    expect(fcCss).toContain('graytext');
 
     // Clean teardown removes root & ref-counted <style>
     ctrl.stop();

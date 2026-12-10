@@ -162,6 +162,7 @@ describe('Remote MCP Server native resources/* and prompts/* protocol support', 
       'survey-oneill-cylinder',
       'compare-world-biomes',
       'join-live-expedition',
+      'plan_multi_agent_expedition',
     ]);
 
     // 1. explore-ringworld

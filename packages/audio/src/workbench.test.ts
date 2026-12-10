@@ -12,11 +12,13 @@ const HTML = readFileSync(resolve(ROOT, 'workbench/index.html'), 'utf8');
 const MAIN = readFileSync(resolve(ROOT, 'workbench/main.ts'), 'utf8');
 
 const NON_ENGINE_DIRS = new Set([
+  'alpine-glacier',
   'beacon-chimes',
   'biome-ambience',
   'bus',
   'core',
   'cylinder-resonance',
+  'desert-canyon',
   'habitat-acoustics',
   'storm-audio',
   'traversal-audio',

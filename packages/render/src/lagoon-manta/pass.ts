@@ -120,6 +120,20 @@ export class LagoonMantaPass implements RenderPass {
   readonly #scratch = createLagoonMantaScratch();
   readonly #paramsData = new Float32Array(LM_PARAMS_FLOATS);
   readonly #lightSample = createLightSample();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'lagoon-manta-pass',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -316,6 +330,7 @@ export class LagoonMantaPass implements RenderPass {
       maxInstances,
       this.#heightSampler,
       this.#scratch,
+      this.#scratch.result,
     );
     this.stats.lastCacheHit = packed.cacheHit;
 
@@ -395,24 +410,29 @@ export class LagoonMantaPass implements RenderPass {
       return;
     }
 
-    const pass = ctx.encoder.beginRenderPass({
-      label: 'lagoon-manta-pass',
-      colorAttachments: [
-        {
-          view: ctx.colorView,
-          loadOp: 'load',
-          storeOp: 'store',
-        },
-      ],
-      depthStencilAttachment: {
-        view: ctx.depthView,
-        depthReadOnly: true,
-      },
-    });
-    pass.setPipeline(this.#pipeline);
-    pass.setBindGroup(0, this.#bindGroup);
-    pass.draw(6, packed.visibleCount, 0, 0);
-    pass.end();
+    let pass: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      pass.setPipeline(this.#pipeline);
+      pass.setBindGroup(0, this.#bindGroup);
+      pass.draw(6, packed.visibleCount, 0, 0);
+    } finally {
+      try {
+        pass?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
+    }
     this.stats.lastCoalesced = false;
     this.stats.lastDrawCalls = 1;
   }

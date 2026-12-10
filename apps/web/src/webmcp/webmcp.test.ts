@@ -311,8 +311,8 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(15);
-    expect(registered.size).toBe(15);
+    expect(ctrl.tools.length).toBe(16);
+    expect(registered.size).toBe(16);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -448,10 +448,10 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 15 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 16 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(15);
+    expect(unregistered.length).toBe(16);
     expect(dom.isRemoved).toBe(true);
     expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
@@ -941,6 +941,90 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(brief.suggestedCalls.map((c) => c.tool)).toContain('arcward_plan_route');
     expect(brief.briefMarkdown).toContain('Land Strip 1/3');
     expect(brief.briefMarkdown).toContain('Land Strip 3/3');
+
+    ctrl.stop();
+  });
+
+  it('supports WebMCP v6 arcward_plan_scenic_circuit (16th tool) with Option B land-strip targeting & startNow camera jump', async () => {
+    const baseBanded = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    const { app, simSent } = makeFakeApp('island-three-banded', {
+      specOverride: { ...baseBanded, bands: 3 },
+    });
+    const dom = makeStubDom();
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      now: () => clockMs,
+    });
+
+    expect(ctrl.status().toolCount).toBe(16);
+
+    // 1. Dry-run plan (startNow: false): computes 6 Option B land-strip stops without moving camera
+    const dryRes = await ctrl.invoke('arcward_plan_scenic_circuit', {
+      stops: 6,
+      mode: 'soar',
+      loop: true,
+      startNow: false,
+    });
+    expect(dryRes.isError).toBeUndefined();
+    const dry = dryRes.structuredContent as {
+      habitatClass: string;
+      normalizedBandPairs: number;
+      started: boolean;
+      optionBSafe: boolean;
+      totalDistanceM: number;
+      totalKm: number;
+      waypoints: { stripKind: string; targetAltM: number; label: string }[];
+      shareUrl: string;
+    };
+    expect(dry.habitatClass).toBe('Island Three');
+    expect(dry.normalizedBandPairs).toBe(3);
+    expect(dry.started).toBe(false);
+    expect(dry.optionBSafe).toBe(true);
+    expect(dry.waypoints).toHaveLength(6);
+    expect(dry.totalDistanceM).toBeGreaterThan(0);
+    expect(dry.totalKm).toBeCloseTo(dry.totalDistanceM / 1_000, 1);
+    expect(dry.shareUrl).toContain('ends=caps');
+    for (const wp of dry.waypoints) {
+      expect(wp.stripKind).toBe('land');
+      expect(wp.targetAltM).toBeLessThanOrEqual(baseBanded.radiusM * 0.85 + 0.5);
+      expect(wp.label).toContain('Land Strip');
+    }
+    expect(simSent.length).toBe(0);
+
+    // 2. Live startNow: true switches mode and jumps/orients camera to Stop 1
+    clockMs += 600;
+    const launchRes = await ctrl.invoke('arcward_plan_scenic_circuit', {
+      stops: 4,
+      mode: 'fly',
+      loop: true,
+      startNow: true,
+    });
+    expect(launchRes.isError).toBeUndefined();
+    const launched = launchRes.structuredContent as {
+      started: boolean;
+      waypoints: { pos: unknown }[];
+    };
+    expect(launched.started).toBe(true);
+    expect(simSent.some((m) => m.type === 'setMode' && m.mode === 'fly')).toBe(true);
+    expect(simSent.some((m) => m.type === 'teleport')).toBe(true);
+
+    // 3. Rejects out-of-range stops / invalid mode and respects human Pause / Take Over sovereignty
+    clockMs += 600;
+    expect((await ctrl.invoke('arcward_plan_scenic_circuit', { stops: 2 })).isError).toBe(true);
+    clockMs += 600;
+    expect((await ctrl.invoke('arcward_plan_scenic_circuit', { stops: 7 })).isError).toBe(true);
+    clockMs += 600;
+    expect((await ctrl.invoke('arcward_plan_scenic_circuit', { mode: 'warp' })).isError).toBe(true);
+
+    ctrl.setPaused(true);
+    expect(
+      (await ctrl.invoke('arcward_plan_scenic_circuit', { stops: 4, startNow: true })).isError,
+    ).toBe(true);
 
     ctrl.stop();
   });

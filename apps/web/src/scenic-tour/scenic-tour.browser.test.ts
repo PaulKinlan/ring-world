@@ -147,4 +147,132 @@ describe('scenic-tour Chromium HUD, takeover & teardown (?flags=scenic-tour)', (
     expect(shared.sentSim).toHaveLength(0);
     sharedCtrl.stop();
   });
+
+  it('handles v4 altitude profile toggles, 1-click Copy Link aria-live status, and zero bounding-box overlap against captions, toast, oneill-pill & first-light', async () => {
+    const { app, spec } = makeApp();
+    const copied: string[] = [];
+    const ctrl = attachScenicTour(app, {
+      doc: document,
+      win: window,
+      pathname: '/r/v4-hud-check',
+      baseHref: 'https://arcward.app/r/v4-hud-check?flags=scenic-tour',
+      autoStartLoop: false,
+      ground: FLAT_GROUND,
+      route: buildScenicTourRoute(spec, ORIGIN, { ground: FLAT_GROUND }),
+      copyText: (text) => {
+        copied.push(text);
+      },
+    });
+    active.push(ctrl);
+
+    const root = document.querySelector<HTMLElement>('.aw-st-root[data-panel="scenic-tour"]');
+    const subEl = root?.querySelector<HTMLElement>('.aw-st-sub');
+    const highBtn = root?.querySelector<HTMLButtonElement>(
+      'button[data-alt-profile="high-panorama"]',
+    );
+    const copyBtn = root?.querySelector<HTMLButtonElement>('button[data-action="copy-tour-link"]');
+    const copyStatus = root?.querySelector<HTMLElement>('[data-st-copy-status]');
+    if (!root || !subEl || !highBtn || !copyBtn || !copyStatus) {
+      throw new Error('expected scenic-tour v4 HUD controls');
+    }
+
+    // Altitude profile switch + leg distance/ETA readout.
+    expect(subEl.textContent).toContain('Next ');
+    expect(subEl.textContent).toContain('ETA ');
+    highBtn.click();
+    expect(ctrl.altitudeProfile).toBe('high-panorama');
+    expect(highBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(subEl.textContent).toContain('High Panorama');
+
+    // 1-click Copy Link writes shareable URL & updates polite aria-live status.
+    copyBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain('flags=scenic-tour');
+    expect(copied[0]).toContain('tourAlt=high-panorama');
+    expect(copyStatus.textContent).toContain('Copied Scenic Tour link');
+
+    // Bounding-box zero-overlap audit against top-center pills, captions (1- & 2-pill), and #3053 toast heights.
+    const fixtureStyle = document.createElement('style');
+    fixtureStyle.textContent = `
+      .test-top-pill { position: fixed; left: 50%; transform: translateX(-50%); top: 64px; width: 320px; height: 36px; }
+      .aw-p-audio-captions { position: fixed; left: 50%; transform: translateX(-50%); bottom: 18px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+      .aw-cap-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+      .aw-cap-pill { height: 28px; padding: 0 10px; line-height: 28px; }
+      .aw-cap-toggle { height: 26px; }
+      .aw-toast.aw-show { position: fixed; left: 50%; transform: translateX(-50%); bottom: 64px; height: 32px; width: 260px; }
+      body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .aw-toast.aw-show { bottom: 116px; }
+      body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])) .aw-toast.aw-show { bottom: 152px; }
+    `;
+    document.head.appendChild(fixtureStyle);
+
+    const uiWrap = document.createElement('div');
+    uiWrap.className = 'aw-ui';
+
+    const oneillPill = document.createElement('div');
+    oneillPill.className = 'aw-oneill-pill test-top-pill';
+    const firstLight = document.createElement('div');
+    firstLight.className = 'aw-first-light test-top-pill';
+
+    const capBox = document.createElement('div');
+    capBox.className = 'aw-p-audio-captions';
+    const capList = document.createElement('ul');
+    capList.className = 'aw-cap-list';
+    const pill1 = document.createElement('li');
+    pill1.className = 'aw-cap-pill';
+    pill1.textContent = 'Wind gusting across valley';
+    const pill2 = document.createElement('li');
+    pill2.className = 'aw-cap-pill';
+    pill2.textContent = 'Surf breaking below';
+    pill2.hidden = true;
+    const capToggle = document.createElement('button');
+    capToggle.className = 'aw-cap-toggle';
+    capToggle.textContent = 'Captions';
+    capList.append(pill1, pill2);
+    capBox.append(capList, capToggle);
+
+    const toast = document.createElement('div');
+    toast.className = 'aw-toast aw-show';
+    toast.textContent = 'Fly mode active';
+
+    uiWrap.append(oneillPill, firstLight, capBox, toast);
+    document.body.appendChild(uiWrap);
+
+    try {
+      // 1 visible caption pill + toast (#3053 lifts toast to 116px -> scenic-tour yields to 168px).
+      expect(getComputedStyle(root).bottom).toBe('168px');
+      let stRect = root.getBoundingClientRect();
+      let toastRect = toast.getBoundingClientRect();
+      let capRect = capBox.getBoundingClientRect();
+      const topRect = oneillPill.getBoundingClientRect();
+      expect(stRect.bottom).toBeLessThanOrEqual(toastRect.top + 1);
+      expect(stRect.bottom).toBeLessThanOrEqual(capRect.top + 1);
+      expect(stRect.top).toBeGreaterThanOrEqual(topRect.bottom);
+
+      // 2 visible caption pills + toast (#3053 lifts toast to 152px -> scenic-tour yields to 204px).
+      pill2.hidden = false;
+      expect(getComputedStyle(root).bottom).toBe('204px');
+      stRect = root.getBoundingClientRect();
+      toastRect = toast.getBoundingClientRect();
+      capRect = capBox.getBoundingClientRect();
+      expect(stRect.bottom).toBeLessThanOrEqual(toastRect.top + 1);
+      expect(stRect.bottom).toBeLessThanOrEqual(capRect.top + 1);
+      expect(stRect.top).toBeGreaterThanOrEqual(topRect.bottom);
+
+      // Toast hides -> 2 visible caption pills only -> yields to 156px with 0 overlap.
+      toast.classList.remove('aw-show');
+      expect(getComputedStyle(root).bottom).toBe('156px');
+      stRect = root.getBoundingClientRect();
+      capRect = capBox.getBoundingClientRect();
+      expect(stRect.bottom).toBeLessThanOrEqual(capRect.top + 1);
+    } finally {
+      uiWrap.remove();
+      fixtureStyle.remove();
+    }
+
+    // Restores back to default 68px cleanly.
+    expect(getComputedStyle(root).bottom).toBe('68px');
+    ctrl.stop();
+  });
 });

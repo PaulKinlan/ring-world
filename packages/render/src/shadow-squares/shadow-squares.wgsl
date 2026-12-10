@@ -36,17 +36,186 @@ struct VOut {
 
 const SS_INV_TWO_PI: f32 = 0.15915494309;
 const SS_TWO_PI: f32 = 6.28318530718;
+const SS_SEG_N: i32 = 16;
+const SS_STEP_ANG: f32 = 0.39269908169872414;
+const SS_OCT_STEP: f32 = 0.7853981633974483;
+const SS_INV_COS_PI16: f32 = 1.0195911583;
+const SS_INV_COS_PI8: f32 = 1.0823922003;
+
+// Projects a world-direction segment into NDC while clipping safely against w = 1e-4
+// so oblique/overhead geometry never wraps behind the camera into full-screen bounds.
+fn ssExpandSeg(
+  a: vec3<f32>,
+  b: vec3<f32>,
+  mn: ptr<function, vec2<f32>>,
+  mx: ptr<function, vec2<f32>>,
+  anyFront: ptr<function, bool>,
+) {
+  let ca = frame.viewProj * vec4<f32>(a, 0.0);
+  let cb = frame.viewProj * vec4<f32>(b, 0.0);
+  let aIn = ca.w > 1e-4;
+  let bIn = cb.w > 1e-4;
+  if (aIn) {
+    *anyFront = true;
+    let na = ca.xy / ca.w;
+    *mn = min(*mn, na);
+    *mx = max(*mx, na);
+  }
+  if (bIn) {
+    *anyFront = true;
+    let nb = cb.xy / cb.w;
+    *mn = min(*mn, nb);
+    *mx = max(*mx, nb);
+  }
+  if (aIn != bIn) {
+    let t = (1e-4 - ca.w) / (cb.w - ca.w);
+    let cc = mix(ca, cb, t);
+    *anyFront = true;
+    let nc = cc.xy / 1e-4;
+    *mn = min(*mn, nc);
+    *mx = max(*mx, nc);
+  }
+}
+
+fn ssInvRayDir(ndc: vec2<f32>) -> vec3<f32> {
+  let p = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+  let validW = abs(p.w) > 1e-6;
+  return select(vec3<f32>(0.0, 0.0, 1.0), p.xyz / select(1.0, p.w, validW), validW);
+}
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
-  let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
-  let ndc = p * 2.0 - 1.0;
+  var mn = vec2<f32>(1e9, 1e9);
+  var mx = vec2<f32>(-1e9, -1e9);
+  var anyFront = false;
+  var fullScreen = false;
+
+  let count = ss.plate0.x;
+  let pOverR = ss.plate0.y;
+  let zp = ss.plate1.y;
+  let rc = ss.ring0.x;
+  let u0OverR = ss.ring0.w;
+  let pixAng = max(ss.view0.x, 1e-5);
+
+  // Conservative screen-space union of plates/wires (circumscribed 16-gon prism),
+  // corona cone (circumscribed 8-gon), and twilight band (4x4 affine dir.z interval grid).
+  // Emits a 2-triangle quad covering only affected tiles, or collapses offscreen when empty.
+  if (count > 0.0 && pOverR > 0.0) {
+    let zpM = zp + max(pixAng * (rc + pOverR) * 1.15, 1e-5) * 1.5 + 2e-3;
+    if (rc <= pOverR * 1.05 || zpM >= 0.45) {
+      fullScreen = true;
+    } else {
+      let rOut = pOverR * SS_INV_COS_PI16;
+      let yBot = -u0OverR - zpM;
+      let yTop = -u0OverR + zpM;
+      var prevBot = vec3<f32>(rOut, yBot, rc);
+      var prevTop = vec3<f32>(rOut, yTop, rc);
+      ssExpandSeg(prevBot, prevTop, &mn, &mx, &anyFront);
+      for (var i: i32 = 1; i <= SS_SEG_N; i++) {
+        let ang = f32(i) * SS_STEP_ANG;
+        let px = rOut * cos(ang);
+        let pz = rc + rOut * sin(ang);
+        let curBot = vec3<f32>(px, yBot, pz);
+        let curTop = vec3<f32>(px, yTop, pz);
+        ssExpandSeg(prevBot, curBot, &mn, &mx, &anyFront);
+        ssExpandSeg(prevTop, curTop, &mn, &mx, &anyFront);
+        ssExpandSeg(curBot, curTop, &mn, &mx, &anyFront);
+        prevBot = curBot;
+        prevTop = curTop;
+      }
+    }
+  }
+
+  let eclipseAct = max(ss.eclipse0.x, ss.eclipse0.y);
+  if (!fullScreen && eclipseAct > 0.005) {
+    let cosCone = clamp(ss.star1.w, -1.0, 1.0);
+    if (cosCone <= 0.25) {
+      fullScreen = true;
+    } else {
+      let sinCone = sqrt(max(1.0 - cosCone * cosCone, 0.0));
+      let tanOct = (sinCone / max(cosCone, 1e-4)) * SS_INV_COS_PI8 * 1.04;
+      let starDir = ss.star0.xyz;
+      let projS = vec3<f32>(1.0, 0.0, 0.0) - starDir * starDir.x;
+      let projSLenSq = dot(projS, projS);
+      let b1 = select(vec3<f32>(0.0, 1.0, 0.0), projS * inverseSqrt(projSLenSq), projSLenSq > 1e-8);
+      let b2 = cross(starDir, b1);
+      var prevC = starDir + b1 * tanOct;
+      ssExpandSeg(starDir, prevC, &mn, &mx, &anyFront);
+      for (var i: i32 = 1; i <= 8; i++) {
+        let a = f32(i) * SS_OCT_STEP;
+        let curC = starDir + (b1 * cos(a) + b2 * sin(a)) * tanOct;
+        ssExpandSeg(prevC, curC, &mn, &mx, &anyFront);
+        prevC = curC;
+      }
+    }
+  }
+
+  let twiStr = clamp(ss.eclipse0.y * 0.85 + ss.eclipse0.z * 0.35, 0.0, 1.0) * ss.style0.z * ss.view0.y;
+  if (!fullScreen && twiStr > 0.002) {
+    let rc0 = ssInvRayDir(vec2<f32>(0.0, 0.0));
+    let rx0 = ssInvRayDir(vec2<f32>(1.0, 0.0)) - rc0;
+    let ry0 = ssInvRayDir(vec2<f32>(0.0, 1.0)) - rc0;
+    let aa = dot(rx0, rx0);
+    let ab = dot(rx0, ry0);
+    let bb = dot(ry0, ry0);
+    let ac = dot(rx0, rc0);
+    let bc = dot(ry0, rc0);
+    let det = max(aa * bb - ab * ab, 1e-12);
+    let xMinG = (-bb * ac + ab * bc) / det;
+    let yMinG = (ab * ac - aa * bc) / det;
+
+    for (var gy: i32 = 0; gy < 4; gy++) {
+      let y0 = -1.0 + f32(gy) * 0.5;
+      let y1 = y0 + 0.5;
+      for (var gx: i32 = 0; gx < 4; gx++) {
+        let x0 = -1.0 + f32(gx) * 0.5;
+        let x1 = x0 + 0.5;
+        let p00 = rc0 + rx0 * x0 + ry0 * y0;
+        let p10 = rc0 + rx0 * x1 + ry0 * y0;
+        let p01 = rc0 + rx0 * x0 + ry0 * y1;
+        let p11 = rc0 + rx0 * x1 + ry0 * y1;
+        let maxLen = sqrt(max(max(dot(p00, p00), dot(p10, p10)), max(dot(p01, p01), dot(p11, p11))));
+        let xc = clamp(xMinG, x0, x1);
+        let yc = clamp(yMinG, y0, y1);
+        let pc = rc0 + rx0 * xc + ry0 * yc;
+        let minLen = max(sqrt(min(min(min(dot(p00, p00), dot(p10, p10)), min(dot(p01, p01), dot(p11, p11))), dot(pc, pc))), 1e-6);
+        let zLo = min(min(p00.z, p10.z), min(p01.z, p11.z));
+        let zHi = max(max(p00.z, p10.z), max(p01.z, p11.z));
+        let cellMinZ = select(zLo / maxLen, zLo / minLen, zLo < 0.0);
+        let cellMaxZ = select(zHi / minLen, zHi / maxLen, zHi < 0.0);
+        if (cellMaxZ >= -0.05 && cellMinZ <= 0.42) {
+          anyFront = true;
+          mn = min(mn, vec2<f32>(x0, y0));
+          mx = max(mx, vec2<f32>(x1, y1));
+        }
+      }
+    }
+  }
+
+  var out: VOut;
+  if (fullScreen) {
+    mn = vec2<f32>(-1.0, -1.0);
+    mx = vec2<f32>(1.0, 1.0);
+    anyFront = true;
+  } else {
+    mn = clamp(mn - vec2<f32>(0.015), vec2<f32>(-1.0), vec2<f32>(1.0));
+    mx = clamp(mx + vec2<f32>(0.015), vec2<f32>(-1.0), vec2<f32>(1.0));
+  }
+
+  if (!anyFront || mn.x >= mx.x || mn.y >= mx.y) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.ray = vec3<f32>(0.0, 0.0, 1.0);
+    return out;
+  }
+
+  let u = f32(vid == 1u || vid == 4u || vid == 5u);
+  let v = f32(vid == 2u || vid == 3u || vid == 5u);
+  let ndc = mix(mn, mx, vec2<f32>(u, v));
   // Reconstruct camera-relative world ray on infinite reversed-Z near plane (matches SkyPass).
   let nearP = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   let validW = abs(nearP.w) > 1e-6;
   let safeW = select(1.0, nearP.w, validW);
-  var out: VOut;
-  // Place fullscreen triangle at z = 0.0 (reversed-Z sky plane) so depthCompare: 'equal' skips all geometry.
+  // Place quad at z = 0.0 (reversed-Z sky plane) so depthCompare: 'greater-equal' skips foreground geometry.
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
   out.ray = select(vec3<f32>(0.0, 0.0, 1.0), nearP.xyz / safeW, validW);
   return out;
@@ -125,57 +294,62 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let invA = 1.0 / a;
       let sd = sqrt(dp);
 
-      // Ringworld arch occlusion distance so low horizon arch hides plates behind it,
-      // while high overhead arch sits cleanly behind the inner shadow-square ring.
-      var tArch: f32 = 1e6;
-      let archDisc = b * b + a * cCyl;
-      if (archDisc >= 0.0) {
-        let tCand = (b + sqrt(archDisc)) * invA;
-        if (tCand > 0.0 && abs(u0OverR + tCand * dir.y) <= halfWOverR) {
-          tArch = tCand;
-        }
-      }
+      // Lazy arch occlusion: only evaluate sqrt(archDisc) when near/far rays actually intersect the plate strip.
+      var tArchResolved: f32 = -1.0;
 
       // Near side of inner shadow-square ring (between camera and star/arch).
       let tNear = (b - sd) * invA;
-      if (tNear > 0.0 && tNear < tArch) {
+      if (tNear > 0.0) {
         let ppY = u0OverR + tNear * dir.y;
         let uAA = max(pixAng * tNear * 1.15, 1e-5);
         if (abs(ppY) < zp + uAA * 1.5) {
-          let ppx = tNear * dir.x;
-          let ppz = tNear * dir.z - rc;
-          let th = ssSafeAtan2(ppx, -ppz);
-          let sPlate = fract(camSNorm + th * SS_INV_TWO_PI);
-          let fSlot = fract(slotPhase0 - count * sPlate + 0.5) - 0.5;
-          let deltaAng = abs(fSlot) * slotAngle;
-          let angAA = max(pixAng * (tNear / max(pOverR, 0.05)) * 1.15, 1e-4);
+          var tArch: f32 = 1e6;
+          let archDisc = b * b + a * cCyl;
+          if (archDisc >= 0.0) {
+            let tCand = (b + sqrt(archDisc)) * invA;
+            if (tCand > 0.0 && abs(u0OverR + tCand * dir.y) <= halfWOverR) {
+              tArch = tCand;
+            }
+          }
+          tArchResolved = tArch;
+          if (tNear < tArch) {
+            let ppx = tNear * dir.x;
+            let ppz = tNear * dir.z - rc;
+            let th = ssSafeAtan2(ppx, -ppz);
+            let sPlate = fract(camSNorm + th * SS_INV_TWO_PI);
+            let fSlot = fract(slotPhase0 - count * sPlate + 0.5) - 0.5;
+            let deltaAng = abs(fSlot) * slotAngle;
+            let angAA = max(pixAng * (tNear / max(pOverR, 0.05)) * 1.15, 1e-4);
 
-          let covAng = 1.0 - smoothstep(halfLen - angAA, halfLen + angAA, deltaAng);
-          let covU = 1.0 - smoothstep(zp - uAA, zp + uAA, abs(ppY));
-          nearPlateCov = covAng * covU;
+            let covAng = 1.0 - smoothstep(halfLen - angAA, halfLen + angAA, deltaAng);
+            let covU = 1.0 - smoothstep(zp - uAA, zp + uAA, abs(ppY));
+            nearPlateCov = covAng * covU;
 
-          // Sun-backlit metallic rim bevel along plate edges + subtle scrith structural ribs.
-          let angRim = smoothstep(max(halfLen - angAA * 1.8, halfLen * 0.85), halfLen, deltaAng) * covAng;
-          let uRim = smoothstep(max(zp - uAA * 1.5, zp * 0.78), zp, abs(ppY)) * covU;
-          nearEdgeRim = clamp(max(angRim * covU, uRim * covAng), 0.0, 1.0);
-          let uFrac = abs(ppY) / max(zp, 1e-4);
-          let ribWave = 0.5 + 0.5 * cos((deltaAng / max(halfLen, 1e-4)) * 18.849556);
-          nearRibShade = 0.88 + 0.12 * ribWave * (1.0 - 0.4 * uFrac);
+            if (nearPlateCov > 1e-4) {
+              // Sun-backlit metallic rim bevel along plate edges + subtle scrith structural ribs.
+              let angRim = smoothstep(max(halfLen - angAA * 1.8, halfLen * 0.85), halfLen, deltaAng) * covAng;
+              let uRim = smoothstep(max(zp - uAA * 1.5, zp * 0.78), zp, abs(ppY)) * covU;
+              nearEdgeRim = clamp(max(angRim * covU, uRim * covAng), 0.0, 1.0);
+              let uFrac = abs(ppY) / max(zp, 1e-4);
+              let ribWave = 0.5 + 0.5 * cos((deltaAng / max(halfLen, 1e-4)) * 18.849556);
+              nearRibShade = 0.88 + 0.12 * ribWave * (1.0 - 0.4 * uFrac);
+            }
 
-          // Razor-sharp glinting shadow-square wire tether filaments across gaps between squares.
-          let gapMask = 1.0 - nearPlateCov;
-          if (gapMask > 0.01 && wireGain > 0.002) {
-            let wireW = max(pixAng * tNear * 0.9, zp * 0.022);
-            let dCenter = abs(ppY);
-            let dOuter = abs(abs(ppY) - zp * 0.8);
-            let centerW = 1.0 - smoothstep(wireW * 0.35, wireW * 1.6, dCenter);
-            let outerW = (1.0 - smoothstep(wireW * 0.35, wireW * 1.6, dOuter)) * 0.78;
-            wireCov = gapMask * max(centerW, outerW);
-            if (wireCov > 0.005) {
-              let cosSunRay = clamp(dot(dir, starDir), -1.0, 1.0);
-              let sunSpec = smoothstep(0.15, 0.995, cosSunRay);
-              let sheen = 0.55 + 0.45 * sin(sPlate * count * SS_TWO_PI * 2.0 - animTime);
-              wireGlint = (0.28 + 0.95 * sunSpec * sunSpec) * sheen;
+            // Razor-sharp glinting shadow-square wire tether filaments across gaps between squares.
+            let gapMask = 1.0 - nearPlateCov;
+            if (gapMask > 0.01 && wireGain > 0.002) {
+              let wireW = max(pixAng * tNear * 0.9, zp * 0.022);
+              let dCenter = abs(ppY);
+              let dOuter = abs(abs(ppY) - zp * 0.8);
+              let centerW = 1.0 - smoothstep(wireW * 0.35, wireW * 1.6, dCenter);
+              let outerW = (1.0 - smoothstep(wireW * 0.35, wireW * 1.6, dOuter)) * 0.78;
+              wireCov = gapMask * max(centerW, outerW);
+              if (wireCov > 0.005) {
+                let cosSunRay = clamp(dot(dir, starDir), -1.0, 1.0);
+                let sunSpec = smoothstep(0.15, 0.995, cosSunRay);
+                let sheen = 0.55 + 0.45 * sin(sPlate * count * SS_TWO_PI * 2.0 - animTime);
+                wireGlint = (0.28 + 0.95 * sunSpec * sunSpec) * sheen;
+              }
             }
           }
         }
@@ -183,22 +357,37 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
       // Far side of inner shadow-square ring (visible across the distant sky vault).
       let tFar = (b + sd) * invA;
-      if (tFar > 0.0 && tFar < tArch && nearPlateCov < 0.98) {
+      if (tFar > 0.0 && nearPlateCov < 0.98) {
         let ppY = u0OverR + tFar * dir.y;
         let uAA = max(pixAng * tFar * 1.15, 1e-5);
         if (abs(ppY) < zp + uAA) {
-          let ppx = tFar * dir.x;
-          let ppz = tFar * dir.z - rc;
-          let th = ssSafeAtan2(ppx, -ppz);
-          let sPlate = fract(camSNorm + th * SS_INV_TWO_PI);
-          let fSlot = fract(slotPhase0 - count * sPlate + 0.5) - 0.5;
-          let deltaAng = abs(fSlot) * slotAngle;
-          let angAA = max(pixAng * (tFar / max(pOverR, 0.05)) * 1.15, 1e-4);
-          let covAng = 1.0 - smoothstep(halfLen - angAA, halfLen + angAA, deltaAng);
-          let covU = 1.0 - smoothstep(zp - uAA, zp + uAA, abs(ppY));
-          farPlateCov = covAng * covU * (1.0 - nearPlateCov);
-          let uRim = smoothstep(max(zp - uAA * 1.5, zp * 0.78), zp, abs(ppY)) * covU;
-          farEdgeRim = clamp(uRim * covAng, 0.0, 1.0);
+          var tArchF: f32 = tArchResolved;
+          if (tArchF < 0.0) {
+            tArchF = 1e6;
+            let archDisc = b * b + a * cCyl;
+            if (archDisc >= 0.0) {
+              let tCand = (b + sqrt(archDisc)) * invA;
+              if (tCand > 0.0 && abs(u0OverR + tCand * dir.y) <= halfWOverR) {
+                tArchF = tCand;
+              }
+            }
+          }
+          if (tFar < tArchF) {
+            let ppx = tFar * dir.x;
+            let ppz = tFar * dir.z - rc;
+            let th = ssSafeAtan2(ppx, -ppz);
+            let sPlate = fract(camSNorm + th * SS_INV_TWO_PI);
+            let fSlot = fract(slotPhase0 - count * sPlate + 0.5) - 0.5;
+            let deltaAng = abs(fSlot) * slotAngle;
+            let angAA = max(pixAng * (tFar / max(pOverR, 0.05)) * 1.15, 1e-4);
+            let covAng = 1.0 - smoothstep(halfLen - angAA, halfLen + angAA, deltaAng);
+            let covU = 1.0 - smoothstep(zp - uAA, zp + uAA, abs(ppY));
+            farPlateCov = covAng * covU * (1.0 - nearPlateCov);
+            if (farPlateCov > 1e-4) {
+              let uRim = smoothstep(max(zp - uAA * 1.5, zp * 0.78), zp, abs(ppY)) * covU;
+              farEdgeRim = clamp(uRim * covAng, 0.0, 1.0);
+            }
+          }
         }
       }
     }

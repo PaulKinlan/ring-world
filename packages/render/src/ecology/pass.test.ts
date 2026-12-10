@@ -43,6 +43,8 @@ function makeMockDevice(
   const destroyedBuffers: string[] = [];
   let seq = 0;
   const rpEncoder = {
+    setViewport: vi.fn(),
+    setScissorRect: vi.fn(),
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
     draw: vi.fn(() => {
@@ -389,6 +391,8 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     const written: Float32Array[] = [];
     let destroyCalls = 0;
     const endThrowRp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
       setPipeline: vi.fn(),
       setBindGroup: vi.fn(),
       draw: vi.fn(),
@@ -466,10 +470,18 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(uBuf?.[0]).toBeGreaterThanOrEqual(0);
     expect(uBuf?.[0]).toBeLessThan(1);
 
-    // Throwing rp.end() still clears #colorAttachment.view.
+    // Throwing rp.end() still clears #colorAttachment.view and applies standalone dynres viewport/scissor.
     expect(() =>
       pass.encode(
         makeCtx(endThrowRp, {
+          width: 1280,
+          height: 720,
+          targets: {
+            internalWidth: 960,
+            internalHeight: 540,
+            outputWidth: 1280,
+            outputHeight: 720,
+          } as unknown as HifiFrameContext['targets'],
           encoder: {
             beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
               lastDesc = desc;
@@ -480,7 +492,14 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
         }),
       ),
     ).toThrow(/simulated rp\.end throw/);
+    expect(endThrowRp.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(endThrowRp.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
     expect(Array.from(lastDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+
+    // Missing frameUniforms skips cleanly without throwing.
+    pass.encode(makeCtx(endThrowRp, { frameUniforms: undefined as unknown as GPUBuffer }));
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
 
     // destroy() isolates throwing buffer.destroy() and resets state idempotently.
     expect(() => pass.destroy()).not.toThrow();
