@@ -1,5 +1,5 @@
 // Distant Thunderhead Intra-Cloud Sheet Glow & Soft Anvil Illumination (`?flags=cloud-lightning`,
-// order 363 = PASS_ORDER.clouds + 53).
+// order 426 = PASS_ORDER.clouds + 116).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(6, visible)`), WCAG-calm additive blending (`one`, `one`),
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, exact left-handed

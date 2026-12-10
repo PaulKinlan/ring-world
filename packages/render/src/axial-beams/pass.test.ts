@@ -55,13 +55,34 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
   const destroyed: string[] = [];
   const draws: number[] = [];
   const shaderCodes: string[] = [];
+  const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+  const pipelineDescs: Array<{
+    label?: string;
+    constants?: Record<string, number>;
+    depthStencil?: GPUDepthStencilState;
+  }> = [];
+  const sharedEncoders: Array<
+    GPURenderPassEncoder & {
+      setViewport: ReturnType<typeof vi.fn>;
+      setScissorRect: ReturnType<typeof vi.fn>;
+      setPipeline: ReturnType<typeof vi.fn>;
+    }
+  > = [];
+  const standaloneEncoders: Array<
+    GPURenderPassEncoder & {
+      setViewport: ReturnType<typeof vi.fn>;
+      setScissorRect: ReturnType<typeof vi.fn>;
+      setPipeline: ReturnType<typeof vi.fn>;
+    }
+  > = [];
+  const standaloneColorAttachments: Array<Iterable<GPURenderPassColorAttachment | null>> = [];
   let passBegins = 0;
   let passEnds = 0;
   let sharedDraws = 0;
   const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
 
-  const makeEncoder = (isShared: boolean) =>
-    ({
+  const makeEncoder = (isShared: boolean, throwOnEnd = false) => {
+    const enc = {
       setViewport: vi.fn(),
       setScissorRect: vi.fn(),
       setPipeline: vi.fn(),
@@ -72,8 +93,17 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
       }),
       end: vi.fn(() => {
         if (!isShared) passEnds++;
+        if (throwOnEnd) throw new Error('simulated rp.end failure');
       }),
-    }) as unknown as GPURenderPassEncoder;
+    } as unknown as GPURenderPassEncoder & {
+      setViewport: ReturnType<typeof vi.fn>;
+      setScissorRect: ReturnType<typeof vi.fn>;
+      setPipeline: ReturnType<typeof vi.fn>;
+    };
+    if (isShared) sharedEncoders.push(enc);
+    else standaloneEncoders.push(enc);
+    return enc;
+  };
 
   const features = new Set<string>(options.hasF16 ? ['shader-f16'] : []);
   const device = {
@@ -82,16 +112,32 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
       shaderCodes.push(desc.code);
       return {} as GPUShaderModule;
     }),
-    createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+    createBindGroupLayout: vi.fn((desc: GPUBindGroupLayoutDescriptor) => {
+      bglEntries.push([...desc.entries]);
+      return {} as GPUBindGroupLayout;
+    }),
     createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
-    createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
-    createRenderPipelineAsync: vi.fn(() => {
+    createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push({
+        label: desc.label,
+        constants: desc.fragment?.constants,
+        depthStencil: desc.depthStencil,
+      });
+      return { label: desc.label } as unknown as GPURenderPipeline;
+    }),
+    createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push({
+        label: desc.label,
+        constants: desc.fragment?.constants,
+        depthStencil: desc.depthStencil,
+      });
+      const pipe = { label: desc.label } as unknown as GPURenderPipeline;
       if (options.deferAsync) {
         return new Promise<GPURenderPipeline>((res) => {
-          pendingResolvers.push(res);
+          pendingResolvers.push(() => res(pipe));
         });
       }
-      return Promise.resolve({} as GPURenderPipeline);
+      return Promise.resolve(pipe);
     }),
     createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
     createBuffer: vi.fn((desc: { label?: string }) => ({
@@ -111,10 +157,12 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
       view?: Partial<ViewState>;
       sharedMode?: 'none' | 'depthless' | 'readonly-depth' | 'writable-depth';
       timeS?: number;
+      targets?: { internalWidth?: number; internalHeight?: number };
+      throwOnEnd?: boolean;
     } = {},
   ): HifiFrameContext => {
     const sharedEnc = makeEncoder(true);
-    const standaloneEnc = makeEncoder(false);
+    const standaloneEnc = makeEncoder(false, overrides.throwOnEnd);
     const mode = overrides.sharedMode ?? 'depthless';
     const sharedColorPass =
       mode === 'none'
@@ -128,8 +176,9 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
       ring,
       device,
       encoder: {
-        beginRenderPass: vi.fn(() => {
+        beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
           passBegins++;
+          standaloneColorAttachments.push(desc.colorAttachments);
           return standaloneEnc;
         }),
       } as unknown as GPUCommandEncoder,
@@ -142,6 +191,7 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
       dtS: 1 / 60,
       quality: 'high',
       view: defaultView(overrides.view),
+      targets: overrides.targets,
       sharedColorPass,
     } as unknown as HifiFrameContext;
   };
@@ -152,6 +202,11 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
     destroyed,
     draws,
     shaderCodes,
+    bglEntries,
+    pipelineDescs,
+    sharedEncoders,
+    standaloneEncoders,
+    standaloneColorAttachments,
     getPassBegins: () => passBegins,
     getPassEnds: () => passEnds,
     getSharedDraws: () => sharedDraws,
@@ -224,17 +279,20 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
       ),
     ).toMatchObject({ active: false, reason: 'night' });
 
-    // Option B daytime -> active with bandPairs = 3
+    // Option B daytime -> active with bandPairs = 3, zero-alloc scratch.result reuse
     const resB = packAxialBeamsInto(optB, view, 0, 1920, 1080, 3, false, null, scratch, out);
+    expect(resB).toBe(scratch.result);
     expect(resB.active).toBe(true);
     expect(resB.mode).toBe('option-b');
     expect(resB.bandPairs).toBe(3);
     expect(out[18]).toBe(3);
     expect(out[23]).toBeCloseTo(AXIAL_BEAMS_MAX_HDR, 6);
 
-    // Option A daytime -> active with bandPairs = 0
+    // Option A daytime -> active with bandPairs = 0, reuses same scratch.result instance
     const optA = islandThreeRing(1);
     const resA = packAxialBeamsInto(optA, view, 0, 1920, 1080, 3, false, null, scratch, out);
+    expect(resA).toBe(scratch.result);
+    expect(resA).toBe(resB);
     expect(resA.active).toBe(true);
     expect(resA.mode).toBe('option-a');
     expect(resA.bandPairs).toBe(0);
@@ -283,6 +341,7 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
       expect(src).not.toContain('dpdx(');
       expect(src).not.toContain('dpdy(');
       expect(src).not.toContain('fwidth(');
+      expect(src).toContain('override AB_OPTION_B: bool');
       expect(src).toContain('fn abCylinderMaxT(');
       expect(src).toContain('fn abWindowGate(');
     }
@@ -290,39 +349,97 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
     expect(AXIAL_BEAMS_SHADER_WGSL).not.toContain('enable f16;');
   });
 
-  it('coalesces into depthless/read-only sharedColorPass, avoids writable depth, selects f16/f32, and cancels stale init', async () => {
+  it('coalesces into depthless/read-only sharedColorPass, avoids writable depth, selects f16/f32 & Option A/B pipelines, and clears views safely', async () => {
     const gpuF16 = makeMockGpu({ hasF16: true });
     const ring = islandThreeRing(6);
+    const optA = islandThreeRing(1);
     const pass = createAxialBeamsPass();
     await pass.init(gpuF16.device, ring);
     expect(pass.usingF16).toBe(true);
     expect(gpuF16.shaderCodes[0]).toContain('enable f16;');
+
+    // @binding(1) (uniforms) must be visible in both VERTEX and FRAGMENT stages (out.ray precomputed in VS).
+    const bgl = gpuF16.bglEntries[0] ?? [];
+    const uniformBinding = bgl.find((e) => e.binding === 1);
+    expect(uniformBinding).toBeDefined();
+    expect(((uniformBinding?.visibility ?? 0) & 3) === 3).toBe(true);
+
+    // Four specialized pipelines: Option B & Option A x (depthless + readOnlyDepth greater-equal).
+    expect(gpuF16.pipelineDescs.length).toBe(4);
+    expect(gpuF16.pipelineDescs.filter((p) => p.constants?.AB_OPTION_B === 1).length).toBe(2);
+    expect(gpuF16.pipelineDescs.filter((p) => p.constants?.AB_OPTION_B === 0).length).toBe(2);
+    expect(
+      gpuF16.pipelineDescs.filter(
+        (p) =>
+          p.depthStencil?.depthCompare === 'always' && p.depthStencil?.depthWriteEnabled === false,
+      ).length,
+    ).toBe(2);
 
     // Open ring -> 0 draws
     pass.encode(gpuF16.makeCtx(debugRing(), { sharedMode: 'depthless' }));
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('open-ring');
 
-    // Depthless sharedColorPass -> coalesces cleanly
+    // Depthless sharedColorPass (Option B) -> coalesces cleanly with 5-arg internal viewport
     pass.setRing(ring);
-    pass.encode(gpuF16.makeCtx(ring, { sharedMode: 'depthless' }));
+    pass.encode(
+      gpuF16.makeCtx(ring, {
+        sharedMode: 'depthless',
+        targets: { internalWidth: 1280, internalHeight: 720 },
+      }),
+    );
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastMode).toBe('option-b');
+    const optBPipe = gpuF16.sharedEncoders.at(-1)?.setPipeline.mock.calls[0]?.[0];
+    expect(gpuF16.sharedEncoders.at(-1)?.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(gpuF16.sharedEncoders.at(-1)?.setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
 
-    // Read-only depth sharedColorPass -> coalesces cleanly
+    // Read-only depth sharedColorPass -> coalesces cleanly with specialized Option A vs Option B pipeline
     pass.encode(gpuF16.makeCtx(ring, { sharedMode: 'readonly-depth' }));
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
+    const optBRoPipe = gpuF16.sharedEncoders.at(-1)?.setPipeline.mock.calls[0]?.[0];
+    expect(optBRoPipe).not.toBe(optBPipe);
 
-    // Writable depth sharedColorPass -> falls back to standalone color-only pass (never binds writable depth!)
-    pass.encode(gpuF16.makeCtx(ring, { sharedMode: 'writable-depth' }));
+    pass.setRing(optA);
+    pass.encode(gpuF16.makeCtx(optA, { sharedMode: 'readonly-depth' }));
+    expect(pass.lastMode).toBe('option-a');
+    const optARoPipe = gpuF16.sharedEncoders.at(-1)?.setPipeline.mock.calls[0]?.[0];
+    expect(optARoPipe).not.toBe(optBRoPipe);
+
+    // Writable depth sharedColorPass -> falls back to standalone color-only pass with 5-arg viewport
+    pass.setRing(ring);
+    pass.encode(
+      gpuF16.makeCtx(ring, {
+        sharedMode: 'writable-depth',
+        targets: { internalWidth: 960, internalHeight: 540 },
+      }),
+    );
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(gpuF16.getPassBegins()).toBe(1);
     expect(gpuF16.getPassEnds()).toBe(1);
+    expect(gpuF16.standaloneEncoders.at(-1)?.setViewport).toHaveBeenCalledWith(
+      0,
+      0,
+      960,
+      540,
+      0,
+      1,
+    );
+    expect(gpuF16.standaloneEncoders.at(-1)?.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+
+    // Nested try/finally clears #colorAttachment.view even if rp.end() throws on standalone path
+    expect(() =>
+      pass.encode(gpuF16.makeCtx(ring, { sharedMode: 'none', throwOnEnd: true })),
+    ).toThrow('simulated rp.end failure');
+    const leakedAtt = gpuF16.standaloneColorAttachments.at(-1);
+    const firstAtt = Array.from(leakedAtt ?? [])[0];
+    expect(firstAtt?.view).toBeUndefined();
 
     pass.destroy();
+    expect(pass.usingF16).toBe(false);
     expect(gpuF16.destroyed).toContain('axial-beams-uniforms');
 
     // Stale async init cancelled by destroy()

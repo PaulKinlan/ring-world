@@ -32,10 +32,12 @@ struct WingtipTrailInstance {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   // x: along-trail age t (0 = crisp nose, 1 = dissipating tail), y: across-ribbon v (-1..+1),
-  // z: density * distFade, w: curlPhase
-  @location(0) tvDensCurl: wtvec4,
-  // x: phase01, y: curlFreq, z: wingSign (-1 or +1), w: reserved
-  @location(1) @interpolate(flat) curlInfo: wtvec4,
+  // z: density * distFade, w: maxAlpha
+  @location(0) tvDensMax: wtvec4,
+  // rgb: pre-lit contrail radiance with curl crest highlight (hoisted to VS)
+  @location(1) rgb: wtvec3,
+  // xy: linear helical vortex wisp phases (phaseA, phaseB) interpolated from VS
+  @location(2) wispPhases: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -59,24 +61,8 @@ fn vs(
   let seg = min(localVid / 6u, WT_SEGMENTS - 1u);
   let corner = localVid - seg * 6u;
 
-  var tStep = 0.0;
-  var acrossSign = -1.0;
-  if (corner == 1u) {
-    tStep = 0.0;
-    acrossSign = 1.0;
-  } else if (corner == 2u) {
-    tStep = 1.0;
-    acrossSign = -1.0;
-  } else if (corner == 3u) {
-    tStep = 1.0;
-    acrossSign = -1.0;
-  } else if (corner == 4u) {
-    tStep = 0.0;
-    acrossSign = 1.0;
-  } else if (corner == 5u) {
-    tStep = 1.0;
-    acrossSign = 1.0;
-  }
+  let tStep = select(0.0, 1.0, corner == 2u || corner == 3u || corner == 5u);
+  let acrossSign = select(-1.0, 1.0, corner == 1u || corner == 4u || corner == 5u);
 
   let t = (f32(seg) + tStep) * WT_INV_SEGMENTS;
   let dirS = tr.dirAndSpan.x;
@@ -98,8 +84,9 @@ fn vs(
   // Twin wingtip vortex cores gently spread and curl helically as the wake ages.
   let animPhase = wt.params.x * 0.45;
   let curlAngle = (t * curlFreq + phase01) * WT_TAU + animPhase * wingSign;
+  let curlWave = sin(curlAngle);
   let curlAmp = wingHalfSpan * 0.28 * t;
-  let lateralWing = wingSign * wingHalfSpan * (1.0 + t * 0.9) + sin(curlAngle) * curlAmp;
+  let lateralWing = wingSign * wingHalfSpan * (1.0 + t * 0.9) + curlWave * curlAmp;
   let vertCurl = cos(curlAngle) * curlAmp * 0.65;
 
   let centerDs = tr.noseAndAlt.x - dirS * backDist + perpS * (bankBend + lateralWing);
@@ -128,59 +115,61 @@ fn vs(
   let farFade = 1.0 - smoothstep(9500.0, 13200.0, dist);
   let distFade = nearFade * max(farFade, 0.12);
 
+  // Pearl-white sunlit day contrails -> warm rose-gold twilight contrails -> cool silver-blue night,
+  // with subtle vortex-ridge highlight along illuminated curl crests (affine in curlWave -> hoisted to VS).
+  let sunlitCol = mix(wt.dayColor.rgb, wt.twilightColor.rgb, wt.params.z);
+  let litCol = mix(wt.nightColor.rgb, sunlitCol, wt.lighting.x);
+  let rgb = litCol * ((0.86 + 0.14 * curlWave) * wt.params.w);
+
+  // Helical wingtip vortex wisp phases are exact linear functions of (t, acrossSign) -> hoisted to VS.
+  let wispPhase = (t * curlFreq * 2.4 + phase01) * WT_TAU + wt.params.x * 0.35 * wingSign;
+  let phaseA = wispPhase + acrossSign * 2.6 * wingSign;
+  let phaseB = wispPhase * 1.73 - acrossSign * 1.8;
+
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(posCamRel, 1.0);
-  out.tvDensCurl = wtvec4(wtf16(t), wtf16(acrossSign), wtf16(density * distFade), wtf16(sin(curlAngle)));
-  out.curlInfo = wtvec4(wtf16(phase01), wtf16(curlFreq), wtf16(wingSign), wtf16(0.0));
+  out.tvDensMax = wtvec4(wtf16(t), wtf16(acrossSign), wtf16(density * distFade), wtf16(wt.params.y));
+  out.rgb = wtvec3(rgb);
+  out.wispPhases = vec2<f32>(phaseA, phaseB);
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let t = f32(in.tvDensCurl.x);
-  let across = f32(in.tvDensCurl.y);
-  let density = f32(in.tvDensCurl.z);
-  let curlWave = f32(in.tvDensCurl.w);
-  let phase01 = f32(in.curlInfo.x);
-  let curlFreq = f32(in.curlInfo.y);
-  let wingSign = f32(in.curlInfo.z);
+  let t = in.tvDensMax.x;
+  let across = in.tvDensMax.y;
+  let density = in.tvDensMax.z;
+  let maxAlpha = in.tvDensMax.w;
 
   // Soft Gaussian-like cross-section across the condensation core (algebraic, zero power calls).
   let r = abs(across);
-  let coreProfile = 1.0 - smoothstep(0.08, 1.0, r);
-  let crossEnv = coreProfile * (0.45 + 0.55 * coreProfile);
-  if (crossEnv <= 0.004) {
-    discard;
-  }
+  let coreProfile = wtf16(1.0) - smoothstep(wtf16(0.08), wtf16(1.0), r);
+  let crossEnv = coreProfile * (wtf16(0.45) + wtf16(0.55) * coreProfile);
 
   // Crisp condensation nucleation right behind the wingtip, gradually diffusing into feathery puffs.
-  let noseRamp = smoothstep(0.0, 0.06, t);
-  let tailFade = 1.0 - smoothstep(0.18, 1.0, t);
-  let alongEnv = noseRamp * tailFade * (0.35 + 0.65 * tailFade);
-  if (alongEnv <= 0.004) {
-    discard;
-  }
+  let noseRamp = smoothstep(wtf16(0.0), wtf16(0.06), t);
+  let tailFade = wtf16(1.0) - smoothstep(wtf16(0.18), wtf16(1.0), t);
+  let alongEnv = noseRamp * tailFade * (wtf16(0.35) + wtf16(0.65) * tailFade);
 
   // Helical wingtip vortex wisps & turbulent breakup toward the tail (0 motion when animTimeS == 0).
-  let wispPhase = (t * curlFreq * 2.4 + phase01) * WT_TAU + wt.params.x * 0.35 * wingSign;
-  let wispA = sin(wispPhase + across * 2.6 * wingSign);
-  let wispB = cos(wispPhase * 1.73 - across * 1.8);
-  let vortexPuff = mix(0.88, 0.52 + 0.48 * clamp(0.54 + 0.30 * wispA + 0.22 * wispB, 0.0, 1.0), smoothstep(0.10, 0.85, t));
+  let wispA = wtf16(sin(in.wispPhases.x));
+  let wispB = wtf16(cos(in.wispPhases.y));
+  let puffNoise = clamp(
+    wtf16(0.54) + wtf16(0.30) * wispA + wtf16(0.22) * wispB,
+    wtf16(0.0),
+    wtf16(1.0),
+  );
+  let vortexPuff = mix(
+    wtf16(0.88),
+    wtf16(0.52) + wtf16(0.48) * puffNoise,
+    smoothstep(wtf16(0.10), wtf16(0.85), t),
+  );
 
-  let rawAlpha = density * crossEnv * alongEnv * vortexPuff * 0.62;
-  let alpha = min(rawAlpha, wt.params.y);
-  if (alpha <= 0.003) {
-    discard;
-  }
-
-  // Pearl-white sunlit day contrails -> warm rose-gold twilight contrails -> cool silver-blue night.
-  let twilightW = wt.params.z;
-  let sunGain = wt.lighting.x;
-  let sunlitCol = mix(wt.dayColor.rgb, wt.twilightColor.rgb, twilightW);
-  let litCol = mix(wt.nightColor.rgb, sunlitCol, sunGain);
-  // Subtle vortex-ridge highlight along illuminated curl crests.
-  let highlight = (0.86 + 0.14 * curlWave) * wt.params.w;
-  let rgb = litCol * highlight;
-
-  return vec4<f32>(rgb * alpha, alpha);
+  let rawAlpha = density * crossEnv * alongEnv * vortexPuff * wtf16(0.62);
+  let alpha = min(rawAlpha, maxAlpha);
+  // Premultiplied alpha (one / one-minus-src-alpha) with depthWriteEnabled: false: returning 0.0
+  // is an exact no-op while preserving hardware TBDR Early-Z (zero discard).
+  let valid = crossEnv > wtf16(0.004) && alongEnv > wtf16(0.004) && alpha > wtf16(0.003);
+  let outAlpha = select(wtf16(0.0), alpha, valid);
+  return vec4<f32>(vec3<f32>(in.rgb * outAlpha), f32(outAlpha));
 }

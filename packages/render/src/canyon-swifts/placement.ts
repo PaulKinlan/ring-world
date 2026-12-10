@@ -195,6 +195,12 @@ export interface CanyonSwiftRecord {
 
 const MAX_CACHED_SWIFTS = CANYON_SWIFTS_MAX_INSTANCES * 2;
 
+export interface PackCanyonSwiftsResult {
+  visibleCount: number;
+  cacheHit: boolean;
+  skipReason: CanyonSwiftsSkipReason;
+}
+
 export interface CanyonSwiftsScratch {
   /** Preallocated packed instance buffer (`MAX_INSTANCES * 12` floats). */
   readonly packed: Float32Array;
@@ -202,8 +208,15 @@ export interface CanyonSwiftsScratch {
   readonly records: CanyonSwiftRecord[];
   /** Number of valid cached swift records in `records`. */
   recordCount: number;
-  /** Last ring/world fingerprint for cache invalidation. */
-  cacheKey: string;
+  /** Preallocated scalar ring fingerprint fields for zero-alloc cache invalidation. */
+  cacheRingValid: boolean;
+  cacheRingSeed: bigint;
+  cacheRingCircumferenceM: number;
+  cacheRingWidthM: number;
+  cacheRingEnds: string;
+  cacheRingBands: number;
+  cacheRingGenerator: string;
+  cacheRingCondition: string;
   /** Last cached camera cell indices. */
   cacheCellS: number;
   cacheCellU: number;
@@ -214,6 +227,8 @@ export interface CanyonSwiftsScratch {
   cacheCamGroundValid: boolean;
   /** Whether the local steep-cliff cell window cache is valid. */
   cacheValid: boolean;
+  /** Preallocated result slot mutated cleanly per call (0 per-frame heap allocations). */
+  readonly result: PackCanyonSwiftsResult;
   /** Preallocated index array for deterministic distance-ordered selection (no per-frame allocs). */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
@@ -240,7 +255,14 @@ export function createCanyonSwiftsScratch(): CanyonSwiftsScratch {
     packed: new Float32Array(CANYON_SWIFTS_MAX_INSTANCES * CANYON_SWIFTS_INSTANCE_FLOATS),
     records,
     recordCount: 0,
-    cacheKey: '',
+    cacheRingValid: false,
+    cacheRingSeed: 0n,
+    cacheRingCircumferenceM: 0,
+    cacheRingWidthM: 0,
+    cacheRingEnds: '',
+    cacheRingBands: 0,
+    cacheRingGenerator: '',
+    cacheRingCondition: '',
     cacheCellS: Number.NaN,
     cacheCellU: Number.NaN,
     cacheCamGroundS: Number.NaN,
@@ -248,27 +270,51 @@ export function createCanyonSwiftsScratch(): CanyonSwiftsScratch {
     cacheCamGroundH: 0,
     cacheCamGroundValid: false,
     cacheValid: false,
+    result: { visibleCount: 0, cacheHit: false, skipReason: 'inactive' },
     sortIdx: new Int32Array(MAX_CACHED_SWIFTS),
     sortDistSq: new Float32Array(MAX_CACHED_SWIFTS),
   };
 }
 
-export interface PackCanyonSwiftsResult {
-  visibleCount: number;
-  cacheHit: boolean;
-  skipReason: CanyonSwiftsSkipReason;
+function setPackResult(
+  scratch: CanyonSwiftsScratch,
+  visibleCount: number,
+  cacheHit: boolean,
+  skipReason: CanyonSwiftsSkipReason,
+): PackCanyonSwiftsResult {
+  scratch.result.visibleCount = visibleCount;
+  scratch.result.cacheHit = cacheHit;
+  scratch.result.skipReason = skipReason;
+  return scratch.result;
 }
 
-function ringCacheKey(ring: RingSpec): string {
-  return [
-    ring.seed.toString(),
-    ring.circumferenceM,
-    ring.widthM,
-    ring.ends ?? '',
-    ring.bands ?? 0,
-    ring.generator ?? '',
-    ring.condition ?? '',
-  ].join('|');
+function syncRingFingerprint(scratch: CanyonSwiftsScratch, ring: RingSpec): void {
+  const ends = ring.ends ?? '';
+  const bands = ring.bands ?? 0;
+  const generator = ring.generator ?? '';
+  const condition = ring.condition ?? '';
+  if (
+    scratch.cacheRingValid &&
+    scratch.cacheRingSeed === ring.seed &&
+    scratch.cacheRingCircumferenceM === ring.circumferenceM &&
+    scratch.cacheRingWidthM === ring.widthM &&
+    scratch.cacheRingEnds === ends &&
+    scratch.cacheRingBands === bands &&
+    scratch.cacheRingGenerator === generator &&
+    scratch.cacheRingCondition === condition
+  ) {
+    return;
+  }
+  scratch.cacheRingValid = true;
+  scratch.cacheRingSeed = ring.seed;
+  scratch.cacheRingCircumferenceM = ring.circumferenceM;
+  scratch.cacheRingWidthM = ring.widthM;
+  scratch.cacheRingEnds = ends;
+  scratch.cacheRingBands = bands;
+  scratch.cacheRingGenerator = generator;
+  scratch.cacheRingCondition = condition;
+  scratch.cacheCamGroundValid = false;
+  scratch.cacheValid = false;
 }
 
 /**
@@ -283,9 +329,9 @@ export function resolveCanyonSwiftsAglM(
   scratch: CanyonSwiftsScratch,
   heightSampler: CanyonSwiftsHeightSampler = defaultCanyonSwiftsHeightSampler,
 ): number {
-  const key = ringCacheKey(ring);
+  syncRingFingerprint(scratch, ring);
   const circumferenceM = ring.circumferenceM;
-  let needsGroundProbe = !scratch.cacheCamGroundValid || scratch.cacheKey !== key;
+  let needsGroundProbe = !scratch.cacheCamGroundValid;
   if (!needsGroundProbe && Number.isFinite(circumferenceM) && circumferenceM > 0) {
     const ds = wrapDeltaS(scratch.cacheCamGroundS, camAbsS, circumferenceM);
     const du = camU - scratch.cacheCamGroundU;
@@ -320,17 +366,17 @@ export function packCanyonSwiftsInto(
 ): PackCanyonSwiftsResult {
   const staticSkip = canyonSwiftsStaticSkipReason(ring, enabled);
   if (staticSkip !== 'none') {
-    return { visibleCount: 0, cacheHit: false, skipReason: staticSkip };
+    return setPackResult(scratch, 0, false, staticSkip);
   }
 
   const aglM = resolveCanyonSwiftsAglM(ring, camAbsS, camU, camHM, scratch, heightSampler);
   if (!Number.isFinite(aglM) || aglM > CANYON_SWIFTS_MAX_AGL_M) {
-    return { visibleCount: 0, cacheHit: true, skipReason: 'high-altitude' };
+    return setPackResult(scratch, 0, true, 'high-altitude');
   }
 
   const circumferenceM = ring.circumferenceM;
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    return { visibleCount: 0, cacheHit: false, skipReason: 'no-cliffs' };
+    return setPackResult(scratch, 0, false, 'no-cliffs');
   }
 
   const cellsAround = Math.max(1, Math.round(circumferenceM / CANYON_SWIFTS_CELL_M));
@@ -338,16 +384,11 @@ export function packCanyonSwiftsInto(
   const wrappedCamS = floorMod(camAbsS, circumferenceM);
   const camCellS = Math.floor(wrappedCamS / actualCellS);
   const camCellU = Math.floor(camU / CANYON_SWIFTS_CELL_M);
-  const key = ringCacheKey(ring);
 
   const cacheHit =
-    scratch.cacheValid &&
-    scratch.cacheKey === key &&
-    scratch.cacheCellS === camCellS &&
-    scratch.cacheCellU === camCellU;
+    scratch.cacheValid && scratch.cacheCellS === camCellS && scratch.cacheCellU === camCellU;
 
   if (!cacheHit) {
-    scratch.cacheKey = key;
     scratch.cacheCellS = camCellS;
     scratch.cacheCellU = camCellU;
     scratch.cacheValid = true;
@@ -482,7 +523,7 @@ export function packCanyonSwiftsInto(
   }
 
   if (scratch.recordCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-cliffs' };
+    return setPackResult(scratch, 0, cacheHit, 'no-cliffs');
   }
 
   const maxR = CANYON_SWIFTS_MAX_RADIUS_M;
@@ -502,7 +543,7 @@ export function packCanyonSwiftsInto(
   }
 
   if (candidateCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-cliffs' };
+    return setPackResult(scratch, 0, cacheHit, 'no-cliffs');
   }
 
   const cap = CANYON_SWIFTS_CAPS[quality];
@@ -562,5 +603,5 @@ export function packCanyonSwiftsInto(
     packed[base + 11] = rec.variant;
   }
 
-  return { visibleCount, cacheHit, skipReason: 'none' };
+  return setPackResult(scratch, visibleCount, cacheHit, 'none');
 }

@@ -22,6 +22,7 @@ struct DecalInstance {
 override WM_HAS_NR: bool = true;
 override WM_HAS_EMISSIVE: bool = true;
 override WM_HAS_DIST_FADE: bool = true;
+override WM_HAS_AMBIENT: bool = true;
 
 struct PassParams {
   // x: 1.0 when M1.5 normalRoughness is bound, 0.0 for depth-gradient fallback
@@ -223,9 +224,12 @@ fn reconstructDepthNormal(
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
+  // Alpha-0 early returns are bit-exact with `discard` under `src-alpha / one-minus-src-alpha`
+  // color + `zero / one` alpha blending with `depthWriteEnabled: false`, while preserving
+  // Apple Metal 3 hardware Early-Z (`depthCompare: 'less-equal'`) and avoiding TBDR discard masks.
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
   if (dims.x <= 0 || dims.y <= 0) {
-    discard;
+    return vec4<f32>(0.0);
   }
   let invInternal = 1.0 / vec2<f32>(dims);
   let pix = clamp(
@@ -235,7 +239,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   );
   let depth = textureLoad(depthTex, pix, 0);
   if (depth <= 0.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Unproject using depthTex internal dimensions (not output viewport) so decals stay locked
@@ -250,7 +254,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let lz = dot(rel, d.normalWeather.xyz) * in.lightInvExtent.w;
 
   if (abs(lx) > 1.0 || abs(ly) > 1.0 || abs(lz) > 1.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Distance fade before draw-distance horizon (avoid sqrt when inside fadeStart).
@@ -260,13 +264,13 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let drawDist = max(passParams.info.w, fadeStart + 1.0);
     let camDistSq = dot(posCam, posCam);
     if (camDistSq >= drawDist * drawDist) {
-      discard;
+      return vec4<f32>(0.0);
     }
     if (camDistSq > fadeStart * fadeStart) {
       let camDist = sqrt(camDistSq);
       distFade = 1.0 - smoothstep(fadeStart, drawDist, camDist);
       if (distFade <= 0.001) {
-        discard;
+        return vec4<f32>(0.0);
       }
     }
   }
@@ -277,7 +281,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let atlasUv = in.seedTile.zw + clamp(localUv, vec2<f32>(0.01), vec2<f32>(0.99)) * 0.25;
   let mask = textureSampleLevel(stampAtlas, stampSampler, atlasUv, 0.0).r;
   if (mask <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Upper-bound alpha reject BEFORE normalRoughTex load or depth-gradient normal.
@@ -286,7 +290,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let weather = clamp(d.normalWeather.w, 0.0, 1.0);
   let weatherFade = mix(1.0, 0.38, weather);
   if (mask * weatherFade * depthFade * distFade * 1.08 <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Sample M1.5 octahedral normalRoughness when bound; otherwise reconstruct from depth gradient.
@@ -310,11 +314,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   // Smooth fadeout on grazing surface angles (zero below dot(surfN, decalN) = 0.35).
   let ndot = dot(surfN, d.normalWeather.xyz);
   if (ndot <= 0.35) {
-    discard;
+    return vec4<f32>(0.0);
   }
   let angleFade = smoothstep(0.35, 0.62, ndot);
   if (angleFade <= 0.001) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Camera-invariant crevice noise shifted by vertex-hoisted seedShift (#1216).
@@ -324,34 +328,47 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let creviceMod = mix(0.78, 1.08, grain);
   let alpha = clamp(mask * erosion * weatherFade * angleFade * depthFade * distFade * creviceMod, 0.0, 0.96);
   if (alpha <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let sheltered = clamp(d.emissiveShelter.w, 0.0, 1.0);
   let sunVis = in.lightInvExtent.x * (1.0 - sheltered * 0.92);
   let ndotl = max(dot(surfN, frame.sunDir.xyz), 0.0);
-  var directLight = vec3<f32>(0.0);
+  var directLight = wmvec3(wmf16(0.0));
   if (ndotl > 0.0 && sunVis > 0.001) {
     let castShadow = shadowAt(posCam, surfN);
-    directLight = frame.sunColor.rgb * (ndotl * sunVis * castShadow);
+    directLight = wmvec3(frame.sunColor.rgb) * wmf16(ndotl * sunVis * castShadow);
   }
 
-  let skyFactor = in.lightInvExtent.y * mix(1.0, 0.14, sheltered);
-  let hemi = 0.55 + 0.45 * clamp(surfN.z, -1.0, 1.0);
-  let rawAmbient = vec3<f32>(0.24, 0.28, 0.36) * (skyFactor * hemi) + vec3<f32>(0.012, 0.014, 0.018);
-  let screenUv = in.clipPos.xy * invInternal;
-  let ao = ambientAt(screenUv, 1.0, linearDepthFromReversedZ(depth));
+  let skyFactor = wmf16(in.lightInvExtent.y) * mix(wmf16(1.0), wmf16(0.14), wmf16(sheltered));
+  let hemi = wmf16(0.55) + wmf16(0.45) * clamp(wmf16(surfN.z), wmf16(-1.0), wmf16(1.0));
+  let rawAmbient =
+    wmvec3(wmf16(0.24), wmf16(0.28), wmf16(0.36)) * (skyFactor * hemi) +
+    wmvec3(wmf16(0.012), wmf16(0.014), wmf16(0.018));
+  var ao = wmf16(1.0);
+  if (WM_HAS_AMBIENT && ambientSampleParams.x > 0.0) {
+    let screenUv = in.clipPos.xy * invInternal;
+    ao = wmf16(ambientAt(screenUv, 1.0, linearDepthFromReversedZ(depth)));
+  }
   let ambientLight = rawAmbient * ao;
 
   let lit = directLight + ambientLight;
-  var litColor = d.albedoRough.rgb * lit;
+  var litColor = wmvec3(d.albedoRough.rgb) * lit;
   if (WM_HAS_EMISSIVE) {
     if (dot(d.emissiveShelter.rgb, d.emissiveShelter.rgb) > 0.0) {
       // Spore-ink bioluminescence: subtle at noon, clearly luminous in dark caves (feeds HDR bloom).
-      let brightness = clamp(dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-      let darkBoost = mix(1.0, 0.14, smoothstep(0.03, 0.45, brightness));
-      litColor += d.emissiveShelter.rgb * (darkBoost * (0.75 + 0.35 * sheltered) * mix(1.0, 0.45, weather));
+      let brightness = clamp(
+        dot(lit, wmvec3(wmf16(0.2126), wmf16(0.7152), wmf16(0.0722))),
+        wmf16(0.0),
+        wmf16(1.0),
+      );
+      let darkBoost = mix(wmf16(1.0), wmf16(0.14), smoothstep(wmf16(0.03), wmf16(0.45), brightness));
+      let emScale =
+        darkBoost *
+        (wmf16(0.75) + wmf16(0.35) * wmf16(sheltered)) *
+        mix(wmf16(1.0), wmf16(0.45), wmf16(weather));
+      litColor += wmvec3(d.emissiveShelter.rgb) * emScale;
     }
   }
-  return vec4<f32>(litColor, alpha);
+  return vec4<f32>(vec3<f32>(litColor), alpha);
 }

@@ -31,6 +31,75 @@ import {
 } from './materials.ts';
 
 export const WATER_LEVEL_M = 0;
+const LAYER_HEIGHT_FLOATS = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+
+/** Conservative per-layer tile specialization flags baked once at tile upload time. */
+export const TILE_LAYER_FLAG_SLOPE_20 = 1 << 0;
+export const TILE_LAYER_FLAG_SLOPE_28 = 1 << 1;
+export const TILE_LAYER_FLAG_WET = 1 << 2;
+export const TILE_LAYER_FLAG_WATER = 1 << 3;
+export const TILE_LAYER_FLAG_SNOW_MAT = 1 << 4;
+export const TILE_LAYER_FLAG_CANOPY = 1 << 5;
+
+const SLOPE_20_GRAD_SQ_THRESHOLD = 0.52; // 1 - 1/sqrt(1 + 0.52) ~= 0.189 (conservative for 0.20 triplanar gate)
+const SLOPE_28_GRAD_SQ_THRESHOLD = 0.85; // 1 - 1/sqrt(1 + 0.85) ~= 0.265 (conservative for 0.28 geology gate)
+
+/**
+ * Computes conservative per-tile surface specialization flags (zero heap allocation).
+ * Used to skip unreachable steep geology/triplanar/wet/snow/canopy shader work at draw time.
+ */
+export function computeTileLayerMetaFlags(
+  data: TileData,
+  waterId: number,
+  snowPaletteMask: Uint8Array,
+  waterLevelM = WATER_LEVEL_M,
+): number {
+  let flags = 0;
+  if (data.minH < 12.0) flags |= TILE_LAYER_FLAG_WET;
+  if (data.minH <= waterLevelM + 0.15) flags |= TILE_LAYER_FLAG_WATER;
+  if (data.maxH > 2.0) flags |= TILE_LAYER_FLAG_CANOPY;
+
+  const matIds = data.material;
+  const texelCount = matIds.length;
+  for (let i = 0; i < texelCount; i++) {
+    const id = matIds[i] as number;
+    if (id === waterId) {
+      flags |= TILE_LAYER_FLAG_WATER;
+    } else if ((snowPaletteMask[id] ?? 0) !== 0) {
+      flags |= TILE_LAYER_FLAG_SNOW_MAT;
+    }
+    if (
+      (flags & (TILE_LAYER_FLAG_WATER | TILE_LAYER_FLAG_SNOW_MAT)) ===
+      (TILE_LAYER_FLAG_WATER | TILE_LAYER_FLAG_SNOW_MAT)
+    ) {
+      break;
+    }
+  }
+
+  const heights = data.heights;
+  const invTwoStep = 0.5 / (tileEdgeM(data.key.level) / TILE_QUADS);
+  let maxG2 = 0;
+  for (let iy = 0; iy < TILE_MATERIAL_SAMPLES; iy++) {
+    const hRow = (iy + 1) * TILE_HEIGHT_SAMPLES + 1;
+    for (let ix = 0; ix < TILE_MATERIAL_SAMPLES; ix++) {
+      const idx = hRow + ix;
+      const gx = ((heights[idx + 1] as number) - (heights[idx - 1] as number)) * invTwoStep;
+      const gy =
+        ((heights[idx + TILE_HEIGHT_SAMPLES] as number) -
+          (heights[idx - TILE_HEIGHT_SAMPLES] as number)) *
+        invTwoStep;
+      const g2 = gx * gx + gy * gy;
+      if (g2 > maxG2) {
+        maxG2 = g2;
+        if (maxG2 > SLOPE_28_GRAD_SQ_THRESHOLD) {
+          return flags | TILE_LAYER_FLAG_SLOPE_20 | TILE_LAYER_FLAG_SLOPE_28;
+        }
+      }
+    }
+  }
+  if (maxG2 > SLOPE_20_GRAD_SQ_THRESHOLD) flags |= TILE_LAYER_FLAG_SLOPE_20;
+  return flags;
+}
 
 export const HEIGHT_TILE_BYTES = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES * 4; // 67 * 67 * 4 = 17,956
 export const SLOPE_TILE_BYTES = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4; // 65 * 65 * rg16float = 16,900
@@ -1371,6 +1440,11 @@ export class GpuTileCache {
   readonly #slopeScratch = new Uint16Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 2);
   readonly #materialScratch = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES * 4);
   readonly #materialScratchU32 = new Uint32Array(this.#materialScratch.buffer);
+  readonly #snowPaletteMask = new Uint8Array(MAX_TERRAIN_MATERIALS);
+  #layerMetaFlags: Uint8Array;
+  #layerMaxH: Float32Array;
+  #layerHeights: Float32Array;
+  #layerHasHeights: Uint8Array;
   #waterMatId = 0;
   #coastalFallbackId = 1;
   #preserveSeabed: boolean;
@@ -1390,6 +1464,10 @@ export class GpuTileCache {
     const requestedCap = Number.isFinite(config.capacity) ? Math.floor(config.capacity) : 1;
     const capacity = Math.max(1, Math.min(requestedCap, maxLayers));
     this.#pool = new TileLayerPool(capacity);
+    this.#layerMetaFlags = new Uint8Array(capacity);
+    this.#layerMaxH = new Float32Array(capacity);
+    this.#layerHeights = new Float32Array(capacity * LAYER_HEIGHT_FLOATS);
+    this.#layerHasHeights = new Uint8Array(capacity);
     this.#budget = new UploadBudget(config.uploadBytesPerFrame);
     const created = this.#createTextures(capacity);
     this.#heightTex = created.heightTex;
@@ -1405,8 +1483,28 @@ export class GpuTileCache {
   setMaterialPalette(materials: readonly TerrainMaterialColor[]): void {
     this.#waterMatId = resolveWaterMaterial(materials).id;
     this.#coastalFallbackId = resolveCoastalFallbackMaterial(materials).id;
+    this.#snowPaletteMask.fill(0);
+    for (const m of materials) {
+      if (!Number.isInteger(m.id) || m.id < 0 || m.id >= MAX_TERRAIN_MATERIALS) continue;
+      const [r, g, b] = m.baseColorRGB;
+      const isSnowLike =
+        m.key === 'snow' ||
+        m.key === 'ice' ||
+        (r >= 0.45 && g >= 0.45 && b >= 0.45 && m.roughness >= 0.35);
+      if (isSnowLike) this.#snowPaletteMask[m.id] = 1;
+    }
     packTerrainMaterials(materials, this.#linearPalette);
     packTerrainMaterialsRgba8Srgb(materials, this.#paletteBytes);
+  }
+
+  /** Returns conservative surface specialization flags recorded for `layer` at upload time. */
+  layerMetaFlags(layer: number): number {
+    return this.#layerMetaFlags[layer] ?? 0xff;
+  }
+
+  /** Returns the maximum terrain height (m) recorded for `layer` at upload time. */
+  layerMaxH(layer: number): number {
+    return this.#layerMaxH[layer] ?? 9999;
   }
 
   get pool(): TileLayerPool {
@@ -1480,6 +1578,10 @@ export class GpuTileCache {
     // mid-encoder while downstream passes may still reference the previous views (#1241).
     this.#retireNow.push(this.#heightTex, this.#slopeTex, this.#materialTex);
     this.#pool = new TileLayerPool(cap);
+    this.#layerMetaFlags = new Uint8Array(cap);
+    this.#layerMaxH = new Float32Array(cap);
+    this.#layerHeights = new Float32Array(cap * LAYER_HEIGHT_FLOATS);
+    this.#layerHasHeights = new Uint8Array(cap);
     this.#heightTex = created.heightTex;
     this.#slopeTex = created.slopeTex;
     this.#materialTex = created.materialTex;
@@ -1505,6 +1607,24 @@ export class GpuTileCache {
       );
     }
     const queue = this.#device.queue;
+    this.#layerMetaFlags[layer] = computeTileLayerMetaFlags(
+      data,
+      this.#waterMatId,
+      this.#snowPaletteMask,
+      WATER_LEVEL_M,
+    );
+    this.#layerMaxH[layer] = data.maxH;
+    if (data.heights.length >= LAYER_HEIGHT_FLOATS) {
+      this.#layerHeights.set(
+        data.heights.length === LAYER_HEIGHT_FLOATS
+          ? data.heights
+          : data.heights.subarray(0, LAYER_HEIGHT_FLOATS),
+        layer * LAYER_HEIGHT_FLOATS,
+      );
+      this.#layerHasHeights[layer] = 1;
+    } else {
+      this.#layerHasHeights[layer] = 0;
+    }
     const uploadHeights = bakeTerrainLayer(
       data,
       this.#waterMatId,
@@ -1551,11 +1671,56 @@ export class GpuTileCache {
     );
   }
 
+  /**
+   * Bilinearly samples cached CPU terrain elevation (metres) inside `layer` at normalized
+   * tile coordinates `normS, normU in [0, 1]`, matching `terrain.wgsl`'s 67x67 texel grid.
+   * Returns `null` when the layer has not been uploaded or coordinates are non-finite.
+   */
+  sampleLayerHeight(layer: number, normS: number, normU: number): number | null {
+    if (
+      !Number.isInteger(layer) ||
+      layer < 0 ||
+      layer >= this.#pool.capacity ||
+      this.#layerHasHeights[layer] !== 1 ||
+      !Number.isFinite(normS) ||
+      !Number.isFinite(normU)
+    ) {
+      return null;
+    }
+    const cx = Math.max(1, Math.min(TILE_QUADS + 1, normS * TILE_QUADS + 1));
+    const cy = Math.max(1, Math.min(TILE_QUADS + 1, normU * TILE_QUADS + 1));
+    const ix0 = Math.min(TILE_QUADS, Math.floor(cx));
+    const iy0 = Math.min(TILE_QUADS, Math.floor(cy));
+    const bx = cx - ix0;
+    const by = cy - iy0;
+    const base = layer * LAYER_HEIGHT_FLOATS;
+    const row0 = base + iy0 * TILE_HEIGHT_SAMPLES;
+    const row1 = row0 + TILE_HEIGHT_SAMPLES;
+    const heights = this.#layerHeights;
+    const h00 = heights[row0 + ix0] as number;
+    const h10 = heights[row0 + ix0 + 1] as number;
+    const h01 = heights[row1 + ix0] as number;
+    const h11 = heights[row1 + ix0 + 1] as number;
+    if (
+      !Number.isFinite(h00) ||
+      !Number.isFinite(h10) ||
+      !Number.isFinite(h01) ||
+      !Number.isFinite(h11)
+    ) {
+      return null;
+    }
+    const h0 = h00 + (h10 - h00) * bx;
+    const h1 = h01 + (h11 - h01) * bx;
+    return h0 + (h1 - h0) * by;
+  }
+
   clear(): void {
     this.#pool.clear();
+    this.#layerHasHeights.fill(0);
   }
 
   destroy(): void {
+    this.#layerHasHeights.fill(0);
     if (!this.#destroyed) {
       this.#destroyed = true;
       try {

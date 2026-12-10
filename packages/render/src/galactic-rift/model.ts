@@ -2,7 +2,7 @@
 // basis, left-handed Arcward camera basis, and uniform packing for `?flags=galactic-rift`.
 import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { clampSkyBasinHeightM, makeSkyCameraSetup } from '../sky/geometry.ts';
+import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   GALACTIC_RIFT_ECLIPSE_SUN_VIS,
@@ -15,14 +15,6 @@ import {
   type GalacticRiftSkipReason,
 } from './types.ts';
 
-export interface GalacticRiftScratch {
-  readonly light: ReturnType<typeof createLightSample>;
-}
-
-export function createGalacticRiftScratch(): GalacticRiftScratch {
-  return { light: createLightSample() };
-}
-
 export interface GalacticRiftPackResult {
   readonly active: boolean;
   readonly reason: GalacticRiftSkipReason;
@@ -31,6 +23,56 @@ export interface GalacticRiftPackResult {
   readonly daylight: number;
   readonly atmoClarity: number;
   readonly strength: number;
+}
+
+export interface MutableGalacticRiftPackResult {
+  active: boolean;
+  reason: GalacticRiftSkipReason;
+  mode: GalacticRiftMode | null;
+  bandPairs: number;
+  daylight: number;
+  atmoClarity: number;
+  strength: number;
+}
+
+export interface GalacticRiftScratch {
+  readonly light: ReturnType<typeof createLightSample>;
+  readonly result: MutableGalacticRiftPackResult;
+}
+
+export function createGalacticRiftScratch(): GalacticRiftScratch {
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      mode: null,
+      bandPairs: 0,
+      daylight: 0,
+      atmoClarity: 0,
+      strength: 0,
+    },
+  };
+}
+
+function writeGalacticRiftResult(
+  out: MutableGalacticRiftPackResult,
+  active: boolean,
+  reason: GalacticRiftSkipReason,
+  mode: GalacticRiftMode | null,
+  bandPairs: number,
+  daylight: number,
+  atmoClarity: number,
+  strength: number,
+): GalacticRiftPackResult {
+  out.active = active;
+  out.reason = reason;
+  out.mode = mode;
+  out.bandPairs = bandPairs;
+  out.daylight = daylight;
+  out.atmoClarity = atmoClarity;
+  out.strength = strength;
+  return out;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -85,42 +127,19 @@ export function packGalacticRiftInto(
   override: GalacticRiftDebugOverride | null,
   scratch: GalacticRiftScratch,
   out: Float32Array,
+  resultOut: MutableGalacticRiftPackResult = scratch.result,
 ): GalacticRiftPackResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      atmoClarity: 0,
-      strength: 0,
-    };
+    return writeGalacticRiftResult(resultOut, false, 'uninitialized', null, 0, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      atmoClarity: 0,
-      strength: 0,
-    };
+    return writeGalacticRiftResult(resultOut, false, 'wrecked', null, 0, 0, 0, 0);
   }
 
   const capped = isCappedCylinder(ring);
   const bandPairs = capped ? windowBandPairCount(ring) : 0;
   if (capped && bandPairs < 1) {
-    return {
-      active: false,
-      reason: 'option-a',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      atmoClarity: 0,
-      strength: 0,
-    };
+    return writeGalacticRiftResult(resultOut, false, 'option-a', null, 0, 0, 0, 0);
   }
   const mode: GalacticRiftMode = capped ? 'oneill-option-b' : 'open-ring';
 
@@ -130,15 +149,7 @@ export function packGalacticRiftInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      mode,
-      bandPairs,
-      daylight: 0,
-      atmoClarity: 0,
-      strength: 0,
-    };
+    return writeGalacticRiftResult(resultOut, false, 'zero-viewport', mode, bandPairs, 0, 0, 0);
   }
   if (
     !Number.isFinite(view.s) ||
@@ -151,15 +162,7 @@ export function packGalacticRiftInto(
     !(ring.widthM > 0) ||
     !(ring.circumferenceM > 0)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      mode,
-      bandPairs,
-      daylight: 0,
-      atmoClarity: 0,
-      strength: 0,
-    };
+    return writeGalacticRiftResult(resultOut, false, 'invalid-view', mode, bandPairs, 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -188,15 +191,7 @@ export function packGalacticRiftInto(
   const isNightOrEclipse =
     sunElevRad < GALACTIC_RIFT_NIGHT_SUN_ELEV_RAD || sunVis <= GALACTIC_RIFT_ECLIPSE_SUN_VIS;
   if (!isNightOrEclipse || daylight >= GALACTIC_RIFT_MAX_DAYLIGHT) {
-    return {
-      active: false,
-      reason: 'daylight',
-      mode,
-      bandPairs,
-      daylight,
-      atmoClarity: 0,
-      strength: 0,
-    };
+    return writeGalacticRiftResult(resultOut, false, 'daylight', mode, bandPairs, daylight, 0, 0);
   }
 
   // Crispest on airless/thin-air worlds (`density <= 0.02` -> 1.0 clarity), softly attenuated by dense atmosphere.
@@ -210,15 +205,16 @@ export function packGalacticRiftInto(
   const strength = clamp01(darknessFactor * atmoClarity * strengthScale);
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
+    return writeGalacticRiftResult(
+      resultOut,
+      false,
+      'disabled',
       mode,
       bandPairs,
       daylight,
       atmoClarity,
-      strength: 0,
-    };
+      0,
+    );
   }
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
@@ -281,12 +277,12 @@ export function packGalacticRiftInto(
   let camSNorm = 0;
   if (capped) {
     const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
-    const setup = makeSkyCameraSetup(ring, view.ts0, view.s, view.u, safeH, timeS);
-    rc = setup.rc;
-    cCyl = setup.cCyl;
-    u0OverR = setup.u0OverR;
-    halfWOverR = setup.halfWOverR;
-    camSNorm = setup.camSNorm;
+    const eh = safeH / ring.radiusM;
+    rc = 1 - eh;
+    cCyl = eh * (2 - eh);
+    u0OverR = view.u / ring.radiusM;
+    halfWOverR = (0.5 * ring.widthM) / ring.radiusM;
+    camSNorm = camAbsS / ring.circumferenceM;
   }
 
   if (out.length >= GALACTIC_RIFT_UNIFORM_FLOATS) {
@@ -342,13 +338,14 @@ export function packGalacticRiftInto(
     out[39] = 0;
   }
 
-  return {
-    active: true,
-    reason: 'active',
+  return writeGalacticRiftResult(
+    resultOut,
+    true,
+    'active',
     mode,
     bandPairs,
     daylight,
     atmoClarity,
     strength,
-  };
+  );
 }
