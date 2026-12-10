@@ -22,7 +22,7 @@ export interface SunThroughWindows {
   maxTiltRad: number;
 }
 
-/** A lamp along the spin axis (Rama's light strips, a topopolis rod). */
+/** A lamp along the spin axis (an axial light line, a topopolis rod). */
 export interface AxialLine {
   kind: 'axial-line';
   /** Radiant power per unit length of the lamp, in W per metre. */
