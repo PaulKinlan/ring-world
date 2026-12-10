@@ -85,6 +85,28 @@ describe('ui/panels/building pure helpers', () => {
 
     const zeroMax = normalizeBuildingHudDetail({ active: true, maxParts: -0 });
     expect(zeroMax?.maxParts).toBe(1);
+
+    const protoPayload = Object.create({
+      active: true,
+      selectedPart: 'alloy-strut',
+      validPlacement: true,
+      enclosedShelter: { sheltered: true, wallCount: 4, roofCount: 2, radiusM: 5 },
+      statusMessage: 'inherited',
+    });
+    const normProto = normalizeBuildingHudDetail(protoPayload);
+    expect(normProto?.active).toBe(false);
+    expect(normProto?.selectedPart).toBe('stone-wall');
+    expect(normProto?.validPlacement).toBe(false);
+    expect(normProto?.enclosedShelter.sheltered).toBe(false);
+    expect(normProto?.statusMessage).toBeUndefined();
+
+    const ctrlText = normalizeBuildingHudDetail({
+      active: true,
+      placementReason: `${String.fromCharCode(0x07)}Snap${String.fromCharCode(0x7f, 0x85)}OK\n`,
+      statusMessage: `${String.fromCharCode(0x00)}Placed\r\n`,
+    });
+    expect(ctrlText?.placementReason).toBe('SnapOK');
+    expect(ctrlText?.statusMessage).toBe('Placed');
   });
 
   it('includes zero-!important Clean View, #3053/#3088 HUD-yield, and complete forced-colors hover/disabled CSS rules', () => {
@@ -95,6 +117,8 @@ describe('ui/panels/building pure helpers', () => {
     expect(BUILDING_CSS).toContain('body.aw-clean .aw-panel.aw-p-building');
     expect(BUILDING_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-building');
     expect(BUILDING_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-building');
+    expect(BUILDING_CSS).toContain('.aw-clean .aw-panel.aw-p-building');
+    expect(BUILDING_CSS).toContain('100dvw');
     expect(BUILDING_CSS).toContain('calc(100dvh - 328px)');
     const fcBlock = BUILDING_CSS.slice(BUILDING_CSS.indexOf('@media (forced-colors: active)'));
     expect(fcBlock).toContain('forced-color-adjust: auto');

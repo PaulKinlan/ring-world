@@ -10,6 +10,7 @@ export const BUILDING_ACTION_EVENT = 'arcward:building-action';
 export const BUILDING_GRID_M = 2.0;
 export const BUILDING_STEP_H_M = 1.5;
 export const BUILDING_MAX_PARTS = 512;
+export const MAX_BUILDING_TEXT_LEN = 128;
 
 export const BUILDING_PART_KINDS = [
   'timber-beam',
@@ -110,41 +111,57 @@ function finiteNonNeg(raw: unknown, fallback = 0): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const r = obj as Record<string, unknown>;
+  return Object.hasOwn(r, key) ? r[key] : undefined;
+}
+
+function sanitizeBuildingText(raw: unknown, maxLen = MAX_BUILDING_TEXT_LEN): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  const trimmed = out.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export function normalizeBuildingHudDetail(raw: unknown): BuildingHudDetail | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const d = raw as Record<string, unknown>;
+  const rawPart = own(raw, 'selectedPart');
   const selectedPart: BuildingPartKind =
-    typeof d.selectedPart === 'string' && VALID_KINDS.has(d.selectedPart)
-      ? (d.selectedPart as BuildingPartKind)
+    typeof rawPart === 'string' && VALID_KINDS.has(rawPart)
+      ? (rawPart as BuildingPartKind)
       : 'stone-wall';
-  const encRaw =
-    d.enclosedShelter && typeof d.enclosedShelter === 'object' && !Array.isArray(d.enclosedShelter)
-      ? (d.enclosedShelter as Record<string, unknown>)
-      : {};
-  const unlockedRaw = Array.isArray(d.unlockedKinds) ? d.unlockedKinds : undefined;
+  const rawEnc = own(raw, 'enclosedShelter');
+  const encRaw = rawEnc && typeof rawEnc === 'object' && !Array.isArray(rawEnc) ? rawEnc : {};
+  const rawUnlocked = own(raw, 'unlockedKinds');
+  const unlockedRaw = Array.isArray(rawUnlocked) ? rawUnlocked : undefined;
   const unlockedKinds = unlockedRaw?.filter(
     (k): k is BuildingPartKind => typeof k === 'string' && VALID_KINDS.has(k),
   );
+  const rawVisible = own(raw, 'visible');
+  const rawYaw = own(raw, 'yawDeg');
   return {
-    active: Boolean(d.active),
-    visible: typeof d.visible === 'boolean' ? d.visible : true,
+    active: Boolean(own(raw, 'active')),
+    visible: typeof rawVisible === 'boolean' ? rawVisible : true,
     selectedPart,
-    yawDeg: normalizeBuildingYawDeg(typeof d.yawDeg === 'number' ? d.yawDeg : 0),
-    snapEnabled: d.snapEnabled !== false,
-    count: Math.round(finiteNonNeg(d.count, 0)),
-    maxParts: Math.max(1, Math.round(finiteNonNeg(d.maxParts, BUILDING_MAX_PARTS))),
-    validPlacement: Boolean(d.validPlacement),
-    placementReason:
-      typeof d.placementReason === 'string' && d.placementReason
-        ? d.placementReason
-        : 'Ready on snap grid',
+    yawDeg: normalizeBuildingYawDeg(typeof rawYaw === 'number' ? rawYaw : 0),
+    snapEnabled: own(raw, 'snapEnabled') !== false,
+    count: Math.round(finiteNonNeg(own(raw, 'count'), 0)),
+    maxParts: Math.max(1, Math.round(finiteNonNeg(own(raw, 'maxParts'), BUILDING_MAX_PARTS))),
+    validPlacement: Boolean(own(raw, 'validPlacement')),
+    placementReason: sanitizeBuildingText(own(raw, 'placementReason')) ?? 'Ready on snap grid',
     enclosedShelter: {
-      sheltered: Boolean(encRaw.sheltered),
-      wallCount: Math.round(finiteNonNeg(encRaw.wallCount, 0)),
-      roofCount: Math.round(finiteNonNeg(encRaw.roofCount, 0)),
-      radiusM: finiteNonNeg(encRaw.radiusM, 0),
+      sheltered: Boolean(own(encRaw, 'sheltered')),
+      wallCount: Math.round(finiteNonNeg(own(encRaw, 'wallCount'), 0)),
+      roofCount: Math.round(finiteNonNeg(own(encRaw, 'roofCount'), 0)),
+      radiusM: finiteNonNeg(own(encRaw, 'radiusM'), 0),
     },
     unlockedKinds,
-    statusMessage: typeof d.statusMessage === 'string' ? d.statusMessage : undefined,
+    statusMessage: sanitizeBuildingText(own(raw, 'statusMessage')),
   };
 }

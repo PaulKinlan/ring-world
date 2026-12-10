@@ -10,6 +10,7 @@ export const GEAR_ACTION_EVENT = 'arcward:gear-action';
 export const MAX_DEPLOYED_BEACONS = 16;
 export const MAX_LIGHT_RELAYS = 32;
 export const UI_VISIBLE_LIGHT_RELAYS = 4;
+export const MAX_GEAR_TEXT_LEN = 96;
 
 export const GEAR_ACTIONS = [
   'unlock-lens',
@@ -172,6 +173,23 @@ function clampFinite(value: unknown, fallback: number, min: number, max: number)
   return clamped === 0 ? 0 : clamped;
 }
 
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const r = obj as Record<string, unknown>;
+  return Object.hasOwn(r, key) ? r[key] : undefined;
+}
+
+function sanitizeGearText(raw: unknown, maxLen = MAX_GEAR_TEXT_LEN): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out.trim();
+}
+
 function normalizeLensIds(raw: unknown): SurveyLensId[] {
   const out: SurveyLensId[] = ['standard'];
   const seen = new Set<string>(out);
@@ -207,21 +225,21 @@ function normalizeBeacons(raw: unknown): GearBeaconRecord[] {
   for (const item of raw) {
     if (out.length >= MAX_DEPLOYED_BEACONS) break;
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const src = item as Record<string, unknown>;
-    const id = typeof src.id === 'string' ? src.id.trim() : '';
+    const id = sanitizeGearText(own(item, 'id'), 64);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const label = typeof src.label === 'string' && src.label.trim() ? src.label.trim() : id;
-    const ringKey = typeof src.ringKey === 'string' ? src.ringKey.trim() : '';
-    const radiusM = clampFinite(src.radiusM, 28, 1, 5_000);
-    const deployedAtTimeS = clampFinite(src.deployedAtTimeS, 0, 0, 1e12);
+    const label = sanitizeGearText(own(item, 'label')) || id;
+    const ringKey = sanitizeGearText(own(item, 'ringKey'), 64);
+    const radiusM = clampFinite(own(item, 'radiusM'), 28, 1, 5_000);
+    const deployedAtTimeS = clampFinite(own(item, 'deployedAtTimeS'), 0, 0, 1e12);
+    const rawPos = own(item, 'pos');
     out.push({
       id,
       label,
       ringKey,
       pos:
-        src.pos && typeof src.pos === 'object' && !Array.isArray(src.pos)
-          ? (src.pos as RingPos)
+        rawPos && typeof rawPos === 'object' && !Array.isArray(rawPos)
+          ? (rawPos as RingPos)
           : undefined,
       radiusM,
       deployedAtTimeS,
@@ -231,29 +249,30 @@ function normalizeBeacons(raw: unknown): GearBeaconRecord[] {
 }
 
 export function normalizeGearHudDetail(raw: unknown): NormalizedGearHudDetail {
-  const src =
-    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const active = src.active === true;
-  const visible = typeof src.visible === 'boolean' ? src.visible : undefined;
-  const unlockedLensIds = normalizeLensIds(src.unlockedLensIds);
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const active = own(src, 'active') === true;
+  const rawVisible = own(src, 'visible');
+  const visible = typeof rawVisible === 'boolean' ? rawVisible : undefined;
+  const unlockedLensIds = normalizeLensIds(own(src, 'unlockedLensIds'));
+  const rawLensIn = own(src, 'activeLens');
   const rawLens =
-    typeof src.activeLens === 'string' && LENS_SET.has(src.activeLens)
-      ? (src.activeLens as SurveyLensId)
+    typeof rawLensIn === 'string' && LENS_SET.has(rawLensIn)
+      ? (rawLensIn as SurveyLensId)
       : 'standard';
   const activeLens = unlockedLensIds.includes(rawLens) ? rawLens : 'standard';
 
-  const unlockedSuitTiers = normalizeSuitTiers(src.unlockedSuitTiers);
+  const unlockedSuitTiers = normalizeSuitTiers(own(src, 'unlockedSuitTiers'));
+  const rawSuitIn = own(src, 'equippedSuit');
   const rawSuit =
-    typeof src.equippedSuit === 'string' && SUIT_SET.has(src.equippedSuit)
-      ? (src.equippedSuit as SuitGearTier)
-      : 'none';
+    typeof rawSuitIn === 'string' && SUIT_SET.has(rawSuitIn) ? (rawSuitIn as SuitGearTier) : 'none';
   const equippedSuit = unlockedSuitTiers.includes(rawSuit) ? rawSuit : 'none';
 
-  const pressurized = src.pressurized === true || equippedSuit === 'pressurized-rim-suit';
-  const beacons = normalizeBeacons(src.beacons);
-  const rawBeaconId = typeof src.activeBeaconId === 'string' ? src.activeBeaconId.trim() : '';
+  const pressurized = own(src, 'pressurized') === true || equippedSuit === 'pressurized-rim-suit';
+  const beacons = normalizeBeacons(own(src, 'beacons'));
+  const rawBeaconId = sanitizeGearText(own(src, 'activeBeaconId'), 64);
   const activeBeaconId =
     rawBeaconId && beacons.some((b) => b.id === rawBeaconId) ? rawBeaconId : null;
+  const rawMask = own(src, 'repairedLightMask');
 
   return {
     active,
@@ -263,19 +282,18 @@ export function normalizeGearHudDetail(raw: unknown): NormalizedGearHudDetail {
     equippedSuit,
     unlockedSuitTiers,
     pressurized,
-    climbGripFactor: clampFinite(src.climbGripFactor, 1.0, 0.5, 4.0),
-    warmthProtection: clampFinite(src.warmthProtection, 0, 0, 1),
-    surveyRangeFactor: clampFinite(src.surveyRangeFactor, 1.0, 0.5, 8.0),
-    scriptDecodeRangeM: clampFinite(src.scriptDecodeRangeM, 0, 0, 5_000),
-    thermalRevealRangeM: clampFinite(src.thermalRevealRangeM, 0, 0, 10_000),
+    climbGripFactor: clampFinite(own(src, 'climbGripFactor'), 1.0, 0.5, 4.0),
+    warmthProtection: clampFinite(own(src, 'warmthProtection'), 0, 0, 1),
+    surveyRangeFactor: clampFinite(own(src, 'surveyRangeFactor'), 1.0, 0.5, 8.0),
+    scriptDecodeRangeM: clampFinite(own(src, 'scriptDecodeRangeM'), 0, 0, 5_000),
+    thermalRevealRangeM: clampFinite(own(src, 'thermalRevealRangeM'), 0, 0, 10_000),
     activeBeaconId,
     beacons,
-    repairedTransitCount: Math.trunc(clampFinite(src.repairedTransitCount, 0, 0, 10_000)),
-    repairedLightMask:
-      typeof src.repairedLightMask === 'number' && Number.isFinite(src.repairedLightMask)
-        ? src.repairedLightMask >>> 0
-        : 0,
-    repairedLightCount: Math.trunc(clampFinite(src.repairedLightCount, 0, 0, MAX_LIGHT_RELAYS)),
+    repairedTransitCount: Math.trunc(clampFinite(own(src, 'repairedTransitCount'), 0, 0, 10_000)),
+    repairedLightMask: typeof rawMask === 'number' && Number.isFinite(rawMask) ? rawMask >>> 0 : 0,
+    repairedLightCount: Math.trunc(
+      clampFinite(own(src, 'repairedLightCount'), 0, 0, MAX_LIGHT_RELAYS),
+    ),
   };
 }
 
@@ -303,10 +321,12 @@ export function nextUnrepairedRelayIndex(mask: number, maxSlots = UI_VISIBLE_LIG
 }
 
 export function formatGearPillLabel(detail: NormalizedGearHudDetail): string {
-  if (!detail || typeof detail !== 'object') return 'Gear · Jacket';
-  const suitMeta = UI_GEAR_SUITS.find((s) => s.tier === detail.equippedSuit);
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return 'Gear · Jacket';
+  const equippedSuit = own(detail, 'equippedSuit');
+  const suitMeta = UI_GEAR_SUITS.find((s) => s.tier === equippedSuit);
   const shortSuit = suitMeta?.shortName ?? 'Gear';
-  const count = Array.isArray(detail.beacons) ? detail.beacons.length : 0;
+  const rawBeacons = own(detail, 'beacons');
+  const count = Array.isArray(rawBeacons) ? Math.min(rawBeacons.length, MAX_DEPLOYED_BEACONS) : 0;
   return count > 0
     ? `Gear · ${shortSuit} · ${count}/${MAX_DEPLOYED_BEACONS}`
     : `Gear · ${shortSuit}`;

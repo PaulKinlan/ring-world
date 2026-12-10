@@ -6,6 +6,10 @@ export const INVENTORY_FLAG = 'survival';
 export const INVENTORY_HUD_EVENT = 'arcward:inventory';
 export const INVENTORY_READY_EVENT = 'arcward:inventory-ready';
 export const INVENTORY_ACTION_EVENT = 'arcward:inventory-action';
+export const MAX_INVENTORY_SLOTS = 128;
+export const MAX_INVENTORY_RECIPES = 128;
+export const MAX_INVENTORY_RECIPE_INPUTS = 16;
+export const MAX_INVENTORY_TEXT_LEN = 128;
 
 export const UI_INVENTORY_KINDS = ['terrain', 'flora', 'salvage', 'gear', 'ration'] as const;
 export type InventoryItemKind = (typeof UI_INVENTORY_KINDS)[number];
@@ -80,10 +84,29 @@ function finiteNonNeg(raw: unknown, fallback = 0): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const r = obj as Record<string, unknown>;
+  return Object.hasOwn(r, key) ? r[key] : undefined;
+}
+
+function sanitizeInventoryText(raw: unknown, maxLen = MAX_INVENTORY_TEXT_LEN): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  const trimmed = out.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 /** Format mass cleanly to 1 decimal place in kilograms. */
 export function formatWeightKg(kg: number): string {
   if (typeof kg !== 'number' || !Number.isFinite(kg) || kg <= 0) return '0.0 kg';
-  return `${kg.toFixed(1)} kg`;
+  const clamped = Math.min(kg, 1e9);
+  return `${clamped.toFixed(1)} kg`;
 }
 
 /** Non-colour pack load indicator (`OK` / `HEAVY` / `FULL`, `30-accessibility.md`). */
@@ -111,23 +134,25 @@ export function formatLoadBadge(
 
 function sanitizeSlot(raw: unknown): InventorySlot | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const s = raw as Record<string, unknown>;
-  if (typeof s.itemId !== 'string' || !s.itemId) return null;
-  if (typeof s.kind !== 'string' || !VALID_KINDS.has(s.kind)) return null;
-  const count = Math.max(1, Math.round(finiteNonNeg(s.count, 1)));
-  const unitWeightKg = finiteNonNeg(s.unitWeightKg, 0);
+  const itemId = sanitizeInventoryText(own(raw, 'itemId'), 64);
+  if (!itemId) return null;
+  const rawKind = own(raw, 'kind');
+  if (typeof rawKind !== 'string' || !VALID_KINDS.has(rawKind)) return null;
+  const count = Math.max(1, Math.round(finiteNonNeg(own(raw, 'count'), 1)));
+  const unitWeightKg = finiteNonNeg(own(raw, 'unitWeightKg'), 0);
+  const rawTotal = own(raw, 'totalWeightKg');
   const totalWeightKg =
-    typeof s.totalWeightKg === 'number' && Number.isFinite(s.totalWeightKg)
-      ? Math.max(0, s.totalWeightKg) === 0
+    typeof rawTotal === 'number' && Number.isFinite(rawTotal)
+      ? Math.max(0, rawTotal) === 0
         ? 0
-        : Math.max(0, s.totalWeightKg)
+        : Math.max(0, rawTotal)
       : unitWeightKg * count;
   return {
-    itemId: s.itemId,
-    label: typeof s.label === 'string' && s.label ? s.label : s.itemId,
-    kind: s.kind as InventoryItemKind,
+    itemId,
+    label: sanitizeInventoryText(own(raw, 'label')) ?? itemId,
+    kind: rawKind as InventoryItemKind,
     count,
-    maxStack: Math.max(1, Math.round(finiteNonNeg(s.maxStack, 1))),
+    maxStack: Math.max(1, Math.round(finiteNonNeg(own(raw, 'maxStack'), 1))),
     unitWeightKg,
     totalWeightKg,
   };
@@ -135,69 +160,76 @@ function sanitizeSlot(raw: unknown): InventorySlot | null {
 
 function sanitizeRecipeInput(raw: unknown): InventoryRecipeInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const g = raw as Record<string, unknown>;
-  if (typeof g.itemId !== 'string' || !g.itemId) return null;
+  const itemId = sanitizeInventoryText(own(raw, 'itemId'), 64);
+  if (!itemId) return null;
   return {
-    itemId: g.itemId,
-    count: Math.max(1, Math.round(finiteNonNeg(g.count, 1))),
+    itemId,
+    count: Math.max(1, Math.round(finiteNonNeg(own(raw, 'count'), 1))),
   };
 }
 
 function sanitizeRecipe(raw: unknown): InventoryRecipeStatus | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  if (typeof r.id !== 'string' || !r.id) return null;
-  const inputsRaw = Array.isArray(r.inputs) ? r.inputs : [];
+  const id = sanitizeInventoryText(own(raw, 'id'), 64);
+  if (!id) return null;
+  const rawInputs = own(raw, 'inputs');
+  const inputsRaw = Array.isArray(rawInputs) ? rawInputs : [];
   const inputs: InventoryRecipeInput[] = [];
-  for (const inp of inputsRaw) {
-    const clean = sanitizeRecipeInput(inp);
+  for (let i = 0; i < inputsRaw.length && inputs.length < MAX_INVENTORY_RECIPE_INPUTS; i++) {
+    const clean = sanitizeRecipeInput(inputsRaw[i]);
     if (clean) inputs.push(clean);
   }
   return {
-    id: r.id,
-    label: typeof r.label === 'string' && r.label ? r.label : r.id,
-    station: r.station === 'shelter' ? 'shelter' : 'hand',
+    id,
+    label: sanitizeInventoryText(own(raw, 'label')) ?? id,
+    station: own(raw, 'station') === 'shelter' ? 'shelter' : 'hand',
     inputs,
-    outputItemId: typeof r.outputItemId === 'string' && r.outputItemId ? r.outputItemId : r.id,
-    outputLabel: typeof r.outputLabel === 'string' && r.outputLabel ? r.outputLabel : r.id,
-    outputCount: Math.max(1, Math.round(finiteNonNeg(r.outputCount, 1))),
-    craftable: Boolean(r.craftable),
+    outputItemId: sanitizeInventoryText(own(raw, 'outputItemId'), 64) ?? id,
+    outputLabel: sanitizeInventoryText(own(raw, 'outputLabel')) ?? id,
+    outputCount: Math.max(1, Math.round(finiteNonNeg(own(raw, 'outputCount'), 1))),
+    craftable: Boolean(own(raw, 'craftable')),
   };
 }
 
 export function normalizeInventoryHudDetail(raw: unknown): InventoryHudDetail | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const d = raw as Record<string, unknown>;
-  const slotsRaw = Array.isArray(d.slots) ? d.slots : [];
-  const recipesRaw = Array.isArray(d.recipes) ? d.recipes : [];
+  const rawSlots = own(raw, 'slots');
+  const rawRecipes = own(raw, 'recipes');
+  const slotsRaw = Array.isArray(rawSlots) ? rawSlots : [];
+  const recipesRaw = Array.isArray(rawRecipes) ? rawRecipes : [];
   const slots: InventorySlot[] = [];
   const recipes: InventoryRecipeStatus[] = [];
-  for (const s of slotsRaw) {
-    const clean = sanitizeSlot(s);
+  for (let i = 0; i < slotsRaw.length && slots.length < MAX_INVENTORY_SLOTS; i++) {
+    const clean = sanitizeSlot(slotsRaw[i]);
     if (clean) slots.push(clean);
   }
-  for (const r of recipesRaw) {
-    const clean = sanitizeRecipe(r);
+  for (let i = 0; i < recipesRaw.length && recipes.length < MAX_INVENTORY_RECIPES; i++) {
+    const clean = sanitizeRecipe(recipesRaw[i]);
     if (clean) recipes.push(clean);
   }
-  const maxSlots = Math.max(1, Math.round(finiteNonNeg(d.maxSlots, 16)));
-  const usedSlots = Math.min(maxSlots, Math.round(finiteNonNeg(d.usedSlots, slots.length)));
+  const maxSlots = Math.max(1, Math.round(finiteNonNeg(own(raw, 'maxSlots'), 16)));
+  const usedSlots = Math.min(
+    maxSlots,
+    Math.round(finiteNonNeg(own(raw, 'usedSlots'), slots.length)),
+  );
+  const rawVisible = own(raw, 'visible');
+  const rawOpenDialog = own(raw, 'openDialog');
   return {
-    active: Boolean(d.active),
-    visible: typeof d.visible === 'boolean' ? d.visible : true,
-    openDialog: typeof d.openDialog === 'boolean' ? d.openDialog : undefined,
+    active: Boolean(own(raw, 'active')),
+    visible: typeof rawVisible === 'boolean' ? rawVisible : true,
+    openDialog: typeof rawOpenDialog === 'boolean' ? rawOpenDialog : undefined,
     maxSlots,
     usedSlots,
-    weightKg: finiteNonNeg(d.weightKg, 0),
-    maxWeightKg: Math.max(1, finiteNonNeg(d.maxWeightKg, 36)),
-    overloaded: Boolean(d.overloaded),
-    sheltered: Boolean(d.sheltered),
+    weightKg: finiteNonNeg(own(raw, 'weightKg'), 0),
+    maxWeightKg: Math.max(1, finiteNonNeg(own(raw, 'maxWeightKg'), 36)),
+    overloaded: Boolean(own(raw, 'overloaded')),
+    sheltered: Boolean(own(raw, 'sheltered')),
     slots,
     recipes,
-    harvestedCount: Math.round(finiteNonNeg(d.harvestedCount, 0)),
-    craftedCount: Math.round(finiteNonNeg(d.craftedCount, 0)),
-    salvagedCount: Math.round(finiteNonNeg(d.salvagedCount, 0)),
+    harvestedCount: Math.round(finiteNonNeg(own(raw, 'harvestedCount'), 0)),
+    craftedCount: Math.round(finiteNonNeg(own(raw, 'craftedCount'), 0)),
+    salvagedCount: Math.round(finiteNonNeg(own(raw, 'salvagedCount'), 0)),
     dropOnDeathPolicy: 'drop-shelter',
-    statusMessage: typeof d.statusMessage === 'string' ? d.statusMessage : undefined,
+    statusMessage: sanitizeInventoryText(own(raw, 'statusMessage')),
   };
 }
