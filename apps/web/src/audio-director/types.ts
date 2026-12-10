@@ -2,6 +2,11 @@
 // (`apps/web/src/audio-director/`, Concept Sweep Lens 3 #1c).
 import {
   type AcousticCue,
+  ALPINE_GLACIER_VACUUM_DENSITY,
+  type AlpineGlacierBiomeMode,
+  type AlpineGlacierHandle,
+  type AlpineGlacierSample,
+  type AlpineGlacierTargets,
   type AmbientMusicController,
   type AudioDirector,
   type AudioMixState,
@@ -19,10 +24,17 @@ import {
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
   type CylinderResonanceTargets,
+  computeAlpineGlacierTargets,
   computeBiomeAmbienceTargets,
   computeCylinderResonanceTargets,
+  computeDesertCanyonTargets,
   computeVolcanicGeothermalTargets,
   computeWaterAcousticsTargets,
+  DESERT_CANYON_VACUUM_DENSITY,
+  type DesertCanyonBiomeMode,
+  type DesertCanyonHandle,
+  type DesertCanyonSample,
+  type DesertCanyonTargets,
   type HabitatAcousticsHandle,
   type HabitatBiomeKind,
   type HabitatRingInput,
@@ -91,6 +103,12 @@ export const AUDIO_DIRECTOR_CYLINDER_BASE_GAIN = 0.68;
 
 /** Default base gain for `volcanic-geothermal` (fumarole steam vents, hydrothermal spring bubbles & caldera sub-tremor). */
 export const AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN = 0.68;
+
+/** Default base gain for `alpine-glacier` (sub-ice creaks, ice-shelf calving, spindrift hiss & meltwater rivulets). */
+export const AUDIO_DIRECTOR_GLACIER_BASE_GAIN = 0.72;
+
+/** Default base gain for `desert-canyon` (singing sand dunes, aeolian rock-slot flutes, salt-crust crackle & saltation). */
+export const AUDIO_DIRECTOR_DESERT_BASE_GAIN = 0.7;
 
 /** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
 export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
@@ -202,6 +220,30 @@ export interface AudioDirectorVolcanicStatus {
   readonly airDensity: number;
 }
 
+/** Live status snapshot for the `alpine-glacier` AudioWorklet bridge. */
+export interface AudioDirectorGlacierStatus {
+  readonly active: boolean;
+  readonly biomeMode: AlpineGlacierBiomeMode;
+  readonly subIceCreak: number;
+  readonly calvingRate: number;
+  readonly spindriftHiss: number;
+  readonly meltRivulet: number;
+  readonly inOptionBWindow: boolean;
+  readonly airDensity: number;
+}
+
+/** Live status snapshot for the `desert-canyon` AudioWorklet bridge. */
+export interface AudioDirectorDesertStatus {
+  readonly active: boolean;
+  readonly biomeMode: DesertCanyonBiomeMode;
+  readonly singingDune: number;
+  readonly canyonWhistle: number;
+  readonly saltCrackle: number;
+  readonly sandSaltation: number;
+  readonly inOptionBWindow: boolean;
+  readonly airDensity: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -223,6 +265,8 @@ export interface AudioDirectorStatus {
   readonly water: AudioDirectorWaterStatus;
   readonly cylinder: AudioDirectorCylinderStatus;
   readonly volcanic: AudioDirectorVolcanicStatus;
+  readonly glacier: AudioDirectorGlacierStatus;
+  readonly desert: AudioDirectorDesertStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -237,6 +281,8 @@ export interface AudioDirectorController {
   readonly water: WaterAcousticsHandle | null;
   readonly cylinder: CylinderResonanceHandle | null;
   readonly volcanic: VolcanicGeothermalHandle | null;
+  readonly glacier: AlpineGlacierHandle | null;
+  readonly desert: DesertCanyonHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -1110,6 +1156,247 @@ export function resolveAudioDirectorVolcanicStatus(
     fumaroleSteam: t.fumaroleSteam,
     springBubbles: t.springBubbles,
     calderaTremor: t.calderaTremor,
+    inOptionBWindow: t.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export interface BuildAlpineGlacierInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly altitudeM: number;
+  readonly groundH: number;
+  readonly windSpeedMps: number;
+  readonly daylight: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, pluggable generator (`glacial-icecap-v1`, `alpine-fjord-v1`,
+ * `glacial-lagoons-v1` glacial-rich; high alpine peaks >= 240 m selective; arid/volcanic/coral
+ * generators strictly silent), wind/daylight, Option B even/odd window suppression, vacuum/wrecked
+ * silence, and a11y mix into an `AlpineGlacierSample`.
+ */
+export function buildAlpineGlacierSample(input: BuildAlpineGlacierInput): AlpineGlacierSample {
+  const spec = input.spec;
+  const rawGen = (spec as { generator?: unknown } | null | undefined)?.generator;
+  const sourceGen = typeof rawGen === 'string' && rawGen.length > 0 ? rawGen : 'ring-v1';
+  // Map proglacial lagoons (`glacial-lagoons-v1`) onto glacial-rich fjord mode and badlands
+  // (`badlands-hoodoos-v1`) onto arid inactive mode without mutating `@arcward/audio`.
+  const generatorId =
+    sourceGen === 'glacial-lagoons-v1'
+      ? 'alpine-fjord-v1'
+      : sourceGen === 'badlands-hoodoos-v1'
+        ? 'mesa-buttes-v1'
+        : sourceGen;
+  const altitudeM = Number.isFinite(input.altitudeM) ? input.altitudeM : 12;
+  const groundH = Number.isFinite(input.groundH) ? input.groundH : 10;
+  const rawDensity = spec?.atmosphere?.density;
+  const airDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(4, rawDensity))
+      : 1;
+  const safeAirDensity = airDensity <= ALPINE_GLACIER_VACUUM_DENSITY ? 0 : airDensity;
+  const ends: 'rim' | 'caps' = spec?.ends === 'caps' ? 'caps' : 'rim';
+  const bands =
+    typeof spec?.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 0
+      ? Math.min(24, Math.floor(spec.bands))
+      : 0;
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  const rawS = input.pos ? absS(input.pos) : 0;
+  const sNorm = circ > 0 && Number.isFinite(rawS) ? (((rawS % circ) + circ) % circ) / circ : 0;
+  const inOptionBWindow = isPoseInOptionBWindow(spec, input.pos);
+  const wrecked = spec?.condition === 'wrecked';
+  const oceanFraction =
+    typeof spec?.oceanFraction === 'number' && Number.isFinite(spec.oceanFraction)
+      ? clamp01(spec.oceanFraction)
+      : 0.4;
+  const submerged =
+    safeAirDensity > 0 &&
+    !inOptionBWindow &&
+    oceanFraction > 0.02 &&
+    altitudeM < WATER_ACOUSTICS_SUBMERGED_ALT_M;
+
+  let iceCoverage = 0;
+  let calvingProximity = 0;
+  if (safeAirDensity > 0 && !wrecked && !inOptionBWindow && !submerged) {
+    if (sourceGen === 'glacial-icecap-v1') {
+      iceCoverage = 0.92;
+      calvingProximity = 0.72;
+    } else if (sourceGen === 'glacial-lagoons-v1') {
+      iceCoverage = 0.88;
+      calvingProximity = 0.92;
+    } else if (sourceGen === 'alpine-fjord-v1') {
+      iceCoverage = 0.85;
+      calvingProximity = 0.86;
+    } else {
+      const peakElev = Math.max(groundH, altitudeM * 0.85);
+      iceCoverage = clamp01((peakElev - 220) / 380);
+      calvingProximity = iceCoverage * 0.3;
+    }
+  }
+
+  return {
+    generatorId,
+    altitudeM,
+    groundH,
+    windSpeedMps: Number.isFinite(input.windSpeedMps)
+      ? Math.max(0, Math.min(60, input.windSpeedMps))
+      : 0,
+    iceCoverage,
+    calvingProximity,
+    daylight: clamp01(input.daylight),
+    airDensity: safeAirDensity,
+    ends,
+    bands,
+    sNorm,
+    inOptionBWindow,
+    submerged,
+    wrecked,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x5f37_59df),
+  };
+}
+
+/** Resolves live `AudioDirectorGlacierStatus` from an `AlpineGlacierSample` and active flag. */
+export function resolveAudioDirectorGlacierStatus(
+  active: boolean,
+  sample: Readonly<AlpineGlacierSample>,
+  precomputed?: Readonly<AlpineGlacierTargets> | null,
+): AudioDirectorGlacierStatus {
+  const t = precomputed ?? computeAlpineGlacierTargets(sample);
+  return {
+    active,
+    biomeMode: t.biomeMode,
+    subIceCreak: t.subIceCreak,
+    calvingRate: t.calvingRate,
+    spindriftHiss: t.spindriftHiss,
+    meltRivulet: t.meltRivulet,
+    inOptionBWindow: t.inOptionBWindow,
+    airDensity: sample.airDensity,
+  };
+}
+
+export interface BuildDesertCanyonInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly altitudeM: number;
+  readonly groundH: number;
+  readonly windSpeedMps: number;
+  readonly daylight: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, pluggable arid generator (`desert-dunes-v1` dune-rich, `canyon-rift-v1`/
+ * `mesa-buttes-v1`/`badlands-hoodoos-v1` canyon-rich, `salt-flats-v1` salar-rich, all non-arid
+ * generators strictly silent), wind/daylight, Option B even/odd window suppression, vacuum/wrecked
+ * silence, and a11y mix into a `DesertCanyonSample`.
+ */
+export function buildDesertCanyonSample(input: BuildDesertCanyonInput): DesertCanyonSample {
+  const spec = input.spec;
+  const rawGen = (spec as { generator?: unknown } | null | undefined)?.generator;
+  const generatorId = typeof rawGen === 'string' && rawGen.length > 0 ? rawGen : 'ring-v1';
+  const altitudeM = Number.isFinite(input.altitudeM) ? input.altitudeM : 12;
+  const groundH = Number.isFinite(input.groundH) ? input.groundH : 10;
+  const rawDensity = spec?.atmosphere?.density;
+  const airDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(4, rawDensity))
+      : 1;
+  const safeAirDensity = airDensity <= DESERT_CANYON_VACUUM_DENSITY ? 0 : airDensity;
+  const ends: 'rim' | 'caps' = spec?.ends === 'caps' ? 'caps' : 'rim';
+  const bands =
+    typeof spec?.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 0
+      ? Math.min(24, Math.floor(spec.bands))
+      : 0;
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  const rawS = input.pos ? absS(input.pos) : 0;
+  const sNorm = circ > 0 && Number.isFinite(rawS) ? (((rawS % circ) + circ) % circ) / circ : 0;
+  const inOptionBWindow = isPoseInOptionBWindow(spec, input.pos);
+  const wrecked = spec?.condition === 'wrecked';
+  const oceanFraction =
+    typeof spec?.oceanFraction === 'number' && Number.isFinite(spec.oceanFraction)
+      ? clamp01(spec.oceanFraction)
+      : 0.4;
+  const submerged =
+    safeAirDensity > 0 &&
+    !inOptionBWindow &&
+    oceanFraction > 0.02 &&
+    altitudeM < WATER_ACOUSTICS_SUBMERGED_ALT_M;
+
+  let duneProximity = 0;
+  let slotEnclosure = 0;
+  if (safeAirDensity > 0 && !wrecked && !inOptionBWindow && !submerged) {
+    if (generatorId === 'desert-dunes-v1') {
+      duneProximity = 0.88;
+      slotEnclosure = 0.25;
+    } else if (generatorId === 'canyon-rift-v1' || generatorId === 'badlands-hoodoos-v1') {
+      duneProximity = 0.22;
+      slotEnclosure = 0.78;
+    } else if (generatorId === 'mesa-buttes-v1') {
+      duneProximity = 0.28;
+      slotEnclosure = 0.62;
+    } else if (generatorId === 'salt-flats-v1') {
+      duneProximity = 0.1;
+      slotEnclosure = 0.18;
+    }
+  }
+
+  return {
+    generatorId,
+    altitudeM,
+    groundH,
+    windSpeedMps: Number.isFinite(input.windSpeedMps)
+      ? Math.max(0, Math.min(60, input.windSpeedMps))
+      : 0,
+    sunIntensity: clamp01(input.daylight),
+    duneProximity,
+    slotEnclosure,
+    submerged,
+    airDensity: safeAirDensity,
+    ends,
+    bands,
+    sNorm,
+    inOptionBWindow,
+    wrecked,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x5a17_d04e),
+  };
+}
+
+/** Resolves live `AudioDirectorDesertStatus` from a `DesertCanyonSample` and active flag. */
+export function resolveAudioDirectorDesertStatus(
+  active: boolean,
+  sample: Readonly<DesertCanyonSample>,
+  precomputed?: Readonly<DesertCanyonTargets> | null,
+): AudioDirectorDesertStatus {
+  const t = precomputed ?? computeDesertCanyonTargets(sample);
+  return {
+    active,
+    biomeMode: t.biomeMode,
+    singingDune: t.singingDune,
+    canyonWhistle: t.canyonWhistle,
+    saltCrackle: t.saltCrackle,
+    sandSaltation: t.sandSaltation,
     inOptionBWindow: t.inOptionBWindow,
     airDensity: sample.airDensity,
   };

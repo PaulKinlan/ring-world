@@ -20,6 +20,8 @@
 import {
   CRAFT_FLAG,
   type CraftTelemetry,
+  DEFAULT_WORLD_GENERATOR,
+  floorMod,
   type GenBroadcast,
   type GenJob,
   type GenResult,
@@ -29,6 +31,7 @@ import {
   type RenderPass,
   type RingKey,
   type RingSpec,
+  TILE_BASE_M,
   type TileData,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -38,14 +41,19 @@ import { JobPool } from '@arcward/transport';
 import {
   addPackedNetworkToOverview,
   applyInlandWater,
+  baseHeightAt,
   createOverviewInlandWaterForSpec,
+  generatorForSpec,
   type OverviewInlandWater,
   overviewProvinceAt,
   overviewProvinceCount,
   overviewSize,
   overviewStartColumn,
+  type RingContext,
+  ringContext,
   splitOverviewRows,
   unpackNetwork,
+  type WorldGenerator,
 } from '@arcward/worldgen';
 import {
   CraftPrefetchController,
@@ -174,6 +182,24 @@ interface TerrainTileSourceProvider {
 interface GroundCoverTerrainSourceTaker {
   setTerrainSource(source: TerrainTileSourceLike | null): void;
 }
+/**
+ * Polymorphic real-terrain height sampler matching both 3-arg `(ring, absS, uM)` and
+ * 4-arg `(ring, ts0, sOffsetM, uM)` render-pass ground/height sampler contracts (follow-up to #3153).
+ */
+export type WorldgenHeightSampler = {
+  (ring: RingSpec, absS: number, uM: number): number;
+  (ring: RingSpec, ts0: number, sOffsetM: number, uM: number): number;
+};
+export interface WorldgenHeightSamplerHandle {
+  readonly sample: WorldgenHeightSampler;
+  reset(): void;
+}
+interface GroundSamplerTaker {
+  setGroundSampler(sampler: WorldgenHeightSampler): void;
+}
+interface HeightSamplerTaker {
+  setHeightSampler(sampler: WorldgenHeightSampler): void;
+}
 interface RapidsTuningTarget {
   setRapidsTuning(tuning: Record<string, unknown>): void;
 }
@@ -235,6 +261,125 @@ const takesGroundCoverTerrainSource = (
   p: RenderPass,
 ): p is RenderPass & GroundCoverTerrainSourceTaker =>
   typeof (p as Partial<GroundCoverTerrainSourceTaker>).setTerrainSource === 'function';
+const takesGroundSampler = (p: RenderPass): p is RenderPass & GroundSamplerTaker =>
+  typeof (p as Partial<GroundSamplerTaker>).setGroundSampler === 'function';
+const takesHeightSampler = (p: RenderPass): p is RenderPass & HeightSamplerTaker =>
+  typeof (p as Partial<HeightSamplerTaker>).setHeightSampler === 'function';
+const providesResidentHeight = (p: RenderPass): boolean =>
+  p.name === 'terrain' &&
+  typeof (p as { sampleResidentHeight?: unknown }).sampleResidentHeight === 'function';
+
+/**
+ * Lazily cached, allocation-free worldgen terrain height sampler for render passes.
+ * Uses zero-carve `baseHeightAt` on `ring-v1` (avoiding synchronous D8 river-network stalls on
+ * the render worker) and `generator.heightAt` on all pluggable non-default world generators.
+ */
+export function createWorldgenHeightSampler(): WorldgenHeightSamplerHandle {
+  let cachedRing: RingSpec | null = null;
+  let cachedKey: RingKey | null = null;
+  let cachedGenId: string | null = null;
+  let cachedCtx: RingContext | null = null;
+  let cachedGen: WorldGenerator | null = null;
+
+  const sample: WorldgenHeightSampler = (
+    ring: RingSpec,
+    a: number,
+    b: number,
+    c?: number,
+  ): number => {
+    if (
+      !ring ||
+      !Number.isFinite(ring.circumferenceM) ||
+      ring.circumferenceM <= 0 ||
+      !Number.isFinite(ring.widthM) ||
+      ring.widthM <= 0
+    ) {
+      return Number.NaN;
+    }
+
+    let ctx: RingContext;
+    let gen: WorldGenerator;
+    const reqGenId = ring.generator ?? DEFAULT_WORLD_GENERATOR;
+    if (
+      ring === cachedRing &&
+      cachedGenId === reqGenId &&
+      cachedCtx !== null &&
+      cachedGen !== null
+    ) {
+      ctx = cachedCtx;
+      gen = cachedGen;
+    } else {
+      const rk = ringKey(ring);
+      if (
+        rk === cachedKey &&
+        cachedGenId === reqGenId &&
+        cachedCtx !== null &&
+        cachedGen !== null
+      ) {
+        cachedRing = ring;
+        ctx = cachedCtx;
+        gen = cachedGen;
+      } else {
+        ctx = ringContext(ring);
+        gen = generatorForSpec(ring);
+        cachedRing = ring;
+        cachedKey = rk;
+        cachedGenId = reqGenId;
+        cachedCtx = ctx;
+        cachedGen = gen;
+      }
+    }
+
+    let ts0: number;
+    let sOff: number;
+    let uM: number;
+    if (c === undefined) {
+      if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+      const wrappedS = floorMod(a, ring.circumferenceM);
+      ts0 = Math.floor(wrappedS / TILE_BASE_M);
+      sOff = wrappedS - ts0 * TILE_BASE_M;
+      uM = b;
+    } else {
+      if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) return Number.NaN;
+      ts0 = a;
+      sOff = b;
+      uM = c;
+    }
+
+    if (sOff < 0 || sOff >= TILE_BASE_M) {
+      const carry = Math.floor(sOff / TILE_BASE_M);
+      sOff -= carry * TILE_BASE_M;
+      if (sOff >= TILE_BASE_M) {
+        sOff = 0;
+        ts0 += carry + 1;
+      } else if (sOff < 0) {
+        sOff = 0;
+        ts0 += carry;
+      } else {
+        ts0 += carry;
+      }
+    }
+    const tilesAround0 = ctx.tilesAround0;
+    if (ts0 < 0 || ts0 >= tilesAround0) {
+      ts0 = floorMod(ts0, tilesAround0);
+    }
+
+    return gen.id === DEFAULT_WORLD_GENERATOR
+      ? baseHeightAt(ctx, ts0, sOff, uM)
+      : gen.heightAt(ctx, ts0, sOff, uM);
+  };
+
+  return {
+    sample,
+    reset() {
+      cachedRing = null;
+      cachedKey = null;
+      cachedGenId = null;
+      cachedCtx = null;
+      cachedGen = null;
+    },
+  };
+}
 
 function extractPackedWaterfallProvince(
   buf: ArrayBuffer,
@@ -395,6 +540,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   let overviewTakers: OverviewTaker[] = [];
   let waterTakers: WaterTileTaker[] = [];
   let waterfallsTakers: WaterfallsFeatureTaker[] = [];
+  const heightSampler = createWorldgenHeightSampler();
   const waterCovered = new Map<string, number>();
   const waterResident = new Set<string>();
   let wetUploadSeq = 0;
@@ -1106,6 +1252,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const setRing = (s: RingSpec): void => {
     spec = s;
     key = ringKey(s);
+    heightSampler.reset();
     craftTelemetry = null;
     craftPrefetch?.reset(pool);
     clearWaterTracking();
@@ -1230,6 +1377,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
           obs.error(err, { kind: 'render.water.farFade' });
         }
       }
+      const hasResidentTerrainSampler = passes.some(providesResidentHeight);
       for (const p of passes) {
         if (suppressesFlatWater(p)) {
           p.setSuppressFlatWaterBeforeM(waterTakers.length > 0 ? WATER_SUPPRESS_FLAT_BEFORE_M : 0);
@@ -1239,6 +1387,22 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
             p.setTerrainSource(sharedTerrainSource);
           } catch (err) {
             obs.error(err, { kind: 'render.groundcover.terrainSource' });
+          }
+        }
+        // Preserve TerrainPass.sampleResidentHeight on HeroLandmarksPass (#3205) when mounted;
+        // wire all other terrain-grounded passes (38+ live passes) to real @arcward/worldgen terrain.
+        if (takesGroundSampler(p) && !(hasResidentTerrainSampler && p.name === 'hero-landmarks')) {
+          try {
+            p.setGroundSampler(heightSampler.sample);
+          } catch (err) {
+            obs.error(err, { kind: 'render.groundSampler' });
+          }
+        }
+        if (takesHeightSampler(p)) {
+          try {
+            p.setHeightSampler(heightSampler.sample);
+          } catch (err) {
+            obs.error(err, { kind: 'render.heightSampler' });
           }
         }
         if (takesPool(p)) p.setJobPool(pool);
