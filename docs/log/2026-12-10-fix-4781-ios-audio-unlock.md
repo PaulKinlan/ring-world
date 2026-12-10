@@ -32,4 +32,4 @@ Across `apps/web/src/`, Web Audio unlock listeners previously listened only on `
 
 - `vitest --project node --repeats 5` on `src/audio/runtime-boot.test.ts` + `src/craft/audio.test.ts`: PASS (`11/11` × 5 in `1.17 s`).
 - `pnpm check --browser=none --no-shared-browser`: PASS in `14 s` (`19/19` repo checks in `2.8 s`, `@arcward/web` `lint` `987` files `0` warnings, `typecheck`, `build`, `test:node` **`276/276` files / `1,565/1,565` tests** in `8.71 s`).
-- Full `[chromium-slot]` `pnpm check`: recorded below after run.
+- Full uncached `[chromium-slot]` `pnpm check` (merged green `origin/main` `e94ac091e`): **`pnpm check passed on 663832c27 in 109 s`** (`19/19` repo checks in `3.1 s`, `@arcward/web` `lint` `989` files / `typecheck` / `build` / `test:node` **`278/278` files / `1,567/1,567` tests**, and uncached `@arcward/web:test:browser` `0` cached in `104.4 s`: `chromium-isolated` **`96/96` files / `257/257` tests** + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`**).
