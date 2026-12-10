@@ -299,6 +299,9 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     st = tr.state;
     expect(st.step).toBe('complete');
     expect(formatFirstLightPrompt(st)).toMatch(/First Light complete/);
+    expect(formatFirstLightPrompt(st)).toContain('Alt+Shift+,');
+    expect(formatFirstLightPrompt(st)).toContain('Options');
+    expect(formatFirstLightPrompt(st)).toContain('Sound & Captions');
 
     // Veteran skip-ahead: firing discovery on step 1 completes all 4 steps at once.
     const fresh = createFirstLightState({ spectacleLabel: 'Dawn', originPos: origin });

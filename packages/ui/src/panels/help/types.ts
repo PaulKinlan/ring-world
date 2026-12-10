@@ -165,9 +165,19 @@ export const HELP_CONTROL_SECTIONS: readonly HelpControlSection[] = Object.freez
     items: [
       { keys: ['?'], label: 'Help & Controls', detail: 'Toggle this guide anytime' },
       {
+        keys: ['Alt+Shift+,'],
+        label: 'Options Drawer',
+        detail: 'Switch Open Ring / Closed Habitat / 3-Land 3-Window presets, Sound & Captions',
+      },
+      {
         keys: ['M', 'R'],
         label: 'World Picker',
-        detail: 'Switch rings, O’Neill habitats & world presets',
+        detail: 'Switch Open Ring, Closed Habitat & 3-Land 3-Window cylinder presets',
+      },
+      {
+        keys: ['Alt+Shift+D', 'Alt+Shift+4'],
+        label: 'Sound & Captions',
+        detail: 'Mute audio, toggle soundscape captions & mixer presets',
       },
       {
         keys: ['T'],

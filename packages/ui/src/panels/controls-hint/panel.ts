@@ -23,14 +23,14 @@ const FRESH_HINTS: readonly Hint[] = [
   },
   {
     id: 'survey',
-    text: 'Aim at the ground or arch to survey what you see and how far it is.',
+    text: 'Aim at ground or arch to survey · Alt+Shift+, opens Options (Open Ring / Closed Habitat / 3-Land 3-Window presets, Sound & Captions).',
   },
 ];
 
 const SHARED_HINTS: readonly Hint[] = [
   {
     id: 'shared-controls',
-    text: 'Click to look · W A S D move (Shift sprints) · F fly (Scroll / [ ] speed · Shift 10x) · aim to survey · H hides UI.',
+    text: 'Click to look · W A S D move (Shift sprints) · F fly (Scroll / [ ] speed · Shift 10x) · aim to survey · Alt+Shift+, Options (Open Ring / Closed Habitat / 3-Land 3-Window, Sound & Captions) · H hides UI.',
   },
 ];
 
@@ -46,14 +46,14 @@ const TOUCH_FRESH_HINTS: readonly Hint[] = [
   },
   {
     id: 'touch-survey',
-    text: 'Aim at the ground or the arch and tap Survey to see what it is and how far.',
+    text: 'Aim and tap Survey · Menu & Options switch Open Ring / Closed Habitat / 3-Land 3-Window presets, Sound & Captions.',
   },
 ];
 
 const TOUCH_SHARED_HINTS: readonly Hint[] = [
   {
     id: 'touch-shared-controls',
-    text: 'Left thumb moves (push edge to sprint), right thumb looks. Fly takes off (slider scrubs speed), Survey reads aim, Menu has the rest.',
+    text: 'Left thumb moves (edge sprints), right thumb looks. Fly climbs, Survey reads aim, Menu & Options hold Open Ring / Closed Habitat / 3-Land 3-Window presets & Sound/Captions.',
   },
 ];
 

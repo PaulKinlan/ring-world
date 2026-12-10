@@ -351,6 +351,12 @@ export function buildControlGroups(
       devices: ['keyboard', 'mouse', 'gamepad'],
     },
     {
+      action: 'Habitat Presets (Ring & Cylinder)',
+      keys: 'M · R · Alt+Shift+,',
+      note: 'Switch Open Ring, Closed Habitat & 3-Land 3-Window presets live',
+      devices: ['keyboard', 'mouse'],
+    },
+    {
       action: 'World Lab Switcher',
       keys: 'Alt+Shift+0',
       note: 'Open Ring · O’Neill 3+3 Banded · Rama · 13+ Generators',
@@ -403,9 +409,16 @@ export function buildControlGroups(
     },
     { action: 'Hide HUD (Clean View)', keys: 'H', devices: ['keyboard'] },
     {
-      action: 'Audio Mute / HUD Peek',
+      action: 'Sound / Captions Toggle & HUD Peek',
       keys: 'Alt+Shift+D · Alt+Shift+K',
-      devices: ['keyboard'],
+      note: 'Mute sound (Alt+Shift+D), toggle Sound & Captions in Options (Alt+Shift+,) · peek HUD (Alt+Shift+K)',
+      devices: ['keyboard', 'mouse'],
+    },
+    {
+      action: 'Options Drawer',
+      keys: 'Alt+Shift+,',
+      note: 'Switch Open Ring / Closed Habitat / 3-Land 3-Window worlds, Sound & Captions & A11y',
+      devices: ['keyboard', 'mouse'],
     },
     {
       action: 'Accessibility Settings',

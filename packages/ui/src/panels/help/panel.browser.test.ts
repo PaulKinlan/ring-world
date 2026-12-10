@@ -88,6 +88,10 @@ describe('panels/help browser (Chromium 1440×900)', () => {
     expect(dialog.textContent).toContain('Flying Craft');
     expect(dialog.textContent).toContain('Dig, Draw & Build');
     expect(dialog.textContent).toContain('Share & Live Location');
+    expect(dialog.textContent).toContain('Options Drawer');
+    expect(dialog.textContent).toContain('Alt+Shift+,');
+    expect(dialog.textContent).toContain('Open Ring / Closed Habitat / 3-Land 3-Window');
+    expect(dialog.textContent).toContain('Sound & Captions');
 
     // Hosted build commit clickable link + /health link
     const commitLink = dialog.querySelector<HTMLAnchorElement>('.aw-help-commit-link');

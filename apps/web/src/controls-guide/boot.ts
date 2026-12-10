@@ -166,6 +166,12 @@ dialog.aw-cg-dialog::backdrop {
   font-size: 12px;
   color: #cbd7ea;
 }
+.aw-cg-discovery-tip {
+  flex: 1 0 100%;
+  margin: 0.15rem 0 0;
+  font-size: 12px;
+  color: #cbd7ea;
+}
 .aw-cg-search {
   display: flex;
   flex-wrap: wrap;
@@ -412,6 +418,7 @@ dialog.aw-cg-dialog button.aw-cg-copy-btn:hover {
   }
   .aw-cg-title,
   .aw-cg-a11y-status,
+  .aw-cg-discovery-tip,
   .aw-cg-search-count,
   .aw-cg-copy-status,
   .aw-cg-group-title,
@@ -688,8 +695,13 @@ export function attachControlsGuide(
     }
     const status = doc.createElement('p');
     status.className = 'aw-cg-a11y-status';
+    const discoveryTip = doc.createElement('p');
+    discoveryTip.className = 'aw-cg-discovery-tip';
+    discoveryTip.textContent =
+      'First minute tip: Alt+Shift+, opens Options to switch Open Ring, Closed Habitat & 3-Land 3-Window presets or toggle Sound & Captions.';
     meta.appendChild(modesWrap);
     meta.appendChild(status);
+    meta.appendChild(discoveryTip);
 
     const searchBar = doc.createElement('div');
     searchBar.className = 'aw-cg-search';

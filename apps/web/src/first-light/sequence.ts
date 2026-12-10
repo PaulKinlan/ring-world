@@ -449,7 +449,7 @@ export function formatFirstLightPrompt(state: FirstLightState): string {
     }
     case 'complete': {
       const found = state.discoveredName ? ` (${state.discoveredName})` : '';
-      return `First Light complete${found} — the ring is yours to explore`;
+      return `First Light complete${found} — Alt+Shift+, opens Options (habitats, Sound & Captions)`;
     }
   }
 }

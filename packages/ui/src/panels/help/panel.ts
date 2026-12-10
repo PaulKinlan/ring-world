@@ -465,7 +465,7 @@ const helpPanel: Panel = {
           h(
             'p',
             { class: 'aw-help-sub' },
-            'Explore, fly, build, and share anywhere along the Ringworld.',
+            'Explore, fly, switch Open Ring or O’Neill habitats, and share — press Alt+Shift+, for Options.',
           ),
         ),
         closeBtn,

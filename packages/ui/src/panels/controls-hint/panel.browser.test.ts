@@ -31,9 +31,12 @@ describe('controls-hint', () => {
     expect(el.textContent).toContain('Scroll / [ ] speed · Shift 10x');
     expect(document.activeElement).toBe(dismiss);
 
-    // Dismiss second hint -> advances to survey hint and drops Hide hints while keeping focus.
+    // Dismiss second hint -> advances to survey + Options/Habitat/Audio discovery hint and drops Hide hints while keeping focus.
     dismiss.click();
     expect(el.textContent).toContain('survey');
+    expect(el.textContent).toContain('Alt+Shift+,');
+    expect(el.textContent).toContain('Open Ring / Closed Habitat / 3-Land 3-Window');
+    expect(el.textContent).toContain('Sound & Captions');
     expect(el.querySelector('button[data-action="dismiss-all"]')).toBeNull();
     expect(document.activeElement).toBe(dismiss);
 

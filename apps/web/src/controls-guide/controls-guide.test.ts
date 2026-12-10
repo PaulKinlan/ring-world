@@ -229,6 +229,7 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
     expect(CONTROLS_GUIDE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
     expect(CONTROLS_GUIDE_CSS).toContain('top: max(14px, env(safe-area-inset-top, 0px));');
     expect(CONTROLS_GUIDE_CSS).toContain('left: calc(50% + 132px);');
+    expect(CONTROLS_GUIDE_CSS).toContain('.aw-cg-discovery-tip');
     expect(CONTROLS_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean)');
     expect(CONTROLS_GUIDE_CSS).toContain('prefers-reduced-motion: reduce');
     expect(CONTROLS_GUIDE_CSS).toContain('forced-colors: active');
@@ -630,12 +631,23 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
       'Alt+Shift+X',
       'Alt+Shift+G',
       'Alt+Shift+N',
+      'Alt+Shift+,',
     ]) {
       expect(allKeys).toContain(hk);
     }
     expect(allActions).toContain('Flight Autopilot');
     expect(allActions).toContain("O'Neill Zero-G Axis Flight");
     expect(allActions).toContain('Shared World Edits');
+    expect(allActions).toContain('Options Drawer');
+    expect(allActions).toContain('Habitat Presets (Ring & Cylinder)');
+    expect(allActions).toContain('Sound / Captions Toggle & HUD Peek');
+
+    const optionsMatch = filterControlGroups(groups, 'Alt+Shift+,');
+    expect(optionsMatch.matchedRows).toBeGreaterThanOrEqual(3);
+    const habitatMatch = filterControlGroups(groups, '3-Land 3-Window');
+    expect(habitatMatch.matchedRows).toBeGreaterThanOrEqual(2);
+    const captionsMatch = filterControlGroups(groups, 'Sound & Captions');
+    expect(captionsMatch.matchedRows).toBeGreaterThanOrEqual(2);
 
     // Device filter partitions rows cleanly and composes with search query.
     const kbOnly = filterControlGroups(groups, '', 'keyboard');

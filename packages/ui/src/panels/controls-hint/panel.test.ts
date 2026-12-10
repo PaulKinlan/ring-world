@@ -277,4 +277,68 @@ describe('controls-hint/panel (#1955)', () => {
     expect(() => inst.destroy?.()).not.toThrow();
     expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).toBeNull();
   });
+
+  it('surfaces Options Drawer (Alt+Shift+,), Open/Closed/3-Land 3-Window presets, and Sound & Captions discovery hints in both fresh and shared flows', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+    const store = new Map<string, string>();
+    const makeApi = (arrival: 'fresh' | 'shared', mobileLayout = false): UiApi => ({
+      presets: [],
+      initial: BASE_STATE,
+      dev: false,
+      arrival,
+      mobileLayout,
+      storage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => void store.set(k, v),
+      },
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+    });
+
+    const elFresh = doc.createElement('section');
+    doc.body.append(elFresh);
+    const freshInst = panel.mount({
+      api: makeApi('fresh'),
+      state: BASE_STATE,
+      el: elFresh as unknown as HTMLElement,
+      set() {},
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+
+    const textOf = (node: FakeNode) =>
+      node.findAll((n) => n.attrs.get('class') === 'aw-hint-text')[0]?.textContent ?? '';
+    const dismissOf = (node: FakeNode) =>
+      node.findAll((n) => n.getAttribute('data-action') === 'dismiss')[0];
+
+    expect(textOf(elFresh)).toContain('Look up');
+    dismissOf(elFresh)?.click();
+    expect(textOf(elFresh)).toContain('W A S D');
+    dismissOf(elFresh)?.click();
+    const thirdText = textOf(elFresh);
+    expect(thirdText).toContain('survey');
+    expect(thirdText).toContain('Alt+Shift+,');
+    expect(thirdText).toContain('Options');
+    expect(thirdText).toContain('Open Ring / Closed Habitat / 3-Land 3-Window');
+    expect(thirdText).toContain('Sound & Captions');
+    freshInst.destroy?.();
+
+    const elShared = doc.createElement('section');
+    doc.body.append(elShared);
+    const sharedInst = panel.mount({
+      api: makeApi('shared'),
+      state: BASE_STATE,
+      el: elShared as unknown as HTMLElement,
+      set() {},
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+    const sharedText = textOf(elShared);
+    expect(sharedText).toContain('Alt+Shift+,');
+    expect(sharedText).toContain('Open Ring / Closed Habitat / 3-Land 3-Window');
+    expect(sharedText).toContain('Sound & Captions');
+    sharedInst.destroy?.();
+  });
 });

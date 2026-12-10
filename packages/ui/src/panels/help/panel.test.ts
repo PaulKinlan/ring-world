@@ -28,6 +28,16 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
         expect(item.detail.length).toBeGreaterThan(5);
       }
     }
+    const shortcuts = HELP_CONTROL_SECTIONS.find((s) => s.id === 'shortcuts');
+    const optionsItem = shortcuts?.items.find((i) => i.label === 'Options Drawer');
+    expect(optionsItem?.keys).toContain('Alt+Shift+,');
+    expect(optionsItem?.detail).toContain('Open Ring / Closed Habitat / 3-Land 3-Window');
+    expect(optionsItem?.detail).toContain('Sound & Captions');
+    const worldItem = shortcuts?.items.find((i) => i.label === 'World Picker');
+    expect(worldItem?.detail).toContain('Open Ring, Closed Habitat & 3-Land 3-Window');
+    const soundItem = shortcuts?.items.find((i) => i.label === 'Sound & Captions');
+    expect(soundItem?.keys).toContain('Alt+Shift+D');
+    expect(soundItem?.keys).toContain('Alt+Shift+4');
   });
 
   it('resolves hosted commit SHA, clickable GitHub URL, and /health URL from props, dataset, and /health JSON safely', () => {

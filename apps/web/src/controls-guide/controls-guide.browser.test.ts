@@ -169,8 +169,18 @@ describe('controls-guide Chromium', () => {
       'Alt+Shift+X',
       'Alt+Shift+G',
       'Alt+Shift+N',
+      'Alt+Shift+,',
     ]) {
       expect(dialog?.textContent).toContain(hk);
+    }
+    const discoveryTip = dialog?.querySelector<HTMLElement>('.aw-cg-discovery-tip');
+    expect(discoveryTip?.textContent).toContain('Alt+Shift+,');
+    expect(discoveryTip?.textContent).toContain('3-Land 3-Window');
+    expect(discoveryTip?.textContent).toContain('Sound & Captions');
+    if (discoveryTip && dialog) {
+      const tipCs = getComputedStyle(discoveryTip);
+      const dlgCs = getComputedStyle(dialog);
+      expect(contrastRatio(tipCs.color, dlgCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     }
 
     // Input-Device Filter Pills (`All | Keyboard | Mouse & Trackpad | Gamepad`) & 1-click Copy Cheat Sheet with WCAG AA contrast.
