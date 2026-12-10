@@ -1,9 +1,10 @@
 // Static WGSL portability and binding-contract lint (#187, #165).
 // Catches Apple Metal 3 compiler traps, WGSL reserved keywords, and FrameUniforms binding
 // mismatches before shaders reach real GPU hardware.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { regexMayStart } from './determinism.ts';
+import { readSnapshotText } from './snapshot.ts';
 
 /**
  * WGSL 1.0 reserved words most likely to be accidentally used as struct/param identifiers
@@ -638,10 +639,10 @@ export function checkWgsl(root: string, roots = ['packages', 'apps']): string[] 
     const { wgsl, ts } = listShaderFiles(resolve(root, rel));
     for (const file of wgsl) {
       const label = relative(root, file).replace(/\\/g, '/');
-      errors.push(...lintWgslSource(readFileSync(file, 'utf8'), label, 0));
+      errors.push(...lintWgslSource(readSnapshotText(file), label, 0));
     }
     for (const file of ts) {
-      const src = readFileSync(file, 'utf8');
+      const src = readSnapshotText(file);
       if (!src.includes('wgsl')) continue;
       const snippets = extractInlineWgsl(src);
       if (snippets.length === 0) continue;

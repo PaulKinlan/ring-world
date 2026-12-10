@@ -967,25 +967,28 @@ export function attachLivePresence(
     readSample: readSampleFn,
     onAvatarsChange: (payload: ExplorerAvatarsPayload) => {
       safeCall(() => safeOpts.onAvatarsChange?.(payload));
-      // Map remote actors to the exact `ExplorerAvatarsPass` (`arcward:explorer-avatars`) bridge shape.
-      const avatars = payload.actors.map((a) => ({
-        id: `${a.actorKind}:${a.entityId}`,
-        actorKind: a.actorKind,
-        form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
-        pos: a.pos,
-        yawRad: a.yaw,
-        pitchRad: a.pitch,
-        velS: a.vx,
-        velU: a.vy,
-        velH: a.vz,
-      }));
-      dispatchCustom(EXPLORER_AVATARS_EVENT, {
-        ringKey: payload.ringKey,
-        hideAgents: payload.hideAgents,
-        clear: avatars.length === 0,
-        avatars,
-        actors: payload.actors,
-      });
+      // When the dedicated `net` Web Worker already fed poses directly to `ExplorerAvatarsPass`,
+      // skip the redundant main-thread DOM CustomEvent + object-mapping hop.
+      if (!payload.fedDirectToRender) {
+        const avatars = payload.actors.map((a) => ({
+          id: `${a.actorKind}:${a.entityId}`,
+          actorKind: a.actorKind,
+          form: a.mode === 'flycycle' || a.mode === 'ship' ? a.mode : 'explorer',
+          pos: a.pos,
+          yawRad: a.yaw,
+          pitchRad: a.pitch,
+          velS: a.vx,
+          velU: a.vy,
+          velH: a.vz,
+        }));
+        dispatchCustom(EXPLORER_AVATARS_EVENT, {
+          ringKey: payload.ringKey,
+          hideAgents: payload.hideAgents,
+          clear: avatars.length === 0,
+          avatars,
+          actors: payload.actors,
+        });
+      }
       if (rosterOpen) renderDrawer(client.status());
     },
     onStatusChange: (status: LivePresenceStatus) => {
