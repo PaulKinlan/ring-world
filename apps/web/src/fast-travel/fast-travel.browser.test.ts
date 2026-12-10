@@ -473,7 +473,8 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
         expect(rectsOverlap(dialogRect, hudRect)).toBe(false);
       }
 
-      // 390x844 mobile viewport: 0 px horizontal overflow on both host pill and open dialog
+      // 390x844 mobile viewport: 0 px horizontal overflow on both host pill and open dialog,
+      // and >= 36px tap height on dialog buttons/chips
       await page.viewport(390, 844);
       const mobHostRect = host.getBoundingClientRect();
       const mobDialogRect = dialog.getBoundingClientRect();
@@ -481,6 +482,10 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
       expect(mobHostRect.right).toBeLessThanOrEqual(390);
       expect(mobDialogRect.left).toBeGreaterThanOrEqual(0);
       expect(mobDialogRect.right).toBeLessThanOrEqual(390);
+      const mobBtn = dialog.querySelector<HTMLButtonElement>('.aw-ft-btn');
+      if (mobBtn) {
+        expect(mobBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(35.5);
+      }
 
       // body.aw-clean hides BOTH .aw-ft-host AND open dialog.aw-ft-dialog cleanly
       document.body.classList.add('aw-clean');

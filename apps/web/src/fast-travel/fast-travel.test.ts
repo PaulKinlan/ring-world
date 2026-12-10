@@ -33,6 +33,8 @@ import {
   hasCuratedFastTravelGenerator,
   isWindowStripAt,
   loadFastTravelBookmarks,
+  MAX_FAST_TRAVEL_STORAGE_BYTES,
+  MAX_FAST_TRAVEL_STORED_RINGS,
   parseFastTravelImport,
   pushWarpHistory,
   removeFastTravelBookmark,
@@ -42,6 +44,7 @@ import {
   scanScenicDestinations,
   shouldToggleFastTravelKey,
   snapToSafeLandStripS,
+  wrapFastTravelAbsS,
 } from './model.ts';
 
 function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -1451,5 +1454,101 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     expect(FAST_TRAVEL_CSS).toContain('.aw-live-presence:not([hidden])');
     expect(FAST_TRAVEL_CSS).toContain('.aw-mcpc-trigger:not([hidden])');
     expect(FAST_TRAVEL_CSS).toContain('@media (max-width: 600px)');
+  });
+
+  it('bounds bookmark storage bytes before JSON.parse, rejects prototype keys, wraps extreme ts0, isolates throwing samplers & sanitizes live events (v7)', () => {
+    expect(MAX_FAST_TRAVEL_STORAGE_BYTES).toBe(131_072);
+    expect(MAX_FAST_TRAVEL_STORED_RINGS).toBe(64);
+
+    // 1. Oversized bookmark storage payload rejects BEFORE JSON.parse.
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const huge = `{"amber-hollow":"${'a'.repeat(MAX_FAST_TRAVEL_STORAGE_BYTES)}"}`;
+      expect(loadFastTravelBookmarks({ getItem: () => huge }, 'amber-hollow')).toEqual([]);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    // 2. Prototype ring keys ('__proto__', 'constructor', 'prototype') are rejected on load/save,
+    // and prototype-inherited keys on parsed JSON never leak.
+    const mem = makeMemoryStorage();
+    expect(saveFastTravelBookmarks(mem, '__proto__', [])).toBe(false);
+    expect(saveFastTravelBookmarks(mem, 'constructor', [])).toBe(false);
+    expect(loadFastTravelBookmarks(mem, '__proto__')).toEqual([]);
+    expect(loadFastTravelBookmarks({ getItem: () => '{}' }, 'toString')).toEqual([]);
+
+    // 3. Overflow-safe wrapFastTravelAbsS + extreme ts0 query import + non-finite margin/sAbsM guards.
+    const openSpec = makeSpec();
+    const wrapped = wrapFastTravelAbsS({ ts0: 1e305, s: 12 }, openSpec.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(openSpec.circumferenceM);
+
+    const cylSpec = makeSpec({
+      ends: 'caps',
+      bands: 6,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    });
+    expect(isWindowStripAt(cylSpec, Number.NaN)).toBe(false);
+    // NaN margin falls back to conservative 0.04 seam margin: s=100 (phase 0.015) is seam-true, s=1700 (phase 0.25) is land-false.
+    expect(isWindowStripAt(cylSpec, 100, Number.NaN)).toBe(true);
+    expect(isWindowStripAt(cylSpec, 1_700, Number.NaN)).toBe(false);
+    expect(Number.isFinite(snapToSafeLandStripS(cylSpec, Number.NaN))).toBe(true);
+
+    const extremeImport = parseFastTravelImport('?ts0=1e305&s=12&u=100&alt=40', openSpec, () => 15);
+    expect(extremeImport.ok).toBe(true);
+    if (extremeImport.ok) {
+      expect(Number.isFinite(extremeImport.result.pose.pos.s)).toBe(true);
+    }
+
+    // 4. Throwing height sampler never crashes scanScenicDestinations.
+    const scanned = scanScenicDestinations(openSpec, { ts0: 0, s: 10, u: 0, h: 20 }, () => {
+      throw new Error('height sampler boom');
+    });
+    expect(scanned.length).toBeGreaterThanOrEqual(1);
+
+    // 5. Prototype-inherited live event payloads are rejected, and control chars are stripped.
+    const origin = { ts0: 0, s: 10, u: 0, h: 20 };
+    const inheritedBeacon = Object.create({
+      pos: { ts0: 1, s: 2, u: 3, h: 4 },
+      label: 'Spoofed',
+    });
+    expect(buildShelterBeaconDestination(inheritedBeacon, openSpec, origin, () => 15)).toBeNull();
+    expect(
+      buildOnlineRelayDestination(
+        Object.create({ stage: 'online', worldPos: { ts0: 1, s: 2, u: 3, h: 4 } }),
+        openSpec,
+        origin,
+        () => 15,
+      ),
+    ).toBeNull();
+
+    const dirtyBeacon = buildShelterBeaconDestination(
+      { pos: { ts0: 2, s: 0, u: 0, h: 20 }, label: 'Camp\t\n\u0007Ridge' },
+      openSpec,
+      origin,
+      () => 15,
+    );
+    expect(dirtyBeacon?.label).toBe('Jump to Camp Ridge');
+
+    const dirtyRelay = buildOnlineRelayDestination(
+      { stage: 'online', stationId: 'hub\u0000\n01', worldPos: { ts0: 2, s: 0, u: 0, h: 20 } },
+      openSpec,
+      origin,
+      () => 15,
+    );
+    expect(dirtyRelay?.label).toBe('Jump to Online Relay · hub 01');
+
+    // 6. CSS hardening: 100dvh, overscroll-behavior: contain, overflow-wrap: anywhere, Field/FieldText input forced-colors, 36px mobile tap targets.
+    expect(FAST_TRAVEL_CSS).toContain('overscroll-behavior: contain;');
+    expect(FAST_TRAVEL_CSS).toContain('100dvh');
+    expect(FAST_TRAVEL_CSS).toContain('overflow-wrap: anywhere;');
+    expect(FAST_TRAVEL_CSS).toContain('background: Field;');
+    expect(FAST_TRAVEL_CSS).toContain('color: FieldText;');
+    expect(FAST_TRAVEL_CSS).toContain('min-height: 36px;');
   });
 });
