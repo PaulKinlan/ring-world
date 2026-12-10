@@ -10,11 +10,10 @@
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   createParhelicCirclePackScratch,
@@ -156,38 +155,58 @@ export class ParhelicCirclePass implements RenderPass {
         },
         {
           binding: 1,
-          visibility: GPU_STAGE_FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'depth' },
         },
       ],
     });
 
+    const fragmentState: GPUFragmentState = {
+      module,
+      entryPoint: 'fs',
+      targets: [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ],
+    };
+
     const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'parhelic-circle',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
+      fragment: fragmentState,
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const depthless =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
+    if (this.#initToken !== token) return;
+
+    const roDesc: GPURenderPipelineDescriptor = {
+      ...pipelineDesc,
+      label: 'parhelic-circle (ro-depth)',
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+      fragment: {
+        ...fragmentState,
+        constants: { PC_HW_DEPTH: 1 },
+      },
+    };
+    const readOnlyDepth =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(roDesc)
+        : device.createRenderPipeline(roDesc);
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -210,8 +229,8 @@ export class ParhelicCirclePass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthless;
+    this.#readOnlyDepthPipeline = readOnlyDepth;
     this.#usedF16 = useF16;
     this.lastSkipReason = 'ok';
   }
@@ -301,6 +320,11 @@ export class ParhelicCirclePass implements RenderPass {
       this.lastCoalesced = true;
       this.lastStrength = packed.strength;
       this.lastSkipReason = 'ok';
+      return;
+    }
+
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

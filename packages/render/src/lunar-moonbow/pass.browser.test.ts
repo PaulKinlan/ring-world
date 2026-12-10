@@ -215,6 +215,30 @@ describe('lunar-moonbow WebGPU browser tests', () => {
     const nearFrame = await captureFrame(nearRenderer);
     expect(nearPass.lastSkipReason).toBe('active');
     expect(summarizeRgba(nearFrame.rgba).lit).toBe(0);
+
+    // Distant mist (`depth = 0.0002`) under `ro-depth` coalescing must NOT be culled by `zCutoff` (100% parity with R1).
+    const mistPass = createLunarMoonbowPass();
+    const mistHost = makeClearHostPass(0.0002, 'readonly-depth');
+    const mistRenderer = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'host', module: { default: () => mistHost.host } },
+        { id: flag, module: { default: () => mistPass, flag } },
+        { id: 'closer', module: { default: () => mistHost.closer } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(mistRenderer);
+    mistRenderer.setRing(ring);
+    await mistRenderer.start();
+    mistPass.setDebugOverride({ sunElevRad: -0.5, archLightDir, humidity: 0.85, strength: 0.95 });
+    const mistFrame = await captureFrame(mistRenderer);
+    expect(mistPass.lastSkipReason).toBe('active');
+    expect(mistPass.lastCoalesced).toBe(true);
+    expect(mistPass.lastDrawCalls).toBe(1);
+    expect(summarizeRgba(mistFrame.rgba).lit).toBeGreaterThan(80);
   });
 
   it('meets 1080p high warm encode budget on real hardware GPU (isSoftwareWebGpuAdapter-guarded)', async () => {

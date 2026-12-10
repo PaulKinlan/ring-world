@@ -317,6 +317,91 @@ describe('TangentHaloPass (WebGPU, ?flags=tangent-halo)', () => {
     const occFrame = await captureFrame(occRenderer);
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumFrame(occFrame.rgba).total).toBe(0);
+
+    // Reversed-Z HW Early-Z (`greater-equal` on `ro-depth`, `TH_HW_DEPTH = 1`):
+    // unoccluded sky (`depth = 0.0`) still renders active tangent halo, while foreground occluder (`depth = 0.25`) culls it to exact 0.
+    const wrapRoDepth = (inner: TangentHaloPass): RenderPass => ({
+      name: inner.name,
+      order: inner.order,
+      init: (device) => inner.init(device),
+      setRing: (ring) => inner.setRing(ring),
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        try {
+          inner.encode({
+            ...ctx,
+            sharedColorPass: { encoder: rp, hasDepth: true, hasReadOnlyDepth: true },
+          } as unknown as Parameters<TangentHaloPass['encode']>[0]);
+        } finally {
+          rp.end();
+        }
+      },
+      destroy: () => inner.destroy(),
+    });
+
+    const roView = new FakeView();
+    roView.set(
+      {
+        ts0: 0,
+        s: 20_480 / 12,
+        u: 0,
+        h: 40,
+        yaw: 0,
+        pitch: Math.PI / 6,
+        fovRad: 0.45,
+        timeS: 43_200,
+      },
+      true,
+    );
+    const roSkyInner = createTangentHaloPass();
+    roSkyInner.setDebugOverride({
+      sunElevRad: 0.14,
+      sunAzimuthRad: 0,
+      sunVisible: 0.95,
+      timeS: 10,
+    });
+    const roSkyRenderer = new Renderer({
+      size: { width: 192, height: 128 },
+      view: roView,
+      flags: new Set([flag]),
+      passes: [{ id: 'tangent-halo', module: { default: () => wrapRoDepth(roSkyInner), flag } }],
+      quality: 'high',
+    });
+    renderers.push(roSkyRenderer);
+    roSkyRenderer.setRing(openRingSpec(1.0));
+    await roSkyRenderer.start();
+    const roSkyFrame = await captureFrame(roSkyRenderer);
+    expect(roSkyInner.lastCoalesced).toBe(true);
+    expect(roSkyInner.lastDrawCalls).toBe(1);
+    expect(sumFrame(roSkyFrame.rgba).lit).toBeGreaterThan(800);
+
+    const roOccInner = createTangentHaloPass();
+    roOccInner.setDebugOverride({
+      sunElevRad: 0.14,
+      sunAzimuthRad: 0,
+      sunVisible: 0.95,
+      timeS: 10,
+    });
+    const roOccRenderer = new Renderer({
+      size: { width: 192, height: 128 },
+      view: roView,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-near-occluder', module: { default: () => nearDepthOccluderPass() } },
+        { id: 'tangent-halo', module: { default: () => wrapRoDepth(roOccInner), flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(roOccRenderer);
+    roOccRenderer.setRing(openRingSpec(1.0));
+    await roOccRenderer.start();
+    const roOccFrame = await captureFrame(roOccRenderer);
+    expect(roOccInner.lastCoalesced).toBe(true);
+    expect(roOccInner.lastDrawCalls).toBe(1);
+    expect(sumFrame(roOccFrame.rgba).total).toBe(0);
   });
 
   it('meets 1080p high warm CPU encode budget with zero GPU validation errors', async () => {

@@ -23,6 +23,8 @@ struct TangentHaloUniforms {
 @group(0) @binding(1) var<uniform> th: TangentHaloUniforms;
 @group(0) @binding(2) var depthTex: texture_depth_2d;
 
+override TH_HW_DEPTH: bool = false;
+
 const TH_INV_TWO_PI: f32 = 0.15915494309189535;
 const TH_HALO_22_RAD: f32 = 0.3839724354387525; // 22.0 degrees
 
@@ -39,8 +41,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   } else if (vid == 2u) {
     p = vec2<f32>(-1.0, 3.0);
   }
+  let depthDims = textureDimensions(depthTex, 0);
+  let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
   var out: VsOut;
-  out.pos = vec4<f32>(p, 0.0, 1.0);
+  out.pos = vec4<f32>(p, select(0.0, 2.0, depthTexMissing), 1.0);
   out.ndc = p;
   return out;
 }
@@ -110,12 +114,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     skyMask = smoothstep(0.0, 0.08, ray.z);
   }
 
-  // 3. Strictly open-sky reversed-Z depth gate: opaque foreground terrain (`depth > 1e-6`) gets exact 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex));
-  let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
-  let sceneDepth = textureLoad(depthTex, coord, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0);
+  // 3. Strictly open-sky reversed-Z depth gate: hardware Early-Z handles ro-depth when TH_HW_DEPTH is true.
+  if (!TH_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex));
+    let coord = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), max(dims - vec2<i32>(1, 1), vec2<i32>(0, 0)));
+    let sceneDepth = textureLoad(depthTex, coord, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
   let circumMorph = th.sunDir.w;

@@ -52,8 +52,19 @@ struct VOut {
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
   let ndc = p * 2.0 - 1.0;
+  let depthDims = textureDimensions(depthTex, 0);
+  let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
+  let minCosView = max(
+    0.15,
+    inverseSqrt(1.0 + lm.camRight.w * lm.camRight.w + lm.camFwd.w * lm.camFwd.w),
+  );
+  let zCutoff = select(
+    1.0,
+    clamp((lm.camUp.w * 1.002) / (lm.params0.z * minCosView), 0.0, 1.0),
+    lm.params0.z > 0.0,
+  );
   var out: VOut;
-  out.pos = vec4<f32>(ndc, 0.0, 1.0);
+  out.pos = vec4<f32>(ndc, select(zCutoff, 2.0, depthTexMissing), 1.0);
   out.ndc = ndc;
   return out;
 }
