@@ -14,6 +14,15 @@ export const SHARED_WORLD_REGION_EDGE_M = 2048;
 /** Distance from a region edge within which border-adjacent regions are also synced, metres. */
 export const SHARED_WORLD_BORDER_MARGIN_M = 256;
 
+/** Inclusive magnitude limit for integer region coordinates (`rs`, `ru`), matching collector `WORLD_MAX_REGION_COORD`. */
+export const SHARED_WORLD_MAX_REGION_COORD = 1_000_000_000;
+
+export function isBoundedRegionCoord(n: unknown): n is number {
+  return (
+    typeof n === 'number' && Number.isSafeInteger(n) && Math.abs(n) <= SHARED_WORLD_MAX_REGION_COORD
+  );
+}
+
 export type SharedWorldOpKind = 'cairn' | 'echo-stone' | 'marking' | 'craft-ghost';
 export type SharedWorldAuthorKind = 'human' | 'agent';
 export type SharedWorldStripSurface =
@@ -151,12 +160,12 @@ export function resolveSharedWorldOptionBPairCount(
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (raw === undefined) {
-    return normalizeSharedWorldGenerator(spec.generator) === 'oneill-banded-v1' ? 3 : 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
+  return normalizeSharedWorldGenerator(spec.generator) === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /**
