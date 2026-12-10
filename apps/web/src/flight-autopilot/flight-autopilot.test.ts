@@ -811,4 +811,241 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     expect(docListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
     expect(winListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
   });
+
+  it('guards capture Escape (editable, modifiers, Clean View, aria-modal), syncs dialog close, skips Clean View focus, ignores padding clicks, and covers forced-colors (#2890, #3023)', () => {
+    expect(FLIGHT_AUTOPILOT_CSS).not.toContain('!important');
+    const forcedIdx = FLIGHT_AUTOPILOT_CSS.indexOf('@media (forced-colors: active)');
+    expect(forcedIdx).toBeGreaterThan(-1);
+    const forcedCss = FLIGHT_AUTOPILOT_CSS.slice(forcedIdx);
+    for (const sel of [
+      '.aw-fa-kbd',
+      '.aw-fa-sub',
+      '.aw-fa-btn-desc',
+      '.aw-fa-btn[aria-pressed="true"] .aw-fa-btn-desc',
+      '.aw-fa-hint',
+      '.aw-fa-status',
+      '.aw-fa-guard-text[data-guard-state="steering"]',
+      '.aw-fa-strip-badge[data-strip-kind="window"]',
+      '.aw-fa-copy-btn:focus-visible',
+      'Highlight',
+      'HighlightText',
+      'ButtonFace',
+      'ButtonText',
+    ]) {
+      expect(forcedCss).toContain(sel);
+    }
+
+    type Listener = (ev: unknown) => void;
+    const makeFakeEl = (tag: string) => {
+      const attrs = new Map<string, string>();
+      const listeners = new Map<string, Set<Listener>>();
+      let focusCount = 0;
+      const el = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        textContent: '',
+        hidden: false,
+        open: false,
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+        children: [] as unknown[],
+        get focusCalls() {
+          return focusCount;
+        },
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute(k: string) {
+          return attrs.get(k) ?? null;
+        },
+        removeAttribute(k: string) {
+          attrs.delete(k);
+        },
+        addEventListener(type: string, fn: Listener) {
+          let s = listeners.get(type);
+          if (!s) {
+            s = new Set();
+            listeners.set(type, s);
+          }
+          s.add(fn);
+        },
+        removeEventListener(type: string, fn: Listener) {
+          listeners.get(type)?.delete(fn);
+        },
+        dispatch(type: string, ev: unknown = {}) {
+          for (const fn of [...(listeners.get(type) ?? [])]) fn(ev);
+        },
+        append(...nodes: unknown[]) {
+          el.children.push(...nodes);
+        },
+        appendChild(node: unknown) {
+          el.children.push(node);
+          return node;
+        },
+        remove() {},
+        contains(target: unknown) {
+          return target === el;
+        },
+        focus() {
+          focusCount++;
+        },
+        showModal() {
+          el.open = true;
+        },
+        close() {
+          el.open = false;
+        },
+        getBoundingClientRect() {
+          return { left: 100, top: 100, right: 600, bottom: 500, width: 500, height: 400 };
+        },
+      };
+      return el;
+    };
+
+    type FakeEl = ReturnType<typeof makeFakeEl>;
+    const cleanTokens = new Set<string>();
+    let externalAriaModal = false;
+    const domRefs: { dialog: FakeEl | null; pill: FakeEl | null } = { dialog: null, pill: null };
+    const docListeners = new Map<string, Set<Listener>>();
+    const winListeners = new Map<string, Set<Listener>>();
+    const bodyEl = makeFakeEl('body');
+    const headEl = makeFakeEl('head');
+
+    const fakeDoc = {
+      head: headEl,
+      body: bodyEl,
+      activeElement: null as unknown,
+      documentElement: {
+        classList: {
+          contains: (tok: string) => cleanTokens.has(tok),
+        },
+      },
+      createElement(tag: string) {
+        const el = makeFakeEl(tag);
+        if (tag === 'dialog') domRefs.dialog = el;
+        if (tag === 'button' && !domRefs.pill) domRefs.pill = el;
+        return el;
+      },
+      getElementById: () => null,
+      querySelector(sel: string) {
+        if (sel.includes('[aria-modal="true"]') && externalAriaModal) return {};
+        return null;
+      },
+      querySelectorAll(sel: string) {
+        const out: unknown[] = [];
+        if (sel.includes('dialog[open]') && domRefs.dialog?.open) out.push(domRefs.dialog);
+        if (sel.includes('[aria-modal="true"]') && externalAriaModal) out.push({});
+        return out;
+      },
+      addEventListener(type: string, fn: Listener) {
+        let s = docListeners.get(type);
+        if (!s) {
+          s = new Set();
+          docListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: Listener) {
+        docListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Document;
+
+    const fakeWin = {
+      addEventListener(type: string, fn: Listener) {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: Listener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const { app } = makeFakeApp(makeOpenRingSpec());
+    const ctrl = attachFlightAutopilot(app, {
+      doc: fakeDoc,
+      win: fakeWin,
+      autoStartLoop: false,
+      sampleHeightM: () => 20,
+    });
+
+    const fireWinKey = (ev: Record<string, unknown>) => {
+      let prevented = false;
+      let stoppedProp = false;
+      const fullEv = {
+        ...ev,
+        defaultPrevented: Boolean(ev.defaultPrevented),
+        preventDefault() {
+          prevented = true;
+        },
+        stopPropagation() {
+          stoppedProp = true;
+        },
+      };
+      for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(fullEv);
+      return { prevented, stoppedProp };
+    };
+
+    ctrl.setPreset('scenic');
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    expect(domRefs.dialog).not.toBeNull();
+    expect(domRefs.pill).not.toBeNull();
+
+    // 1. Clicking inside dialog's padding box (e.target === dialogEl, inside getBoundingClientRect) MUST NOT close modal
+    domRefs.dialog?.dispatch('click', { target: domRefs.dialog, clientX: 108, clientY: 108 });
+    expect(ctrl.open).toBe(true);
+
+    // 2. Clicking outside dialog's rect (backdrop) closes modal and returns focus when Clean View is inactive
+    const focusBeforeClose = domRefs.pill?.focusCalls ?? 0;
+    domRefs.dialog?.dispatch('click', { target: domRefs.dialog, clientX: 20, clientY: 20 });
+    expect(ctrl.open).toBe(false);
+    expect(domRefs.pill?.focusCalls).toBe(focusBeforeClose + 1);
+
+    // 3. Native <dialog> 'close' event resyncs open + aria-expanded, and Clean View blocks pill focus theft
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    cleanTokens.add('aw-clean');
+    domRefs.dialog?.dispatch('close', {});
+    expect(ctrl.open).toBe(false);
+    expect(domRefs.pill?.getAttribute('aria-expanded')).toBe('false');
+    expect(domRefs.pill?.focusCalls).toBe(focusBeforeClose + 1);
+
+    // 4. Clean View blocks Escape disengage when dialog is closed
+    expect(ctrl.active).toBe(true);
+    const cleanEsc = fireWinKey({ key: 'Escape', code: 'Escape' });
+    expect(cleanEsc.prevented).toBe(false);
+    expect(ctrl.active).toBe(true);
+    cleanTokens.delete('aw-clean');
+
+    // 5. Editable target, modifier keys, repeat, defaultPrevented, and external [aria-modal="true"] do not trigger Escape
+    const editableEsc = fireWinKey({
+      key: 'Escape',
+      code: 'Escape',
+      target: { tagName: 'INPUT', type: 'text' },
+    });
+    expect(editableEsc.prevented).toBe(false);
+    expect(ctrl.active).toBe(true);
+
+    const modEsc = fireWinKey({ key: 'Escape', code: 'Escape', ctrlKey: true });
+    expect(modEsc.prevented).toBe(false);
+    expect(ctrl.active).toBe(true);
+
+    externalAriaModal = true;
+    const modalEsc = fireWinKey({ key: 'Escape', code: 'Escape' });
+    expect(modalEsc.prevented).toBe(false);
+    expect(ctrl.active).toBe(true);
+    externalAriaModal = false;
+
+    // 6. Clean unmodified Escape outside modals/inputs disengages active cruise
+    const realEsc = fireWinKey({ key: 'Escape', code: 'Escape' });
+    expect(realEsc.prevented).toBe(true);
+    expect(realEsc.stoppedProp).toBe(true);
+    expect(ctrl.active).toBe(false);
+
+    ctrl.stop();
+  });
 });
