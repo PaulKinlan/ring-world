@@ -14,8 +14,21 @@ import commonWgsl from './common.wgsl?raw';
 import froxelWgsl from './froxel.wgsl?raw';
 import hifiSkyWgsl from './hifi-sky.wgsl?raw';
 import { buildHifiSkyShaderWgsl, HIFI_SKY_SHADER_WGSL, HifiSkyPass } from './hifi-sky-pass.ts';
-import { HIFI_MS_SHADER_WGSL, HIFI_SKYVIEW_SHADER_WGSL } from './lut-shaders.ts';
-import { AtmosphereHifiPass } from './pass.ts';
+import {
+  buildHifiMsShaderWgsl,
+  buildHifiSkyViewShaderWgsl,
+  buildHifiTransShaderWgsl,
+  HIFI_MS_SHADER_WGSL,
+  HIFI_SKYVIEW_SHADER_WGSL,
+  HIFI_TRANS_SHADER_WGSL,
+} from './lut-shaders.ts';
+import {
+  AtmosphereHifiPass,
+  buildHifiFroxelShaderWgsl,
+  buildHifiSkyLightShaderWgsl,
+  HIFI_FROXEL_SHADER_WGSL,
+  HIFI_SKYLIGHT_SHADER_WGSL,
+} from './pass.ts';
 import { DeferredTextureRetirer } from './retire.ts';
 import skylightWgsl from './skylight.wgsl?raw';
 
@@ -365,6 +378,37 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     // Neither body may contain literal `h` suffixes because the same WGSL compiles in f32 fallback.
     expect(applyWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
     expect(hifiSkyWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    expect(froxelWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    expect(skylightWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+
+    // Prepare compute shaders share the same conditional f16/f32 header & safe 65504.0 HDR clamp.
+    const computeBuilders: ReadonlyArray<[string, (useF16?: boolean) => string, string]> = [
+      ['trans', buildHifiTransShaderWgsl, HIFI_TRANS_SHADER_WGSL],
+      ['ms', buildHifiMsShaderWgsl, HIFI_MS_SHADER_WGSL],
+      ['skyview', buildHifiSkyViewShaderWgsl, HIFI_SKYVIEW_SHADER_WGSL],
+      ['froxel', buildHifiFroxelShaderWgsl, HIFI_FROXEL_SHADER_WGSL],
+      ['skylight', buildHifiSkyLightShaderWgsl, HIFI_SKYLIGHT_SHADER_WGSL],
+    ];
+    for (const [, build, f32Const] of computeBuilders) {
+      const f32Src = build(false);
+      const f16Src = build(true);
+      expect(f32Const).toBe(f32Src);
+      expect(f32Src).toContain('alias ff16 = f32;');
+      expect(f32Src).toContain('const HIFI_F16_MAX: f32 = 65504.0;');
+      expect(f32Src).not.toContain('enable f16;');
+      expect(f16Src).toContain('enable f16;');
+      expect(f16Src).toContain('alias ff16 = f16;');
+      expect(f32Src).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+    // Verify expanded f16 shading coverage in hifi-sky.wgsl + halved workgroup reductions.
+    expect(hifiSkyWgsl).toContain('fn hskyLimbDarkening(rNorm: ff16) -> ff16');
+    expect(hifiSkyWgsl).toContain('hifiToF16HueRgb(starColF32, 16000.0)');
+    expect(hifiSkyWgsl).toContain(
+      'hifiToF16HueRgb(starColF32 * (38.0 * f32(ld) * localSunVisible), HIFI_F16_MAX)',
+    );
+    expect(HIFI_MS_SHADER_WGSL).toContain('var<workgroup> msSharedL2: array<fvec3, 64>;');
+    expect(skylightWgsl).toContain('var<workgroup> accUp: array<fvec3, 128>;');
+    expect(froxelWgsl).toContain('exp2(medTotalExt * (-1.44269504 * dt))');
 
     stubWebGpuGlobals();
     const g = globalThis as Record<string, unknown>;
@@ -402,6 +446,7 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
           if (label) shaderCodes[label] = code;
           return { label };
         },
+        createComputePipelineAsync: async ({ label }: { label?: string }) => ({ label }),
         createRenderPipelineAsync: async (desc: {
           label?: string;
           fragment?: { constants?: Record<string, number> };
@@ -418,22 +463,37 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
         ...debugRing(),
         ends: capped ? 'caps' : 'rim',
       };
-      const apply = new AtmosphereHifiApplyPass();
-      const sky = new HifiSkyPass();
+      const prepare = new AtmosphereHifiPass();
+      const apply = new AtmosphereHifiApplyPass(prepare);
+      const sky = new HifiSkyPass(prepare);
+      await prepare.init(device, ring);
       await apply.init(device, ring);
       await sky.init(device, ring);
+      const prepareF16 = prepare.usingF16;
+      expect(prepare.lastUsedF16).toBe(hasF16);
       apply.destroy();
       sky.destroy();
-      return { shaderCodes, skyConsts };
+      prepare.destroy();
+      expect(prepare.usingF16).toBe(false);
+      return { shaderCodes, skyConsts, prepareF16 };
     };
 
     const withF16 = await runInitCheck(true, true);
+    expect(withF16.prepareF16).toBe(true);
+    expect(withF16.shaderCodes['atmo-hifi ms']).toContain('enable f16;');
+    expect(withF16.shaderCodes['atmo-hifi froxel']).toContain('enable f16;');
+    expect(withF16.shaderCodes['atmo-hifi skylight']).toContain('enable f16;');
     expect(withF16.shaderCodes['atmo-hifi apply']).toContain('enable f16;');
     expect(withF16.shaderCodes['hifi-sky']).toContain('enable f16;');
     expect(withF16.skyConsts).toHaveLength(4);
     expect(withF16.skyConsts.every((c) => c.HSKY_IS_CAPPED === 1)).toBe(true);
 
     const withoutF16 = await runInitCheck(false, false);
+    expect(withoutF16.prepareF16).toBe(false);
+    expect(withoutF16.shaderCodes['atmo-hifi ms']).toContain('alias ff16 = f32;');
+    expect(withoutF16.shaderCodes['atmo-hifi ms']).not.toContain('enable f16;');
+    expect(withoutF16.shaderCodes['atmo-hifi froxel']).not.toContain('enable f16;');
+    expect(withoutF16.shaderCodes['atmo-hifi skylight']).not.toContain('enable f16;');
     expect(withoutF16.shaderCodes['atmo-hifi apply']).toContain('alias ff16 = f32;');
     expect(withoutF16.shaderCodes['atmo-hifi apply']).not.toContain('enable f16;');
     expect(withoutF16.shaderCodes['hifi-sky']).toContain('alias ff16 = f32;');
@@ -545,7 +605,11 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
             label: desc.label,
             isF16: desc.code.includes('enable f16;'),
           }) as unknown as GPUShaderModule,
-        createComputePipelineAsync: async ({ label }: { label?: string }) => ({ label }),
+        createComputePipelineAsync: async (desc: GPUComputePipelineDescriptor) => {
+          const mod = desc.compute.module as unknown as { isF16?: boolean };
+          if (mod.isF16) throw new Error('simulated compute f16 compile failure');
+          return { label: desc.label } as unknown as GPUComputePipeline;
+        },
         createRenderPipeline: () => ({}) as GPURenderPipeline,
         createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
           const mod = desc.vertex.module as unknown as { isF16?: boolean };
@@ -569,7 +633,9 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
       await sky.init(device, ring);
       await apply.init(device, ring);
 
-      // Rejected f16 compile falls back cleanly to f32 across both render passes.
+      // Rejected f16 compile falls back cleanly to f32 across compute & render passes.
+      expect(prepare.usingF16).toBe(false);
+      expect(prepare.lastUsedF16).toBe(false);
       expect(sky.usingF16).toBe(false);
       expect(sky.lastUsedF16).toBe(false);
       expect(apply.usingF16).toBe(false);

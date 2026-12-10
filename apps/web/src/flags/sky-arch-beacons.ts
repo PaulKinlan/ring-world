@@ -10,6 +10,7 @@ export const SKY_ARCH_BEACONS_FLAG = 'sky-arch-beacons';
 const flag: FeatureFlag = {
   name: SKY_ARCH_BEACONS_FLAG,
   task: 'sky-arch-beacons',
+  defaultEnabled: true,
   turnsOn:
     'Ring-wide player presence beacons, sky-arch constellations, and opt-in privacy controls (KeyU)',
   apply(app) {

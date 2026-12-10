@@ -11,6 +11,9 @@ const FOLIAGE_INV_PI: f32 = 0.3183098861837907;
 const FOLIAGE_CLUMP_PERIOD: f32 = 64.0;
 const FOLIAGE_INV_CLUMP_PERIOD: f32 = 1.0 / 64.0;
 
+alias fl16 = f32;
+alias fl16v3 = vec3<f32>;
+
 struct FoliageClumpSample {
   albedo: vec3<f32>,
   normal: vec3<f32>,
@@ -246,24 +249,27 @@ fn foliageClumpDetail(
   let grad = o0.yzw * 0.67 + o1.yzw * 0.33;
   let perturbedN = foliageSafeNormalize(nBase - grad * (0.48 * detailFade / eps), nBase);
 
-  let macroGain = mix(1.0, 0.64 + 0.72 * clump, detailFade);
-  var microGain = 1.0;
+  let detailFadeH = fl16(detailFade);
+  let clumpH = fl16(clump);
+  let macroGain = mix(fl16(1.0), fl16(0.64) + fl16(0.72) * clumpH, detailFadeH);
+  var microGain = fl16(1.0);
   if (microFade > 0.0) {
-    let micro = foliageNoise3(detailPos * 3.4 + vec3<f32>(3.1, 17.9, 23.3));
-    microGain = mix(1.0, 0.86 + 0.28 * micro, microFade);
+    let micro = fl16(foliageNoise3(detailPos * 3.4 + vec3<f32>(3.1, 17.9, 23.3)));
+    microGain = mix(fl16(1.0), fl16(0.86) + fl16(0.28) * micro, fl16(microFade));
   }
   // Brighten protruding outer lobe tips slightly with a saturated warm-lifted hue shift.
-  let tipMask = smoothstep(0.60, 0.84, clump) * detailFade * (0.24 + 0.14 * foliageSafeUnit(tint));
-  let tipTint = max(safeAlb * vec3<f32>(1.32, 1.24, 1.08) + vec3<f32>(0.03, 0.02, 0.005), safeAlb);
-  let outAlbedo = mix(safeAlb * (macroGain * microGain), tipTint, tipMask);
+  let safeAlbH = fl16v3(min(safeAlb, vec3<f32>(16384.0)));
+  let tipMask = fl16(smoothstep(0.60, 0.84, clump)) * detailFadeH * (fl16(0.24) + fl16(0.14) * fl16(foliageSafeUnit(tint)));
+  let tipTint = max(safeAlbH * fl16v3(fl16(1.32), fl16(1.24), fl16(1.08)) + fl16v3(fl16(0.03), fl16(0.02), fl16(0.005)), safeAlbH);
+  let outAlbedo = vec3<f32>(mix(safeAlbH * (macroGain * microGain), tipTint, tipMask));
 
   // Recessed clump crevices read thicker; exposed tips thin out to catch back-light.
-  let thickDelta = (0.5 - clump) * 0.42 * detailFade;
+  let thickDelta = (fl16(0.5) - clumpH) * fl16(0.42) * detailFadeH;
   var out: FoliageClumpSample;
   out.albedo = outAlbedo;
   out.normal = perturbedN;
   out.clump = clump;
-  out.thickness = clamp(clampedThick + thickDelta, 0.0, 1.0);
+  out.thickness = f32(clamp(fl16(clampedThick) + thickDelta, fl16(0.0), fl16(1.0)));
   return out;
 }
 
@@ -273,12 +279,14 @@ fn foliageClumpDetail(
 fn foliageTransmissionTint(albedo: vec3<f32>) -> vec3<f32> {
   let safeAlb = foliageSafeNonNeg3(albedo);
   let invLuma = 1.0 / max(dot(safeAlb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
-  // Mild chroma enrichment mimics Beer-Lambert double-pass filtering inside thin leaves.
-  let filtered = safeAlb * (0.58 + 0.42 * min(safeAlb * invLuma, vec3<f32>(2.1)));
   let invSum = 1.0 / max(safeAlb.r + safeAlb.g + safeAlb.b, 1e-4);
-  let warmth = clamp((safeAlb.r + safeAlb.g * 0.8 - safeAlb.b * 1.4) * invSum, 0.0, 1.0);
-  let shift = mix(vec3<f32>(0.96, 1.06, 1.02), vec3<f32>(1.14, 0.92, 0.56), warmth);
-  return filtered * shift;
+  let ratioH = fl16v3(min(safeAlb * invLuma, vec3<f32>(2.1)));
+  let warmthH = fl16(clamp((safeAlb.r + safeAlb.g * 0.8 - safeAlb.b * 1.4) * invSum, 0.0, 1.0));
+  let safeAlbH = fl16v3(min(safeAlb, vec3<f32>(16384.0)));
+  // Mild chroma enrichment mimics Beer-Lambert double-pass filtering inside thin leaves.
+  let filtered = safeAlbH * (fl16(0.58) + fl16(0.42) * ratioH);
+  let shift = mix(fl16v3(fl16(0.96), fl16(1.06), fl16(1.02)), fl16v3(fl16(1.14), fl16(0.92), fl16(0.56)), warmthH);
+  return vec3<f32>(filtered * shift);
 }
 
 // Primary hook contract shared with `render-hifi-integration` (#152).
@@ -392,18 +400,19 @@ fn farForestTerrainColor(
     return safeTerrain;
   }
 
-  let N = foliageSafeNormalize(worldNormal, vec3<f32>(0.0, 0.0, 1.0));
-  let V = foliageSafeNormalize(viewDir, vec3<f32>(0.0, 0.0, 1.0));
+  let N = fl16v3(foliageSafeNormalize(worldNormal, vec3<f32>(0.0, 0.0, 1.0)));
+  let V = fl16v3(foliageSafeNormalize(viewDir, vec3<f32>(0.0, 0.0, 1.0)));
   // Looking across a forested slope exposes side silhouettes of crowns, closing vertical ground gaps.
-  let grazing = 1.0 - clamp(dot(N, V), 0.0, 1.0);
-  let apparentCover = clamp(cover * (0.86 + 0.28 * grazing), 0.0, 0.94);
+  let grazing = fl16(1.0) - clamp(dot(N, V), fl16(0.0), fl16(1.0));
+  let apparentCover = clamp(fl16(cover) * (fl16(0.86) + fl16(0.28) * grazing), fl16(0.0), fl16(0.94));
 
-  let safeCanopy = foliageSafeNonNeg3(canopyAlbedo);
-  let luma = dot(safeCanopy, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let safeCanopyH = fl16v3(min(foliageSafeNonNeg3(canopyAlbedo), vec3<f32>(16384.0)));
+  let safeTerrainH = fl16v3(min(safeTerrain, vec3<f32>(16384.0)));
+  let luma = dot(safeCanopyH, fl16v3(fl16(0.2126), fl16(0.7152), fl16(0.0722)));
   // Match trees/lighting.ts chroma calming (> 500 m) and darken gently for trapped inter-crown cavities.
-  let distCalm = clamp((distM - 500.0) / 3500.0, 0.0, 0.28);
-  let calmed = mix(safeCanopy, vec3<f32>(luma), distCalm);
-  let cavityTrap = mix(0.92, 0.76, apparentCover);
+  let distCalm = fl16(clamp((distM - 500.0) / 3500.0, 0.0, 0.28));
+  let calmed = mix(safeCanopyH, fl16v3(luma), distCalm);
+  let cavityTrap = mix(fl16(0.92), fl16(0.76), apparentCover);
   let macroCanopy = calmed * cavityTrap;
-  return mix(safeTerrain, macroCanopy, apparentCover * fade);
+  return vec3<f32>(mix(safeTerrainH, macroCanopy, apparentCover * fl16(fade)));
 }
