@@ -27,6 +27,21 @@ export const OPTIONS_OPEN_EVENT = 'arcward:options-open';
 export const OPTIONS_CHANGE_EVENT = 'arcward:options-change';
 export const OPTIONS_AUDIO_GLOBAL_KEY = '__arcwardAudioDirector';
 
+/**
+ * Dispatched on `document` by the app when the corner FPS counter becomes visible or hidden
+ * (`detail: { active: boolean; source: 'option' | 'hotkey' | 'flag' }`). The Options chip mirrors
+ * it so an Off from any control (Drawer, chip) shows the same state everywhere (#4741).
+ */
+export const OPTIONS_PERF_HUD_EVENT = 'arcward:perf-hud-change';
+
+export interface OptionsPerfHudEventDetail {
+  readonly active: boolean;
+  readonly source: 'option' | 'hotkey' | 'flag';
+}
+
+/** Options Drawer flag id for the same FPS counter, read for one-time migration only. */
+const PERF_PROFILER_DRAWER_FLAG = 'perf-profiler';
+
 /** Sentinel used on destroy() so detached panels never intercept Escape. */
 export const OPTIONS_NO_ACTIVE_DOC: unique symbol = Symbol('aw-options-no-active-doc');
 
@@ -150,6 +165,13 @@ export function normalizeOptionsSettings(
   const reducedMotion = ownProp(r, 'reducedMotion');
   const highContrast = ownProp(r, 'highContrast');
   const showPerfHud = ownProp(r, 'showPerfHud');
+  // One-time migration: players who enabled "FPS & Perf HUD" from the Options Drawer (stored as
+  // `flagOverrides['perf-profiler']` in this same `arcward.options.v1` object) see the chip On.
+  const drawerOverrides = ownProp(r, 'flagOverrides');
+  const drawerPerfHud =
+    drawerOverrides && typeof drawerOverrides === 'object' && !Array.isArray(drawerOverrides)
+      ? ownProp(drawerOverrides as Record<string, unknown>, PERF_PROFILER_DRAWER_FLAG)
+      : undefined;
   const audioMuted = ownProp(r, 'audioMuted');
   const masterVolume = ownProp(r, 'masterVolume');
   const effectsVolume = ownProp(r, 'effectsVolume');
@@ -169,7 +191,12 @@ export function normalizeOptionsSettings(
     uiScale: typeof uiScale === 'number' ? clampA11yScale(uiScale) : base.uiScale,
     reducedMotion: typeof reducedMotion === 'boolean' ? reducedMotion : base.reducedMotion,
     highContrast: typeof highContrast === 'boolean' ? highContrast : base.highContrast,
-    showPerfHud: typeof showPerfHud === 'boolean' ? showPerfHud : base.showPerfHud,
+    showPerfHud:
+      typeof showPerfHud === 'boolean'
+        ? showPerfHud
+        : drawerPerfHud === true
+          ? true
+          : base.showPerfHud,
     audioMuted: typeof audioMuted === 'boolean' ? audioMuted : base.audioMuted,
     masterVolume: typeof masterVolume === 'number' ? clampGain(masterVolume) : base.masterVolume,
     effectsVolume:
@@ -215,13 +242,43 @@ export function loadOptionsSettings(
   }
 }
 
+/** Every key this panel owns inside the shared `arcward.options.v1` object. */
+const OPTIONS_SETTINGS_KEYS: readonly string[] = [
+  ...Object.keys(DEFAULT_OPTIONS_SETTINGS),
+  'qualityPreset',
+];
+
+/**
+ * Persists settings into `arcward.options.v1` without clobbering keys owned by other writers.
+ * The web Options Drawer stores `version` / `flagOverrides` in the same object, so a plain
+ * overwrite silently erased the player's Drawer toggles whenever a core option changed (#4741).
+ */
 export function saveOptionsSettings(
-  storage: Pick<Storage, 'setItem'> | null | undefined,
+  storage: (Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>>) | null | undefined,
   settings: OptionsSettings,
 ): void {
   if (!storage) return;
   try {
-    storage.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(settings));
+    const merged: Record<string, unknown> = {};
+    if (typeof storage.getItem === 'function') {
+      try {
+        const raw = storage.getItem(OPTIONS_STORAGE_KEY);
+        if (raw && raw.length <= MAX_OPTIONS_STORAGE_BYTES) {
+          const prev: unknown = JSON.parse(raw);
+          if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
+            for (const [key, value] of Object.entries(prev as Record<string, unknown>)) {
+              if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+              if (OPTIONS_SETTINGS_KEYS.includes(key)) continue;
+              merged[key] = value;
+            }
+          }
+        }
+      } catch {
+        // Corrupt foreign data is dropped; our own settings are still written below.
+      }
+    }
+    Object.assign(merged, settings);
+    storage.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(merged));
   } catch {
     // Private browsing or quota full; non-fatal.
   }
