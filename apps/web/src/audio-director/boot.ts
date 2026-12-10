@@ -14,6 +14,10 @@ import {
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
   type BiomeAmbienceTargets,
+  type BuildersGateHandle,
+  type BuildersGatePhase,
+  type BuildersGateSample,
+  type BuildersGateTargets,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
   type CylinderResonanceTargets,
@@ -36,6 +40,7 @@ import {
   type StartAlpineGlacierOptions,
   type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
+  type StartBuildersGateOptions,
   type StartCylinderResonanceOptions,
   type StartDesertCanyonOptions,
   type StartHabitatAcousticsOptions,
@@ -48,6 +53,7 @@ import {
   startAlpineGlacier,
   startBeaconChimes,
   startBiomeAmbience,
+  startBuildersGate,
   startCylinderResonance,
   startDesertCanyon,
   startHabitatAcoustics,
@@ -88,6 +94,7 @@ import {
 import {
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
+  AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_DESERT_BASE_GAIN,
   AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
@@ -109,6 +116,7 @@ import {
   buildAlpineGlacierSample,
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
+  buildBuildersGateSample,
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
   buildShelterHearthSample,
@@ -123,6 +131,7 @@ import {
   isPoseInOptionBWindow,
   resolveAudioDirectorBeaconStatus,
   resolveAudioDirectorBiomeStatus,
+  resolveAudioDirectorBuildersGateStatus,
   resolveAudioDirectorCylinderStatus,
   resolveAudioDirectorDesertStatus,
   resolveAudioDirectorGlacierStatus,
@@ -155,6 +164,12 @@ const BUILDING_ENCLOSURE_EVENT_NAME = 'arcward:building-enclosure';
 
 /** Matches `GEAR_BEACON_DEPLOYED_EVENT` in `apps/web/src/gear/survival-bridge.ts`. */
 const GEAR_BEACON_DEPLOYED_EVENT_NAME = 'arcward:gear-beacon-deployed';
+
+/** Matches `CRAFT_FLIGHT_ENVELOPE_EVENT` in `apps/web/src/craft/envelope-bridge.ts`. */
+const CRAFT_FLIGHT_ENVELOPE_EVENT_NAME = 'arcward:craft-flight-envelope';
+
+/** Matches `SYSTEM_SPACE_RENDER_EVENT` in `apps/web/src/system-space/`. */
+const SYSTEM_SPACE_RENDER_EVENT_NAME = 'arcward:system-space-render';
 
 export interface LightModuleLike {
   readonly createLightSample: () => LightSample;
@@ -289,6 +304,14 @@ export interface AttachAudioDirectorOptions {
         options: StartShelterHearthOptions,
       ) => ShelterHearthHandle)
     | null;
+  /** Optional injected `startBuildersGate` factory (defaults to `@arcward/audio` `startBuildersGate`). */
+  readonly startBuildersGate?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartBuildersGateOptions,
+      ) => BuildersGateHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -369,6 +392,20 @@ export function attachAudioDirector(
   let shelterPressurized = false;
   let lastHandledShelterEv: Event | null = null;
   let lastHandledBeaconEv: Event | null = null;
+  let buildersGatePhase: BuildersGatePhase | null = null;
+  let craftMounted = false;
+  let craftRegime: string | null = null;
+  let craftSpeedMps = 0;
+  let craftAirDensity: number | null = null;
+  let craftRcsAuthority = 0;
+  let craftOrbitalHandoffReady = false;
+  let buildersGateCabinPressurized = false;
+  let buildersGateProximity = 0;
+  let buildersGatePan = 0;
+  let buildersGateRailCharge = 0;
+  let buildersGateOrbitalHush = 0;
+  let lastHandledCraftEnvEv: Event | null = null;
+  let lastHandledSystemSpaceEv: Event | null = null;
   let daylight = 0.85;
   let eclipse = 0;
   let lastAglM = 2;
@@ -444,6 +481,9 @@ export function attachAudioDirector(
   let shelterHandle: ShelterHearthHandle | null = null;
   let shelterActive = false;
   let lastShelterTargets: ShelterHearthTargets | null = null;
+  let buildersGateHandle: BuildersGateHandle | null = null;
+  let buildersGateActive = false;
+  let lastBuildersGateTargets: BuildersGateTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -1476,6 +1516,94 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentBuildersGateSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): BuildersGateSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildBuildersGateSample({
+      spec: app.spec,
+      altitudeM: lastHeightM,
+      phase: buildersGatePhase,
+      craftMounted,
+      craftRegime,
+      craftSpeedMps,
+      craftAirDensity,
+      rcsAuthority: craftRcsAuthority,
+      orbitalHandoffReady: craftOrbitalHandoffReady,
+      cabinPressurized: buildersGateCabinPressurized,
+      gateProximity: buildersGateProximity,
+      gatePan: buildersGatePan,
+      railCharge: buildersGateRailCharge,
+      orbitalHush: buildersGateOrbitalHush,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncBuildersGateParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !buildersGateHandle) return;
+    const sample = computeCurrentBuildersGateSample(prefs);
+    try {
+      lastBuildersGateTargets = buildersGateHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureBuildersGateStarted = (): void => {
+    if (disposed || buildersGateHandle || opts.startBuildersGate === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startBuildersGate === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startBuildersGate ?? startBuildersGate;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentBuildersGateSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      buildersGateHandle = created;
+      buildersGateActive = true;
+      lastBuildersGateTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (buildersGateHandle === created) {
+            buildersGateActive = true;
+            syncBuildersGateParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (buildersGateHandle === created) {
+            buildersGateHandle = null;
+            buildersGateActive = false;
+            lastBuildersGateTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      buildersGateHandle = null;
+      buildersGateActive = false;
+      lastBuildersGateTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -1502,6 +1630,7 @@ export function attachAudioDirector(
     syncGlacierParams(prefs);
     syncDesertParams(prefs);
     syncShelterParams(prefs);
+    syncBuildersGateParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -1581,6 +1710,11 @@ export function attachAudioDirector(
         computeCurrentShelterSample(),
         lastShelterTargets,
       ),
+      buildersGate: resolveAudioDirectorBuildersGateStatus(
+        buildersGateActive && !disposed,
+        computeCurrentBuildersGateSample(),
+        lastBuildersGateTargets,
+      ),
     };
   };
 
@@ -1627,6 +1761,7 @@ export function attachAudioDirector(
     ensureGlacierStarted();
     ensureDesertStarted();
     ensureShelterStarted();
+    ensureBuildersGateStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -1761,6 +1896,7 @@ export function attachAudioDirector(
       syncGlacierParams();
       syncDesertParams();
       syncShelterParams();
+      syncBuildersGateParams();
     }
   };
 
@@ -1812,6 +1948,7 @@ export function attachAudioDirector(
       syncGlacierParams();
       syncDesertParams();
       syncShelterParams();
+      syncBuildersGateParams();
       emitStatus();
     }
   };
@@ -1839,6 +1976,7 @@ export function attachAudioDirector(
       syncGlacierParams();
       syncDesertParams();
       syncShelterParams();
+      syncBuildersGateParams();
       emitStatus();
     }
   };
@@ -1922,11 +2060,98 @@ export function attachAudioDirector(
     }
   };
 
+  const onCraftFlightEnvelope = (ev: Event): void => {
+    if (disposed || ev === lastHandledCraftEnvEv) return;
+    lastHandledCraftEnvEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const wasHandoff = craftOrbitalHandoffReady;
+    if (typeof detail.mounted === 'boolean') craftMounted = detail.mounted;
+    if (typeof detail.regime === 'string') craftRegime = detail.regime;
+    if (typeof detail.speedMps === 'number' && Number.isFinite(detail.speedMps)) {
+      craftSpeedMps = Math.max(0, detail.speedMps);
+    }
+    if (typeof detail.airDensity === 'number' && Number.isFinite(detail.airDensity)) {
+      craftAirDensity = Math.max(0, Math.min(4, detail.airDensity));
+    }
+    if (typeof detail.rcsAuthority === 'number' && Number.isFinite(detail.rcsAuthority)) {
+      craftRcsAuthority = clamp01(detail.rcsAuthority);
+    }
+    if (typeof detail.orbitalHandoffReady === 'boolean') {
+      craftOrbitalHandoffReady = detail.orbitalHandoffReady;
+    }
+    if (typeof detail.altitudeM === 'number' && Number.isFinite(detail.altitudeM)) {
+      lastHeightM = detail.altitudeM;
+    }
+    syncBuildersGateParams();
+    if (
+      !wasHandoff &&
+      craftOrbitalHandoffReady &&
+      buildersGateHandle &&
+      !director.getMixState().muted
+    ) {
+      try {
+        buildersGateHandle.triggerHarmonicSurge(reducedMotion ? 0.55 : 0.85, buildersGatePan);
+      } catch {
+        // Isolate surge port errors.
+      }
+    }
+    emitStatus();
+  };
+
+  const onSystemSpaceRender = (ev: Event): void => {
+    if (disposed || ev === lastHandledSystemSpaceEv) return;
+    lastHandledSystemSpaceEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const prevProx = buildersGateProximity;
+    if (
+      detail.phase === 'on-ring' ||
+      detail.phase === 'rim-port' ||
+      detail.phase === 'launching' ||
+      detail.phase === 'orbital' ||
+      detail.phase === 'gate-transit'
+    ) {
+      buildersGatePhase = detail.phase;
+    }
+    if (typeof detail.cabinPressurized === 'boolean') {
+      buildersGateCabinPressurized = detail.cabinPressurized;
+    }
+    if (typeof detail.gateProximity === 'number' && Number.isFinite(detail.gateProximity)) {
+      buildersGateProximity = clamp01(detail.gateProximity);
+    }
+    if (typeof detail.gatePan === 'number' && Number.isFinite(detail.gatePan)) {
+      buildersGatePan = Math.max(-1, Math.min(1, detail.gatePan));
+    }
+    if (typeof detail.railCharge === 'number' && Number.isFinite(detail.railCharge)) {
+      buildersGateRailCharge = clamp01(detail.railCharge);
+    }
+    if (typeof detail.orbitalHush === 'number' && Number.isFinite(detail.orbitalHush)) {
+      buildersGateOrbitalHush = clamp01(detail.orbitalHush);
+    }
+    syncBuildersGateParams();
+    if (
+      prevProx < 0.65 &&
+      buildersGateProximity >= 0.65 &&
+      buildersGateHandle &&
+      !director.getMixState().muted
+    ) {
+      try {
+        buildersGateHandle.triggerHarmonicSurge(reducedMotion ? 0.55 : 0.9, buildersGatePan);
+      } catch {
+        // Isolate surge port errors.
+      }
+    }
+    emitStatus();
+  };
+
   const attachShelterListeners = (
     target: Pick<EventTarget, 'addEventListener'> | null | undefined,
   ): void => {
     target?.addEventListener?.(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure);
     target?.addEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed);
+    target?.addEventListener?.(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope);
+    target?.addEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
   };
   const detachShelterListeners = (
     target: Pick<EventTarget, 'removeEventListener'> | null | undefined,
@@ -1936,6 +2161,12 @@ export function attachAudioDirector(
     );
     safeCall(() =>
       target?.removeEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed),
+    );
+    safeCall(() =>
+      target?.removeEventListener?.(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope),
+    );
+    safeCall(() =>
+      target?.removeEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender),
     );
   };
 
@@ -2016,6 +2247,7 @@ export function attachAudioDirector(
         syncGlacierParams();
         syncDesertParams();
         syncShelterParams();
+        syncBuildersGateParams();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
@@ -2026,6 +2258,7 @@ export function attachAudioDirector(
         syncGlacierParams();
         syncDesertParams();
         syncShelterParams();
+        syncBuildersGateParams();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
         syncWaterParams();
         syncCylinderParams();
@@ -2033,6 +2266,7 @@ export function attachAudioDirector(
         syncGlacierParams();
         syncDesertParams();
         syncShelterParams();
+        syncBuildersGateParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -2299,6 +2533,27 @@ export function attachAudioDirector(
       }
       syncShelterParams();
     }
+    buildersGatePhase = null;
+    craftMounted = false;
+    craftRegime = null;
+    craftSpeedMps = 0;
+    craftAirDensity = null;
+    craftRcsAuthority = 0;
+    craftOrbitalHandoffReady = false;
+    buildersGateCabinPressurized = false;
+    buildersGateProximity = 0;
+    buildersGatePan = 0;
+    buildersGateRailCharge = 0;
+    buildersGateOrbitalHush = 0;
+    if (buildersGateHandle) {
+      lastBuildersGateTargets = null;
+      try {
+        buildersGateHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncBuildersGateParams();
+    }
     emitStatus();
   });
 
@@ -2364,6 +2619,7 @@ export function attachAudioDirector(
     syncGlacierParams();
     syncDesertParams();
     syncShelterParams();
+    syncBuildersGateParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -2450,6 +2706,9 @@ export function attachAudioDirector(
     },
     get shelter(): ShelterHearthHandle | null {
       return disposed ? null : shelterHandle;
+    },
+    get buildersGate(): BuildersGateHandle | null {
+      return disposed ? null : buildersGateHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -2561,6 +2820,13 @@ export function attachAudioDirector(
         shelterHandle = null;
         shelterActive = false;
         lastShelterTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (buildersGateHandle) {
+        const toStop = buildersGateHandle;
+        buildersGateHandle = null;
+        buildersGateActive = false;
+        lastBuildersGateTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
