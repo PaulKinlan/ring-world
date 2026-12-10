@@ -20,6 +20,7 @@ import {
   shouldCloseCavesHudOnEscape,
   shouldIgnoreCavesHotkey,
 } from './boot.ts';
+import { wrapCaveMineralogyAbsS } from './mineralogy.ts';
 import {
   attachCavesLightingRenderBridge,
   type CavePointLightRenderItem,
@@ -28,6 +29,7 @@ import {
   type CavesLightingRenderState,
   createCavesLightingSender,
   isCavesLightingPortMessage,
+  MAX_CAVES_LIGHTING_RING_KEY_CHARS,
   type SuitHeadlampRenderState,
 } from './render-bridge.ts';
 
@@ -679,5 +681,106 @@ describe('caves-lighting/boot probe & render-bridge (#1421)', () => {
     expect(CAVES_V3_CSS).toContain('@media (forced-colors: active)');
     expect(CAVES_V3_CSS).toContain('CanvasText');
     expect(CAVES_V3_CSS).toContain('Highlight');
+  });
+
+  it('rejects prototype-inherited generator names, handles extreme ts0 overflow, and isolates null passes & throwing bridge hooks', async () => {
+    // Prototype-inherited keys must never leak Object.prototype methods as mineralogy profiles.
+    for (const key of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      const profile = resolveCaveMineralogy({ generator: key } as unknown as RingSpec);
+      expect(typeof profile).toBe('object');
+      expect(profile.generator).toBe(key);
+      expect(profile.headlampTintRgb).toHaveLength(3);
+    }
+    // Case/whitespace normalization & non-plain array specs.
+    expect(
+      resolveCaveMineralogy({ generator: '  ALPINE-FJORD-V1  ' } as unknown as RingSpec).generator,
+    ).toBe('alpine-fjord-v1');
+    const arrProfile = resolveCaveMineralogy([] as unknown as RingSpec);
+    expect(typeof arrProfile.generator).toBe('string');
+    expect(arrProfile.headlampTintRgb).toHaveLength(3);
+
+    // Overflow-safe absS wrapping at extreme ts0 / s and -0 normalization.
+    const wrappedExtreme = wrapCaveMineralogyAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 0 }, 1_000_000);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(1_000_000);
+    expect(Object.is(wrapCaveMineralogyAbsS({ ts0: -0, s: -0, u: 0, h: 0 }, 1000), 0)).toBe(true);
+
+    const optBSpec = ringSpecFromName('cave-extreme-optb', {
+      ringClass: 'ringlet',
+      generator: 'earth-orbit-v1',
+    }).spec;
+    const habitat = classifyCaveOptionBHabitat(optBSpec, { ts0: 1e305, s: 1e308, u: 0, h: 0 });
+    expect(typeof habitat.onOptionBWindow).toBe('boolean');
+    expect(Number.isFinite(habitat.optionBPairs)).toBe(true);
+
+    // Port message validation rejects prototype-inherited fields and arrays.
+    const protoMsg = Object.create({ __arcwardCavesLightingPort: true, port: {} });
+    expect(isCavesLightingPortMessage(protoMsg)).toBe(false);
+    const arrMsg: unknown = [];
+    (arrMsg as { __arcwardCavesLightingPort?: boolean }).__arcwardCavesLightingPort = true;
+    expect(isCavesLightingPortMessage(arrMsg)).toBe(false);
+
+    // Bridge isolates null passes, oversized ring keys, and throwing baseHooks.
+    const scope = new EventTarget();
+    const throwingHooks = {
+      onRing: () => {
+        throw new Error('boom-ring');
+      },
+      onPasses: () => {
+        throw new Error('boom-passes');
+      },
+    };
+    const hooks = attachCavesLightingRenderBridge(scope as unknown as WorkerScope, throwingHooks);
+    let contextCalls = 0;
+    const fakePass: RenderPass & CavesLightingPassTaker = {
+      name: 'caves-lighting',
+      order: 325,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setCaveContext() {
+        contextCalls += 1;
+      },
+      setShafts() {},
+      setPointLights() {},
+      setSuitHeadlamp() {},
+    };
+    expect(() =>
+      hooks.onPasses?.([null as unknown as RenderPass, fakePass], optBSpec),
+    ).not.toThrow();
+    expect(() => hooks.onRing?.(optBSpec)).not.toThrow();
+    expect(() => hooks.onRing?.(null as unknown as RingSpec)).not.toThrow();
+
+    const ch = new MessageChannel();
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardCavesLightingPort: true, port: ch.port2 },
+      }),
+    );
+    const before = contextCalls;
+    await sendAndWaitPortMessage(ch.port2, () => {
+      ch.port1.postMessage({
+        type: 'setState',
+        ringKey: 'x'.repeat(MAX_CAVES_LIGHTING_RING_KEY_CHARS + 16),
+        state: {
+          surfaceHeightM: 12,
+          enclosure: 0.8,
+          headlamp: {
+            enabled: true,
+            radiusM: 28,
+            intensity: 1.4,
+            colorRgb: [1, 0.94, 0.85],
+            focus: 0.4,
+          },
+          pointLights: [],
+          shafts: [],
+        },
+      });
+    });
+    expect(contextCalls).toBe(before);
+    ch.port1.close();
+    ch.port2.close();
   });
 });

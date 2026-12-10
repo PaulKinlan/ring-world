@@ -27,6 +27,7 @@ export interface SignalCairnRenderInput {
 
 /** Maximum cairns/beacons accepted across the bridge (`64 trail + 16 beacon = 80` ring cap). */
 export const SIGNAL_CAIRNS_MAX_BRIDGE_ITEMS = 128;
+export const MAX_SIGNAL_CAIRNS_RING_KEY_CHARS = 256;
 
 export interface SignalCairnsPortMessage {
   readonly __arcwardSignalCairnsPort: true;
@@ -73,7 +74,19 @@ export interface SignalCairnsSender {
 }
 
 const takesSignalCairns = (pass: RenderPass): pass is RenderPass & SignalCairnsPassTaker =>
+  !!pass &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<SignalCairnsPassTaker>).setCairns === 'function';
+
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | '' {
+  if (typeof raw !== 'string') return '';
+  if (raw.length === 0 || raw.length > MAX_SIGNAL_CAIRNS_RING_KEY_CHARS) return '';
+  return raw;
+}
 
 function zeroNorm(value: number): number {
   return value === 0 ? 0 : value;
@@ -87,7 +100,7 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | '' {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {
-    return ringKey(spec);
+    return normalizeRingKey(ringKey(spec));
   } catch {
     return '';
   }
@@ -170,10 +183,10 @@ export function isSignalCairnsPortMessage(value: unknown): value is SignalCairns
 }
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
-export function createSignalCairnsSender(port: MessagePort): SignalCairnsSender {
+export function createSignalCairnsSender(port: MessagePort | null | undefined): SignalCairnsSender {
   let closed = false;
   const post = (payload: SignalCairnsPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -184,27 +197,33 @@ export function createSignalCairnsSender(port: MessagePort): SignalCairnsSender 
     send(
       rk: RingKey,
       items: readonly SignalCairnRenderInput[],
-      opts: SignalCairnsSenderOptions = {},
+      opts: SignalCairnsSenderOptions | null | undefined = {},
     ): void {
+      const cleanKey = normalizeRingKey(rk);
+      if (!cleanKey) return;
+      const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
       post({
         type: 'setCairns',
-        ringKey: rk,
+        ringKey: cleanKey,
         items: sanitizeSignalCairnItems(items),
-        ...(opts.active !== undefined ? { active: Boolean(opts.active) } : {}),
-        ...(opts.reducedMotion !== undefined ? { reducedMotion: Boolean(opts.reducedMotion) } : {}),
+        ...(safeOpts.active !== undefined ? { active: Boolean(safeOpts.active) } : {}),
+        ...(safeOpts.reducedMotion !== undefined
+          ? { reducedMotion: Boolean(safeOpts.reducedMotion) }
+          : {}),
       });
     },
     setReducedMotion(reducedMotion: boolean): void {
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(rk?: RingKey): void {
-      post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
+      const cleanKey = rk === undefined ? '' : normalizeRingKey(rk);
+      post(cleanKey ? { type: 'clear', ringKey: cleanKey } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -221,6 +240,8 @@ export function attachSignalCairnsRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestReducedMotion = false;
@@ -244,7 +265,11 @@ export function attachSignalCairnsRenderBridge(
         taker.setActive?.(active);
         taker.setCairns(items);
       } catch (err) {
-        obs.error(err, { kind: 'render.signal-cairns.set' });
+        try {
+          obs.error(err, { kind: 'render.signal-cairns.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
@@ -256,7 +281,11 @@ export function attachSignalCairnsRenderBridge(
       try {
         taker.setReducedMotion?.(reducedMotion);
       } catch (err) {
-        obs.error(err, { kind: 'render.signal-cairns.reduced-motion' });
+        try {
+          obs.error(err, { kind: 'render.signal-cairns.reduced-motion' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
@@ -271,45 +300,50 @@ export function attachSignalCairnsRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<SignalCairnsPortPayload> | null | undefined;
+    const data = ev?.data;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
-        latestBatch = null;
+    const msgType = own(data, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(data, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey) return;
+        if (latestBatch?.ringKey === cleanKey) {
+          latestBatch = null;
+        }
+        if (activeRingKey === null || cleanKey === activeRingKey) {
+          pushToTakers([], true, latestReducedMotion);
+        }
+        return;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
-        pushToTakers([], true, latestReducedMotion);
-      }
+      latestBatch = null;
+      pushToTakers([], true, latestReducedMotion);
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const rm = own(data, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        latestReducedMotion = rm;
         pushReducedMotionToTakers(latestReducedMotion);
       }
       return;
     }
-    if (
-      data.type === 'setCairns' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      Array.isArray(data.items)
-    ) {
-      const cleanItems = sanitizeSignalCairnItems(data.items);
-      const cleanActive = data.active !== false;
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setCairns') {
+      const cleanKey = normalizeRingKey(own(data, 'ringKey'));
+      const rawItems = own(data, 'items');
+      if (!cleanKey || !Array.isArray(rawItems)) return;
+      const cleanItems = sanitizeSignalCairnItems(rawItems);
+      const cleanActive = own(data, 'active') !== false;
+      const rm = own(data, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        latestReducedMotion = rm;
       }
       latestBatch = {
-        ringKey: data.ringKey,
+        ringKey: cleanKey,
         items: cleanItems,
         active: cleanActive,
       };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      if (activeRingKey === null || cleanKey === activeRingKey) {
         pushToTakers(cleanItems, cleanActive, latestReducedMotion);
       }
     }
@@ -324,7 +358,7 @@ export function attachSignalCairnsRenderBridge(
         // Ignore torn-down ports.
       }
       try {
-        activePort.close();
+        activePort.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -338,14 +372,22 @@ export function attachSignalCairnsRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isSignalCairnsPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isSignalCairnsPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeBase.onInit?.(init);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
@@ -353,7 +395,11 @@ export function attachSignalCairnsRenderBridge(
         activeRingKey = null;
         latestBatch = null;
         pushToTakers([], true, latestReducedMotion);
-        baseHooks.onRing?.(spec);
+        try {
+          safeBase.onRing?.(spec);
+        } catch {
+          // Isolate downstream hook errors.
+        }
         return;
       }
       const changed = activeRingKey !== nextKey;
@@ -361,7 +407,11 @@ export function attachSignalCairnsRenderBridge(
       if (changed) {
         replayActive();
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeBase.onRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       const nextKey = safeRingKey(ring);
@@ -372,7 +422,11 @@ export function attachSignalCairnsRenderBridge(
       } else {
         replayActive();
       }
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeBase.onPasses?.(passes, ring);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

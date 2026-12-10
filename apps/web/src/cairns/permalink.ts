@@ -33,10 +33,18 @@ export interface BuildCairnPermalinkOptions {
 /** Maximum accepted URL search string length for `?cairn=` parsing. */
 export const MAX_CAIRN_SEARCH_LENGTH = 4_096;
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 function parseSafeHttpOrigin(raw: string | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
+  if (trimmed.length === 0 || hasControlChar(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
@@ -48,7 +56,9 @@ function parseSafeHttpOrigin(raw: string | undefined): string | null {
 }
 
 function roundKm(v: number): number {
-  return Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 0;
+  if (!Number.isFinite(v)) return 0;
+  const rounded = Math.round(v * 1000) / 1000;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /**
@@ -58,17 +68,24 @@ function roundKm(v: number): number {
 export function buildCairnPermalink(
   spec: RingSpec,
   cairn: { readonly kind: CairnKind; readonly pos: RingPos; readonly phrase: CairnPhrase },
-  opts: BuildCairnPermalinkOptions = {},
+  opts: BuildCairnPermalinkOptions | null | undefined = {},
 ): string {
+  const safeOpts: BuildCairnPermalinkOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const sec = sectorOf(spec, cairn.pos);
-  const flags = opts.flags ? [...opts.flags] : [SIGNAL_CAIRNS_FLAG];
+  const flags = Array.isArray(safeOpts.flags)
+    ? safeOpts.flags.filter((f): f is string => typeof f === 'string' && f.length > 0)
+    : [SIGNAL_CAIRNS_FLAG];
   if (!flags.includes(SIGNAL_CAIRNS_FLAG)) flags.push(SIGNAL_CAIRNS_FLAG);
 
-  const overrides: RingOverrides = opts.overrides
-    ? { ...opts.overrides }
-    : spec.ringClass && spec.ringClass !== 'great'
-      ? { ringClass: spec.ringClass }
-      : {};
+  const overrides: RingOverrides =
+    safeOpts.overrides &&
+    typeof safeOpts.overrides === 'object' &&
+    !Array.isArray(safeOpts.overrides)
+      ? { ...safeOpts.overrides }
+      : spec.ringClass && spec.ringClass !== 'great'
+        ? { ringClass: spec.ringClass }
+        : {};
 
   const path = formatAddress({
     ring: spec.name,
@@ -77,13 +94,13 @@ export function buildCairnPermalink(
     x: roundKm(sec.x),
     y: roundKm(sec.y),
     flags,
-    ...(opts.shared === true ? { shared: true } : {}),
+    ...(safeOpts.shared === true ? { shared: true } : {}),
   });
 
   const code = encodeCairnPhraseCode(cairn.phrase);
   const sep = path.includes('?') ? '&' : '?';
   const relative = `${path}${sep}${CAIRN_QUERY_PARAM}=${cairn.kind}.${code}`;
-  const safeOrigin = parseSafeHttpOrigin(opts.origin);
+  const safeOrigin = parseSafeHttpOrigin(safeOpts.origin);
   if (!safeOrigin) return relative;
   return `${safeOrigin}${relative}`;
 }
