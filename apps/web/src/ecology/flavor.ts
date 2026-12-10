@@ -181,7 +181,13 @@ export function listEcologyFlavorGeneratorIds(): readonly string[] {
   return Object.keys(ECOLOGY_GENERATOR_FLAVORS);
 }
 
-/** Resolves curated seasonal migration flavor for any built-in or future (`27+`) generator. */
+/** Prototype-safe case-insensitive check for whether `raw` matches a curated Ecology generator. */
+export function hasCuratedEcologyGenerator(raw: string | undefined): boolean {
+  const key = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return key.length > 0 && Object.hasOwn(ECOLOGY_GENERATOR_FLAVORS, key);
+}
+
+/** Resolves curated seasonal migration flavor for any built-in (26/26) or future (27+) generator. */
 export function resolveEcologyMigrationFlavor(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): EcologyGeneratorFlavor {
@@ -189,16 +195,17 @@ export function resolveEcologyMigrationFlavor(
   const fallbackId =
     rawGen ||
     (spec?.ends === 'caps'
-      ? typeof spec.bands === 'number' && spec.bands >= 2
+      ? typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 2
         ? 'oneill-banded-v1'
         : 'oneill-habitat-v1'
       : 'ring-v1');
-  if (Object.hasOwn(ECOLOGY_GENERATOR_FLAVORS, fallbackId)) {
-    const entry = ECOLOGY_GENERATOR_FLAVORS[fallbackId] as Omit<
+  const normalizedKey = fallbackId.toLowerCase();
+  if (Object.hasOwn(ECOLOGY_GENERATOR_FLAVORS, normalizedKey)) {
+    const entry = ECOLOGY_GENERATOR_FLAVORS[normalizedKey] as Omit<
       EcologyGeneratorFlavor,
       'generatorId'
     >;
-    return { generatorId: fallbackId, ...entry };
+    return { generatorId: normalizedKey, ...entry };
   }
   const label = humanizeGeneratorSlug(fallbackId) || 'Ring Habitat';
   return {
@@ -209,20 +216,24 @@ export function resolveEcologyMigrationFlavor(
   };
 }
 
-/** Normalizes O'Neill Option B pair count (`even 6 -> 3`, `odd 3 -> 3`, defaulted `oneill-banded-v1 -> 3`). */
+/**
+ * Normalizes O'Neill Option B pair count (`even 6 -> 3`, `odd 3 -> 3`, defaulted/non-finite
+ * `bands` on `ends === 'caps'` + case-insensitive `oneill-banded-v1` -> `3`), returning `0` on
+ * open rings (`ends !== 'caps'`) and explicit Option A cylinders (`bands < 2`).
+ */
 export function resolveEcologyOptionBPairCount(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): number {
-  if (!spec) return 0;
-  const isOneillCaps = spec.ends === 'caps';
-  const isBandedGen = spec.generator === 'oneill-banded-v1';
-  if (!isOneillCaps && !isBandedGen) return 0;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 0;
-  const effectiveBands = rawBands >= 2 ? rawBands : isBandedGen ? 6 : 0;
-  if (effectiveBands < 2) return 0;
-  const pairs = effectiveBands % 2 === 0 ? Math.floor(effectiveBands / 2) : effectiveBands;
-  return Math.max(1, Math.min(8, pairs));
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    const pairs = n % 2 === 0 ? Math.floor(n / 2) : n;
+    return Math.max(1, Math.min(8, pairs));
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /** Classifies normalized circumferential coordinate `sNorm ∈ [0, 1)` into Land Strip vs Glass Window Bay. */
