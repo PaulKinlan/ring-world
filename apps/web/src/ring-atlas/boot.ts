@@ -57,6 +57,7 @@ export const ATLAS_CSS = `
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   z-index: 14;
   appearance: none;
   border: 1px solid rgba(148, 163, 184, 0.45);
@@ -75,12 +76,25 @@ export const ATLAS_CSS = `
   border-color: rgba(186, 230, 253, 0.7);
 }
 body:has(.aw-oneill-pill:not([hidden])) .aw-atlas-trigger,
-body:has(.aw-first-light:not([hidden])) .aw-atlas-trigger {
+body:has(.aw-first-light:not([hidden])) .aw-atlas-trigger,
+body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-atlas-trigger {
   top: 108px;
 }
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-atlas-trigger,
+body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-atlas-trigger {
+  top: 152px;
+}
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-atlas-trigger {
+  top: 196px;
+}
 html.aw-clean .aw-atlas-trigger,
+body.aw-clean .aw-atlas-trigger,
 .aw-clean .aw-atlas-trigger,
-body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
+body:has(.aw-ui.aw-clean) .aw-atlas-trigger,
+html.aw-clean dialog.aw-atlas-dialog,
+body.aw-clean dialog.aw-atlas-dialog,
+.aw-clean dialog.aw-atlas-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-atlas-dialog {
   display: none;
 }
 .aw-atlas-trigger:focus-visible,
@@ -93,9 +107,13 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
   outline-offset: 2px;
 }
 .aw-atlas-dialog {
-  width: min(640px, calc(100vw - 28px));
+  box-sizing: border-box;
+  width: min(640px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   max-height: calc(100vh - 48px);
+  margin: auto;
   overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: 14px;
   border: 1px solid rgba(148, 163, 184, 0.45);
   background: #0c121a;
@@ -379,6 +397,17 @@ body:has(.aw-ui.aw-clean) .aw-atlas-trigger {
   min-height: 16px;
   font-size: 12px;
   color: #fde68a;
+}
+@media (max-width: 600px) {
+  .aw-atlas-trigger {
+    max-width: calc(100vw - 20px);
+  }
+  dialog.aw-atlas-dialog,
+  .aw-atlas-dialog {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    padding: 12px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-atlas-trigger,
