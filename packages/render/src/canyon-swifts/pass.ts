@@ -11,6 +11,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -26,7 +27,9 @@ import {
   CANYON_SWIFTS_CAPS,
   CANYON_SWIFTS_FLAG,
   CANYON_SWIFTS_FROZEN_TIME_S,
+  CANYON_SWIFTS_HDR_CAP,
   CANYON_SWIFTS_INSTANCE_BYTES,
+  CANYON_SWIFTS_INSTANCE_FLOATS,
   CANYON_SWIFTS_MAX_INSTANCES,
   CANYON_SWIFTS_PASS_ORDER,
   type CanyonSwiftsHeightSampler,
@@ -71,10 +74,21 @@ export function buildCanyonSwiftsShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const CANYON_SWIFTS_SHADER_WGSL = buildCanyonSwiftsShaderWgsl(false);
 
+/** Prebuilt `shader-f16` WGSL shader source exported for unit/browser inspection. */
+export const CANYON_SWIFTS_SHADER_F16_WGSL = buildCanyonSwiftsShaderWgsl(true);
+
+/** Returns true when `device` advertises `shader-f16` support without throwing on mocks. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has('shader-f16'));
+  } catch {
+    return false;
+  }
+}
+
 const SW_PARAMS_FLOATS = 12;
 const SW_PARAMS_BYTES = SW_PARAMS_FLOATS * 4;
-/** WCAG-calm HDR per-channel ceiling (`<= 0.45`). */
-export const CANYON_SWIFTS_HDR_CAP = 0.45;
+const SW_TIME_WRAP_S = 8192;
 /** Minimum sun visibility / elevation thresholds for active daytime swift flights. */
 export const CANYON_SWIFTS_MIN_SUN_VISIBLE = 0.04;
 export const CANYON_SWIFTS_MIN_SUN_ELEV = 0.03;
@@ -89,6 +103,13 @@ const BUFFER_USAGE_STORAGE = 0x0080;
 export interface CanyonSwiftsDebugOverride {
   readonly sunVisible?: number;
   readonly sunDirLocal?: readonly [number, number, number];
+}
+
+export interface CanyonSwiftsPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: CanyonSwiftsHeightSampler | null;
+  readonly debugOverride?: CanyonSwiftsDebugOverride | null;
 }
 
 function clamp01(v: number): number {
@@ -111,10 +132,13 @@ export class CanyonSwiftsPass implements RenderPass {
     lastCacheHit: false,
     lastSkippedReason: 'no-cliffs',
     lastBindGroupRebuilds: 0,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -131,6 +155,12 @@ export class CanyonSwiftsPass implements RenderPass {
 
   readonly #scratch = createCanyonSwiftsScratch();
   readonly #paramsData = new Float32Array(SW_PARAMS_FLOATS);
+  readonly #uploadedParams = new Float32Array(SW_PARAMS_FLOATS);
+  #uploadedParamsValid = false;
+  readonly #uploadedInstances = new Float32Array(
+    CANYON_SWIFTS_MAX_INSTANCES * CANYON_SWIFTS_INSTANCE_FLOATS,
+  );
+  #uploadedInstancesCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -146,6 +176,17 @@ export class CanyonSwiftsPass implements RenderPass {
     colorAttachments: [this.#colorAttachment],
     depthStencilAttachment: this.#depthAttachment,
   };
+
+  constructor(opts?: CanyonSwiftsPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) {
+      this.#heightSampler = opts.heightSampler ?? defaultCanyonSwiftsHeightSampler;
+    }
+    if (opts?.debugOverride !== undefined) {
+      this.#debugOverride = opts.debugOverride ?? null;
+    }
+  }
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -166,18 +207,15 @@ export class CanyonSwiftsPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
-
-    const useF16 = device.features?.has('shader-f16') ?? false;
-    const module = device.createShaderModule({
-      label: 'canyon-swifts-wgsl',
-      code: buildCanyonSwiftsShaderWgsl(useF16),
-    });
+    this.#uploadedParamsValid = false;
+    this.#uploadedInstancesCount = -1;
 
     const layout = device.createBindGroupLayout({
       label: 'canyon-swifts-bgl',
@@ -205,45 +243,73 @@ export class CanyonSwiftsPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'canyon-swifts-pipeline',
-      layout: pipelineLayout,
-      vertex: {
-        module,
-        entryPoint: 'vsMain',
-      },
-      fragment: {
-        module,
-        entryPoint: 'fsMain',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              // Premultiplied alpha composite onto scene color
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
+    const buildPipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'canyon-swifts-wgsl-f16' : 'canyon-swifts-wgsl',
+        code: useF16 ? CANYON_SWIFTS_SHADER_F16_WGSL : CANYON_SWIFTS_SHADER_WGSL,
+      });
+      const desc: GPURenderPipelineDescriptor = {
+        label: 'canyon-swifts-pipeline',
+        layout: pipelineLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsMain',
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsMain',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                // Premultiplied alpha composite onto scene color
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
               },
             },
-          },
-        ],
-      },
-      primitive: {
-        topology: 'triangle-list',
-        cullMode: 'none',
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    });
+          ],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'none',
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        return device.createRenderPipelineAsync(desc).catch((err) => {
+          if (typeof device.createRenderPipeline === 'function') {
+            return device.createRenderPipeline(desc);
+          }
+          throw err;
+        });
+      }
+      return device.createRenderPipeline(desc);
+    };
+
+    let usingF16 = deviceHasShaderF16(device);
+    let pipeline: GPURenderPipeline;
+    if (usingF16) {
+      try {
+        pipeline = await buildPipeline(true);
+      } catch {
+        usingF16 = false;
+        pipeline = await buildPipeline(false);
+      }
+    } else {
+      pipeline = await buildPipeline(false);
+    }
 
     if (this.#destroyed || token !== this.#initToken) {
       return;
@@ -260,14 +326,28 @@ export class CanyonSwiftsPass implements RenderPass {
       usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
     });
 
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+    if (this.#destroyed || token !== this.#initToken) {
+      try {
+        instanceBuffer.destroy();
+      } catch {
+        // ignore mock teardown errors
+      }
+      try {
+        paramsBuffer.destroy();
+      } catch {
+        // ignore mock teardown errors
+      }
+      return;
+    }
+
     this.#layout = layout;
     this.#pipeline = pipeline;
     this.#instanceBuffer = instanceBuffer;
     this.#paramsBuffer = paramsBuffer;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#usingF16 = usingF16;
+    this.stats.lastUsedF16 = usingF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -281,10 +361,12 @@ export class CanyonSwiftsPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastUsedF16 = this.#usingF16;
 
     const hifiCtx = ctx as HifiFrameContext | undefined;
     const shared = hifiCtx?.sharedColorPass;
-    const hasCoalesced = Boolean(shared?.hasDepth && shared.encoder);
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       this.#destroyed ||
       !this.#device ||
@@ -292,8 +374,13 @@ export class CanyonSwiftsPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !ctx?.frameUniforms ||
-      (!hasCoalesced && (!ctx.colorView || !ctx.depthView || !ctx.encoder))
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!canCoalesce &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -305,6 +392,10 @@ export class CanyonSwiftsPass implements RenderPass {
     }
 
     const ring = this.#ring ?? ctx.ring;
+    if (!ring) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
     const staticSkip = canyonSwiftsStaticSkipReason(ring, this.#enabled);
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
@@ -315,6 +406,7 @@ export class CanyonSwiftsPass implements RenderPass {
     const camU = ctx.view.u;
     const camH = ctx.view.h;
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const lightTimeS = this.#reducedMotion ? CANYON_SWIFTS_FROZEN_TIME_S : safeTimeS;
 
     // Resolve local solar illumination before terrain packing so night frames skip with 0 probes/draws.
     let sunVisible = 1;
@@ -329,11 +421,18 @@ export class CanyonSwiftsPass implements RenderPass {
         [sunDx, sunDy, sunDz] = this.#debugOverride.sunDirLocal;
       }
     } else {
-      lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
+      lightAtInto(ring, camAbsS, camU, lightTimeS, this.#lightSample);
       sunVisible = clamp01(this.#lightSample.sunVisible);
       sunDx = this.#lightSample.sunDirLocal[0];
       sunDy = this.#lightSample.sunDirLocal[1];
       sunDz = this.#lightSample.sunDirLocal[2];
+    }
+
+    const sLen = Math.hypot(sunDx, sunDy, sunDz);
+    if (sLen > 1e-5) {
+      sunDx /= sLen;
+      sunDy /= sLen;
+      sunDz /= sLen;
     }
 
     if (sunVisible <= CANYON_SWIFTS_MIN_SUN_VISIBLE || sunDz <= CANYON_SWIFTS_MIN_SUN_ELEV) {
@@ -359,14 +458,18 @@ export class CanyonSwiftsPass implements RenderPass {
       return;
     }
 
-    const simTimeS = this.#reducedMotion ? CANYON_SWIFTS_FROZEN_TIME_S : safeTimeS;
+    const simTimeS = this.#reducedMotion
+      ? CANYON_SWIFTS_FROZEN_TIME_S
+      : floorMod(safeTimeS, SW_TIME_WRAP_S);
     const daylight = smoothstep(0.03, 0.28, sunDz) * smoothstep(0.04, 0.25, sunVisible);
     const goldenFactor = (1 - smoothstep(0.05, 0.36, sunDz)) * smoothstep(0.03, 0.14, sunDz);
 
     const starRgb = ring.star?.colorRGB;
-    const sr = Number.isFinite(starRgb?.[0]) ? (starRgb?.[0] ?? 1.0) : 1.0;
-    const sg = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.96) : 0.96;
-    const sb = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
+    const sr = Number.isFinite(starRgb?.[0]) ? Math.max(0, Math.min(64, starRgb?.[0] ?? 1.0)) : 1.0;
+    const sg = Number.isFinite(starRgb?.[1])
+      ? Math.max(0, Math.min(64, starRgb?.[1] ?? 0.96))
+      : 0.96;
+    const sb = Number.isFinite(starRgb?.[2]) ? Math.max(0, Math.min(64, starRgb?.[2] ?? 0.9)) : 0.9;
 
     const p = this.#paramsData;
     p[0] = simTimeS;
@@ -382,16 +485,56 @@ export class CanyonSwiftsPass implements RenderPass {
     p[10] = sb;
     p[11] = 0;
 
-    // Upload only the packed visible instances + 48 B params uniform.
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p.buffer, p.byteOffset, SW_PARAMS_BYTES);
-    const uploadBytes = packed.visibleCount * CANYON_SWIFTS_INSTANCE_BYTES;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.packed.buffer,
-      this.#scratch.packed.byteOffset,
-      uploadBytes,
-    );
+    let uploadedBytes = 0;
+
+    let paramsDirty = !this.#uploadedParamsValid;
+    if (!paramsDirty) {
+      for (let i = 0; i < SW_PARAMS_FLOATS; i++) {
+        if (this.#uploadedParams[i] !== p[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        p.buffer,
+        p.byteOffset,
+        SW_PARAMS_BYTES,
+      );
+      this.#uploadedParams.set(p);
+      this.#uploadedParamsValid = true;
+      uploadedBytes += SW_PARAMS_BYTES;
+    }
+
+    const floatCount = packed.visibleCount * CANYON_SWIFTS_INSTANCE_FLOATS;
+    let instancesDirty = this.#uploadedInstancesCount !== packed.visibleCount;
+    if (!instancesDirty) {
+      const src = this.#scratch.packed;
+      const dst = this.#uploadedInstances;
+      for (let i = 0; i < floatCount; i++) {
+        if (dst[i] !== src[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const uploadBytes = packed.visibleCount * CANYON_SWIFTS_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.packed.buffer,
+        this.#scratch.packed.byteOffset,
+        uploadBytes,
+      );
+      this.#uploadedInstances.set(this.#scratch.packed.subarray(0, floatCount), 0);
+      this.#uploadedInstancesCount = packed.visibleCount;
+      uploadedBytes += uploadBytes;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -407,7 +550,7 @@ export class CanyonSwiftsPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx?.targets?.internalWidth,
@@ -454,8 +597,16 @@ export class CanyonSwiftsPass implements RenderPass {
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+    try {
+      this.#instanceBuffer?.destroy();
+    } catch {
+      // ignore teardown errors on mock devices
+    }
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {
+      // ignore teardown errors on mock devices
+    }
     this.#instanceBuffer = null;
     this.#paramsBuffer = null;
     this.#bindGroup = null;
@@ -463,10 +614,21 @@ export class CanyonSwiftsPass implements RenderPass {
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
+    this.#ring = null;
+    this.#usingF16 = false;
+    this.#uploadedParamsValid = false;
+    this.#uploadedInstancesCount = -1;
+    this.#scratch.cacheValid = false;
+    this.#scratch.cacheCamGroundValid = false;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
-const createCanyonSwiftsPass: RenderPassFactory = () => new CanyonSwiftsPass();
+export const createCanyonSwiftsPass: RenderPassFactory = (opts?: CanyonSwiftsPassOptions) =>
+  new CanyonSwiftsPass(opts);
 
 export default createCanyonSwiftsPass;
-export { CANYON_SWIFTS_CAPS, TILE_BASE_M };
+export { CANYON_SWIFTS_CAPS, CANYON_SWIFTS_HDR_CAP, CANYON_SWIFTS_PASS_ORDER, TILE_BASE_M };
