@@ -290,14 +290,51 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
+  {
+    id: 'salt-flats-v1',
+    label: 'Salar Salt Flats (salt-flats-v1)',
+    description:
+      'Mirror-smooth hexagonal salt pans, lithium brine pools & ringing evaporite ridge rims.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'cloud-forest-v1',
+    label: 'Tepui Cloud Forest (cloud-forest-v1)',
+    description:
+      'Sheer mist-wreathed sandstone tepui plateaus rising above lush tropical cloud-forest valleys.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'badlands-hoodoos-v1',
+    label: 'Painted Badlands & Hoodoos (badlands-hoodoos-v1)',
+    description:
+      'Stratified terracotta sandstone benches, fluted hoodoo spires, incised dry arroyos & red-rock flats.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'glacial-lagoons-v1',
+    label: 'Iceberg Glacial Lagoons (glacial-lagoons-v1)',
+    description:
+      'Serrated alpine moraines & calving glacier headwalls emptying into deep proglacial lagoons & barrier spits.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
 ];
 
 export type WorldLabShowcaseCategory =
   | 'all'
   | 'habitats'
-  | 'water-coast'
+  | 'oceans-ice'
   | 'peaks-canyons'
-  | 'extreme';
+  | 'arid-volcanic'
+  | 'lush-wetlands';
 
 export const WORLD_LAB_SHOWCASE_CATEGORIES: readonly {
   readonly id: WorldLabShowcaseCategory;
@@ -305,9 +342,10 @@ export const WORLD_LAB_SHOWCASE_CATEGORIES: readonly {
 }[] = [
   { id: 'all', label: 'All' },
   { id: 'habitats', label: 'Habitats' },
-  { id: 'water-coast', label: 'Water & Coast' },
+  { id: 'oceans-ice', label: 'Oceans & Ice' },
   { id: 'peaks-canyons', label: 'Peaks & Canyons' },
-  { id: 'extreme', label: 'Extreme' },
+  { id: 'arid-volcanic', label: 'Arid & Volcanic' },
+  { id: 'lush-wetlands', label: 'Lush & Wetlands' },
 ];
 
 export interface WorldLabShowcaseCard {
@@ -319,9 +357,22 @@ export interface WorldLabShowcaseCard {
   readonly ends: WorldLabEnds;
   readonly bands: WorldLabBands;
   readonly generator: string;
+  /** Curated zero-HUD render spectacles verified live on `main` that pair with this world. */
+  readonly pairingFlags?: readonly string[];
 }
 
 export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
+  {
+    id: 'classic-ringworld',
+    label: 'Classic Ringworld',
+    tag: 'Classic',
+    category: 'habitats',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'ring-v1',
+    pairingFlags: ['arch-optics', 'sun-shafts'],
+  },
   {
     id: 'island-three-banded',
     label: 'Island Three 3+3 Banded',
@@ -331,6 +382,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'caps',
     bands: 6,
     generator: 'oneill-banded-v1',
+    pairingFlags: ['oneill-mirror-glint', 'axial-beams', 'endcap-veil'],
   },
   {
     id: 'rama-interior',
@@ -341,76 +393,84 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'caps',
     bands: 1,
     generator: 'oneill-habitat-v1',
+    pairingFlags: ['cylinder-cityglow', 'endcap-veil'],
+  },
+  {
+    id: 'volcanic-archipelago',
+    label: 'Volcanic Archipelago',
+    tag: 'Ocean',
+    category: 'oceans-ice',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'archipelago-v1',
+    pairingFlags: ['ocean-dolphins', 'coastal-surf', 'sea-phosphor'],
   },
   {
     id: 'emerald-coral-atolls',
     label: 'Emerald Coral Atolls',
-    tag: 'Biomes',
-    category: 'water-coast',
+    tag: 'Ocean',
+    category: 'oceans-ice',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
     generator: 'coral-atoll-v1',
+    pairingFlags: ['reef-shoals', 'lagoon-manta', 'water-caustics'],
+  },
+  {
+    id: 'polar-icecap',
+    label: 'Polar Icecap',
+    tag: 'Ice',
+    category: 'oceans-ice',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'glacial-icecap-v1',
+    pairingFlags: ['diamond-dust', 'iceberg-drift', 'halo-sundogs'],
+  },
+  {
+    id: 'basalt-columns',
+    label: 'Basalt Columns',
+    tag: 'Coast',
+    category: 'oceans-ice',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'basalt-columns-v1',
+    pairingFlags: ['cliff-spray', 'coastal-surf', 'sea-traffic'],
+  },
+  {
+    id: 'iceberg-glacial-lagoons',
+    label: 'Iceberg Glacial Lagoons',
+    tag: 'Glacial',
+    category: 'oceans-ice',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'glacial-lagoons-v1',
+    pairingFlags: ['iceberg-drift', 'glacier-calving', 'diamond-dust'],
   },
   {
     id: 'glaciated-fjords',
     label: 'Glaciated Fjords',
-    tag: 'Biomes',
+    tag: 'Peaks',
     category: 'peaks-canyons',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
     generator: 'alpine-fjord-v1',
+    pairingFlags: ['alpine-spindrift', 'valley-mist', 'lenticular-caps'],
   },
   {
     id: 'red-rock-canyons',
     label: 'Red-Rock Canyons',
-    tag: 'Biomes',
+    tag: 'Canyon',
     category: 'peaks-canyons',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
     generator: 'canyon-rift-v1',
-  },
-  {
-    id: 'volcanic-calderas',
-    label: 'Volcanic Calderas',
-    tag: 'Biomes',
-    category: 'extreme',
-    preset: 'open-ring',
-    ends: 'rim',
-    bands: 1,
-    generator: 'volcanic-caldera-v1',
-  },
-  {
-    id: 'terraced-canals',
-    label: 'Terraced Canals',
-    tag: 'Biomes',
-    category: 'habitats',
-    preset: 'open-ring',
-    ends: 'rim',
-    bands: 1,
-    generator: 'terraced-garden-v1',
-  },
-  {
-    id: 'golden-dune-ergs',
-    label: 'Golden Dune Ergs',
-    tag: 'Biomes',
-    category: 'extreme',
-    preset: 'open-ring',
-    ends: 'rim',
-    bands: 1,
-    generator: 'desert-dunes-v1',
-  },
-  {
-    id: 'polar-icecap',
-    label: 'Polar Icecap',
-    tag: 'Biomes',
-    category: 'extreme',
-    preset: 'open-ring',
-    ends: 'rim',
-    bands: 1,
-    generator: 'glacial-icecap-v1',
+    pairingFlags: ['canyon-swifts', 'anticrepuscular-rays'],
   },
   {
     id: 'karst-spires',
@@ -421,26 +481,18 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'karst-towers-v1',
-  },
-  {
-    id: 'braided-delta',
-    label: 'Braided Delta',
-    tag: 'Water',
-    category: 'water-coast',
-    preset: 'open-ring',
-    ends: 'rim',
-    bands: 1,
-    generator: 'braided-delta-v1',
+    pairingFlags: ['valley-mist', 'canyon-swifts', 'sky-flocks'],
   },
   {
     id: 'fist-of-god',
     label: 'Fist-of-God Spire',
-    tag: 'Extreme',
-    category: 'extreme',
+    tag: 'Spire',
+    category: 'peaks-canyons',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
     generator: 'fist-of-god-v1',
+    pairingFlags: ['lenticular-caps', 'alpine-spindrift', 'subsun-glint'],
   },
   {
     id: 'mesa-buttes',
@@ -451,16 +503,84 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'mesa-buttes-v1',
+    pairingFlags: ['canyon-swifts', 'dune-saltation'],
   },
   {
-    id: 'basalt-columns',
-    label: 'Basalt Columns',
-    tag: 'Coast',
-    category: 'water-coast',
+    id: 'volcanic-calderas',
+    label: 'Volcanic Calderas',
+    tag: 'Volcanic',
+    category: 'arid-volcanic',
     preset: 'open-ring',
     ends: 'rim',
     bands: 1,
-    generator: 'basalt-columns-v1',
+    generator: 'volcanic-caldera-v1',
+    pairingFlags: ['volcanic-embers', 'geothermal-plumes'],
+  },
+  {
+    id: 'golden-dune-ergs',
+    label: 'Golden Dune Ergs',
+    tag: 'Arid',
+    category: 'arid-volcanic',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'desert-dunes-v1',
+    pairingFlags: ['sand-devils', 'dune-saltation'],
+  },
+  {
+    id: 'salar-salt-flats',
+    label: 'Salar Salt Flats',
+    tag: 'Salt',
+    category: 'arid-volcanic',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'salt-flats-v1',
+    pairingFlags: ['salt-mirage', 'halo-sundogs', 'sun-pillars'],
+  },
+  {
+    id: 'painted-badlands-hoodoos',
+    label: 'Painted Badlands & Hoodoos',
+    tag: 'Badlands',
+    category: 'arid-volcanic',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'badlands-hoodoos-v1',
+    pairingFlags: ['sand-devils', 'canyon-swifts', 'anticrepuscular-rays'],
+  },
+  {
+    id: 'terraced-canals',
+    label: 'Terraced Canals',
+    tag: 'Lush',
+    category: 'lush-wetlands',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'terraced-garden-v1',
+    pairingFlags: ['blossom-drift', 'meadow-fireflies', 'sky-rainbow'],
+  },
+  {
+    id: 'braided-delta',
+    label: 'Braided Delta',
+    tag: 'Wetlands',
+    category: 'lush-wetlands',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'braided-delta-v1',
+    pairingFlags: ['river-rapids', 'valley-mist', 'sky-flocks'],
+  },
+  {
+    id: 'tepui-cloud-forest',
+    label: 'Tepui Cloud Forest',
+    tag: 'Cloud',
+    category: 'lush-wetlands',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'cloud-forest-v1',
+    pairingFlags: ['canopy-mist', 'valley-mist', 'cloud-glory'],
   },
 ];
 
@@ -476,7 +596,7 @@ export function filterWorldLabShowcaseCards(
   const q = rawQuery.trim().toLowerCase();
   if (!q) return byCategory;
   return byCategory.filter((card) =>
-    `${card.id} ${card.label} ${card.tag} ${card.generator} ${card.category}`
+    `${card.id} ${card.label} ${card.tag} ${card.generator} ${card.category} ${(card.pairingFlags ?? []).join(' ')}`
       .toLowerCase()
       .includes(q),
   );
@@ -486,9 +606,13 @@ export function filterWorldLabShowcaseCards(
 export function buildShowcaseCardUrl(
   currentHref: string,
   card: WorldLabShowcaseCard,
-  opts: { readonly seed?: string; readonly livingExplore?: boolean } = {},
+  opts: {
+    readonly seed?: string;
+    readonly livingExplore?: boolean;
+    readonly includePairings?: boolean;
+  } = {},
 ): string {
-  return buildWorldLabUrl(currentHref, {
+  const base = buildWorldLabUrl(currentHref, {
     preset: card.preset,
     ends: card.ends,
     bands: card.bands,
@@ -496,6 +620,23 @@ export function buildShowcaseCardUrl(
     ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
     livingExplore: opts.livingExplore !== false,
   });
+  if (!opts.includePairings || !card.pairingFlags?.length) return base;
+  try {
+    const url = new URL(base, 'https://arcward.app');
+    const flags = url.searchParams
+      .getAll('flags')
+      .flatMap((raw) => raw.split(','))
+      .map((t) => t.trim())
+      .filter(Boolean);
+    for (const pf of card.pairingFlags) {
+      if (!flags.includes(pf)) flags.push(pf);
+    }
+    url.searchParams.delete('flags');
+    url.searchParams.set('flags', flags.join(','));
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return base;
+  }
 }
 
 export const WORLD_LAB_SEED_PREFIXES = [

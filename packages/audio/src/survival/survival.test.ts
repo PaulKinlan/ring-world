@@ -249,4 +249,38 @@ describe('@arcward/audio survival voice & handle', () => {
       g.AudioWorkletNode = origNode;
     }
   });
+
+  it('routes startSurvivalAudio into a custom AudioDirector category bus when destination is supplied', async () => {
+    const g = globalThis as { AudioWorkletNode?: unknown };
+    const origNode = g.AudioWorkletNode;
+    g.AudioWorkletNode = class {
+      port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    };
+    const gainConnect = vi.fn();
+    const customBus = { label: 'ambience-bus' } as unknown as AudioNode;
+    const ctx = {
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: { label: 'ctx-dest' },
+      createGain: vi.fn(() => ({
+        gain: { value: 1, setTargetAtTime: vi.fn() },
+        connect: gainConnect,
+        disconnect: vi.fn(),
+      })),
+      audioWorklet: { addModule: vi.fn(async () => {}) },
+    } as unknown as BaseAudioContext;
+
+    try {
+      const handle = startSurvivalAudio(ctx, { active: true, destination: customBus });
+      await handle.ready;
+      expect(gainConnect).toHaveBeenCalledWith(customBus);
+      expect(gainConnect).not.toHaveBeenCalledWith(ctx.destination);
+      handle.stop();
+    } finally {
+      g.AudioWorkletNode = origNode;
+    }
+  });
 });

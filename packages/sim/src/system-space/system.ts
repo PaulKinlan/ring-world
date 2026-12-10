@@ -86,8 +86,12 @@ function updateLaunchSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
   const sideSign = port.rimSide === 'north' ? 1 : -1;
   const safeWidthM = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 1;
   const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
-  // Axial offset lifts smoothly clear of the rim wall lip while preserving spin speed.
-  const axialClearanceM = Math.max(12_000, safeWidthM * 0.25) * smooth;
+  const isClosedCylinder = ring.ends === 'caps';
+  // Axial offset lifts smoothly clear of the rim wall lip (or O'Neill end-cap hub) while
+  // preserving full spin velocity; radial pull-back scales proportionally to habitat radius.
+  const axialClearanceM = isClosedCylinder
+    ? Math.max(2_500, safeWidthM * 0.35) * smooth
+    : Math.max(12_000, safeWidthM * 0.25) * smooth;
   // Radial pull-back gives immediate whole-ring reveal perspective cleanly above the surface.
   const dxC = rt.scratchPortPos.x - rt.frame.center.x;
   const dyC = rt.scratchPortPos.y - rt.frame.center.y;
@@ -96,7 +100,9 @@ function updateLaunchSequence(rt: SystemSpaceRuntime, world: World, dtS: number)
   const ry = dyC - (dxC * ax.x + dyC * ax.y + dzC * ax.z) * ax.y;
   const rz = dzC - (dxC * ax.x + dyC * ax.y + dzC * ax.z) * ax.z;
   const rLen = Math.hypot(rx, ry, rz) || 1;
-  const radialBoostM = Math.max(25_000, safeRadiusM * 0.12) * smooth;
+  const radialBoostM = isClosedCylinder
+    ? Math.max(2_500, safeRadiusM * 1.8) * smooth
+    : Math.max(25_000, safeRadiusM * 0.12) * smooth;
 
   const snap = rt.snapshot;
   snap.shipStarPos.x =

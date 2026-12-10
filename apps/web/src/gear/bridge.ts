@@ -1,9 +1,10 @@
 // Bridge between App lifecycle, `@arcward/sim` gear progression, storage, and `ui-gear`.
-import type { RingPos, RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey as formatCanonicalRingKey } from '@arcward/ringspec';
 import {
   activateShelterBeacon,
+  countPackItem,
   createWorld,
   deployShelterBeacon,
   exportGearSnapshot,
@@ -18,6 +19,8 @@ import {
   getGearHudDetail,
   getInventoryPack,
   grantPackItem,
+  INVENTORY_HUD_EVENT,
+  type InventoryHudDetail,
   importGearSnapshot,
   repairArtificialLightRelay,
   repairTransitRelayWithGear,
@@ -64,6 +67,43 @@ const FALLBACK_RING: RingSpec = {
   starLuminositySun: 1,
   condition: 1,
 } as unknown as RingSpec;
+
+/** CustomEvent emitted when `?flags=gear` anchors a new Shelter Respawn Beacon on solid land. */
+export const GEAR_BEACON_DEPLOYED_EVENT = 'arcward:gear-beacon-deployed';
+
+const GEAR_SYNC_MATERIAL_IDS = new Set<string>([
+  'builder-alloy',
+  'resonator-shard',
+  'conduit-cell',
+  'rope-coil',
+  'insulated-wrap',
+  'shelter-beacon',
+  'transit-relay-kit',
+]);
+
+/** True when `pos` falls over an O'Neill Option B glass window strip (handles even `6` & odd `3` bands). */
+export function isGearPosOnOptionBWindow(
+  spec: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  if (!spec || !pos || spec.ends !== 'caps') return false;
+  const rawBands =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
+  if (rawBands < 2) return false;
+  const stripCount = rawBands % 2 === 0 ? rawBands : rawBands * 2;
+  const circ =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  if (circ <= 0) return false;
+  const sAbs = absS(pos);
+  if (!Number.isFinite(sAbs)) return false;
+  const frac = floorMod(sAbs, circ) / circ;
+  const stripIdx = Math.floor(frac * stripCount) % stripCount;
+  return stripIdx % 2 === 1;
+}
 
 const DEFAULT_POS: RingPos = { ts0: 0, s: 0, u: 0, h: 2 };
 
@@ -340,9 +380,31 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
       case 'equip-suit':
         if (actionDetail.suitTier) res = setEquippedSuitGear(world, actionDetail.suitTier);
         break;
-      case 'deploy-beacon':
-        res = deployShelterBeacon(world, { pos: readPose(app), label: actionDetail.label });
+      case 'deploy-beacon': {
+        const pose = readPose(app);
+        if (isGearPosOnOptionBWindow(activeSpec, pose)) {
+          res = { ok: false, reason: 'invalid-target' };
+          break;
+        }
+        res = deployShelterBeacon(world, { pos: pose, label: actionDetail.label });
+        if (res.ok && doc) {
+          try {
+            const detail = {
+              ringKey: canonicalRingKey,
+              pos: pose,
+              label: actionDetail.label ?? 'Shelter Beacon',
+            };
+            if (typeof CustomEvent === 'function') {
+              doc.dispatchEvent(new CustomEvent(GEAR_BEACON_DEPLOYED_EVENT, { detail }));
+            } else {
+              doc.dispatchEvent({ type: GEAR_BEACON_DEPLOYED_EVENT, detail } as unknown as Event);
+            }
+          } catch {
+            // Isolate synthetic dispatch failures.
+          }
+        }
         break;
+      }
       case 'activate-beacon':
         if (actionDetail.beaconId) res = activateShelterBeacon(world, actionDetail.beaconId);
         break;
@@ -407,8 +469,35 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
     if (!stopped && visorOpen) pushRenderLens();
   };
 
+  const onInventoryHud = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<InventoryHudDetail>).detail;
+    if (!detail?.active || !Array.isArray(detail.slots)) return;
+    const pack = getInventoryPack(world);
+    const byId = new Map<string, number>();
+    for (let i = 0; i < detail.slots.length; i++) {
+      const slot = detail.slots[i];
+      if (!slot || !GEAR_SYNC_MATERIAL_IDS.has(slot.itemId) || slot.count <= 0) continue;
+      byId.set(slot.itemId, (byId.get(slot.itemId) ?? 0) + Math.floor(slot.count));
+    }
+    let changed = false;
+    for (const [itemId, targetCount] of byId) {
+      const have = countPackItem(pack, itemId);
+      if (targetCount > have) {
+        const granted = grantPackItem(pack, itemId, targetCount - have, true);
+        if (granted.granted > 0) changed = true;
+      }
+    }
+    if (changed) {
+      ringDirty = true;
+      persistNow();
+      refresh();
+    }
+  };
+
   doc?.addEventListener(GEAR_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(GEAR_ACTION_EVENT, onAction as EventListener);
+  doc?.addEventListener(INVENTORY_HUD_EVENT, onInventoryHud as EventListener);
   win?.addEventListener('keydown', onKeyDown as EventListener);
   reducedQuery?.addEventListener?.('change', onReducedMotionChange);
 
@@ -499,6 +588,7 @@ export function createGearBridge(app: App, opts: GearBridgeOptions = {}): GearBr
       try {
         doc?.removeEventListener(GEAR_READY_EVENT, onReady as EventListener);
         doc?.removeEventListener(GEAR_ACTION_EVENT, onAction as EventListener);
+        doc?.removeEventListener(INVENTORY_HUD_EVENT, onInventoryHud as EventListener);
       } catch {
         // Ignore teardown errors.
       }

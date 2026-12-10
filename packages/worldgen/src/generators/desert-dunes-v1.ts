@@ -219,8 +219,9 @@ function dunesGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const step = 1 << level;
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
-  const tilesAtLevel = Math.max(1, Math.floor(ctx.tilesAround0 / step));
-  const wrappedTs = floorMod(ts, tilesAtLevel);
+  // Exact coarse-LOD wrap: only wrap `ts` when `tilesAround0` is evenly divisible by `step`
+  // so non-PoT cylinders (e.g. islandThree tilesAround0 = 320 at level 7, step = 128) do not alias ts = 2 onto ts = 0.
+  const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
