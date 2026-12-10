@@ -1,4 +1,4 @@
-import { type CraftTelemetry, fromAbsS, type RingSpec } from '@arcward/core';
+import { type CraftTelemetry, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
@@ -6,9 +6,13 @@ import flag, { FLIGHT_DECK_FLAG } from '../flags/flight-deck.ts';
 import { attachFlightDeck, shouldIgnoreFlightDeckHotkey } from './boot.ts';
 import {
   computeFlightDeckTelemetry,
+  type FlightDeckInput,
   formatCompassCardinal,
   formatSigned,
+  getFlightProfileEnvelope,
+  safeFlightDeckDeltaS,
   stepBoostCharge01,
+  wrapFlightDeckAbsS,
 } from './telemetry.ts';
 import { createFlightDeckUi, FLIGHT_DECK_CSS } from './ui.ts';
 
@@ -827,5 +831,162 @@ describe('flight-deck hotkey guards, boot lifecycle & lazy flag (#736, #1844)', 
     );
     expect(FLIGHT_DECK_CSS).toContain('body.aw-clean .aw-flight-deck');
     expect(FLIGHT_DECK_CSS).toContain('.aw-ui.aw-clean .aw-flight-deck');
+    expect(FLIGHT_DECK_CSS).toContain('.aw-clean .aw-flight-deck');
+    expect(FLIGHT_DECK_CSS).toContain('100dvh');
+    expect(FLIGHT_DECK_CSS).toContain('min-height: 36px;');
+    expect(FLIGHT_DECK_CSS).toContain('overflow-wrap: anywhere;');
+  });
+
+  it('hardens ts0=1e305 overflow, prototype-safe profile lookup, ref-counted style lifecycle, full composedPath & visibilitychange rAF pause/resume', () => {
+    // 1. Overflow-safe ts0 = 1e305 / s = 1e308 wrap & delta + prototype-safe profile lookup.
+    const wrapped = wrapFlightDeckAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 12 }, 262_144);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(262_144);
+    const delta = safeFlightDeckDeltaS(
+      { ts0: 1e305, s: 100, u: 0, h: 12 },
+      { ts0: 1e305, s: 140, u: 0, h: 12 },
+      262_144,
+    );
+    expect(delta).toBeCloseTo(40, 6);
+    expect(getFlightProfileEnvelope('toString' as unknown as 'flycycle').label).toBe('Flycycle');
+
+    const hugeTel = computeFlightDeckTelemetry({
+      spec: makeSpec({ circumferenceM: 262_144 }),
+      pos: { ts0: 1e305, s: 140, u: 0, h: 50 },
+      prevPos: { ts0: 1e305, s: 100, u: 0, h: 50 },
+      dtS: 1,
+      look: [0, 0],
+      profile: '__proto__' as unknown as 'flycycle',
+    });
+    expect(hugeTel.profile).toBe('flycycle');
+    expect(hugeTel.speedMps).toBeCloseTo(40, 2);
+
+    // 2. Full composedPath editable walk & body.aw-clean hotkey suppression.
+    const cleanBodyDoc = {
+      activeElement: null,
+      querySelector: () => null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    } as unknown as Document;
+    expect(
+      shouldIgnoreFlightDeckHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 70,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyF',
+          target: null,
+        },
+        cleanBodyDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreFlightDeckHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 70,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyF',
+          target: null,
+          composedPath: () => [
+            { tagName: 'SPAN' } as unknown as EventTarget,
+            { tagName: 'INPUT', type: 'text' } as unknown as EventTarget,
+          ],
+        },
+        {
+          activeElement: null,
+          querySelector: () => null,
+          documentElement: { classList: { contains: () => false } },
+          body: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // 3. Ref-counted style lifecycle keeps style alive while a sibling UI instance remains mounted.
+    const env = createFakeEnv();
+    const ui1 = createFlightDeckUi({ doc: env.doc });
+    const ui2 = createFlightDeckUi({ doc: env.doc });
+    expect(env.doc.getElementById('aw-flight-deck-style')).not.toBeNull();
+    ui1.destroy();
+    expect(env.doc.getElementById('aw-flight-deck-style')).not.toBeNull();
+    ui2.destroy();
+    expect(env.doc.getElementById('aw-flight-deck-style')).toBeNull();
+
+    // 4. Tab visibilitychange pauses rAF when hidden and resumes cleanly when visible again.
+    let hidden = false;
+    const visListeners = new Set<() => void>();
+    const docWithVis = Object.create(env.doc, {
+      hidden: { get: () => hidden },
+      addEventListener: {
+        value: (t: string, fn: () => void) => {
+          if (t === 'visibilitychange') visListeners.add(fn);
+        },
+      },
+      removeEventListener: {
+        value: (t: string, fn: () => void) => {
+          if (t === 'visibilitychange') visListeners.delete(fn);
+        },
+      },
+    }) as Document;
+    const app = {
+      spec: makeSpec(),
+      readLiveView: () => {
+        throw new Error('live read error');
+      },
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 60 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'fly' as const,
+      }),
+    } as unknown as App;
+    const handle = attachFlightDeck(app, {
+      doc: docWithVis,
+      win: env.win,
+      initialVisible: true,
+    });
+    expect(env.winRaw.activeRafCount()).toBe(1);
+    hidden = true;
+    for (const fn of visListeners) fn();
+    expect(env.winRaw.activeRafCount()).toBe(0);
+    hidden = false;
+    for (const fn of visListeners) fn();
+    expect(env.winRaw.activeRafCount()).toBe(1);
+    handle.stop();
+    expect(visListeners.size).toBe(0);
+
+    // 5. Nullish / array input, spec, craft, prevLook & safeFlightDeckDeltaS never throw or leak arrays.
+    const tNull = computeFlightDeckTelemetry(null as unknown as FlightDeckInput);
+    expect(Number.isFinite(tNull.speedMps)).toBe(true);
+    expect(tNull.profile).toBe('flycycle');
+    const tArrays = computeFlightDeckTelemetry({
+      spec: [] as unknown as RingSpec,
+      craft: [] as unknown as CraftTelemetry,
+      pos: [] as unknown as RingPos,
+      prevPos: [] as unknown as RingPos,
+      look: {} as unknown as readonly [number, number],
+      prevLook: {} as unknown as readonly [number, number],
+      dtS: 0.016,
+    });
+    expect(Number.isFinite(tArrays.speedMps)).toBe(true);
+    expect(tArrays.profile).toBe('flycycle');
+    expect(tArrays.airDensity).toBeGreaterThan(0);
+    expect(safeFlightDeckDeltaS([] as unknown as RingPos, [] as unknown as RingPos, 100_000)).toBe(
+      0,
+    );
+    expect(
+      safeFlightDeckDeltaS('bad' as unknown as RingPos, { ts0: 0, s: 10, u: 0, h: 0 }, 100_000),
+    ).toBe(0);
   });
 });

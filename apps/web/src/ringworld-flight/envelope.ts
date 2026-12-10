@@ -193,6 +193,19 @@ const GENERATOR_FLIGHT_PROFILES: Readonly<Record<string, GeneratorFlightProfile>
     baseAglM: 210,
     advisory: 'Dark volcanic plateaus and fissure canyons suited for high-speed sweep.',
   },
+  'bioluminescent-fjords-v1': {
+    title: 'Bioluminescent Fjords',
+    recommendedMode: 'Low Skim',
+    baseAglM: 160,
+    advisory: 'Steep glowing fjord walls and nocturnal coves reward low-speed shoreline glides.',
+  },
+  'redwood-calderas-v1': {
+    title: 'Redwood Calderas',
+    recommendedMode: 'Scenic Cruise',
+    baseAglM: 240,
+    advisory:
+      'Towering coastal redwoods ring sunken volcanic calderas; clear canopy ridges at 240 m.',
+  },
   'oneill-habitat-v1': {
     title: "O'Neill Continuous Cylinder",
     recommendedMode: 'Axis Cruise',
@@ -207,10 +220,39 @@ const GENERATOR_FLIGHT_PROFILES: Readonly<Record<string, GeneratorFlightProfile>
   },
 };
 
-/** All 24 curated world-generator flight readiness IDs (future generators fall back gracefully). */
+/** All 26 curated world-generator flight readiness IDs (future 27+ generators fall back gracefully). */
 export const RINGWORLD_FLIGHT_READY_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(GENERATOR_FLIGHT_PROFILES),
 );
+
+/** Maximum sanitized character length for passive flight-envelope advisory/warning text. */
+export const MAX_RINGWORLD_FLIGHT_WARNING_CHARS = 180;
+
+/** Prototype-safe check for whether `id` has a curated Ringworld Flight generator readiness profile. */
+export function hasCuratedRingworldFlightGenerator(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = id.trim().toLowerCase();
+  return clean.length > 0 && Object.hasOwn(GENERATOR_FLIGHT_PROFILES, clean);
+}
+
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
+export function sanitizeRingworldFlightText(
+  raw: unknown,
+  maxLen: number = MAX_RINGWORLD_FLIGHT_WARNING_CHARS,
+): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      out += ' ';
+    } else {
+      out += raw[i];
+    }
+  }
+  const clean = out.replace(/\s+/g, ' ').trim();
+  return clean.length > maxLen ? clean.slice(0, maxLen).trimEnd() : clean;
+}
 
 const VALID_REGIMES = new Set<RingworldFlightCraftRegime>([
   'surface-aero',
@@ -225,57 +267,69 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 /**
- * Normalizes O'Neill Option B cylinder band pairs so both even (`bands: 6`) and odd (`bands: 3`)
- * configurations resolve identically to `3` pairs (`3L+3W`), capped at 12.
+ * Normalizes O'Neill Option B cylinder band pairs so even (`bands: 6`), odd (`bands: 3`), and
+ * defaulted/non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1` resolve identically to
+ * `3` pairs (`3L+3W`, capped at 12), while explicit Option A (`bands < 2`) & open rings return `0`.
  */
 export function resolveRingworldFlightBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /** Computes the strict `<= 0.85 * R` closed-cylinder altitude ceiling, or `null` on open rings. */
 export function resolveRingworldFlightCeilingM(
   spec: Pick<RingSpec, 'ends' | 'radiusM'> | null | undefined,
 ): number | null {
-  if (spec?.ends !== 'caps' || !Number.isFinite(spec.radiusM) || spec.radiusM <= 0) {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    spec.ends !== 'caps' ||
+    !Number.isFinite(spec.radiusM) ||
+    spec.radiusM <= 0
+  ) {
     return null;
   }
-  return Math.max(10, Math.floor(spec.radiusM * RINGWORLD_FLIGHT_ONEILL_CEILING_FRAC));
+  const scaled = spec.radiusM * RINGWORLD_FLIGHT_ONEILL_CEILING_FRAC;
+  if (!Number.isFinite(scaled)) return null;
+  return Math.max(10, Math.floor(scaled));
 }
 
 /** Validates an incoming `arcward:craft-flight-envelope` event detail (`#3410`) into a safe snapshot. */
 export function sanitizeRingworldFlightEnvelope(
   detail: unknown,
 ): RingworldFlightEnvelopeSnapshot | null {
-  if (!detail || typeof detail !== 'object') return null;
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
   const d = detail as Record<string, unknown>;
-  const regime = d.regime;
+  const own = (key: string): unknown => (Object.hasOwn(d, key) ? d[key] : undefined);
+  const regime = own('regime');
   if (typeof regime !== 'string' || !VALID_REGIMES.has(regime as RingworldFlightCraftRegime)) {
     return null;
   }
-  const altitudeM =
-    typeof d.altitudeM === 'number' && Number.isFinite(d.altitudeM) ? Math.max(0, d.altitudeM) : 0;
+  const rawAlt = own('altitudeM');
+  const altitudeM = typeof rawAlt === 'number' && Number.isFinite(rawAlt) ? Math.max(0, rawAlt) : 0;
+  const rawAero = own('aeroAuthority');
   const aeroAuthority =
-    typeof d.aeroAuthority === 'number' && Number.isFinite(d.aeroAuthority)
-      ? clamp(d.aeroAuthority, 0, 1)
-      : 0;
+    typeof rawAero === 'number' && Number.isFinite(rawAero) ? clamp(rawAero, 0, 1) : 0;
+  const rawRcs = own('rcsAuthority');
   const rcsAuthority =
-    typeof d.rcsAuthority === 'number' && Number.isFinite(d.rcsAuthority)
-      ? clamp(d.rcsAuthority, 0, 1)
+    typeof rawRcs === 'number' && Number.isFinite(rawRcs)
+      ? clamp(rawRcs, 0, 1)
       : clamp(1 - aeroAuthority, 0, 1);
+  const rawGrav = own('localGravityG');
   const localGravityG =
-    typeof d.localGravityG === 'number' && Number.isFinite(d.localGravityG)
-      ? clamp(d.localGravityG, 0, 5)
-      : 1;
-  const landingWarning =
-    typeof d.landingWarning === 'string' && d.landingWarning.trim().length > 0
-      ? d.landingWarning.trim()
-      : null;
+    typeof rawGrav === 'number' && Number.isFinite(rawGrav) ? clamp(rawGrav, 0, 5) : 1;
+  const cleanWarning = sanitizeRingworldFlightText(own('landingWarning'));
+  const landingWarning = cleanWarning.length > 0 ? cleanWarning : null;
 
   return {
     regime: regime as RingworldFlightCraftRegime,
@@ -283,11 +337,11 @@ export function sanitizeRingworldFlightEnvelope(
     aeroAuthority,
     rcsAuthority,
     localGravityG,
-    orbitalHandoffReady: Boolean(d.orbitalHandoffReady),
-    isOneillCylinder: Boolean(d.isOneillCylinder),
-    ceilingExceeded: Boolean(d.ceilingExceeded),
-    overOptionBWindow: Boolean(d.overOptionBWindow),
-    landingSafe: d.landingSafe !== false,
+    orbitalHandoffReady: Boolean(own('orbitalHandoffReady')),
+    isOneillCylinder: Boolean(own('isOneillCylinder')),
+    ceilingExceeded: Boolean(own('ceilingExceeded')),
+    overOptionBWindow: Boolean(own('overOptionBWindow')),
+    landingSafe: own('landingSafe') !== false,
     landingWarning,
   };
 }
@@ -309,14 +363,18 @@ export function formatRingworldFlightRegime(regime: RingworldFlightCraftRegime):
 }
 
 /**
- * Resolves curated flight-readiness guidance for all 24 live `@arcward/worldgen` generators
- * (with future-proof fallback and strict `<= 0.85 * R` cylinder clamping).
+ * Resolves curated flight-readiness guidance for all 26 live `@arcward/worldgen` generators
+ * (prototype-safe `Object.hasOwn` lookup, future-proof fallback, and strict `<= 0.85 * R` cylinder clamping).
  */
 export function resolveRingworldFlightGeneratorReadiness(
   spec: Pick<RingSpec, 'generator' | 'ends' | 'bands' | 'radiusM'> | null | undefined,
 ): RingworldFlightGeneratorReadiness {
-  const rawGen = (spec?.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
-  const profile = GENERATOR_FLIGHT_PROFILES[rawGen];
+  const rawGen =
+    sanitizeRingworldFlightText(spec?.generator ?? DEFAULT_WORLD_GENERATOR, 64).toLowerCase() ||
+    DEFAULT_WORLD_GENERATOR;
+  const profile = Object.hasOwn(GENERATOR_FLIGHT_PROFILES, rawGen)
+    ? GENERATOR_FLIGHT_PROFILES[rawGen]
+    : undefined;
   const bandPairs = resolveRingworldFlightBandPairs(spec);
   const ceilingM = resolveRingworldFlightCeilingM(spec);
   const fallbackTitle = rawGen

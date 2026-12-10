@@ -17,9 +17,10 @@ export const FLIGHT_DECK_CSS = `
   bottom: 12px;
   transform: translateX(-50%);
   z-index: 18;
-  width: min(368px, calc(100vw - 32px));
-  max-height: calc(100vh - 108px);
+  width: min(368px, calc(100dvw - 32px));
+  max-height: calc(100dvh - 108px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
   border-radius: 12px;
   padding: 10px 12px;
@@ -34,21 +35,21 @@ export const FLIGHT_DECK_CSS = `
 }
 :where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck {
   bottom: 64px;
-  max-height: calc(100vh - 160px);
+  max-height: calc(100dvh - 160px);
 }
 :where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck,
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-flight-deck {
   bottom: 116px;
-  max-height: calc(100vh - 212px);
+  max-height: calc(100dvh - 212px);
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-flight-deck,
 :where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-flight-deck {
   bottom: 152px;
-  max-height: calc(100vh - 248px);
+  max-height: calc(100dvh - 248px);
 }
 :where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-flight-deck {
   bottom: 188px;
-  max-height: calc(100vh - 284px);
+  max-height: calc(100dvh - 284px);
 }
 @media (min-width: 720px) and (max-width: 1120px) {
   .aw-flight-deck {
@@ -62,6 +63,7 @@ export const FLIGHT_DECK_CSS = `
 html.aw-clean .aw-flight-deck,
 body.aw-clean .aw-flight-deck,
 .aw-ui.aw-clean .aw-flight-deck,
+.aw-clean .aw-flight-deck,
 body:has(.aw-ui.aw-clean) .aw-flight-deck {
   display: none;
 }
@@ -227,10 +229,17 @@ body:has(.aw-ui.aw-clean) .aw-flight-deck {
   min-height: 16px;
   font-size: 11px;
   color: #bae6fd;
+  overflow-wrap: anywhere;
 }
 .aw-flight-deck button:focus-visible {
   outline: 2px solid #7dd3fc;
   outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .aw-fd-close,
+  .aw-fd-profile-btn {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-fd-profile-btn,
@@ -304,17 +313,38 @@ interface HeadingTickNode {
   readonly label: SVGElement;
 }
 
-export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): FlightDeckUiHandle {
-  const doc = opts.doc ?? globalThis.document;
-  let styleEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
-  let createdStyle = false;
-  if (!styleEl && doc.head) {
-    styleEl = doc.createElement('style');
+const styleRefCounts = new WeakMap<Document, number>();
+
+function acquireFlightDeckStyle(doc: Document): () => void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
+  if (prev === 0 && !doc.getElementById(STYLE_ID) && doc.head) {
+    const styleEl = doc.createElement('style');
     styleEl.id = STYLE_ID;
     styleEl.textContent = FLIGHT_DECK_CSS;
     doc.head.appendChild(styleEl);
-    createdStyle = true;
   }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (styleRefCounts.get(doc) ?? 1) - 1;
+    if (next <= 0) {
+      styleRefCounts.delete(doc);
+      try {
+        doc.getElementById(STYLE_ID)?.remove();
+      } catch {
+        // Ignore teardown removal failures.
+      }
+    } else {
+      styleRefCounts.set(doc, next);
+    }
+  };
+}
+
+export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): FlightDeckUiHandle {
+  const doc = opts.doc ?? globalThis.document;
+  const releaseStyle = acquireFlightDeckStyle(doc);
 
   const root = el(doc, 'aside', 'aw-flight-deck');
   root.setAttribute('data-panel', 'flight-deck');
@@ -630,11 +660,13 @@ export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): Fligh
   function destroy(): void {
     if (destroyed) return;
     destroyed = true;
-    root.removeEventListener('keydown', onRootKeyDown);
-    root.remove();
-    if (createdStyle) {
-      styleEl?.remove();
+    try {
+      root.removeEventListener('keydown', onRootKeyDown);
+      root.remove();
+    } catch {
+      // Ignore teardown DOM failures.
     }
+    releaseStyle();
   }
 
   return {

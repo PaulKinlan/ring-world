@@ -390,6 +390,19 @@ describe('?flags=ringworld-flight HUD layout & zero-overlap verification (#3050)
     );
     expect(hud.isOpen()).toBe(true);
 
+    // Clean View (`body.aw-clean`) hides BOTH dock pill and open Flight Tools dialog cleanly.
+    document.body.classList.add('aw-clean');
+    expect(getComputedStyle(hud.dock).display).toBe('none');
+    expect(getComputedStyle(hud.dialog).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+
+    // Rapid close -> reopen survives queued async <dialog> 'close' event keeping aria-expanded="true".
+    hud.close();
+    hud.open();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(hud.isOpen()).toBe(true);
+    expect(hud.toggleButton.getAttribute('aria-expanded')).toBe('true');
+
     // Clean stop detaches ring & envelope listeners cleanly
     ctrl.stop();
     expect(ringListeners.size).toBe(0);

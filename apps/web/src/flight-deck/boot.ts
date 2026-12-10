@@ -16,12 +16,14 @@ function hasCleanModeActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+    if (doc.body?.classList?.contains('aw-clean')) return true;
   } catch {
     // Ignore non-standard document mocks.
   }
   if (typeof doc.querySelector === 'function') {
     try {
       if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-clean') != null) return true;
     } catch {
       // Fall through if querySelector throws on custom/mocked documents.
     }
@@ -69,15 +71,19 @@ export function shouldIgnoreFlightDeckHotkey(
   if (hasCleanModeActive(doc)) return true;
   if (isModalBlocked(doc)) return true;
 
-  let pathTarget: EventTarget | null | undefined;
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = e.composedPath()[0];
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i])) return true;
+        }
+      }
     } catch {
-      pathTarget = undefined;
+      // Ignore synthetic composedPath failures.
     }
   }
-  if (isEditableKeyTarget(pathTarget ?? e.target)) return true;
+  if (isEditableKeyTarget(e.target)) return true;
   if (doc && isEditableKeyTarget((doc as { activeElement?: EventTarget | null }).activeElement)) {
     return true;
   }
@@ -152,12 +158,22 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
   let stopped = false;
   let activeSpec: RingSpec = app.spec ?? DEFAULT_FALLBACK_SPEC;
   let latestCraft: CraftTelemetry | null = null;
-  let latestView: AppViewSnapshot = app.readCurrentView?.() ?? {
-    pos: { ts0: 0, s: 0, u: 0, h: 12 },
-    look: [0, 0],
-    timeS: 0,
-    mode: 'fly',
-  };
+  let latestView: AppViewSnapshot;
+  try {
+    latestView = app.readCurrentView?.() ?? {
+      pos: { ts0: 0, s: 0, u: 0, h: 12 },
+      look: [0, 0],
+      timeS: 0,
+      mode: 'fly',
+    };
+  } catch {
+    latestView = {
+      pos: { ts0: 0, s: 0, u: 0, h: 12 },
+      look: [0, 0],
+      timeS: 0,
+      mode: 'fly',
+    };
+  }
   let prevPos: RingPos | null = null;
   let prevLook: readonly [number, number] | null = null;
   let manualProfile: FlightDeckProfile | null = null;
@@ -165,12 +181,24 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
   let rafId: number | undefined;
   let lastFrameMs: number | undefined;
 
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
+
   const ui = createFlightDeckUi({
     doc,
     onSelectProfile(nextProfile) {
       if (stopped) return;
       manualProfile = nextProfile;
-      obs.event('flight_deck.profile', { profile: nextProfile });
+      try {
+        obs.event('flight_deck.profile', { profile: nextProfile });
+      } catch {
+        // Isolate telemetry failures.
+      }
       refresh(0);
     },
     onRequestClose() {
@@ -187,7 +215,12 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
 
   function refresh(dtS = 0): void {
     if (stopped) return;
-    const live = app.readLiveView();
+    let live: ReturnType<App['readLiveView']> = null;
+    try {
+      live = app.readLiveView?.() ?? null;
+    } catch {
+      live = null;
+    }
     if (live) {
       latestView = {
         pos: live.pos,
@@ -196,8 +229,12 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
         mode: latestView.mode,
       };
     } else {
-      const cur = app.readCurrentView?.();
-      if (cur) latestView = cur;
+      try {
+        const cur = app.readCurrentView?.();
+        if (cur) latestView = cur;
+      } catch {
+        // Retain last known view snapshot cleanly.
+      }
     }
 
     const profile = resolveProfile();
@@ -225,10 +262,10 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
   }
 
   function scheduleLoop(): void {
-    if (stopped || !ui.isVisible() || !rafFn || rafId !== undefined) return;
+    if (stopped || !ui.isVisible() || isDocHidden() || !rafFn || rafId !== undefined) return;
     const step = (nowMs: number) => {
       rafId = undefined;
-      if (stopped || !ui.isVisible()) return;
+      if (stopped || !ui.isVisible() || isDocHidden()) return;
       const dtS =
         lastFrameMs !== undefined && Number.isFinite(nowMs) && nowMs > lastFrameMs
           ? Math.min(0.25, (nowMs - lastFrameMs) / 1000)
@@ -237,12 +274,20 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
       refresh(dtS);
       scheduleLoop();
     };
-    rafId = rafFn(step);
+    try {
+      rafId = rafFn(step);
+    } catch {
+      rafId = undefined;
+    }
   }
 
   function cancelLoop(): void {
     if (rafId !== undefined && cancelRafFn) {
-      cancelRafFn(rafId);
+      try {
+        cancelRafFn(rafId);
+      } catch {
+        // Ignore teardown cancelAnimationFrame failures.
+      }
     }
     rafId = undefined;
     lastFrameMs = undefined;
@@ -252,7 +297,11 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
     if (stopped) return;
     const next = visible ?? !ui.isVisible();
     ui.setVisible(next);
-    obs.event('flight_deck.toggle', { visible: next });
+    try {
+      obs.event('flight_deck.toggle', { visible: next });
+    } catch {
+      // Isolate telemetry failures.
+    }
     if (next) {
       refresh(0);
       scheduleLoop();
@@ -269,33 +318,61 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
 
   const unsubs: Array<() => void> = [];
 
-  if (app.sim) {
-    unsubs.push(
-      app.sim.on('view', (msg) => {
-        if (stopped) return;
-        latestView = { pos: msg.pos, look: msg.look, timeS: msg.timeS, mode: msg.mode };
-        if (ui.isVisible() && rafId === undefined) refresh(0);
-      }),
-    );
-    unsubs.push(
-      app.sim.on('craft', (msg) => {
-        if (stopped) return;
-        latestCraft = msg;
-        if (ui.isVisible() && rafId === undefined) refresh(0);
-      }),
-    );
+  if (app.sim && typeof app.sim.on === 'function') {
+    try {
+      unsubs.push(
+        app.sim.on('view', (msg) => {
+          if (stopped || !msg) return;
+          latestView = { pos: msg.pos, look: msg.look, timeS: msg.timeS, mode: msg.mode };
+          if (ui.isVisible() && rafId === undefined) refresh(0);
+        }),
+      );
+      unsubs.push(
+        app.sim.on('craft', (msg) => {
+          if (stopped) return;
+          latestCraft = msg;
+          if (ui.isVisible() && rafId === undefined) refresh(0);
+        }),
+      );
+    } catch {
+      // Isolate sim listener registration errors.
+    }
   }
 
   if (typeof app.onRingChange === 'function') {
-    unsubs.push(
-      app.onRingChange((next: AppRingUpdate) => {
-        if (stopped) return;
-        activeSpec = next.spec;
-        prevPos = null;
-        prevLook = null;
-        if (ui.isVisible()) refresh(0);
-      }),
-    );
+    try {
+      unsubs.push(
+        app.onRingChange((next: AppRingUpdate) => {
+          if (stopped || !next?.spec) return;
+          activeSpec = next.spec;
+          prevPos = null;
+          prevLook = null;
+          if (ui.isVisible()) refresh(0);
+        }),
+      );
+    } catch {
+      // Isolate ring change registration errors.
+    }
+  }
+
+  const onVisibilityChange = () => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelLoop();
+    } else if (ui.isVisible()) {
+      refresh(0);
+      scheduleLoop();
+    }
+  };
+  if (doc && typeof doc.addEventListener === 'function') {
+    try {
+      doc.addEventListener('visibilitychange', onVisibilityChange);
+      unsubs.push(() => {
+        doc.removeEventListener('visibilitychange', onVisibilityChange);
+      });
+    } catch {
+      // Ignore synthetic document visibility listener failures.
+    }
   }
 
   const onWindowKeyDown = (e: KeyboardEvent) => {
@@ -311,10 +388,14 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
   };
 
   if (win && typeof win.addEventListener === 'function') {
-    win.addEventListener('keydown', onWindowKeyDown);
-    unsubs.push(() => {
-      win.removeEventListener('keydown', onWindowKeyDown);
-    });
+    try {
+      win.addEventListener('keydown', onWindowKeyDown);
+      unsubs.push(() => {
+        win.removeEventListener('keydown', onWindowKeyDown);
+      });
+    } catch {
+      // Ignore synthetic window keydown listener failures.
+    }
   }
 
   const startOpen = opts.initialVisible ?? !isBenchShotSearch(win);
@@ -330,9 +411,17 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
     cancelLoop();
     while (unsubs.length > 0) {
       const fn = unsubs.pop();
-      fn?.();
+      try {
+        fn?.();
+      } catch {
+        // Isolate teardown errors so remaining listeners and UI clean up.
+      }
     }
-    ui.destroy();
+    try {
+      ui.destroy();
+    } catch {
+      // Isolate UI destroy errors.
+    }
   }
 
   return {
