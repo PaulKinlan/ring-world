@@ -23,7 +23,11 @@ import {
 export const HELP_CSS = `
 .aw-panel.aw-p-help {
   padding: 0;
+  background: transparent;
+  border: 0;
   border-radius: 999px;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 .aw-panel.aw-p-help[hidden],
 html.aw-clean .aw-panel.aw-p-help,
@@ -51,6 +55,7 @@ button.aw-help-trigger {
   color: #f4f7fc;
   font: 600 0.88em/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
   cursor: pointer;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
 }
 .aw-ui button.aw-help-trigger:hover:not(:disabled),
 button.aw-help-trigger:hover:not(:disabled) {

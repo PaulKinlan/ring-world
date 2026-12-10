@@ -34,8 +34,6 @@ import {
 
 /** Frames timed on the main thread to learn the display's refresh interval. */
 const REFRESH_PROBE_FRAMES = 30;
-/** A span between two windows longer than this is clamped (a stalled flush), ms. */
-const MAX_SPAN_MS = 10_000;
 
 export interface OfferEnv {
   readonly search: string;
@@ -110,6 +108,7 @@ function ownNumber(r: object, key: string): number | undefined {
 export function applyOffer(app: App, state: OfferState): () => void {
   const { env } = state;
   let stopped = false;
+  let dismissed = false;
   let removeCard: (() => void) | undefined;
   let lastT: number | undefined;
   let lastP50 = 0;
@@ -124,15 +123,15 @@ export function applyOffer(app: App, state: OfferState): () => void {
   const answered = (): boolean => state.memory !== undefined;
 
   const offer = (heavy?: TierHeavySignal): void => {
-    if (stopped || removeCard || answered() || app.quality !== 'high') return;
+    if (stopped || removeCard || answered() || dismissed || app.quality !== 'high') return;
     const estFps =
       detector.lastFps > 0 ? detector.lastFps : heavy && heavy.statMs > 0 ? 1000 / heavy.statMs : 0;
     const shown = {
       fps: Math.round(estFps * 10) / 10,
       p50: Math.round(lastP50 * 10) / 10,
       p95: Math.round(lastP95 * 10) / 10,
-      w: app.backingSize.width,
-      h: app.backingSize.height,
+      w: app.backingSize?.width ?? 0,
+      h: app.backingSize?.height ?? 0,
       cores: globalThis.navigator?.hardwareConcurrency ?? 0,
       ...(heavy
         ? {
@@ -159,13 +158,18 @@ export function applyOffer(app: App, state: OfferState): () => void {
         remember('keep');
         event('quality.offer', { action: 'kept', ...shown });
       },
+      onDismiss() {
+        removeCard = undefined;
+        dismissed = true;
+        event('quality.offer', { action: 'dismissed', ...shown });
+      },
     });
   };
 
   const sink: Sink = {
     name: 'lighter-graphics-offer',
     write(records: readonly ObsRecord[]) {
-      if (stopped || !state.mayOffer || answered() || !Array.isArray(records)) return;
+      if (stopped || !state.mayOffer || answered() || dismissed || !Array.isArray(records)) return;
       for (const r of records) {
         const heavy = parseTierHeavyRecord(r);
         if (heavy && app.quality === 'high' && heavy.tier === 'hero') {
@@ -187,8 +191,13 @@ export function applyOffer(app: App, state: OfferState): () => void {
           lastT = t;
           continue;
         }
-        const spanMs = Math.min(t - lastT, MAX_SPAN_MS);
+        // Use the full inter-flush span so a delayed flush under load never under-divides `count`.
+        const spanMs = t - lastT;
         lastT = t;
+        if (!Number.isFinite(spanMs) || spanMs <= 0) {
+          detector.reset();
+          continue;
+        }
         // Only `high` can be offered something lighter; anything else starts the run again.
         if (app.quality !== 'high') {
           detector.reset();

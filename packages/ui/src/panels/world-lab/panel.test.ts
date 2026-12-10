@@ -267,14 +267,10 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       '/r/amber?gen=redwood-calderas-v1&flags=world-lab%2Cliving-explore%2Ccanopy-mist%2Cvalley-mist%2Cmeadow-fireflies',
     );
 
-    // #3053 / #3088 HUD-yield CSS hygiene check.
+    // Top-layer dialog must not shrink for underlying canvas-layer captions/toasts/pills.
     expect(WORLD_LAB_CSS).not.toContain('!important');
-    expect(WORLD_LAB_CSS).toContain(
-      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-worldlab-dialog',
-    );
-    expect(WORLD_LAB_CSS).toContain(
-      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-worldlab-dialog',
-    );
+    expect(WORLD_LAB_CSS).not.toContain('calc(100dvh - 180px)');
+    expect(WORLD_LAB_CSS).not.toContain('calc(100dvh - 240px)');
 
     // Launch URLs for karst-towers-v1 & braided-delta-v1 with Living Explore ON vs OFF.
     expect(
@@ -526,6 +522,10 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
 
     expect(WORLD_LAB_CSS).toContain('.aw-clean .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('body.aw-clean .aw-panel.aw-p-world-lab');
+    expect(WORLD_LAB_CSS).toContain('body.aw-clean dialog.aw-worldlab-dialog');
     expect(WORLD_LAB_CSS).toContain('width: min(38rem, calc(100dvw - 2rem));');
+    expect(WORLD_LAB_CSS).toContain('max-height: calc(100dvh - 36px);');
+    expect(WORLD_LAB_CSS).not.toContain('calc(100dvh - 140px)');
+    expect(WORLD_LAB_CSS).not.toContain('calc(100dvh - 328px)');
   });
 });

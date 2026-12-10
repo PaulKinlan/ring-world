@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import { mountFake } from '../../test-mount.ts';
 import { TOOL_DOCK_STYLE_ID } from './panel.ts';
 import {
@@ -163,5 +164,63 @@ describe('tool-dock panel', () => {
     expect(el.hidden).toBe(true);
     expect(el.childElementCount).toBe(0);
     expect(document.getElementById(TOOL_DOCK_STYLE_ID)).toBeNull();
+  });
+
+  it('keeps dialog.aw-tooldock-dialog full calc(100dvh - 36px) height at 844x390 landscape even with captions, toast, and banners', async () => {
+    await page.viewport(844, 390);
+    const extras: HTMLElement[] = [];
+    const { panel, root, ui } = mountFake();
+    try {
+      const toastEl = root.querySelector<HTMLElement>('.aw-toast');
+      if (toastEl) {
+        toastEl.textContent = 'Tool opened';
+        toastEl.classList.add('aw-show');
+      }
+      const captions = root.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+      if (captions) {
+        captions.hidden = false;
+        for (const text of ['Arch horizon chord', 'Canopy breeze']) {
+          const pill = document.createElement('div');
+          pill.className = 'aw-cap-pill';
+          pill.textContent = text;
+          captions.append(pill);
+          extras.push(pill);
+        }
+      }
+      for (const cls of ['aw-oneill-pill', 'aw-first-light']) {
+        const extra = document.createElement('div');
+        extra.className = cls;
+        document.body.append(extra);
+        extras.push(extra);
+      }
+
+      document.dispatchEvent(
+        new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, {
+          detail: {
+            active: true,
+            open: true,
+            items: Array.from({ length: 12 }, (_, i) => ({
+              id: `tool-${i}`,
+              label: `Tool ${i}`,
+              description: `Longer description for tool ${i}`,
+              category: 'explore',
+              active: i % 2 === 0,
+            })),
+          },
+        }),
+      );
+
+      const dialog = panel('tool-dock').querySelector<HTMLDialogElement>(
+        'dialog.aw-tooldock-dialog',
+      );
+      expect(dialog?.open).toBe(true);
+      expect(getComputedStyle(dialog as Element).maxHeight).toBe('354px');
+      const rect = dialog?.getBoundingClientRect();
+      expect(Math.round(rect?.height ?? 0)).toBeGreaterThanOrEqual(340);
+    } finally {
+      ui.destroy();
+      for (const extra of extras) extra.remove();
+      await page.viewport(1280, 720);
+    }
   });
 });

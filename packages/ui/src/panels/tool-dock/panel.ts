@@ -62,7 +62,7 @@ button.aw-tooldock-open:hover:not(:disabled) {
 dialog.aw-tooldock-dialog {
   box-sizing: border-box;
   width: min(36rem, calc(100dvw - 2rem));
-  max-height: calc(100dvh - 140px);
+  max-height: calc(100dvh - 36px);
   margin: auto;
   padding: 0.95rem 1.1rem;
   border-radius: 0.85em;
@@ -74,27 +74,8 @@ dialog.aw-tooldock-dialog {
   overscroll-behavior: contain;
   font-size: calc(0.86rem * clamp(0.75, var(--aw-scale, 1), 2));
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-tooldock-dialog,
-:where(body:has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
-  max-height: calc(100dvh - 196px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-tooldock-dialog,
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
-  max-height: calc(100dvh - 248px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
-  max-height: calc(100dvh - 300px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-tooldock-dialog {
-  max-height: calc(100dvh - 220px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-tooldock-dialog,
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
-  max-height: calc(100dvh - 276px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-tooldock-dialog {
-  max-height: calc(100dvh - 328px);
-}
+/* dialog.aw-tooldock-dialog opens via showModal() in the top layer with max-height: calc(100dvh - 36px),
+   so it must not shrink by 196-328px for underlying canvas-layer toasts, captions, or banner pills. */
 dialog.aw-tooldock-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
 }
