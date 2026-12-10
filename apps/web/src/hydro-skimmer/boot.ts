@@ -91,6 +91,11 @@ export interface AttachHydroSkimmerOptions {
   readonly audioContext?: AudioContext | null;
   /** Explicit audio cue enablement (defaults to `true` only when `audioContext` is supplied). */
   readonly enableAudio?: boolean;
+  /**
+   * Whether the gauge starts visible. Defaults to `true`; core default boots pass `false` so the
+   * gauge stays hidden until its toggle/preview hotkey (Flag Graduation Wave 7).
+   */
+  readonly initialVisible?: boolean;
   /** Optional monotonic clock seam in ms for deterministic unit testing. */
   readonly nowMs?: () => number;
 }
@@ -393,7 +398,7 @@ export function attachHydroSkimmer(
   const audioEnabled = safeOpts.enableAudio ?? audioCtx !== null;
 
   let stopped = false;
-  let visible = true;
+  let visible = safeOpts.initialVisible !== false;
   let rafId: number | null = null;
   let syntheticClockMs = 0;
   let lastSampleMs = -intervalMs;

@@ -69,6 +69,11 @@ export interface AttachCoriolisHopsOptions {
   readonly intervalMs?: number;
   readonly previewSpeedMps?: number;
   readonly previewLaunchVhMps?: number;
+  /**
+   * Whether the gauge starts visible. Defaults to `true`; core default boots pass `false` so the
+   * gauge stays hidden until its toggle/preview hotkey (Flag Graduation Wave 7).
+   */
+  readonly initialVisible?: boolean;
   /** Optional monotonic clock seam in ms for deterministic unit testing. */
   readonly nowMs?: () => number;
 }
@@ -250,7 +255,7 @@ export function attachCoriolisHops(
       : CORIOLIS_HOPS_DEFAULT_LAUNCH_VH_MPS;
 
   let stopped = false;
-  let visible = true;
+  let visible = safeOpts.initialVisible !== false;
   let rafId: number | null = null;
   let syntheticClockMs = 0;
   let lastSampleMs = -intervalMs;

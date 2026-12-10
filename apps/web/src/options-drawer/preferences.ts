@@ -320,7 +320,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Rotating-frame hop preview, spinward/anti-spinward drift & effective-gravity gauge.',
         category: 'craft-exploration',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'live',
         shortcut: 'Alt+Shift+\\',
       },
@@ -331,7 +331,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Rim-wall barometric climb, vacuum sky-track cruise & controlled re-entry telemetry.',
         category: 'craft-exploration',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'live',
         shortcut: "Alt+Shift+'",
       },
@@ -341,7 +341,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'River Hydro-Skimmer & Cascade',
         description: 'Hydrofoil river skimming, current boost & rim-cascade launch telemetry.',
         category: 'craft-exploration',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'live',
         shortcut: 'Alt+Shift+Home',
       },
