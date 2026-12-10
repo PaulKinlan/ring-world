@@ -8,6 +8,7 @@ import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { activeWater, sharedRingContext } from '../water/state.ts';
 import { RingEchoStoneLog, validateEchoStonePlacement } from './log.ts';
+import { normaliseEchoStonePosSafe } from './option-b.ts';
 import {
   ECHO_STONE_AUDIBLE_RANGE_M,
   ECHO_STONES_FLAG,
@@ -27,12 +28,17 @@ interface EchoStonesRuntime {
   lastPlaceTick: number;
 }
 
+const MAX_SPAWN_ANCHOR_COORD = 1e15;
+
 const EMPTY_FEATURES = [] as const;
 const WORLDGEN_SOURCE: FeatureSource = {
   featuresNear(spec, pos, radiusM) {
-    return isFullRingSpec(spec)
-      ? featuresNear(sharedRingContext(spec), pos, radiusM)
-      : EMPTY_FEATURES;
+    if (!isFullRingSpec(spec)) return EMPTY_FEATURES;
+    try {
+      return featuresNear(sharedRingContext(spec), pos, radiusM);
+    } catch {
+      return EMPTY_FEATURES;
+    }
   },
 };
 
@@ -78,14 +84,25 @@ export function setWorldEchoStonesFeatureSource(world: World, source: FeatureSou
 export function setWorldEchoStoneSpawnAnchor(world: World, pos: RingPos | null): void {
   const rt = getOrCreateRuntime(world);
   if (world.ring) activeLog(rt, world.ring);
-  rt.spawnAnchor =
+  if (
     pos &&
     Number.isFinite(pos.ts0) &&
+    Math.abs(pos.ts0) <= MAX_SPAWN_ANCHOR_COORD &&
     Number.isFinite(pos.s) &&
+    Math.abs(pos.s) <= MAX_SPAWN_ANCHOR_COORD &&
     Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-      ? { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }
-      : null;
+    Math.abs(pos.u) <= MAX_SPAWN_ANCHOR_COORD &&
+    Number.isFinite(pos.h) &&
+    Math.abs(pos.h) <= MAX_SPAWN_ANCHOR_COORD
+  ) {
+    const C = world.ring?.circumferenceM;
+    rt.spawnAnchor =
+      typeof C === 'number' && Number.isFinite(C) && C > 0
+        ? normaliseEchoStonePosSafe(pos, C)
+        : { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  } else {
+    rt.spawnAnchor = null;
+  }
 }
 
 /** Returns the active ring's `RingEchoStoneLog`, or `null` when disabled or no ring is loaded. */
@@ -104,6 +121,11 @@ export function placeWorldEchoStone(
   }
   if (!world.ring) {
     return { ok: false, reason: 'no-ring', stone: null, op: null };
+  }
+  if (!req || typeof req !== 'object') {
+    obs.count('echo_stones.rejected', 1);
+    obs.event('echo_stones.rejected', { reason: 'invalid-timbre' });
+    return { ok: false, reason: 'invalid-timbre', stone: null, op: null };
   }
   const rt = getOrCreateRuntime(world);
   const log = activeLog(rt, world.ring);
@@ -131,7 +153,9 @@ export function placeWorldEchoStone(
     world.ring.circumferenceM,
     req.author,
   );
-  rt.lastPlaceTick = world.tick;
+  if (Number.isFinite(world.tick)) {
+    rt.lastPlaceTick = world.tick;
+  }
   return { ok: true, reason: null, stone, op };
 }
 
@@ -175,7 +199,7 @@ export function importWorldEchoStoneSnapshot(world: World, snapshot: unknown): b
   if (!world.ring) return false;
   const log = getWorldEchoStoneLog(world);
   if (!log) return false;
-  return log.importSnapshot(snapshot, world.ring.circumferenceM);
+  return log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring);
 }
 
 /**
