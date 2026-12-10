@@ -5,9 +5,9 @@
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
 // warm-frame 0-probe concentric shallow-water cell cache, zero per-frame allocations, and strict 0-draw skips.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -40,6 +40,7 @@ import {
   type LagoonShaftsSkipReason,
   type PackLagoonShaftsOptions,
   packLagoonShaftsInto,
+  wrapLagoonShaftsAbsS,
 } from './placement.ts';
 
 /** Feature flag gating sunlit coral-atoll & lagoon underwater light shafts (`?flags=lagoon-shafts`). */
@@ -67,6 +68,9 @@ export function buildLagoonShaftsShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const LAGOON_SHAFTS_SHADER_WGSL = buildLagoonShaftsShaderWgsl(false);
+
+/** Full composed WGSL source (`shader-f16` variant exported for unit/static checks). */
+export const LAGOON_SHAFTS_SHADER_F16_WGSL = buildLagoonShaftsShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -125,9 +129,23 @@ export class LagoonShaftsPass implements RenderPass {
   readonly #cache = new LagoonShaftsCellCache();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(LAGOON_SHAFTS_UNIFORM_FLOATS);
+  readonly #uniformsU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    LAGOON_SHAFTS_UNIFORM_FLOATS,
+  );
+  readonly #lastUploadedUniforms = new Uint32Array(LAGOON_SHAFTS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #instances = new Float32Array(
     LAGOON_SHAFTS_MAX_INSTANCES * LAGOON_SHAFTS_INSTANCE_FLOATS,
   );
+  readonly #instancesU32 = new Uint32Array(
+    this.#instances.buffer,
+    this.#instances.byteOffset,
+    this.#instances.length,
+  );
+  readonly #lastUploadedInstances = new Uint32Array(this.#instances.length);
+  #lastUploadedInstanceWords = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -148,6 +166,7 @@ export class LagoonShaftsPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(options: LagoonShaftsPassOptions = {}) {
@@ -171,6 +190,10 @@ export class LagoonShaftsPass implements RenderPass {
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  get usingF16(): boolean {
+    return this.#usedF16;
   }
 
   get active(): boolean {
@@ -236,7 +259,7 @@ export class LagoonShaftsPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'lagoon-shafts.bgl',
         entries: [
@@ -261,47 +284,58 @@ export class LagoonShaftsPass implements RenderPass {
         label: 'lagoon-shafts.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'lagoon-shafts.shader',
-        code: buildLagoonShaftsShaderWgsl(useF16),
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'lagoon-shafts.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vsMain' },
-        fragment: {
-          module,
-          entryPoint: 'fsMain',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
+      const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'lagoon-shafts.shader.f16' : 'lagoon-shafts.shader',
+          code: buildLagoonShaftsShaderWgsl(useF16),
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'lagoon-shafts.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      };
-
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(desc)
           : device.createRenderPipeline(desc);
+      };
+
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16) throw err;
+        if (token !== this.#initToken) return;
+        usedF16 = false;
+        pipeline = await compilePipeline(false);
+      }
       if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
@@ -325,9 +359,12 @@ export class LagoonShaftsPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
-      this.#usedF16 = useF16;
-      this.#stats.usedF16 = useF16;
+      this.#usedF16 = usedF16;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstanceWords = -1;
+      this.#stats.usedF16 = usedF16;
       this.#stats.lastSkipReason = 'ok';
+      this.#stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(instanceBuffer);
@@ -357,11 +394,12 @@ export class LagoonShaftsPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder ||
-      (!canCoalesce && typeof ctx.encoder.beginRenderPass !== 'function')
+      (!canCoalesce &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -391,7 +429,7 @@ export class LagoonShaftsPass implements RenderPass {
       return;
     }
 
-    const camS = absS(ctx.view);
+    const camS = wrapLagoonShaftsAbsS(ctx.view.ts0, ctx.view.s, ring.circumferenceM);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
 
@@ -445,7 +483,8 @@ export class LagoonShaftsPass implements RenderPass {
     const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.72, 1.25) : 1;
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.72, 1.25) : 1;
 
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
     const altFade = 1 - smoothstep(LAGOON_SHAFTS_MAX_ALT_M * 0.68, LAGOON_SHAFTS_MAX_ALT_M, camH);
     const cellSizeM = packOpts.cellSizeM ?? LAGOON_SHAFTS_CELL_SIZE_M;
     const gridRadius = packOpts.gridRadius ?? LAGOON_SHAFTS_GRID_RADIUS;
@@ -469,14 +508,51 @@ export class LagoonShaftsPass implements RenderPass {
     u[14] = farFadeM;
     u[15] = altFade;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * LAGOON_SHAFTS_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < LAGOON_SHAFTS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformsU32[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      for (let i = 0; i < LAGOON_SHAFTS_UNIFORM_FLOATS; i++) {
+        this.#lastUploadedUniforms[i] = this.#uniformsU32[i] ?? 0;
+      }
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += LAGOON_SHAFTS_UNIFORM_BYTES;
+    }
+
+    const instanceWords = packed.visibleCount * LAGOON_SHAFTS_INSTANCE_FLOATS;
+    let instancesDirty = instanceWords !== this.#lastUploadedInstanceWords;
+    if (!instancesDirty) {
+      for (let i = 0; i < instanceWords; i++) {
+        if (this.#instancesU32[i] !== this.#lastUploadedInstances[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const instanceBytes = packed.visibleCount * LAGOON_SHAFTS_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        instanceBytes,
+      );
+      for (let i = 0; i < instanceWords; i++) {
+        this.#lastUploadedInstances[i] = this.#instancesU32[i] ?? 0;
+      }
+      this.#lastUploadedInstanceWords = instanceWords;
+      uploadedBytes += instanceBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -559,6 +635,7 @@ export class LagoonShaftsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: LagoonShaftsSkipReason, cacheHit: boolean, probes: number): void {
@@ -568,6 +645,7 @@ export class LagoonShaftsPass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
@@ -579,6 +657,8 @@ export class LagoonShaftsPass implements RenderPass {
     this.#boundFrameBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceWords = -1;
   }
 }
 

@@ -9,9 +9,9 @@
 // strict O'Neill Option B glass window-strip exclusion (`±driftSpanM`), zero per-frame heap
 // allocations, and exact `0`-px `prefers-reduced-motion` freeze.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -30,11 +30,13 @@ import {
   REEF_JELLYFISH_FLAG,
   REEF_JELLYFISH_FROZEN_TIME_S,
   REEF_JELLYFISH_INSTANCE_BYTES,
+  REEF_JELLYFISH_INSTANCE_FLOATS,
   REEF_JELLYFISH_MAX_INSTANCES,
   REEF_JELLYFISH_PASS_ORDER,
   type ReefJellyfishHeightSampler,
   type ReefJellyfishPassStats,
   reefJellyfishStaticSkipReason,
+  wrapReefJellyfishAbsS,
 } from './placement.ts';
 import reefJellyfishBodyWgsl from './reef-jellyfish.wgsl?raw';
 
@@ -72,6 +74,17 @@ export function buildReefJellyfishShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const REEF_JELLYFISH_SHADER_WGSL = buildReefJellyfishShaderWgsl(false);
 
+/** Full composed WGSL shader source (`shader-f16` variant exported for unit/browser inspection). */
+export const REEF_JELLYFISH_SHADER_F16_WGSL = buildReefJellyfishShaderWgsl(true);
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
 const RJ_PARAMS_FLOATS = 12;
 const RJ_PARAMS_BYTES = RJ_PARAMS_FLOATS * 4;
 /** WCAG-calm HDR per-channel ceiling (`<= 0.44`). */
@@ -108,10 +121,12 @@ export class ReefJellyfishPass implements RenderPass {
     lastCacheHit: false,
     lastSkippedReason: 'no-shallows',
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -128,6 +143,20 @@ export class ReefJellyfishPass implements RenderPass {
 
   readonly #scratch = createReefJellyfishScratch();
   readonly #paramsData = new Float32Array(RJ_PARAMS_FLOATS);
+  readonly #paramsU32 = new Uint32Array(
+    this.#paramsData.buffer,
+    this.#paramsData.byteOffset,
+    RJ_PARAMS_FLOATS,
+  );
+  readonly #lastUploadedParams = new Uint32Array(RJ_PARAMS_FLOATS);
+  #hasUploadedParams = false;
+  readonly #packedU32 = new Uint32Array(
+    this.#scratch.packed.buffer,
+    this.#scratch.packed.byteOffset,
+    this.#scratch.packed.length,
+  );
+  readonly #lastUploadedInstances = new Uint32Array(this.#scratch.packed.length);
+  #lastUploadedInstanceWords = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: null as unknown as GPUTextureView,
@@ -143,6 +172,10 @@ export class ReefJellyfishPass implements RenderPass {
     colorAttachments: [this.#colorAttachment],
     depthStencilAttachment: this.#depthAttachment,
   };
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -169,12 +202,8 @@ export class ReefJellyfishPass implements RenderPass {
     this.#ring = ring;
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
-
-    const useF16 = device.features?.has('shader-f16') ?? false;
-    const module = device.createShaderModule({
-      label: 'reef-jellyfish-wgsl',
-      code: buildReefJellyfishShaderWgsl(useF16),
-    });
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceWords = -1;
 
     const layout = device.createBindGroupLayout({
       label: 'reef-jellyfish-bgl',
@@ -202,73 +231,107 @@ export class ReefJellyfishPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'reef-jellyfish-pipeline',
-      layout: pipelineLayout,
-      vertex: {
-        module,
-        entryPoint: 'vsMain',
-      },
-      fragment: {
-        module,
-        entryPoint: 'fsMain',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              // Premultiplied alpha composite onto scene color
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
+    const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'reef-jellyfish-wgsl-f16' : 'reef-jellyfish-wgsl',
+        code: buildReefJellyfishShaderWgsl(useF16),
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'reef-jellyfish-pipeline',
+        layout: pipelineLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsMain',
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsMain',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                // Premultiplied alpha composite onto scene color
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
               },
             },
-          },
-        ],
-      },
-      primitive: {
-        topology: 'triangle-list',
-        cullMode: 'none',
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    };
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
+          ],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'none',
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      return typeof device.createRenderPipelineAsync === 'function'
         ? await device.createRenderPipelineAsync(pipelineDesc)
         : device.createRenderPipeline(pipelineDesc);
+    };
+
+    const wantsF16 = device.features?.has('shader-f16') === true;
+    let usedF16 = wantsF16;
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = await compilePipeline(wantsF16);
+    } catch (err) {
+      if (!wantsF16) throw err;
+      if (this.#destroyed || token !== this.#initToken) return;
+      usedF16 = false;
+      pipeline = await compilePipeline(false);
+    }
 
     if (this.#destroyed || token !== this.#initToken) {
       return;
     }
 
-    const instanceBuffer = device.createBuffer({
-      label: 'reef-jellyfish-instances',
-      size: REEF_JELLYFISH_MAX_INSTANCES * REEF_JELLYFISH_INSTANCE_BYTES,
-      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
-    });
-    const paramsBuffer = device.createBuffer({
-      label: 'reef-jellyfish-params',
-      size: RJ_PARAMS_BYTES,
-      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
-    });
+    let instanceBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      instanceBuffer = device.createBuffer({
+        label: 'reef-jellyfish-instances',
+        size: REEF_JELLYFISH_MAX_INSTANCES * REEF_JELLYFISH_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+      paramsBuffer = device.createBuffer({
+        label: 'reef-jellyfish-params',
+        size: RJ_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
 
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+      if (this.#destroyed || token !== this.#initToken) {
+        safeDestroy(instanceBuffer);
+        safeDestroy(paramsBuffer);
+        return;
+      }
+    } catch (err) {
+      safeDestroy(instanceBuffer);
+      safeDestroy(paramsBuffer);
+      throw err;
+    }
+
+    safeDestroy(this.#instanceBuffer);
+    safeDestroy(this.#paramsBuffer);
     this.#layout = layout;
     this.#pipeline = pipeline;
     this.#instanceBuffer = instanceBuffer;
     this.#paramsBuffer = paramsBuffer;
+    this.#usingF16 = usedF16;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceWords = -1;
   }
 
   setRing(ring: RingSpec): void {
@@ -282,6 +345,7 @@ export class ReefJellyfishPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUploadedBytes = 0;
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
@@ -309,15 +373,19 @@ export class ReefJellyfishPass implements RenderPass {
     }
 
     const ring = this.#ring ?? ctx.ring;
+    if (!ring) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
     const staticSkip = reefJellyfishStaticSkipReason(ring, this.#enabled);
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
       return;
     }
 
-    const camAbsS = absS(ctx.view);
-    const camU = ctx.view.u;
-    const camH = ctx.view.h;
+    const camAbsS = wrapReefJellyfishAbsS(ctx.view.ts0, ctx.view.s, ring.circumferenceM);
+    const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
 
     const quality: 'low' | 'high' = ctx.quality === 'low' ? 'low' : 'high';
@@ -368,7 +436,7 @@ export class ReefJellyfishPass implements RenderPass {
     const sunElevRad = Math.asin(Math.max(-1, Math.min(1, sunDz)));
     const daylight = smoothstep(-0.04, 0.26, sunElevRad) * smoothstep(0.05, 0.3, sunVisible);
     const biolumFactor = clamp01(1.0 - daylight);
-    const simTimeS = this.#reducedMotion ? REEF_JELLYFISH_FROZEN_TIME_S : safeTimeS;
+    const simTimeS = this.#reducedMotion ? REEF_JELLYFISH_FROZEN_TIME_S : floorMod(safeTimeS, 3600);
 
     const starRgb = ring.star?.colorRGB;
     const sr = Number.isFinite(starRgb?.[0]) ? (starRgb?.[0] ?? 1.0) : 1.0;
@@ -389,16 +457,58 @@ export class ReefJellyfishPass implements RenderPass {
     p[10] = sb;
     p[11] = 0;
 
-    // Upload only packed visible instances + 48 B params uniform.
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p.buffer, p.byteOffset, RJ_PARAMS_BYTES);
-    const uploadBytes = packed.visibleCount * REEF_JELLYFISH_INSTANCE_BYTES;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.packed.buffer,
-      this.#scratch.packed.byteOffset,
-      uploadBytes,
-    );
+    // Upload only changed params uniform / packed visible instances (bit-exact dedup).
+    let uploadedBytes = 0;
+    let paramsDirty = !this.#hasUploadedParams;
+    if (!paramsDirty) {
+      for (let i = 0; i < RJ_PARAMS_FLOATS; i++) {
+        if (this.#paramsU32[i] !== this.#lastUploadedParams[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        p.buffer,
+        p.byteOffset,
+        RJ_PARAMS_BYTES,
+      );
+      for (let i = 0; i < RJ_PARAMS_FLOATS; i++) {
+        this.#lastUploadedParams[i] = this.#paramsU32[i] ?? 0;
+      }
+      this.#hasUploadedParams = true;
+      uploadedBytes += RJ_PARAMS_BYTES;
+    }
+
+    const instanceWords = packed.visibleCount * REEF_JELLYFISH_INSTANCE_FLOATS;
+    let instancesDirty = instanceWords !== this.#lastUploadedInstanceWords;
+    if (!instancesDirty) {
+      for (let i = 0; i < instanceWords; i++) {
+        if (this.#packedU32[i] !== this.#lastUploadedInstances[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const uploadBytes = packed.visibleCount * REEF_JELLYFISH_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.packed.buffer,
+        this.#scratch.packed.byteOffset,
+        uploadBytes,
+      );
+      for (let i = 0; i < instanceWords; i++) {
+        this.#lastUploadedInstances[i] = this.#packedU32[i] ?? 0;
+      }
+      this.#lastUploadedInstanceWords = instanceWords;
+      uploadedBytes += uploadBytes;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -460,8 +570,11 @@ export class ReefJellyfishPass implements RenderPass {
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+    this.#usingF16 = false;
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceWords = -1;
+    safeDestroy(this.#instanceBuffer);
+    safeDestroy(this.#paramsBuffer);
     this.#instanceBuffer = null;
     this.#paramsBuffer = null;
     this.#bindGroup = null;
@@ -471,6 +584,7 @@ export class ReefJellyfishPass implements RenderPass {
     this.#device = null;
     this.#colorAttachment.view = null as unknown as GPUTextureView;
     this.#depthAttachment.view = null as unknown as GPUTextureView;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
