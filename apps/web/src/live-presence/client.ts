@@ -167,7 +167,14 @@ const DEFAULT_PING_TIMEOUT_MS = 4_000;
 const IDLE_POS_EPS_M = 0.05;
 const IDLE_ANGLE_EPS_RAD = 0.01;
 const MAX_REMOTE_ACTORS = 64;
+const MAX_REMOTE_PEERS = 256;
+const MAX_RING_COUNT = 1_000_000;
+const MAX_RTT_SAMPLE_MS = 60_000;
 const DEFAULT_SEED = 0x9e3779b9;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
 
 function hashString32(str: string): number {
   let h = 0x811c9dc5;
@@ -466,35 +473,52 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       ru: packet.ru,
       lastSeenMs: now,
     };
+    if (!remotePeers.has(packet.entityId) && remotePeers.size >= MAX_REMOTE_PEERS) {
+      let oldestId: number | null = null;
+      let oldestMs = Number.POSITIVE_INFINITY;
+      for (const [id, existing] of remotePeers) {
+        if (existing.lastSeenMs < oldestMs) {
+          oldestMs = existing.lastSeenMs;
+          oldestId = id;
+        }
+      }
+      if (oldestId !== null) remotePeers.delete(oldestId);
+    }
     remotePeers.set(packet.entityId, actor);
     emitAvatars();
     emitStatus();
   };
 
   const handleShardJson = (msg: unknown): void => {
-    if (!msg || typeof msg !== 'object' || stopped) return;
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || stopped) return;
     const m = msg as Record<string, unknown>;
-    if (m.type === 'pong') {
+    const msgType = own(m, 'type');
+    if (msgType === 'pong') {
+      const rawTs = own(m, 'ts');
       const sentAt =
-        typeof m.ts === 'number' && Number.isFinite(m.ts)
-          ? m.ts
+        typeof rawTs === 'number' && Number.isFinite(rawTs)
+          ? rawTs
           : pendingPing?.source === 'shard'
             ? pendingPing.sentAtMs
             : undefined;
       if (sentAt !== undefined) {
-        const rttMs = Math.max(0, nowMs() - sentAt);
+        const rawRtt = nowMs() - sentAt;
         if (pendingPing?.source === 'shard') pendingPing = null;
-        linkTracker.recordSample(rttMs);
-        emitStatus();
+        if (Number.isFinite(rawRtt) && rawRtt >= 0 && rawRtt <= MAX_RTT_SAMPLE_MS) {
+          linkTracker.recordSample(rawRtt);
+          emitStatus();
+        }
       }
       return;
     }
-    if (m.type === 'pose') {
-      ingestRemotePacket(posePacketFromJson(m.pose ?? m));
+    if (msgType === 'pose') {
+      const nestedPose = own(m, 'pose');
+      ingestRemotePacket(posePacketFromJson(nestedPose ?? m));
       return;
     }
-    if ((m.type === 'peer_left' || m.type === 'leave') && Number.isInteger(m.entityId)) {
-      if (remotePeers.delete(m.entityId as number)) {
+    const entityId = own(m, 'entityId');
+    if ((msgType === 'peer_left' || msgType === 'leave') && Number.isInteger(entityId)) {
+      if (remotePeers.delete(entityId as number)) {
         emitAvatars();
         emitStatus();
       }
@@ -502,42 +526,51 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   };
 
   const handlePresenceJson = (msg: unknown): void => {
-    if (!msg || typeof msg !== 'object' || stopped) return;
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg) || stopped) return;
     const m = msg as Record<string, unknown>;
-    if (m.type === 'pong' || m.type === 'heartbeat_ack') {
+    const msgType = own(m, 'type');
+    if (msgType === 'pong' || msgType === 'heartbeat_ack') {
+      const rawTs = own(m, 'ts');
       const sentAt =
-        typeof m.ts === 'number' && Number.isFinite(m.ts)
-          ? m.ts
-          : m.type === 'heartbeat_ack'
+        typeof rawTs === 'number' && Number.isFinite(rawTs)
+          ? rawTs
+          : msgType === 'heartbeat_ack'
             ? (pendingHeartbeatSentMs ?? undefined)
             : pendingPing?.source === 'presence'
               ? pendingPing.sentAtMs
               : undefined;
       if (sentAt !== undefined) {
-        const rttMs = Math.max(0, nowMs() - sentAt);
-        if (m.type === 'heartbeat_ack') pendingHeartbeatSentMs = null;
+        const rawRtt = nowMs() - sentAt;
+        if (msgType === 'heartbeat_ack') pendingHeartbeatSentMs = null;
         if (pendingPing?.source === 'presence') pendingPing = null;
-        linkTracker.recordSample(rttMs);
-        emitStatus();
+        if (Number.isFinite(rawRtt) && rawRtt >= 0 && rawRtt <= MAX_RTT_SAMPLE_MS) {
+          linkTracker.recordSample(rawRtt);
+          emitStatus();
+        }
       }
       return;
     }
-    if (m.type === 'summary' || m.type === 'constellation') {
-      if (typeof m.humanCount === 'number' && Number.isFinite(m.humanCount) && m.humanCount >= 0) {
-        ringHumans = Math.floor(m.humanCount);
+    if (msgType === 'summary' || msgType === 'constellation') {
+      const rawHumans = own(m, 'humanCount');
+      if (typeof rawHumans === 'number' && Number.isFinite(rawHumans) && rawHumans >= 0) {
+        ringHumans = Math.min(MAX_RING_COUNT, Math.floor(rawHumans));
       }
-      if (typeof m.agentCount === 'number' && Number.isFinite(m.agentCount) && m.agentCount >= 0) {
-        ringAgents = Math.floor(m.agentCount);
+      const rawAgents = own(m, 'agentCount');
+      if (typeof rawAgents === 'number' && Number.isFinite(rawAgents) && rawAgents >= 0) {
+        ringAgents = Math.min(MAX_RING_COUNT, Math.floor(rawAgents));
       }
+      const rawTs = own(m, 'ts');
       if (
-        typeof m.ts === 'number' &&
-        Number.isFinite(m.ts) &&
+        typeof rawTs === 'number' &&
+        Number.isFinite(rawTs) &&
         pendingHeartbeatSentMs !== null &&
-        m.ts === pendingHeartbeatSentMs
+        rawTs === pendingHeartbeatSentMs
       ) {
-        const rttMs = Math.max(0, nowMs() - m.ts);
+        const rawRtt = nowMs() - rawTs;
         pendingHeartbeatSentMs = null;
-        linkTracker.recordSample(rttMs);
+        if (Number.isFinite(rawRtt) && rawRtt >= 0 && rawRtt <= MAX_RTT_SAMPLE_MS) {
+          linkTracker.recordSample(rawRtt);
+        }
       }
       emitStatus();
     }
@@ -863,26 +896,34 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     if (!conn || conn.readOnly || !conn.socket.isOpen()) return;
 
     const local = ringPosToRegionLocal(sample.pos, circumferenceM);
-    encodePosePacket(
-      {
-        actorKind: 'human',
-        mode,
-        emote: sample.emote ?? 'none',
-        entityId: localEntityId,
-        simTick: sample.simTick ?? Math.floor(now / 16) >>> 0,
-        rs: local.rs,
-        ru: local.ru,
-        sRegionM: local.sRegionM,
-        uRegionM: local.uRegionM,
-        h: sample.pos.h,
-        yaw: Number.isFinite(sample.yaw) ? sample.yaw : 0,
-        pitch: Number.isFinite(sample.pitch) ? sample.pitch : 0,
-        vx: Number.isFinite(sample.vx) ? (sample.vx as number) : 0,
-        vy: Number.isFinite(sample.vy) ? (sample.vy as number) : 0,
-        vz: Number.isFinite(sample.vz) ? (sample.vz as number) : 0,
-      },
-      poseScratch,
-    );
+    const simTick =
+      typeof sample.simTick === 'number' && Number.isFinite(sample.simTick)
+        ? Math.max(0, Math.floor(sample.simTick)) >>> 0
+        : Math.max(0, Math.floor(now / 16)) >>> 0;
+    try {
+      encodePosePacket(
+        {
+          actorKind: 'human',
+          mode,
+          emote: sample.emote ?? 'none',
+          entityId: localEntityId,
+          simTick,
+          rs: local.rs,
+          ru: local.ru,
+          sRegionM: local.sRegionM,
+          uRegionM: local.uRegionM,
+          h: sample.pos.h,
+          yaw: Number.isFinite(sample.yaw) ? sample.yaw : 0,
+          pitch: Number.isFinite(sample.pitch) ? sample.pitch : 0,
+          vx: Number.isFinite(sample.vx) ? (sample.vx as number) : 0,
+          vy: Number.isFinite(sample.vy) ? (sample.vy as number) : 0,
+          vz: Number.isFinite(sample.vz) ? (sample.vz as number) : 0,
+        },
+        poseScratch,
+      );
+    } catch {
+      return;
+    }
     conn.socket.sendBinary(poseScratch);
     lastPoseSentMs = now;
     forceImmediatePose = false;
@@ -989,7 +1030,16 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       const now = nowMs();
       pruneStalePeers(now);
       if (!sharedMode || !ringKey || circumferenceM <= 0) return;
-      const sample = explicitSample !== undefined ? explicitSample : (opts.readSample?.() ?? null);
+      let sample: LocalExplorerSample | null = null;
+      if (explicitSample !== undefined) {
+        sample = explicitSample;
+      } else if (opts.readSample) {
+        try {
+          sample = opts.readSample();
+        } catch {
+          sample = null;
+        }
+      }
       if (!sample || !isValidPos(sample.pos)) return;
       lastKnownPos = { ...sample.pos };
       ensurePresenceSocket(now);

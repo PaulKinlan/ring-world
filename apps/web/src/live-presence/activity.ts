@@ -59,10 +59,15 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function cleanLabelText(raw: unknown, maxLen = 36): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw
-    .replace(/[\r\n\t]+/g, ' ')
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL control bytes from HUD labels.
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!trimmed) return null;
@@ -178,18 +183,19 @@ export function parseTransitRideActivity(
   nowMs: number,
 ): CoExplorerActivityBadge | null {
   const rec = asRecord(detail);
-  if (!rec || rec.active === false) return null;
-  const ride = asRecord(rec.ride);
+  if (!rec || own(rec, 'active') === false) return null;
+  const ride = asRecord(own(rec, 'ride'));
   if (!ride) return null;
-  const phase = cleanLabelText(ride.phase, 24)?.toLowerCase() ?? null;
-  if (!phase || phase === 'idle') return null;
+  const phase = cleanLabelText(own(ride, 'phase'), 24)?.toLowerCase() ?? null;
+  if (!phase || phase === 'idle' || !Object.hasOwn(ACTIVE_TRANSIT_RIDE_PHASES, phase)) return null;
   const phaseLabel = ACTIVE_TRANSIT_RIDE_PHASES[phase];
   if (!phaseLabel) return null;
 
-  const toName = cleanLabelText(ride.toName, 24);
+  const toName = cleanLabelText(own(ride, 'toName'), 24);
+  const rawSpeed = own(ride, 'speedKms');
   const speedKms =
-    typeof ride.speedKms === 'number' && Number.isFinite(ride.speedKms) && ride.speedKms > 0
-      ? `${ride.speedKms.toFixed(1)} km/s`
+    typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed > 0
+      ? `${rawSpeed.toFixed(1)} km/s`
       : null;
   let detailText = toName ? `${phaseLabel} -> ${toName}` : phaseLabel;
   if (speedKms) detailText = `${detailText} · ${speedKms}`;
@@ -229,8 +235,10 @@ export function parseDigSalvageYieldActivity(
       : 0);
   if (vol <= 0 && totalYield <= 0) return null;
 
-  const rawStratum = cleanLabelText(rec.stratum, 24)?.toLowerCase() ?? '';
-  const stratumLabel = DIG_STRATUM_LABELS[rawStratum] ?? (rawStratum || 'Terrain');
+  const rawStratum = cleanLabelText(own(rec, 'stratum'), 24)?.toLowerCase() ?? '';
+  const stratumLabel = Object.hasOwn(DIG_STRATUM_LABELS, rawStratum)
+    ? (DIG_STRATUM_LABELS[rawStratum] ?? 'Terrain')
+    : rawStratum || 'Terrain';
   const detailText = vol > 0 ? `${stratumLabel} · ${vol.toFixed(1)} m3` : stratumLabel;
 
   return {

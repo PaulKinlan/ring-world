@@ -54,7 +54,18 @@ const CODE_TO_EMOTE: readonly PresenceEmote[] = ['none', 'wave', 'beacon', 'surv
 const ANGLE_QUANT_SCALE = 10_000;
 const VEL_QUANT_SCALE = 100;
 const I16_MAX = 32_767;
+const I32_MIN = -0x80000000;
+const I32_MAX = 0x7fffffff;
 const F32_MAX = 3.4028234663852886e38;
+const UTF8_ENCODER = new TextEncoder();
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).byteLength;
+}
 
 function quantizeI16(value: number, scale: number): number {
   const scaled = Math.round(value * scale);
@@ -80,6 +91,9 @@ export function encodePosePacket(
   target?: Uint8Array,
   byteOffset = 0,
 ): Uint8Array {
+  if (!packet || typeof packet !== 'object') {
+    throw new RangeError('encodePosePacket: packet is required');
+  }
   const ver = packet.version ?? POSE_PACKET_VERSION;
   if (ver !== POSE_PACKET_VERSION) {
     throw new RangeError(`encodePosePacket: unsupported version ${String(ver)}`);
@@ -158,6 +172,9 @@ export function decodePosePacket(
   input: Uint8Array | ArrayBuffer,
   byteOffset = 0,
 ): PosePacket | null {
+  if (!(input instanceof Uint8Array) && !(input instanceof ArrayBuffer)) {
+    return null;
+  }
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (
     !Number.isInteger(byteOffset) ||
@@ -215,50 +232,69 @@ export function decodePosePacket(
 
 /** Parses a JSON pose debug mirror (`{ type: 'pose', ... }`) into a validated `PosePacket`. */
 export function posePacketFromJson(raw: unknown): PosePacket | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const actorKind = r.actorKind === 'agent' ? 'agent' : r.actorKind === 'human' ? 'human' : null;
+  const rawActorKind = own(r, 'actorKind');
+  const rawMode = own(r, 'mode');
+  const rawEmote = own(r, 'emote');
+  const actorKind = rawActorKind === 'agent' ? 'agent' : rawActorKind === 'human' ? 'human' : null;
   const mode =
-    typeof r.mode === 'string' && Object.hasOwn(MODE_TO_CODE, r.mode)
-      ? (r.mode as PresenceMoveMode)
+    typeof rawMode === 'string' && Object.hasOwn(MODE_TO_CODE, rawMode)
+      ? (rawMode as PresenceMoveMode)
       : null;
   const emote =
-    r.emote === undefined
+    rawEmote === undefined
       ? 'none'
-      : typeof r.emote === 'string' && Object.hasOwn(EMOTE_TO_CODE, r.emote)
-        ? (r.emote as PresenceEmote)
+      : typeof rawEmote === 'string' && Object.hasOwn(EMOTE_TO_CODE, rawEmote)
+        ? (rawEmote as PresenceEmote)
         : null;
   if (!actorKind || !mode || !emote) return null;
 
-  const entityId = Number(r.entityId);
-  const simTick = Number(r.simTick ?? 0);
-  const rs = Number(r.rs ?? 0);
-  const ru = Number(r.ru ?? 0);
-  const sRegionM = Number(r.sRegionM);
-  const uRegionM = Number(r.uRegionM);
-  const h = Number(r.h);
-  const yaw = Number(r.yaw ?? 0);
-  const pitch = Number(r.pitch ?? 0);
-  const vx = Number(r.vx ?? 0);
-  const vy = Number(r.vy ?? 0);
-  const vz = Number(r.vz ?? 0);
+  const entityId = own(r, 'entityId');
+  const simTick = own(r, 'simTick') ?? 0;
+  const rs = own(r, 'rs') ?? 0;
+  const ru = own(r, 'ru') ?? 0;
+  const sRegionM = own(r, 'sRegionM');
+  const uRegionM = own(r, 'uRegionM');
+  const h = own(r, 'h');
+  const yaw = own(r, 'yaw') ?? 0;
+  const pitch = own(r, 'pitch') ?? 0;
+  const vx = own(r, 'vx') ?? 0;
+  const vy = own(r, 'vy') ?? 0;
+  const vz = own(r, 'vz') ?? 0;
 
   if (
+    typeof entityId !== 'number' ||
     !Number.isInteger(entityId) ||
     entityId < 0 ||
     entityId > 0xffff ||
+    typeof simTick !== 'number' ||
     !Number.isInteger(simTick) ||
     simTick < 0 ||
     simTick > 0xffffffff ||
+    typeof rs !== 'number' ||
     !Number.isInteger(rs) ||
+    rs < I32_MIN ||
+    rs > I32_MAX ||
+    typeof ru !== 'number' ||
     !Number.isInteger(ru) ||
+    ru < I32_MIN ||
+    ru > I32_MAX ||
+    typeof sRegionM !== 'number' ||
     !Number.isFinite(sRegionM) ||
+    typeof uRegionM !== 'number' ||
     !isFiniteF32(uRegionM) ||
+    typeof h !== 'number' ||
     !isFiniteF32(h) ||
+    typeof yaw !== 'number' ||
     !Number.isFinite(yaw) ||
+    typeof pitch !== 'number' ||
     !Number.isFinite(pitch) ||
+    typeof vx !== 'number' ||
     !Number.isFinite(vx) ||
+    typeof vy !== 'number' ||
     !Number.isFinite(vy) ||
+    typeof vz !== 'number' ||
     !Number.isFinite(vz)
   ) {
     return null;
@@ -488,7 +524,7 @@ export function openManagedSocket(
       return;
     }
     if (typeof data === 'string') {
-      if (data.length > MAX_WS_PAYLOAD_BYTES) return;
+      if (data.length > MAX_WS_PAYLOAD_BYTES || utf8ByteLength(data) > MAX_WS_PAYLOAD_BYTES) return;
       let parsed: unknown;
       try {
         parsed = JSON.parse(data);
@@ -564,7 +600,13 @@ export function openManagedSocket(
       } catch {
         return;
       }
-      if (text.length > MAX_WS_PAYLOAD_BYTES) return;
+      if (
+        typeof text !== 'string' ||
+        text.length > MAX_WS_PAYLOAD_BYTES ||
+        utf8ByteLength(text) > MAX_WS_PAYLOAD_BYTES
+      ) {
+        return;
+      }
       enqueue(text);
     },
     sendBinary(bytes: Uint8Array): void {

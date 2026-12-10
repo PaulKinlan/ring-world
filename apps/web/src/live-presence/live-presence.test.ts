@@ -3,6 +3,7 @@ import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { computeReconnectDelayMs } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
+import { parseDigSalvageYieldActivity, parseTransitRideActivity } from './activity.ts';
 import {
   attachLivePresence,
   BUILDING_ENCLOSURE_EVENT,
@@ -36,6 +37,7 @@ import {
 import {
   decodePosePacket,
   encodePosePacket,
+  openManagedSocket,
   POSE_PACKET_BYTES,
   type PosePacket,
   posePacketFromJson,
@@ -1601,5 +1603,225 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     expect(roster[0]?.onOptionBWindow).toBe(false);
     expect(roster[1]?.stripSurface).toBe('window-strip');
     expect(roster[1]?.onOptionBWindow).toBe(true);
+  });
+
+  it('closes prototype-key activity leaks, pose JSON coercion/i32/UTF-8 WS caps, Option B NaN bands, health NaN leaks, and peer map bounds (v6)', () => {
+    // 1. Prototype-key safety & C0/DEL control stripping in activity parsers.
+    expect(parseTransitRideActivity({ active: true, ride: { phase: 'toString' } }, 100)).toBeNull();
+    expect(
+      parseTransitRideActivity({ active: true, ride: { phase: 'constructor' } }, 100),
+    ).toBeNull();
+    const digProto = parseDigSalvageYieldActivity(
+      { active: true, excavatedVolumeM3: 1.5, stratum: 'toString' },
+      100,
+    );
+    expect(digProto?.detail).toBe('tostring · 1.5 m3');
+    expect(digProto?.detail).not.toContain('function');
+    const digCtrl = parseDigSalvageYieldActivity(
+      { active: true, excavatedVolumeM3: 2.0, stratum: 'soil\u001b[31m\u0000' },
+      100,
+    );
+    expect(
+      Array.from(digCtrl?.detail ?? '').some((ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 0x20 || code === 0x7f;
+      }),
+    ).toBe(false);
+
+    // 2. Wire codec hardening: nullish guards, strict JSON numeric types (no ''/null/false coercion),
+    // array rejection, signed int32 rs/ru bounds, and true UTF-8 byte cap on managed WebSockets.
+    expect(() => encodePosePacket(null as unknown as PosePacket)).toThrow(RangeError);
+    expect(decodePosePacket(null as unknown as Uint8Array)).toBeNull();
+    expect(posePacketFromJson([])).toBeNull();
+    expect(
+      posePacketFromJson({
+        actorKind: 'human',
+        mode: 'walk',
+        entityId: '',
+        sRegionM: '',
+        uRegionM: '',
+        h: '',
+      }),
+    ).toBeNull();
+    expect(
+      posePacketFromJson({
+        actorKind: 'human',
+        mode: 'walk',
+        entityId: 5,
+        rs: 0x80000000,
+        ru: 0,
+        sRegionM: 10,
+        uRegionM: 10,
+        h: 2,
+      }),
+    ).toBeNull();
+    expect(
+      posePacketFromJson(
+        Object.create({
+          actorKind: 'human',
+          mode: 'walk',
+          entityId: 5,
+          sRegionM: 10,
+          uRegionM: 10,
+          h: 2,
+        }),
+      ),
+    ).toBeNull();
+
+    // Multibyte UTF-8 frame (>64 KiB UTF-8 bytes despite <64k UTF-16 chars) dropped on both send & recv.
+    const ws = new MockWebSocket('wss://arcward.app/_/w/test/presence/ws');
+    const receivedJson: unknown[] = [];
+    const managed = openManagedSocket('wss://arcward.app/_/w/test/presence/ws', () => ws, {
+      onJson: (m) => receivedJson.push(m),
+    });
+    ws.open();
+    managed.sendJson({ pad: '€'.repeat(25_000) });
+    expect(ws.sentText).toHaveLength(0);
+    ws.receiveJson({ pad: '€'.repeat(25_000) });
+    expect(receivedJson).toHaveLength(0);
+    managed.close();
+
+    // 3. Option B non-finite bands -> 3L+3W default, non-string URL safety, and bearing/overflow guards.
+    expect(
+      resolvePresenceOptionBPairCount({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(isSafeRelativeWorldUrl(null as unknown as string)).toBe(false);
+    const extremeRoster = formatCoExplorerRoster(
+      [
+        {
+          entityId: 3,
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          rs: 0,
+          ru: 0,
+          pos: { ts0: 1e308, s: 10, u: 0, h: 0 },
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          lastSeenMs: 9_900,
+        },
+      ],
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      0,
+      10_000,
+    );
+    expect(Number.isFinite(extremeRoster[0]?.distanceM)).toBe(true);
+    expect(extremeRoster[0]?.bearingDeg).toBeGreaterThanOrEqual(0);
+    expect(extremeRoster[0]?.bearingDeg).toBeLessThan(360);
+
+    // 4. Health formatter never leaks NaN into aria-live HUD text or title.
+    const nanHealth = formatLivePresenceHealth({
+      sharedMode: true,
+      presenceConnected: true,
+      connectedShards: 1,
+      reconnecting: false,
+      reconnectInMs: null,
+      reconnectAttempt: Number.NaN,
+      linkQuality: {
+        state: 'excellent',
+        rttMs: Number.NaN,
+        minRttMs: 0,
+        maxRttMs: 0,
+        jitterMs: Number.NaN,
+        packetLossPct: Number.NaN,
+        sampleCount: 3,
+        windowSamples: 3,
+        consecutiveTimeouts: Number.NaN,
+      },
+    });
+    expect(nanHealth.text).toBe('Excellent');
+    expect(nanHealth.text).not.toContain('NaN');
+    expect(nanHealth.title).not.toContain('NaN');
+
+    const nanRecon = formatLivePresenceHealth({
+      sharedMode: true,
+      presenceConnected: false,
+      connectedShards: 0,
+      reconnecting: true,
+      reconnectInMs: 1_500,
+      reconnectAttempt: Number.NaN,
+      linkQuality: {
+        state: 'offline',
+        rttMs: 0,
+        minRttMs: 0,
+        maxRttMs: 0,
+        jitterMs: 0,
+        packetLossPct: 0,
+        sampleCount: 0,
+        windowSamples: 0,
+        consecutiveTimeouts: 0,
+      },
+    });
+    expect(nanRecon.title).toBe('Reconnecting (attempt 1)');
+
+    // 5. Client bounds remotePeers at 256, clamps summary counts, ignores bogus pong RTTs, and isolates throwing readSample / bad simTick.
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 50_000;
+    const client = createLivePresenceClient({
+      ringKey: ringKey(spec),
+      circumferenceM: spec.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app',
+      localEntityId: 1,
+      initialVisibility: 'public',
+      nowMs: () => now,
+      readSample: () => {
+        throw new Error('sample boom');
+      },
+      createSocket: (url) => {
+        const s = new MockWebSocket(url);
+        sockets.push(s);
+        return s;
+      },
+    });
+    expect(() => client.tick()).not.toThrow();
+    client.tick({ pos: { ts0: 0, s: 100, u: 0, h: 2 }, yaw: 0, pitch: 0, simTick: Number.NaN });
+    const presenceWs = sockets.find((s) => s.url.includes('/presence/ws')) as MockWebSocket;
+    const shardWs = sockets.find((s) => s.url.includes('/shard/')) as MockWebSocket;
+    presenceWs.open();
+    shardWs.open();
+    // Extreme simTick / out-of-range h never throws inside tick().
+    expect(() =>
+      client.tick({ pos: { ts0: 0, s: 120, u: 0, h: 1e40 }, yaw: 0, pitch: 0, simTick: -5 }),
+    ).not.toThrow();
+    // Bogus pong timestamp (-1e15) must not poison linkQuality RTT; huge summary counts clamped <= 1_000_000.
+    shardWs.receiveJson({ type: 'pong', ts: -1e15 });
+    expect(client.status().linkQuality.sampleCount).toBe(0);
+    presenceWs.receiveJson({ type: 'summary', humanCount: 99_999_999, agentCount: 88_888_888 });
+    expect(client.status().ringHumans).toBe(1_000_000);
+    expect(client.status().ringAgents).toBe(1_000_000);
+    // Flood 300 distinct remote peer entityIds -> bounded at 256 internal peers.
+    for (let id = 2; id <= 301; id++) {
+      now += 1;
+      shardWs.receiveBinary(
+        encodePosePacket({
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'none',
+          entityId: id,
+          simTick: id,
+          rs: 0,
+          ru: 0,
+          sRegionM: 10,
+          uRegionM: 10,
+          h: 2,
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+        }),
+      );
+    }
+    expect(client.status().nearbyHumans).toBeLessThanOrEqual(256);
+    client.stop();
   });
 });
