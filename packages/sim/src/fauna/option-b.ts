@@ -23,7 +23,10 @@ export function resolveFaunaOptionBBandPairs(
     const b = Math.floor(rawBands);
     return b % 2 === 0 ? Math.min(12, Math.floor(b / 2)) : Math.min(12, b);
   }
-  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+  return typeof ring.generator === 'string' &&
+    ring.generator.trim().toLowerCase() === 'oneill-banded-v1'
+    ? 3
+    : 0;
 }
 
 /**
@@ -33,7 +36,7 @@ export function resolveFaunaOptionBBandPairs(
 export function isFaunaRingSterile(
   ring: Partial<Pick<RingSpec, 'atmosphere' | 'condition'>> | null | undefined,
 ): boolean {
-  if (!ring) return false;
+  if (!ring || typeof ring !== 'object' || Array.isArray(ring)) return false;
   if (ring.condition === 'wrecked') return true;
   const density = ring.atmosphere?.density;
   if (
@@ -84,17 +87,17 @@ export function isFaunaPosInOptionBWindow(
   pos: Readonly<RingPos> | null | undefined,
   marginFrac = FAUNA_ONEILL_WINDOW_MARGIN_FRAC,
 ): boolean {
-  if (!ring || !pos) return false;
+  if (!ring || !pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
   const pairs = resolveFaunaOptionBBandPairs(ring);
   if (pairs <= 0) return false;
   const tiles = C / TILE_BASE_M;
-  const wrappedTs0 = Number.isFinite(tiles) && tiles > 0 ? floorMod(pos.ts0, tiles) : pos.ts0;
-  const rawS = wrappedTs0 * TILE_BASE_M + floorMod(pos.s, C);
-  if (!Number.isFinite(rawS)) return false;
-  const sAbs = floorMod(rawS, C);
+  const sAbs =
+    Number.isInteger(tiles) && tiles > 0
+      ? floorMod(floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, C), C)
+      : floorMod(floorMod(floorMod(pos.ts0, C) * TILE_BASE_M, C) + floorMod(pos.s, C), C);
   if (!Number.isFinite(sAbs)) return false;
   return isFaunaWindowStripS(ring, sAbs, marginFrac);
 }
