@@ -159,7 +159,7 @@ function sampleTerrainOcclusionInto(
     out.nearReleaseM = Math.max(TERRAIN_COMPLETE_MIN_RELEASE_M, farthestCompleteRingM * 1.5);
   } else {
     out.innerMinM = Math.max(SKIRT_INNER_MIN_M, farthestCompleteRingM * 0.85);
-    out.nearFloorH = refFloorH - 80;
+    out.nearFloorH = Math.min(refFloorH - 120, Math.min(0, refFloorH) - 150);
     out.nearReleaseM = Math.max(TERRAIN_STREAMING_MIN_RELEASE_M, farthestCompleteRingM * 1.25);
   }
 }
@@ -877,12 +877,12 @@ export class OverviewSkirtPass implements FrameHookPass {
         (seq === undefined && this.#preparedFrameSeq === -2));
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
-    this.#terrainOcclusion.active = false;
-    this.#terrainOcclusion.innerMinM = 0;
-    this.#terrainOcclusion.nearFloorH = 0;
-    this.#terrainOcclusion.nearReleaseM = 0;
 
     if (!reusedPrepass && !this.#prepareFrame(ctx)) {
+      this.#terrainOcclusion.active = false;
+      this.#terrainOcclusion.innerMinM = 0;
+      this.#terrainOcclusion.nearFloorH = 0;
+      this.#terrainOcclusion.nearReleaseM = 0;
       return;
     }
     if (!this.#bindGroup || !this.#device) return;

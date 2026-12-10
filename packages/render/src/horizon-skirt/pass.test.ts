@@ -667,7 +667,7 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         get stats() {
           return { selectedTiles, drawnTiles, residentTiles: drawnTiles };
         },
-        sampleResidentHeight(_ts0: number, sOffsetM: number, uM: number) {
+        sampleResidentHeight(_ts0: number, sOffsetM: number, uM: number): number | null {
           const dist = Math.hypot(sOffsetM, uM);
           if (dist > residentRadiusM) return null;
           return dist > 1000 ? -17 : 22;
@@ -731,6 +731,15 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
         nearReleaseM: 24_000,
       });
 
+      // Reused prepass encode() must preserve lastTerrainOcclusion (not wipe it on prepass frames).
+      (ctx1 as unknown as { prepassRan: boolean }).prepassRan = true;
+      pass.encode(ctx1);
+      expect(pass.lastTerrainOcclusion).toEqual({
+        innerMinM: 14_000,
+        nearFloorH: -267,
+        nearReleaseM: 24_000,
+      });
+
       // 2. Steady state next frame: preparePrepass uploads once, prepass Phase (d) does 0 extra writes.
       const writesBeforeSteady = gpu.writeBufferCalls;
       const ctx2 = makeCtx(2);
@@ -738,14 +747,25 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       pass.prepass(ctx2, prepassEnc);
       expect(gpu.writeBufferCalls).toBe(writesBeforeSteady + 1);
 
-      // 3. Mid-streaming (drawn < selected, resident only to 1.5 km): pulls innerMinM back to cover gaps while staying below valley floor.
+      // 3. Mid-streaming (drawn < selected, resident only to 1.5 km): pulls innerMinM back to cover gaps
+      //    while still clamping strictly below sea level (-150 m) and refFloorH - 120 even on a +220 m ridge.
       drawnTiles = 80;
       selectedTiles = 200;
       residentRadiusM = 1_600;
       pass.encode(makeCtx(3));
       expect(pass.lastTerrainOcclusion).toEqual({
         innerMinM: 1500 * 0.85,
-        nearFloorH: -17 - 80,
+        nearFloorH: -167,
+        nearReleaseM: 4_000,
+      });
+
+      // High-ridge mid-streaming (+220 m hilltops arrive before 0 m lake): nearFloorH stays <= -150 m.
+      mockTerrain.sampleResidentHeight = (_ts0: number, sOffsetM: number, uM: number) =>
+        Math.hypot(sOffsetM, uM) <= 1_600 ? 220 : null;
+      pass.encode(makeCtx(4));
+      expect(pass.lastTerrainOcclusion).toEqual({
+        innerMinM: 1500 * 0.85,
+        nearFloorH: -150,
         nearReleaseM: 4_000,
       });
 
