@@ -39,6 +39,12 @@ export const SURVEY_LENS_SHADER_WGSL = composeWgsl(
   lensBodyWgsl,
 );
 
+// Numeric WebGPU spec bitflags so headless Node unit tests never require DOM globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+
 const ALPHA_BLEND: GPUBlendState = {
   color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -54,6 +60,7 @@ export class SurveyLensPass implements RenderPass {
     lastMode: 'standard',
     lastRangeM: 0,
     lastMarkerCount: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -76,6 +83,13 @@ export class SurveyLensPass implements RenderPass {
   #lensState: SurveyLensState | null = null;
   #reducedMotion = false;
   readonly #uniforms = new Float32Array(SURVEY_LENS_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    SURVEY_LENS_UNIFORM_FLOATS,
+  );
+  readonly #uploadedUniformWords = new Uint32Array(SURVEY_LENS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -88,12 +102,12 @@ export class SurveyLensPass implements RenderPass {
 
   /** Updates active lens configuration (`null` or `{ active: false }` disables rendering at 0 cost). */
   setLensState(state: SurveyLensState | null): void {
-    this.#lensState = state;
+    this.#lensState = state && typeof state === 'object' && !Array.isArray(state) ? state : null;
   }
 
   /** Freezes animated scan sweeps and pulses cleanly when `prefers-reduced-motion` is enabled. */
   setReducedMotion(reduced: boolean): void {
-    this.#reducedMotion = reduced;
+    this.#reducedMotion = Boolean(reduced);
   }
 
   /** Number of async specialized pipeline variants currently compiling. */
@@ -132,6 +146,8 @@ export class SurveyLensPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#device = null;
+    this.#hasUploadedUniforms = false;
+    this.stats.lastUploadedBytes = 0;
     this.#notifySpecWaiters();
   }
 
@@ -152,15 +168,15 @@ export class SurveyLensPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_FRAGMENT | GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_FRAGMENT | GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+          { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
         ],
       });
       const baseDesc: GPURenderPipelineDescriptor = {
@@ -184,7 +200,7 @@ export class SurveyLensPass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'survey-lens-uniforms',
         size: SURVEY_LENS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -214,6 +230,7 @@ export class SurveyLensPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.stats.lastDrawn = false;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -270,13 +287,27 @@ export class SurveyLensPass implements RenderPass {
     this.stats.lastMarkerCount = packed.markerCount;
     if (!packed.active) return;
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      SURVEY_LENS_UNIFORM_BYTES,
-    );
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < SURVEY_LENS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#uploadedUniformWords[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      this.#uploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        SURVEY_LENS_UNIFORM_BYTES,
+      );
+      this.stats.lastUploadedBytes = SURVEY_LENS_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||

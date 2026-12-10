@@ -7,6 +7,30 @@ alias insvec3 = vec3<f32>;
 
 const INSC_HDR_CAP: f32 = 1.65;
 
+// Metal-3 fast-math-safe ordered finite bounds (never use self-inequality).
+fn insSafeF16(v: f32) -> insf16 {
+  let ok = v >= -60000.0 && v <= 60000.0;
+  return insf16(select(0.0, v, ok));
+}
+
+fn insSafeF16Vec3(v: vec3<f32>) -> insvec3 {
+  return insvec3(vec3<f32>(
+    select(0.0, v.x, v.x >= -60000.0 && v.x <= 60000.0),
+    select(0.0, v.y, v.y >= -60000.0 && v.y <= 60000.0),
+    select(0.0, v.z, v.z >= -60000.0 && v.z <= 60000.0),
+  ));
+}
+
+fn clampInscriptionsHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x >= 0.0 && rgb.x <= 1e20),
+    select(0.0, rgb.y, rgb.y >= 0.0 && rgb.y <= 1e20),
+    select(0.0, rgb.z, rgb.z >= 0.0 && rgb.z <= 1e20),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (INSC_HDR_CAP / max(peak, 1e-6)), peak > INSC_HDR_CAP);
+}
+
 override INSC_USE_SPEC: bool = false;
 override INSC_HAS_NR: bool = true;
 override INSC_HAS_DECODED: bool = true;
@@ -91,7 +115,14 @@ fn vs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) iIdx: u32) -> V
   let blockSky = select(max(frame.sunDir.w * 0.75, 0.04), max(localLight.skyLight, 0.02), hasLightBlock);
 
   var out: VsOut;
-  out.clipPos = frame.viewProj * vec4<f32>(posCam, 1.0);
+  let clipPos = frame.viewProj * vec4<f32>(posCam, 1.0);
+  let clipValid =
+    clipPos.w >= -1e20 &&
+    clipPos.w <= 1e20 &&
+    abs(clipPos.x) <= 1e20 &&
+    abs(clipPos.y) <= 1e20 &&
+    abs(clipPos.z) <= 1e20;
+  out.clipPos = select(vec4<f32>(2.0, 2.0, 0.0, 1.0), clipPos, clipValid);
   out.instanceIdx = iIdx;
   out.ringLight = vec2<f32>(blockSunVis, blockSky);
   return out;
@@ -113,7 +144,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
   let pix = clamp(vec2<i32>(in.clipPos.xy), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
   let depth = textureLoad(depthTex, pix, 0);
-  if (depth <= 0.0) {
+  if (!(depth > 0.0 && depth <= 1.0)) {
     return vec4<f32>(0.0);
   }
 
@@ -134,7 +165,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let fadeStart = max(passParams.info.z, 0.0);
   let drawDist = max(passParams.info.w, fadeStart + 1.0);
   let camDistSq = dot(posCam, posCam);
-  if (camDistSq >= drawDist * drawDist) {
+  if (!(camDistSq >= 0.0 && camDistSq < drawDist * drawDist)) {
     return vec4<f32>(0.0);
   }
   var distFade: f32 = 1.0;
@@ -185,57 +216,64 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   var sunVis: insf16 = insf16(0.0);
   var specCatch: insf16 = insf16(0.0);
-  var irr = insvec3(frame.sunColor.rgb) * (insf16(0.24) * insf16(in.ringLight.y));
+  let safeSunCol = insSafeF16Vec3(clamp(frame.sunColor.rgb, vec3<f32>(0.0), vec3<f32>(32.0)));
+  let safeSkyLight = insSafeF16(clamp(in.ringLight.y, 0.0, 4.0));
+  var irr = safeSunCol * (insf16(0.24) * safeSkyLight);
   if (!INSC_USE_SPEC || INSC_SUN_LIT) {
     // Approximate chisel bevel gradient cleanly from 2 SDF offsets inside the cell (keep f32 for exact diff).
     let epsUv = vec2<f32>(0.0018, 0.0027);
     let sdfR = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(epsUv.x, 0.0), 0.0).r;
     let sdfB = textureSampleLevel(glyphAtlas, glyphSampler, atlasUv + vec2<f32>(0.0, epsUv.y), 0.0).r;
 
-    var surfN = insvec3(d.normalPackedGlyphs.xyz);
+    let safeDecalN = insSafeF16Vec3(d.normalPackedGlyphs.xyz);
+    var surfN = safeDecalN;
     if ((!INSC_USE_SPEC || INSC_HAS_NR) && passParams.info.x > 0.5) {
       let nrDims = vec2<i32>(textureDimensions(normalRoughTex, 0));
       if (nrDims.x > 0 && nrDims.y > 0) {
         let nrPix = clamp(pix, vec2<i32>(0, 0), nrDims - vec2<i32>(1, 1));
         let nr = textureLoad(normalRoughTex, nrPix, 0);
         if (nr.w > 0.001 || nr.z > 0.001) {
-          surfN = insvec3(octDecode(nr.xy));
+          surfN = insSafeF16Vec3(octDecode(nr.xy));
         }
       }
     }
 
     let bevelStrength = (1.0 - d.glyphMeta.z * 0.55) * 4.5;
-    let gradT = insf16((sdf - sdfR) * bevelStrength);
-    let gradB = insf16((sdfB - sdf) * bevelStrength);
-    let chiselRaw = surfN + insvec3(d.tangentDepth.xyz) * gradT + insvec3(d.bitangentHalfHeight.xyz) * gradB;
+    let gradT = insSafeF16((sdf - sdfR) * bevelStrength);
+    let gradB = insSafeF16((sdfB - sdf) * bevelStrength);
+    let chiselRaw = surfN + insSafeF16Vec3(d.tangentDepth.xyz) * gradT + insSafeF16Vec3(d.bitangentHalfHeight.xyz) * gradB;
     let chiselLen2 = dot(chiselRaw, chiselRaw);
     let chiselN = select(
-      insvec3(d.normalPackedGlyphs.xyz),
+      safeDecalN,
       chiselRaw * inverseSqrt(max(chiselLen2, insf16(1e-4))),
-      chiselLen2 > insf16(1e-4),
+      chiselLen2 > insf16(1e-4) && chiselLen2 <= insf16(60000.0),
     );
 
-    let sunRaw = insvec3(frame.sunDir.xyz);
+    let sunRaw = insSafeF16Vec3(frame.sunDir.xyz);
     let sunLen2 = dot(sunRaw, sunRaw);
     let L = select(
       insvec3(0.0, 0.0, 1.0),
       sunRaw * inverseSqrt(max(sunLen2, insf16(1e-4))),
-      sunLen2 > insf16(1e-4),
+      sunLen2 > insf16(1e-4) && sunLen2 <= insf16(60000.0),
     );
-    sunVis = clamp(insf16(frame.sunDir.w) * insf16(in.ringLight.x), insf16(0.0), insf16(1.0));
+    sunVis = clamp(insSafeF16(frame.sunDir.w) * insSafeF16(in.ringLight.x), insf16(0.0), insf16(1.0));
     let ndl = max(dot(chiselN, L), insf16(0.0));
-    irr = insvec3(frame.sunColor.rgb) * (ndl * insf16(1.65) * sunVis) + irr;
+    irr = safeSunCol * (ndl * insf16(1.65) * sunVis) + irr;
 
     // Power-free Blinn-Phong star-lit rim glint along freshly chiselled builder-alloy bevels.
     let viewVec = -posCam * inverseSqrt(max(camDistSq, 1e-4));
-    let halfRaw = L + insvec3(viewVec);
+    let halfRaw = L + insSafeF16Vec3(viewVec);
     let halfLen2 = dot(halfRaw, halfRaw);
-    let H = select(L, halfRaw * inverseSqrt(max(halfLen2, insf16(1e-4))), halfLen2 > insf16(1e-4));
+    let H = select(
+      L,
+      halfRaw * inverseSqrt(max(halfLen2, insf16(1e-4))),
+      halfLen2 > insf16(1e-4) && halfLen2 <= insf16(60000.0),
+    );
     let ndh = max(dot(chiselN, H), insf16(0.0));
     let ndh2 = ndh * ndh;
     let ndh4 = ndh2 * ndh2;
     let ndh8 = ndh4 * ndh4;
-    let alloyFactor = insf16(1.0 - d.glyphMeta.z * 0.6);
+    let alloyFactor = insSafeF16(1.0 - d.glyphMeta.z * 0.6);
     specCatch = ndh8 * sunVis * alloyFactor * insf16(0.42);
   }
 
@@ -243,7 +281,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let g16 = insf16(grooveMask);
   let b16 = insf16(bevelRing);
   let carvedStone = insvec3(0.055, 0.06, 0.068) * mix(insf16(1.0), insf16(0.42), g16);
-  let bevelGlint = insvec3(frame.sunColor.rgb) * (specCatch * b16);
+  let bevelGlint = safeSunCol * (specCatch * b16);
   var hdr = carvedStone * irr + insvec3(0.012, 0.014, 0.016) * b16 + bevelGlint;
   if (!INSC_USE_SPEC || INSC_HAS_DECODED) {
     let maskInt = u32(max(d.glyphMeta.y + 0.5, 0.0));
@@ -252,17 +290,17 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       // Gentle non-flashing <= 0.20 Hz breathing glow (0 under reducedMotion).
       var pulse: insf16 = insf16(1.0);
       if ((!INSC_USE_SPEC || !INSC_REDUCED_MOTION) && d.glyphMeta.w != 0.0) {
-        pulse = insf16(1.0) + insf16(0.18) * insf16(d.glyphMeta.w) * insf16(passParams.pulseTrig[cellIdx]);
+        pulse = insf16(1.0) + insf16(0.18) * insSafeF16(d.glyphMeta.w) * insSafeF16(passParams.pulseTrig[cellIdx]);
       }
       let core16 = insf16(smoothstep(0.54, 0.66, sdf));
-      let inlayBase = insvec3(d.inlayTone.rgb) * (insf16(0.48) * g16 + insf16(0.16) * b16);
-      let inlayCore = mix(insvec3(d.inlayTone.rgb), insvec3(1.0, 0.94, 0.80), insf16(0.35)) * (insf16(0.28) * core16);
+      let safeInlay = insSafeF16Vec3(clamp(d.inlayTone.rgb, vec3<f32>(0.0), vec3<f32>(2.0)));
+      let inlayBase = safeInlay * (insf16(0.48) * g16 + insf16(0.16) * b16);
+      let inlayCore = mix(safeInlay, insvec3(1.0, 0.94, 0.80), insf16(0.35)) * (insf16(0.28) * core16);
       hdr += (inlayBase + inlayCore) * (pulse * (insf16(0.55) + insf16(0.45) * sunVis));
     }
   }
 
-  let outRgb = vec3<f32>(max(hdr, insvec3(0.0)));
-  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
-  let clampedRgb = select(outRgb, outRgb * (INSC_HDR_CAP / peak), peak > INSC_HDR_CAP);
-  return vec4<f32>(clampedRgb, alpha);
+  let clampedRgb = clampInscriptionsHdr(vec3<f32>(hdr));
+  let safeAlpha = select(0.0, clamp(alpha, 0.0, 1.0), alpha >= 0.0 && alpha <= 1.0);
+  return vec4<f32>(clampedRgb, safeAlpha);
 }

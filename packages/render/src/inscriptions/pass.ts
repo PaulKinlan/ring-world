@@ -1,9 +1,9 @@
 // Auto-discovered OBB glyph inscription decal pass (`?flags=lore-decoder`, order 255, #1347).
 // Zero allocations inside `encode()`, TAA dynamic-resolution safe, and zero-draw skip when empty.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingPos,
@@ -15,7 +15,11 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildFallbackGlyphScript, rasterizeGlyphAtlasInto } from './atlas.ts';
-import { createInscriptionPackScratch, packVisibleInscriptionsInto } from './batch.ts';
+import {
+  createInscriptionPackScratch,
+  packVisibleInscriptionsInto,
+  wrapInscriptionAbsS,
+} from './batch.ts';
 import inscriptionsBodyWgsl from './inscriptions.wgsl?raw';
 import {
   GLYPH_ATLAS_HEIGHT,
@@ -62,11 +66,23 @@ export const INSCRIPTIONS_SHADER_F16_WGSL = buildInscriptionsShaderWgsl(true);
 export const INSCRIPTIONS_HDR_CAP = 1.65;
 
 const CUBE_VERTEX_COUNT = 36;
-const PARAMS_BYTES = 32;
+const PARAMS_FLOATS = 8;
+const PARAMS_BYTES = PARAMS_FLOATS * 4;
+const STORAGE_FLOATS = MAX_VISIBLE_INSCRIPTIONS * (INSCRIPTION_INSTANCE_BYTES / 4);
 const STORAGE_BYTES = MAX_VISIBLE_INSCRIPTIONS * INSCRIPTION_INSTANCE_BYTES;
 const SPEC_COUNT = 16;
 const PULSE_OMEGA = 1.256637;
 const PULSE_CELL_STEP = 0.7;
+const INSCRIPTION_TIME_WRAP_S = 3600;
+
+// Numeric WebGPU spec bitflags so headless Node unit tests never depend on DOM globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+const GPU_TEX_USAGE_COPY_DST = 0x02;
+const GPU_TEX_USAGE_BINDING = 0x04;
 
 const COLOR_TARGET_STATE: GPUColorTargetState = {
   format: SCENE_COLOR_FORMAT,
@@ -108,6 +124,7 @@ export class InscriptionPass implements RenderPass {
     lastDrawCalls: 0,
     lastAtlasBakes: 0,
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -151,7 +168,21 @@ export class InscriptionPass implements RenderPass {
 
   readonly #atlasBytes = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
   readonly #scratch = createInscriptionPackScratch(MAX_VISIBLE_INSCRIPTIONS);
-  readonly #paramsData = new Float32Array(8);
+  readonly #decalWords = new Uint32Array(
+    this.#scratch.instanceData.buffer,
+    this.#scratch.instanceData.byteOffset,
+    STORAGE_FLOATS,
+  );
+  readonly #uploadedDecalWords = new Uint32Array(STORAGE_FLOATS);
+  #uploadedDecalCount = -1;
+  readonly #paramsData = new Float32Array(PARAMS_FLOATS);
+  readonly #paramsWords = new Uint32Array(
+    this.#paramsData.buffer,
+    this.#paramsData.byteOffset,
+    PARAMS_FLOATS,
+  );
+  readonly #uploadedParamsWords = new Uint32Array(PARAMS_FLOATS);
+  #hasUploadedParams = false;
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #lightSample = createLightSample();
 
@@ -178,18 +209,21 @@ export class InscriptionPass implements RenderPass {
 
   /** Updates active inscription plaques near the player (accepts `SiteInscription[]` directly). */
   setInscriptions(items: readonly InscriptionRenderItem[]): void {
-    this.#items = items;
+    this.#items = Array.isArray(items) ? items : [];
   }
 
   /** Marks which of the 24 concepts have been decoded so their chisel inlay glows subtly. */
   setDecodedConcepts(concepts: Iterable<LoreConceptId | string>): void {
     this.#decodedConcepts.clear();
-    for (const c of concepts) this.#decodedConcepts.add(c);
+    if (!concepts || typeof concepts[Symbol.iterator] !== 'function') return;
+    for (const c of concepts) {
+      if (typeof c === 'string') this.#decodedConcepts.add(c);
+    }
   }
 
   /** Freezes decoded inlay breathing when `prefers-reduced-motion` is enabled. */
   setReducedMotion(reduced: boolean): void {
-    this.#reducedMotion = reduced;
+    this.#reducedMotion = Boolean(reduced);
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -205,34 +239,30 @@ export class InscriptionPass implements RenderPass {
     let fallbackNrTex: GPUTexture | null = null;
 
     try {
-      const useF16 = device.features?.has?.('shader-f16') === true;
-      const mod = device.createShaderModule({
-        label: 'inscriptions',
-        code: buildInscriptionsShaderWgsl(useF16),
-      });
+      const hasF16 = device.features?.has?.('shader-f16') === true;
 
       const layout = device.createBindGroupLayout({
         label: 'inscriptions',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'read-only-storage' },
           },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+          { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
           {
             binding: 3,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'unfilterable-float' },
           },
-          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-          { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 4, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 5, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 6, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
         ],
       });
 
@@ -241,25 +271,51 @@ export class InscriptionPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'inscriptions',
-        layout: pipelineLayout,
-        vertex: { module: mod, entryPoint: 'vs' },
-        fragment: {
-          module: mod,
-          entryPoint: 'fs',
-          constants: { INSC_USE_SPEC: 0 },
-          targets: [COLOR_TARGET_STATE],
-        },
-        primitive: PRIMITIVE_STATE,
-        depthStencil: DEPTH_STENCIL_STATE,
+      const compileBase = async (
+        useF16: boolean,
+      ): Promise<{ mod: GPUShaderModule; pipeline: GPURenderPipeline }> => {
+        const mod = device.createShaderModule({
+          label: useF16 ? 'inscriptions-f16' : 'inscriptions',
+          code: useF16 ? INSCRIPTIONS_SHADER_F16_WGSL : INSCRIPTIONS_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: useF16 ? 'inscriptions-f16' : 'inscriptions',
+          layout: pipelineLayout,
+          vertex: { module: mod, entryPoint: 'vs' },
+          fragment: {
+            module: mod,
+            entryPoint: 'fs',
+            constants: { INSC_USE_SPEC: 0 },
+            targets: [COLOR_TARGET_STATE],
+          },
+          primitive: PRIMITIVE_STATE,
+          depthStencil: DEPTH_STENCIL_STATE,
+        };
+        const pipeline =
+          typeof device.createRenderPipelineAsync === 'function'
+            ? await device.createRenderPipelineAsync(pipelineDesc)
+            : device.createRenderPipeline(pipelineDesc);
+        return { mod, pipeline };
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+      let useF16 = hasF16;
+      let compiled: { mod: GPUShaderModule; pipeline: GPURenderPipeline };
+      if (hasF16) {
+        try {
+          compiled = await compileBase(true);
+        } catch (err) {
+          if (this.#initToken !== token || this.#destroyed) {
+            return;
+          }
+          useF16 = false;
+          compiled = await compileBase(false);
+          void err;
+        }
+      } else {
+        compiled = await compileBase(false);
+      }
 
+      const { mod, pipeline } = compiled;
       if (this.#initToken !== token || this.#destroyed) {
         return;
       }
@@ -267,20 +323,20 @@ export class InscriptionPass implements RenderPass {
       decalBuffer = device.createBuffer({
         label: 'inscriptions-decals',
         size: STORAGE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'inscriptions-params',
         size: PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       atlasTex = device.createTexture({
         label: 'inscriptions-glyph-atlas',
         size: [GLYPH_ATLAS_WIDTH, GLYPH_ATLAS_HEIGHT],
         format: 'r8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_USAGE_BINDING | GPU_TEX_USAGE_COPY_DST,
       });
       const atlasView = atlasTex.createView();
 
@@ -288,7 +344,7 @@ export class InscriptionPass implements RenderPass {
         label: 'inscriptions-fallback-nr',
         size: [1, 1],
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_USAGE_BINDING | GPU_TEX_USAGE_COPY_DST,
       });
       device.queue.writeTexture(
         { texture: fallbackNrTex },
@@ -341,6 +397,9 @@ export class InscriptionPass implements RenderPass {
       this.#lastHasNr = -1;
       this.#lastVisible = -1;
       this.#lastTrigWt = Number.NaN;
+      this.#uploadedDecalCount = -1;
+      this.#hasUploadedParams = false;
+      this.stats.lastUploadedBytes = 0;
       this.usingF16 = useF16;
     } catch (err) {
       try {
@@ -467,6 +526,7 @@ export class InscriptionPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
+    this.stats.lastUploadedBytes = 0;
 
     const ring = ctx.ring ?? this.#ring;
     if (
@@ -485,6 +545,7 @@ export class InscriptionPass implements RenderPass {
       !ctx.depthView ||
       !ctx.frameUniforms ||
       !ctx.encoder ||
+      typeof ctx.encoder.beginRenderPass !== 'function' ||
       this.#items.length === 0
     ) {
       return;
@@ -535,13 +596,15 @@ export class InscriptionPass implements RenderPass {
     const hasNr = nrView !== null ? 1 : 0;
     const hasDecoded = this.#decodedConcepts.size > 0;
 
-    const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const wrappedAbsS = wrapInscriptionAbsS(ctx.view, ring.circumferenceM);
+    const camAbsS = Number.isFinite(wrappedAbsS) ? wrappedAbsS : 0;
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const camUClamped = Math.min(halfW, Math.max(-halfW, safeU));
-    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const wrappedAnimTime = floorMod(rawTimeS, INSCRIPTION_TIME_WRAP_S);
+    const animTimeS = this.#reducedMotion ? 0 : wrappedAnimTime === 0 ? 0 : wrappedAnimTime;
     const sunLit =
-      lightAtInto(ring, camAbsS, camUClamped, safeTimeS, this.#lightSample).sunVisible > 1e-4;
+      lightAtInto(ring, camAbsS, camUClamped, rawTimeS, this.#lightSample).sunVisible > 1e-4;
     const pipeline = this.#pipelineFor(hasNr === 1, hasDecoded, this.#reducedMotion, sunLit);
 
     if (
@@ -569,18 +632,37 @@ export class InscriptionPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#decalBuffer,
-      0,
-      this.#scratch.instanceData.buffer,
-      this.#scratch.instanceData.byteOffset,
-      visible * INSCRIPTION_INSTANCE_BYTES,
-    );
+    const decalWordCount = visible * (INSCRIPTION_INSTANCE_BYTES / 4);
+    let decalsChanged = this.#uploadedDecalCount !== visible;
+    if (!decalsChanged) {
+      for (let i = 0; i < decalWordCount; i++) {
+        if (this.#decalWords[i] !== this.#uploadedDecalWords[i]) {
+          decalsChanged = true;
+          break;
+        }
+      }
+    }
+    if (decalsChanged) {
+      for (let i = 0; i < decalWordCount; i++) {
+        this.#uploadedDecalWords[i] = this.#decalWords[i] as number;
+      }
+      this.#uploadedDecalCount = visible;
+      const byteLength = visible * INSCRIPTION_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#decalBuffer,
+        0,
+        this.#scratch.instanceData.buffer,
+        this.#scratch.instanceData.byteOffset,
+        byteLength,
+      );
+      this.stats.lastUploadedBytes += byteLength;
+    }
 
     const pulseActive = hasDecoded && !this.#reducedMotion;
-    const pulseWt = pulseActive ? safeTimeS * PULSE_OMEGA : 0;
+    const pulseWt = pulseActive ? animTimeS * PULSE_OMEGA : 0;
     const trigKey = pulseActive ? pulseWt : Number.NEGATIVE_INFINITY;
     const infoDirty =
+      !this.#hasUploadedParams ||
       this.#lastHasNr !== hasNr ||
       this.#lastVisible !== visible ||
       this.#paramsData[2] !== INSCRIPTION_FADE_START_M ||
@@ -605,7 +687,21 @@ export class InscriptionPass implements RenderPass {
         }
         this.#lastTrigWt = trigKey;
       }
-      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      let paramsChanged = !this.#hasUploadedParams;
+      if (!paramsChanged) {
+        for (let i = 0; i < PARAMS_FLOATS; i++) {
+          if (this.#paramsWords[i] !== this.#uploadedParamsWords[i]) {
+            paramsChanged = true;
+            break;
+          }
+        }
+      }
+      if (paramsChanged) {
+        this.#uploadedParamsWords.set(this.#paramsWords);
+        this.#hasUploadedParams = true;
+        this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+        this.stats.lastUploadedBytes += PARAMS_BYTES;
+      }
       this.#lastHasNr = hasNr;
       this.#lastVisible = visible;
     }
@@ -680,6 +776,9 @@ export class InscriptionPass implements RenderPass {
     this.#lastHasNr = -1;
     this.#lastVisible = -1;
     this.#lastTrigWt = Number.NaN;
+    this.#uploadedDecalCount = -1;
+    this.#hasUploadedParams = false;
+    this.stats.lastUploadedBytes = 0;
     this.usingF16 = false;
   }
 }

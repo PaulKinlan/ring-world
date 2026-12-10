@@ -151,4 +151,5 @@ export interface InscriptionPassStats {
   lastDrawCalls: number;
   lastAtlasBakes: number;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes?: number;
 }
