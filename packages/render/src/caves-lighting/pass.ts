@@ -9,13 +9,14 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import cavesLightingBodyWgsl from './caves-lighting.wgsl?raw';
 import {
   CAVES_LIGHTING_FLAG,
   CAVES_LIGHTING_PASS_ORDER,
   CAVES_LIGHTING_UNIFORM_FLOATS,
+  type CaveLightingPackParams,
   type CavePointLightInput,
   type CaveShaftInput,
   createCaveLightingPackResult,
@@ -25,7 +26,7 @@ import {
   type SuitHeadlampState,
 } from './types.ts';
 
-const SOA_UNIFORM_FLOATS = 34 * 4;
+const SOA_UNIFORM_FLOATS = 36 * 4;
 const SOA_UNIFORM_BYTES = SOA_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const SHAFT_ORIGIN_OFFSET = 12;
 const SHAFT_META_OFFSET = 44;
@@ -41,18 +42,55 @@ const SOA_PT_B_OFFSET = 32;
 const SOA_PT_MINDIST_OFFSET = 36;
 const SOA_BATCH0_OFFSET = 40;
 const SOA_BATCH_STRIDE = 48;
+const SOA_LAMP_FWD_OFFSET = 136;
+const SOA_PT_FOCUS_OFFSET = 140;
 const LOG2_E = Math.LOG2E;
 const TWO_PI = Math.PI * 2;
 const MAX_CAVE_LIGHT_DIST_M = 360;
 const CAVE_SPEC_SLOT_COUNT = 24;
 
+const CL_F32_ALIASES = ['alias clf = f32;', 'alias clv3 = vec3<f32>;'].join('\n');
+const CL_F16_ALIASES = ['enable f16;', 'alias clf = f16;', 'alias clv3 = vec3<f16>;'].join('\n');
+
 /** Feature flag gating this pass (`?flags=caves-lighting`, OFF by default). */
 export const flag = CAVES_LIGHTING_FLAG;
 
-/** Exported composed WGSL source for static shader checks and diagnostics. */
-export const CAVES_LIGHTING_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${cavesLightingBodyWgsl}`;
+/** Builds `CavesLightingPass` WGSL source with optional `shader-f16` color-ALU precision. */
+export function buildCavesLightingShaderWgsl(useF16 = false): string {
+  return `${useF16 ? CL_F16_ALIASES : CL_F32_ALIASES}\n${FRAME_UNIFORMS_WGSL}\n${cavesLightingBodyWgsl}`;
+}
+
+/** Exported composed `f32` WGSL source for static shader checks and diagnostics. */
+export const CAVES_LIGHTING_SHADER_WGSL = buildCavesLightingShaderWgsl(false);
+
+/** Exported composed `shader-f16` WGSL source for hardware f16 diagnostics. */
+export const CAVES_LIGHTING_SHADER_F16_WGSL = buildCavesLightingShaderWgsl(true);
 
 export { CAVES_LIGHTING_PASS_ORDER };
+
+export interface CavesLightingPassOptions {
+  readonly reducedMotion?: boolean;
+}
+
+interface MutableCaveLightingPackParams {
+  camAbsS: number;
+  camU: number;
+  camH: number;
+  camFwdX: number;
+  camFwdY: number;
+  camFwdZ: number;
+  circumferenceM: number;
+  ringRadiusM: number;
+  timeS: number;
+  depthBelowM: number;
+  enclosure: number;
+  skyLight: number;
+  sunVisible: number;
+  sunRgb: readonly [number, number, number];
+  shafts: readonly CaveShaftInput[];
+  pointLights: readonly CavePointLightInput[];
+  headlamp: SuitHeadlampState;
+}
 
 export class CavesLightingPass implements RenderPass {
   readonly name = 'caves-lighting';
@@ -66,6 +104,9 @@ export class CavesLightingPass implements RenderPass {
     null,
   );
   readonly #specPending: boolean[] = new Array(CAVE_SPEC_SLOT_COUNT).fill(false);
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  #destroyWaiter: Promise<void> | null = null;
+  #resolveDestroyWaiter: (() => void) | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -73,6 +114,8 @@ export class CavesLightingPass implements RenderPass {
   #boundDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
   #initGen = 0;
+  #usingF16 = false;
+  #reducedMotion: boolean;
 
   #surfaceHeightM: number | null = null;
   #enclosure = 0;
@@ -89,12 +132,14 @@ export class CavesLightingPass implements RenderPass {
   // Pre-allocated scratch (zero per-frame heap allocations).
   readonly #packScratch = new Float32Array(CAVES_LIGHTING_UNIFORM_FLOATS);
   readonly #uniforms = new Float32Array(SOA_UNIFORM_FLOATS);
-  readonly #pointScratch = new Float32Array(MAX_CAVE_POINT_LIGHTS * 8);
+  readonly #pointScratch = new Float32Array(MAX_CAVE_POINT_LIGHTS * 9);
   readonly #pointDist = new Float32Array(MAX_CAVE_POINT_LIGHTS);
   readonly #shaftScratch = new Float32Array(MAX_CAVE_SHAFTS * 12);
   readonly #shaftDist = new Float32Array(MAX_CAVE_SHAFTS);
   readonly #orderScratch = new Uint8Array(Math.max(MAX_CAVE_SHAFTS, MAX_CAVE_POINT_LIGHTS));
   readonly #packResult = createCaveLightingPackResult();
+  readonly #prepResult = { activeShafts: 0, activePoints: 0, activeStarwells: 0 };
+  readonly #packParams: MutableCaveLightingPackParams;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -111,11 +156,56 @@ export class CavesLightingPass implements RenderPass {
   lastActivePointLights = 0;
   lastCoalesced = false;
 
-  constructor() {
+  constructor(opts: CavesLightingPassOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#packParams = {
+      camAbsS: 0,
+      camU: 0,
+      camH: 0,
+      camFwdX: 1,
+      camFwdY: 0,
+      camFwdZ: 0,
+      circumferenceM: 1,
+      ringRadiusM: 1,
+      timeS: 0,
+      depthBelowM: 0,
+      enclosure: 0,
+      skyLight: 0,
+      sunVisible: 0,
+      sunRgb: [1, 1, 1],
+      shafts: this.#shafts,
+      pointLights: this.#pointLights,
+      headlamp: this.#headlamp,
+    };
     this.#passDesc = {
       label: 'caves-lighting',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Waits for any in-flight specialized pipeline compilations to settle cleanly. */
+  async waitForPendingPipelines(): Promise<void> {
+    const gen = this.#initGen;
+    while (this.#pendingSpecPromises.size > 0 && gen === this.#initGen) {
+      if (!this.#destroyWaiter) {
+        this.#destroyWaiter = new Promise<void>((resolve) => {
+          this.#resolveDestroyWaiter = resolve;
+        });
+      }
+      await Promise.race([Promise.all([...this.#pendingSpecPromises]), this.#destroyWaiter]);
+    }
   }
 
   /** Pushes current surface height (m) and cave enclosure `[0, 1]` (`null` falls back to `h = 0`). */
@@ -151,9 +241,10 @@ export class CavesLightingPass implements RenderPass {
     const gen = ++this.#initGen;
     this.#ring = ring;
 
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
-      label: 'caves-lighting',
-      code: CAVES_LIGHTING_SHADER_WGSL,
+      label: hasF16 ? 'caves-lighting.f16' : 'caves-lighting',
+      code: hasF16 ? CAVES_LIGHTING_SHADER_F16_WGSL : CAVES_LIGHTING_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'caves-lighting',
@@ -218,6 +309,7 @@ export class CavesLightingPass implements RenderPass {
     this.#pipeLayout = pipelineLayout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipeline;
+    this.#usingF16 = hasF16;
   }
 
   #selectPipeline(
@@ -265,19 +357,23 @@ export class CavesLightingPass implements RenderPass {
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
       if (typeof device.createRenderPipelineAsync === 'function') {
-        void device
-          .createRenderPipelineAsync(desc)
-          .then((pipe) => {
+        const specPromise: Promise<void> = device.createRenderPipelineAsync(desc).then(
+          (pipe) => {
+            this.#pendingSpecPromises.delete(specPromise);
             if (this.#initGen === gen) {
               this.#specPipelines[slot] = pipe;
+              this.#specPending[slot] = false;
             }
-          })
-          .catch(() => {
+          },
+          () => {
+            this.#pendingSpecPromises.delete(specPromise);
+            if (this.#initGen === gen) {
+              this.#specPending[slot] = false;
+            }
             // Retain base fallback pipeline safely if async specialization fails.
-          })
-          .finally(() => {
-            if (this.#initGen === gen) this.#specPending[slot] = false;
-          });
+          },
+        );
+        this.#pendingSpecPromises.add(specPromise);
       } else {
         this.#specPipelines[slot] = device.createRenderPipeline(desc);
         this.#specPending[slot] = false;
@@ -300,7 +396,7 @@ export class CavesLightingPass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = this.#ring;
+    const ring = this.#ring ?? ctx?.ring;
     if (
       !device ||
       !pipeline ||
@@ -333,27 +429,28 @@ export class CavesLightingPass implements RenderPass {
     const sy = Math.sin(yaw);
     const sp = Math.sin(pitch);
 
+    const packParams = this.#packParams;
+    packParams.camAbsS = camAbsS;
+    packParams.camU = camU;
+    packParams.camH = camH;
+    packParams.camFwdX = cp * cy;
+    packParams.camFwdY = cp * sy;
+    packParams.camFwdZ = sp;
+    packParams.circumferenceM = ring.circumferenceM;
+    packParams.ringRadiusM = ring.radiusM;
+    packParams.timeS = safeTimeS;
+    packParams.depthBelowM = depthBelowM;
+    packParams.enclosure = this.#enclosure;
+    packParams.skyLight = light.skyLight;
+    packParams.sunVisible = light.sunVisible;
+    packParams.sunRgb = starTint;
+    packParams.shafts = this.#shafts;
+    packParams.pointLights = this.#pointLights;
+    packParams.headlamp = this.#headlamp;
+
     const packed = packCaveLightingUniformsInto(
       this.#packScratch,
-      {
-        camAbsS,
-        camU,
-        camH,
-        camFwdX: cp * cy,
-        camFwdY: cp * sy,
-        camFwdZ: sp,
-        circumferenceM: ring.circumferenceM,
-        ringRadiusM: ring.radiusM,
-        timeS: safeTimeS,
-        depthBelowM,
-        enclosure: this.#enclosure,
-        skyLight: light.skyLight,
-        sunVisible: light.sunVisible,
-        sunRgb: starTint,
-        shafts: this.#shafts,
-        pointLights: this.#pointLights,
-        headlamp: this.#headlamp,
-      },
+      packParams as CaveLightingPackParams,
       this.#packResult,
     );
 
@@ -361,7 +458,7 @@ export class CavesLightingPass implements RenderPass {
       return;
     }
 
-    const { activeShafts, activePoints, activeStarwells } = this.#prepareGpuUniforms(
+    const prep = this.#prepareGpuUniforms(
       ctx,
       packed.activeShaftCount,
       packed.activePointCount,
@@ -374,6 +471,9 @@ export class CavesLightingPass implements RenderPass {
       -sp * sy,
       cp,
     );
+    const activeShafts = prep.activeShafts;
+    const activePoints = prep.activePoints;
+    const activeStarwells = prep.activeStarwells;
 
     const hasBounce = (this.#uniforms[2] ?? 0) > 0.002;
     if (activeShafts === 0 && activePoints === 0 && !hasBounce) {
@@ -410,27 +510,22 @@ export class CavesLightingPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const hifiCtx = ctx as HifiFrameContext;
+    const targets = hifiCtx.targets;
+    const rawW =
+      targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
+        ? targets.internalWidth
+        : ctx.width;
+    const rawH =
+      targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
+        ? targets.internalHeight
+        : ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+
+    const shared = hifiCtx.sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const targets = (ctx as HifiFrameContext).targets;
-      const rawW =
-        targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-          ? targets.internalWidth
-          : ctx.width;
-      const rawH =
-        targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-          ? targets.internalHeight
-          : ctx.height;
-      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (w > 0 && h > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, w, h);
-        }
-      }
+      applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
@@ -445,6 +540,7 @@ export class CavesLightingPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
       rp.setPipeline(activePipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
@@ -502,9 +598,10 @@ export class CavesLightingPass implements RenderPass {
       invNormY = 1 / Math.hypot(1, tanHy);
     }
 
-    const timeS = src[3] ?? 0;
+    const timeS = this.#reducedMotion ? 0 : (src[3] ?? 0);
     const pulseHz = src[7] ?? 0;
     const pulsePhase = timeS * pulseHz * TWO_PI;
+    const headlampFocus = src[6] ?? 0;
 
     let keptPoints = 0;
     for (let i = 0; i < rawPointCount; i++) {
@@ -525,10 +622,12 @@ export class CavesLightingPass implements RenderPass {
         if (Math.abs(vy) * invNormY - vz * (tanHy * invNormY) > padR) continue;
       }
       const phase = src[cBase + 3] ?? 0;
-      const pulse = phase > 0.001 ? 0.88 + 0.12 * Math.sin(pulsePhase + phase) : 1;
+      const isHeadlamp = phase <= 0.001;
+      const pulse =
+        !isHeadlamp && !this.#reducedMotion ? 0.88 + 0.12 * Math.sin(pulsePhase + phase) : 1;
       const minDist = Math.max(0, Math.hypot(px, py, pz) - radiusM);
 
-      const sBase = keptPoints * 8;
+      const sBase = keptPoints * 9;
       this.#pointScratch[sBase] = px;
       this.#pointScratch[sBase + 1] = py;
       this.#pointScratch[sBase + 2] = pz;
@@ -537,6 +636,7 @@ export class CavesLightingPass implements RenderPass {
       this.#pointScratch[sBase + 5] = (src[cBase + 1] ?? 0) * pulse;
       this.#pointScratch[sBase + 6] = (src[cBase + 2] ?? 0) * pulse;
       this.#pointScratch[sBase + 7] = minDist;
+      this.#pointScratch[sBase + 8] = isHeadlamp ? headlampFocus : 0;
       this.#pointDist[keptPoints] = minDist;
       this.#orderScratch[keptPoints] = keptPoints;
       keptPoints++;
@@ -555,7 +655,7 @@ export class CavesLightingPass implements RenderPass {
 
     for (let k = 0; k < MAX_CAVE_POINT_LIGHTS; k++) {
       if (k < keptPoints) {
-        const idx = (this.#orderScratch[k] ?? k) * 8;
+        const idx = (this.#orderScratch[k] ?? k) * 9;
         dst[SOA_PT_X_OFFSET + k] = this.#pointScratch[idx] ?? 0;
         dst[SOA_PT_Y_OFFSET + k] = this.#pointScratch[idx + 1] ?? 0;
         dst[SOA_PT_Z_OFFSET + k] = this.#pointScratch[idx + 2] ?? 0;
@@ -564,10 +664,12 @@ export class CavesLightingPass implements RenderPass {
         dst[SOA_PT_G_OFFSET + k] = this.#pointScratch[idx + 5] ?? 0;
         dst[SOA_PT_B_OFFSET + k] = this.#pointScratch[idx + 6] ?? 0;
         dst[SOA_PT_MINDIST_OFFSET + k] = this.#pointScratch[idx + 7] ?? 0;
+        dst[SOA_PT_FOCUS_OFFSET + k] = this.#pointScratch[idx + 8] ?? 0;
       } else {
         dst[SOA_PT_X_OFFSET + k] = 1e6;
         dst[SOA_PT_INV_R2_OFFSET + k] = 1;
         dst[SOA_PT_MINDIST_OFFSET + k] = 1e6;
+        dst[SOA_PT_FOCUS_OFFSET + k] = 0;
       }
     }
 
@@ -659,17 +761,28 @@ export class CavesLightingPass implements RenderPass {
     dst[0] = keptShafts;
     dst[1] = keptPoints;
     dst[2] = src[5] ?? 0; // bounceGain
-    dst[3] = src[3] ?? 0;
+    dst[3] = timeS;
     dst[4] = src[8] ?? 0;
     dst[5] = src[9] ?? 0;
     dst[6] = src[10] ?? 0;
     dst[7] = src[11] ?? 0;
+    dst[SOA_LAMP_FWD_OFFSET] = fx;
+    dst[SOA_LAMP_FWD_OFFSET + 1] = fy;
+    dst[SOA_LAMP_FWD_OFFSET + 2] = fz;
+    dst[SOA_LAMP_FWD_OFFSET + 3] = this.#headlamp.enabled ? 1 : 0;
 
-    return { activeShafts: keptShafts, activePoints: keptPoints, activeStarwells };
+    this.#prepResult.activeShafts = keptShafts;
+    this.#prepResult.activePoints = keptPoints;
+    this.#prepResult.activeStarwells = activeStarwells;
+    return this.#prepResult;
   }
 
   destroy(): void {
     this.#initGen++;
+    this.#pendingSpecPromises.clear();
+    this.#resolveDestroyWaiter?.();
+    this.#resolveDestroyWaiter = null;
+    this.#destroyWaiter = null;
     try {
       this.#paramsBuffer?.destroy();
     } catch {
@@ -687,6 +800,7 @@ export class CavesLightingPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
     this.lastActive = false;
     this.lastActiveShafts = 0;
     this.lastActivePointLights = 0;

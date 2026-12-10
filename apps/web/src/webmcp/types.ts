@@ -430,6 +430,96 @@ export interface WebMcpScenicCircuitResponse {
   readonly shareUrl: string;
 }
 
+export type WebMcpLandmarkVistaFeature =
+  | 'peak'
+  | 'shoreline'
+  | 'valley'
+  | 'ridge'
+  | 'option-b-seam';
+
+export interface WebMcpLandmarkVistaPoint {
+  readonly rank: number;
+  readonly label: string;
+  readonly feature: WebMcpLandmarkVistaFeature;
+  readonly pos: RingPos;
+  readonly lookHeadingDeg: number;
+  readonly groundM: number;
+  readonly cameraAltM: number;
+  readonly localReliefM: number;
+  readonly stripKind: WebMcpHabitatStripStatus;
+  readonly shareUrl: string;
+}
+
+export interface WebMcpLandmarkVistaResponse {
+  readonly ringKey: string;
+  readonly habitatClass: WebMcpHabitatClass;
+  readonly generatorId: string;
+  readonly generatorLabel: string;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly normalizedBandPairs: number;
+  readonly requestedFeature: WebMcpLandmarkVistaFeature;
+  readonly optionBSafe: boolean;
+  readonly registeredGeneratorsCount: number;
+  readonly jumpedToRank: number | null;
+  readonly vistas: readonly WebMcpLandmarkVistaPoint[];
+  readonly shareUrl: string;
+}
+
+export interface WebMcpTerrainProfileSlice {
+  readonly index: number;
+  readonly sFrac: number;
+  readonly sM: number;
+  readonly minM: number;
+  readonly meanM: number;
+  readonly maxM: number;
+  readonly stripKind: WebMcpHabitatStripStatus;
+}
+
+export interface WebMcpTerrainProfileResponse {
+  readonly ringKey: string;
+  readonly generatorId: string;
+  readonly generatorLabel: string;
+  readonly registeredGeneratorsCount: number;
+  readonly habitatClass: WebMcpHabitatClass;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly normalizedBandPairs: number;
+  readonly isCylinder: boolean;
+  readonly dimensions: {
+    readonly radiusM: number;
+    readonly interiorDiameterM: number;
+    readonly widthM: number;
+    readonly circumferenceM: number;
+  };
+  readonly elevationStats: {
+    readonly minM: number;
+    readonly maxM: number;
+    readonly meanM: number;
+    readonly reliefM: number;
+    readonly oceanFractionPct: number;
+    readonly landFractionPct: number;
+    readonly sampleCount: number;
+  };
+  readonly highestPeak: {
+    readonly groundM: number;
+    readonly pos: RingPos;
+    readonly sM: number;
+    readonly uM: number;
+    readonly stripKind: WebMcpHabitatStripStatus;
+  };
+  readonly optionBStrips: {
+    readonly isOptionB: boolean;
+    readonly stripCount: number;
+    readonly landStrips: number;
+    readonly windowStrips: number;
+    readonly stripWidthM: number;
+  };
+  readonly crossSection: readonly WebMcpTerrainProfileSlice[];
+  readonly recommendedRenderFlags: readonly string[];
+  readonly shareUrl: string;
+}
+
 export interface WebMcpToolOutcomeMap {
   arcward_observe_surroundings: WebMcpObserveSurroundingsResponse;
   arcward_sample_local_grid: AgentLocalGrid;
@@ -447,6 +537,8 @@ export interface WebMcpToolOutcomeMap {
   arcward_compare_generators: WebMcpCompareGeneratorsResponse;
   arcward_get_expedition_brief: WebMcpExpeditionBriefResponse;
   arcward_plan_scenic_circuit: WebMcpScenicCircuitResponse;
+  arcward_find_landmark_vista: WebMcpLandmarkVistaResponse;
+  arcward_get_terrain_profile: WebMcpTerrainProfileResponse;
 }
 
 export type WebMcpToolName = keyof WebMcpToolOutcomeMap;

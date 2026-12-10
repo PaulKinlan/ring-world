@@ -54,21 +54,34 @@ export interface HaloSundogsPassStats {
 }
 
 export interface HaloSundogsPackInput {
-  readonly ring: RingSpec | null | undefined;
-  readonly view: Readonly<ViewState>;
-  readonly width: number;
-  readonly height: number;
-  readonly sunDir: readonly [number, number, number];
-  readonly sunVisible: number;
-  readonly overcast: number;
-  readonly timeS: number;
-  readonly active: boolean;
-  readonly reducedMotion: boolean;
+  ring: RingSpec | null | undefined;
+  view: Readonly<ViewState>;
+  width: number;
+  height: number;
+  sunDir: readonly [number, number, number];
+  sunVisible: number;
+  overcast: number;
+  timeS: number;
+  active: boolean;
+  reducedMotion: boolean;
 }
 
 export interface HaloSundogsPackResult {
-  readonly skipReason: HaloSundogsSkipReason;
-  readonly strength: number;
+  skipReason: HaloSundogsSkipReason;
+  strength: number;
+}
+
+function writeResult(
+  resultOut: HaloSundogsPackResult | undefined,
+  skipReason: HaloSundogsSkipReason,
+  strength: number,
+): HaloSundogsPackResult {
+  if (resultOut) {
+    resultOut.skipReason = skipReason;
+    resultOut.strength = strength;
+    return resultOut;
+  }
+  return { skipReason, strength };
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -117,14 +130,15 @@ export function haloSundogsSkipReason(
  * is provided (or returns a tiny status value).
  */
 export function packHaloSundogsInto(
-  input: HaloSundogsPackInput,
+  input: Readonly<HaloSundogsPackInput>,
   out: Float32Array,
+  resultOut?: HaloSundogsPackResult,
 ): HaloSundogsPackResult {
   if (out.length < HALO_SUNDOGS_UNIFORM_FLOATS) {
-    return { skipReason: 'uninitialized', strength: 0 };
+    return writeResult(resultOut, 'uninitialized', 0);
   }
   if (!(input.width > 0) || !(input.height > 0)) {
-    return { skipReason: 'zero-viewport', strength: 0 };
+    return writeResult(resultOut, 'zero-viewport', 0);
   }
 
   const rawSx = input.sunDir[0] ?? 1;
@@ -132,7 +146,7 @@ export function packHaloSundogsInto(
   const rawSz = input.sunDir[2] ?? 0.3;
   const sLen = Math.hypot(rawSx, rawSy, rawSz);
   if (!Number.isFinite(sLen) || sLen <= 1e-5) {
-    return { skipReason: 'night', strength: 0 };
+    return writeResult(resultOut, 'night', 0);
   }
   const sx = rawSx / sLen;
   const sy = rawSy / sLen;
@@ -147,7 +161,7 @@ export function packHaloSundogsInto(
     input.active,
   );
   if (skip !== 'ok' || !input.ring) {
-    return { skipReason: skip, strength: 0 };
+    return writeResult(resultOut, skip, 0);
   }
 
   const yaw = Number.isFinite(input.view.yaw) ? input.view.yaw : 0;
@@ -180,7 +194,7 @@ export function packHaloSundogsInto(
   const cosToSun = fx * sx + fy * sy + fz * sz;
   const minDot = Math.cos(Math.min(Math.PI, 0.54 + halfDiagFov));
   if (cosToSun < minDot) {
-    return { skipReason: 'away-from-sun', strength: 0 };
+    return writeResult(resultOut, 'away-from-sun', 0);
   }
 
   // Climate, altitude & thin-cirrus prominence: peaks at high altitude & crisp cool skies.
@@ -202,7 +216,7 @@ export function packHaloSundogsInto(
     1,
   );
   if (strength <= 0.005) {
-    return { skipReason: 'overcast', strength: 0 };
+    return writeResult(resultOut, 'overcast', 0);
   }
 
   // Real hexagonal plate crystal parhelia spread slightly wider than 22 deg as solar elevation increases.
@@ -264,5 +278,5 @@ export function packHaloSundogsInto(
   out[26] = upperArcGain;
   out[27] = 0;
 
-  return { skipReason: 'ok', strength };
+  return writeResult(resultOut, 'ok', strength);
 }
