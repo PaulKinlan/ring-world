@@ -6,6 +6,7 @@ import { ringKey } from '@arcward/ringspec';
 import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { createThermalPlumesSender, type ThermalPlumesSender } from './render-bridge.ts';
 import { sampleNearbyThermalPlumes } from './sampler.ts';
@@ -212,7 +213,7 @@ export function attachThermalPlumes(
   let cachedCtx: RingContext | null = null;
   let lastInsideId: string | null = null;
   let lastRefreshMs = -1000;
-  let rafId: number | null = null;
+  let rafHandle: SharedRafHandle | null = null;
   let unsubRing: (() => void) | undefined;
   let mql: MediaQueryList | null = null;
 
@@ -396,46 +397,29 @@ export function attachThermalPlumes(
   };
 
   const cancelRaf = (): void => {
-    if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-      try {
-        win.cancelAnimationFrame(rafId);
-      } catch {
-        // Ignore teardown errors.
-      }
-      rafId = null;
-    }
-  };
-
-  const scheduleRaf = (): void => {
-    if (stopped || rafId !== null || isDocHidden()) return;
-    if (typeof win?.requestAnimationFrame === 'function') {
-      try {
-        rafId = win.requestAnimationFrame(tick);
-      } catch {
-        rafId = null;
-      }
-    }
+    rafHandle?.dispose();
+    rafHandle = null;
   };
 
   const tick = (frameMs: number): void => {
-    rafId = null;
     if (stopped || isDocHidden()) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && nowMs - lastRefreshMs >= 500) {
       lastRefreshMs = nowMs;
       refresh();
     }
-    scheduleRaf();
+  };
+
+  const scheduleRaf = (): void => {
+    if (stopped || rafHandle !== null) return;
+    rafHandle = subscribeSharedRaf(tick, { win, doc });
   };
 
   const onVisibilityChange = (): void => {
     if (stopped) return;
-    if (isDocHidden()) {
-      cancelRaf();
-    } else {
+    if (!isDocHidden()) {
       lastRefreshMs = -1000;
       refresh();
-      scheduleRaf();
     }
   };
   try {
