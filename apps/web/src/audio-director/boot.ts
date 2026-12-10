@@ -63,6 +63,7 @@ import {
   type StartShelterHearthOptions,
   type StartSoaringWindOptions,
   type StartStormFrontAudioOptions,
+  type StartTidalEstuaryOptions,
   type StartTransitMaglevOptions,
   type StartTraversalAudioOptions,
   type StartVolcanicGeothermalOptions,
@@ -81,10 +82,14 @@ import {
   startShelterHearth,
   startSoaringWind,
   startStormFrontAudio,
+  startTidalEstuary,
   startTransitMaglev,
   startTraversalAudio,
   startVolcanicGeothermal,
   startWaterAcoustics,
+  type TidalEstuaryHandle,
+  type TidalEstuarySample,
+  type TidalEstuaryTargets,
   type TransitMaglevHandle,
   type TransitMaglevLineMode,
   type TransitMaglevSample,
@@ -139,6 +144,8 @@ import {
   AUDIO_DIRECTOR_STATUS_EVENT,
   AUDIO_DIRECTOR_STORM_BASE_GAIN,
   AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
+  AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS,
+  AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN,
   AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
   AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN,
   AUDIO_DIRECTOR_WATER_BASE_GAIN,
@@ -157,6 +164,7 @@ import {
   buildExcavationBedSample,
   buildShelterHearthSample,
   buildSoaringWindSample,
+  buildTidalEstuarySample,
   buildTransitMaglevSample,
   buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
@@ -181,6 +189,7 @@ import {
   resolveAudioDirectorMaglevStatus,
   resolveAudioDirectorShelterStatus,
   resolveAudioDirectorSoaringWindStatus,
+  resolveAudioDirectorTidalEstuaryStatus,
   resolveAudioDirectorVolcanicStatus,
   resolveAudioDirectorWaterStatus,
   resolveTraversalSurfaceForPose,
@@ -412,6 +421,14 @@ export interface AttachAudioDirectorOptions {
         options: StartAuroraChoirOptions,
       ) => AuroraChoirHandle)
     | null;
+  /** Optional injected `startTidalEstuary` factory (defaults to `@arcward/audio` `startTidalEstuary`). */
+  readonly startTidalEstuary?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartTidalEstuaryOptions,
+      ) => TidalEstuaryHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -630,6 +647,11 @@ export function attachAudioDirector(
   let auroraGateApproach01 = 0;
   let prevAuroraStrength = 0;
   let lastAuroraGlintMs = Number.NEGATIVE_INFINITY;
+  let tidalEstuaryHandle: TidalEstuaryHandle | null = null;
+  let tidalEstuaryActive = false;
+  let lastTidalEstuaryTargets: TidalEstuaryTargets | null = null;
+  let prevWetlandPresence = 0;
+  let lastTidalBubbleMs = Number.NEGATIVE_INFINITY;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -2183,6 +2205,113 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentTidalEstuarySample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): TidalEstuarySample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildTidalEstuarySample({
+      spec: app.spec,
+      pos: lastPos,
+      groundH: lastGroundH,
+      aglM: lastAglM,
+      heightM: lastHeightM,
+      daylight,
+      windSpeedMps: stormWindMps,
+      stormIntensity,
+      caveEnclosure,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncTidalEstuaryParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !tidalEstuaryHandle) return;
+    const sample = computeCurrentTidalEstuarySample(prefs);
+    const prev = prevWetlandPresence;
+    prevWetlandPresence = sample.wetlandPresence;
+    try {
+      lastTidalEstuaryTargets = tidalEstuaryHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+    if (
+      prev < 0.35 &&
+      sample.wetlandPresence >= 0.55 &&
+      !director.getMixState().muted &&
+      !sample.wrecked &&
+      !sample.inOptionBWindow &&
+      sample.airDensity > 0
+    ) {
+      const now = nowMs();
+      if (Number.isFinite(lastTidalBubbleMs) && now < lastTidalBubbleMs) {
+        lastTidalBubbleMs = now - AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS;
+      }
+      if (now - lastTidalBubbleMs >= AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS) {
+        lastTidalBubbleMs = now;
+        try {
+          tidalEstuaryHandle.triggerMudBubble(reducedMotion ? 0.45 : 0.75, 0, 1);
+        } catch {
+          // Isolate mud-bubble port errors.
+        }
+      }
+    }
+  };
+
+  const ensureTidalEstuaryStarted = (): void => {
+    if (disposed || tidalEstuaryHandle || opts.startTidalEstuary === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startTidalEstuary === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startTidalEstuary ?? startTidalEstuary;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentTidalEstuarySample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      tidalEstuaryHandle = created;
+      tidalEstuaryActive = true;
+      lastTidalEstuaryTargets = created.targets;
+      prevWetlandPresence = initialSample.wetlandPresence;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (tidalEstuaryHandle === created) {
+            tidalEstuaryActive = true;
+            syncTidalEstuaryParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (tidalEstuaryHandle === created) {
+            tidalEstuaryHandle = null;
+            tidalEstuaryActive = false;
+            lastTidalEstuaryTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      tidalEstuaryHandle = null;
+      tidalEstuaryActive = false;
+      lastTidalEstuaryTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -2215,6 +2344,7 @@ export function attachAudioDirector(
     syncExcavationParams(prefs);
     syncCaveDripParams(prefs);
     syncAuroraChoirParams(prefs);
+    syncTidalEstuaryParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -2324,6 +2454,11 @@ export function attachAudioDirector(
         computeCurrentAuroraChoirSample(),
         lastAuroraChoirTargets,
       ),
+      tidalEstuary: resolveAudioDirectorTidalEstuaryStatus(
+        tidalEstuaryActive && !disposed,
+        computeCurrentTidalEstuarySample(),
+        lastTidalEstuaryTargets,
+      ),
     };
   };
 
@@ -2358,6 +2493,21 @@ export function attachAudioDirector(
           }
         }
       }
+      if (kind === 'dawn' && tidalEstuaryHandle && !director.getMixState().muted) {
+        const curTidal = computeCurrentTidalEstuarySample();
+        if (
+          !curTidal.wrecked &&
+          !curTidal.inOptionBWindow &&
+          curTidal.airDensity > 0 &&
+          curTidal.wetlandPresence >= 0.25
+        ) {
+          try {
+            tidalEstuaryHandle.triggerMarshCall(reducedMotion ? 0.45 : 0.78, 0, 1);
+          } catch {
+            // Isolate marsh-call port errors.
+          }
+        }
+      }
       emitStatus();
     }
     return fired;
@@ -2386,6 +2536,7 @@ export function attachAudioDirector(
     ensureExcavationStarted();
     ensureCaveDripStarted();
     ensureAuroraChoirStarted();
+    ensureTidalEstuaryStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -2523,6 +2674,7 @@ export function attachAudioDirector(
       syncBuildersGateParams();
       syncMaglevParams();
       syncSoaringWindParams();
+      syncTidalEstuaryParams();
     }
   };
 
@@ -2579,6 +2731,8 @@ export function attachAudioDirector(
       syncSoaringWindParams();
       syncExcavationParams();
       syncCaveDripParams();
+      syncAuroraChoirParams();
+      syncTidalEstuaryParams();
       emitStatus();
     }
   };
@@ -2611,6 +2765,8 @@ export function attachAudioDirector(
       syncSoaringWindParams();
       syncExcavationParams();
       syncCaveDripParams();
+      syncAuroraChoirParams();
+      syncTidalEstuaryParams();
       emitStatus();
     }
   };
@@ -2653,6 +2809,7 @@ export function attachAudioDirector(
     }
     syncCaveDripParams();
     syncAuroraChoirParams();
+    syncTidalEstuaryParams();
     if (!prevFlooded && caveFlooded && caveDripHandle && !director.getMixState().muted) {
       try {
         caveDripHandle.triggerCaveDrip(reducedMotion ? 0.5 : 0.85, 0, 0.9);
@@ -2681,6 +2838,7 @@ export function attachAudioDirector(
         }
         syncCaveDripParams();
         syncAuroraChoirParams();
+        syncTidalEstuaryParams();
         emitStatus();
       }
       return;
@@ -2710,6 +2868,7 @@ export function attachAudioDirector(
     }
     syncCaveDripParams();
     syncAuroraChoirParams();
+    syncTidalEstuaryParams();
     if (!prevFlooded && caveFlooded && caveDripHandle && !director.getMixState().muted) {
       try {
         caveDripHandle.triggerCaveDrip(reducedMotion ? 0.5 : 0.85, 0, 0.9);
@@ -3579,6 +3738,17 @@ export function attachAudioDirector(
       }
       syncAuroraChoirParams();
     }
+    prevWetlandPresence = 0;
+    lastTidalBubbleMs = Number.NEGATIVE_INFINITY;
+    if (tidalEstuaryHandle) {
+      lastTidalEstuaryTargets = null;
+      try {
+        tidalEstuaryHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncTidalEstuaryParams();
+    }
     emitStatus();
   });
 
@@ -3658,6 +3828,7 @@ export function attachAudioDirector(
     syncExcavationParams();
     syncCaveDripParams();
     syncAuroraChoirParams();
+    syncTidalEstuaryParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -3762,6 +3933,9 @@ export function attachAudioDirector(
     },
     get auroraChoir(): AuroraChoirHandle | null {
       return disposed ? null : auroraChoirHandle;
+    },
+    get tidalEstuary(): TidalEstuaryHandle | null {
+      return disposed ? null : tidalEstuaryHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -3914,6 +4088,13 @@ export function attachAudioDirector(
         auroraChoirHandle = null;
         auroraChoirActive = false;
         lastAuroraChoirTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (tidalEstuaryHandle) {
+        const toStop = tidalEstuaryHandle;
+        tidalEstuaryHandle = null;
+        tidalEstuaryActive = false;
+        lastTidalEstuaryTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
