@@ -41,8 +41,11 @@ import {
   evaluateTerminatorThermal,
   evaluateThermalField,
   isThermalPosInOneillWindow,
+  MAX_THERMAL_OPTION_B_PAIRS,
   resolveThermalOptionBBandPairs,
   resolveThermalOptionBLandNudgeDir,
+  wrapThermalAbsS,
+  wrapThermalDeltaS,
 } from './field.ts';
 import { createGliderState, GLIDER_OPTION_B_WINDOW_FLOOR_M, stepThermalGlide } from './glide.ts';
 import {
@@ -1646,5 +1649,55 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     thermalsSystem.tick(w, TICK_S);
     expect(isGliderControllingView(w)).toBe(false);
     expect(w.view.fovRad).toBe(DEFAULT_FOV_RAD);
+  });
+
+  it('caps pathological Option B bands, normalizes mixed-case generator, and wraps extreme ts0/s without overflow', () => {
+    const base = ringSpecFromName('oneill-thermals-edge', presets.small).spec;
+    const oneillMixed: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+
+    // Trimmed mixed-case generator defaults to 3 pairs; huge `bands` is capped at MAX_THERMAL_OPTION_B_PAIRS (12).
+    expect(resolveThermalOptionBBandPairs(oneillMixed)).toBe(3);
+    expect(resolveThermalOptionBBandPairs({ ...oneillMixed, bands: 1e9 })).toBe(
+      MAX_THERMAL_OPTION_B_PAIRS,
+    );
+    expect(resolveThermalOptionBBandPairs({ ...oneillMixed, bands: 99 })).toBe(
+      MAX_THERMAL_OPTION_B_PAIRS,
+    );
+    expect(resolveThermalOptionBBandPairs({ ...oneillMixed, bands: 1 })).toBe(0);
+
+    // Extreme ts0 = 1e308 and s = 1e308 stay finite and preserve glass-bay detection & Land Strip nudges.
+    const C = oneillMixed.circumferenceM;
+    const baseHuge = wrapThermalAbsS({ ts0: 1e308, s: 0, u: 0, h: 10 }, C);
+    expect(Number.isFinite(baseHuge)).toBe(true);
+    expect(baseHuge).toBeGreaterThanOrEqual(0);
+    expect(baseHuge).toBeLessThan(C);
+
+    const desiredGlassS = C * (1.72 / 3);
+    const offsetS = (((desiredGlassS - baseHuge) % C) + C) % C;
+    const hugeGlassPos: RingPos = { ts0: 1e308, s: offsetS, u: 0, h: 10 };
+    expect(isThermalPosInOneillWindow(oneillMixed, hugeGlassPos)).toBe(true);
+    expect(resolveThermalOptionBLandNudgeDir(oneillMixed, hugeGlassPos)).toBe(-1);
+
+    const deltaHuge = wrapThermalDeltaS(
+      { ts0: 1e308, s: 10, u: 0, h: 10 },
+      { ts0: 1e308, s: 35, u: 0, h: 10 },
+      C,
+    );
+    expect(Number.isFinite(deltaHuge)).toBe(true);
+    expect(deltaHuge).toBeCloseTo(25, 6);
+
+    // Array / nullish pos safely rejected.
+    expect(isThermalPosInOneillWindow(oneillMixed, [] as never)).toBe(false);
+    expect(resolveThermalOptionBLandNudgeDir(oneillMixed, [] as never)).toBe(0);
+    expect(Number.isNaN(wrapThermalAbsS([] as never, C))).toBe(true);
+    expect(Number.isNaN(wrapThermalDeltaS(null, hugeGlassPos, C))).toBe(true);
   });
 });
