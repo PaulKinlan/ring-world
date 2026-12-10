@@ -144,6 +144,25 @@ describe('web oneill-cylinder flag & boot (#2219)', () => {
     expect(updates).toHaveLength(3);
   });
 
+  it('attaches headless for the ring picker: no switch on boot, then a live switch to the topopolis', async () => {
+    const { app, updates, resolveStarted } = makeMockApp(baseSpec);
+    const ctrl = attachOneillCylinder(app, { headless: true, initialSelection: 'open' });
+    expect(ctrl.selection).toBe('open');
+    resolveStarted(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(updates).toHaveLength(0);
+
+    ctrl.select('topopolis');
+    expect(updates).toHaveLength(1);
+    const spec = (updates[0] as AppRingUpdate).spec;
+    expect(isCappedCylinder(spec)).toBe(true);
+    expect(spec.generator).toBe('topopolis-v1');
+    expect(spec.radiusM).toBe(ONEILL_CYLINDER_PRESETS.topopolis.radiusM);
+    expect(ctrl.selection).toBe('topopolis');
+    ctrl.stop();
+  });
+
   it('ignores boot activation when app.started resolves false or stops before ready', async () => {
     const { app, updates, resolveStarted } = makeMockApp(baseSpec);
     const ctrl = attachOneillCylinder(app, { search: '?cylinder=rama' });

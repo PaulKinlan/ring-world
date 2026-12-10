@@ -243,6 +243,70 @@ function makeTestState(): UiState {
 }
 
 describe('ring-picker/panel (#1908)', () => {
+  it('offers a Habitat row only when the host supplies habitats, and switches through the host', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+    const state = makeTestState();
+    const base: UiApi = {
+      presets: [{ id: 'great', name: 'Great' }],
+      initial: state,
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+    };
+    const mount = (api: UiApi) => {
+      const el = doc.createElement('section');
+      doc.body.append(el);
+      const inst = panel.mount({
+        api,
+        state,
+        el: el as unknown as HTMLElement,
+        set() {},
+        toast() {},
+      } as unknown as PanelContext);
+      return { el, inst };
+    };
+
+    const without = mount(base);
+    expect(without.el.querySelector('[data-role="habitat-row"]')).toBeNull();
+    without.inst.destroy?.();
+
+    const picked: string[] = [];
+    let current = 'island-three';
+    const withHabitats = mount({
+      ...base,
+      habitats: {
+        choices: [
+          { id: 'open', name: 'Open ring' },
+          { id: 'island-three', name: 'Island Three' },
+          { id: 'topopolis', name: 'Topopolis' },
+        ],
+        current: () => current,
+        select(id) {
+          picked.push(id);
+          current = id;
+        },
+      },
+    });
+    const row = withHabitats.el.querySelector('[data-role="habitat-row"]');
+    expect(row?.hidden).toBe(false);
+    const habitatSelect = row?.querySelector('select');
+    expect(habitatSelect?.options.map((o) => o.getAttribute('value'))).toEqual([
+      'open',
+      'island-three',
+      'topopolis',
+    ]);
+    expect(habitatSelect?.value).toBe('island-three');
+
+    if (habitatSelect) {
+      habitatSelect.value = 'topopolis';
+      habitatSelect.dispatchEvent(new FakeEvent('change'));
+    }
+    expect(picked).toEqual(['topopolis']);
+    withHabitats.inst.destroy?.();
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });

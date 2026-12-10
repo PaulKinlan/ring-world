@@ -21,6 +21,7 @@ import {
   ONEILL_HUD_PRESET_LINKS,
   type OneillHudReadout,
 } from './model.ts';
+import { registerCylinderController } from './registry.ts';
 
 export type CylinderSelection = OneillCylinderPresetId | 'open';
 
@@ -591,6 +592,10 @@ function axialCameraPose(sel: CylinderSelection): {
 }
 
 export interface AttachOneillCylinderOptions {
+  /** Skips the pill and inspector, leaving only the controller (the ring picker drives it). */
+  readonly headless?: boolean;
+  /** The selection to start in. Default: the `?cylinder=` query, else Rama. */
+  readonly initialSelection?: CylinderSelection;
   readonly document?: Document;
   readonly win?: Window;
   readonly search?: string;
@@ -602,14 +607,19 @@ export function attachOneillCylinder(
   app: App,
   opts: AttachOneillCylinderOptions = {},
 ): OneillCylinderController {
-  const doc = opts.document !== undefined ? opts.document : globalThis.document;
+  const doc = opts.headless
+    ? undefined
+    : opts.document !== undefined
+      ? opts.document
+      : globalThis.document;
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const search = opts.search ?? win?.location?.search ?? globalThis.location?.search ?? '';
   const pathname = opts.pathname ?? win?.location?.pathname ?? globalThis.location?.pathname ?? '/';
 
   let stopped = false;
   let inspectorOpen = false;
-  let selection: CylinderSelection = resolveInitialCylinderSelection(search);
+  let selection: CylinderSelection =
+    opts.initialSelection ?? resolveInitialCylinderSelection(search);
   let baseSpec: RingSpec | undefined = app?.spec;
   let lastWarpedPos: RingPos | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -1138,7 +1148,8 @@ export function attachOneillCylinder(
     applySelection(selection);
   }
 
-  return {
+  let unregister: () => void = () => {};
+  const controller: OneillCylinderController = {
     get selection() {
       return selection;
     },
@@ -1155,6 +1166,7 @@ export function attachOneillCylinder(
     stop() {
       if (stopped) return;
       stopped = true;
+      unregister();
       inspectorOpen = false;
       stopRefreshLoop();
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
@@ -1181,4 +1193,6 @@ export function attachOneillCylinder(
       warpBtns.length = 0;
     },
   };
+  unregister = registerCylinderController(app, controller);
+  return controller;
 }

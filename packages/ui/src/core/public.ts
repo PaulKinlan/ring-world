@@ -26,6 +26,8 @@ export type {
   ShareScreenshotResult,
   UiApi,
   UiCraftState,
+  UiHabitatChoice,
+  UiHabitats,
   UiHandle,
   UiPreset,
   UiQualityInfo,
