@@ -17,7 +17,7 @@ import {
 
 const STYLE_ID = 'aw-fauna-guide-style';
 
-const CSS = `
+export const FAUNA_GUIDE_CSS = `
 .aw-panel.aw-p-fauna-guide {
   padding: 0;
   background: transparent;
@@ -27,6 +27,8 @@ const CSS = `
 }
 .aw-panel.aw-p-fauna-guide[hidden],
 html.aw-clean .aw-panel.aw-p-fauna-guide,
+body.aw-clean .aw-panel.aw-p-fauna-guide,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-fauna-guide,
 .aw-ui.aw-clean .aw-panel.aw-p-fauna-guide {
   display: none;
 }
@@ -72,6 +74,25 @@ dialog.aw-fguide-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-fguide-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-fguide-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -282,29 +303,80 @@ button.aw-fguide-card:focus-visible {
   }
 }
 @media (forced-colors: active) {
-  .aw-ui button.aw-fguide-open,
-  .aw-ui button.aw-fguide-close,
-  .aw-ui button.aw-fguide-action,
-  .aw-ui button.aw-fguide-card,
-  dialog.aw-fguide-dialog {
-    border: 2px solid ButtonText;
+  dialog.aw-fguide-dialog,
+  .aw-fguide-stat,
+  .aw-fguide-stat[data-fguide-scatter="true"],
+  .aw-fguide-dossier,
+  .aw-fguide-badge,
+  .aw-fguide-badge[data-alert="true"] {
+    forced-color-adjust: auto;
+    border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
+  .aw-fguide-title,
+  .aw-fguide-sub,
+  .aw-fguide-stat-label,
+  .aw-fguide-stat-val,
+  .aw-fguide-stat[data-fguide-scatter="true"] .aw-fguide-stat-val,
+  .aw-fguide-dossier-title,
+  .aw-fguide-kv-key,
+  .aw-fguide-kv-val,
+  .aw-fguide-status {
+    color: CanvasText;
+  }
+  .aw-ui button.aw-fguide-open,
+  button.aw-fguide-open,
+  .aw-ui button.aw-fguide-open[data-fguide-alert="true"],
+  button.aw-fguide-open[data-fguide-alert="true"],
+  .aw-ui button.aw-fguide-open:hover:not(:disabled),
+  button.aw-fguide-open:hover:not(:disabled),
+  .aw-ui button.aw-fguide-close,
+  button.aw-fguide-close,
+  .aw-ui button.aw-fguide-action,
+  button.aw-fguide-action,
+  .aw-ui button.aw-fguide-card,
+  button.aw-fguide-card {
+    forced-color-adjust: auto;
+    border: 2px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-fguide-card-meta {
+    color: inherit;
+  }
   .aw-ui button.aw-fguide-card[aria-pressed="true"],
-  .aw-ui button.aw-fguide-action[aria-pressed="true"] {
+  button.aw-fguide-card[aria-pressed="true"],
+  .aw-ui button.aw-fguide-action[aria-pressed="true"],
+  button.aw-fguide-action[aria-pressed="true"] {
+    forced-color-adjust: auto;
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
+  .aw-ui button.aw-fguide-action:disabled,
+  button.aw-fguide-action:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-ui button.aw-fguide-open:focus-visible,
   .aw-ui button.aw-fguide-close:focus-visible,
   .aw-ui button.aw-fguide-action:focus-visible,
-  .aw-ui button.aw-fguide-card:focus-visible {
+  .aw-ui button.aw-fguide-card:focus-visible,
+  button.aw-fguide-open:focus-visible,
+  button.aw-fguide-close:focus-visible,
+  button.aw-fguide-action:focus-visible,
+  button.aw-fguide-card:focus-visible {
     outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
+const CSS = FAUNA_GUIDE_CSS;
 
 export interface FaunaGuidePanelOptions extends Partial<FaunaGuideDetail> {
   readonly onAction?: (detail: FaunaGuideActionDetail) => void;

@@ -25,7 +25,7 @@ type StationFilter = 'all' | 'unlocked' | 'hubs';
 
 const STYLE_ID = 'aw-transit-ride-style';
 
-const CSS = `
+export const TRANSIT_RIDE_CSS = `
 .aw-panel.aw-p-transit-ride {
   padding: 0;
   background: transparent;
@@ -35,6 +35,8 @@ const CSS = `
 }
 .aw-panel.aw-p-transit-ride[hidden],
 html.aw-clean .aw-panel.aw-p-transit-ride,
+body.aw-clean .aw-panel.aw-p-transit-ride,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-transit-ride,
 .aw-ui.aw-clean .aw-panel.aw-p-transit-ride {
   display: none;
 }
@@ -191,6 +193,25 @@ dialog.aw-transit-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.7);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-transit-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-transit-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -380,26 +401,68 @@ button.aw-transit-repair:focus-visible {
 }
 @media (forced-colors: active) {
   .aw-transit-ride-card,
+  .aw-transit-preview,
+  .aw-transit-svg,
   dialog.aw-transit-dialog {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 2px solid ButtonText;
   }
+  .aw-transit-dialog-title,
+  .aw-transit-subtitle,
+  .aw-transit-ride-phase,
+  .aw-transit-ride-route,
+  .aw-transit-ride-meta,
+  .aw-transit-preview-stats {
+    color: CanvasText;
+  }
   .aw-ui button.aw-transit-open,
+  button.aw-transit-open,
+  .aw-ui button.aw-transit-open:hover:not(:disabled),
+  button.aw-transit-open:hover:not(:disabled),
   .aw-ui button.aw-transit-abort,
+  button.aw-transit-abort,
+  .aw-ui button.aw-transit-abort:hover:not(:disabled),
+  button.aw-transit-abort:hover:not(:disabled),
   .aw-ui button.aw-transit-close,
+  button.aw-transit-close,
+  .aw-ui button.aw-transit-close:hover:not(:disabled),
+  button.aw-transit-close:hover:not(:disabled),
   .aw-ui button.aw-transit-tab,
+  button.aw-transit-tab,
+  .aw-ui button.aw-transit-tab:hover:not(:disabled),
+  button.aw-transit-tab:hover:not(:disabled),
   .aw-ui button.aw-transit-station-btn,
+  button.aw-transit-station-btn,
+  .aw-ui button.aw-transit-station-btn:hover:not(:disabled),
+  button.aw-transit-station-btn:hover:not(:disabled),
   .aw-ui button.aw-transit-board,
-  .aw-ui button.aw-transit-repair {
+  button.aw-transit-board,
+  .aw-ui button.aw-transit-board:hover:not(:disabled),
+  button.aw-transit-board:hover:not(:disabled),
+  .aw-ui button.aw-transit-repair,
+  button.aw-transit-repair,
+  .aw-ui button.aw-transit-repair:hover:not(:disabled),
+  button.aw-transit-repair:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
+    box-shadow: none;
+  }
+  .aw-transit-station-meta {
+    color: inherit;
   }
   .aw-ui button.aw-transit-tab[aria-pressed="true"],
-  .aw-ui button.aw-transit-station-btn[aria-pressed="true"] {
+  button.aw-transit-tab[aria-pressed="true"],
+  .aw-ui button.aw-transit-tab[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-transit-tab[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-transit-station-btn[aria-pressed="true"],
+  button.aw-transit-station-btn[aria-pressed="true"],
+  .aw-ui button.aw-transit-station-btn[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-transit-station-btn[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -414,6 +477,7 @@ button.aw-transit-repair:focus-visible {
     forced-color-adjust: none;
   }
   .aw-transit-gbadge,
+  .aw-transit-gbadge[data-weightless="true"],
   .aw-transit-flicker-pill {
     forced-color-adjust: auto;
     background: Canvas;
@@ -421,9 +485,14 @@ button.aw-transit-repair:focus-visible {
     border: 1px solid CanvasText;
   }
   .aw-ui button.aw-transit-board:disabled,
-  .aw-ui button.aw-transit-repair:disabled {
+  button.aw-transit-board:disabled,
+  .aw-ui button.aw-transit-repair:disabled,
+  button.aw-transit-repair:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
+    opacity: 1;
   }
   .aw-ui button.aw-transit-open:focus-visible,
   .aw-ui button.aw-transit-abort:focus-visible,
@@ -431,12 +500,20 @@ button.aw-transit-repair:focus-visible {
   .aw-ui button.aw-transit-tab:focus-visible,
   .aw-ui button.aw-transit-station-btn:focus-visible,
   .aw-ui button.aw-transit-board:focus-visible,
-  .aw-ui button.aw-transit-repair:focus-visible {
+  .aw-ui button.aw-transit-repair:focus-visible,
+  button.aw-transit-open:focus-visible,
+  button.aw-transit-abort:focus-visible,
+  button.aw-transit-close:focus-visible,
+  button.aw-transit-tab:focus-visible,
+  button.aw-transit-station-btn:focus-visible,
+  button.aw-transit-board:focus-visible,
+  button.aw-transit-repair:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
 }
 `;
+const CSS = TRANSIT_RIDE_CSS;
 
 function injectStyle(doc: Document): void {
   if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;

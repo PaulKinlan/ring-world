@@ -318,10 +318,20 @@ describe('ui/panels/transit-ride Chromium (#1322)', () => {
     handle.applySnapshot(sampleDetail({ openDialog: true }));
     expect(exits).toBe(1);
     expect(releases).toBe(1);
-    const styleText = document.getElementById('aw-transit-ride-style')?.textContent ?? '';
+    const styleEl = document.getElementById('aw-transit-ride-style') as HTMLStyleElement | null;
+    const styleText = styleEl?.textContent ?? '';
     expect(styleText).toContain('.aw-ui button.aw-transit-abort');
     expect(styleText).toContain('.aw-ui button.aw-transit-repair');
     expect(styleText).toContain('background: ButtonFace');
+    const fcRule = [...(styleEl?.sheet?.cssRules ?? [])].find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCssText = [...(fcRule?.cssRules ?? [])].map((r) => r.cssText).join('\n');
+    expect(fcCssText).toContain('button.aw-transit-open:hover:not(:disabled)');
+    expect(fcCssText).toContain('button.aw-transit-board:disabled');
+    expect(fcCssText).toContain(':focus-visible');
   });
 
   it('removes aria-modal on close, avoids focus theft when already closed, emits close-selector once on destroy(), and ignores stale clicks', () => {

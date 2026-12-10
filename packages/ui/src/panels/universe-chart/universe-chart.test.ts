@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UNIVERSE_CHART_CSS } from './panel.ts';
 import {
   formatDistanceLy,
   formatStarRangeAu,
@@ -162,5 +163,29 @@ describe('ui/panels/universe-chart pure helpers (#1393)', () => {
     expect(formatDistanceLy(undefined as unknown as number)).toBe('Local System');
     expect(formatDistanceLy(Number.NaN)).toBe('Local System');
     expect(formatDistanceLy(4.24)).toBe('4.2 ly');
+  });
+
+  it('ships complete forced-colors hover/pressed/disabled specificity, Clean View & #3053/#3088 HUD-yield CSS', () => {
+    expect(UNIVERSE_CHART_CSS).not.toContain('!important');
+    expect(UNIVERSE_CHART_CSS).toContain('body.aw-clean .aw-panel.aw-p-universe-chart');
+    expect(UNIVERSE_CHART_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-universe-chart');
+    expect(UNIVERSE_CHART_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-uchart-dialog',
+    );
+    expect(UNIVERSE_CHART_CSS).toContain(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-uchart-dialog',
+    );
+    const fcBlock = UNIVERSE_CHART_CSS.slice(
+      UNIVERSE_CHART_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-uchart-open:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-uchart-sys-btn:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-uchart-jump:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-uchart-sys-btn[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('button.aw-uchart-jump:disabled');
+    expect(fcBlock).toContain('button.aw-uchart-open:focus-visible');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

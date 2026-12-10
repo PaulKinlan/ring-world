@@ -251,10 +251,20 @@ describe('ui/panels/universe-chart Chromium (#1393)', () => {
     handle.applySnapshot(sampleChart({ openDialog: true }));
     expect(exits).toBe(1);
     expect(releases).toBe(1);
-    const styleText = document.getElementById('aw-universe-chart-style')?.textContent ?? '';
+    const styleEl = document.getElementById('aw-universe-chart-style') as HTMLStyleElement | null;
+    const styleText = styleEl?.textContent ?? '';
     expect(styleText).toContain('prefers-reduced-motion: reduce');
     expect(styleText).toContain('.aw-ui button.aw-uchart-launch');
     expect(styleText).toContain('background: ButtonFace');
+    const fcRule = [...(styleEl?.sheet?.cssRules ?? [])].find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCssText = [...(fcRule?.cssRules ?? [])].map((r) => r.cssText).join('\n');
+    expect(fcCssText).toContain('button.aw-uchart-open:hover:not(:disabled)');
+    expect(fcCssText).toContain('button.aw-uchart-jump:disabled');
+    expect(fcCssText).toContain(':focus-visible');
   });
 
   it('validates direct applySnapshot input, sets aria-modal only when modal, and tears down idempotently (batch 3 guards)', () => {

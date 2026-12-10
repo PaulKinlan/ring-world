@@ -159,6 +159,17 @@ describe('ui/panels/fauna-guide Chromium', () => {
       expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
     }
 
+    const styleEl = document.getElementById('aw-fauna-guide-style') as HTMLStyleElement | null;
+    const fcRule = [...(styleEl?.sheet?.cssRules ?? [])].find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCssText = [...(fcRule?.cssRules ?? [])].map((r) => r.cssText).join('\n');
+    expect(fcCssText).toContain('button.aw-fguide-open:hover:not(:disabled)');
+    expect(fcCssText).toContain('button.aw-fguide-action:disabled');
+    expect(fcCssText).toContain(':focus-visible');
+
     host.querySelector<HTMLButtonElement>('button[data-fguide-close]')?.click();
     expect(dialog?.open).toBe(false);
   });
