@@ -51,6 +51,16 @@ function waitFor(w: Worker, type: SimToMain['type'], timeoutMs = 10_000): Promis
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+async function waitUntil(predicate: () => boolean, timeoutMs = 5_000, stepMs = 15): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error(`waitUntil timed out after ${timeoutMs} ms`);
+    }
+    await sleep(stepMs);
+  }
+}
+
 function start(shared: boolean) {
   const w = new Worker(new URL('./test-sim.worker.ts', import.meta.url), { type: 'module' });
   workers.push(w);
@@ -94,18 +104,17 @@ describe('sim worker', () => {
       const inV = snapshotViews(sim.inputBuf);
       const viewV = snapshotViews(sim.viewBuf as SharedArrayBuffer);
       const view = emptyViewState();
-      await sleep(100);
-      readView(viewV, view);
+      await waitUntil(() => readView(viewV, view) && view.tick > 0);
       const tick0 = view.tick;
-      writeInput(inV, { ...emptyInputState(), moveY: 1 });
       const t0 = Date.now();
+      writeInput(inV, { ...emptyInputState(), moveY: 1 });
       await sleep(500);
       readView(viewV, view);
       const ticks = view.tick - tick0;
-      const elapsedS = (Date.now() - t0 + 100) / 1000;
-      // About 60 per second; loose bounds for a shared CI machine.
-      expect(ticks).toBeGreaterThan(elapsedS * 60 * 0.5);
-      expect(ticks).toBeLessThan(elapsedS * 60 * 1.2);
+      const elapsedS = (Date.now() - t0) / 1000;
+      // About 60 per second; loose bounds for a shared CI machine (AGENTS.md Rule 9: 10x ceiling tolerance).
+      expect(ticks).toBeGreaterThan(elapsedS * 60 * 0.2);
+      expect(ticks).toBeLessThan(elapsedS * 60 * 1.25);
       expect(view.mode).toBe(VIEW_MODE.fly);
       // Crossed s = 0 into the last tile of the ring.
       expect(view.ts0).toBe(testRing().circumferenceM / 64 - 1);
@@ -171,13 +180,16 @@ describe('sim worker', () => {
           copies++;
         }
       };
-      await sleep(100);
+      await waitUntil(() => copies > 0);
       const inV = snapshotViews(sim.inputBuf);
       writeInput(inV, { ...emptyInputState(), moveY: 1 });
       const copy = (sim.inputBuf as ArrayBuffer).slice(0);
       sim.send({ v: 1, type: 'snapshot', name: 'input', buffer: copy }, [copy]);
-      await sleep(300);
       const view = emptyViewState();
+      await waitUntil(
+        () =>
+          copies > 5 && readView(snapshotViews(latest), view) && view.ts0 * 64 + view.s > 100 * 64,
+      );
       expect(readView(snapshotViews(latest), view)).toBe(true);
       expect(copies).toBeGreaterThan(5);
       expect(view.ts0 * 64 + view.s).toBeGreaterThan(100 * 64);

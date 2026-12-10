@@ -4,6 +4,7 @@
 // and `ring-minimap`), collision-free `Alt+Shift+4` (`Digit4`), capture-phase `Escape`,
 // localStorage persistence, live AudioDirector & a11y-settings sync, and full idempotent `stop()`.
 import type { App } from '../app.ts';
+import { isCleanViewActive } from '../keyboard-guards.ts';
 import {
   A11Y_SETTINGS_CHANGE_EVENT_NAME,
   A11Y_SETTINGS_EVENT_NAME,
@@ -17,15 +18,18 @@ import {
   classifySoundMixerHabitatStatus,
   DEFAULT_SOUND_MIXER_STATE,
   extractDirectorTelemetry,
+  formatSoundMixerSnapshotText,
   getSoundMixerPreset,
   loadSoundMixerState,
   normalizeSoundMixerState,
+  resolveSoundMixerGeneratorSoundscape,
   SOUND_MIXER_CHANNELS,
   SOUND_MIXER_EVENT,
   SOUND_MIXER_PRESETS,
   type SoundMixerChannelId,
   type SoundMixerEngineChip,
   type SoundMixerEngineChipId,
+  type SoundMixerGeneratorSoundscape,
   type SoundMixerHabitatStatus,
   type SoundMixerPoseLike,
   type SoundMixerPresetId,
@@ -39,7 +43,7 @@ import {
 const STYLE_ID = 'aw-sound-mixer-style';
 const styleRefCounts = new WeakMap<Document, number>();
 
-const SOUND_MIXER_CSS = `
+export const SOUND_MIXER_CSS = `
 .aw-sm-root {
   position: fixed;
   bottom: 14px;
@@ -53,12 +57,26 @@ const SOUND_MIXER_CSS = `
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
 }
-body:has(.aw-toast.aw-show) .aw-sm-root {
+body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-sm-root {
+  bottom: 64px;
+}
+body:where(:has(.aw-toast.aw-show)) .aw-sm-root {
   bottom: 68px;
 }
-body:has(.aw-p-audio-captions:not([hidden]):not(:empty)) .aw-sm-root,
-body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show) .aw-sm-root {
-  bottom: 108px;
+body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show)) .aw-sm-root {
+  bottom: 112px;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-sm-root {
+  bottom: 116px;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-sm-root {
+  bottom: 152px;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-sm-root {
+  bottom: 162px;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-sm-root {
+  bottom: 198px;
 }
 .aw-sm-pill {
   pointer-events: auto;
@@ -84,6 +102,8 @@ body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show) 
   pointer-events: auto;
   width: 308px;
   max-width: calc(100vw - 28px);
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
   border: 1px solid rgba(176, 222, 255, 0.34);
   border-radius: 12px;
   background: rgba(10, 16, 26, 0.93);
@@ -150,7 +170,8 @@ body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show) 
 .aw-sm-badge[data-kind="oneill-hall"] .aw-sm-badge-title {
   color: #86efac;
 }
-.aw-sm-badge[data-kind="vacuum"] .aw-sm-badge-title {
+.aw-sm-badge[data-kind="vacuum"] .aw-sm-badge-title,
+.aw-sm-badge[data-kind="wrecked"] .aw-sm-badge-title {
   color: #fcd34d;
 }
 .aw-sm-badge-detail {
@@ -176,8 +197,44 @@ body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show) 
   font-weight: 600;
   padding: 2px 7px;
 }
-.aw-sm-atmo-pill[data-atmosphere="vacuum"] {
+.aw-sm-atmo-pill[data-atmosphere="vacuum"],
+.aw-sm-atmo-pill[data-atmosphere="wrecked"] {
   border-color: rgba(252, 211, 77, 0.68);
+  background: rgba(92, 52, 6, 0.92);
+  color: #fef3c7;
+}
+.aw-sm-soundscape {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(176, 222, 255, 0.24);
+  background: rgba(15, 23, 42, 0.84);
+}
+.aw-sm-soundscape-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2f2ff;
+}
+.aw-sm-layers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.aw-sm-layer-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(147, 197, 253, 0.42);
+  border-radius: 999px;
+  background: rgba(15, 36, 62, 0.94);
+  color: #e2f2ff;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+}
+.aw-sm-layer-chip[data-muted="true"] {
+  border-color: rgba(252, 211, 77, 0.65);
   background: rgba(92, 52, 6, 0.92);
   color: #fef3c7;
 }
@@ -306,24 +363,65 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
   }
 }
 @media (forced-colors: active) {
-  .aw-sm-pill,
   .aw-sm-panel,
-  .aw-sm-btn,
-  .aw-sm-preset-btn,
   .aw-sm-badge,
   .aw-sm-chip,
+  .aw-sm-chip[data-active="true"],
+  .aw-sm-chip[data-chip="mute"][data-active="true"],
   .aw-sm-atmo-pill,
-  .aw-sm-strip-pill {
+  .aw-sm-atmo-pill[data-atmosphere="vacuum"],
+  .aw-sm-atmo-pill[data-atmosphere="wrecked"],
+  .aw-sm-strip-pill,
+  .aw-sm-strip-pill[data-strip="land-strip"],
+  .aw-sm-strip-pill[data-strip="window-strip"],
+  .aw-sm-soundscape,
+  .aw-sm-layer-chip,
+  .aw-sm-layer-chip[data-muted="true"] {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-sm-title,
+  .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="oneill-hall"] .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="vacuum"] .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="wrecked"] .aw-sm-badge-title,
+  .aw-sm-badge-detail,
+  .aw-sm-soundscape-head,
+  .aw-sm-section-label,
+  .aw-sm-live,
+  .aw-sm-row-label,
+  .aw-sm-row-val {
+    color: CanvasText;
+  }
+  .aw-sm-pill,
+  .aw-sm-pill:hover,
+  .aw-sm-pill:focus-visible,
+  .aw-sm-btn,
+  .aw-sm-btn:hover,
+  .aw-sm-btn:focus-visible,
+  .aw-sm-preset-btn,
+  .aw-sm-preset-btn:hover,
+  .aw-sm-preset-btn:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
   .aw-sm-btn[aria-pressed="true"],
+  .aw-sm-btn[aria-pressed="true"]:hover,
   .aw-sm-btn[aria-checked="true"],
-  .aw-sm-preset-btn[aria-pressed="true"] {
+  .aw-sm-btn[aria-checked="true"]:hover,
+  .aw-sm-preset-btn[aria-pressed="true"],
+  .aw-sm-preset-btn[aria-pressed="true"]:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-sm-pill:focus-visible,
+  .aw-sm-btn:focus-visible,
+  .aw-sm-preset-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -334,6 +432,8 @@ export interface AttachSoundMixerOptions {
   readonly storage?: StorageLike | null;
   readonly resolveDirector?: () => AudioDirectorBridgeLike | null;
   readonly mountHud?: boolean;
+  /** Optional clipboard writer override for deterministic tests. */
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 export interface SoundMixerController {
@@ -341,7 +441,10 @@ export interface SoundMixerController {
   getState(): SoundMixerState;
   getEnvironment(): AcousticEnvironmentBadge;
   getHabitatStatus(): SoundMixerHabitatStatus;
+  getGeneratorSoundscape(): SoundMixerGeneratorSoundscape;
   getTelemetry(): readonly SoundMixerEngineChip[];
+  getMixSnapshotText(): string;
+  copyMixSnapshot(): Promise<boolean>;
   setChannel(id: SoundMixerChannelId, value: number): SoundMixerState;
   applyPreset(id: SoundMixerPresetId): SoundMixerState;
   setMono(mono: boolean): SoundMixerState;
@@ -448,6 +551,10 @@ export function attachSoundMixer(
   let state: SoundMixerState = loadSoundMixerState(storage);
   let habitatStatus: SoundMixerHabitatStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
   let env: AcousticEnvironmentBadge = classifyAcousticEnvironment(app.spec, lastPose);
+  let generatorSoundscape: SoundMixerGeneratorSoundscape = resolveSoundMixerGeneratorSoundscape(
+    app.spec,
+    habitatStatus,
+  );
   let lastDirectorStatus: Record<string, unknown> | null = (() => {
     try {
       const s = resolveDirector()?.getStatus?.();
@@ -458,6 +565,7 @@ export function attachSoundMixer(
   })();
   let liveAnnouncement = '';
   let releaseStyle: (() => void) | null = null;
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   let rootEl: HTMLDivElement | null = null;
   let pillBtn: HTMLButtonElement | null = null;
@@ -468,6 +576,9 @@ export function attachSoundMixer(
   let habitatStripEl: HTMLDivElement | null = null;
   let atmoPillEl: HTMLSpanElement | null = null;
   let stripPillEl: HTMLSpanElement | null = null;
+  let soundscapeHeadEl: HTMLSpanElement | null = null;
+  let soundscapeLayersEl: HTMLDivElement | null = null;
+  let copySnapshotBtn: HTMLButtonElement | null = null;
   let liveStatusEl: HTMLDivElement | null = null;
   let muteBtn: HTMLButtonElement | null = null;
   let monoBtn: HTMLButtonElement | null = null;
@@ -511,6 +622,27 @@ export function attachSoundMixer(
       stripPillEl.hidden = !showStrip;
       stripPillEl.dataset.strip = habitatStatus.stripKind;
       stripPillEl.textContent = showStrip ? habitatStatus.stripLabel : '';
+    }
+    if (soundscapeHeadEl && soundscapeLayersEl && doc && typeof doc.createElement === 'function') {
+      soundscapeHeadEl.textContent = generatorSoundscape.mutedReason
+        ? `${generatorSoundscape.profileLabel} · ${generatorSoundscape.mutedReason}`
+        : `Generator Soundscape: ${generatorSoundscape.profileLabel}`;
+      soundscapeLayersEl.textContent = '';
+      if (generatorSoundscape.layers.length === 0) {
+        const chip = doc.createElement('span');
+        chip.className = 'aw-sm-layer-chip';
+        chip.dataset.muted = 'true';
+        chip.textContent = generatorSoundscape.mutedReason ?? 'Silent';
+        soundscapeLayersEl.appendChild(chip);
+      } else {
+        for (const layer of generatorSoundscape.layers) {
+          const chip = doc.createElement('span');
+          chip.className = 'aw-sm-layer-chip';
+          chip.dataset.layer = layer;
+          chip.textContent = layer;
+          soundscapeLayersEl.appendChild(chip);
+        }
+      }
     }
     for (const chip of readTelemetry()) {
       const el = chipEls.get(chip.id);
@@ -585,6 +717,73 @@ export function attachSoundMixer(
     return commitState(applySoundMixerPreset(state, id));
   };
 
+  const getMixSnapshotText = (): string =>
+    formatSoundMixerSnapshotText({
+      state,
+      environment: env,
+      habitatStatus,
+      soundscape: generatorSoundscape,
+      telemetry: readTelemetry(),
+    });
+
+  const copyMixSnapshot = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const text = getMixSnapshotText();
+    let copied = false;
+    if (typeof opts.copyText === 'function') {
+      try {
+        await opts.copyText(text);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied && doc && typeof doc.createElement === 'function') {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      if (ta.style) {
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+      }
+      (doc.body ?? doc.documentElement)?.appendChild?.(ta);
+      try {
+        ta.select?.();
+        copied = Boolean(
+          (doc as unknown as { execCommand?: (cmd: string) => boolean }).execCommand?.('copy'),
+        );
+      } catch {
+        copied = false;
+      } finally {
+        ta.remove?.();
+      }
+    }
+    if (!stopped) {
+      liveAnnouncement = copied
+        ? 'Copied mix preset snapshot to clipboard.'
+        : 'Unable to copy mix preset snapshot to clipboard.';
+      if (liveStatusEl) liveStatusEl.textContent = liveAnnouncement;
+      if (copySnapshotBtn) {
+        copySnapshotBtn.textContent = copied ? 'Snapshot Copied' : 'Copy Failed';
+        if (copyResetTimer !== null) clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => {
+          copyResetTimer = null;
+          if (!stopped && copySnapshotBtn) {
+            copySnapshotBtn.textContent = 'Copy Mix Snapshot';
+          }
+        }, 1_800);
+      }
+    }
+    return copied;
+  };
+
   const setExpanded = (next: boolean): void => {
     if (stopped) return;
     expanded = Boolean(next);
@@ -607,7 +806,8 @@ export function attachSoundMixer(
     const keyEv = ev as KeyboardEvent;
     const isPlainCleanViewKey =
       keyEv.code === 'KeyH' && !keyEv.altKey && !keyEv.shiftKey && !keyEv.ctrlKey && !keyEv.metaKey;
-    if (keyEv.code !== 'Escape' && !isPlainCleanViewKey && !shouldToggleSoundMixer(keyEv, doc)) {
+    const isEscape = keyEv.code === 'Escape' || keyEv.key === 'Escape';
+    if (!isEscape && !isPlainCleanViewKey && !shouldToggleSoundMixer(keyEv, doc)) {
       ev.stopPropagation();
     }
   };
@@ -641,7 +841,7 @@ export function attachSoundMixer(
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => {
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
     });
     head.appendChild(title);
     head.appendChild(closeBtn);
@@ -669,6 +869,18 @@ export function attachSoundMixer(
     badgeEl.appendChild(badgeTitleEl);
     badgeEl.appendChild(badgeDetailEl);
     badgeEl.appendChild(habitatStripEl);
+
+    const soundscapeBox = doc.createElement('div');
+    soundscapeBox.className = 'aw-sm-soundscape';
+    soundscapeBox.dataset.smSoundscape = 'true';
+    soundscapeBox.setAttribute('aria-label', 'Active generator procedural audio layers');
+    soundscapeHeadEl = doc.createElement('span');
+    soundscapeHeadEl.className = 'aw-sm-soundscape-head';
+    soundscapeLayersEl = doc.createElement('div');
+    soundscapeLayersEl.className = 'aw-sm-layers';
+    soundscapeLayersEl.dataset.smLayers = 'true';
+    soundscapeBox.appendChild(soundscapeHeadEl);
+    soundscapeBox.appendChild(soundscapeLayersEl);
 
     const telemetryRow = doc.createElement('div');
     telemetryRow.className = 'aw-sm-telemetry';
@@ -765,12 +977,22 @@ export function attachSoundMixer(
       liveAnnouncement = 'Reset to Explorer Balanced preset';
       commitState({ ...DEFAULT_SOUND_MIXER_STATE }, true);
     });
+    copySnapshotBtn = doc.createElement('button');
+    copySnapshotBtn.type = 'button';
+    copySnapshotBtn.className = 'aw-sm-btn';
+    copySnapshotBtn.setAttribute('data-sm-action', 'copy-snapshot');
+    copySnapshotBtn.textContent = 'Copy Mix Snapshot';
+    copySnapshotBtn.addEventListener('click', () => {
+      void copyMixSnapshot();
+    });
     actions.appendChild(muteBtn);
     actions.appendChild(monoBtn);
     actions.appendChild(resetBtn);
+    actions.appendChild(copySnapshotBtn);
 
     panelEl.appendChild(head);
     panelEl.appendChild(badgeEl);
+    panelEl.appendChild(soundscapeBox);
     panelEl.appendChild(telemetryRow);
     panelEl.appendChild(presetsLabel);
     panelEl.appendChild(presetsGroup);
@@ -789,8 +1011,9 @@ export function attachSoundMixer(
     const keyEv = ev as KeyboardEvent;
     if (expanded && shouldCloseSoundMixerOnEscape(keyEv, doc)) {
       keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
       return;
     }
     if (!shouldToggleSoundMixer(keyEv, doc)) return;
@@ -835,14 +1058,18 @@ export function attachSoundMixer(
   const refreshHabitatStatus = (emitOnChange: boolean): void => {
     const nextStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
     const nextEnv = classifyAcousticEnvironment(app.spec, lastPose);
+    const nextSoundscape = resolveSoundMixerGeneratorSoundscape(app.spec, nextStatus);
     const changed =
       nextStatus.atmosphereMode !== habitatStatus.atmosphereMode ||
       nextStatus.stripKind !== habitatStatus.stripKind ||
       nextStatus.stripLabel !== habitatStatus.stripLabel ||
       nextEnv.kind !== env.kind ||
-      nextEnv.detail !== env.detail;
+      nextEnv.detail !== env.detail ||
+      nextSoundscape.generatorId !== generatorSoundscape.generatorId ||
+      nextSoundscape.mutedReason !== generatorSoundscape.mutedReason;
     habitatStatus = nextStatus;
     env = nextEnv;
+    generatorSoundscape = nextSoundscape;
     if (changed) {
       render();
       if (emitOnChange) {
@@ -851,6 +1078,7 @@ export function attachSoundMixer(
           state,
           environment: env,
           habitatStatus,
+          soundscape: generatorSoundscape,
         });
       }
     }
@@ -871,12 +1099,14 @@ export function attachSoundMixer(
     }
     habitatStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
     env = classifyAcousticEnvironment(app.spec, lastPose);
+    generatorSoundscape = resolveSoundMixerGeneratorSoundscape(app.spec, habitatStatus);
     render();
     dispatchDocEvent(doc, SOUND_MIXER_EVENT, {
       expanded,
       state,
       environment: env,
       habitatStatus,
+      soundscape: generatorSoundscape,
     });
   });
 
@@ -897,7 +1127,10 @@ export function attachSoundMixer(
     getState: () => state,
     getEnvironment: () => env,
     getHabitatStatus: () => habitatStatus,
+    getGeneratorSoundscape: () => generatorSoundscape,
     getTelemetry: () => readTelemetry(),
+    getMixSnapshotText,
+    copyMixSnapshot,
     setChannel(id: SoundMixerChannelId, value: number) {
       return commitState({ ...state, [id]: value });
     },
@@ -917,6 +1150,10 @@ export function attachSoundMixer(
       if (stopped) return;
       stopped = true;
       expanded = false;
+      if (copyResetTimer !== null) {
+        clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       safeCall(offView);
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
@@ -936,6 +1173,9 @@ export function attachSoundMixer(
       habitatStripEl = null;
       atmoPillEl = null;
       stripPillEl = null;
+      soundscapeHeadEl = null;
+      soundscapeLayersEl = null;
+      copySnapshotBtn = null;
       liveStatusEl = null;
       presetBtns.clear();
       chipEls.clear();

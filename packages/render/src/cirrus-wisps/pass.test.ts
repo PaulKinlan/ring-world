@@ -1,0 +1,442 @@
+// Node unit & contract tests for `?flags=cirrus-wisps`
+// (High-Altitude Cirrus Mare's-Tail Ice-Crystal Wisps).
+import { type FrameContext, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { cirrusWispsWindowMask, createCirrusWispsScratch, packCirrusWispsInto } from './model.ts';
+import {
+  CIRRUS_WISPS_PASS_ORDER,
+  CIRRUS_WISPS_SHADER_F16_WGSL,
+  CIRRUS_WISPS_SHADER_WGSL,
+  createCirrusWispsPass,
+  flag,
+} from './pass.ts';
+import { CIRRUS_WISPS_FLAG, CIRRUS_WISPS_MAX_HDR, CIRRUS_WISPS_UNIFORM_FLOATS } from './types.ts';
+
+function openRingSpec(atmosDensity = 1.0, overrides: Partial<RingSpec> = {}): RingSpec {
+  const base = debugRing();
+  return {
+    ...base,
+    seed: 20261209n,
+    atmosphere: { ...base.atmosphere, density: atmosDensity },
+    ...overrides,
+  };
+}
+
+function islandThreeRing(bands: 1 | 3 | 6, overrides: Partial<RingSpec> = {}): RingSpec {
+  const base = debugRing();
+  return {
+    ...base,
+    seed: 20261209n,
+    radiusM: 3_200,
+    circumferenceM: 20_480,
+    widthM: 32_000,
+    rimWallHeightM: 0,
+    ends: 'caps',
+    bands,
+    atmosphere: { ...base.atmosphere, density: 1.0 },
+    ...overrides,
+  };
+}
+
+function baseView(overrides: Partial<ViewState> = {}): ViewState {
+  return {
+    ts0: 0,
+    s: 20_480 / 12,
+    u: 0,
+    h: 50,
+    yaw: 0,
+    pitch: Math.PI / 6,
+    fovRad: Math.PI / 3,
+    timeS: 43_200,
+    ...overrides,
+  } as ViewState;
+}
+
+function makeFakeDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}) {
+  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const writeBuffer = vi.fn();
+  const destroyBuffer = vi.fn();
+  const createBindGroup = vi.fn(() => ({ label: 'bg' }) as unknown as GPUBindGroup);
+  const device = {
+    features: new Set(opts.hasF16 ? ['shader-f16'] : []),
+    createBindGroupLayout: vi.fn(() => ({}) as unknown as GPUBindGroupLayout),
+    createShaderModule: vi.fn(() => ({}) as unknown as GPUShaderModule),
+    createPipelineLayout: vi.fn(() => ({}) as unknown as GPUPipelineLayout),
+    createRenderPipelineAsync: vi.fn(
+      (desc: GPURenderPipelineDescriptor) =>
+        new Promise<GPURenderPipeline>((resolve) => {
+          const pipe = { label: desc.label ?? 'pipe' } as unknown as GPURenderPipeline;
+          if (opts.deferPipeline) {
+            resolvePipeline = resolve;
+          } else {
+            resolve(pipe);
+          }
+        }),
+    ),
+    createBuffer: vi.fn(() => ({ destroy: destroyBuffer }) as unknown as GPUBuffer),
+    createBindGroup,
+    queue: { writeBuffer },
+  } as unknown as GPUDevice;
+  return {
+    device,
+    writeBuffer,
+    destroyBuffer,
+    createBindGroup,
+    finishPipeline: () => resolvePipeline?.({ label: 'deferred' } as unknown as GPURenderPipeline),
+  };
+}
+
+describe('CirrusWispsPass (Node unit & contract tests)', () => {
+  it('auto-discovers behind ?flags=cirrus-wisps at unused order 390 (PASS_ORDER.clouds + 80)', () => {
+    expect(flag).toBe(CIRRUS_WISPS_FLAG);
+    expect(CIRRUS_WISPS_PASS_ORDER).toBe(PASS_ORDER.clouds + 80);
+    expect(CIRRUS_WISPS_PASS_ORDER).toBe(390);
+
+    const all = discoverPasses();
+    expect(enabledPasses(all, new Set()).some((p) => p.id === CIRRUS_WISPS_FLAG)).toBe(false);
+    const active = enabledPasses(all, new Set([CIRRUS_WISPS_FLAG]));
+    const entry = active.find((p) => p.id === CIRRUS_WISPS_FLAG);
+    expect(entry).toBeDefined();
+    const pass = entry?.module.default();
+    expect(pass?.name).toBe('cirrus-wisps');
+    expect(pass?.order).toBe(390);
+  });
+
+  it('activates on open rings & Option B cylinders (even 6 & odd 3 bands) across midday and twilight, and skips option-a, vacuum, deep-night, wrecked, zero-viewport, and disabled', () => {
+    const out = new Float32Array(CIRRUS_WISPS_UNIFORM_FLOATS);
+    const scratch = createCirrusWispsScratch();
+    const view = baseView();
+
+    // Midday open ring -> active with low twilightFactor
+    const midday = packCirrusWispsInto(
+      openRingSpec(1.0),
+      view,
+      43_200,
+      1280,
+      720,
+      false,
+      { sunElevRad: 0.6, daylight: 0.9 },
+      scratch,
+      out,
+    );
+    expect(midday.active).toBe(true);
+    expect(midday.mode).toBe('open-ring');
+    expect(midday.twilightFactor).toBe(0);
+    expect(out[21]).toBeCloseTo(CIRRUS_WISPS_MAX_HDR, 6);
+
+    // Low-sun twilight -> active with high twilightFactor
+    const twilight = packCirrusWispsInto(
+      openRingSpec(1.0),
+      view,
+      43_200,
+      1280,
+      720,
+      false,
+      { sunElevRad: -0.02, daylight: 0.2 },
+      scratch,
+      out,
+    );
+    expect(twilight).toBe(scratch.result);
+    expect(twilight.active).toBe(true);
+    expect(twilight.twilightFactor).toBeGreaterThan(0.8);
+
+    // Option B banded cylinders (even 6 & odd 3 -> normalized to 3 pairs)
+    const optB6 = packCirrusWispsInto(
+      islandThreeRing(6),
+      view,
+      43_200,
+      1280,
+      720,
+      false,
+      { sunElevRad: 0.5, daylight: 0.9 },
+      scratch,
+      out,
+    );
+    expect(optB6.active).toBe(true);
+    expect(optB6.mode).toBe('oneill-option-b');
+    expect(optB6.bandPairs).toBe(3);
+
+    const optB3 = packCirrusWispsInto(
+      islandThreeRing(3),
+      view,
+      43_200,
+      1280,
+      720,
+      false,
+      { sunElevRad: 0.5, daylight: 0.9 },
+      scratch,
+      out,
+    );
+    expect(optB3.active).toBe(true);
+    expect(optB3.bandPairs).toBe(3);
+
+    // Strict 0-draw skips: Option A, vacuum, deep-night, wrecked, zero-viewport, disabled
+    expect(
+      packCirrusWispsInto(
+        islandThreeRing(1),
+        view,
+        43_200,
+        1280,
+        720,
+        false,
+        { sunElevRad: 0.5, daylight: 0.9 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('option-a');
+    expect(
+      packCirrusWispsInto(
+        openRingSpec(0.01),
+        view,
+        43_200,
+        1280,
+        720,
+        false,
+        { sunElevRad: 0.5, daylight: 0.9 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('vacuum');
+    expect(
+      packCirrusWispsInto(
+        openRingSpec(1.0),
+        view,
+        0,
+        1280,
+        720,
+        false,
+        { sunElevRad: -0.35, daylight: 0.0 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('deep-night');
+    const wrecked = { ...openRingSpec(1.0), condition: 'wrecked' } as RingSpec;
+    expect(
+      packCirrusWispsInto(
+        wrecked,
+        view,
+        43_200,
+        1280,
+        720,
+        false,
+        { sunElevRad: 0.5, daylight: 0.9 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('wrecked');
+    expect(
+      packCirrusWispsInto(
+        openRingSpec(1.0),
+        view,
+        43_200,
+        0,
+        720,
+        false,
+        { sunElevRad: 0.5, daylight: 0.9 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('zero-viewport');
+    expect(
+      packCirrusWispsInto(
+        openRingSpec(1.0),
+        view,
+        43_200,
+        1280,
+        720,
+        false,
+        { sunElevRad: 0.5, daylight: 0.9, strength: 0 },
+        scratch,
+        out,
+      ).reason,
+    ).toBe('disabled');
+  });
+
+  it('masks Option B land strips to exact 0 and freezes uniforms byte-for-byte under reducedMotion', () => {
+    expect(cirrusWispsWindowMask(1 / 12, 3)).toBe(0);
+    expect(cirrusWispsWindowMask(5 / 12, 3)).toBe(0);
+    expect(cirrusWispsWindowMask(3 / 12, 3)).toBeGreaterThan(0.99);
+    expect(cirrusWispsWindowMask(7 / 12, 3)).toBeGreaterThan(0.99);
+
+    const ring = openRingSpec(1.0);
+    const view = baseView();
+    const scratch = createCirrusWispsScratch();
+    const out1 = new Float32Array(CIRRUS_WISPS_UNIFORM_FLOATS);
+    const out2 = new Float32Array(CIRRUS_WISPS_UNIFORM_FLOATS);
+    packCirrusWispsInto(
+      ring,
+      view,
+      43_200,
+      1280,
+      720,
+      true,
+      { sunElevRad: 0.4, daylight: 0.9, timeS: 10 },
+      scratch,
+      out1,
+    );
+    packCirrusWispsInto(
+      ring,
+      view,
+      43_200,
+      1280,
+      720,
+      true,
+      { sunElevRad: 0.4, daylight: 0.9, timeS: 810 },
+      scratch,
+      out2,
+    );
+    expect(Array.from(out1)).toEqual(Array.from(out2));
+    expect(out1[18]).toBe(0);
+  });
+
+  it('satisfies WGSL static safety invariants (f16 + f32, zero pow/derivatives, lo < hi smoothstep, elevation & Option B early-outs before depth load)', () => {
+    for (const src of [CIRRUS_WISPS_SHADER_WGSL, CIRRUS_WISPS_SHADER_F16_WGSL]) {
+      const codeOnly = src.replace(/\/\/[^\n]*/g, '');
+      expect(codeOnly).not.toMatch(/\bpow\s*\(/);
+      expect(codeOnly).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+      const elevIdx = codeOnly.indexOf('if (ray.z <= 0.02)');
+      const optBIdx = codeOnly.indexOf('cwOptionBWindowFactor');
+      const depthIdx = codeOnly.indexOf('textureLoad(depthTex');
+      expect(elevIdx).toBeGreaterThan(0);
+      expect(optBIdx).toBeGreaterThan(0);
+      expect(depthIdx).toBeGreaterThan(elevIdx);
+
+      const smoothstepMatches = codeOnly.matchAll(/smoothstep\(\s*([-0-9.]+)\s*,\s*([-0-9.]+)/g);
+      let count = 0;
+      for (const m of smoothstepMatches) {
+        count++;
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        expect(lo).toBeLessThan(hi);
+      }
+      expect(count).toBeGreaterThanOrEqual(4);
+    }
+    expect(CIRRUS_WISPS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(CIRRUS_WISPS_SHADER_WGSL).not.toContain('enable f16;');
+  });
+
+  it('coalesces into sharedColorPass with dynres viewport, skips writeBuffer when inactive, and handles stale init / destroy', async () => {
+    const { device, writeBuffer, destroyBuffer } = makeFakeDevice({ hasF16: true });
+    const pass = createCirrusWispsPass();
+    await pass.init(device);
+    expect(pass.usingF16).toBe(true);
+
+    pass.setRing(islandThreeRing(6));
+    pass.setDebugOverride({ sunElevRad: 0.5, daylight: 0.9 });
+
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const setPipeline = vi.fn();
+    const setBindGroup = vi.fn();
+    const draw = vi.fn();
+    const sharedEnc = {
+      setViewport,
+      setScissorRect,
+      setPipeline,
+      setBindGroup,
+      draw,
+    } as unknown as GPURenderPassEncoder;
+
+    const baseCtx = {
+      width: 1920,
+      height: 1080,
+      timeS: 43_200,
+      view: baseView(),
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 960, internalHeight: 540 },
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastMode).toBe('oneill-option-b');
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(draw).toHaveBeenCalledWith(3, 1);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Standalone fallback path also applies scaled dynres viewport/scissor cleanly
+    const standaloneViewport = vi.fn();
+    const standaloneScissor = vi.fn();
+    const standaloneDraw = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: undefined,
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: standaloneViewport,
+          setScissorRect: standaloneScissor,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: standaloneDraw,
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(standaloneDraw).toHaveBeenCalledWith(3, 1);
+
+    // Option A skips with 0 draws & 0 extra writeBuffers
+    pass.setRing(islandThreeRing(1));
+    pass.encode(baseCtx as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('option-a');
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    // Destroy cleans buffer and blocks further encodes
+    pass.destroy();
+    expect(destroyBuffer).toHaveBeenCalledTimes(1);
+    pass.encode(baseCtx as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    // Stale init cancellation after destroy()
+    const deferred = makeFakeDevice({ hasF16: false, deferPipeline: true });
+    const pass2 = createCirrusWispsPass();
+    const initPromise = pass2.init(deferred.device);
+    pass2.destroy();
+    deferred.finishPipeline();
+    await initPromise;
+    pass2.encode(baseCtx as unknown as FrameContext);
+    expect(pass2.lastDrawCalls).toBe(0);
+    expect(pass2.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('meets Rule-9 CPU packing budget (budget: < 0.05 ms/frame, CI cap 10x = 0.5 ms)', async () => {
+    const ring = islandThreeRing(6);
+    const view = baseView();
+    const scratch = createCirrusWispsScratch();
+    const out = new Float32Array(CIRRUS_WISPS_UNIFORM_FLOATS);
+
+    const sample = await measureBudget(() => {
+      packCirrusWispsInto(
+        ring,
+        view,
+        43_200,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0.5, daylight: 0.9 },
+        scratch,
+        out,
+      );
+    });
+
+    console.log(
+      `[cirrus-wisps] packCirrusWispsInto normalised=${(sample.normalisedMs * 1e6).toFixed(1)} ns/frame (${sample.normalisedMs.toFixed(5)} ms)`,
+    );
+    // Real budget: 0.05 ms/frame; CI threshold 10x = 0.5 ms/frame per AGENTS.md rule 9.
+    expect(sample.normalisedMs).toBeLessThan(0.5);
+  });
+});

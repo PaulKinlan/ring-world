@@ -1,4 +1,4 @@
-// High-altitude orbital cargo contrails & Kzinti glider vapor arcs (`?flags=sky-trails`, order 348).
+// High-altitude orbital cargo contrails & stratospheric glider vapor arcs (`?flags=sky-trails`, order 348).
 // Prepended with FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts. Uses deltaPosS-backed
 // coordinates + cylinderCamRelPos + reversed-Z depthTex occlusion and zero depthStencilAttachment.
 
@@ -40,7 +40,7 @@ fn stPalette(kindId: f32, axialFrac: f32) -> vec3<f32> {
     // High-altitude orbital cargo twin-contrail: crisp silver-ice head fading into slate-cyan.
     return mix(vec3<f32>(0.84, 0.94, 1.00), vec3<f32>(0.42, 0.68, 0.98), axialFrac);
   }
-  // Kzinti glider vapor arc: warm sunlit gold-amber core cooling into cyan wake.
+  // Orbital glider vapor arc: warm sunlit gold-amber core cooling into cyan wake.
   return mix(vec3<f32>(1.00, 0.86, 0.44), vec3<f32>(0.34, 0.92, 0.98), axialFrac);
 }
 
@@ -102,7 +102,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     horizPerp = vec2<f32>(-fwdDir.y * invH, fwdDir.x * invH);
   }
 
-  // Smooth lateral glider/cargo curve along the Ringworld Arch.
+  // Smooth lateral glider/cargo curve along the orbital Arch.
   let curveU = n.attrs.y * st.motion.y;
   let curveDisp = sin(vCoord * ST_PI) * curveU;
   let curveSlope = cos(vCoord * ST_PI) * (ST_PI * curveU / max(trailLen, 1.0));
@@ -184,7 +184,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let innerWake = (1.0 - absU * absU) * 0.22;
     crossProfile = twinCore * twinCore + innerWake;
   } else {
-    // Sleek Kzinti glider vapor arc with tight glowing centerline.
+    // Sleek orbital glider vapor arc with tight glowing centerline.
     let u2 = absU * absU;
     crossProfile = (1.0 - u2) * (1.0 - u2);
   }

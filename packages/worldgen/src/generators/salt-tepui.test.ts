@@ -9,7 +9,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
-import { heightAt } from '../terrain/layers.ts';
+import { heightAt, octavesForLevel } from '../terrain/layers.ts';
 import { generateTile } from '../terrain/tile.ts';
 import { cloudForestV1Generator } from './cloud-forest-v1.ts';
 import { generatorForSpec, hasWorldGenerator, listWorldGenerators } from './registry.ts';
@@ -35,7 +35,7 @@ describe('pluggable world generators: salt-flats-v1 & cloud-forest-v1 (#2219)', 
   const openBase = ringSpecFromName('uyuni-roraima', { ringClass: 'bishop' }).spec;
   const cylinderBase = ringSpecFromName('uyuni-roraima', cylinderPresets.islandThree).spec;
 
-  it('registers salt-flats-v1 & cloud-forest-v1 alongside all built-in generators (18 total) and dispatches live', () => {
+  it('registers salt-flats-v1 & cloud-forest-v1 alongside all built-in generators and dispatches live', () => {
     const ids = listWorldGenerators().map((g) => g.id);
     expect(ids.length).toBeGreaterThanOrEqual(17);
     for (const expected of [
@@ -287,5 +287,26 @@ describe('pluggable world generators: salt-flats-v1 & cloud-forest-v1 (#2219)', 
       `cloud-forest-v1 L0 tile: ${budget.normalisedMs.toFixed(2)} ms after runner factor ${budget.runnerFactor.toFixed(2)} (real budget 20 ms)`,
     );
     expect(budget.normalisedMs).toBeLessThan(200);
+  });
+
+  it('preserves distinct non-PoT coarse-LOD tiles (islandThree level 7 ts = 2 vs ts = 0) without modular aliasing', () => {
+    for (const gen of [saltFlatsV1Generator, cloudForestV1Generator]) {
+      const cylSpec = { ...cylinderBase, generator: gen.id };
+      const cylCtx = ringContext(cylSpec);
+      expect(cylCtx.tilesAround0).toBe(320);
+
+      const tile0 = gen.generateTile(cylCtx, { level: 7, ts: 0, tu: 0 });
+      const tile2 = gen.generateTile(cylCtx, { level: 7, ts: 2, tu: 0 });
+      const expectedAt2 = gen.heightAt(cylCtx, 2 * 128, 0, 0, octavesForLevel(7));
+      const tile2OriginH = tile2.heights[1 * TILE_HEIGHT_SAMPLES + 1] as number;
+      expect(tile2OriginH).toBeCloseTo(expectedAt2, 2);
+
+      let maxDiff = 0;
+      for (let i = 0; i < tile0.heights.length; i++) {
+        const d = Math.abs((tile2.heights[i] as number) - (tile0.heights[i] as number));
+        if (d > maxDiff) maxDiff = d;
+      }
+      expect(maxDiff).toBeGreaterThan(1);
+    }
   });
 });

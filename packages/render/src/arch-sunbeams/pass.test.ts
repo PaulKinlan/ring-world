@@ -117,6 +117,7 @@ describe('ArchSunbeamsPass (Node unit)', () => {
     const pass = createArchSunbeamsPass() as ArchSunbeamsPass;
     expect(ARCH_SUNBEAMS_SHADER_WGSL).toContain('cylinderCamRelPos(');
     expect(ARCH_SUNBEAMS_SHADER_WGSL).toContain('textureLoad(depthTex');
+    expect(ARCH_SUNBEAMS_SHADER_WGSL).toContain('override SB_HW_DEPTH: bool = false;');
     expect(ARCH_SUNBEAMS_SHADER_WGSL).toContain('fn fs(');
 
     pass.encode({} as never);
@@ -152,5 +153,93 @@ describe('ArchSunbeamsPass (Node unit)', () => {
     pass.encode({} as never);
     expect(pass.lastInstanceCount).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('compiles read-only-depth hardware Early-Z pipeline (SB_HW_DEPTH=1, greater-equal) and applies standalone dynres viewport', async () => {
+    const ring = debugRing();
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    const writeSizes: number[] = [];
+    const standaloneViewports: number[][] = [];
+    const standaloneScissors: number[][] = [];
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipeDescs.push(desc);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBindGroup: () => ({}) as GPUBindGroup,
+      createBuffer: () => ({ destroy: () => {} }),
+      queue: {
+        writeBuffer: (
+          _buf: GPUBuffer,
+          _off: number,
+          data: ArrayBufferLike | ArrayBufferView,
+          _srcOff?: number,
+          size?: number,
+        ) => {
+          writeSizes.push(size ?? data.byteLength);
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createArchSunbeamsPass() as ArchSunbeamsPass;
+    await pass.init(device, ring);
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.fragment?.constants?.SB_HW_DEPTH).toBe(0);
+    expect(pipeDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipeDescs[1]?.fragment?.constants?.SB_HW_DEPTH).toBe(1);
+    expect(pipeDescs[1]?.depthStencil).toMatchObject({
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+
+    pass.setShafts([
+      {
+        pos: { ts0: 0, s: 120, u: 0, h: 10 },
+        radiusM: 45,
+        lengthM: 600,
+        intensity: 1.0,
+        palette: 'amber-gold',
+      },
+    ]);
+    pass.setLighting({
+      skyLight: 0.8,
+      sunVisible: true,
+      sunDirLocal: [0.2, 0.05, 0.97],
+      penumbraFactor: 0.7,
+    });
+
+    const encoder = {
+      beginRenderPass: () => ({
+        setViewport: (...args: number[]) => standaloneViewports.push(args),
+        setScissorRect: (...args: number[]) => standaloneScissors.push(args),
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    pass.encode({
+      device,
+      encoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1920,
+      height: 1080,
+      quality: 'high',
+      timeS: 10,
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.05, fovRad: 1.1 },
+      targets: { internalWidth: 960, internalHeight: 540 },
+    } as never);
+    expect(pass.lastInstanceCount).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(writeSizes.at(-1)).toBe(32);
+    expect(standaloneViewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect(standaloneScissors).toEqual([[0, 0, 960, 540]]);
+    pass.destroy();
   });
 });

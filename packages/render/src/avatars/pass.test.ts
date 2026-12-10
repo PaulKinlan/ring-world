@@ -1,7 +1,9 @@
-import { PASS_ORDER } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { type FrameContext, PASS_ORDER } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import {
   AVATAR_INSTANCE_FLOATS,
   AVATAR_MAX_COUNT,
@@ -236,9 +238,121 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
   });
 
   it('keeps WGSL cylinder curvature, depth occlusion, and agent emblem invariants intact', () => {
+    expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('override AV_HW_DEPTH: bool = false;');
     expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('cylinderCamRelPos(');
     expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('cylinderRotateNormal(');
     expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('textureLoad(depthTex, px, 0)');
     expect(EXPLORER_AVATARS_SHADER_WGSL).toContain('outerDiamond');
+    expect(EXPLORER_AVATARS_SHADER_WGSL).not.toContain('discard;');
+    expect(EXPLORER_AVATARS_SHADER_WGSL).not.toContain('exp(');
+  });
+
+  it('specializes AV_HW_DEPTH=0/1 with greater-equal, applies 5-arg dynres viewports, and clears attachments on throw', async () => {
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const passDescs: GPURenderPassDescriptor[] = [];
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipelineDescs.push(desc);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createExplorerAvatarsPass() as ExplorerAvatarsPass;
+    await pass.init(device, ring);
+
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.vertex?.constants?.AV_HW_DEPTH).toBe(0);
+    expect(pipelineDescs[0]?.fragment?.constants?.AV_HW_DEPTH).toBe(0);
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipelineDescs[1]?.vertex?.constants?.AV_HW_DEPTH).toBe(1);
+    expect(pipelineDescs[1]?.fragment?.constants?.AV_HW_DEPTH).toBe(1);
+    expect(pipelineDescs[1]?.depthStencil).toEqual({
+      format: SCENE_DEPTH_FORMAT,
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+
+    pass.setAvatars([
+      {
+        id: 'agent:test',
+        actorKind: 'agent',
+        form: 'ship',
+        pos: { ts0: 0, s: 40, u: 0, h: 45 },
+        yawRad: 0.2,
+      },
+    ]);
+
+    const sharedSetViewport = vi.fn();
+    const sharedSetScissorRect = vi.fn();
+    const sharedSetPipeline = vi.fn();
+    const sharedCtx = {
+      device,
+      encoder: { beginRenderPass: vi.fn() },
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 2.5,
+      view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'fly' },
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        encoder: {
+          setViewport: sharedSetViewport,
+          setScissorRect: sharedSetScissorRect,
+          setPipeline: sharedSetPipeline,
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+        } as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(sharedCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedSetViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(sharedSetScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(
+      (sharedSetPipeline.mock.calls[0]?.[0] as { label?: string } | undefined)?.label,
+    ).toContain('ro-depth');
+
+    const stdSetViewport = vi.fn();
+    const stdSetScissorRect = vi.fn();
+    const stdCtx = {
+      ...sharedCtx,
+      sharedColorPass: undefined,
+      colorView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          passDescs.push(desc);
+          return {
+            setViewport: stdSetViewport,
+            setScissorRect: stdSetScissorRect,
+            setPipeline: vi.fn(),
+            setBindGroup: vi.fn(),
+            draw: vi.fn(),
+            end: () => {
+              throw new Error('end fail');
+            },
+          } as unknown as GPURenderPassEncoder;
+        },
+      },
+    } as unknown as FrameContext;
+
+    expect(() => pass.encode(stdCtx)).toThrow('end fail');
+    expect(stdSetViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(stdSetScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    const attachment = (
+      passDescs[0]?.colorAttachments as Array<GPURenderPassColorAttachment | undefined> | undefined
+    )?.[0];
+    expect(attachment?.view).toBeUndefined();
+    pass.destroy();
   });
 });

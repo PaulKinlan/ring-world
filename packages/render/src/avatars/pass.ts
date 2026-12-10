@@ -12,11 +12,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import {
   AVATAR_INSTANCE_FLOATS,
@@ -57,6 +56,15 @@ export type ExplorerAvatarsPassSkipReason =
   | 'uninitialized'
   | 'inactive'
   | 'zero-viewport';
+
+function compileAvatarPipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  return typeof device.createRenderPipelineAsync === 'function'
+    ? device.createRenderPipelineAsync(desc)
+    : Promise.resolve(device.createRenderPipeline(desc));
+}
 
 export class ExplorerAvatarsPass implements RenderPass {
   readonly name = 'explorer-avatars';
@@ -162,32 +170,50 @@ export class ExplorerAvatarsPass implements RenderPass {
       ],
     });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const targets: GPUColorTargetState[] = [
+      {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      },
+    ];
+    const depthlessDesc: GPURenderPipelineDescriptor = {
       label: 'explorer-avatars',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 0 } },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        constants: { AV_HW_DEPTH: 0 },
+        targets,
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const depthless = await compileAvatarPipeline(device, depthlessDesc);
+    if (this.#initToken !== token) return;
+
+    const roDesc: GPURenderPipelineDescriptor = {
+      ...depthlessDesc,
+      label: 'explorer-avatars (ro-depth, hw-z)',
+      vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 1 } },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: { AV_HW_DEPTH: 1 },
+        targets,
+      },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+    };
+    const readOnlyDepth = await compileAvatarPipeline(device, roDesc);
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
@@ -213,8 +239,8 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthless;
+    this.#readOnlyDepthPipeline = readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -243,7 +269,6 @@ export class ExplorerAvatarsPass implements RenderPass {
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      !ctx.colorView ||
       !ctx.encoder
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -314,7 +339,7 @@ export class ExplorerAvatarsPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instances);
@@ -328,10 +353,16 @@ export class ExplorerAvatarsPass implements RenderPass {
       return;
     }
 
+    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instances);
