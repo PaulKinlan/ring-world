@@ -561,7 +561,9 @@ export class HeightfieldPart implements ShadowPart {
   encode(ctx: FrameContext, resources: ShadowResources): void {
     const device = this.#device;
     const ring = this.#ring;
-    if (!device || !ring) return;
+    if (!device || !ring || !resources || resources.destroyed || !ctx?.encoder || !ctx.view) {
+      return;
+    }
     const circ = ring.circumferenceM;
     const radiusM = ring.radiusM;
     if (
@@ -584,7 +586,7 @@ export class HeightfieldPart implements ShadowPart {
     const source = this.#source;
 
     if (source) {
-      if (source.generation !== this.#sourceGeneration) {
+      if (source.generation !== this.#sourceGeneration || !this.#blitBind) {
         // The terrain's texture was replaced: everything copied from it is stale.
         this.#sourceGeneration = source.generation;
         this.#blitBind = device.createBindGroup({

@@ -10,7 +10,7 @@ import {
   WATER_KIND_IDS,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateSyntheticWaterTile, type SyntheticWaterScenario } from './synthetic.ts';
 import { createWaterRippleTexture, packWaterTileData } from './tiles.ts';
 import { WATER_TILES_KERNEL_WASM_B64 } from './wasm/bytes.ts';
@@ -54,10 +54,7 @@ interface CapturedMip {
 }
 
 function createMockGpuDevice(): { device: GPUDevice; mips: CapturedMip[] } {
-  const g = globalThis as { GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number } };
-  if (!g.GPUTextureUsage) {
-    g.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
-  }
+  vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
   const mips: CapturedMip[] = [];
   const fakeTexture = {
     createView: () => ({}) as GPUTextureView,
@@ -91,6 +88,7 @@ function createMockGpuDevice(): { device: GPUDevice; mips: CapturedMip[] } {
 describe('render/water/tiles WAT/WASM accelerator', () => {
   afterEach(() => {
     setWaterTilesWasmDisabled(false);
+    vi.unstubAllGlobals();
   });
 
   it('compiles synchronously <= 4,096 B with zero imports and matches .wasm on disk', () => {

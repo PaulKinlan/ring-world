@@ -533,4 +533,29 @@ describe('resilientPlaywright provider', () => {
       launchSpy.mockRestore();
     }
   });
+
+  it('binds startSharedBrowserServer() to IPv4 loopback 127.0.0.1 by default', async () => {
+    const pw = await import('playwright');
+    const closeSpy = vi.fn(async () => {});
+    const launchServerSpy = vi.spyOn(pw.chromium, 'launchServer').mockResolvedValueOnce({
+      wsEndpoint: () => 'ws://127.0.0.1:49998/mock',
+      close: closeSpy,
+    } as unknown as Awaited<ReturnType<typeof pw.chromium.launchServer>>);
+    try {
+      const { startSharedBrowserServer } = await import('./provider.ts');
+      const handle = await startSharedBrowserServer();
+      expect(launchServerSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          host: '127.0.0.1',
+          headless: true,
+        }),
+      );
+      expect(handle.wsEndpoint).toBe('ws://127.0.0.1:49998/mock');
+      await handle.close();
+      await handle.close();
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      launchServerSpy.mockRestore();
+    }
+  });
 });

@@ -100,11 +100,17 @@ export class ContactShadowsRenderPass implements RenderPass {
   encode(baseCtx: FrameContext): void {
     const resources = this.#resources;
     const contact = this.#contact;
-    if (!resources || !contact) return;
+    if (!resources || resources.destroyed || !contact || !baseCtx?.encoder) return;
 
     const ctx = baseCtx as HifiFrameContext;
     const targets = ctx.targets;
     if (!ctx.prepassRan || !targets) {
+      contact.releaseTarget();
+      resources.setContactShadow(null);
+      resources.flush();
+      return;
+    }
+    if (!ctx.frameUniforms || !ctx.depthView) {
       contact.releaseTarget();
       resources.setContactShadow(null);
       resources.flush();
