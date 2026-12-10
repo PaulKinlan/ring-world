@@ -22,19 +22,15 @@
    - `apps/web/src/app.ts`: added `AppOptions.{preset,enableSmartQualityDefault}` and `App.{qualityPreset,setQualityPreset}`, preserved `?q=medium|ultra` in `link()` without touching `instant-class-switch/transform.ts`, emitted `preset` on `RenderInit` and `setQuality`, and applied `backingCanvasSizeForPreset` in `watchSize`.
    - `apps/web/src/flags/four-tier-quality.ts`: registered opt-in `?flags=four-tier-quality` (`configure` sets `enableSmartQualityDefault = true`; `apply` dynamically imports `../four-tier-quality/boot.ts` — `0` extra bytes on bare `/`).
    - `apps/web/src/four-tier-quality/boot.ts`: subscribes to `render.tier-heavy` on `app.hub` (skipping `?scale=fixed` and `?bench=`), enforces a `3_000 ms` cooldown before stepping down `ultra -> high -> medium -> low`, emits `quality.auto-downshift`, runs optional async `probeWebGpuAdapterInfo` refinement if neither `?q=`/saved/manual selection occurred, and implements full `stop()` teardown.
-   - `README.md`: regenerated via `pnpm --filter @arcward/web flags:doc`.
+   - `apps/web/src/app.browser.test.ts`: replaced the pre-4-tier `?q=ultra` invalid-placeholder fixture with `?q=invalid` in the default/invalid-param test and added explicit browser assertions for `?q=medium`, `?q=ultra`, and `app.setQualityPreset('ultra')`.
+   - `README.md`: regenerated via `pnpm --filter @arcward/web flags:doc` (`240 flags, 31 on by default`).
 
-## Off-GPU Verification
+## Verification
 
-After merging `origin/main` (`717425863`) and swapping all mirrors to native `@arcward/core` imports (`flags:doc` refreshed `README.md` to `240 flags`):
-- `pnpm --filter @arcward/render lint` (`biome check .`): PASS (`1135` files, `0` fixes)
-- `pnpm --filter @arcward/render typecheck`: PASS (`0` errors)
-- `pnpm --filter @arcward/render` targeted Node suite (`quality-preset.test.ts`, `worker.test.ts`, `resolve/`, `clouds/`, `shadows/`, `atmosphere-hifi/`): PASS (`25 passed (25)` files, `239 passed (239)` tests in `2.20s`)
-- `pnpm --filter @arcward/web` `flags:doc`: PASS (`1` snapshot updated, `4/4` tests)
-- `pnpm --filter @arcward/web` targeted Node suite (`quality.test.ts`, `four-tier-quality.test.ts`, `bundle-diet.test.ts`, `flags-doc.test.ts`, `app.test.ts`): PASS (`5 passed (5)` files, `43 passed (43)` tests in `1.11s`)
-- `pnpm --filter @arcward/web build`: PASS (`built in 1.35s`)
-- `node --experimental-strip-types tools/check/src/cli.ts`: PASS (`17/17` repo checks)
-
-## Pending `[gpu-lock]` Check
-
-- Merge latest `origin/main` and run `pnpm install --frozen-lockfile --prefer-offline && pnpm check` under `[gpu-lock]`.
+- **`pnpm check` on `0ce89d13e` (`pnpm install --frozen-lockfile --prefer-offline`):**
+  - `pnpm check passed on 0ce89d13e in 54 s`
+  - `repo checks`: `17/17` passed in `2.1 s`
+  - `@arcward/render`: `lint` (`1136` files, `0` fixes), `typecheck`, `test:node` (`294/294` files, `2038/2038` tests), `test:browser` (`177 passed | 1 skipped (178)` files, `525 passed | 1 skipped (526)` tests [`1` pre-existing skip])
+  - `@arcward/web`: `lint` (`903` files, `0` fixes), `typecheck`, `test:node` (`251/251` files, `1455/1455` tests), `build`, `test:browser` (`chromium-isolated` `91/91` files `240/240` tests + `vitest.copy.config.ts` `22 passed | 1 skipped (23)` files `72 passed | 2 skipped (74)` tests [`skeleton-shared.browser.test.ts` pre-existing copy-fallback skip])
+- **Earlier off-GPU runs on `09d9cd3cd` (mirror-swap commit on `717425863`):** `flags:doc` (`4/4`), `@arcward/render` targeted Node (`25/25`, `239/239`), `@arcward/web` targeted Node (`5/5`, `43/43`), `vite build` (`1.35s`), `tools/check` (`17/17`).
+- Merged latest `origin/main` (`1e54630ee`, `PR #4653`) and re-ran `pnpm check` on the final commit before release.
