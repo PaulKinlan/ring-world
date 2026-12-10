@@ -150,6 +150,9 @@ describe('ChordArcPass (Node unit)', () => {
     expect(CHORD_ARC_SHADER_WGSL).toContain('cylinderRotateNormal(');
     expect(CHORD_ARC_SHADER_WGSL).toContain('override CA_HW_DEPTH: bool = false;');
     expect(CHORD_ARC_SHADER_WGSL).toContain('textureLoad(depthTex, px, 0)');
+    expect(CHORD_ARC_SHADER_WGSL).toContain(
+      'let depthDims = vec2<i32>(textureDimensions(depthTex, 0));',
+    );
     expect(CHORD_ARC_SHADER_WGSL).toContain('exp2(');
     expect(CHORD_ARC_SHADER_WGSL).not.toMatch(/\bexp\(/);
     expect(CHORD_ARC_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
@@ -266,6 +269,75 @@ describe('ChordArcPass (Node unit)', () => {
     expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
     expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
 
+    pass.destroy();
+  });
+
+  it('guards standalone pre-writeBuffer missing colorView/beginRenderPass while coalescing ro-depth without colorView', async () => {
+    let writeCount = 0;
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label }) as unknown as GPURenderPipeline,
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createChordArcPass() as ChordArcPass;
+    await pass.init(device, ring);
+    pass.setArc({
+      points: [
+        { pos: { ts0: 0, s: 100, u: 0, h: 100 }, tNorm: 0, effectiveG: 0.9 },
+        { pos: { ts0: 0, s: 6000, u: 0, h: 9000 }, tNorm: 0.5, effectiveG: 0.2 },
+      ],
+      airTopM: 8000,
+      apexAltM: 9000,
+    });
+
+    const missingColorCtx = {
+      device,
+      encoder: { beginRenderPass: () => ({}) },
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      frameUniforms: { id: 'f' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 2,
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 100, yaw: 0, pitch: 0.2, fovRad: 1.1 },
+    };
+    pass.encode(missingColorCtx as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(0);
+
+    pass.encode({ ...missingColorCtx, colorView: { id: 'c' }, encoder: {} } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(0);
+
+    const roSharedPipes: unknown[] = [];
+    pass.encode({
+      ...missingColorCtx,
+      sharedColorPass: {
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: (p: unknown) => roSharedPipes.push(p),
+          setBindGroup: () => {},
+          draw: () => {},
+        },
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(writeCount).toBe(2);
+    expect((roSharedPipes[0] as { label?: string } | undefined)?.label).toContain('ro-depth');
     pass.destroy();
   });
 });

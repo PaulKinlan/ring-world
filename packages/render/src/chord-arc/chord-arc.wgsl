@@ -82,11 +82,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
-  if (!CA_HW_DEPTH) {
-    let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-    if (depthDims.x <= 0 || depthDims.y <= 0) {
-      return out;
-    }
+  // Retain the vertex-stage depthTex dimensions check across all pipeline variants: on Apple
+  // Metal 3 this keeps coalesced readOnlyDepth vertex/fragment scheduling hazard-free.
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return out;
   }
 
   let inst = instances[iid];
