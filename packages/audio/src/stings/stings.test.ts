@@ -349,6 +349,16 @@ describe('audio/stings — procedural UI cues & ring-seeded earned stings (#1263
 
     const pNullOpts = createStingPlayer(mockCtx, null);
     expect(pNullOpts.play('ui-click', null)).toBe(true);
+
+    // Prototype-inherited options and trigger options are ignored via Object.hasOwn.
+    const inheritedCaption = vi.fn();
+    const protoOpts = Object.create({ onCaption: inheritedCaption, seed: 999 });
+    const pProto = createStingPlayer(mockCtx, protoOpts);
+    const protoTrigger = Object.create({ pan: 0.9, intensity: 0.2, seed: 123 });
+    expect(pProto.play('discovery', protoTrigger)).toBe(true);
+    expect(inheritedCaption).not.toHaveBeenCalled();
+    pProto.dispose();
+
     (mockCtx as { state: string }).state = 'closed';
     expect(pNullOpts.play('ui-click', null)).toBe(false);
     pNullOpts.dispose();

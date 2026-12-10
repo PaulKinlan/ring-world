@@ -598,6 +598,40 @@ describe('audio-fauna types, weights, DSP voice, cues, and lazy lifecycle (#1309
       expect(setTargetAtTime).toHaveBeenCalledWith(0.9, 0, 0.04);
       expect(() => capturedNode?.port.onmessage?.({ data: null } as MessageEvent)).not.toThrow();
       ctrl2.dispose();
+      expect(setTargetAtTime).toHaveBeenCalledWith(0, 0, 0.005);
+
+      // 5. Prototype-inherited options and mid-boot AudioContext closure are isolated safely.
+      let resolveCloseRace!: () => void;
+      const raceOutput = {
+        gain: { value: 1, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      const raceCtx = {
+        state: 'running',
+        sampleRate: 48_000,
+        currentTime: 0,
+        destination: {},
+        audioWorklet: {
+          addModule: vi.fn(
+            () =>
+              new Promise<void>((res) => {
+                resolveCloseRace = res;
+              }),
+          ),
+        },
+        createGain: () => raceOutput,
+      } as unknown as AudioContext;
+      const protoOpts = Object.create({ volume: 1.9 });
+      const ctrl3 = createFaunaAudioController(raceCtx, protoOpts);
+      ctrl3.unlock();
+      ctrl3.update({ birdActivity: 0.9, ecologyHealth: 0.9, airDensity: 1 }, 9000);
+      expect(raceOutput.gain.value).toBe(0.65);
+      (raceCtx as { state: string }).state = 'closed';
+      resolveCloseRace();
+      await ctrl3.ready;
+      expect(raceOutput.disconnect).toHaveBeenCalledTimes(1);
+      ctrl3.dispose();
     } finally {
       (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevAWN;
     }
