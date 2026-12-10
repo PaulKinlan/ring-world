@@ -2,6 +2,7 @@ import {
   WORLD_LAB_APPLY_EVENT,
   WORLD_LAB_EVENT,
   WORLD_LAB_READY_EVENT,
+  WORLD_LAB_SHOWCASE_CARDS,
   type WorldLabDetail,
 } from '@arcward/ui';
 import { listWorldGenerators } from '@arcward/worldgen';
@@ -64,10 +65,31 @@ describe('attachWorldLab lifecycle & navigation', () => {
     expect(published[0]?.generators?.map((g) => g.id)).toContain('fist-of-god-v1');
     expect(published[0]?.generators?.map((g) => g.id)).toContain('mesa-buttes-v1');
     expect(published[0]?.generators?.map((g) => g.id)).toContain('basalt-columns-v1');
-    expect(published[0]?.generators?.length).toBeGreaterThanOrEqual(listWorldGenerators().length);
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('salt-flats-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('cloud-forest-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('badlands-hoodoos-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('glacial-lagoons-v1');
+    expect(published[0]?.generators?.length).toBe(listWorldGenerators().length);
+    expect(published[0]?.generators?.length).toBeGreaterThanOrEqual(20);
     expect(resolveLiveWorldLabGenerators().map((g) => g.id)).toEqual(
       expect.arrayContaining(listWorldGenerators().map((g) => g.id)),
     );
+    const liveIds = new Set(listWorldGenerators().map((g) => g.id));
+    const showcaseGens = new Set(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator));
+    expect(showcaseGens.size).toBeGreaterThanOrEqual(20);
+    for (const genId of showcaseGens) {
+      expect(liveIds.has(genId)).toBe(true);
+    }
+    for (const added of [
+      'ring-v1',
+      'archipelago-v1',
+      'salt-flats-v1',
+      'cloud-forest-v1',
+      'badlands-hoodoos-v1',
+      'glacial-lagoons-v1',
+    ]) {
+      expect(showcaseGens.has(added)).toBe(true);
+    }
     expect(published[0]?.specPhysics).toEqual({
       ends: 'caps',
       radiusM: 8_000,
