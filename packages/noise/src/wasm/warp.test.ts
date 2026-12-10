@@ -18,6 +18,23 @@ import {
 const wasmDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'wasm');
 const srcDir = dirname(fileURLToPath(import.meta.url));
 
+function resolveWat2Wasm(): string | null {
+  for (const bin of [
+    '/opt/homebrew/bin/wat2wasm',
+    '/usr/local/bin/wat2wasm',
+    '/usr/bin/wat2wasm',
+    'wat2wasm',
+  ]) {
+    try {
+      execFileSync(bin, ['--version'], { stdio: 'ignore' });
+      return bin;
+    } catch {
+      // Probe next location.
+    }
+  }
+  return null;
+}
+
 const f64View = new Float64Array(1);
 const u64View = new BigUint64Array(f64View.buffer);
 
@@ -78,7 +95,9 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
     expect(mem.buffer.byteLength).toBe(5 * 65_536);
     expect(() => mem.grow(1)).toThrow();
 
-    execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    if (resolveWat2Wasm() !== null) {
+      execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+    }
   });
 
   it('matches TS warp2 bit-for-bit across scalar points, seams, extreme coords, NaN/Inf, batch, and tiles', () => {

@@ -20,13 +20,30 @@ const MAX_SYNC_WASM_BYTES = 4096;
 const MODULES = ['noise-fractal', 'noise-tile', 'noise-warp'] as const;
 const checkOnly = process.argv.includes('--check');
 
-function resolveWat2Wasm(): string {
-  return 'wat2wasm';
+function resolveWat2Wasm(): string | null {
+  for (const bin of [
+    '/opt/homebrew/bin/wat2wasm',
+    '/usr/local/bin/wat2wasm',
+    '/usr/bin/wat2wasm',
+    'wat2wasm',
+  ]) {
+    try {
+      execFileSync(bin, ['--version'], { stdio: 'ignore' });
+      return bin;
+    } catch {
+      // Probe next location.
+    }
+  }
+  return null;
 }
 
 function compileWat(name: string, outPath: string): Uint8Array {
+  const wat2wasm = resolveWat2Wasm();
+  if (wat2wasm === null) {
+    throw new Error('wat2wasm not found on PATH or standard install paths');
+  }
   const watPath = join(wasmDir, `${name}.wat`);
-  execFileSync(resolveWat2Wasm(), [watPath, '-o', outPath], { stdio: 'inherit' });
+  execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
   const bytes = new Uint8Array(readFileSync(outPath));
   if (!WebAssembly.validate(bytes)) {
     throw new Error(`${name}.wasm failed WebAssembly.validate`);
