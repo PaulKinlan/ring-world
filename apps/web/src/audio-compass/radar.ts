@@ -60,16 +60,38 @@ export function listAudioCompassGeneratorIds(): readonly string[] {
   return Object.keys(GENERATOR_SOUNDSCAPE_CLASSES);
 }
 
+/** Returns true when `id` has a curated soundscape profile (prototype-key safe). */
+export function hasCuratedAudioCompassGenerator(id: string | null | undefined): boolean {
+  return typeof id === 'string' && id.length > 0 && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, id);
+}
+
+/**
+ * Normalizes O'Neill Option B land/window pair count (`even 6 -> 3`, `odd 3 -> 3`,
+ * omitted `bands` on `ends: 'caps'` + `generator: 'oneill-banded-v1'` -> `3`; explicit
+ * `bands: 1` Option A or open `ends !== 'caps'` rings -> `0`).
+ */
+export function resolveAudioCompassOptionBBandPairs(
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const n = Math.floor(spec.bands);
+    if (n < 2) return 0;
+    return n % 2 === 0 ? Math.floor(n / 2) : n;
+  }
+  return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+}
+
 /** Resolves a concise acoustic soundscape class label for any pluggable generator ID. */
 export function resolveAudioCompassSoundscapeClass(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): string {
   const gen = typeof spec?.generator === 'string' ? spec.generator : '';
-  if (gen && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, gen)) {
+  if (hasCuratedAudioCompassGenerator(gen)) {
     return GENERATOR_SOUNDSCAPE_CLASSES[gen] as string;
   }
   if (spec?.ends === 'caps') {
-    return typeof spec.bands === 'number' && spec.bands >= 2
+    return resolveAudioCompassOptionBBandPairs(spec) > 0
       ? "O'Neill Banded Interior"
       : "O'Neill Interior FDN";
   }
@@ -94,7 +116,7 @@ export interface AudioCompassHabitatStatus {
   readonly detailLabel: string;
   /** Concise Option B acoustic zone tag (`Glass Window · Muted` on window strips, else `detailLabel`). */
   readonly zoneStatusLabel: string;
-  /** Active generator procedural soundscape class (across all 18 built-in generators). */
+  /** Active generator procedural soundscape class (across all 26+ built-in generators). */
   readonly soundscapeClass: string;
   /** Combined human-readable status text. */
   readonly summaryLabel: string;
@@ -336,11 +358,9 @@ export function resolveAudioCompassHabitatStatus(
   const soundscapeClass = resolveAudioCompassSoundscapeClass(spec);
 
   const isCaps = spec?.ends === 'caps';
+  const bandPairs = resolveAudioCompassOptionBBandPairs(spec);
   const hasBands =
-    isCaps &&
-    typeof spec?.bands === 'number' &&
-    Number.isFinite(spec.bands) &&
-    spec.bands >= 2 &&
+    bandPairs > 0 &&
     typeof spec?.circumferenceM === 'number' &&
     Number.isFinite(spec.circumferenceM) &&
     spec.circumferenceM > 0;
@@ -349,12 +369,11 @@ export function resolveAudioCompassHabitatStatus(
     const circ = spec.circumferenceM as number;
     const rawS = absS(pos);
     const wrappedS = ((rawS % circ) + circ) % circ;
-    const n = Math.floor(spec.bands as number);
-    const stripCount = n % 2 === 0 ? n : n * 2;
+    const stripCount = bandPairs * 2;
     const stripIdx = Math.floor((wrappedS / circ) * stripCount) % stripCount;
     const isWindow = stripIdx % 2 === 1;
     const stripNumber = Math.floor(stripIdx / 2) + 1;
-    const stripTotalOfKind = Math.max(1, Math.floor(stripCount / 2));
+    const stripTotalOfKind = bandPairs;
     const detailLabel = isWindow
       ? `Glass Window Strip ${stripNumber}/${stripTotalOfKind}`
       : `Land Strip ${stripNumber}/${stripTotalOfKind}`;

@@ -32,6 +32,7 @@ function contrastRatio(fg: string, bg: string): number {
 
 afterEach(() => {
   document.documentElement.classList.remove('aw-clean');
+  document.body.classList.remove('aw-clean');
   for (const el of document.querySelectorAll('[data-test-hud-sibling]')) {
     el.remove();
   }
@@ -46,7 +47,7 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
         seed: 0x4242n,
         generator: 'oneill-banded-v1',
         ends: 'caps',
-        bands: 3,
+        bands: undefined,
         circumferenceM: 20_480,
         radiusM: 3_200,
         widthM: 32_000,
@@ -86,9 +87,25 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
 
     const sharePill = document.createElement('div');
     sharePill.setAttribute('data-test-hud-sibling', 'share');
-    sharePill.textContent = 'Share | Saved';
-    sharePill.style.cssText = 'position:fixed;top:12px;right:12px;width:156px;height:36px;';
+    sharePill.setAttribute('data-panel', 'share');
+    sharePill.textContent = 'Share | Photo | Live | Saved | ? | Options';
+    sharePill.style.cssText = 'position:fixed;top:12px;right:12px;width:340px;height:36px;';
     document.body.appendChild(sharePill);
+
+    const toolsPill = document.createElement('div');
+    toolsPill.setAttribute('data-test-hud-sibling', 'tools');
+    toolsPill.setAttribute('data-panel', 'tools');
+    toolsPill.textContent = 'Tools · Dig | Draw | Build';
+    toolsPill.style.cssText = 'position:fixed;top:56px;right:12px;width:220px;height:36px;';
+    document.body.appendChild(toolsPill);
+
+    const compassPill = document.createElement('div');
+    compassPill.setAttribute('data-test-hud-sibling', 'compass');
+    compassPill.setAttribute('data-panel', 'compass');
+    compassPill.textContent = 'N 0° · Spinward';
+    compassPill.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:320px;height:36px;';
+    document.body.appendChild(compassPill);
 
     const captionsBox = document.createElement('section');
     captionsBox.className = 'aw-p-audio-captions';
@@ -130,11 +147,11 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     expect(host).not.toBeNull();
     expect(document.getElementById('aw-audio-compass-style')).not.toBeNull();
 
-    // Desktop 1440x900: sits cleanly at top: 12px; right: 184px; clear of Share, O'Neill pill, First Light, captions & toast.
+    // Desktop 1440x900: sits cleanly at top: 104px; right: 12px; below wide Share (340px) + Tools, clear of Compass, O'Neill pill, First Light, captions & toast.
     const desktopStyle = window.getComputedStyle(host as HTMLElement);
     expect(desktopStyle.position).toBe('fixed');
-    expect(desktopStyle.top).toBe('12px');
-    expect(desktopStyle.right).toBe('184px');
+    expect(desktopStyle.top).toBe('104px');
+    expect(desktopStyle.right).toBe('12px');
 
     // Alt+Shift+8 opens drawer; verify v4 Habitat/Option-B + Soundscape badge + 5 Cue Category Filter chips + Radar list.
     window.dispatchEvent(
@@ -161,12 +178,16 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     );
     expect(document.querySelectorAll('[data-ac-radar] li[data-ac-cue]').length).toBe(4);
 
-    // 1440x900 bounding-box zero-overlap check against Share, O'Neill pill, First Light, captions & toast.
+    // 1440x900 bounding-box zero-overlap check against wide Share, Tools, Compass, O'Neill pill, First Light, captions & toast.
     const drawer = document.querySelector<HTMLElement>('.aw-ac-drawer') as HTMLElement;
     const hostRect1440 = (host as HTMLElement).getBoundingClientRect();
     const drawerRect1440 = drawer.getBoundingClientRect();
     expect(rectsOverlap(hostRect1440, sharePill.getBoundingClientRect())).toBe(false);
     expect(rectsOverlap(drawerRect1440, sharePill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(hostRect1440, toolsPill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect1440, toolsPill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(hostRect1440, compassPill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect1440, compassPill.getBoundingClientRect())).toBe(false);
     expect(rectsOverlap(hostRect1440, oneillPill.getBoundingClientRect())).toBe(false);
     expect(rectsOverlap(drawerRect1440, oneillPill.getBoundingClientRect())).toBe(false);
     expect(rectsOverlap(hostRect1440, firstLight.getBoundingClientRect())).toBe(false);
@@ -193,7 +214,35 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
       ),
     ).toBe(false);
     oneillPill.hidden = true;
-    expect(window.getComputedStyle(host as HTMLElement).top).toBe('12px');
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('104px');
+
+    // Mobile 390x844 viewport: pill + open drawer stay strictly on-screen (0 px left/right/vertical overflow)
+    // and clear of wide Share, Tools, O'Neill pill & First Light!
+    await page.viewport(390, 844);
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('104px');
+    const hostRect390 = (host as HTMLElement).getBoundingClientRect();
+    const drawerRect390 = drawer.getBoundingClientRect();
+    expect(hostRect390.left).toBeGreaterThanOrEqual(0);
+    expect(hostRect390.right).toBeLessThanOrEqual(390.5);
+    expect(drawerRect390.left).toBeGreaterThanOrEqual(0);
+    expect(drawerRect390.right).toBeLessThanOrEqual(390.5);
+    expect(drawerRect390.width).toBeGreaterThan(340);
+    expect(drawerRect390.top).toBeGreaterThanOrEqual(0);
+    expect(drawerRect390.bottom).toBeLessThanOrEqual(844.5);
+    expect(rectsOverlap(hostRect390, sharePill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect390, sharePill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(hostRect390, toolsPill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect390, toolsPill.getBoundingClientRect())).toBe(false);
+
+    oneillPill.hidden = false;
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('108px');
+    expect(
+      rectsOverlap(
+        (host as HTMLElement).getBoundingClientRect(),
+        oneillPill.getBoundingClientRect(),
+      ),
+    ).toBe(false);
+    oneillPill.hidden = true;
 
     await page.viewport(1440, 900);
 
@@ -240,7 +289,21 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     expect(esc.defaultPrevented).toBe(true);
     expect(ctrl.open).toBe(false);
 
-    // Clean View hides host and suppresses Alt+Shift+8.
+    // Clean View (html.aw-clean & body.aw-clean) hides host and suppresses Alt+Shift+8.
+    document.body.classList.add('aw-clean');
+    expect(window.getComputedStyle(host as HTMLElement).display).toBe('none');
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code: 'Digit8',
+        altKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(ctrl.open).toBe(false);
+    document.body.classList.remove('aw-clean');
+
     document.documentElement.classList.add('aw-clean');
     expect(window.getComputedStyle(host as HTMLElement).display).toBe('none');
     window.dispatchEvent(
