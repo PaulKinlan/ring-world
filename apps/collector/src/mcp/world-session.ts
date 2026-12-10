@@ -37,7 +37,13 @@ import {
   WALK_SPEED_MPS,
   type World,
 } from '@arcward/sim';
-import { groundFor, heightAt, type RingContext, ringContext } from '@arcward/worldgen';
+import {
+  groundFor,
+  heightAt,
+  type RingContext,
+  registerAllWorldGenerators,
+  ringContext,
+} from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { parseRingKey, WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
 
@@ -82,6 +88,7 @@ export function resolveRingRuntime(
 ): CachedRingRuntime | null {
   const key = parseRingKey(rawKey);
   if (!key) return null;
+  registerAllWorldGenerators();
   const cacheKey = overrides
     ? `${key}|${overrides.ends ?? ''}|${overrides.bands ?? ''}|${overrides.generator ?? ''}`
     : key;

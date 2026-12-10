@@ -2,7 +2,7 @@
 // composer, 20+ dynamic generator & O'Neill Option B strip metadata, live bearing stamp, shot-card
 // export, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (v4).
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
@@ -439,7 +439,7 @@ export function formatGeneratorLabel(raw: string | undefined): string {
     if (typeof known === 'string') return known;
   }
   try {
-    const live = listWorldGenerators().find((g) => g.id.toLowerCase() === clean);
+    const live = listWorldGeneratorMeta().find((g) => g.id.toLowerCase() === clean);
     if (live?.label && live.label.trim().length > 0) return live.label.trim();
   } catch {
     // Fall through cleanly if registry lookup is unavailable.
