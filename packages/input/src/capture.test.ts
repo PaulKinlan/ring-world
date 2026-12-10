@@ -382,4 +382,115 @@ describe('startInput defensive guards', () => {
     expect(() => handle.setVirtualAction('constructor' as never, false, 30)).not.toThrow();
     handle.stop();
   });
+
+  it('ignores legacy WebKit IME keyCode 229, isolates throwing onPublish/rAF/DOM hooks, and bounds gamepad arrays', () => {
+    const env = makeStubEnv();
+    let publishCalls = 0;
+    const buf = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const views = snapshotViews(buf);
+    const snap = emptyInputState();
+
+    expect(() =>
+      startInput(null as unknown as HTMLElement, buf, { bindings: defaultBindings }),
+    ).toThrow(TypeError);
+
+    env.win.requestAnimationFrame = () => {
+      throw new Error('detached frame');
+    };
+    env.win.cancelAnimationFrame = () => {
+      throw new Error('cancel failed');
+    };
+    (env.doc as { querySelector: unknown }).querySelector = () => {
+      throw new Error('querySelector unavailable');
+    };
+    env.target.getBoundingClientRect = () => {
+      throw new Error('rect failed');
+    };
+
+    const handle = startInput(env.target as unknown as HTMLElement, buf, {
+      bindings: defaultBindings,
+      onPublish: () => {
+        publishCalls++;
+        throw new Error('detached worker port');
+      },
+      gamepad: {
+        autoPoll: true,
+        getGamepads: () =>
+          ({
+            length: 1_000_000,
+            0: {
+              connected: true,
+              mapping: 'standard',
+              buttons: { length: 1_000_000, 0: { pressed: true, value: 1 } },
+              axes: { length: 4, 0: 0.5, 1: -1, 2: 0, 3: 0 },
+            },
+          }) as unknown as ArrayLike<Gamepad | null>,
+      },
+    });
+
+    // Initial publish threw, yet handle was still returned cleanly without leaking.
+    expect(publishCalls).toBe(1);
+
+    // Non-function listeners are ignored safely.
+    const unsubLook = handle.onLookingChange(
+      null as unknown as Parameters<typeof handle.onLookingChange>[0],
+    );
+    const unsubStick = handle.onTouchStick(
+      null as unknown as Parameters<typeof handle.onTouchStick>[0],
+    );
+    expect(() => unsubLook()).not.toThrow();
+    expect(() => unsubStick()).not.toThrow();
+
+    // Legacy Safari/WebKit IME keyCode 229 must not move or call preventDefault.
+    const ime = env.win.emit('keydown', {
+      code: 'KeyW',
+      key: 'Process',
+      isComposing: false,
+      keyCode: 229,
+      timeStamp: 10,
+    });
+    expect(ime.defaultPrevented).toBe(false);
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveY).toBe(0);
+
+    // Throwing composedPath / getAttribute on event target must not crash keydown.
+    const hostileTarget = {
+      tagName: 'DIV',
+      isContentEditable: false,
+      getAttribute: () => {
+        throw new Error('hostile attr');
+      },
+    };
+    expect(() =>
+      env.win.emit('keydown', {
+        code: 'KeyW',
+        key: 'w',
+        target: hostileTarget,
+        composedPath: () => {
+          throw new Error('hostile composedPath');
+        },
+        timeStamp: 15,
+      }),
+    ).not.toThrow();
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveY).toBe(1);
+
+    // Touch pointerdown with throwing getBoundingClientRect falls back cleanly.
+    expect(() =>
+      env.target.emit('pointerdown', {
+        pointerId: 42,
+        pointerType: 'touch',
+        clientX: 10,
+        clientY: 20,
+        target: env.target,
+      }),
+    ).not.toThrow();
+
+    // Infinite-length gamepad array is bounded and polled without hanging.
+    expect(() => handle.pollGamepads(50)).not.toThrow();
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveX).toBeGreaterThan(0);
+
+    expect(() => handle.stop()).not.toThrow();
+  });
 });
