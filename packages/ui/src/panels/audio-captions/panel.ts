@@ -45,6 +45,12 @@ const CSS = `
   align-items: center;
   gap: 0.35em;
   width: min(28em, calc(100dvw - 32px));
+  box-sizing: border-box;
+}
+@media (min-width: 720px) and (max-width: 1120px) {
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
+    width: min(28em, max(188px, calc(100dvw - 676px)));
+  }
 }
 .aw-panel.aw-p-audio-captions:empty { display: none; }
 .aw-ui.aw-clean .aw-panel.aw-p-audio-captions,
@@ -54,6 +60,8 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
   list-style: none;
   margin: 0;
   padding: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -62,6 +70,11 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  text-align: center;
+  max-width: 100%;
+  box-sizing: border-box;
   gap: 0.48em;
   padding: 0.34em 0.78em;
   border-radius: var(--aw-radius, 0.8em);
@@ -87,6 +100,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
 }
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-label {
   color: var(--aw-text, #f3f6fb);
+  overflow-wrap: anywhere;
 }
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-controls {
   display: inline-flex;
@@ -133,6 +147,15 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
   width: fit-content;
   max-width: calc(100dvw / 3 - 16px);
   box-sizing: border-box;
+}
+.aw-ui.aw-phone .aw-phone-top > .aw-panel.aw-p-audio-captions,
+.aw-ui.aw-phone .aw-phone-bottom > .aw-panel.aw-p-audio-captions {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  width: 100%;
+  max-width: 100%;
 }
 .aw-ui.aw-phone .aw-panel.aw-p-audio-captions .aw-cap-list {
   max-width: 100%;

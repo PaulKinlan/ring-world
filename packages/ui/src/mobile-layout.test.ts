@@ -90,6 +90,7 @@ describe('mobile-layout geometry & viewport guards', () => {
   it('classifies M2-M6 and unknown panels into the phone sheet while keeping HUD/touch controls in place', () => {
     expect(classifyPhonePanel('survey-readout')).toBe('top-centre');
     expect(classifyPhonePanel('controls-hint')).toBe('bottom-centre');
+    expect(classifyPhonePanel('audio-captions')).toBe('bottom-centre');
     for (const id of PHONE_STAY_PANEL_IDS) {
       expect(classifyPhonePanel(id), id).toBe('stay');
     }

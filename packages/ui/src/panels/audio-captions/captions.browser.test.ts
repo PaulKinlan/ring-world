@@ -1,7 +1,7 @@
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
-import { inThumbZone } from '../../mobile-layout.ts';
+import { inThumbZone, overlaps } from '../../mobile-layout.ts';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 import {
@@ -351,6 +351,40 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
         }
         ui.destroy();
       }
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
+
+  it('stays inside the desktop bottom-center corridor at 960x768 clear of mode and telemetry-notice', async () => {
+    try {
+      await page.viewport(960, 768);
+      const { panel, ui } = mountFake({
+        storage: memoryStorage(),
+        telemetry: true,
+        gpc: false,
+        initial: fakeState({
+          address: { ring: 'amber-hollow', overrides: {}, flags: ['audio-soundscape'] },
+        }),
+      });
+      document.dispatchEvent(
+        new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+          detail: {
+            kind: 'rim-shear',
+            label: 'Shadow-edge stillness (ahead or ambient)',
+            direction: 'ahead',
+            tsMs: 12_000,
+          },
+        }),
+      );
+      ui.flush();
+      const capRect = panel('audio-captions').getBoundingClientRect();
+      const modeRect = panel('mode').getBoundingClientRect();
+      const privacyRect = panel('telemetry-notice').getBoundingClientRect();
+      expect(capRect.width).toBeGreaterThan(100);
+      expect(overlaps(capRect, modeRect), '960x768 captions vs mode').toBe(false);
+      expect(overlaps(capRect, privacyRect), '960x768 captions vs privacy').toBe(false);
+      ui.destroy();
     } finally {
       await page.viewport(1280, 720);
     }

@@ -110,7 +110,7 @@ export const TOP_CENTRE_PANEL_IDS: readonly string[] = ['survey-readout'];
  * Panels that move to the bottom centre, between the thumbs, on a landscape phone. In
  * portrait the touch pad is wider than the right third, so they join the top centre flow.
  */
-export const BOTTOM_CENTRE_PANEL_IDS: readonly string[] = ['controls-hint'];
+export const BOTTOM_CENTRE_PANEL_IDS: readonly string[] = ['controls-hint', 'audio-captions'];
 
 /**
  * Panels that stay in place on a phone (the Menu trigger itself, thumb touch controls, and
@@ -125,7 +125,6 @@ export const PHONE_STAY_PANEL_IDS: ReadonlySet<string> = new Set([
   'waypoints',
   'survey-callouts',
   'discovery-toast',
-  'audio-captions',
 ]);
 
 const TOP_CENTRE_SET: ReadonlySet<string> = new Set(TOP_CENTRE_PANEL_IDS);
@@ -240,6 +239,8 @@ export const PHONE_CSS = `
   overflow: auto;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  gap: 6px;
   pointer-events: none;
 }
 .aw-ui.aw-phone .aw-phone-bottom > .aw-panel { max-width: 100%; }

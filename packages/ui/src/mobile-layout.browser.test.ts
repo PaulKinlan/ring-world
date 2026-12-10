@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { inThumbZone, MENU_PANEL_IDS, overlaps, thumbZones } from './mobile-layout.ts';
 import { mountUi } from './mount.ts';
+import { AUDIO_SOUNDSCAPE_CUE_EVENT } from './panels/audio-captions/captions.ts';
 import { defaultCraftTelemetry } from './panels/craft/format.ts';
 import { type FakeApi, fakeApi } from './testing.ts';
 import type { UiApi, UiHandle, UiVirtualAction } from './types.ts';
@@ -172,6 +173,46 @@ describe('mobile layout: thumb zones', () => {
     expect(toast?.classList.contains('aw-show')).toBe(true);
     await new Promise((r) => setTimeout(r, 300));
     expect(inThumbZone(toast?.getBoundingClientRect() as DOMRect, 740, 360)).toBe(false);
+  });
+  it('stacks audio-captions clear of controls-hint and touch-controls in both phone portrait and landscape', async () => {
+    for (const [w, hgt] of [
+      [390, 844],
+      [844, 390],
+    ] as const) {
+      await page.viewport(w, hgt);
+      const m = mountPhone({
+        initial: {
+          ...fakeApi().initial,
+          address: { ring: 'amber-hollow', overrides: {}, flags: ['audio-soundscape'] },
+        },
+      });
+      document.dispatchEvent(
+        new CustomEvent(AUDIO_SOUNDSCAPE_CUE_EVENT, {
+          detail: {
+            kind: 'rim-shear',
+            label: 'Living canopy & chorus (ahead or ambient)',
+            direction: 'ahead',
+            tsMs: 12_000,
+          },
+        }),
+      );
+      m.ui.flush();
+      const captions = m.root.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+      const hint = m.root.querySelector<HTMLElement>('[data-panel="controls-hint"]');
+      const touch = m.root.querySelector<HTMLElement>('[data-panel="touch-controls"]');
+      expect(captions).not.toBeNull();
+      expect(hint).not.toBeNull();
+      expect(touch).not.toBeNull();
+      const capRect = (captions as HTMLElement).getBoundingClientRect();
+      const hintRect = (hint as HTMLElement).getBoundingClientRect();
+      const touchRect = (touch as HTMLElement).getBoundingClientRect();
+      expect(capRect.width).toBeGreaterThan(40);
+      expect(capRect.height).toBeGreaterThan(24);
+      expect(inThumbZone(capRect, w, hgt), `${w}x${hgt} captions thumb zone`).toBe(false);
+      expect(overlaps(capRect, hintRect), `${w}x${hgt} captions vs controls-hint`).toBe(false);
+      expect(overlaps(capRect, touchRect), `${w}x${hgt} captions vs touch-controls`).toBe(false);
+      expect(offenders(m.root)).toEqual([]);
+    }
   });
 });
 
