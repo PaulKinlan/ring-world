@@ -1,6 +1,6 @@
 import type { RenderPass, RingKey, RingSpec } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import explorerAvatarsFlag, { EXPLORER_AVATARS_FLAG } from '../flags/explorer-avatars.ts';
 import { allFlags } from '../skeleton/flags.ts';
@@ -29,7 +29,7 @@ describe('explorer-avatars flag, render bridge, and interpolation controller', (
     expect(attachers).toContain(attachExplorerAvatarsRenderBridge);
   });
 
-  it('sanitizes payloads, rejects prototype-polluting ids, gates by ringKey, and isolates throwing passes', () => {
+  it('sanitizes payloads, rejects prototype-polluting ids, gates by ringKey, and isolates throwing passes', async () => {
     expect(sanitizeAvatarBridgeItem(null)).toBeNull();
     expect(
       sanitizeAvatarBridgeItem({
@@ -103,26 +103,29 @@ describe('explorer-avatars flag, render bridge, and interpolation controller', (
     hooks.onPasses?.([throwingTaker as RenderPass, taker as RenderPass], specA);
 
     const sender = createExplorerAvatarsSender(channel.port1);
-
-    return new Promise<void>((resolve, reject) => {
+    let delivered = 0;
+    const onMessage = (): void => {
+      delivered++;
+    };
+    channel.port2.addEventListener('message', onMessage);
+    try {
       sender.send(keyB, clean);
       sender.send(keyA, clean, { active: true, hideAgents: false });
       sender.setHideAgents(true);
       sender.clear(keyA);
 
-      setTimeout(() => {
-        try {
-          expect(received.some((r) => r.length === 2)).toBe(true);
-          expect(received[received.length - 1]).toEqual([]);
-          expect(hideFlags).toContain(true);
-          sender.close();
-          channel.port2.close();
-          resolve();
-        } catch (err) {
-          reject(err);
-        }
-      }, 40);
-    });
+      await vi.waitFor(() => expect(delivered).toBeGreaterThanOrEqual(4), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(received.some((r) => r.length === 2)).toBe(true);
+      expect(received[received.length - 1]).toEqual([]);
+      expect(hideFlags).toContain(true);
+    } finally {
+      channel.port2.removeEventListener('message', onMessage);
+      sender.close();
+      channel.port2.close();
+    }
   });
 
   it('interpolates remote presence events, enforces hideAgents human sovereignty, and cleans up on stop()', () => {
