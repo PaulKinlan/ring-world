@@ -618,7 +618,8 @@ describe('defaults', () => {
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-terrain');
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-hifi');
     expect(SKELETON_DEFAULT_FLAGS).toContain('ui-onboarding-and-privacy');
-  });
+    // About 20 s alone on a software GPU; the full web run shares the machine, so allow 90 s.
+  }, 90_000);
 
   it('leaves out its hint and status line with hud: false (bench screenshots, #275)', async () => {
     const canvas = document.createElement('canvas');
