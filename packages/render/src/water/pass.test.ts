@@ -2083,4 +2083,120 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       vi.unstubAllGlobals();
     }
   });
+
+  it('skips parameter uploads and underwater passes when standalone beginRenderPass and sharedColorPass.encoder are unavailable, and falls back when sharedColorPass lacks encoder', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    try {
+      const writeBuffer = vi.fn();
+      const createBindGroup = vi.fn(() => ({}) as GPUBindGroup);
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+        createBindGroup,
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer, writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ cacheCapacity: 4 });
+      await pass.init(device, ring);
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'w:guard', { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+      );
+      pass.setUnderwaterDepth(3.5);
+      writeBuffer.mockClear();
+      createBindGroup.mockClear();
+
+      // Missing beginRenderPass + missing sharedColorPass.encoder skips cleanly before queue.writeBuffer.
+      pass.encode({
+        encoder: {} as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        timeS: 5,
+        quality: 'high',
+        ring,
+        origin: { absS: 0, u: 0 },
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: -0.1, fovRad: 1.0 },
+        sharedColorPass: {
+          encoder: undefined as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      } as unknown as WaterFrameContext);
+      expect(writeBuffer).not.toHaveBeenCalled();
+
+      // Missing colorView with no sharedColorPass also skips cleanly before queue.writeBuffer.
+      const standaloneDraws: number[] = [];
+      const beginRenderPass = vi.fn(() => ({
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn((_ic: number, inst: number) => standaloneDraws.push(inst)),
+        draw: vi.fn(() => standaloneDraws.push(1)),
+        end: vi.fn(),
+      }));
+      pass.encode({
+        encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        timeS: 5,
+        quality: 'high',
+        ring,
+        origin: { absS: 0, u: 0 },
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: -0.1, fovRad: 1.0 },
+      } as unknown as WaterFrameContext);
+      expect(writeBuffer).not.toHaveBeenCalled();
+      expect(beginRenderPass).not.toHaveBeenCalled();
+
+      // When sharedColorPass lacks .encoder but standalone colorView + beginRenderPass exist, falls back cleanly.
+      pass.encode({
+        encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        timeS: 5,
+        quality: 'high',
+        ring,
+        origin: { absS: 0, u: 0 },
+        view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: -0.1, fovRad: 1.0 },
+        sharedColorPass: {
+          encoder: undefined as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      } as unknown as WaterFrameContext);
+      expect(beginRenderPass).toHaveBeenCalledTimes(2); // 1 lit water pass + 1 underwater overlay pass
+      expect(standaloneDraws).toEqual([1, 1]);
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

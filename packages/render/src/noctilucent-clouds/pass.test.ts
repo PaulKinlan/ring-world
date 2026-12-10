@@ -365,4 +365,82 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
   });
+
+  it('skips GPU uniform writes and bind-group creation when standalone or coalesced encoders are unavailable', async () => {
+    const ring = debugRing();
+    const { device } = makeMockDevice(true);
+    const writeSpy = vi.spyOn(device.queue, 'writeBuffer');
+    const bgSpy = vi.spyOn(device, 'createBindGroup');
+    const pass = createNoctilucentCloudsPass();
+    pass.setDebugOverride({ sunDir: [Math.cos(-0.175), 0, Math.sin(-0.175)] });
+    await pass.init(device, ring);
+    writeSpy.mockClear();
+    bgSpy.mockClear();
+
+    const depthView = { label: 'depth' } as unknown as GPUTextureView;
+    const colorView = { label: 'color' } as unknown as GPUTextureView;
+
+    // Standalone encode without encoder.beginRenderPass skips before uploading uniforms or allocating bind groups.
+    pass.encode({
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView,
+      depthView,
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      ring,
+      view: baseView(),
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(bgSpy).not.toHaveBeenCalled();
+
+    // Shared color pass missing .encoder + missing standalone beginRenderPass also skips cleanly.
+    pass.encode({
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView,
+      depthView,
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      ring,
+      view: baseView(),
+      sharedColorPass: {
+        encoder: undefined as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(bgSpy).not.toHaveBeenCalled();
+
+    // When sharedColorPass lacks .encoder but standalone beginRenderPass exists, standalone draw succeeds.
+    const fallbackEnc = makeMockPassEncoder();
+    const cmdEnc = { beginRenderPass: vi.fn(() => fallbackEnc) };
+    pass.encode({
+      encoder: cmdEnc as unknown as GPUCommandEncoder,
+      colorView,
+      depthView,
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      ring,
+      view: baseView(),
+      sharedColorPass: {
+        encoder: undefined as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(cmdEnc.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+    expect(bgSpy).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+  });
 });

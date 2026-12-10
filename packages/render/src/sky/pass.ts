@@ -317,7 +317,7 @@ export class SkyPass implements RenderPass {
     hasAtmos: boolean,
     hasPlates: boolean,
     isCapped: boolean,
-  ): GPURenderPipeline {
+  ): GPURenderPipeline | null {
     const effPlates = kind === 0 ? hasPlates : false;
     if (
       camInside &&
@@ -327,13 +327,13 @@ export class SkyPass implements RenderPass {
       (kind !== 0 || effPlates === this.#initHasPlates)
     ) {
       let pipeline = this.#pipelines[kind];
-      if (!pipeline) {
+      if (!pipeline && typeof device.createRenderPipeline === 'function') {
         pipeline = device.createRenderPipeline(
           this.#pipelineDesc(kind, true, hasWall, hasAtmos, effPlates, isCapped),
         );
         this.#pipelines[kind] = pipeline;
       }
-      return pipeline;
+      return pipeline ?? this.#pipelines[0] ?? null;
     }
     const key =
       (kind & 3) |
@@ -343,13 +343,13 @@ export class SkyPass implements RenderPass {
       ((effPlates ? 1 : 0) << 5) |
       ((isCapped ? 1 : 0) << 6);
     let pipeline = this.#specPipes.get(key);
-    if (!pipeline) {
+    if (!pipeline && typeof device.createRenderPipeline === 'function') {
       pipeline = device.createRenderPipeline(
         this.#pipelineDesc(kind, camInside, hasWall, hasAtmos, effPlates, isCapped),
       );
       this.#specPipes.set(key, pipeline);
     }
-    return pipeline;
+    return pipeline ?? this.#pipelines[kind] ?? this.#pipelines[0] ?? null;
   }
 
   async #prewarmSecondary(device: GPUDevice, kind: SkyLightKindIndex, gen: number): Promise<void> {
@@ -594,6 +594,15 @@ export class SkyPass implements RenderPass {
     const sampler = this.#sampler;
     const albedoView = this.#albedoView;
     const heightsView = this.#heightsView;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && shared.hasDepth);
+    const canStandalone = Boolean(
+      ctx.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       !device ||
       !this.#shaderModule ||
@@ -602,7 +611,9 @@ export class SkyPass implements RenderPass {
       !paramsBuffer ||
       !sampler ||
       !albedoView ||
-      !heightsView
+      !heightsView ||
+      !ctx.frameUniforms ||
+      (!canCoalesce && !canStandalone)
     ) {
       return;
     }
@@ -862,7 +873,6 @@ export class SkyPass implements RenderPass {
     const camInside =
       cCyl > 0 && Math.abs(u0Norm) <= 1 && (!hasAtmos || (eh >= 0 && eh < airOverR));
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const effW =
@@ -909,9 +919,9 @@ export class SkyPass implements RenderPass {
       hasPlates,
       isCapped,
     );
+    if (!pipeline) return;
     // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
-    const shared = hifiCtx.sharedColorPass;
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);

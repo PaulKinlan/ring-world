@@ -696,7 +696,14 @@ export class AtmospherePass implements RenderPass {
       !bView ||
       !blendPipeline ||
       !blendBindGroup ||
-      !blendParamsBuffer
+      !blendParamsBuffer ||
+      !ctx?.frameUniforms ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.encoder ||
+      typeof ctx.encoder.beginRenderPass !== 'function' ||
+      !ctx.ring ||
+      !ctx.view
     ) {
       return;
     }

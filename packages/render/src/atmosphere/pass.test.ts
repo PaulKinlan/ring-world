@@ -425,4 +425,79 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
 
     pass.destroy();
   });
+
+  it('skips LUT rebuilds, uniform writes, and bind-group allocations when required frame handles are missing', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { RENDER_ATTACHMENT: 16, TEXTURE_BINDING: 4 });
+
+    const baseRing = ringSpecFromSeed(3n, 'atmos-guard-missing', presets.orbital).spec;
+    const vacuumRing: RingSpec = {
+      ...baseRing,
+      atmosphere: { ...baseRing.atmosphere, density: 0, haze: 0 },
+    };
+    const writeBuffer = vi.fn();
+    const createBindGroup = vi.fn(() => ({}));
+    const beginRenderPass = vi.fn(() => ({
+      setViewport() {},
+      setScissorRect() {},
+      setPipeline() {},
+      setBindGroup() {},
+      draw() {},
+      end() {},
+    }));
+    const encoder = { beginRenderPass, finish: () => ({}) } as unknown as GPUCommandEncoder;
+    const device = {
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBindGroup,
+      createSampler: () => ({}),
+      createCommandEncoder: () => encoder,
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ destroy() {}, createView: () => ({}) }),
+      queue: { writeBuffer, submit() {} },
+    } as unknown as GPUDevice;
+
+    const pass = new AtmospherePass();
+    await pass.init(device, vacuumRing);
+    writeBuffer.mockClear();
+    createBindGroup.mockClear();
+    beginRenderPass.mockClear();
+
+    const baseCtx: FrameContext = {
+      device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring: baseRing,
+      view: { ...emptyViewState(), h: 100 },
+      origin: { absS: 0, u: 0, h: 100 },
+      timeS: 0,
+    };
+
+    pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+
+    expect(pass.stats.lutRebuilds).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(createBindGroup).not.toHaveBeenCalled();
+    expect(beginRenderPass).not.toHaveBeenCalled();
+
+    // Valid context after guarded skips succeeds cleanly.
+    pass.encode(baseCtx);
+    expect(pass.stats.lutRebuilds).toBe(1);
+    expect(writeBuffer.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(createBindGroup).toHaveBeenCalledTimes(1);
+    expect(beginRenderPass.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    pass.destroy();
+  });
 });

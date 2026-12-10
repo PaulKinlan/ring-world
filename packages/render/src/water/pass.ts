@@ -1156,20 +1156,27 @@ export class WaterPass implements RenderPass {
       return;
     }
 
+    const sharedObj = ctx.sharedColorPass;
+    const canDrawStandalone = Boolean(
+      ctx.colorView && ctx.encoder && typeof ctx.encoder.beginRenderPass === 'function',
+    );
     const seq = ctx.frameSeq;
     const reused =
       (seq !== undefined && this.#preparedFrameSeq === seq) ||
       (seq === undefined && this.#preparedFrameSeq === -2);
     this.#preparedFrameSeq = -1;
 
+    if (!reused && !sharedObj?.encoder && !canDrawStandalone) {
+      return;
+    }
+
     const drawCount = reused ? this.#preparedDrawCount : this.#prepareFrame(device, ctx);
     // Refresh live sceneCopy / ReflectionsPass views after prepass (order 150 -> 270/275 -> 280).
     if (reused && drawCount > 0 && this.#cache) {
       this.#refreshBindings(device, ctx, this.#cache, true);
     }
-    const sharedObj = ctx.sharedColorPass;
     this.#lastDrawn = drawCount;
-    if (drawCount > 0 && this.#bindGroup) {
+    if (drawCount > 0 && this.#bindGroup && (sharedObj?.encoder || canDrawStandalone)) {
       this.#ensureDepthBindGroup(device, ctx.depthView);
       if (this.#depthBindGroup) {
         const p = this.#paramsData;
@@ -1213,7 +1220,7 @@ export class WaterPass implements RenderPass {
             ) ?? this.#readOnlyDepthPipeline)
           : this.#readOnlyDepthPipeline;
         const sharedLitPipe = resolveSharedColorPipeline(sharedObj, litDepthless, litReadOnlyDepth);
-        if (sharedObj && sharedLitPipe) {
+        if (sharedObj?.encoder && sharedLitPipe) {
           applySharedColorViewport(
             sharedObj.encoder,
             ctx.targets?.internalWidth,
@@ -1222,7 +1229,7 @@ export class WaterPass implements RenderPass {
             ctx.height,
           );
           this.#drawBatches(sharedObj.encoder, sharedLitPipe, this.#depthBindGroup);
-        } else if (ctx.colorView && ctx.encoder) {
+        } else if (canDrawStandalone) {
           const standaloneHwDepth = Boolean(ctx.depthView && litReadOnlyDepth);
           let pass: GPURenderPassEncoder | null = null;
           try {
@@ -1283,76 +1290,79 @@ export class WaterPass implements RenderPass {
     const subDepth = Number.isFinite(rawSubDepth) ? Math.max(0, rawSubDepth) : 0;
     this.#lastUnderwaterDepthM = subDepth;
     if (subDepth > 0 && this.#underwaterPipeline && this.#underwaterBuffer) {
-      this.#ensureUnderwaterBindGroup(device, ctx.depthView);
-      if (this.#uwBindGroup) {
-        const uw = this.#uwData;
-        uw[0] = Number.isFinite(this.#look.absorptionPerM[0])
-          ? Math.max(0, this.#look.absorptionPerM[0])
-          : 0;
-        uw[1] = Number.isFinite(this.#look.absorptionPerM[1])
-          ? Math.max(0, this.#look.absorptionPerM[1])
-          : 0;
-        uw[2] = Number.isFinite(this.#look.absorptionPerM[2])
-          ? Math.max(0, this.#look.absorptionPerM[2])
-          : 0;
-        uw[3] = subDepth;
-        uw[4] = Number.isFinite(this.#look.scatterRGB[0])
-          ? Math.max(0, this.#look.scatterRGB[0]) * 2.4
-          : 0;
-        uw[5] = Number.isFinite(this.#look.scatterRGB[1])
-          ? Math.max(0, this.#look.scatterRGB[1]) * 2.4
-          : 0;
-        uw[6] = Number.isFinite(this.#look.scatterRGB[2])
-          ? Math.max(0, this.#look.scatterRGB[2]) * 2.4
-          : 0;
-        uw[7] = NEAR_M;
-        uw[8] = Number.isFinite(this.#look.emissiveRGB[0])
-          ? Math.max(0, this.#look.emissiveRGB[0])
-          : 0;
-        uw[9] = Number.isFinite(this.#look.emissiveRGB[1])
-          ? Math.max(0, this.#look.emissiveRGB[1])
-          : 0;
-        uw[10] = Number.isFinite(this.#look.emissiveRGB[2])
-          ? Math.max(0, this.#look.emissiveRGB[2])
-          : 0;
-        uw[11] = 1.0;
-        device.queue.writeBuffer(this.#underwaterBuffer, 0, uw);
-        const sharedUwPipe = resolveSharedColorPipeline(
-          sharedObj,
-          this.#underwaterPipeline,
-          this.#underwaterReadOnlyDepthPipeline,
-        );
-        if (sharedObj && sharedUwPipe) {
-          applySharedColorViewport(
-            sharedObj.encoder,
-            ctx.targets?.internalWidth,
-            ctx.targets?.internalHeight,
-            ctx.width,
-            ctx.height,
-          );
-          sharedObj.encoder.setPipeline(sharedUwPipe);
-          sharedObj.encoder.setBindGroup(0, this.#uwBindGroup);
-          sharedObj.encoder.draw(3);
-        } else if (ctx.colorView && ctx.encoder) {
-          let uwPass: GPURenderPassEncoder | null = null;
-          try {
-            this.#uwColorAttachment.view = ctx.colorView;
-            uwPass = ctx.encoder.beginRenderPass(this.#uwPassDesc);
+      const sharedUwPipe = resolveSharedColorPipeline(
+        sharedObj,
+        this.#underwaterPipeline,
+        this.#underwaterReadOnlyDepthPipeline,
+      );
+      const canCoalesceUw = Boolean(sharedObj?.encoder && sharedUwPipe);
+      if (canCoalesceUw || canDrawStandalone) {
+        this.#ensureUnderwaterBindGroup(device, ctx.depthView);
+        if (this.#uwBindGroup) {
+          const uw = this.#uwData;
+          uw[0] = Number.isFinite(this.#look.absorptionPerM[0])
+            ? Math.max(0, this.#look.absorptionPerM[0])
+            : 0;
+          uw[1] = Number.isFinite(this.#look.absorptionPerM[1])
+            ? Math.max(0, this.#look.absorptionPerM[1])
+            : 0;
+          uw[2] = Number.isFinite(this.#look.absorptionPerM[2])
+            ? Math.max(0, this.#look.absorptionPerM[2])
+            : 0;
+          uw[3] = subDepth;
+          uw[4] = Number.isFinite(this.#look.scatterRGB[0])
+            ? Math.max(0, this.#look.scatterRGB[0]) * 2.4
+            : 0;
+          uw[5] = Number.isFinite(this.#look.scatterRGB[1])
+            ? Math.max(0, this.#look.scatterRGB[1]) * 2.4
+            : 0;
+          uw[6] = Number.isFinite(this.#look.scatterRGB[2])
+            ? Math.max(0, this.#look.scatterRGB[2]) * 2.4
+            : 0;
+          uw[7] = NEAR_M;
+          uw[8] = Number.isFinite(this.#look.emissiveRGB[0])
+            ? Math.max(0, this.#look.emissiveRGB[0])
+            : 0;
+          uw[9] = Number.isFinite(this.#look.emissiveRGB[1])
+            ? Math.max(0, this.#look.emissiveRGB[1])
+            : 0;
+          uw[10] = Number.isFinite(this.#look.emissiveRGB[2])
+            ? Math.max(0, this.#look.emissiveRGB[2])
+            : 0;
+          uw[11] = 1.0;
+          device.queue.writeBuffer(this.#underwaterBuffer, 0, uw);
+          if (canCoalesceUw && sharedObj && sharedUwPipe) {
             applySharedColorViewport(
-              uwPass,
+              sharedObj.encoder,
               ctx.targets?.internalWidth,
               ctx.targets?.internalHeight,
               ctx.width,
               ctx.height,
             );
-            uwPass.setPipeline(this.#underwaterPipeline);
-            uwPass.setBindGroup(0, this.#uwBindGroup);
-            uwPass.draw(3);
-          } finally {
+            sharedObj.encoder.setPipeline(sharedUwPipe);
+            sharedObj.encoder.setBindGroup(0, this.#uwBindGroup);
+            sharedObj.encoder.draw(3);
+          } else if (canDrawStandalone) {
+            let uwPass: GPURenderPassEncoder | null = null;
             try {
-              uwPass?.end();
+              this.#uwColorAttachment.view = ctx.colorView;
+              uwPass = ctx.encoder.beginRenderPass(this.#uwPassDesc);
+              applySharedColorViewport(
+                uwPass,
+                ctx.targets?.internalWidth,
+                ctx.targets?.internalHeight,
+                ctx.width,
+                ctx.height,
+              );
+              uwPass.setPipeline(this.#underwaterPipeline);
+              uwPass.setBindGroup(0, this.#uwBindGroup);
+              uwPass.draw(3);
             } finally {
-              this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
+              try {
+                uwPass?.end();
+              } finally {
+                this.#uwColorAttachment.view = undefined as unknown as GPUTextureView;
+              }
             }
           }
         }

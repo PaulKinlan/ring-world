@@ -357,6 +357,15 @@ export class NoctilucentCloudsPass implements RenderPass {
       return;
     }
 
+    const shared = ctx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared?.encoder && sharedPipe);
+    const canStandalone = typeof ctx.encoder.beginRenderPass === 'function';
+    if (!canCoalesce && !canStandalone) {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+
     device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
 
     if (!this.#bindGroup || this.#boundDepthView !== ctx.depthView) {
@@ -371,9 +380,7 @@ export class NoctilucentCloudsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = ctx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (canCoalesce && shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -389,11 +396,6 @@ export class NoctilucentCloudsPass implements RenderPass {
       this.#stats.lastSkipReason = 'ok';
       this.#stats.lastStrength = packed.strength;
       this.#stats.usedF16 = this.#usedF16;
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.#recordSkip('uninitialized');
       return;
     }
 
