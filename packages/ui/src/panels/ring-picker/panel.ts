@@ -659,8 +659,8 @@ const panel: Panel = {
       h('dt', {}, 'Gravity'),
       facts.gravity,
     );
-    // The closed-cylinder habitats, when the host offers them: a second selector beside the class.
-    const habitatChoices = (): Array<{ id: string; name: string }> => {
+    // The closed-cylinder generators, when the host offers them: a second selector beside the class.
+    const cylinderChoices = (): Array<{ id: string; name: string }> => {
       const out: Array<{ id: string; name: string }> = [];
       const list = own(api.habitats, 'choices');
       if (!Array.isArray(list)) return out;
@@ -674,32 +674,32 @@ const panel: Panel = {
       }
       return out;
     };
-    const habitats = habitatChoices();
-    const habitatSelectId = uid('habitat');
-    const habitatSelect = h('select', { id: habitatSelectId, class: 'aw-grow' });
-    habitatSelect.replaceChildren(...habitats.map((c) => h('option', { value: c.id }, c.name)));
-    // The row exists only when the host offers habitats, so a ring picker without them is unchanged.
-    const habitatRow =
-      habitats.length > 0
+    const cylinders = cylinderChoices();
+    const cylinderSelectId = uid('cylinder');
+    const cylinderSelect = h('select', { id: cylinderSelectId, class: 'aw-grow' });
+    cylinderSelect.replaceChildren(...cylinders.map((c) => h('option', { value: c.id }, c.name)));
+    // The row exists only when the host offers cylinders, so a ring picker without them is unchanged.
+    const cylinderRow =
+      cylinders.length > 0
         ? h(
             'div',
-            { class: 'aw-row', style: 'flex-wrap:wrap', 'data-role': 'habitat-row' },
-            h('label', { for: habitatSelectId }, 'Habitat'),
-            habitatSelect,
+            { class: 'aw-row', style: 'flex-wrap:wrap', 'data-role': 'cylinder-row' },
+            h('label', { for: cylinderSelectId }, 'Cylinder'),
+            cylinderSelect,
           )
         : null;
-    const syncHabitat = () => {
-      if (habitats.length === 0) return;
+    const syncCylinder = () => {
+      if (cylinders.length === 0) return;
       try {
         const now = api.habitats?.current();
-        if (typeof now === 'string' && habitats.some((c) => c.id === now)) {
-          habitatSelect.value = now;
+        if (typeof now === 'string' && cylinders.some((c) => c.id === now)) {
+          cylinderSelect.value = now;
         }
       } catch {
-        // ignore host habitat read failures
+        // ignore host cylinder read failures
       }
     };
-    habitatSelect.addEventListener('focus', () => {
+    cylinderSelect.addEventListener('focus', () => {
       if (destroyed) return;
       try {
         api.releaseGameInput?.();
@@ -707,15 +707,15 @@ const panel: Panel = {
         // ignore game input release failures
       }
     });
-    habitatSelect.addEventListener('change', () => {
+    cylinderSelect.addEventListener('change', () => {
       if (destroyed) return;
       try {
-        api.habitats?.select(habitatSelect.value);
+        api.habitats?.select(cylinderSelect.value);
       } catch {
-        // ignore host habitat switch failures
+        // ignore host cylinder switch failures
       }
     });
-    syncHabitat();
+    syncCylinder();
     const body = h(
       'div',
       { class: 'aw-body' },
@@ -728,7 +728,7 @@ const panel: Panel = {
         newWorld,
         tourBtn,
       ),
-      ...(habitatRow ? [habitatRow] : []),
+      ...(cylinderRow ? [cylinderRow] : []),
       keepViewRow,
       habitatRow,
       dl,
@@ -966,7 +966,7 @@ const panel: Panel = {
           setText(header.summary, r.name);
           if (![...select.options].some((o) => o.value === r.ringClass)) fillOptions();
           if (select.value !== r.ringClass) select.value = r.ringClass;
-          syncHabitat();
+          syncCylinder();
           setText(facts.radius, formatLength(r.radiusM));
           setText(facts.width, formatLength(r.widthM));
           setText(facts.day, formatDuration(r.dayLengthS));

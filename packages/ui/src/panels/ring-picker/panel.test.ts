@@ -243,7 +243,7 @@ function makeTestState(): UiState {
 }
 
 describe('ring-picker/panel (#1908)', () => {
-  it('offers a Habitat row only when the host supplies habitats, and switches through the host', () => {
+  it('offers a Cylinder row only when the host supplies habitats, and switches through the host', () => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc as unknown as Document);
     const state = makeTestState();
@@ -269,12 +269,12 @@ describe('ring-picker/panel (#1908)', () => {
     };
 
     const without = mount(base);
-    expect(without.el.querySelector('[data-role="habitat-row"]')).toBeNull();
+    expect(without.el.querySelector('[data-role="cylinder-row"]')).toBeNull();
     without.inst.destroy?.();
 
     const picked: string[] = [];
     let current = 'island-three';
-    const withHabitats = mount({
+    const withCylinders = mount({
       ...base,
       habitats: {
         choices: [
@@ -289,22 +289,22 @@ describe('ring-picker/panel (#1908)', () => {
         },
       },
     });
-    const row = withHabitats.el.querySelector('[data-role="habitat-row"]');
+    const row = withCylinders.el.querySelector('[data-role="cylinder-row"]');
     expect(row?.hidden).toBe(false);
-    const habitatSelect = row?.querySelector('select');
-    expect(habitatSelect?.options.map((o) => o.getAttribute('value'))).toEqual([
+    const cylinderSelect = row?.querySelector('select');
+    expect(cylinderSelect?.options.map((o) => o.getAttribute('value'))).toEqual([
       'open',
       'island-three',
       'topopolis',
     ]);
-    expect(habitatSelect?.value).toBe('island-three');
+    expect(cylinderSelect?.value).toBe('island-three');
 
-    if (habitatSelect) {
-      habitatSelect.value = 'topopolis';
-      habitatSelect.dispatchEvent(new FakeEvent('change'));
+    if (cylinderSelect) {
+      cylinderSelect.value = 'topopolis';
+      cylinderSelect.dispatchEvent(new FakeEvent('change'));
     }
     expect(picked).toEqual(['topopolis']);
-    withHabitats.inst.destroy?.();
+    withCylinders.inst.destroy?.();
   });
 
   afterEach(() => {
