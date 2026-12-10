@@ -16,6 +16,16 @@ import {
   type BannerCloudsPackOptions,
   type BannerCloudsSkipReason,
 } from './types.ts';
+import {
+  BANNER_CLOUDS_MAX_CACHE_ENTRIES,
+  BANNER_CLOUDS_MAX_OFFSET_PAIRS,
+  BANNER_CLOUDS_MAX_SUMMIT_RECS,
+  BANNER_CLOUDS_WASM_INSTANCES,
+  type BannerCloudsWasmViews,
+  createBannerCloudsWasmViews,
+  getBannerCloudsWasmGeneration,
+  isBannerCloudsWasmDisabledForTest,
+} from './wasm/runtime.ts';
 
 const WINDOW_STRIP_MARGIN = 0.015;
 const TWO_PI = Math.PI * 2;
@@ -218,6 +228,7 @@ export class BannerCloudsCellCache {
   #ringIdentity = '';
   #hasScalarContext = false;
   #seed = 0n;
+  #seedLo = 0;
   #generator = '';
   #ends = 'rim';
   #bands = 0;
@@ -227,7 +238,11 @@ export class BannerCloudsCellCache {
   #windBucket = 0;
   #customOffsetsRadius = -1;
   #customOffsets: Int16Array | null = null;
-  #maxEntries = 2048;
+  #maxEntries = BANNER_CLOUDS_MAX_CACHE_ENTRIES;
+  #wasm: BannerCloudsWasmViews | null = null;
+  #loadedOffsetsRadius = -1;
+  #lastModeWasm = false;
+  #manualMapEntries = false;
 
   readonly wind: BannerWindVector = { speedMps: 0, dirS: 1, dirU: 0, dirRad: 0 };
   readonly result: PackBannerCloudsResult = {
@@ -240,11 +255,164 @@ export class BannerCloudsCellCache {
     windDirU: 0,
   };
 
+  #clearWasmCache(): void {
+    const v = this.#wasm;
+    if (!v) return;
+    if (v.cfgI32[10] === 0 && v.cfgI32[11] === 0) return;
+    if (v.clearCache) {
+      v.clearCache();
+    } else {
+      v.cfgI32[10] = 0;
+      v.cfgI32[11] = 0;
+      v.bucketHead.fill(-1);
+    }
+  }
+
+  #ensureWasmViews(): BannerCloudsWasmViews {
+    const gen = getBannerCloudsWasmGeneration();
+    if (!this.#wasm || this.#wasm.generation !== gen) {
+      if (this.#wasm && this.#lastModeWasm && !this.#manualMapEntries) {
+        this.#copyWasmToMap(this.#wasm);
+      }
+      this.#wasm = createBannerCloudsWasmViews();
+      this.#loadedOffsetsRadius = -1;
+      this.#lastModeWasm = false;
+    }
+    return this.#wasm;
+  }
+
+  #copyWasmToMap(v: BannerCloudsWasmViews): void {
+    this.#map.clear();
+    const ec = v.cfgI32[10] ?? 0;
+    const { entryI, entryJ, entryVal } = v;
+    for (let s = 0; s < ec; s++) {
+      const wrappedI = entryI[s] ?? 0;
+      const cj = entryJ[s] ?? 0;
+      const val = entryVal[s] ?? -1;
+      const key = wrappedI * 65536 + (cj + 32768);
+      if (val < 0) {
+        this.#map.set(key, EMPTY_CELL);
+      } else {
+        this.#map.set(key, {
+          present: true,
+          sPeak: v.recSPeak[val] ?? 0,
+          uPeak: v.recUPeak[val] ?? 0,
+          hPeak: v.recHPeak[val] ?? 0,
+          lengthM: v.recLength[val] ?? 0,
+          heightM: v.recHeight[val] ?? 0,
+          opacity: v.recOpacity[val] ?? 0,
+          phase01: v.recPhase[val] ?? 0,
+          curlAmp: v.recCurl[val] ?? 0,
+        });
+      }
+    }
+  }
+
+  #copyMapToWasm(v: BannerCloudsWasmViews): boolean {
+    if (v.clearCache) {
+      v.clearCache();
+    } else {
+      v.cfgI32[10] = 0;
+      v.cfgI32[11] = 0;
+      v.bucketHead.fill(-1);
+    }
+    if (this.#map.size >= BANNER_CLOUDS_MAX_CACHE_ENTRIES) return false;
+    let ec = 0;
+    let rc = 0;
+    for (const [key, entry] of this.#map) {
+      if (ec >= BANNER_CLOUDS_MAX_CACHE_ENTRIES) {
+        v.clearCache?.();
+        return false;
+      }
+      const cjBias = floorMod(key, 65536);
+      const cj = cjBias - 32768;
+      const wrappedI = (key - cjBias) / 65536;
+      if (!Number.isInteger(wrappedI) || wrappedI < 0 || wrappedI >= 0x3fffffff) {
+        return false;
+      }
+      let val = -1;
+      if (entry.present) {
+        if (rc >= BANNER_CLOUDS_MAX_SUMMIT_RECS) {
+          v.clearCache?.();
+          return false;
+        }
+        val = rc;
+        v.recSPeak[rc] = entry.sPeak;
+        v.recUPeak[rc] = entry.uPeak;
+        v.recHPeak[rc] = entry.hPeak;
+        v.recLength[rc] = entry.lengthM;
+        v.recHeight[rc] = entry.heightM;
+        v.recOpacity[rc] = entry.opacity;
+        v.recPhase[rc] = entry.phase01;
+        v.recCurl[rc] = entry.curlAmp;
+        rc++;
+      }
+      let b = (Math.imul(wrappedI, 0x9e3779b1 | 0) ^ Math.imul(cj, 0x85ebca6b | 0)) | 0;
+      b = (b ^ (b >>> 15)) & 4095;
+      while ((v.bucketHead[b] ?? -1) >= 0) {
+        b = (b + 1) & 4095;
+      }
+      v.bucketHead[b] = ec;
+      v.entryI[ec] = wrappedI;
+      v.entryJ[ec] = cj;
+      v.entryVal[ec] = val;
+      ec++;
+    }
+    v.cfgI32[10] = ec;
+    v.cfgI32[11] = rc;
+    this.#map.clear();
+    return true;
+  }
+
+  /** @internal */
+  acquireWasmMode(
+    allowWasm: boolean,
+    gridRadius: number,
+    offsets: Int16Array,
+  ): BannerCloudsWasmViews | null {
+    const v = this.#ensureWasmViews();
+    const canWasm =
+      allowWasm &&
+      v.isWasm &&
+      v.beginScan !== null &&
+      v.commitBatch !== null &&
+      !this.#manualMapEntries;
+
+    if (!canWasm) {
+      if (this.#lastModeWasm) {
+        this.#copyWasmToMap(v);
+        this.#lastModeWasm = false;
+      }
+      return null;
+    }
+
+    if (this.#loadedOffsetsRadius !== gridRadius) {
+      v.offsets.set(offsets.subarray(0, Math.min(offsets.length, v.offsets.length)));
+      this.#loadedOffsetsRadius = gridRadius;
+    }
+
+    if (!this.#lastModeWasm && this.#map.size > 0) {
+      if (!this.#copyMapToWasm(v)) {
+        return null;
+      }
+    }
+    this.#lastModeWasm = true;
+    return v;
+  }
+
+  /** @internal */
+  getSeedLo(): number {
+    return this.#seedLo;
+  }
+
   syncContext(ringKey: string): void {
     if (this.#ringIdentity !== ringKey) {
       this.#ringIdentity = ringKey;
       this.#hasScalarContext = false;
+      this.#manualMapEntries = false;
+      this.#lastModeWasm = false;
       this.#map.clear();
+      this.#clearWasmCache();
     }
   }
 
@@ -271,6 +439,7 @@ export class BannerCloudsCellCache {
     ) {
       this.#hasScalarContext = true;
       this.#seed = seed;
+      this.#seedLo = Number(BigInt.asUintN(32, seed));
       this.#generator = generator;
       this.#ends = ends;
       this.#bands = bands;
@@ -279,7 +448,10 @@ export class BannerCloudsCellCache {
       this.#minProm = minProminenceM;
       this.#windBucket = windBucket;
       this.#ringIdentity = '';
+      this.#manualMapEntries = false;
+      this.#lastModeWasm = false;
       this.#map.clear();
+      this.#clearWasmCache();
     }
   }
 
@@ -293,10 +465,16 @@ export class BannerCloudsCellCache {
   }
 
   get(key: number): CachedSummitPlume | undefined {
+    if (this.#lastModeWasm && !this.#manualMapEntries && this.#wasm) {
+      this.#copyWasmToMap(this.#wasm);
+      this.#lastModeWasm = false;
+    }
     return this.#map.get(key);
   }
 
   set(key: number, value: CachedSummitPlume): void {
+    this.#manualMapEntries = true;
+    this.#lastModeWasm = false;
     if (this.#map.size >= this.#maxEntries) {
       this.#map.clear();
     }
@@ -305,11 +483,17 @@ export class BannerCloudsCellCache {
 
   clear(): void {
     this.#map.clear();
+    this.#clearWasmCache();
     this.#ringIdentity = '';
     this.#hasScalarContext = false;
+    this.#manualMapEntries = false;
+    this.#lastModeWasm = false;
   }
 
   get size(): number {
+    if (this.#lastModeWasm && !this.#manualMapEntries && this.#wasm) {
+      return this.#wasm.cfgI32[10] ?? 0;
+    }
     return this.#map.size;
   }
 }
@@ -397,7 +581,6 @@ export function packBannerCloudsInto(
   const circM = ring.circumferenceM;
   const halfW = ring.widthM * 0.5;
   const circCells = Math.max(1, Math.round(circM / cellSize));
-  const seedLo = Number(BigInt.asUintN(32, ring.seed));
   const windBucket = Math.round(wind.dirRad * 100);
   cache.syncParams(
     ring.seed,
@@ -409,18 +592,123 @@ export function packBannerCloudsInto(
     minProminenceM,
     windBucket,
   );
+  const seedLo = cache.getSeedLo();
 
   const camCellI = Math.floor(floorMod(camAbsS, circM) / cellSize);
   const camCellJ = Math.floor(camU / cellSize);
   const maxDistM = cellSize * (gridRadius + 1.2);
   const airFactor = clamp((density - BANNER_CLOUDS_VACUUM_DENSITY) / 0.98, 0.25, 1.0);
   const windScale = clamp((wind.speedMps - BANNER_CLOUDS_MIN_WIND_MPS) / 10.0, 0.2, 1.4);
+  const pairCount = offsets.length >> 1;
+
+  const canUseWasm =
+    !isBannerCloudsWasmDisabledForTest() &&
+    gridRadius >= 0 &&
+    Number.isInteger(gridRadius) &&
+    pairCount <= BANNER_CLOUDS_MAX_OFFSET_PAIRS &&
+    maxInstances >= 0 &&
+    maxInstances <= BANNER_CLOUDS_WASM_INSTANCES &&
+    Number.isFinite(cellSize) &&
+    cellSize > 0 &&
+    Number.isFinite(probeStep) &&
+    circCells > 0 &&
+    circCells < 0x3fffffff &&
+    Math.abs(camCellJ) < 0x3fff0000;
+
+  const wasm = cache.acquireWasmMode(canUseWasm, gridRadius, offsets);
+  if (wasm?.beginScan && wasm.commitBatch) {
+    const pairs = windowBandPairCount(ring);
+    const {
+      cfgF64,
+      cfgI32,
+      missMode,
+      missS0,
+      missU0,
+      missH0,
+      missHPosS,
+      missHNegS,
+      missHPosU,
+      missHNegU,
+      outPacked,
+    } = wasm;
+    cfgF64[0] = circM;
+    cfgF64[1] = halfW;
+    cfgF64[2] = cellSize;
+    cfgF64[3] = 1 / circM;
+    cfgF64[4] = pairs >= 1 ? WINDOW_STRIP_MARGIN / pairs : 0;
+    cfgF64[5] = pairs;
+    cfgF64[6] = camAbsS;
+    cfgF64[7] = camU;
+    cfgF64[8] = maxDistM;
+    cfgF64[9] = maxDistM * maxDistM;
+    cfgF64[10] = wind.dirS;
+    cfgF64[11] = wind.dirU;
+    cfgF64[12] = wind.speedMps;
+    cfgF64[13] = clamp(0.7 + windScale * 0.35, 0.75, 1.35);
+    cfgF64[14] = airFactor;
+    cfgF64[15] = strength;
+    cfgF64[16] = probeStep;
+    cfgF64[17] = minSummitM;
+    cfgF64[18] = minProminenceM;
+    cfgF64[26] = halfW - cellSize * 0.5;
+    cfgF64[27] = -halfW + 32;
+    cfgF64[28] = halfW - 32;
+
+    cfgI32[0] = pairCount;
+    cfgI32[1] = maxInstances;
+    cfgI32[2] = camCellI;
+    cfgI32[3] = camCellJ;
+    cfgI32[4] = circCells;
+    cfgI32[5] = seedLo;
+    cfgI32[6] = pairs;
+    cfgI32[13] = circCells > gridRadius * 2 + 1 ? 1 : 0;
+
+    let probesThisFrame = 0;
+    let missCount = wasm.beginScan();
+    while (missCount > 0) {
+      for (let k = 0; k < missCount; k++) {
+        const s0 = missS0[k] as number;
+        const u0 = missU0[k] as number;
+        probesThisFrame++;
+        const h0 = sampler(ring, s0, u0);
+        if (!Number.isFinite(h0) || h0 < minSummitM - 35) {
+          missMode[k] = 0;
+          continue;
+        }
+        probesThisFrame += 4;
+        missMode[k] = 1;
+        missH0[k] = h0;
+        missHPosS[k] = sampler(ring, s0 + probeStep, u0);
+        missHNegS[k] = sampler(ring, s0 - probeStep, u0);
+        missHPosU[k] = sampler(ring, s0, u0 + probeStep);
+        missHNegU[k] = sampler(ring, s0, u0 - probeStep);
+      }
+      missCount = wasm.commitBatch(missCount);
+    }
+
+    const visibleCount = cfgI32[8] ?? 0;
+    const allHits = cfgI32[9] === 1;
+    const outFloats = visibleCount * BANNER_CLOUDS_INSTANCE_FLOATS;
+    for (let k = 0; k < outFloats; k++) {
+      out[k] = outPacked[k] as number;
+    }
+
+    return writeBannerCloudsResult(
+      cache.result,
+      visibleCount > 0 ? 'ok' : 'no-summits',
+      visibleCount,
+      allHits && probesThisFrame === 0,
+      probesThisFrame,
+      wind.speedMps,
+      wind.dirS,
+      wind.dirU,
+    );
+  }
 
   let visibleCount = 0;
   let probesThisFrame = 0;
   let allHits = true;
 
-  const pairCount = offsets.length >> 1;
   for (let idx = 0; idx < pairCount && visibleCount < maxInstances; idx++) {
     const di = offsets[idx * 2] ?? 0;
     const dj = offsets[idx * 2 + 1] ?? 0;
