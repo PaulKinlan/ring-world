@@ -60,6 +60,7 @@ import {
   type HifiFrameContext,
   NO_INTERNAL_PIXEL_CAP_FLAG,
   needsHifiTargets,
+  prepassCanEncode,
   resolveInternalSize,
   sortPassesInOrder,
 } from './hifi-hooks.ts';
@@ -282,6 +283,7 @@ export class Renderer {
       targets: undefined,
       passes: this.#passes,
       prepassRan: false,
+      prepassPreparedSeq: -1,
       resolvedHistory: false,
       dtS: DEFAULT_FRAME_MS / 1000,
       outputView: undefined,
@@ -815,6 +817,25 @@ export class Renderer {
             ctx.outputTexture = canvasTexture;
             ctx.postToneMapHooks = this.#hooks;
             ctx.postToneMapHooksRan = false;
+          }
+          // Run every `preparePrepass` compute hook (groundcover scatter, tree cull, impostor
+          // bakes) in its owning pass's GpuTimer segment, exactly like `prepareShadows` and
+          // `preparePreComposite`, so `gpu.prepass` times only the prepass render passes (#4730).
+          if (p.order === PASS_ORDER.prepass && prepassCanEncode(ctx)) {
+            for (let j = 0; j < passes.length; j++) {
+              const pp = passes[j] as FrameHookPass;
+              if (pp === p || !pp.preparePrepass) continue;
+              timer.beginSegment(j);
+              try {
+                pp.preparePrepass(ctx);
+              } catch (e) {
+                coalescer.abandon();
+                timer.abort();
+                this.#dropPass(pp, e, 'preparePrepass');
+                return;
+              }
+            }
+            ctx.prepassPreparedSeq = ctx.frameSeq;
           }
           timer.beginSegment(i);
           try {
