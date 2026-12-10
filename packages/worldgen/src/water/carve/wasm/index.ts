@@ -1,18 +1,20 @@
 // Synchronous WebAssembly runtime & TS fallback bridge for `@arcward/worldgen` water carve
 // (`packages/worldgen/src/water/carve/wasm/index.ts`, #1492).
 //
-// `carve-kernel.wasm` is 2,137 bytes (<= 4,096 B) with zero external imports so
+// `carve-kernel.wasm` is 2,431 bytes (<= 4,096 B) with zero external imports so
 // `new WebAssembly.Module` compiles synchronously without async APIs.
 // Environments blocking runtime Wasm compilation (such as Cloudflare Workers) fall back to pure TS.
 import { CARVE_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const CARVE_WASM_MAX_N = 40_960;
 export const CARVE_WASM_MAX_SEGS = 40_960;
+export const CARVE_WASM_MAX_OUTFLOW_CELLS = 20_479;
 const BUCKET_ITEMS_BYTE_OFFSET = 5_570_568;
 
 interface CarveKernelExports {
   mem: WebAssembly.Memory;
   prepTopoAndMainUp(n: number, nx: number): void;
+  prepareCellMasksAndActive(n: number): number;
   finalizeSegmentProps(count: number, seed: number, provinceId: number, cellM: number): void;
   buildBucketsPhase1(count: number, nx: number, ny: number, invCellM: number): number;
   buildBucketsPhase2(count: number, nx: number, ny: number, invCellM: number): void;
@@ -26,6 +28,10 @@ export interface CarveWasmRuntime {
   netDischarge: Float32Array;
   levelL: Float64Array;
   mainUp: Int32Array;
+  netFlags: Uint8Array;
+  gullyDir: Uint8Array;
+  outflowMeta: Int32Array;
+  activeCells: Int32Array;
   lakeIndex: Uint16Array;
   lakeNear: Uint8Array;
   segAx: Float64Array;
@@ -70,6 +76,10 @@ function bindViews(exports: CarveKernelExports, rt?: CarveWasmRuntime): CarveWas
       netDischarge: new Float32Array(buf, 40_960, CARVE_WASM_MAX_N),
       levelL: new Float64Array(buf, 204_800, CARVE_WASM_MAX_N),
       mainUp: new Int32Array(buf, 532_480, CARVE_WASM_MAX_N),
+      netFlags: new Uint8Array(buf, 696_320, CARVE_WASM_MAX_N),
+      gullyDir: new Uint8Array(buf, 737_280, CARVE_WASM_MAX_N),
+      outflowMeta: new Int32Array(buf, 778_240, CARVE_WASM_MAX_OUTFLOW_CELLS + 1),
+      activeCells: new Int32Array(buf, 860_160, CARVE_WASM_MAX_N),
       lakeIndex: new Uint16Array(buf, 1_024_000, CARVE_WASM_MAX_N),
       lakeNear: new Uint8Array(buf, 1_105_920, CARVE_WASM_MAX_N),
       segAx: new Float64Array(buf, 1_146_880, CARVE_WASM_MAX_SEGS),
@@ -94,6 +104,10 @@ function bindViews(exports: CarveKernelExports, rt?: CarveWasmRuntime): CarveWas
   rt.netDischarge = new Float32Array(buf, 40_960, CARVE_WASM_MAX_N);
   rt.levelL = new Float64Array(buf, 204_800, CARVE_WASM_MAX_N);
   rt.mainUp = new Int32Array(buf, 532_480, CARVE_WASM_MAX_N);
+  rt.netFlags = new Uint8Array(buf, 696_320, CARVE_WASM_MAX_N);
+  rt.gullyDir = new Uint8Array(buf, 737_280, CARVE_WASM_MAX_N);
+  rt.outflowMeta = new Int32Array(buf, 778_240, CARVE_WASM_MAX_OUTFLOW_CELLS + 1);
+  rt.activeCells = new Int32Array(buf, 860_160, CARVE_WASM_MAX_N);
   rt.lakeIndex = new Uint16Array(buf, 1_024_000, CARVE_WASM_MAX_N);
   rt.lakeNear = new Uint8Array(buf, 1_105_920, CARVE_WASM_MAX_N);
   rt.segAx = new Float64Array(buf, 1_146_880, CARVE_WASM_MAX_SEGS);

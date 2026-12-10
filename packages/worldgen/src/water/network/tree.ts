@@ -711,24 +711,29 @@ function buildTreeImpl(
   }
 
   // Inflows are fixed sources: nothing downstream of one may stand above its crossing.
-  const lakeCells = new Map<number, number[]>();
-  for (let idx = 0; idx < n; idx++) {
-    const l = b.lakeRaw[idx] as number;
-    if (l < 0) continue;
-    let list = lakeCells.get(l);
-    if (!list) {
-      list = [];
-      lakeCells.set(l, list);
+  let lakeCells: Map<number, number[]> | null = null;
+  const getLakeCells = (): Map<number, number[]> => {
+    if (lakeCells) return lakeCells;
+    lakeCells = new Map<number, number[]>();
+    for (let idx = 0; idx < n; idx++) {
+      const l = b.lakeRaw[idx] as number;
+      if (l < 0) continue;
+      let list = lakeCells.get(l);
+      if (!list) {
+        list = [];
+        lakeCells.set(l, list);
+      }
+      list.push(idx);
     }
-    list.push(idx);
-  }
+    return lakeCells;
+  };
   const cap = (start: number, h: number): void => {
     let c = start;
     let guard = n + 1;
     while (c >= 0 && guard-- > 0) {
       const l = b.lakeRaw[c] as number;
       if ((b.level[c] as number) > h) {
-        if (l >= 0) for (const m of lakeCells.get(l) ?? []) b.level[m] = h;
+        if (l >= 0) for (const m of getLakeCells().get(l) ?? []) b.level[m] = h;
         else b.level[c] = h;
       }
       c = downIndex(b, c);
@@ -821,14 +826,17 @@ export function channelShape(q: number): { widthM: number; depthM: number; speed
 }
 
 /** Classify channels, fill the shape arrays and lakes; returns the finished arrays. */
-export function finishTree(b: Build): {
+export function finishTree(
+  b: Build,
+  skipOutlines = false,
+): {
   widthM: Float32Array;
   depthM: Float32Array;
   speedMps: Float32Array;
   lakeIndex: Uint16Array;
   lakes: Lake[];
 } {
-  const lakeResult = finishLakes(b);
+  const lakeResult = finishLakes(b, skipOutlines);
   const widthM = new Float32Array(b.n);
   const depthM = new Float32Array(b.n);
   const speedMps = new Float32Array(b.n);

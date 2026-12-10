@@ -28,9 +28,9 @@ export function generateWaterNetwork(ctx: RingContext, provinceId: number): Wate
     terminal,
     flags: b.flags,
     down: b.down,
-    groundM: Float32Array.from(b.ground),
-    levelM: Float32Array.from(b.level),
-    dischargeM3s: Float32Array.from(b.q),
+    groundM: new Float32Array(b.ground),
+    levelM: new Float32Array(b.level),
+    dischargeM3s: new Float32Array(b.q),
     widthM: finished.widthM,
     depthM: finished.depthM,
     speedMps: finished.speedMps,
@@ -38,6 +38,47 @@ export function generateWaterNetwork(ctx: RingContext, provinceId: number): Wate
     crossings,
     lakes: finished.lakes,
     features,
+  };
+}
+
+const EMPTY_F32 = new Float32Array(0);
+
+/**
+ * Build the carving-only subset of a province's water network for `provinceCarve`.
+ * Skips `findFeatures`, lake boundary polygon extraction, and the `groundM` Float32 copy
+ * (none of which `prepareProvince` reads), while keeping every field used by carving bit-identical.
+ */
+export function generateWaterNetworkForCarve(ctx: RingContext, provinceId: number): WaterNetwork {
+  if (!ctx?.spec) {
+    throw new RangeError('water network: invalid ring context');
+  }
+  if (!Number.isInteger(provinceId) || provinceId < 0 || provinceId > 0xffff_ffff) {
+    throw new RangeError(`water network: invalid provinceId (${provinceId})`);
+  }
+  const { build: b, crossings, terminal } = buildTree(ctx, provinceId);
+  const finished = finishTree(b, true);
+  return {
+    provinceId,
+    originS: b.originS,
+    originU: b.originU,
+    cellM: b.cellM,
+    nx: b.nx,
+    ny: b.ny,
+    rainMm: Math.fround(b.node.rainMm),
+    dry: b.node.rainMm < DRY_RAIN_MM,
+    terminal,
+    flags: b.flags,
+    down: b.down,
+    groundM: EMPTY_F32,
+    levelM: new Float32Array(b.level),
+    dischargeM3s: new Float32Array(b.q),
+    widthM: finished.widthM,
+    depthM: finished.depthM,
+    speedMps: finished.speedMps,
+    lakeIndex: finished.lakeIndex,
+    crossings,
+    lakes: finished.lakes,
+    features: [],
   };
 }
 
