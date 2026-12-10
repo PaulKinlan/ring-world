@@ -10,10 +10,13 @@ import { isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   applyAutopilotAltitudePreset,
   applyAutopilotHeadingSnap,
+  buildAutopilotCircuitShareUrl,
   buildAutopilotTelemetry,
+  clampContourAglM,
   createFlightAutopilotSession,
   engageAutopilotPreset,
   FLIGHT_AUTOPILOT_ALTITUDE_PRESETS,
+  FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS,
   FLIGHT_AUTOPILOT_HEADING_SNAPS,
   FLIGHT_AUTOPILOT_HOTKEY_LABEL,
   FLIGHT_AUTOPILOT_PRESETS,
@@ -42,11 +45,20 @@ export interface FlightAutopilotController {
   readonly altitudePreset: FlightAutopilotAltitudePresetId | null;
   readonly headingSnap: FlightAutopilotHeadingSnapId | null;
   readonly stayOnLandStrip: boolean;
+  readonly contourFollow: boolean;
+  readonly contourTargetAglM: number;
+  readonly circuitLoop: boolean;
   setOpen(next: boolean): void;
   setPreset(preset: FlightAutopilotPresetId): void;
   setAltitudePreset(id: FlightAutopilotAltitudePresetId): number;
   snapHeading(id: FlightAutopilotHeadingSnapId): void;
   setStayOnLandStrip(next: boolean): void;
+  setContourFollow(next: boolean): void;
+  setContourTargetAgl(aglM: number): number;
+  startScenicCircuit(): void;
+  setCircuitLoop(next: boolean): void;
+  getCircuitShareUrl(): string | null;
+  copyCircuitLink(): Promise<boolean>;
   disengage(reason?: FlightAutopilotYieldReason): void;
   step(dtS?: number): FlightAutopilotPose | null;
   telemetry(): FlightAutopilotTelemetry;
@@ -60,9 +72,12 @@ export interface AttachFlightAutopilotOptions {
   readonly reducedMotion?: boolean;
   readonly sampleHeightM?: FlightAutopilotHeightSampler;
   readonly autoStartLoop?: boolean;
+  readonly copyText?: (text: string) => Promise<void> | void;
+  readonly baseHref?: string;
+  readonly pathname?: string;
 }
 
-const FLIGHT_AUTOPILOT_CSS = `
+export const FLIGHT_AUTOPILOT_CSS = `
 .aw-fa-host {
   position: fixed;
   left: 14px;
@@ -245,6 +260,54 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   border-color: #7ee7ff;
   color: #ffffff;
 }
+.aw-fa-copy-btn {
+  background: #075985;
+  border-color: rgba(126, 231, 255, 0.65);
+  color: #f8fafc;
+}
+.aw-fa-copy-btn:hover {
+  background: #0369a1;
+  border-color: #7ee7ff;
+}
+.aw-fa-card {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.3);
+  background: rgba(14, 24, 42, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.aw-fa-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-fa-contour-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font: 700 11px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: #064e3b;
+  color: #d1fae5;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+.aw-fa-contour-badge[data-enabled="false"] {
+  background: rgba(30, 41, 59, 0.95);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.45);
+}
+.aw-fa-circuit-readout {
+  font: 600 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #e2e8f0;
+  font-variant-numeric: tabular-nums;
+}
 .aw-fa-corridor {
   margin-top: 12px;
   padding: 10px 12px;
@@ -365,6 +428,10 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   .aw-fa-btn,
   .aw-fa-chip,
   .aw-fa-close,
+  .aw-fa-card,
+  .aw-fa-contour-badge,
+  .aw-fa-contour-badge[data-enabled="true"],
+  .aw-fa-contour-badge[data-enabled="false"],
   .aw-fa-corridor,
   .aw-fa-strip-badge,
   .aw-fa-strip-row,
@@ -462,6 +529,7 @@ export function attachFlightAutopilot(
   let open = false;
   let rafId: number | null = null;
   let lastTickMs: number | null = null;
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let activeSpec: RingSpec | undefined = app?.spec;
 
   let cachedSamplerKey = '';
@@ -519,10 +587,17 @@ export function attachFlightAutopilot(
   let guardStatusEl: HTMLDivElement | null = null;
   let stripRowEl: HTMLDivElement | null = null;
   let stripSwitchBtn: HTMLButtonElement | null = null;
+  let contourSwitchBtn: HTMLButtonElement | null = null;
+  let contourBadgeEl: HTMLSpanElement | null = null;
+  let circuitStartBtn: HTMLButtonElement | null = null;
+  let circuitLoopSwitchBtn: HTMLButtonElement | null = null;
+  let circuitReadoutEl: HTMLDivElement | null = null;
+  let circuitCopyBtn: HTMLButtonElement | null = null;
   let telemetryEl: HTMLDivElement | null = null;
   let statusEl: HTMLParagraphElement | null = null;
   const modeButtons = new Map<FlightAutopilotPresetId, HTMLButtonElement>();
   const altitudeButtons = new Map<FlightAutopilotAltitudePresetId, HTMLButtonElement>();
+  const contourAglButtons = new Map<number, HTMLButtonElement>();
   const headingButtons = new Map<FlightAutopilotHeadingSnapId, HTMLButtonElement>();
   let lastAnnouncedStripKey = '';
 
@@ -625,13 +700,47 @@ export function attachFlightAutopilot(
       stripSwitchBtn.setAttribute('aria-checked', t.stayOnLandStrip ? 'true' : 'false');
       stripSwitchBtn.textContent = t.stayOnLandStrip ? 'On' : 'Off';
     }
+    if (contourSwitchBtn) {
+      contourSwitchBtn.setAttribute('aria-checked', t.contourFollow ? 'true' : 'false');
+      contourSwitchBtn.textContent = t.contourFollow ? 'On' : 'Off';
+    }
+    if (contourBadgeEl) {
+      contourBadgeEl.dataset.enabled = t.contourFollow ? 'true' : 'false';
+      contourBadgeEl.textContent = t.contourBadgeLabel;
+    }
+    for (const [aglOption, btn] of contourAglButtons) {
+      const clampedOpt = clampContourAglM(aglOption, activeSpec);
+      btn.setAttribute(
+        'aria-pressed',
+        t.contourFollow && t.contourTargetAglM === clampedOpt ? 'true' : 'false',
+      );
+    }
+    if (circuitStartBtn) {
+      circuitStartBtn.setAttribute('aria-pressed', t.circuit.active ? 'true' : 'false');
+      circuitStartBtn.textContent = t.circuit.active
+        ? 'Restart 4-Stop Circuit'
+        : '4-Stop Scenic Circuit';
+    }
+    if (circuitLoopSwitchBtn) {
+      circuitLoopSwitchBtn.setAttribute('aria-checked', t.circuit.loop ? 'true' : 'false');
+      circuitLoopSwitchBtn.textContent = t.circuit.loop ? 'Loop On' : 'Loop Off';
+    }
+    if (circuitReadoutEl) {
+      circuitReadoutEl.textContent = t.circuit.active
+        ? `${t.circuit.readoutLabel} · ${t.circuit.stopLabel} (${t.circuit.distanceToStopM} m)`
+        : t.circuit.readoutLabel;
+    }
+    if (circuitCopyBtn) {
+      circuitCopyBtn.disabled = !activeSpec;
+    }
     if (telemetryEl) {
       const guardsText = t.activeGuards.length > 0 ? ` · Guards: ${t.activeGuards.join(', ')}` : '';
       const targetText = t.active && t.altitudePresetId ? ` (Target ${t.targetAglM} m)` : '';
       const stripText = t.corridor.supported ? ` · ${t.corridor.stripLabel}` : '';
+      const circuitText = t.circuit.active ? ` · ${t.circuit.readoutLabel}` : '';
       telemetryEl.textContent = t.active
-        ? `Mode: ${meta.shortLabel} · AGL ${t.aglM} m${targetText} · Alt ${t.altitudeM} m · ${t.speedMps} m/s · HDG ${String(t.headingDeg).padStart(3, '0')}°${stripText}${guardsText}`
-        : `Standby · Alt ${t.altitudeM} m · Ready for terrain-following cruise${t.corridor.supported ? ` (${t.corridor.stripLabel} · ${t.corridor.layoutLabel})` : ''}`;
+        ? `Mode: ${meta.shortLabel} · AGL ${t.aglM} m${targetText} · Alt ${t.altitudeM} m · ${t.speedMps} m/s · HDG ${String(t.headingDeg).padStart(3, '0')}°${circuitText}${stripText}${guardsText}`
+        : `Standby · Alt ${t.altitudeM} m · ${t.contourBadgeLabel}${t.corridor.supported ? ` (${t.corridor.stripLabel} · ${t.corridor.layoutLabel})` : ''}`;
     }
   };
 
@@ -701,8 +810,8 @@ export function attachFlightAutopilot(
 
     ensureHeightSamplerLoaded(activeSpec);
     const origin = readCurrentPose();
-    engageAutopilotPreset(session, preset, activeSpec, origin);
-    // Auto-switch to fly mode so terrain-following & orbit guidance runs unhindered.
+    engageAutopilotPreset(session, preset, activeSpec, origin, cachedSampler);
+    // Auto-switch to fly mode so terrain-following, circuit & orbit guidance runs unhindered.
     app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
     const meta = getFlightAutopilotPreset(preset);
     setStatus(`Autopilot engaged: ${meta.label}. Move WASD, arrows, or drag to take over.`);
@@ -719,6 +828,139 @@ export function attachFlightAutopilot(
         : 'O’Neill corridor guard: free flight across window strips enabled.',
     );
     syncUi();
+  };
+
+  const setContourFollow = (next: boolean): void => {
+    if (stopped) return;
+    session.contourFollow = Boolean(next);
+    const clampedAgl = clampContourAglM(session.contourTargetAglM, activeSpec);
+    session.contourTargetAglM = clampedAgl;
+    setStatus(
+      session.contourFollow
+        ? `Terrain-contour AGL following enabled (target +${clampedAgl} m AGL).`
+        : 'Terrain-contour AGL following disabled (fixed altitude hold).',
+    );
+    syncUi();
+  };
+
+  const setContourTargetAgl = (aglM: number): number => {
+    if (stopped) return 0;
+    activeSpec = app?.spec ?? activeSpec;
+    const clampedAgl = clampContourAglM(aglM, activeSpec);
+    session.contourFollow = true;
+    session.contourTargetAglM = clampedAgl;
+    session.contourAglExplicit = true;
+    session.altitudePresetId = null;
+    session.targetAglOverrideM = null;
+    if (session.preset === 'circuit' && session.circuitPlan && activeSpec) {
+      session.circuitPlan = {
+        ...session.circuitPlan,
+        waypoints: session.circuitPlan.waypoints.map((wp) => ({
+          ...wp,
+          targetAglM: clampedAgl,
+        })),
+      };
+    }
+    setStatus(`Contour AGL target set: +${clampedAgl} m AGL.`);
+    syncUi();
+    return clampedAgl;
+  };
+
+  const startScenicCircuit = (): void => {
+    setPreset('circuit');
+  };
+
+  const setCircuitLoop = (next: boolean): void => {
+    if (stopped) return;
+    session.circuitLoop = Boolean(next);
+    setStatus(
+      session.circuitLoop
+        ? 'Scenic circuit looping enabled (continuous 4-stop laps).'
+        : 'Scenic circuit single-pass mode (orbits Stop 4 on completion).',
+    );
+    syncUi();
+  };
+
+  const getCircuitShareUrl = (): string | null => {
+    if (!activeSpec) return null;
+    const t = buildAutopilotTelemetry(session, activeSpec);
+    const stopPos =
+      session.circuitPlan?.waypoints[t.circuit.stopIndex]?.pos ?? readCurrentPose().pos;
+    return buildAutopilotCircuitShareUrl(activeSpec, stopPos, {
+      baseHref:
+        opts.baseHref ??
+        (typeof win?.location?.href === 'string' && win.location.href.startsWith('http')
+          ? win.location.href
+          : undefined),
+      pathname:
+        opts.pathname ??
+        (typeof win?.location?.pathname === 'string' && win.location.pathname.startsWith('/')
+          ? win.location.pathname
+          : undefined),
+      loop: session.circuitLoop,
+      contourFollow: session.contourFollow,
+      contourTargetAglM: clampContourAglM(session.contourTargetAglM, activeSpec),
+      stopNumber: t.circuit.stopNumber,
+    });
+  };
+
+  const writeClipboardText = async (text: string): Promise<boolean> => {
+    if (typeof opts.copyText === 'function') {
+      try {
+        await opts.copyText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const nav = win?.navigator ?? (typeof navigator !== 'undefined' ? navigator : undefined);
+    if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback below.
+      }
+    }
+    if (doc?.body && typeof doc.execCommand === 'function') {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      doc.body.appendChild(ta);
+      try {
+        ta.select();
+        return Boolean(doc.execCommand('copy'));
+      } catch {
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    return false;
+  };
+
+  const copyCircuitLink = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const url = getCircuitShareUrl();
+    if (!url) return false;
+    const ok = await writeClipboardText(url);
+    if (stopped) return false;
+    setStatus(
+      ok
+        ? 'Copied shareable 4-Stop Scenic Circuit link to clipboard.'
+        : 'Could not copy Scenic Circuit link.',
+    );
+    if (circuitCopyBtn) {
+      circuitCopyBtn.textContent = ok ? 'Copied' : 'Copy Failed';
+      if (copyResetTimer !== null) clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => {
+        copyResetTimer = null;
+        if (!stopped && circuitCopyBtn) circuitCopyBtn.textContent = 'Copy Circuit Link';
+      }, 1800);
+    }
+    return ok;
   };
 
   const setAltitudePreset = (id: FlightAutopilotAltitudePresetId): number => {
@@ -797,6 +1039,7 @@ export function attachFlightAutopilot(
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     if (e.code === 'Escape') {
+      if (e.defaultPrevented || e.repeat || e.isComposing) return;
       if (open) {
         if (hasOtherOpenDialog(doc, dialogEl)) return;
         e.preventDefault();
@@ -978,6 +1221,97 @@ export function attachFlightAutopilot(
     }
     headingSection.append(headingLabel, headingRow);
 
+    const contourCard = doc.createElement('div');
+    contourCard.className = 'aw-fa-card';
+    contourCard.dataset.section = 'contour-follow';
+    const contourHead = doc.createElement('div');
+    contourHead.className = 'aw-fa-card-head';
+    const contourTitleWrap = doc.createElement('div');
+    const contourLabel = doc.createElement('h3');
+    contourLabel.className = 'aw-fa-section-label';
+    contourLabel.style.marginBottom = '4px';
+    contourLabel.textContent = 'Terrain-Contour AGL Following';
+    const contourBadge = doc.createElement('span');
+    contourBadge.className = 'aw-fa-contour-badge';
+    contourBadge.dataset.faContour = 'true';
+    contourBadge.dataset.enabled = 'true';
+    contourBadge.textContent = 'Contour · +140 m AGL';
+    contourTitleWrap.append(contourLabel, contourBadge);
+
+    const contourSwitch = doc.createElement('button');
+    contourSwitch.type = 'button';
+    contourSwitch.className = 'aw-fa-switch';
+    contourSwitch.dataset.faContourToggle = 'true';
+    contourSwitch.setAttribute('role', 'switch');
+    contourSwitch.setAttribute('aria-label', 'Terrain-Contour AGL Following');
+    contourSwitch.setAttribute('aria-checked', 'true');
+    contourSwitch.textContent = 'On';
+    contourSwitch.addEventListener('click', () => setContourFollow(!session.contourFollow));
+    contourHead.append(contourTitleWrap, contourSwitch);
+
+    const contourRow = doc.createElement('div');
+    contourRow.className = 'aw-fa-chip-row';
+    contourRow.setAttribute('role', 'group');
+    contourRow.setAttribute('aria-label', 'Target Contour AGL (80–500 m)');
+    for (const aglOption of FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-fa-chip';
+      btn.dataset.contourAgl = String(aglOption);
+      btn.textContent = `+${aglOption} m`;
+      btn.setAttribute('aria-pressed', aglOption === session.contourTargetAglM ? 'true' : 'false');
+      btn.addEventListener('click', () => setContourTargetAgl(aglOption));
+      contourAglButtons.set(aglOption, btn);
+      contourRow.appendChild(btn);
+    }
+    contourCard.append(contourHead, contourRow);
+
+    const circuitCard = doc.createElement('div');
+    circuitCard.className = 'aw-fa-card';
+    circuitCard.dataset.section = 'scenic-circuit';
+    const circuitHead = doc.createElement('div');
+    circuitHead.className = 'aw-fa-card-head';
+    const circuitLabel = doc.createElement('h3');
+    circuitLabel.className = 'aw-fa-section-label';
+    circuitLabel.style.marginBottom = '0';
+    circuitLabel.textContent = '4-Stop Scenic Circuit';
+    const circuitLoopBtn = doc.createElement('button');
+    circuitLoopBtn.type = 'button';
+    circuitLoopBtn.className = 'aw-fa-switch';
+    circuitLoopBtn.dataset.faCircuitLoop = 'true';
+    circuitLoopBtn.setAttribute('role', 'switch');
+    circuitLoopBtn.setAttribute('aria-label', 'Loop 4-Stop Scenic Circuit');
+    circuitLoopBtn.setAttribute('aria-checked', 'true');
+    circuitLoopBtn.textContent = 'Loop On';
+    circuitLoopBtn.addEventListener('click', () => setCircuitLoop(!session.circuitLoop));
+    circuitHead.append(circuitLabel, circuitLoopBtn);
+
+    const circuitReadout = doc.createElement('div');
+    circuitReadout.className = 'aw-fa-circuit-readout';
+    circuitReadout.dataset.faCircuitReadout = 'true';
+    circuitReadout.textContent = 'Standby · 4-Stop Scenic Circuit';
+
+    const circuitActions = doc.createElement('div');
+    circuitActions.className = 'aw-fa-chip-row';
+    const startCircuitBtn = doc.createElement('button');
+    startCircuitBtn.type = 'button';
+    startCircuitBtn.className = 'aw-fa-chip';
+    startCircuitBtn.dataset.faAction = 'start-circuit';
+    startCircuitBtn.setAttribute('aria-pressed', 'false');
+    startCircuitBtn.textContent = '4-Stop Scenic Circuit';
+    startCircuitBtn.addEventListener('click', () => startScenicCircuit());
+
+    const copyCircuitBtn = doc.createElement('button');
+    copyCircuitBtn.type = 'button';
+    copyCircuitBtn.className = 'aw-fa-chip aw-fa-copy-btn';
+    copyCircuitBtn.dataset.faAction = 'copy-circuit-link';
+    copyCircuitBtn.textContent = 'Copy Circuit Link';
+    copyCircuitBtn.addEventListener('click', () => {
+      void copyCircuitLink();
+    });
+    circuitActions.append(startCircuitBtn, copyCircuitBtn);
+    circuitCard.append(circuitHead, circuitReadout, circuitActions);
+
     const corridorBox = doc.createElement('div');
     corridorBox.className = 'aw-fa-corridor';
     corridorBox.dataset.faCorridor = 'readout';
@@ -1046,6 +1380,8 @@ export function attachFlightAutopilot(
       headingSection,
       corridorBox,
       stripRow,
+      contourCard,
+      circuitCard,
       telemetryBox,
       hint,
       status,
@@ -1065,6 +1401,12 @@ export function attachFlightAutopilot(
     guardStatusEl = guardStatus;
     stripRowEl = stripRow;
     stripSwitchBtn = stripSwitch;
+    contourSwitchBtn = contourSwitch;
+    contourBadgeEl = contourBadge;
+    circuitStartBtn = startCircuitBtn;
+    circuitLoopSwitchBtn = circuitLoopBtn;
+    circuitReadoutEl = circuitReadout;
+    circuitCopyBtn = copyCircuitBtn;
     telemetryEl = telemetryBox;
     statusEl = status;
   }
@@ -1111,11 +1453,26 @@ export function attachFlightAutopilot(
     get stayOnLandStrip() {
       return session.stayOnLandStrip;
     },
+    get contourFollow() {
+      return session.contourFollow;
+    },
+    get contourTargetAglM() {
+      return clampContourAglM(session.contourTargetAglM, activeSpec);
+    },
+    get circuitLoop() {
+      return session.circuitLoop;
+    },
     setOpen,
     setPreset,
     setAltitudePreset,
     snapHeading,
     setStayOnLandStrip,
+    setContourFollow,
+    setContourTargetAgl,
+    startScenicCircuit,
+    setCircuitLoop,
+    getCircuitShareUrl,
+    copyCircuitLink,
     disengage,
     step,
     telemetry: () => buildAutopilotTelemetry(session, activeSpec),
@@ -1124,9 +1481,14 @@ export function attachFlightAutopilot(
       stopped = true;
       cancelLoop();
       clearPointerDrag();
+      if (copyResetTimer !== null) {
+        clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       session.preset = 'off';
       session.speedMps = 0;
       session.orbitTarget = null;
+      session.circuitPlan = null;
       win?.removeEventListener?.('keydown', onKeyDown, true);
       win?.removeEventListener?.('pointerdown', onPointerDown, true);
       win?.removeEventListener?.('pointermove', onPointerMove, true);
@@ -1148,6 +1510,7 @@ export function attachFlightAutopilot(
       }
       modeButtons.clear();
       altitudeButtons.clear();
+      contourAglButtons.clear();
       headingButtons.clear();
       if (doc) releaseStyles(doc);
     },

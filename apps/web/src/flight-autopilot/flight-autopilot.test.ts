@@ -1,17 +1,23 @@
 // Deterministic unit & integration tests for `?flags=flight-autopilot` (#331, #2219).
 import { absS, type RingSpec } from '@arcward/core';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flightAutopilotFlag, { FLIGHT_AUTOPILOT_FLAG } from '../flags/flight-autopilot.ts';
-import { attachFlightAutopilot } from './boot.ts';
+import { attachFlightAutopilot, FLIGHT_AUTOPILOT_CSS } from './boot.ts';
 import {
   applyAutopilotAltitudePreset,
   applyAutopilotHeadingSnap,
+  buildAutopilotCircuitShareUrl,
+  buildAutopilotScenicCircuit,
   buildAutopilotTelemetry,
   clampAutopilotAltitudeM,
+  clampContourAglM,
   createFlightAutopilotSession,
   engageAutopilotPreset,
   FLIGHT_AUTOPILOT_ALTITUDE_PRESETS,
+  FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS,
+  FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS,
   FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC,
   FLIGHT_AUTOPILOT_HEADING_SNAPS,
   FLIGHT_AUTOPILOT_HOTKEY_CODE,
@@ -116,7 +122,7 @@ function makeFakeApp(spec: RingSpec) {
 }
 
 describe('flight-autopilot model & guards (#331, #2219)', () => {
-  it('registers thin cold-boot-safe flag metadata and exposes all 5 expected presets', () => {
+  it('registers thin cold-boot-safe flag metadata and exposes all 6 expected presets', () => {
     expect(flightAutopilotFlag.name).toBe('flight-autopilot');
     expect(FLIGHT_AUTOPILOT_PRESETS.map((p) => p.id)).toEqual([
       'off',
@@ -124,6 +130,7 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
       'scenic',
       'horizon',
       'orbit',
+      'circuit',
     ]);
   });
 
@@ -522,6 +529,130 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     expect(ctrl.headingSnap).toBe('anti-spin');
     expect(ctrl.telemetry().targetAglM).toBe(650);
 
+    ctrl.stop();
+  });
+
+  it('Flight Autopilot v3 wires #3057 Terrain-Contour AGL Following (80–500 m, <= 0.85 R clamp) and 4-Stop Scenic Circuit across all 20 curated generators + future fallbacks', async () => {
+    // 1. All 20 curated circuit profiles map cleanly, and every live @arcward/worldgen generator
+    // (including future 22+ additions) builds a valid 4-stop scenic circuit without failing.
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(18);
+    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS.length).toBeGreaterThanOrEqual(20);
+    const openSpec = makeOpenRingSpec();
+    const origin = { ts0: 20, s: 12, u: 0, h: 160 };
+    for (const id of new Set([...liveIds, ...FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS])) {
+      const plan = buildAutopilotScenicCircuit({ ...openSpec, generator: id }, origin, {
+        sampleHeightM: () => 40,
+      });
+      expect(plan.generatorId).toBe(id);
+      expect(plan.waypoints).toHaveLength(4);
+    }
+
+    // 2. O'Neill Option B circuit normalizes even (6) & odd (3) bands -> 3L+3W and puts all 4 stops on solid Land Strips <= 0.85 * R.
+    const oneillEven = makeOneillBandedSpec();
+    const oneillOdd: RingSpec = { ...oneillEven, bands: 3 };
+    const tinyCyl: RingSpec = { ...oneillEven, radiusM: 400 }; // 0.85 * 400 = 340 m < 500 m max contour AGL
+    expect(clampContourAglM(500, tinyCyl)).toBe(340);
+    expect(clampContourAglM(20, openSpec)).toBe(80);
+    expect(clampContourAglM(900, openSpec)).toBe(500);
+    expect(FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS).toEqual([80, 140, 240, 360, 500]);
+
+    for (const cylSpec of [oneillEven, oneillOdd]) {
+      const plan = buildAutopilotScenicCircuit(
+        cylSpec,
+        { ts0: 26, s: 0, u: 0, h: 120 },
+        {
+          sampleHeightM: () => 25,
+        },
+      );
+      expect(plan.waypoints).toHaveLength(4);
+      for (const wp of plan.waypoints) {
+        expect(wp.pos.h).toBeLessThanOrEqual(
+          cylSpec.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC,
+        );
+        const corridor = resolveOneillStripCorridor(cylSpec, wp.pos, true, false);
+        expect(corridor.stripKind).toBe('land');
+      }
+    }
+
+    // 3. Stepping terrain-contour following tracks undulating ridges & ocean floor guard cleanly.
+    const session = createFlightAutopilotSession();
+    engageAutopilotPreset(session, 'scenic', openSpec, { pos: origin, look: [0, 0] });
+    session.contourFollow = true;
+    session.contourTargetAglM = 140;
+    session.contourAglExplicit = true;
+    for (let i = 0; i < 40; i++) {
+      stepAutopilotSession(
+        session,
+        openSpec,
+        0.1,
+        (ts0, s) => Math.max(-20, Math.sin((ts0 * 64 + s) * 0.002) * 180),
+        false,
+      );
+    }
+    const contourTelem = buildAutopilotTelemetry(session, openSpec);
+    expect(contourTelem.contourFollow).toBe(true);
+    expect(contourTelem.contourFollowActive).toBe(true);
+    expect(contourTelem.contourBadgeLabel).toBe('Contour · +140 m AGL');
+    expect(contourTelem.activeGuards).toContain('Contour AGL');
+
+    // 4. Controller 4-Stop Scenic Circuit, Loop toggle, Contour toggle, and Copy Circuit Link.
+    const copied: string[] = [];
+    const { app } = makeFakeApp({ ...openSpec, generator: 'cloud-forest-v1' });
+    const ctrl = attachFlightAutopilot(app, {
+      doc: undefined,
+      win: undefined,
+      autoStartLoop: false,
+      baseHref: 'https://arcward.app/r/tepui?flags=craft',
+      pathname: '/r/tepui',
+      sampleHeightM: () => 30,
+      copyText: (text) => {
+        copied.push(text);
+      },
+    });
+    expect(ctrl.contourFollow).toBe(true);
+    expect(ctrl.setContourTargetAgl(240)).toBe(240);
+    expect(ctrl.contourTargetAglM).toBe(240);
+    ctrl.setContourFollow(false);
+    expect(ctrl.contourFollow).toBe(false);
+    expect(ctrl.telemetry().contourBadgeLabel).toBe('Contour · Off');
+    ctrl.setContourFollow(true);
+
+    ctrl.startScenicCircuit();
+    expect(ctrl.active).toBe(true);
+    expect(ctrl.preset).toBe('circuit');
+    expect(ctrl.telemetry().circuit.active).toBe(true);
+    expect(ctrl.telemetry().circuit.readoutLabel).toBe('Stop 1/4 · Lap 1');
+    ctrl.step(0.05);
+    expect(ctrl.telemetry().circuit.distanceToStopM).toBeGreaterThan(0);
+
+    ctrl.setCircuitLoop(false);
+    expect(ctrl.circuitLoop).toBe(false);
+    expect(ctrl.telemetry().circuit.loop).toBe(false);
+
+    const url = ctrl.getCircuitShareUrl();
+    expect(url).not.toBeNull();
+    expect(url).toContain('flags=craft%2Cflight-autopilot');
+    expect(url).toContain('generator=cloud-forest-v1');
+    expect(url).toContain('apMode=circuit');
+    expect(url).toContain('apLoop=0');
+    expect(url).toContain('apAgl=240');
+    expect(await ctrl.copyCircuitLink()).toBe(true);
+    expect(copied).toEqual([url]);
+
+    const directUrl = buildAutopilotCircuitShareUrl(openSpec, origin, {
+      loop: true,
+      contourFollow: true,
+      contourTargetAglM: 140,
+      stopNumber: 2,
+    });
+    expect(directUrl).toContain('apStop=2');
+    expect(directUrl).toContain('apLoop=1');
+
+    // #5106 CSS hygiene + preserved .aw-fa-host left: 14px; top: 374px;
+    expect(FLIGHT_AUTOPILOT_CSS).not.toContain('!important');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('left: 14px;');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('top: 374px;');
     ctrl.stop();
   });
 });

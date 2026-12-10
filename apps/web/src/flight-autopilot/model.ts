@@ -2,6 +2,7 @@
 // guards for `?flags=flight-autopilot` (#331, #2219). Zero DOM or worker side effects.
 import {
   absS,
+  DEFAULT_WORLD_GENERATOR,
   floorMod,
   normalisePos,
   type RingPos,
@@ -12,10 +13,13 @@ import {
   CRUISE_AGL_PRESETS_M,
   CRUISE_SPEED_PRESETS_MPS,
   type CruiseAltitudePreset,
+  CYLINDER_MAX_ALTITUDE_FRAC,
   createFlightAutopilotState,
   type FlightAutopilotHeightSampler,
+  type FlightAutopilotMode,
   type FlightAutopilotState,
   type FlightAutopilotTarget,
+  type FlightAutopilotWaypoint,
   resetFlightAutopilotState,
   stepFlightAutopilot,
 } from '@arcward/sim';
@@ -27,9 +31,16 @@ export const FLIGHT_AUTOPILOT_HOTKEY_LABEL = 'Alt+Shift+=';
 /** Pointer drag threshold (CSS px) that immediately disengages autopilot for manual camera control. */
 export const AUTOPILOT_DRAG_YIELD_PX = 8;
 /** Strict closed O'Neill cylinder altitude ceiling fraction (`<= 0.85 * R`). */
-export const FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC = 0.85;
+export const FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC = CYLINDER_MAX_ALTITUDE_FRAC;
 /** Near-axis cruise altitude fraction on closed O'Neill cylinders (`0.72 * R`). */
 export const FLIGHT_AUTOPILOT_AXIS_FRAC = 0.72;
+/** Supported terrain-contour target AGL choices (metres, clamped `<= 0.85 * R` on closed cylinders). */
+export const FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS = Object.freeze([
+  80, 140, 240, 360, 500,
+] as const);
+export const FLIGHT_AUTOPILOT_DEFAULT_CONTOUR_AGL_M = 140;
+export const FLIGHT_AUTOPILOT_MIN_CONTOUR_AGL_M = 80;
+export const FLIGHT_AUTOPILOT_MAX_CONTOUR_AGL_M = 500;
 
 const TWO_PI = 2 * Math.PI;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -46,7 +57,13 @@ const MANUAL_OVERRIDE_KEY_CODES = new Set([
   'ArrowRight',
 ]);
 
-export type FlightAutopilotPresetId = 'off' | 'low-skim' | 'scenic' | 'horizon' | 'orbit';
+export type FlightAutopilotPresetId =
+  | 'off'
+  | 'low-skim'
+  | 'scenic'
+  | 'horizon'
+  | 'orbit'
+  | 'circuit';
 
 export type FlightAutopilotAltitudePresetId = 'low-180' | 'vista-650' | 'high-1600' | 'axis-072r';
 
@@ -214,7 +231,230 @@ export const FLIGHT_AUTOPILOT_PRESETS: readonly FlightAutopilotPresetMeta[] = Ob
     targetAglM: 180,
     targetSpeedMps: 65,
   },
+  {
+    id: 'circuit',
+    label: '4-Stop Scenic Circuit',
+    shortLabel: 'Circuit 4-Stop',
+    description: 'Wrap-safe 4-waypoint generator tour with Option B land-strip safety',
+    targetAglM: 180,
+    targetSpeedMps: 90,
+  },
 ]);
+
+export interface FlightAutopilotCircuitWaypoint extends FlightAutopilotWaypoint {
+  readonly label: string;
+}
+
+export interface FlightAutopilotCircuitPlan {
+  readonly generatorId: string;
+  readonly title: string;
+  readonly waypoints: readonly FlightAutopilotCircuitWaypoint[];
+}
+
+export interface FlightAutopilotCircuitStatus {
+  readonly active: boolean;
+  readonly generatorId: string;
+  readonly title: string;
+  readonly stopIndex: number;
+  readonly stopNumber: number;
+  readonly stopCount: number;
+  readonly stopLabel: string;
+  readonly lapNumber: number;
+  readonly completedLaps: number;
+  readonly loop: boolean;
+  readonly completed: boolean;
+  readonly distanceToStopM: number;
+  readonly readoutLabel: string;
+}
+
+interface CircuitGeneratorProfile {
+  readonly title: string;
+  readonly stops: readonly [string, string, string, string];
+  readonly defaultAglM: number;
+  readonly speedMps: number;
+}
+
+const CIRCUIT_GENERATOR_PROFILES: Readonly<Record<string, CircuitGeneratorProfile>> = {
+  'ring-v1': {
+    title: 'Ringworld 4-Stop Ridge & Bay Circuit',
+    stops: ['Coastal Bay Leg', 'Highland Ridge Crest', 'River Valley Sweep', 'Sunlit Arch Return'],
+    defaultAglM: 180,
+    speedMps: 90,
+  },
+  'archipelago-v1': {
+    title: 'Archipelago Island-Hop Circuit',
+    stops: ['Turquoise Lagoon', 'Volcanic Atoll Peak', 'Coral Reef Channel', 'Deep Basin Return'],
+    defaultAglM: 140,
+    speedMps: 85,
+  },
+  'canyon-rift-v1': {
+    title: 'Canyon Rift Gorge Circuit',
+    stops: ['Sandstone Rim', 'Mesa Plateau Crest', 'Tectonic River Gorge', 'Escarpment Return'],
+    defaultAglM: 200,
+    speedMps: 92,
+  },
+  'alpine-fjord-v1': {
+    title: 'Alpine Fjord & Cirque Circuit',
+    stops: [
+      'Sapphire Fjord Inlet',
+      'Snowy Cirque Ridge',
+      'Hanging Tarn Basin',
+      'Glacier Wall Return',
+    ],
+    defaultAglM: 220,
+    speedMps: 92,
+  },
+  'terraced-garden-v1': {
+    title: 'Terraced Garden Canal Circuit',
+    stops: [
+      'Grand Axial Canal',
+      'Upper Terrace Steps',
+      'Orchard Feeder Run',
+      'Pastoral Basin Return',
+    ],
+    defaultAglM: 150,
+    speedMps: 82,
+  },
+  'volcanic-caldera-v1': {
+    title: 'Volcanic Caldera Rim Circuit',
+    stops: [
+      'Obsidian Crater Rim',
+      'Turquoise Caldera Lake',
+      'Geothermal Vent Shelf',
+      'Basalt Ridge Return',
+    ],
+    defaultAglM: 210,
+    speedMps: 92,
+  },
+  'coral-atoll-v1': {
+    title: 'Coral Atoll Barrier Circuit',
+    stops: ['Emerald Shoal Run', 'White-Sand Motu Arc', 'Tidal Reef Pass', 'Lagoon Horizon Return'],
+    defaultAglM: 120,
+    speedMps: 82,
+  },
+  'desert-dunes-v1': {
+    title: 'Desert Erg & Oasis Circuit',
+    stops: ['Barchan Dune Crest', 'Sandstone Yardangs', 'Emerald Oasis Basin', 'Star-Dune Return'],
+    defaultAglM: 160,
+    speedMps: 88,
+  },
+  'glacial-icecap-v1': {
+    title: 'Glacial Icecap & Nunatak Circuit',
+    stops: [
+      'Calving Ice-Shelf Bay',
+      'Granite Nunatak Peak',
+      'Meltwater Outlet Gorge',
+      'Polar Dome Return',
+    ],
+    defaultAglM: 210,
+    speedMps: 92,
+  },
+  'fist-of-god-v1': {
+    title: 'Fist-of-God Spire Circuit',
+    stops: [
+      'Crater Rim Approach',
+      'Fist-of-God Spire Flank',
+      'Ejecta Fan Valley',
+      'Moat Basin Return',
+    ],
+    defaultAglM: 260,
+    speedMps: 100,
+  },
+  'karst-towers-v1': {
+    title: 'Karst Spire & River Circuit',
+    stops: [
+      'Jade River Bend',
+      'Limestone Spire Cluster',
+      'Doline Sinkhole Pool',
+      'Misty Valley Return',
+    ],
+    defaultAglM: 190,
+    speedMps: 86,
+  },
+  'braided-delta-v1': {
+    title: 'Braided River Delta Circuit',
+    stops: ['Sandbar Shoals', 'Interlacing Channels', 'Oxbow Backwater', 'Alluvial Bluff Return'],
+    defaultAglM: 140,
+    speedMps: 84,
+  },
+  'mesa-buttes-v1': {
+    title: 'Red-Rock Mesa & Butte Circuit',
+    stops: [
+      'Terracotta Arroyo Wash',
+      'Caprock Tableland',
+      'Desert Oasis Bend',
+      'Monument Rim Return',
+    ],
+    defaultAglM: 190,
+    speedMps: 90,
+  },
+  'basalt-columns-v1': {
+    title: 'Basalt Columns & Sea-Stack Circuit',
+    stops: [
+      'Hexagonal Sea-Cliff',
+      'Causeway Terrace',
+      'Tidal Surge Inlet',
+      'Headland Stack Return',
+    ],
+    defaultAglM: 170,
+    speedMps: 88,
+  },
+  'salt-flats-v1': {
+    title: 'Salar Salt Flats Mirage Circuit',
+    stops: ['Mirror Brine Pan', 'Salt Rim Highland', 'Polygonal Crust Plain', 'Sky-Mirror Return'],
+    defaultAglM: 120,
+    speedMps: 95,
+  },
+  'cloud-forest-v1': {
+    title: 'Tepui Cloud Forest Circuit',
+    stops: [
+      'Misty Jungle Valley',
+      'Tabletop Tepui Summit',
+      'Waterfall Plunge Pool',
+      'Canopy Gorge Return',
+    ],
+    defaultAglM: 210,
+    speedMps: 90,
+  },
+  'badlands-hoodoos-v1': {
+    title: 'Painted Badlands & Hoodoos Circuit',
+    stops: ['Terracotta Arroyo', 'Fluted Hoodoo Spires', 'Painted Rim Terrace', 'Red-Rock Return'],
+    defaultAglM: 190,
+    speedMps: 90,
+  },
+  'glacial-lagoons-v1': {
+    title: 'Iceberg Glacial Lagoons Circuit',
+    stops: [
+      'Proglacial Lagoon',
+      'Calving Glacier Wall',
+      'Braided Outwash Flat',
+      'Barrier Spit Return',
+    ],
+    defaultAglM: 185,
+    speedMps: 90,
+  },
+  'oneill-habitat-v1': {
+    title: "O'Neill Continuous Cylinder Circuit",
+    stops: [
+      'Valley Floor Glide',
+      'Mid-Cylinder Curve',
+      'End-Cap Approach',
+      'Opposite Ridge Return',
+    ],
+    defaultAglM: 180,
+    speedMps: 85,
+  },
+  'oneill-banded-v1': {
+    title: "O'Neill Option B Land-Strip Circuit",
+    stops: ['Land Strip 1 South', 'Land Strip 1 Rim', 'Land Strip 1 North', 'Land Strip 1 Center'],
+    defaultAglM: 180,
+    speedMps: 85,
+  },
+};
+
+export const FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS: readonly string[] = Object.freeze(
+  Object.keys(CIRCUIT_GENERATOR_PROFILES),
+);
 
 export interface FlightAutopilotKeyEvent {
   readonly altKey: boolean;
@@ -247,6 +487,11 @@ export interface FlightAutopilotTelemetry {
   readonly stayOnLandStrip: boolean;
   readonly supportsLandStrip: boolean;
   readonly corridor: FlightAutopilotOneillCorridorStatus;
+  readonly contourFollow: boolean;
+  readonly contourFollowActive: boolean;
+  readonly contourTargetAglM: number;
+  readonly contourBadgeLabel: string;
+  readonly circuit: FlightAutopilotCircuitStatus;
 }
 
 export interface FlightAutopilotSession {
@@ -262,6 +507,11 @@ export interface FlightAutopilotSession {
   headingSnapId: FlightAutopilotHeadingSnapId | null;
   orbitTarget: FlightAutopilotTarget | null;
   stayOnLandStrip: boolean;
+  contourFollow: boolean;
+  contourTargetAglM: number;
+  contourAglExplicit: boolean;
+  circuitLoop: boolean;
+  circuitPlan: FlightAutopilotCircuitPlan | null;
   guidance: FlightAutopilotState;
   lastGroundH: number;
 }
@@ -494,6 +744,179 @@ export function isPointerDragOverThreshold(dx: number, dy: number): boolean {
   return Math.hypot(dx, dy) >= AUTOPILOT_DRAG_YIELD_PX;
 }
 
+/** Clamps a terrain-contour AGL target into `[80, 500] m` and `<= 0.85 * R` on closed cylinders. */
+export function clampContourAglM(
+  aglM: number,
+  spec: Pick<RingSpec, 'ends' | 'radiusM'> | null | undefined,
+): number {
+  const safe = Number.isFinite(aglM)
+    ? clamp(
+        Math.round(aglM),
+        FLIGHT_AUTOPILOT_MIN_CONTOUR_AGL_M,
+        FLIGHT_AUTOPILOT_MAX_CONTOUR_AGL_M,
+      )
+    : FLIGHT_AUTOPILOT_DEFAULT_CONTOUR_AGL_M;
+  return clampAutopilotAltitudeM(safe, spec);
+}
+
+/**
+ * Builds a deterministic wrap-safe 4-stop scenic circuit tailored to the active generator.
+ * On O'Neill Option B cylinders (`bands >= 2`, normalizing even `6` & odd `3` -> `3L+3W`), all 4
+ * waypoints sit strictly inside habitable Land Strips (`phase in [0.15, 0.35]`, `|u| <= 0.38 * W`)
+ * and altitude targets clamp strictly `<= 0.85 * R`.
+ */
+export function buildAutopilotScenicCircuit(
+  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands' | 'generator'>,
+  originPos: RingPos,
+  opts: {
+    readonly sampleHeightM?: FlightAutopilotHeightSampler | null;
+    readonly aglM?: number;
+  } = {},
+): FlightAutopilotCircuitPlan {
+  const rawGen = (spec.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
+  const profile = CIRCUIT_GENERATOR_PROFILES[rawGen] ?? {
+    title: `${rawGen.replace(/-v\d+$/i, '').replace(/[-_]+/g, ' ')} 4-Stop Circuit`,
+    stops: ['Origin Leg', 'Ridge Crest', 'Valley Sweep', 'Horizon Return'] as const,
+    defaultAglM: 180,
+    speedMps: 90,
+  };
+  const C =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > TILE_BASE_M
+      ? spec.circumferenceM
+      : 20_480;
+  const halfW = Math.max(400, (Number.isFinite(spec.widthM) ? spec.widthM : 4_000) * 0.5);
+  const maxU = spec.ends === 'caps' ? halfW * 0.72 : halfW * 0.84;
+  const targetAglM = clampAutopilotAltitudeM(opts.aglM ?? profile.defaultAglM, spec);
+  const bandPairs = resolveOneillBandPairs(spec);
+  const sampleH = (ts0: number, s: number, u: number): number => {
+    if (!opts.sampleHeightM) return 0;
+    try {
+      const h = opts.sampleHeightM(ts0, s, u);
+      return Number.isFinite(h) ? h : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  const makeStop = (
+    rawS: number,
+    rawU: number,
+    label: string,
+    aglScale: number,
+  ): FlightAutopilotCircuitWaypoint => {
+    const wrappedS = floorMod(rawS, C);
+    const ts0 = Math.floor(wrappedS * INV_TILE_BASE);
+    const s = wrappedS - ts0 * TILE_BASE_M;
+    const u = clamp(rawU, -maxU, maxU);
+    const groundH = Math.max(0, sampleH(ts0, s, u));
+    const legAglM = clampAutopilotAltitudeM(Math.round(targetAglM * aglScale), spec);
+    const h = clampAutopilotAltitudeM(groundH + legAglM, spec);
+    return {
+      label,
+      pos: normalisePos({ ts0, s, u, h }, C),
+      targetAglM: legAglM,
+      targetSpeedMps: profile.speedMps,
+      arrivalRadiusM: 180,
+    };
+  };
+
+  if (bandPairs > 0) {
+    // Keep all 4 waypoints strictly inside the nearest habitable Land Strip (`phase in [0.16, 0.34]`)
+    // forming a crisp axial-and-circumferential loop along the land corridor.
+    const originS = floorMod(absS(originPos), C);
+    const pairIdx = Math.floor((originS / C) * bandPairs) % bandPairs;
+    const stripWidthS = C / bandPairs;
+    const baseStripS = pairIdx * stripWidthS;
+    const uSpan = Math.min(2_600, maxU * 0.55);
+    const baseU = clamp(originPos.u, -maxU * 0.4, maxU * 0.4);
+    const stripNum = pairIdx + 1;
+    const waypoints: readonly FlightAutopilotCircuitWaypoint[] = [
+      makeStop(
+        baseStripS + stripWidthS * 0.2,
+        baseU + uSpan * 0.45,
+        `Land Strip ${stripNum}/${bandPairs} · ${profile.stops[0]}`,
+        0.95,
+      ),
+      makeStop(
+        baseStripS + stripWidthS * 0.34,
+        baseU + uSpan * 0.75,
+        `Land Strip ${stripNum}/${bandPairs} · ${profile.stops[1]}`,
+        1.1,
+      ),
+      makeStop(
+        baseStripS + stripWidthS * 0.32,
+        baseU - uSpan * 0.45,
+        `Land Strip ${stripNum}/${bandPairs} · ${profile.stops[2]}`,
+        1.05,
+      ),
+      makeStop(
+        baseStripS + stripWidthS * 0.18,
+        baseU - uSpan * 0.15,
+        `Land Strip ${stripNum}/${bandPairs} · ${profile.stops[3]}`,
+        1.0,
+      ),
+    ];
+    return { generatorId: rawGen, title: profile.title, waypoints };
+  }
+
+  const originS = floorMod(absS(originPos), C);
+  const legS = Math.min(2_200, C * 0.08);
+  const legU = Math.min(1_200, maxU * 0.45);
+  const waypoints: readonly FlightAutopilotCircuitWaypoint[] = [
+    makeStop(originS + legS * 0.55, originPos.u + legU * 0.35, profile.stops[0], 0.9),
+    makeStop(originS + legS * 1.15, originPos.u + legU * 0.85, profile.stops[1], 1.15),
+    makeStop(originS + legS * 1.7, originPos.u - legU * 0.45, profile.stops[2], 1.05),
+    makeStop(originS + legS * 0.35, originPos.u - legU * 0.65, profile.stops[3], 1.0),
+  ];
+  return { generatorId: rawGen, title: profile.title, waypoints };
+}
+
+/** Builds a shareable Arcward URL capturing active Flight Autopilot circuit & contour settings. */
+export function buildAutopilotCircuitShareUrl(
+  spec: Pick<RingSpec, 'generator'>,
+  pos: RingPos,
+  opts: {
+    readonly baseHref?: string;
+    readonly pathname?: string;
+    readonly loop?: boolean;
+    readonly contourFollow?: boolean;
+    readonly contourTargetAglM?: number;
+    readonly stopNumber?: number;
+  } = {},
+): string {
+  let url: URL;
+  try {
+    url = new URL(opts.baseHref ?? 'https://arcward.app/r/');
+  } catch {
+    url = new URL('https://arcward.app/r/');
+  }
+  if (opts.pathname?.startsWith('/')) {
+    url.pathname = opts.pathname;
+  }
+  const flags = (url.searchParams.get('flags') ?? '')
+    .split(',')
+    .map((f) => f.trim())
+    .filter(Boolean);
+  if (!flags.includes('flight-autopilot')) flags.push('flight-autopilot');
+  url.searchParams.set('flags', flags.join(','));
+  url.searchParams.set('s', String(Math.round(absS(pos))));
+  url.searchParams.set('u', String(Math.round(pos.u)));
+  url.searchParams.set('alt', String(Math.round(pos.h)));
+  if (spec.generator && spec.generator !== DEFAULT_WORLD_GENERATOR) {
+    url.searchParams.set('generator', spec.generator);
+  }
+  url.searchParams.set('apMode', 'circuit');
+  url.searchParams.set('apLoop', opts.loop === false ? '0' : '1');
+  url.searchParams.set('apContour', opts.contourFollow === false ? '0' : '1');
+  if (typeof opts.contourTargetAglM === 'number' && Number.isFinite(opts.contourTargetAglM)) {
+    url.searchParams.set('apAgl', String(Math.round(opts.contourTargetAglM)));
+  }
+  if (typeof opts.stopNumber === 'number' && Number.isFinite(opts.stopNumber)) {
+    url.searchParams.set('apStop', String(Math.max(1, Math.floor(opts.stopNumber))));
+  }
+  return url.toString();
+}
+
 /** Creates an idle flight autopilot session anchored at the given initial pose. */
 export function createFlightAutopilotSession(
   initialPose?: FlightAutopilotPose,
@@ -519,6 +942,11 @@ export function createFlightAutopilotSession(
     headingSnapId: null,
     orbitTarget: null,
     stayOnLandStrip,
+    contourFollow: true,
+    contourTargetAglM: FLIGHT_AUTOPILOT_DEFAULT_CONTOUR_AGL_M,
+    contourAglExplicit: false,
+    circuitLoop: true,
+    circuitPlan: null,
     guidance: createFlightAutopilotState('cruise'),
     lastGroundH: 0,
   };
@@ -526,13 +954,15 @@ export function createFlightAutopilotSession(
 
 /**
  * Engages (or disengages) an autopilot preset from the player's current pose, computing an
- * orbit center when `'orbit'` is selected and seeding realistic initial cruise airspeed.
+ * orbit center when `'orbit'` is selected, a 4-stop generator circuit when `'circuit'` is
+ * selected, and seeding realistic initial cruise airspeed.
  */
 export function engageAutopilotPreset(
   session: FlightAutopilotSession,
   preset: FlightAutopilotPresetId,
-  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands' | 'generator'>,
   currentPose: FlightAutopilotPose,
+  sampleHeightM?: FlightAutopilotHeightSampler | null,
 ): FlightAutopilotSession {
   session.pos = { ...currentPose.pos };
   session.yawRad = wrapAngleRad(Number.isFinite(currentPose.look[0]) ? currentPose.look[0] : 0);
@@ -551,6 +981,7 @@ export function engageAutopilotPreset(
   if (preset === 'off') {
     session.speedMps = 0;
     session.orbitTarget = null;
+    session.circuitPlan = null;
     resetFlightAutopilotState(session.guidance, 'cruise');
     return session;
   }
@@ -578,9 +1009,18 @@ export function engageAutopilotPreset(
       orbitRadiusM,
       orbitDirection: 1,
     };
+    session.circuitPlan = null;
     resetFlightAutopilotState(session.guidance, 'orbit');
+  } else if (preset === 'circuit') {
+    session.orbitTarget = null;
+    session.circuitPlan = buildAutopilotScenicCircuit(spec, currentPose.pos, {
+      sampleHeightM,
+      aglM: session.contourAglExplicit ? session.contourTargetAglM : undefined,
+    });
+    resetFlightAutopilotState(session.guidance, 'circuit');
   } else {
     session.orbitTarget = null;
+    session.circuitPlan = null;
     resetFlightAutopilotState(session.guidance, 'cruise');
   }
 
@@ -593,7 +1033,7 @@ export function engageAutopilotPreset(
  */
 export function stepAutopilotSession(
   session: FlightAutopilotSession,
-  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands' | 'generator'>,
   dtS: number,
   sampleHeightM: FlightAutopilotHeightSampler | null | undefined,
   reducedMotion = false,
@@ -603,11 +1043,15 @@ export function stepAutopilotSession(
   const safeDt = clamp(Number.isFinite(dtS) ? dtS : 1 / 60, 0.001, 0.2);
   const meta = getFlightAutopilotPreset(session.preset);
   const targetSpeed = meta.targetSpeedMps * (reducedMotion ? 0.65 : 1);
-  const effectiveTargetAglM = clampAutopilotAltitudeM(
-    session.targetAglOverrideM ?? meta.targetAglM,
-    spec,
-  );
-  const mode = session.preset === 'orbit' ? 'orbit' : 'cruise';
+  const baseAgl =
+    session.targetAglOverrideM !== null
+      ? session.targetAglOverrideM
+      : session.contourFollow && session.contourAglExplicit
+        ? session.contourTargetAglM
+        : meta.targetAglM;
+  const effectiveTargetAglM = clampAutopilotAltitudeM(baseAgl, spec);
+  const mode: FlightAutopilotMode =
+    session.preset === 'orbit' ? 'orbit' : session.preset === 'circuit' ? 'circuit' : 'cruise';
   const stripGuard = session.stayOnLandStrip && supportsLandStripGuard(spec);
 
   const guidance = stepFlightAutopilot(
@@ -619,11 +1063,18 @@ export function stepAutopilotSession(
       speedMps: Math.max(12, session.speedMps),
       verticalSpeedMps: session.verticalSpeedMps,
       mode,
-      altitudePreset: session.targetAglOverrideM === null ? meta.altitudePreset : undefined,
+      altitudePreset:
+        session.targetAglOverrideM === null &&
+        !(session.contourFollow && session.contourAglExplicit)
+          ? meta.altitudePreset
+          : undefined,
       targetAglM: effectiveTargetAglM,
       targetSpeedMps: targetSpeed,
       desiredHeadingRad: session.desiredHeadingRad,
       target: session.orbitTarget,
+      waypoints: mode === 'circuit' ? (session.circuitPlan?.waypoints ?? null) : null,
+      loop: session.circuitLoop,
+      contourFollow: session.contourFollow,
       stayOnLandStrip: stripGuard,
       reducedMotion,
       sampleHeightM: sampleHeightM ?? null,
@@ -693,11 +1144,15 @@ export function stepAutopilotSession(
 /** Builds a clean, display-ready telemetry snapshot for the autopilot HUD and dialog. */
 export function buildAutopilotTelemetry(
   session: FlightAutopilotSession,
-  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'ends' | 'bands'> | null | undefined,
+  spec:
+    | Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'ends' | 'bands' | 'generator'>
+    | null
+    | undefined,
 ): FlightAutopilotTelemetry {
   const active = session.preset !== 'off';
   const activeGuards: string[] = [];
   if (active) {
+    if (session.guidance.contourFollowActive) activeGuards.push('Contour AGL');
     if (session.guidance.cliffAvoidanceActive) activeGuards.push('Cliff Avoid');
     if (session.guidance.cylinderCapGuardActive) activeGuards.push('End-Cap Turn');
     if (session.guidance.cylinderCeilingGuardActive) activeGuards.push('Axis Ceiling');
@@ -707,15 +1162,56 @@ export function buildAutopilotTelemetry(
   const bankDeg = Math.round(session.guidance.commandedBankRad * RAD_TO_DEG);
   const aglM = Math.max(0, session.pos.h - Math.max(0, session.lastGroundH));
   const meta = getFlightAutopilotPreset(session.preset);
-  const targetAglM = active
-    ? Math.round(clampAutopilotAltitudeM(session.targetAglOverrideM ?? meta.targetAglM, spec))
-    : 0;
+  const clampedContourAgl = clampContourAglM(session.contourTargetAglM, spec);
+  const effectiveBaseAgl =
+    session.targetAglOverrideM !== null
+      ? session.targetAglOverrideM
+      : session.contourFollow && session.contourAglExplicit
+        ? clampedContourAgl
+        : meta.targetAglM;
+  const targetAglM = active ? Math.round(clampAutopilotAltitudeM(effectiveBaseAgl, spec)) : 0;
   const corridor = resolveOneillStripCorridor(
     spec,
     session.pos,
     session.stayOnLandStrip,
     active && session.guidance.landStripGuardActive,
   );
+
+  const contourBadgeLabel = session.contourFollow
+    ? `Contour · +${clampedContourAgl} m AGL`
+    : 'Contour · Off';
+
+  const circuitActive = session.preset === 'circuit' && Boolean(session.circuitPlan);
+  const rawGen = (spec?.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
+  const plan = session.circuitPlan;
+  const stopCount = plan?.waypoints.length ?? 4;
+  const stopIndex = circuitActive
+    ? Math.max(0, Math.min(stopCount - 1, session.guidance.waypointIndex))
+    : 0;
+  const stopNumber = stopIndex + 1;
+  const lapNumber = Math.max(1, session.guidance.completedLaps + 1);
+  const stopLabel = plan?.waypoints[stopIndex]?.label ?? 'Ready';
+  const circuitTitle =
+    plan?.title ?? CIRCUIT_GENERATOR_PROFILES[rawGen]?.title ?? '4-Stop Scenic Circuit';
+  const circuit: FlightAutopilotCircuitStatus = {
+    active: circuitActive,
+    generatorId: plan?.generatorId ?? rawGen,
+    title: circuitTitle,
+    stopIndex,
+    stopNumber,
+    stopCount,
+    stopLabel,
+    lapNumber,
+    completedLaps: session.guidance.completedLaps,
+    loop: session.circuitLoop,
+    completed: session.guidance.circuitCompleted,
+    distanceToStopM: circuitActive ? Math.round(session.guidance.distanceToTargetM) : 0,
+    readoutLabel: circuitActive
+      ? session.guidance.circuitCompleted
+        ? `Circuit Complete · Orbiting Stop ${stopNumber}/${stopCount}`
+        : `Stop ${stopNumber}/${stopCount} · Lap ${lapNumber}`
+      : `Standby · ${circuitTitle}`,
+  };
 
   return {
     preset: session.preset,
@@ -732,5 +1228,10 @@ export function buildAutopilotTelemetry(
     stayOnLandStrip: session.stayOnLandStrip,
     supportsLandStrip: corridor.supported,
     corridor,
+    contourFollow: session.contourFollow,
+    contourFollowActive: active && session.guidance.contourFollowActive,
+    contourTargetAglM: clampedContourAgl,
+    contourBadgeLabel,
+    circuit,
   };
 }
