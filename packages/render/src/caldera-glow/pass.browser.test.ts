@@ -255,15 +255,20 @@ describe('caldera-glow WebGPU browser tests', () => {
     const software = isSoftwareWebGpuAdapter(adapter ?? null);
     pass.setDebugOverride({ sunElevRad: -0.35, glowGain: 1.0 });
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = software ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const batchFrames = 16;
-    const sample = await measureBudget(() => {
-      for (let i = 0; i < batchFrames; i++) {
-        renderer.frame();
-      }
-    });
+    const batchFrames = software ? 1 : 16;
+    const sample = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      software ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
     const perFrameMs = sample.normalisedMs / batchFrames;
     const rawPerFrameMs = sample.ms / batchFrames;
 
