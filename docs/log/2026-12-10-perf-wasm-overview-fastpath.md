@@ -48,4 +48,5 @@ Measured on Apple Silicon (`node v25.3.0`, Vitest Node project, 0-ULP bit-exact 
 - `pnpm --filter @arcward/worldgen typecheck` — PASS
 - `pnpm --filter @arcward/worldgen exec vitest run --project node --repeats 5 src/overview/wasm.test.ts` — PASS (`4/4` × `5` repeats)
 - `pnpm --filter @arcward/worldgen exec vitest run --project node src/overview/{golden,overview,inland-water,profiles}.test.ts` — PASS (`25/25`, `0` golden drift)
-- Full `pnpm check`: pending `[chromium-slot]` run (will record exact SHA & duration below).
+- `pnpm check --browser=none` — PASS on `721d65a36` in `54 s` (`19/19` repo checks incl. `ip-hygiene` + `wasm-budget`; `@arcward/worldgen`, `@arcward/sim`, `@arcward/collector`, `@arcward/web` `14/14` tasks green)
+- Full `pnpm check` (uncached `@arcward/worldgen:test:browser` under `[chromium-slot]`): **`pnpm check passed on e541156b5 in 91 s`** (`19/19` repo checks; `@arcward/worldgen:test:browser` **`22/22` files / `33/33` tests** in `3.89 s`, `overview/golden.browser.test.ts` `25 ms`, `0` drift).
