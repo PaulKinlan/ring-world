@@ -277,4 +277,74 @@ describe('impostor atlas layout math', () => {
     expect(midBark).toBeGreaterThan(rootBark);
     expect(underCrownBark).toBeLessThan(midBark);
   });
+
+  it('executes shadeImpostorSample in tf16/tvec3 while preserving prepass alpha parity and shadeTreeLit hook (#736)', () => {
+    expect(impostorDrawWgsl).toContain('let safeA = max(tf16(albedoSample.a), tf16(0.45));');
+    expect(impostorDrawWgsl).toContain('let invSafeA = tf16(1.0) / safeA;');
+    expect(impostorDrawWgsl).toContain(
+      'let rawLuma = dot(albedo, tvec3(tf16(0.2126), tf16(0.7152), tf16(0.0722)));',
+    );
+    expect(impostorDrawWgsl).toContain('let nLocal = tvec3(ndSample.rgb) * tf16(2.0) - tf16(1.0);');
+    // Keep fs alpha-test threshold in f32 matching fsPrepass and preserve TreePass hook anchor verbatim.
+    expect(impostorDrawWgsl).toContain('if (albedoSample.a < 0.45) {');
+    expect(impostorDrawWgsl).toContain(
+      '  let color = shadeTreeLit(shadedAlbedo, worldN, 0.72, in.lightParams.y);',
+    );
+
+    // Binary16 parity check for premul undo + yaw/cylinder normal rotation across valid atlas bounds.
+    const h = (x: number): number => {
+      if (!Number.isFinite(x) || x === 0) return x;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x);
+      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
+      if (ax < 2 ** -24) return sign * 0;
+      const exp = Math.max(-14, Math.floor(Math.log2(ax)));
+      const scale = 2 ** (10 - exp);
+      const scaled = ax * scale;
+      const fl = Math.floor(scaled);
+      const frac = scaled - fl;
+      const rounded = frac > 0.5 || (frac === 0.5 && fl % 2 === 1) ? fl + 1 : fl;
+      return sign * (rounded / scale);
+    };
+    let maxAlbErr = 0;
+    let maxNormErr = 0;
+    for (const a of [0.45, 0.65, 1.0]) {
+      for (const tintMod of [0.86, 1.0, 1.14]) {
+        const rgb = [0.22 * a, 0.54 * a, 0.18 * a] as const;
+        const safeA16 = h(Math.max(h(a), h(0.45)));
+        const inv16 = h(h(1) / safeA16);
+        for (let i = 0; i < 3; i++) {
+          const ref = Math.min(1, Math.max(0, (rgb[i] ?? 0) / Math.max(a, 0.45))) * tintMod;
+          const got = h(Math.min(1, Math.max(0, h(h(rgb[i] ?? 0) * inv16))) * h(tintMod));
+          maxAlbErr = Math.max(maxAlbErr, Math.abs(ref - got));
+        }
+      }
+    }
+    for (const yaw of [0, 0.7, 2.1, 4.9]) {
+      for (const theta of [-0.02, 0, 0.05]) {
+        const cy = Math.cos(yaw);
+        const sy = Math.sin(yaw);
+        const st = Math.sin(theta);
+        const ct = Math.cos(theta);
+        const nx = 0.4;
+        const ny = -0.3;
+        const nz = Math.sqrt(1 - nx * nx - ny * ny);
+        const refTx = nx * cy - ny * sy;
+        const refTy = nx * sy + ny * cy;
+        const ref = [refTx * ct - nz * st, refTy, refTx * st + nz * ct] as const;
+        const tx16 = h(h(h(nx) * h(cy)) - h(h(ny) * h(sy)));
+        const ty16 = h(h(h(nx) * h(sy)) + h(h(ny) * h(cy)));
+        const got = [
+          h(h(tx16 * h(ct)) - h(h(nz) * h(st))),
+          ty16,
+          h(h(tx16 * h(st)) + h(h(nz) * h(ct))),
+        ] as const;
+        for (let i = 0; i < 3; i++) {
+          maxNormErr = Math.max(maxNormErr, Math.abs((ref[i] ?? 0) - (got[i] ?? 0)));
+        }
+      }
+    }
+    expect(maxAlbErr).toBeLessThan(0.002);
+    expect(maxNormErr).toBeLessThan(0.002);
+  });
 });
