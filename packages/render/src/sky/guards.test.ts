@@ -1000,4 +1000,86 @@ describe('render/sky Phase 2 specialization & early-out guards (#736)', () => {
     expect(scissors.at(-1)).toEqual([0, 0, 2560, 1440]);
     pass.destroy();
   });
+
+  it('runs sky far-atmosphere, limb darkening, and near-slab composite in FTZ-safe hf/vec3<hf> with binary16 parity (#736)', () => {
+    const f16Wgsl = buildSkyShaderWgsl(true);
+    for (const wgsl of [SKY_SHADER_WGSL, f16Wgsl]) {
+      expect(wgsl).toContain('fn limbDarkening(rNorm: hf) -> hf {');
+      expect(wgsl).toContain('fn skyFarAtmosphereH(');
+      expect(wgsl).toContain(
+        'let farAtmos = skyFarAtmosphereH(tau2, tintH, starColH, hf(surfaceLit));',
+      );
+      expect(wgsl).toContain('var finalColH = min(col, vec3<hf>(hf(2048.0)));');
+      expect(wgsl).toContain('let nearAirSafe = min(nearAir, vec3<hf>(hf(2048.0)));');
+      expect(wgsl).toContain('return vec4<f32>(skyHdrClamp(vec3<f32>(finalColH)), 1.0);');
+    }
+
+    const roundF16 = (x: number): number => {
+      if (!Number.isFinite(x) || x === 0) return x;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x);
+      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
+      if (ax < 2 ** -24) return sign * 0;
+      const exp = Math.max(-14, Math.floor(Math.log2(ax)));
+      const scale = 2 ** (10 - exp);
+      const scaled = ax * scale;
+      const fl = Math.floor(scaled);
+      const frac = scaled - fl;
+      const rounded = frac > 0.5 || (frac === 0.5 && fl % 2 === 1) ? fl + 1 : fl;
+      const out = rounded / scale;
+      return out > 65504 ? sign * Number.POSITIVE_INFINITY : sign * out;
+    };
+    const hFtz = (x: number): number => {
+      const y = roundF16(x);
+      return Math.abs(y) < 2 ** -14 ? 0 : y;
+    };
+
+    for (const h of [roundF16, hFtz]) {
+      // 1. Limb darkening binary16 parity across [0, 1].
+      let maxLdErr = 0;
+      for (let i = 0; i <= 32; i++) {
+        const r = i / 32;
+        const mu32 = Math.sqrt(Math.max(1 - r * r, 0));
+        const om32 = 1 - mu32;
+        const ref = Math.max(0.18, 1 - 0.45 * om32 - 0.2 * om32 * om32);
+        const rH = h(r);
+        const muH = h(Math.sqrt(Math.max(h(h(1) - h(rH * rH)), 0)));
+        const omH = h(h(1) - muH);
+        const got = Math.max(h(0.18), h(h(h(1) - h(h(0.45) * omH)) - h(h(0.2) * h(omH * omH))));
+        expect(Number.isFinite(got)).toBe(true);
+        maxLdErr = Math.max(maxLdErr, Math.abs(ref - got));
+      }
+      expect(maxLdErr).toBeLessThan(0.002);
+
+      // 2. skyFarAtmosphereH parity & overflow immunity across tau2 in [0, 50] & extreme tint/star bounds.
+      let maxFarErr = 0;
+      for (const tau2 of [0, 0.05, 0.4, 1.5, 8.0, 50.0]) {
+        const t2 = Math.exp(-tau2);
+        const hm = 1 - Math.exp(-tau2 * 0.65);
+        const refR = (0.72 * 0.45 * (1 - hm) + 0.42 * hm) * 1.2 * 0.8 * 0.22 * (1 - t2);
+        const t2H = h(t2);
+        const hmH = h(hm);
+        const baseR = h(h(0.45) * h(0.72));
+        const limbR = h(baseR + h(h(h(0.42) - baseR) * hmH));
+        const scatH = h(h(h(0.8) * h(0.22)) * h(h(1) - t2H));
+        const gotR = h(h(limbR * h(1.2)) * scatH);
+        expect(Number.isFinite(gotR)).toBe(true);
+        maxFarErr = Math.max(maxFarErr, Math.abs(refR - gotR));
+        // Extreme cap check (tint=16, star=64, farLit=1) stays far below 65504.
+        const maxScatter = h(h(h(h(16) * h(1)) * h(64)) * h(h(0.22) * h(h(1) - t2H)));
+        expect(Number.isFinite(maxScatter)).toBe(true);
+        expect(maxScatter).toBeLessThan(512);
+      }
+      expect(maxFarErr).toBeLessThan(0.002);
+
+      // 3. Warmth t075 = sqrt(T1) * sqrt(sqrt(T1)) stays FTZ-safe across T1 in [0, 1].
+      for (const tau1 of [0, 0.01, 0.5, 4, 20, 100]) {
+        const t1H = h(Math.exp(-tau1));
+        const s1 = h(Math.sqrt(t1H));
+        const t075 = h(s1 * h(Math.sqrt(s1)));
+        expect(Number.isFinite(t075)).toBe(true);
+        expect(Math.abs(Math.exp(-tau1 * 0.75) - t075)).toBeLessThan(0.003);
+      }
+    }
+  });
 });

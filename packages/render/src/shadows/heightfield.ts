@@ -846,7 +846,7 @@ export class HeightfieldPart implements ShadowPart {
     try {
       pass.setPipeline(this.#marchPipeline as GPUComputePipeline);
       pass.setBindGroup(0, this.#marchBind);
-      pass.dispatchWorkgroups(HF_TEXELS / 8, HF_ROWS_PER_FRAME / 8);
+      pass.dispatchWorkgroups(HF_TEXELS / 16, HF_ROWS_PER_FRAME / 8);
     } finally {
       pass.end();
     }

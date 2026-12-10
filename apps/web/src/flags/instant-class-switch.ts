@@ -13,6 +13,7 @@ export const INSTANT_CLASS_SWITCH_FLAG = 'instant-class-switch';
 const flag: FeatureFlag = {
   name: INSTANT_CLASS_SWITCH_FLAG,
   task: 'instant-class-switch',
+  defaultEnabled: true,
   turnsOn:
     'Hot-swap ring classes in place via 1-9 or Keep view preserving elevation, look, and time',
   apply(app) {

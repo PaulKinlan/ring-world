@@ -1,13 +1,19 @@
 // Shared foliage translucency, leaf-clump detail, far-forest continuity, and periodic wind (#162).
 export {
+  buildFoliageWgsl,
+  buildVegetationLookWgsl,
   DEFAULT_IMPOSTOR_FADE_END_M,
   DEFAULT_IMPOSTOR_FADE_START_M,
+  FOLIAGE_F16_ALIASES_F16,
+  FOLIAGE_F16_ALIASES_F32,
+  FOLIAGE_F16_WGSL,
   FOLIAGE_WGSL,
   type FoliageClumpResult,
   farForestTerrainColor,
   foliageClumpDetail,
   type ReadonlyVec3,
   shadeFoliage,
+  VEGETATION_LOOK_F16_WGSL,
   VEGETATION_LOOK_WGSL,
 } from './foliage.ts';
 export {
