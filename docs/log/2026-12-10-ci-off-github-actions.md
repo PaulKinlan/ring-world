@@ -9,3 +9,6 @@
 - Paul chose "Agents check, no required status". This pull request removes the workflow
   files, rewrites the merge rules in `AGENTS.md`, and records decision
   `2026-12-10-agents-run-the-check`. Paul edits the `Check` ruleset by hand.
+- 10:22 UTC: Paul confirmed Actions had been billed (about $500 a day) and that he had
+  already disabled Actions himself; he does not need Copilot review either, so the
+  automated-review step is removed from `AGENTS.md` too.

@@ -3,14 +3,16 @@
 - Status: accepted
 - Date: 2026-12-10
 - Decided by: Paul (card, 10:21 UTC)
-- Supersedes: the required `check` status in `2026-12-08-rr1-merge-gate`
+- Supersedes: the required `check` status in `2026-12-08-rr1-merge-gate`, and the wait for
+  the automated review in `2026-12-08-rr2-review-before-merge`
 
 ## Context
 Paul asked to remove GitHub Actions because of cost ("100's of dollars a day"). In the
 24 hours before, about 1,444 pull requests were opened and the PR checks, Main and Main
 red workflows ran thousands of times. The repo is public, and GitHub reported 0 billable
-minutes on its runs, so the money may be on another line (Copilot code review is charged
-in AI credits per review); Paul is checking his billing page. Claude sessions cannot post
+minutes on its runs afterwards, but Paul had already turned Actions off himself and his
+bill named Actions as the cost, about $500 a day. Copilot code review also had a cost,
+and Paul does not need it. Claude sessions cannot post
 commit statuses, so "agents post a `check` status" was not possible.
 
 Options on the card: agents check with no required status (chosen); Cloudflare Workers
@@ -19,6 +21,8 @@ build minute past 6,000 a month); turn Actions back on.
 
 ## Decision
 - The PR checks, Main, Main red and Nightly workflows are disabled and removed.
+- No automated (Copilot) code review: agents do not request or wait for one. Review
+  threads that people or agents leave are still answered and resolved before merge.
 - The agent that opens a pull request runs `pnpm check` on its latest commit, with the
   latest `main` merged in, comments `pnpm check passed on <short sha>` with the output
   summary, then merges (squash). `AGENTS.md` says exactly how.
