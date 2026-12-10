@@ -368,4 +368,146 @@ describe('CascadeShadowPart per-layer clear tracking and activeCascadeMask', () 
     part.destroy();
     resources.release();
   });
+
+  it('publishes drawHint without the far cascades it will reuse, before casters prepare, matching the final draw set', () => {
+    const mock = createMockDevice();
+    const resources = ShadowResources.acquire(mock.device);
+    const part = new CascadeShadowPart({
+      star: (_ctx, out) => {
+        out.x = 0.2;
+        out.y = 0;
+        out.z = 0.98;
+        out.visible = 1;
+        out.angularRadius = 0.0047;
+      },
+    });
+    part.init(mock.device, smallRing, resources);
+
+    const drawn: number[] = [];
+    const hints: number[] = [];
+    const unregister = registerShadowCaster(mock.device, {
+      name: 'forest',
+      activeCascadeMask: 0b1111,
+      prepareShadow(_ctx, frame) {
+        hints.push(frame.drawHint & 0b1111);
+      },
+      drawShadow(_pass, cascade) {
+        drawn.push(cascade);
+      },
+    });
+    const view = emptyViewState();
+    view.s = 100;
+    view.h = 5;
+    const ctx = {
+      device: mock.device,
+      encoder: createMockEncoder(),
+      view,
+      ring: smallRing,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<CascadeShadowPart['encode']>[0];
+
+    const step = (): { hint: number; drawn: number[] } => {
+      drawn.length = 0;
+      hints.length = 0;
+      part.encode(ctx, resources);
+      expect(hints.length).toBe(1);
+      return { hint: hints[0] as number, drawn: [...drawn] };
+    };
+
+    // Frame 1: nothing cached, every cascade is drawn and hinted.
+    expect(step()).toEqual({ hint: 0b1111, drawn: [0, 1, 2, 3] });
+    // Frames 2-3: a small walk reuses both far cascades, so the hint drops them before culling.
+    view.s += 0.05;
+    expect(step()).toEqual({ hint: 0b0011, drawn: [0, 1] });
+    expect(step()).toEqual({ hint: 0b0011, drawn: [0, 1] });
+    // Frame 4: Cascade 2 is due; Cascade 3 is reused under the stagger rule (still hinted off).
+    expect(step()).toEqual({ hint: 0b0111, drawn: [0, 1, 2] });
+    // Frame 5: Cascade 3 is due and redrawn.
+    expect(step()).toEqual({ hint: 0b1011, drawn: [0, 1, 3] });
+    // Every cascade left out of the hint was reused, never drawn (the hint is conservative).
+    for (let f = 0; f < 12; f++) {
+      view.s += 0.03;
+      const r = step();
+      for (const c of r.drawn) expect(r.hint & (1 << c)).not.toBe(0);
+      expect(r.hint & 0b0011).toBe(0b0011);
+    }
+    // A large jump redraws (and hints) everything again.
+    view.s += 250;
+    expect(step()).toEqual({ hint: 0b1111, drawn: [0, 1, 2, 3] });
+
+    unregister();
+    part.destroy();
+    resources.release();
+  });
+
+  it('re-prepares surviving casters with a full drawHint when a caster throws on a reuse frame', () => {
+    const mock = createMockDevice();
+    const resources = ShadowResources.acquire(mock.device);
+    const part = new CascadeShadowPart({
+      star: (_ctx, out) => {
+        out.x = 0.2;
+        out.y = 0;
+        out.z = 0.98;
+        out.visible = 1;
+        out.angularRadius = 0.0047;
+      },
+    });
+    part.init(mock.device, smallRing, resources);
+
+    const drawn: number[] = [];
+    const hints: number[] = [];
+    let armed = false;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const unregisterForest = registerShadowCaster(mock.device, {
+      name: 'forest',
+      activeCascadeMask: 0b1111,
+      prepareShadow(_ctx, frame) {
+        hints.push(frame.drawHint & 0b1111);
+      },
+      drawShadow(_pass, cascade) {
+        drawn.push(cascade);
+      },
+    });
+    const unregisterBomb = registerShadowCaster(mock.device, {
+      name: 'bomb',
+      activeCascadeMask: 0b1111,
+      prepareShadow() {
+        if (armed) throw new Error('caster blew up');
+      },
+      drawShadow() {},
+    });
+    const view = emptyViewState();
+    view.s = 100;
+    view.h = 5;
+    const ctx = {
+      device: mock.device,
+      encoder: createMockEncoder(),
+      view,
+      ring: smallRing,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<CascadeShadowPart['encode']>[0];
+
+    part.encode(ctx, resources);
+    hints.length = 0;
+    drawn.length = 0;
+    view.s += 0.05;
+    armed = true;
+    part.encode(ctx, resources);
+    // First prepare was told to skip the reused far cascades; once `bomb` was dropped the
+    // caster set changed, so the survivor is prepared again with every cascade and all redraw.
+    expect(hints).toEqual([0b0011, 0b1111]);
+    expect(drawn).toEqual([0, 1, 2, 3]);
+
+    errSpy.mockRestore();
+    unregisterBomb();
+    unregisterForest();
+    part.destroy();
+    resources.release();
+  });
 });

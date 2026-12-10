@@ -216,6 +216,13 @@ export interface CascadeFrame {
   readonly depthRangeM: Float64Array;
   /** Unit direction to the star, local frame. */
   readonly sun: Float64Array;
+  /**
+   * Bitmask (bit `i` = cascade `i`) of cascades that may be re-drawn this frame. Bits are
+   * cleared for far cascades the shadow pass already knows it will reuse from an earlier frame,
+   * so a caster can skip culling work for them. It is only a hint for culling: casters must still
+   * report their full `activeCascadeMask`. All bits are set unless the cascade part clears some.
+   */
+  drawHint: number;
 }
 
 export function createCascadeFrame(): CascadeFrame {
@@ -228,6 +235,7 @@ export function createCascadeFrame(): CascadeFrame {
     texelM: new Float64Array(MAX_CASCADES),
     depthRangeM: new Float64Array(MAX_CASCADES),
     sun: new Float64Array(3),
+    drawHint: 0xffffffff,
   };
 }
 

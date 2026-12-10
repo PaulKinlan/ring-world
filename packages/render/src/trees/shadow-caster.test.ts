@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCascadeFrame } from '../shadows/cascades.ts';
+import { PLANT_TILE_EDGE_M } from './residency.ts';
 import {
   buildTreeShadowCullShaderWgsl,
   MAX_TREE_SHADOW_CASCADES,
@@ -10,6 +11,7 @@ import {
   TREE_SHADOW_CULL_SHADER_WGSL,
   TREE_SHADOW_DRAW_SHADER_WGSL,
   TreeShadowCaster,
+  type TreeShadowSources,
   tileCascadeOverlapMask,
   treeShadowReachM,
 } from './shadow-caster.ts';
@@ -215,5 +217,147 @@ describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
     }
     expect(maxErr).toBeLessThan(2e-2);
     expect(maxRelErr).toBeLessThan(2e-3);
+  });
+
+  it('skips culling for cascades left out of drawHint while still reporting the full activeCascadeMask', async () => {
+    const dev = {
+      features: new Set<string>(),
+      limits: { minUniformBufferOffsetAlignment: 256 },
+      queue: { writeBuffer: () => {} },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: { label?: string }) => ({ label: desc.label }),
+      createComputePipelineAsync: () => Promise.resolve({} as GPUComputePipeline),
+      createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+    } as unknown as GPUDevice;
+
+    // One tile next to the camera (overlaps all 4 cascades) and four far tiles that only the two
+    // wide far cascades reach. Sun straight up, so overlap is the horizontal distance only.
+    const E = PLANT_TILE_EDGE_M;
+    const makeSlot = (slot: number, ts: number, tu: number) => ({
+      slot,
+      occupied: true,
+      keyStr: `${ts}/${tu}`,
+      ringKey: 'rk',
+      ts,
+      tu,
+      count: 256,
+      minH: 0,
+      maxH: 20,
+      variantMaskLo: 0b1,
+      variantMaskHi: 0,
+      lastUsedFrame: 0,
+      prev: -1,
+      next: -1,
+    });
+    const slots = [
+      makeSlot(0, 0, 0),
+      makeSlot(1, 0, 6),
+      makeSlot(2, 0, -6),
+      makeSlot(3, 0, 8),
+      makeSlot(4, 0, -8),
+    ];
+    const src = {
+      ringKey: 'rk',
+      slots,
+      meshes: {
+        loadedCount: 1,
+        atlas: { slots: [{ ready: true, lod0IndexCount: 12, lod1IndexCount: 6 }] },
+        vertexBuffer: {},
+        indexBuffer: {},
+      },
+      packedPoolBuffer: {},
+      poolGen: 1,
+      variantTableBuffer: {},
+      windTimeS: 0,
+      windStrength: 0,
+      variantCount: 1,
+      bucketHeightsM: new Float32Array([12]),
+    };
+    const caster = await TreeShadowCaster.create(dev, {
+      syncForShadow: () => src as unknown as TreeShadowSources,
+    });
+
+    const frame = createCascadeFrame();
+    frame.count = 4;
+    frame.sun[0] = 0;
+    frame.sun[1] = 0;
+    frame.sun[2] = 1;
+    const radii = [E * 0.9, E * 1.4, E * 12, E * 24];
+    for (let c = 0; c < 4; c++) {
+      frame.sphere[c * 4 + 3] = radii[c] as number;
+      frame.texelM[c] = (radii[c] as number) / 1024;
+    }
+
+    let dispatched: number[] = [];
+    let computePasses = 0;
+    const encoder = {
+      beginComputePass: () => {
+        computePasses++;
+        return {
+          setBindGroup: () => {},
+          setPipeline: () => {},
+          dispatchWorkgroups: (n: number) => dispatched.push(n),
+          end: () => {},
+        };
+      },
+    };
+    const ctx = {
+      view: { ts0: 0, s: 0, u: 0, h: 2, yaw: 0, pitch: 0, fovRad: 1.2, timeS: 0 },
+      ring: { circumferenceM: 1e7, radiusM: 1.6e6 },
+      encoder,
+      frameUniforms: {},
+    } as unknown as Parameters<TreeShadowCaster['prepareShadow']>[0];
+
+    const draws: number[] = [];
+    const pass = {
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      setVertexBuffer: () => {},
+      setIndexBuffer: () => {},
+      drawIndexedIndirect: (_b: unknown, off: number) => draws.push(off),
+    } as unknown as GPURenderPassEncoder;
+
+    // Full hint (default): every overlapping tile is culled. Trees cast into cascades 0..2 only
+    // (MAX_TREE_SHADOW_CASCADES), so Cascade 2 is the reusable far cascade here.
+    expect(MAX_TREE_SHADOW_CASCADES).toBe(3);
+    caster.prepareShadow(ctx, frame);
+    expect(caster.activeCascadeMask).toBe(0b0111);
+    expect(caster.lastCulledCascadeMask).toBe(0b0111);
+    const fullChunks = caster.lastCulledChunkCount;
+    expect(fullChunks).toBe(5 * 4);
+    expect(dispatched).toEqual([expect.any(Number), fullChunks, 1, fullChunks]);
+
+    // Cascade 2 reused: only the near tile is culled, but cascades 0..2 all stay active.
+    dispatched = [];
+    frame.drawHint = 0b0011;
+    caster.prepareShadow(ctx, frame);
+    expect(caster.activeCascadeMask).toBe(0b0111);
+    expect(caster.lastCulledCascadeMask).toBe(0b0011);
+    expect(caster.lastCulledChunkCount).toBe(4);
+    expect(dispatched).toEqual([expect.any(Number), 4, 1, 4]);
+    draws.length = 0;
+    caster.drawShadow(pass, 2, ctx);
+    expect(draws).toEqual([]);
+    caster.drawShadow(pass, 0, ctx);
+    caster.drawShadow(pass, 1, ctx);
+    expect(draws.length).toBe(2);
+
+    // Every overlapping cascade reused: still active, but no compute pass at all and nothing drawn.
+    computePasses = 0;
+    dispatched = [];
+    frame.drawHint = 0;
+    caster.prepareShadow(ctx, frame);
+    expect(caster.activeCascadeMask).toBe(0b0111);
+    expect(caster.lastCulledCascadeMask).toBe(0);
+    expect(caster.lastCulledChunkCount).toBe(0);
+    expect(computePasses).toBe(0);
+    draws.length = 0;
+    for (let c = 0; c < 4; c++) caster.drawShadow(pass, c, ctx);
+    expect(draws).toEqual([]);
+
+    caster.destroy();
   });
 });

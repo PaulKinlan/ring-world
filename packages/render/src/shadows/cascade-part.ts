@@ -104,6 +104,9 @@ export class CascadeShadowPart implements ShadowPart {
   readonly #renderedTexelM = new Float64Array(MAX_CASCADES);
   #lastCastersLen = -1;
   #reducedMotion = false;
+  /** Re-anchored translation found by the last successful `#checkReuse`. */
+  readonly #reuseT = new Float64Array(3);
+  #reuseStationary = false;
 
   constructor(options: CascadePartOptions = {}) {
     this.#starSource = options.star ?? starAt;
@@ -241,6 +244,7 @@ export class CascadeShadowPart implements ShadowPart {
     if (count === 0) {
       this.#renderedMask = 0;
       this.#lastCastersLen = casters.length;
+      frame.drawHint = 0xffffffff;
       // Leave the maps fully lit, so a stale shadow can never be read, clearing only dirty layers.
       for (let i = 0; i < this.#layers; i++) {
         const bit = 1 << i;
@@ -253,15 +257,23 @@ export class CascadeShadowPart implements ShadowPart {
       return;
     }
 
-    for (let j = 0; j < casters.length; j++) {
-      const caster = casters[j] as ShadowCaster;
-      if (!caster.prepareShadow) continue;
-      try {
-        caster.prepareShadow(ctx, frame);
-      } catch (e) {
-        this.#drop(device, caster, e, 'prepareShadow');
-        j--;
-      }
+    const circ = ctx.ring.circumferenceM;
+    // Plan which far cascades will be reused before casters prepare, so they can skip culling
+    // work for them (`frame.drawHint`). The plan is conservative: Cascade 3 is checked with the
+    // strict (no Cascade 2 stagger) rule, which can only reject more reuses than the final
+    // decision below, so every cascade left out of the hint is reused for certain.
+    let reusePlan = 0;
+    for (let i = 2; i < count; i++) {
+      const bit = 1 << i;
+      if (this.#checkReuse(i, bit, casters.length, circ, input, frame, 0)) reusePlan |= bit;
+    }
+    frame.drawHint = ~reusePlan >>> 0;
+
+    if (this.#prepareCasters(device, casters, ctx, frame) && reusePlan !== 0) {
+      // A caster threw and was removed, so the caster set changed and no far cascade may be
+      // reused this frame: prepare the survivors again with every cascade in the hint.
+      frame.drawHint = 0xffffffff;
+      this.#prepareCasters(device, casters, ctx, frame);
     }
 
     let combinedMask = 0;
@@ -286,7 +298,6 @@ export class CascadeShadowPart implements ShadowPart {
         activeCount > 0 ? (frame.farM[activeCount - 1] ?? 0) * CASCADE_FADE_FRACTION : 0;
       resources.markDirty();
     }
-    const circ = ctx.ring.circumferenceM;
     let drawMask = 0;
     for (let i = 0; i < count; i++) {
       const bit = 1 << i;
@@ -295,10 +306,9 @@ export class CascadeShadowPart implements ShadowPart {
         this.#renderedAge[i] = 0;
         continue;
       }
-      if (
-        i < 2 ||
-        !this.#tryReuseCascade(i, bit, casters.length, circ, input, frame, resources, drawMask)
-      ) {
+      if (i >= 2 && this.#checkReuse(i, bit, casters.length, circ, input, frame, drawMask)) {
+        this.#applyReuse(i, frame, resources);
+      } else {
         drawMask |= bit;
       }
     }
@@ -467,19 +477,40 @@ export class CascadeShadowPart implements ShadowPart {
     }
   }
 
+  /** Runs `prepareShadow` on every caster; returns true if any caster threw and was dropped. */
+  #prepareCasters(
+    device: GPUDevice,
+    casters: readonly ShadowCaster[],
+    ctx: FrameContext,
+    frame: CascadeFrame,
+  ): boolean {
+    let dropped = false;
+    for (let j = 0; j < casters.length; j++) {
+      const caster = casters[j] as ShadowCaster;
+      if (!caster.prepareShadow) continue;
+      try {
+        caster.prepareShadow(ctx, frame);
+      } catch (e) {
+        this.#drop(device, caster, e, 'prepareShadow');
+        dropped = true;
+        j--;
+      }
+    }
+    return dropped;
+  }
+
   /**
-   * Reuses a cached far cascade (`i >= 2`, zero tree wind sway) when the camera, view,
-   * and star stay inside half of its 4-texel margin and the cadence allows, re-anchoring its
-   * translation column by `camNow - camRendered` so world shadows stay locked without clearing.
+   * Whether a cached far cascade (`i >= 2`, zero tree wind sway) can be reused: the camera,
+   * view and star stay inside half of its 4-texel margin and the cadence allows. Has no side
+   * effects; on success the re-anchored translation is left in `#reuseT` for `#applyReuse`.
    */
-  #tryReuseCascade(
+  #checkReuse(
     i: number,
     bit: number,
     castersLen: number,
     circ: number,
     input: CascadeInput,
     frame: CascadeFrame,
-    resources: ShadowResources,
     drewMask: number,
   ): boolean {
     if ((this.#renderedMask & bit) === 0 || (this.#clearMask & bit) !== 0) return false;
@@ -552,6 +583,25 @@ export class CascadeShadowPart implements ShadowPart {
     const maxErrTexels = i === 3 && (drewMask & (1 << 2)) !== 0 ? 2.5 : 2.0;
     if (errTexels >= maxErrTexels || errDepthM >= 20) return false;
 
+    const t = this.#reuseT;
+    t[0] = tx;
+    t[1] = ty;
+    t[2] = tz;
+    this.#reuseStationary = stationaryReduced;
+    return true;
+  }
+
+  /**
+   * Reuses the cached far cascade `i` checked by `#checkReuse` (called right before it),
+   * re-anchoring its translation column by `camNow - camRendered` so world shadows stay locked
+   * without clearing.
+   */
+  #applyReuse(i: number, frame: CascadeFrame, resources: ShadowResources): void {
+    const mOff = i * 16;
+    const rM = this.#renderedMatrix;
+    const tx = this.#reuseT[0] as number;
+    const ty = this.#reuseT[1] as number;
+    const tz = this.#reuseT[2] as number;
     const uOff = SHADOW_UNIFORM_OFFSETS.cascadeViewProj + mOff;
     for (let k = 0; k < 12; k++) {
       const val = rM[mOff + k] as number;
@@ -566,8 +616,8 @@ export class CascadeShadowPart implements ShadowPart {
     resources.uniformData[uOff + 13] = ty;
     resources.uniformData[uOff + 14] = tz;
     resources.uniformData[uOff + 15] = 1;
-    this.#renderedAge[i] = stationaryReduced ? age : age + 1;
-    return true;
+    const age = this.#renderedAge[i] ?? 0;
+    this.#renderedAge[i] = this.#reuseStationary ? age : age + 1;
   }
 
   #flushRetired(): void {

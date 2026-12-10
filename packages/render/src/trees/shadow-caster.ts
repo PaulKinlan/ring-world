@@ -155,6 +155,10 @@ export class TreeShadowCaster implements ShadowCaster {
   readonly name = 'trees';
   /** Bitmask (bit `c` = cascade `c`) of cascades with overlapping tree tiles this frame. */
   activeCascadeMask = 0;
+  /** Cascades actually culled (and drawable) this frame: `activeCascadeMask & drawHint`. */
+  lastCulledCascadeMask = 0;
+  /** Cull workgroup chunks dispatched this frame (0 when every active cascade was reused). */
+  lastCulledChunkCount = 0;
 
   readonly #device: GPUDevice;
   readonly #callbacks: TreeShadowPrepareCallbacks;
@@ -449,6 +453,8 @@ export class TreeShadowCaster implements ShadowCaster {
   prepareShadow(ctx: FrameContext, cascades: CascadeFrame): void {
     this.#active = false;
     this.activeCascadeMask = 0;
+    this.lastCulledCascadeMask = 0;
+    this.lastCulledChunkCount = 0;
     this.#activeCascades = 0;
     this.#activeVariantCount = 0;
     this.#activeMeshes = null;
@@ -490,6 +496,11 @@ export class TreeShadowCaster implements ShadowCaster {
 
     let tileCount = 0;
     let chunkCount = 0;
+    let culledMask = 0;
+    // Cascades the shadow pass will reuse from an earlier frame need no culling this frame
+    // (`CascadeFrame.drawHint`); they still count towards `activeCascadeMask` and the per-cascade
+    // variant masks below so cascade trimming and reuse decisions see the full caster footprint.
+    const drawHint = (cascades.drawHint ?? 0xffffffff) & ((1 << cCount) - 1);
 
     for (let i = 0; i < slots.length && tileCount < MAX_SHADOW_TILES; i++) {
       const slot = slots[i] as PlantTileSlot;
@@ -510,22 +521,26 @@ export class TreeShadowCaster implements ShadowCaster {
         ((1 << cCount) - 1);
       if (cMask === 0) continue;
 
-      const tileChunks = Math.ceil(slot.count / WORKGROUP_SIZE);
-      if (chunkCount + tileChunks > MAX_SHADOW_CHUNKS) break;
+      const cullMask = cMask & drawHint;
+      if (cullMask !== 0) {
+        const tileChunks = Math.ceil(slot.count / WORKGROUP_SIZE);
+        if (chunkCount + tileChunks > MAX_SHADOW_CHUNKS) break;
 
-      const tIdx = tileCount++;
-      const o = tIdx * SHADOW_TILE_STRIDE_FLOATS;
-      tileF32[o] = dsCenter - HALF_TILE_M;
-      tileF32[o + 1] = du0;
-      tileF32[o + 2] = floorMod(slot.ts * PLANT_TILE_EDGE_M, PERIODIC_ANCHOR_M);
-      tileF32[o + 3] = floorMod(slot.tu * PLANT_TILE_EDGE_M, PERIODIC_ANCHOR_M);
-      tileU32[o + 4] = slot.slot >>> 0;
-      tileU32[o + 5] = slot.count >>> 0;
-      tileU32[o + 6] = cMask >>> 0;
-      tileU32[o + 7] = 0;
+        const tIdx = tileCount++;
+        const o = tIdx * SHADOW_TILE_STRIDE_FLOATS;
+        tileF32[o] = dsCenter - HALF_TILE_M;
+        tileF32[o + 1] = du0;
+        tileF32[o + 2] = floorMod(slot.ts * PLANT_TILE_EDGE_M, PERIODIC_ANCHOR_M);
+        tileF32[o + 3] = floorMod(slot.tu * PLANT_TILE_EDGE_M, PERIODIC_ANCHOR_M);
+        tileU32[o + 4] = slot.slot >>> 0;
+        tileU32[o + 5] = slot.count >>> 0;
+        tileU32[o + 6] = cullMask >>> 0;
+        tileU32[o + 7] = 0;
+        culledMask |= cullMask;
 
-      for (let c = 0; c < tileChunks; c++) {
-        chunks[chunkCount++] = ((c << 16) | tIdx) >>> 0;
+        for (let c = 0; c < tileChunks; c++) {
+          chunks[chunkCount++] = ((c << 16) | tIdx) >>> 0;
+        }
       }
       for (let c = 0; c < cCount; c++) {
         if ((cMask & (1 << c)) !== 0) {
@@ -535,8 +550,6 @@ export class TreeShadowCaster implements ShadowCaster {
       }
     }
 
-    if (tileCount === 0 || chunkCount === 0) return;
-
     let activeMask = 0;
     for (let c = 0; c < cCount; c++) {
       if ((this.#cascadeMaskLo[c] ?? 0) !== 0 || (this.#cascadeMaskHi[c] ?? 0) !== 0) {
@@ -544,6 +557,12 @@ export class TreeShadowCaster implements ShadowCaster {
       }
     }
     if (activeMask === 0) return;
+    if (tileCount === 0 || chunkCount === 0) {
+      // Every overlapping cascade is reused from an earlier frame: report them active (so the
+      // shadow pass keeps its cached layers) but cull and draw nothing this frame.
+      this.activeCascadeMask = activeMask;
+      return;
+    }
 
     this.#ensureBindGroups(
       ctx.frameUniforms,
@@ -623,6 +642,8 @@ export class TreeShadowCaster implements ShadowCaster {
 
     this.#active = true;
     this.activeCascadeMask = activeMask;
+    this.lastCulledCascadeMask = culledMask;
+    this.lastCulledChunkCount = chunkCount;
     this.#activeCascades = cCount;
     this.#activeVariantCount = src.variantCount;
     this.#activeMeshes = src.meshes;
@@ -634,6 +655,7 @@ export class TreeShadowCaster implements ShadowCaster {
       !this.#active ||
       cascade < 0 ||
       cascade >= this.#activeCascades ||
+      (this.lastCulledCascadeMask & (1 << cascade)) === 0 ||
       !this.#drawPipeline ||
       !this.#activeMeshes
     ) {
