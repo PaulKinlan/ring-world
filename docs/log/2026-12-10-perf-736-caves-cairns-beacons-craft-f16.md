@@ -35,5 +35,12 @@
 - `--repeats 10` Node tests (`underground-caves`, `signal-cairns`, `landing-beacons`, `craft-ghost`, `craft-slipstream`): **`5/5` files, `30/30` tests x10 PASS in `361 ms`** (`[render-signal-cairns] encode(80->64): best=0.0098–0.0260 ms`, real budget `0.30 ms`)
 - `pnpm check --browser=none`: **PASS in `16 s`** (`17/17` repo checks incl. `wgsl`; `@arcward/render:lint` clean; `@arcward/render:test:node` **`294/294` files / `2,071/2,071` tests**; `@arcward/web:test:node` **`264/264` files / `1,505/1,505` tests**; `@arcward/web:build` PASS); **`0` `#8544` IP hits**
 
-### Real Apple Metal 3 GPU Verification (`[gpu-lock]` pending)
-- Pending `[gpu-lock]` turn for real Apple Metal 3 browser tests across all 5 passes + full `pnpm install --frozen-lockfile --prefer-offline && pnpm check`.
+### Real Apple Metal 3 GPU Verification (`[gpu-lock]` on `082762eaa`, merged `origin/main` `6bb8ef90d`)
+- **Targeted Apple Metal 3 WebGPU browser tests (`chromium-isolated`):** **`5/5` files, `9/9` tests PASS in `2.34 s`** (`0` WebGPU/console errors):
+  - `src/landing-beacons/pass.browser.test.ts` (`2/2`): **`gpu.landing-beacons 1080p high (f16=true, sw=false, beacons=16): p50 = 0.0270 ms, p95 = 0.0333 ms (n=6)`**; `f32`/`f16` compile + `reducedMotion` 0-byte upload freeze PASS.
+  - `src/signal-cairns/pass.browser.test.ts` (`2/2`): **`[render-signal-cairns] frame CPU+submit: best=0.070 ms (0.070 ms norm, f16=true, factor 1.00)`**; reversed-Z occlusion & coalescing PASS.
+  - `src/underground-caves/pass.browser.test.ts` (`3/3`): **`[underground-caves] warm frame CPU best=0.040 ms, 0.040 ms after runner factor 1.00 (budget 0.5 ms)`**; subterranean glow & reversed-Z occlusion PASS.
+  - `src/craft-ghost/pass.browser.test.ts` (`1/1`): holographic ghost silhouette & wake trail on Metal 3 PASS.
+  - `src/craft-slipstream/pass.browser.test.ts` (`1/1`): wingtip slipstream ribbons & Mach shock rings on Metal 3, dormancy/occlusion/coalescing PASS.
+- **Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` (uncached on `082762eaa`, identical code to final commit):**
+  - **`pnpm check passed on 082762eaa in 42 s`**: `17/17` repo checks (`2.9 s`), `7/7` affected tasks (`18.5 s`: `@arcward/render:lint` `1,136` files clean, `@arcward/render:typecheck` clean, `@arcward/render:test:node` **`294/294` files / `2,080/2,080` tests**, `@arcward/web:lint` clean, `@arcward/web:typecheck` clean, `@arcward/web:test:node` **`265/265` files / `1,510/1,510` tests**, `@arcward/web:build` PASS), and uncached `@arcward/render:test:browser` **`177 passed | 1 skipped (178)` files / `528 passed | 1 skipped (529)` tests in `16.87 s`**.
