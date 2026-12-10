@@ -430,15 +430,20 @@ describe('TangentHaloPass (WebGPU, ?flags=tangent-halo)', () => {
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = isSoftware ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const batchFrames = 16;
-    const sample = await measureBudget(() => {
-      for (let i = 0; i < batchFrames; i++) {
-        renderer.frame();
-      }
-    });
+    const batchFrames = isSoftware ? 1 : 16;
+    const sample = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
     const perFrameMs = sample.normalisedMs / batchFrames;
     const rawPerFrameMs = sample.ms / batchFrames;
 

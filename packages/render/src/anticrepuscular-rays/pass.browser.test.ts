@@ -227,15 +227,21 @@ describe('AnticrepuscularRaysPass (WebGPU, ?flags=anticrepuscular-rays)', () => 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = isSoftware ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const batch = await measureBudget(() => {
-      for (let i = 0; i < 8; i++) {
-        renderer.frame();
-      }
-    });
-    const normalisedPerFrameMs = batch.normalisedMs / 8;
+    const batchFrames = isSoftware ? 1 : 8;
+    const batch = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
+    const normalisedPerFrameMs = batch.normalisedMs / batchFrames;
 
     console.info(
       `[anticrepuscular-rays] 1080p high CPU encode: normalised=${normalisedPerFrameMs.toFixed(4)} ms/frame, f16=${pass.usingF16}, software=${isSoftware}`,

@@ -181,10 +181,13 @@ describe('SunShaftsPass (WebGPU, ?flags=sun-shafts)', () => {
       pass.setDebugOverride({ sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 });
       r1080.frame();
       await dev?.queue.onSubmittedWorkDone();
-      const n = 4;
-      const m = await measureBudget(() => {
-        for (let i = 0; i < n; i++) r1080.frame();
-      });
+      const n = isSoftware ? 1 : 4;
+      const m = await measureBudget(
+        () => {
+          for (let i = 0; i < n; i++) r1080.frame();
+        },
+        isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+      );
       await dev?.queue.onSubmittedWorkDone();
       const frameMs = m.normalisedMs / n;
       const capMs = isSoftware ? 50 : 5;

@@ -198,15 +198,16 @@ describe('SunPillarsPass (WebGPU, ?flags=sun-pillars)', () => {
 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
-    const batch = 20;
+    const batch = isSoftware ? 1 : 20;
     const m = await measureBudget(
       () => {
         for (let i = 0; i < batch; i++) {
           rPerf.frame();
         }
       },
-      { rounds: 5, warmups: 2, pauseMs: 10 },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 5, warmups: 2, pauseMs: 10 },
     );
+    await rPerf.device?.queue.onSubmittedWorkDone();
     const perFrameNormMs = m.normalisedMs / batch;
     console.info(
       `[sun-pillars] 1080p high warm encode: norm=${perFrameNormMs.toFixed(4)} ms/frame (raw=${(m.ms / batch).toFixed(4)} ms, factor=${m.runnerFactor.toFixed(2)}, f16=${passPerf.usingF16}, sw=${isSoftware})`,

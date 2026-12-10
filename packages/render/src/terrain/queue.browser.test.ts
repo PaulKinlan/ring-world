@@ -16,7 +16,7 @@ import { generateSyntheticTile } from './synthetic.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
-  for (const fn of cleanups.splice(0)) fn();
+  for (const fn of cleanups.splice(0).reverse()) fn();
 });
 
 async function hasWebGpu(): Promise<boolean> {
@@ -25,10 +25,12 @@ async function hasWebGpu(): Promise<boolean> {
 
 function makeSyntheticPool(ringRef: { current: RingSpec }) {
   const ports: MessagePort[] = [];
+  const allPorts: MessagePort[] = [];
   const stops: (() => void)[] = [];
   for (let i = 0; i < 2; i++) {
     const ch = new MessageChannel();
     ports.push(ch.port1);
+    allPorts.push(ch.port1, ch.port2);
     stops.push(
       serveJobs<GenJob, GenResult>(ch.port2, (job) => {
         if (job.kind !== 'genTile') throw new Error(`unexpected job ${job.kind}`);
@@ -44,6 +46,7 @@ function makeSyntheticPool(ringRef: { current: RingSpec }) {
   cleanups.push(() => {
     pool.close();
     for (const stop of stops) stop();
+    for (const p of allPorts) p.close();
   });
   return pool;
 }
