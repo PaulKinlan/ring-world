@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { TOOL_DOCK_CSS } from './panel.ts';
-import { filterToolDockItems, normalizeToolDockDetail, type ToolDockItem } from './types.ts';
+import {
+  filterToolDockItems,
+  MAX_TOOL_DOCK_ITEMS,
+  normalizeToolDockDetail,
+  type ToolDockItem,
+} from './types.ts';
 
 describe('tool-dock pure helpers & a11y CSS', () => {
   it('normalizes incoming detail safely and deduplicates malformed entries', () => {
@@ -64,6 +69,8 @@ describe('tool-dock pure helpers & a11y CSS', () => {
     expect(TOOL_DOCK_CSS).toContain('body.aw-clean .aw-panel.aw-p-tool-dock');
     expect(TOOL_DOCK_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-tool-dock');
     expect(TOOL_DOCK_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-tool-dock');
+    expect(TOOL_DOCK_CSS).toContain('.aw-clean .aw-panel.aw-p-tool-dock');
+    expect(TOOL_DOCK_CSS).toContain('.aw-clean dialog.aw-tooldock-dialog');
     expect(TOOL_DOCK_CSS).toContain('calc(100dvh - 328px)');
     expect(TOOL_DOCK_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = TOOL_DOCK_CSS.slice(TOOL_DOCK_CSS.indexOf('@media (forced-colors: active)'));
@@ -75,5 +82,63 @@ describe('tool-dock pure helpers & a11y CSS', () => {
     expect(fcBlock).toContain('color: GrayText;');
     expect(fcBlock).toContain('.aw-tooldock-search::placeholder');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('rejects arrays, prototype-inherited fields, control characters, and oversized item payloads', () => {
+    expect(normalizeToolDockDetail([])).toEqual({ active: false, items: [] });
+
+    const protoDetail = Object.create({
+      active: true,
+      open: true,
+      items: [{ id: 'leaked', label: 'Leaked' }],
+    });
+    expect(normalizeToolDockDetail(protoDetail)).toEqual({ active: false, items: [] });
+
+    const protoItem = Object.create({
+      id: 'proto-id',
+      label: 'Proto Label',
+      description: 'Inherited',
+      active: true,
+      flag: 'proto-flag',
+    });
+    const norm = normalizeToolDockDetail({
+      active: true,
+      items: [
+        [],
+        protoItem,
+        {
+          id: 'sky\u0000\u001b[31m-dock',
+          label: 'Sky\u0007 Dock\u007f',
+          description: 'Clean\u000b desc\u009b',
+          category: '  CRAFT ',
+          shortcut: '\u0001P',
+          flag: 'sky\u0000-flag',
+          badge: 'Live\u0008',
+          active: true,
+        },
+      ],
+    });
+    expect(norm.items).toHaveLength(1);
+    expect(norm.items[0]).toEqual({
+      id: 'sky[31m-dock',
+      label: 'Sky Dock',
+      description: 'Clean desc',
+      category: 'craft',
+      shortcut: 'P',
+      flag: 'sky-flag',
+      badge: 'Live',
+      active: true,
+    });
+
+    const huge = Array.from({ length: MAX_TOOL_DOCK_ITEMS + 50 }, (_, i) => ({
+      id: `tool-${i}`,
+      label: `Tool ${i}`,
+    }));
+    const capped = normalizeToolDockDetail({ active: true, items: huge });
+    expect(capped.items).toHaveLength(MAX_TOOL_DOCK_ITEMS);
+
+    expect(filterToolDockItems(null as unknown as ToolDockItem[], 'sky')).toEqual([]);
+    expect(filterToolDockItems(norm.items, undefined as unknown as string)).toEqual(norm.items);
+    expect(filterToolDockItems(norm.items, '\u0007sky')).toEqual(norm.items);
   });
 });
