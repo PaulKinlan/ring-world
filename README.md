@@ -148,7 +148,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `cloud-virga` | off | Distant rain-curtain virga & sunlit cloudburst squall shafts (render pass) | render |
 | `coastal-surf` | off | Procedural Shoreline Breaking Surf & Sunlit Sea-Spray Mist (render pass) | render |
 | `contextual-hud` | **on** | Contextual auto-show HUD declutter hiding dormant telemetry panels until relevant (Alt+Shift+K peek all) | page |
-| `controls-guide` | off | Adaptive Quick-Reference Controls Guide (? / Shift+/) reacting to Keyboard, Touch, Gamepad, and A11y presets | page |
+| `controls-guide` | **on** | Adaptive Quick-Reference Controls Guide (? / Shift+/) reacting to Keyboard, Touch, Gamepad, and A11y presets | page |
 | `copy-snapshots` | off | Snapshots copied over message ports instead of shared memory | page |
 | `coriolis-hops` | off | Coriolis hop physics preview & rotating-frame effective-gravity gauge (Alt+Shift+\ toggle, Alt+Shift+- hop preview) | page |
 | `craft` | **on** | Personal craft tiers (Suit boost, Flycycle, Personal ship) and rotating-frame HUD | page + render |
@@ -333,7 +333,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `ui-mobile-layout` | **on** | Phone overlay: one Menu button, survey readout top centre, thumb zones clear | page |
 | `ui-onboarding-and-privacy` | **on** | Arcward overlay with onboarding hints, survey reticle and telemetry notice | page |
 | `ui-survey-callouts` | off | Diegetic HTML-in-canvas / projected world-space survey callout pins on ground and arch (KeyI) | page |
-| `ui-tool-dock` | **on** | Command & Tool Dock (/) for 1-click access to active tools without corner pill clutter | page |
+| `ui-tool-dock` | off | Command & Tool Dock (/) for 1-click access to active tools without corner pill clutter | page |
 | `underground-caves` | off | Subterranean bioluminescent mineral/fungal cavern glow pass and dynamic CaveReverb acoustic coupling | page + render |
 | `upper-sprites` | off | Nocturnal Mesospheric Red Sprites & Blue Jets (render pass) | render |
 | `valley-inversion` | off | Dawn & dusk mountain-valley radiation fog sea (render pass) | render |

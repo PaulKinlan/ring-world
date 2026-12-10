@@ -6,7 +6,6 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'ui-tool-dock',
   task: 'ui-tool-dock',
-  defaultEnabled: true,
   turnsOn: 'Command & Tool Dock (/) for 1-click access to active tools without corner pill clutter',
   apply(app) {
     let stopped = false;

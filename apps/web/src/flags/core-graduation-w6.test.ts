@@ -1,5 +1,5 @@
 // Deterministic unit tests for Flag Graduation Wave 6:
-// World Atlas, Sound Mixer, Shared-World Edits (/w/), Command & Tool Dock, and World Lab
+// Controls Guide, World Atlas, Shared-World Edits (/w/), Sound Mixer, and World Lab
 // (decision 2026-12-09-graduate-flags-to-core-with-options).
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
@@ -13,16 +13,19 @@ const FLAG_SOURCES = import.meta.glob<string>('./*.ts', {
 });
 
 const WAVE_6_FLAGS = [
+  'controls-guide',
   'ring-atlas',
   'shared-edits',
   'sound-mixer',
-  'ui-tool-dock',
   'world-lab',
 ] as const;
 
-describe('flag graduation wave 6: atlas, sound mixer, shared edits, tool dock & world lab defaults', () => {
-  it('marks all 5 Wave 6 flags defaultEnabled: true with configure() undefined, lazy dynamic import(), and slim SKELETON_DEFAULT_FLAGS', () => {
+describe('flag graduation wave 6: controls guide, atlas, shared edits, sound mixer & world lab defaults', () => {
+  it('marks all 5 Wave 6 flags defaultEnabled: true with configure() undefined, lazy dynamic import(), slim SKELETON_DEFAULT_FLAGS, and keeps ui-tool-dock wired via wire.ts', () => {
     const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
+
+    // ui-tool-dock is wired on bare `/` by skeleton/wire.ts with lazyLaunchers and must not set defaultEnabled: true.
+    expect(byName.get('ui-tool-dock')?.defaultEnabled).toBeUndefined();
 
     for (const name of WAVE_6_FLAGS) {
       const flag = byName.get(name);
