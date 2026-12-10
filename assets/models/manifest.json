@@ -872,6 +872,52 @@
       ]
     },
     {
+      "id": "ruin/archlight-sundial-obelisk",
+      "kind": "ruin",
+      "file": "ruin/archlight-sundial-obelisk/archlight-sundial-obelisk.e23ebd0d.glb",
+      "bytes": 328444,
+      "vertexCount": 11748,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11748,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11748,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20748,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.296040058135986,
+          0,
+          -4.296040058135986
+        ],
+        "max": [
+          4.296040058135986,
+          15.199999809265137,
+          6.349999904632568
+        ],
+        "radius": 15.2000150680542
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/badlands-hoodoo-shrine",
       "kind": "ruin",
       "file": "ruin/badlands-hoodoo-shrine/badlands-hoodoo-shrine.1a7bc71e.glb",
@@ -1286,6 +1332,52 @@
       ]
     },
     {
+      "id": "ruin/karst-cenote-sanctuary",
+      "kind": "ruin",
+      "file": "ruin/karst-cenote-sanctuary/karst-cenote-sanctuary.0f93922a.glb",
+      "bytes": 388664,
+      "vertexCount": 14064,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 14064,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 14064,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 23064,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.002005100250244,
+          0,
+          -5.002005100250244
+        ],
+        "max": [
+          5.002005100250244,
+          13.800000190734863,
+          6.690000057220459
+        ],
+        "radius": 13.800013542175293
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/karst-cliff-pavilion",
       "kind": "ruin",
       "file": "ruin/karst-cliff-pavilion/karst-cliff-pavilion.4c0e44c8.glb",
@@ -1515,6 +1607,98 @@
       ]
     },
     {
+      "id": "ruin/oneill-strip-sky-pier",
+      "kind": "ruin",
+      "file": "ruin/oneill-strip-sky-pier/oneill-strip-sky-pier.2ec2f7d5.glb",
+      "bytes": 316280,
+      "vertexCount": 11280,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11280,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11280,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20280,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.230000019073486,
+          0,
+          -6.949999809265137
+        ],
+        "max": [
+          5.230000019073486,
+          11.600000381469727,
+          12.239999771118164
+        ],
+        "radius": 12.894984245300293
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/orbital-jump-pylon",
+      "kind": "ruin",
+      "file": "ruin/orbital-jump-pylon/orbital-jump-pylon.07a76d3f.glb",
+      "bytes": 353404,
+      "vertexCount": 12708,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 12708,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 12708,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 21708,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.139601230621338,
+          0,
+          -4.78000020980835
+        ],
+        "max": [
+          4.139601230621338,
+          14.800000190734863,
+          6.28000020980835
+        ],
+        "radius": 14.800015449523926
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "ruin/pagoda-belvedere",
       "kind": "ruin",
       "file": "ruin/pagoda-belvedere/pagoda-belvedere.3dcbe67e.glb",
@@ -1689,6 +1873,52 @@
           4.441895961761475
         ],
         "radius": 10.600040435791016
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/salt-flat-mirror-array",
+      "kind": "ruin",
+      "file": "ruin/salt-flat-mirror-array/salt-flat-mirror-array.0bee8fa1.glb",
+      "bytes": 292868,
+      "vertexCount": 10380,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 10380,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 10380,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 19380,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.676537036895752,
+          0,
+          -5.400000095367432
+        ],
+        "max": [
+          4.676537036895752,
+          13.600000381469727,
+          6.75
+        ],
+        "radius": 13.600013732910156
       },
       "materials": [
         "primary",
@@ -1883,6 +2113,98 @@
         "trim",
         "stone",
         "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/tundra-aurora-relay",
+      "kind": "ruin",
+      "file": "ruin/tundra-aurora-relay/tundra-aurora-relay.3f06d50f.glb",
+      "bytes": 320640,
+      "vertexCount": 11448,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 11448,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 11448,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 20448,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -4.5270094871521,
+          0,
+          -4.5270094871521
+        ],
+        "max": [
+          4.5270094871521,
+          14.600000381469727,
+          6.519999980926514
+        ],
+        "radius": 14.600014686584473
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "ruin/volcanic-forge-monolith",
+      "kind": "ruin",
+      "file": "ruin/volcanic-forge-monolith/volcanic-forge-monolith.afa3895b.glb",
+      "bytes": 267600,
+      "vertexCount": 9408,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 9408,
+          "maxDistanceM": 80
+        },
+        {
+          "firstIndex": 9408,
+          "indexCount": 9000,
+          "maxDistanceM": 260
+        },
+        {
+          "firstIndex": 18408,
+          "indexCount": 1800,
+          "maxDistanceM": 800
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.239999771118164,
+          0,
+          -4.949999809265137
+        ],
+        "max": [
+          5.239999771118164,
+          14.399999618530273,
+          6.679999828338623
+        ],
+        "radius": 14.40001392364502
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
         "glass"
       ]
     },
@@ -2303,6 +2625,52 @@
       ]
     },
     {
+      "id": "station/basalt-geyser-bathhouse",
+      "kind": "station",
+      "file": "station/basalt-geyser-bathhouse/basalt-geyser-bathhouse.75d32374.glb",
+      "bytes": 486980,
+      "vertexCount": 17292,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17292,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17292,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32292,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.199999809265137,
+          0,
+          -5.5
+        ],
+        "max": [
+          6.199999809265137,
+          11.399999618530273,
+          8.289999961853027
+        ],
+        "radius": 11.40538215637207
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/basalt-sea-lighthouse",
       "kind": "station",
       "file": "station/basalt-sea-lighthouse/basalt-sea-lighthouse.6932c81c.glb",
@@ -2337,6 +2705,52 @@
           5.25
         ],
         "radius": 14.804736137390137
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/bioluminescent-fjord-beacon",
+      "kind": "station",
+      "file": "station/bioluminescent-fjord-beacon/bioluminescent-fjord-beacon.c4c82bac.glb",
+      "bytes": 477320,
+      "vertexCount": 16920,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16920,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16920,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31920,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.840000152587891,
+          0,
+          -4.850367546081543
+        ],
+        "max": [
+          5.840000152587891,
+          14.800000190734863,
+          7.789999961853027
+        ],
+        "radius": 14.800015449523926
       },
       "materials": [
         "primary",
@@ -2429,6 +2843,52 @@
           5.210000038146973
         ],
         "radius": 14.20003604888916
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/cloud-forest-skybridge",
+      "kind": "station",
+      "file": "station/cloud-forest-skybridge/cloud-forest-skybridge.e2e37a6b.glb",
+      "bytes": 445808,
+      "vertexCount": 15708,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 15708,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 15708,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 30708,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.099999904632568,
+          0,
+          -2.8499999046325684
+        ],
+        "max": [
+          7.099999904632568,
+          12.600000381469727,
+          6.010000228881836
+        ],
+        "radius": 12.60001277923584
       },
       "materials": [
         "primary",
@@ -2625,6 +3085,52 @@
       ]
     },
     {
+      "id": "station/desert-wind-cistern",
+      "kind": "station",
+      "file": "station/desert-wind-cistern/desert-wind-cistern.99800e53.glb",
+      "bytes": 495416,
+      "vertexCount": 17616,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17616,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17616,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32616,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.312307357788086,
+          0,
+          -5.312307357788086
+        ],
+        "max": [
+          5.312307357788086,
+          12.199999809265137,
+          7.190000057220459
+        ],
+        "radius": 12.907719612121582
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/explorer-bivouac",
       "kind": "station",
       "file": "station/explorer-bivouac/explorer-bivouac.56001029.glb",
@@ -2797,6 +3303,52 @@
           9.631461143493652
         ],
         "radius": 14.056885719299316
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/glacier-ice-observatory",
+      "kind": "station",
+      "file": "station/glacier-ice-observatory/glacier-ice-observatory.643ba10a.glb",
+      "bytes": 484172,
+      "vertexCount": 17184,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17184,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17184,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32184,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.099999904632568,
+          0,
+          -5.5
+        ],
+        "max": [
+          6.099999904632568,
+          13.399999618530273,
+          7.650000095367432
+        ],
+        "radius": 14.414763450622559
       },
       "materials": [
         "primary",
@@ -3177,6 +3729,52 @@
       ]
     },
     {
+      "id": "station/oasis-palm-caravanserai",
+      "kind": "station",
+      "file": "station/oasis-palm-caravanserai/oasis-palm-caravanserai.195f5bd3.glb",
+      "bytes": 526616,
+      "vertexCount": 18816,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 18816,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 18816,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 33816,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.900000095367432,
+          0,
+          -7.138055801391602
+        ],
+        "max": [
+          6.900000095367432,
+          11.199999809265137,
+          8.460000038146973
+        ],
+        "radius": 12.015106201171875
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
       "id": "station/oneill-mirror-array-pylon",
       "kind": "station",
       "file": "station/oneill-mirror-array-pylon/oneill-mirror-array-pylon.62648644.glb",
@@ -3303,6 +3901,52 @@
           6.300000190734863
         ],
         "radius": 13.400036811828613
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/redwood-caldera-observatory",
+      "kind": "station",
+      "file": "station/redwood-caldera-observatory/redwood-caldera-observatory.9f22d47c.glb",
+      "bytes": 464216,
+      "vertexCount": 16416,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16416,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16416,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31416,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.730000019073486,
+          0,
+          -5.210000038146973
+        ],
+        "max": [
+          6.730000019073486,
+          12.399999618530273,
+          7.650000095367432
+        ],
+        "radius": 12.404950141906738
       },
       "materials": [
         "primary",
@@ -3487,6 +4131,52 @@
           5.920000076293945
         ],
         "radius": 14.415825843811035
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/sea-stack-lighthouse",
+      "kind": "station",
+      "file": "station/sea-stack-lighthouse/sea-stack-lighthouse.c6081576.glb",
+      "bytes": 504776,
+      "vertexCount": 17976,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 17976,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 17976,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 32976,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -5.46999979019165,
+          0,
+          -4.988949298858643
+        ],
+        "max": [
+          5.46999979019165,
+          16.399999618530273,
+          7.150000095367432
+        ],
+        "radius": 16.40001678466797
       },
       "materials": [
         "primary",
