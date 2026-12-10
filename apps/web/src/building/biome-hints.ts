@@ -301,11 +301,11 @@ export const BUILDING_HINT_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(BUILDING_BIOME_HINTS),
 );
 
-/** True when `generator` has an own curated architectural palette entry (prototype-safe). */
+/** True when `generator` has an own curated architectural palette entry (case-insensitive, prototype-safe). */
 export function hasCuratedBuildingBiomeHint(generator: string | null | undefined): boolean {
   if (typeof generator !== 'string') return false;
-  const trimmed = generator.trim();
-  return trimmed.length > 0 && Object.hasOwn(BUILDING_BIOME_HINTS, trimmed);
+  const normalized = generator.trim().toLowerCase();
+  return normalized.length > 0 && Object.hasOwn(BUILDING_BIOME_HINTS, normalized);
 }
 
 function titleCaseWord(word: string): string {
@@ -352,8 +352,9 @@ export function resolveBuildingBiomeMaterialHint(
     | undefined,
 ): BuildingBiomeMaterialHint {
   const raw = inferDefaultGenerator(spec);
-  if (Object.hasOwn(BUILDING_BIOME_HINTS, raw)) {
-    const exact = BUILDING_BIOME_HINTS[raw];
+  const normalized = raw.toLowerCase();
+  if (Object.hasOwn(BUILDING_BIOME_HINTS, normalized)) {
+    const exact = BUILDING_BIOME_HINTS[normalized];
     if (exact) return exact;
   }
   const biomeName = humanizeGeneratorSlug(raw);
