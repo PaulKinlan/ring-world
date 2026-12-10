@@ -7,8 +7,9 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'aw-spin-horizon-style';
+const styleRefCounts = new WeakMap<Document, number>();
 
-const HORIZON_CSS = `
+export const SPIN_HORIZON_CSS = `
 .aw-spin-horizon {
   position: fixed;
   top: auto;
@@ -16,7 +17,10 @@ const HORIZON_CSS = `
   right: 16px;
   bottom: 186px;
   z-index: 19;
-  width: min(352px, calc(100vw - 32px));
+  width: min(352px, calc(100dvw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
   border-radius: 12px;
   padding: 12px 14px;
@@ -34,7 +38,9 @@ const HORIZON_CSS = `
   display: none;
 }
 html.aw-clean .aw-spin-horizon,
+body.aw-clean .aw-spin-horizon,
 .aw-clean .aw-spin-horizon,
+.aw-ui.aw-clean .aw-spin-horizon,
 body:has(.aw-ui.aw-clean) .aw-spin-horizon {
   display: none;
 }
@@ -137,6 +143,21 @@ body:has(.aw-ui.aw-clean) .aw-spin-horizon {
   font-size: 10px;
   color: #cbd5e1;
 }
+@media (max-width: 680px) {
+  .aw-spin-horizon {
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    width: auto;
+    max-width: calc(100dvw - 20px);
+    max-height: calc(100dvh - 24px);
+    padding: 10px 12px;
+  }
+  .aw-sh-btn {
+    min-height: 36px;
+    min-width: 36px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-spin-horizon,
   .aw-spin-horizon * {
@@ -146,6 +167,7 @@ body:has(.aw-ui.aw-clean) .aw-spin-horizon {
 }
 @media (forced-colors: active) {
   .aw-spin-horizon {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
@@ -201,16 +223,17 @@ function svgEl(doc: Document, tag: string, attrs: Record<string, string | number
 }
 
 export function createSpinHorizonUi(opts: SpinHorizonUiOptions = {}): SpinHorizonUiHandle {
-  const doc = opts.doc ?? globalThis.document;
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
   let styleEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
-  let createdStyle = false;
   if (!styleEl && doc.head) {
     styleEl = doc.createElement('style');
     styleEl.id = STYLE_ID;
-    styleEl.textContent = HORIZON_CSS;
+    styleEl.textContent = SPIN_HORIZON_CSS;
     doc.head.appendChild(styleEl);
-    createdStyle = true;
   }
+  styleRefCounts.set(doc, (styleRefCounts.get(doc) ?? 0) + 1);
+  let destroyed = false;
 
   const root = el(doc, 'aside', 'aw-spin-horizon');
   root.setAttribute('aria-label', 'Flycycle & Ship Artificial Horizon + Coriolis HUD');
@@ -377,10 +400,11 @@ export function createSpinHorizonUi(opts: SpinHorizonUiOptions = {}): SpinHorizo
     coriolisVal.textContent = `${normZero(sample.coriolisBankDeg).toFixed(2)}°`;
     spinVsAntiVal.textContent = `${sample.spinwardG.toFixed(3)} / ${sample.antiSpinwardG.toFixed(3)}`;
     dynPressVal.textContent =
-      sample.dynPressurePa >= 1000
+      Math.round(sample.dynPressurePa) >= 1000
         ? `${(sample.dynPressurePa / 1000).toFixed(1)} kPa`
-        : `${sample.dynPressurePa.toFixed(0)} Pa`;
-    stallVal.textContent = `+${sample.stallMarginPct.toFixed(0)}% (${sample.direction})`;
+        : `${normZero(Math.round(sample.dynPressurePa))} Pa`;
+    const marginRounded = normZero(Math.round(sample.stallMarginPct));
+    stallVal.textContent = `${marginRounded >= 0 ? '+' : ''}${marginRounded}% (${sample.direction})`;
 
     // Update artificial horizon transform + G-meter bar + spinward indicator
     const pitchPx = Math.max(-28, Math.min(28, sample.pitchDeg * 0.7));
@@ -420,9 +444,17 @@ export function createSpinHorizonUi(opts: SpinHorizonUiOptions = {}): SpinHorizo
   }
 
   function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
     root.removeEventListener('keydown', onRootKeyDown);
     root.remove();
-    if (createdStyle) styleEl?.remove();
+    const remaining = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+    if (remaining === 0) {
+      styleRefCounts.delete(doc);
+      styleEl?.remove();
+    } else {
+      styleRefCounts.set(doc, remaining);
+    }
   }
 
   return {

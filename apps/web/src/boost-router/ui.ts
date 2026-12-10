@@ -9,8 +9,9 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'aw-boost-router-style';
+const styleRefCounts = new WeakMap<Document, number>();
 
-const ROUTER_CSS = `
+export const BOOST_ROUTER_CSS = `
 .aw-boost-router {
   position: fixed;
   right: 16px;
@@ -18,7 +19,10 @@ const ROUTER_CSS = `
   left: auto;
   bottom: auto;
   z-index: 19;
-  width: min(368px, calc(100vw - 32px));
+  width: min(368px, calc(100dvw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
   border-radius: 12px;
   padding: 12px 14px;
@@ -36,7 +40,9 @@ const ROUTER_CSS = `
   display: none;
 }
 html.aw-clean .aw-boost-router,
+body.aw-clean .aw-boost-router,
 .aw-clean .aw-boost-router,
+.aw-ui.aw-clean .aw-boost-router,
 body:has(.aw-ui.aw-clean) .aw-boost-router {
   display: none;
 }
@@ -170,6 +176,22 @@ body:has(.aw-ui.aw-clean) .aw-boost-router {
   font-size: 10px;
   color: #cbd5e1;
 }
+@media (max-width: 680px) {
+  .aw-boost-router {
+    left: 10px;
+    right: 10px;
+    top: auto;
+    bottom: 10px;
+    width: auto;
+    max-width: calc(100dvw - 20px);
+    max-height: calc(100dvh - 24px);
+    padding: 10px 12px;
+  }
+  .aw-br-btn {
+    min-height: 36px;
+    min-width: 36px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-boost-router,
   .aw-boost-router * {
@@ -179,6 +201,7 @@ body:has(.aw-ui.aw-clean) .aw-boost-router {
 }
 @media (forced-colors: active) {
   .aw-boost-router {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
@@ -191,6 +214,7 @@ body:has(.aw-ui.aw-clean) .aw-boost-router {
     background: Canvas;
   }
   .aw-br-pip-seg[data-on='true'] {
+    forced-color-adjust: none;
     background: Highlight;
   }
   .aw-br-btn[aria-pressed='true'],
@@ -239,16 +263,17 @@ function svgEl(doc: Document, tag: string, attrs: Record<string, string | number
 }
 
 export function createBoostRouterUi(opts: BoostRouterUiOptions = {}): BoostRouterUiHandle {
-  const doc = opts.doc ?? globalThis.document;
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
   let styleEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
-  let createdStyle = false;
   if (!styleEl && doc.head) {
     styleEl = doc.createElement('style');
     styleEl.id = STYLE_ID;
-    styleEl.textContent = ROUTER_CSS;
+    styleEl.textContent = BOOST_ROUTER_CSS;
     doc.head.appendChild(styleEl);
-    createdStyle = true;
   }
+  styleRefCounts.set(doc, (styleRefCounts.get(doc) ?? 0) + 1);
+  let destroyed = false;
 
   const root = el(doc, 'aside', 'aw-boost-router');
   root.dataset.panel = 'boost-router';
@@ -470,9 +495,17 @@ export function createBoostRouterUi(opts: BoostRouterUiOptions = {}): BoostRoute
   }
 
   function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
     root.removeEventListener('keydown', onRootKeyDown);
     root.remove();
-    if (createdStyle) styleEl?.remove();
+    const remaining = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+    if (remaining === 0) {
+      styleRefCounts.delete(doc);
+      styleEl?.remove();
+    } else {
+      styleRefCounts.set(doc, remaining);
+    }
   }
 
   return {
