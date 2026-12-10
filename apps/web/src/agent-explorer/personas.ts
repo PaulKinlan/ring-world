@@ -1,6 +1,6 @@
-// Mission personas, 20-generator commentary, 4-stop wrap-safe Scenic Circuit builder,
+// Mission personas, 24-generator commentary, 4-stop wrap-safe Scenic Circuit builder,
 // live perception formatting, Agent Log export, and 1-click MCP Mission Prompt builder
-// for `?flags=agent-explorer` v4.
+// for `?flags=agent-explorer` v5.
 import {
   DEFAULT_RING_BANDS,
   DEFAULT_RING_ENDS,
@@ -11,6 +11,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import type { AgentLocalGrid } from '@arcward/sim';
+import { formatWorldSignalsSummary } from './signals.ts';
 import type {
   AgentExplorerPersona,
   AgentExplorerPersonaId,
@@ -250,6 +251,38 @@ const GENERATOR_COMMENTARY_PROFILES: Readonly<Record<string, GeneratorCommentary
     patrolCue: 'sweeping calving tidewater glacier faces and coastal lagoon rims',
     highVistaCue: 'climbing above glacial tongues for a sweeping iceberg-lagoon panorama',
   },
+  'sea-stacks-v1': {
+    id: 'sea-stacks-v1',
+    label: 'Sea-Stack Headland Coast',
+    scenicCue: 'weaving past surf-carved limestone sea stacks and dramatic headland arches',
+    coastalCue: 'skimming emerald tidal coves, cliff caves, and foaming shoal channels',
+    patrolCue: 'sweeping outer headland cliff crests and sheltered sea-stack corridors',
+    highVistaCue: 'soaring above towering coastal stacks for a sweeping ocean-cliff vista',
+  },
+  'limestone-cenotes-v1': {
+    id: 'limestone-cenotes-v1',
+    label: 'Limestone Cenotes',
+    scenicCue: 'charting emerald sinkhole cenotes and sun-dappled karst limestone shelves',
+    coastalCue: 'tracing crystal-clear cenote rims, subterranean spring pools, and mossy ledges',
+    patrolCue: 'linking dry karst ridge bridges clear of collapsed sinkhole rims',
+    highVistaCue: 'rising above the jungle-draped karst plateau to map glowing cenote rings',
+  },
+  'mangrove-deltas-v1': {
+    id: 'mangrove-deltas-v1',
+    label: 'Mangrove Deltas',
+    scenicCue: 'gliding over labyrinthine mangrove root archipelagos and warm tidal waterways',
+    coastalCue: 'tracing calm estuary channels, tidal sandbars, and bioluminescent coves',
+    patrolCue: 'sweeping elevated delta levee corridors above flooded mangrove flats',
+    highVistaCue: 'climbing high to trace the woven emerald mangrove-delta fan',
+  },
+  'obsidian-steppes-v1': {
+    id: 'obsidian-steppes-v1',
+    label: 'Obsidian Steppes',
+    scenicCue: 'charting fractured black-glass volcanic terraces and wind-swept basalt plains',
+    coastalCue: 'tracing glassy caldera shorelines and steaming geothermal rift pools',
+    patrolCue: 'running level basalt plateau corridors clear of jagged obsidian scarps',
+    highVistaCue: 'soaring on volcanic ridge thermals across the gleaming obsidian steppe',
+  },
 };
 
 export function resolveGeneratorCommentary(
@@ -277,16 +310,19 @@ export function resolveGeneratorCommentary(
 
 export type AgentHabitatClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
 
-export function normalizeOptionBStripCount(spec: Pick<RingSpec, 'ends' | 'bands'>): {
+export function normalizeOptionBStripCount(
+  spec: Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string },
+): {
   readonly isBanded: boolean;
   readonly pairCount: number;
   readonly stripCount: number;
 } {
   const ends = spec.ends ?? DEFAULT_RING_ENDS;
+  const fallbackBands = spec.generator === 'oneill-banded-v1' ? 6 : DEFAULT_RING_BANDS;
   const rawBands =
     typeof spec.bands === 'number' && Number.isFinite(spec.bands)
       ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
+      : fallbackBands;
   if (ends !== 'caps' || rawBands <= 1) {
     return { isBanded: false, pairCount: 0, stripCount: 1 };
   }
@@ -416,6 +452,11 @@ export function buildMcpMissionPrompt(opts: McpMissionPromptOptions): string {
     ? `Active Companion: ${opts.snapshot.name} (${opts.snapshot.form}) · Intent: ${opts.snapshot.intent} · Target: ${opts.snapshot.targetLabel} (${Math.round(opts.snapshot.distanceToGoalM)} m)`
     : 'Active Companion: Explorer vantage (ready to deploy companion)';
 
+  const signalLine =
+    opts.snapshot?.worldSignals && opts.snapshot.worldSignals.receivedCount > 0
+      ? `Live World Signals: ${formatWorldSignalsSummary(opts.snapshot.worldSignals)}`
+      : null;
+
   return [
     `Explore Arcward world ${ringKey} as the ${persona.label} persona.`,
     `World: generator=${gen.id} (${gen.label}) | habitat=${habitatClass}`,
@@ -423,6 +464,7 @@ export function buildMcpMissionPrompt(opts: McpMissionPromptOptions): string {
     `Coordinates: ts0=${ts0}, s=${s} m, u=${u} m, h=${h} m`,
     `Mission Profile: ${persona.preferredAltitudeBand} — ${persona.summary}`,
     subjectLine,
+    ...(signalLine ? [signalLine] : []),
     `MCP Steps: 1) Call arcward_get_world_catalog to confirm live generator & Option B strip boundaries. 2) Call arcward_navigate_habitat (avoidWindowStrips: true) near s=${s}, u=${u} and arcward_observe_surroundings to inspect terrain, landmarks, and biome features. 3) Continue ${persona.label} survey waypoints and report notable vistas.`,
   ].join('\n');
 }
@@ -547,6 +589,9 @@ export function buildAgentExplorerLogText(opts: AgentLogExportOptions): string {
     lines.push(
       `Scenic Circuit: Stop ${s.circuit.stopIndex + 1}/${s.circuit.totalStops} (${s.circuit.stopLabel}) · Brg ${Math.round(s.circuit.bearingDeg)}° · ${Math.round(s.circuit.distanceM)} m`,
     );
+  }
+  if (s.worldSignals && s.worldSignals.receivedCount > 0) {
+    lines.push(`World Signals: ${formatWorldSignalsSummary(s.worldSignals)}`);
   }
   if (s.reasoning.length > 0) {
     lines.push('Recent Reasoning:');

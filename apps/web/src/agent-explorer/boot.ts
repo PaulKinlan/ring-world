@@ -8,7 +8,11 @@ import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/c
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { type AgentExplorerEngine, createAgentExplorerEngine } from './engine.ts';
+import {
+  type AgentExplorerEngine,
+  clampAirborneCylinderAltitude,
+  createAgentExplorerEngine,
+} from './engine.ts';
 import { type PerceptionCanvas2DLike, renderPerceptionGridCanvas } from './lens.ts';
 import {
   AGENT_EXPLORER_PERSONAS,
@@ -19,6 +23,13 @@ import {
   getAgentPersona,
   resolveGeneratorCommentary,
 } from './personas.ts';
+import {
+  AGENT_WORLD_SIGNAL_EVENTS,
+  type AgentWorldSignalsState,
+  createEmptyWorldSignalsState,
+  formatWorldSignalsSummary,
+  parseAgentWorldSignalEvent,
+} from './signals.ts';
 import {
   AGENT_EXPLORER_HOTKEY_CODE,
   AGENT_EXPLORER_PRESETS,
@@ -85,6 +96,7 @@ export interface AgentExplorerController {
   copyMcpMissionPrompt(): Promise<boolean>;
   getAgentLogText(): string;
   copyAgentLog(): Promise<boolean>;
+  worldSignals(): AgentWorldSignalsState;
   step(dtS?: number): void;
   snapshots(): AgentExplorerSnapshot[];
   stop(): void;
@@ -110,6 +122,7 @@ function isCleanViewActive(doc: Document | undefined): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
   } catch {
     // Fake DOMs in unit tests or locked frames may throw on classList access.
   }
@@ -229,6 +242,7 @@ export const AGENT_EXPLORER_CSS = `
   bottom: 196px;
 }
 html.aw-clean .aw-ae-root,
+body.aw-clean .aw-ae-root,
 body:has(.aw-ui.aw-clean) .aw-ae-root {
   display: none;
 }
@@ -523,17 +537,34 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
     color: ButtonText;
   }
   .aw-ae-btn:disabled,
-  .aw-ae-btn:disabled:hover {
+  .aw-ae-btn:disabled:hover,
+  .aw-ae-chip:disabled,
+  .aw-ae-chip:disabled:hover,
+  .aw-ae-copy-btn:disabled,
+  .aw-ae-copy-btn:disabled:hover {
+    background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
+    opacity: 1;
   }
   .aw-ae-chip[aria-pressed="true"],
   .aw-ae-chip[aria-pressed="true"]:hover,
+  .aw-ae-chip[aria-pressed="true"]:focus-visible,
   .aw-ae-btn[aria-pressed="true"],
-  .aw-ae-btn[aria-pressed="true"]:hover {
+  .aw-ae-btn[aria-pressed="true"]:hover,
+  .aw-ae-btn[aria-pressed="true"]:focus-visible {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-ae-metric-k,
+  .aw-ae-metric-v,
+  .aw-ae-stat,
+  .aw-ae-intent,
+  .aw-ae-note,
+  .aw-ae-circuit-status,
+  .aw-ae-copy-status {
+    color: inherit;
   }
   .aw-ae-pill:focus-visible,
   .aw-ae-btn:focus-visible,
@@ -593,6 +624,8 @@ export function attachAgentExplorer(
   let lastRideCamPos: RingPos | null = null;
   let pointerDragStart: { x: number; y: number } | null = null;
   let copyResetTimer: ReturnType<Window['setTimeout']> | null = null;
+  let fallbackSignals: AgentWorldSignalsState = createEmptyWorldSignalsState();
+  const seenSignalEvents = new WeakSet<Event>();
   let stopped = false;
 
   const engine: AgentExplorerEngine | null =
@@ -638,11 +671,14 @@ export function attachAgentExplorer(
     if (sharedWorld || !app.sim) return false;
     const behindM = snap.form === 'ship' ? 28 : snap.form === 'flycycle' ? 14 : 6;
     const elevOffsetM = snap.form === 'explorer' ? 2.2 : 5.0;
+    const rawH = activeSpec
+      ? clampAirborneCylinderAltitude(snap.pos.h + elevOffsetM, activeSpec)
+      : snap.pos.h + elevOffsetM;
     const rawPos: RingPos = {
       ts0: snap.pos.ts0,
       s: snap.pos.s - Math.cos(snap.yawRad) * behindM,
       u: snap.pos.u - Math.sin(snap.yawRad) * behindM,
-      h: snap.pos.h + elevOffsetM,
+      h: rawH,
     };
     const targetCamPos: RingPos = activeSpec
       ? normalisePos(rawPos, activeSpec.circumferenceM)
@@ -688,6 +724,7 @@ export function attachAgentExplorer(
   let metricStrip: HTMLSpanElement | null = null;
   let metricWaypoint: HTMLSpanElement | null = null;
   let metricIntent: HTMLSpanElement | null = null;
+  let metricSignals: HTMLSpanElement | null = null;
   let circuitBtn: HTMLButtonElement | null = null;
   let circuitBar: HTMLDivElement | null = null;
   let circuitStatusEl: HTMLSpanElement | null = null;
@@ -840,6 +877,11 @@ export function attachAgentExplorer(
         metricWaypoint.textContent = `${Math.round(sel.distanceToGoalM)} m · Brg ${Math.round(sel.bearingDeg)}°`;
         metricIntent.textContent = `${sel.intent} (${sel.personaLabel})`;
       }
+    }
+
+    if (metricSignals) {
+      const currentSignals = engine?.worldSignals() ?? fallbackSignals;
+      metricSignals.textContent = formatWorldSignalsSummary(currentSignals);
     }
 
     if (lensCanvas) {
@@ -1022,11 +1064,13 @@ export function attachAgentExplorer(
     const stripCell = makeMetric('Option B Strip · Avoids', 'strip');
     const waypointCell = makeMetric('Next Waypoint', 'waypoint');
     const intentCell = makeMetric('Live Intent', 'intent', true, true);
+    const signalsCell = makeMetric('World Signals (M3/M4/M5)', 'signals', true, true);
     metricBiome = biomeCell.value;
     metricAltitude = altCell.value;
     metricStrip = stripCell.value;
     metricWaypoint = waypointCell.value;
     metricIntent = intentCell.value;
+    metricSignals = signalsCell.value;
     perceptionCard.append(
       perceptionHead,
       biomeCell.wrap,
@@ -1034,6 +1078,7 @@ export function attachAgentExplorer(
       stripCell.wrap,
       waypointCell.wrap,
       intentCell.wrap,
+      signalsCell.wrap,
     );
 
     logList = doc.createElement('ul');
@@ -1128,7 +1173,13 @@ export function attachAgentExplorer(
     if (stopped) return;
     if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
     if (rideAlongId !== null && !isAnyEditableTarget(e, doc)) {
-      if (e.key === 'Escape' || e.code === 'Escape') {
+      if (
+        (e.key === 'Escape' || e.code === 'Escape') &&
+        !e.altKey &&
+        !e.shiftKey &&
+        !e.ctrlKey &&
+        !e.metaKey
+      ) {
         if (!isCleanViewActive(doc) && !hasOpenModalOrAriaDialog(doc)) {
           controller.setRideAlong(null);
           if (open) {
@@ -1144,7 +1195,14 @@ export function attachAgentExplorer(
         return;
       }
     }
-    if ((e.key === 'Escape' || e.code === 'Escape') && open) {
+    if (
+      (e.key === 'Escape' || e.code === 'Escape') &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      open
+    ) {
       if (isAnyEditableTarget(e, doc) || isCleanViewActive(doc) || hasOpenModalOrAriaDialog(doc)) {
         return;
       }
@@ -1194,6 +1252,34 @@ export function attachAgentExplorer(
   win?.addEventListener('pointermove', onPointerMove);
   win?.addEventListener('pointerup', onPointerUp);
 
+  // Passive M3/M4/M5 cross-feature signal listeners with strict doc -> win event deduplication.
+  const onWorldSignal = (e: Event): void => {
+    if (stopped || !e) return;
+    if (seenSignalEvents.has(e)) return;
+    seenSignalEvents.add(e);
+    const detail = (e as CustomEvent<unknown>).detail;
+    const anchorPos = engine?.selectedSnapshot()?.pos ?? readPlayerPos(app);
+    const parsed = parseAgentWorldSignalEvent(e.type, detail, anchorPos, activeSpec);
+    if (!parsed) return;
+    if (engine) {
+      engine.observeWorldSignal(parsed);
+    } else {
+      fallbackSignals = {
+        shelter: parsed.kind === 'shelter' ? parsed : fallbackSignals.shelter,
+        fauna: parsed.kind === 'fauna' ? parsed : fallbackSignals.fauna,
+        transit: parsed.kind === 'transit' ? parsed : fallbackSignals.transit,
+        lastEventKind: parsed.kind,
+        receivedCount: fallbackSignals.receivedCount + 1,
+      };
+    }
+    if (open) renderHud();
+    dispatchStatus();
+  };
+  for (const eventName of AGENT_WORLD_SIGNAL_EVENTS) {
+    doc?.addEventListener?.(eventName, onWorldSignal as EventListener);
+    win?.addEventListener?.(eventName, onWorldSignal as EventListener);
+  }
+
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
     activeSpec = next.spec;
@@ -1204,6 +1290,7 @@ export function attachAgentExplorer(
     rideAlongId = null;
     lastRideCamPos = null;
     pointerDragStart = null;
+    fallbackSignals = createEmptyWorldSignalsState();
     dispatchAvatars(true);
     engine?.setRing(next.spec, next.spawn);
     renderHud();
@@ -1448,6 +1535,10 @@ export function attachAgentExplorer(
       return copied;
     },
 
+    worldSignals(): AgentWorldSignalsState {
+      return engine?.worldSignals() ?? { ...fallbackSignals };
+    },
+
     step(dtS = tickMs / 1000): void {
       if (stopped || !engine || engine.count === 0) return;
       engine.step(dtS, readPlayerPos(app));
@@ -1484,6 +1575,11 @@ export function attachAgentExplorer(
       win?.removeEventListener('pointerdown', onPointerDown);
       win?.removeEventListener('pointermove', onPointerMove);
       win?.removeEventListener('pointerup', onPointerUp);
+      for (const eventName of AGENT_WORLD_SIGNAL_EVENTS) {
+        doc?.removeEventListener?.(eventName, onWorldSignal as EventListener);
+        win?.removeEventListener?.(eventName, onWorldSignal as EventListener);
+      }
+      fallbackSignals = createEmptyWorldSignalsState();
       unsubRing?.();
       engine?.dismissAll();
       dispatchAvatars(true);

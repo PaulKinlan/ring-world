@@ -109,11 +109,35 @@ describe('agent-explorer v3 (Chromium)', () => {
       const chipStyle = getComputedStyle(patrolBtn as HTMLElement);
       expect(contrastRatio(chipStyle.color, chipStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
 
-      // Verify live perception readout ("What the Agent Sees")
+      // Verify live perception readout ("What the Agent Sees") + v5 World Signals doc -> win dedup
       const readout = document.querySelector('[data-ae-perception="readout"]');
       expect(readout?.textContent).toContain('What the Agent Sees');
       expect(readout?.textContent).toContain('Land Strip');
       expect(readout?.textContent).toContain("O'Neill Strip Patrol");
+
+      document.dispatchEvent(
+        new CustomEvent('arcward:building-enclosure', {
+          bubbles: true,
+          detail: { enclosureFactor: 0.9, hearthWarmth: 0.75, shelterLabel: 'Ridge Shelter' },
+        }),
+      );
+      document.dispatchEvent(
+        new CustomEvent('arcward:fauna-call', {
+          bubbles: true,
+          detail: { speciesId: 'reef-gull', callKind: 'contact', distanceM: 95 },
+        }),
+      );
+      document.dispatchEvent(
+        new CustomEvent('arcward:transit-relay-repaired', {
+          bubbles: true,
+          detail: { stationId: 'rim-hub-1', stage: 'online' },
+        }),
+      );
+      expect(ctrl.worldSignals().receivedCount).toBe(3);
+      const signalsEl = document.querySelector('[data-ae-metric="signals"]');
+      expect(signalsEl?.textContent).toContain('Shelter:');
+      expect(signalsEl?.textContent).toContain('Fauna: Reef Gull');
+      expect(signalsEl?.textContent).toContain('Transit: Rim Hub 1 (online)');
 
       // Click 1-click Copy MCP Mission Prompt button & verify WCAG AA contrast
       const copyBtn = document.querySelector(
@@ -261,10 +285,14 @@ describe('agent-explorer v3 (Chromium)', () => {
         capWrap.remove();
       }
 
-      // Clean View hides root cleanly
+      // Clean View hides root cleanly (html.aw-clean & body.aw-clean)
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(root as HTMLElement).display).toBe('none');
       document.documentElement.classList.remove('aw-clean');
+
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(root as HTMLElement).display).toBe('none');
+      document.body.classList.remove('aw-clean');
     } finally {
       ctrl.stop();
     }
