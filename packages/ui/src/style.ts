@@ -365,45 +365,58 @@ export const UI_CSS = `
           var(--aw-lh-controls) - var(--aw-lh-presence)
       )
     );
+    overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
+    scroll-padding-block: 6px;
     scrollbar-width: thin;
     scrollbar-color: rgb(255 255 255 / 0.36) transparent;
   }
-  :where(.aw-ui .aw-bottom-left:has(> .aw-panel:not([hidden]):not(:empty))) {
+  :where(.aw-ui .aw-bottom-left:has(> :not([hidden]):not(:empty):not(.aw-p-audio-captions))) {
     pointer-events: auto;
   }
   .aw-ui.aw-locked .aw-bottom-left {
     pointer-events: none;
   }
-  .aw-ui .aw-bottom-left > .aw-panel {
+  .aw-ui .aw-bottom-left > * {
     flex: 0 0 auto;
   }
   .aw-ui
     .aw-bottom-left:has(
-      > .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
+      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
     ) {
     gap: 5px;
   }
   .aw-ui
     .aw-bottom-left:has(
-      > .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
+      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
     )
-    > .aw-panel {
+    > :not(.aw-p-audio-captions) {
     padding: 0.5em 0.78em;
   }
   .aw-ui
     .aw-bottom-left:has(
-      > .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
+      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+    )
+    > :not(.aw-p-audio-captions)
+    h2 {
+    margin-bottom: 0.32em;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
     )
     .aw-row
     + .aw-row {
@@ -411,10 +424,10 @@ export const UI_CSS = `
   }
   .aw-ui
     .aw-bottom-left:has(
-      > .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
-        ~ .aw-panel:not([hidden]):not(:empty)
+      > :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
+        ~ :not([hidden]):not(:empty):not(.aw-p-audio-captions)
     )
     button {
     min-height: max(24px, 1.85em);
@@ -642,7 +655,7 @@ export const UI_CSS = `
   .aw-bottom-right { bottom: 8px; right: 8px; }
   .aw-ui .aw-restore { top: 8px; right: 8px; }
   .aw-area { gap: 6px; max-width: min(22em, calc(50dvw - 12px)); }
-  .aw-ui .aw-area > .aw-panel { max-width: 100%; }
+  .aw-ui .aw-area > * { max-width: 100%; }
   .aw-panel { padding: 0.58em 0.72em; }
   .aw-ui .aw-link { width: min(24em, 100%); }
   .aw-hud { width: min(25em, calc(50dvw - 12px)); font-size: 0.86em; }
@@ -675,7 +688,7 @@ export const UI_CSS = `
   .aw-top-right { grid-area: tr; align-self: start; max-width: 48dvw; }
   .aw-bottom-left { grid-area: bl; align-self: end; }
   .aw-bottom-right { grid-area: br; align-self: end; align-items: flex-end; }
-  .aw-ui .aw-area > .aw-panel { max-width: 100%; }
+  .aw-ui .aw-area > * { max-width: 100%; }
   .aw-ui .aw-bottom-right > .aw-panel:has(.aw-privacy-card:not([hidden])) { width: 100%; }
   .aw-ui .aw-p-ring-picker .aw-row { flex-wrap: wrap; }
   .aw-ui .aw-p-ring-picker select { min-width: 6.2em; }
@@ -710,7 +723,7 @@ export const UI_CSS = `
     pointer-events: auto;
   }
   .aw-area:empty { pointer-events: none; }
-  .aw-ui .aw-area > .aw-panel { flex: 0 0 auto; }
+  .aw-ui .aw-area > * { flex: 0 0 auto; }
 }
 
 @media (pointer: coarse) {

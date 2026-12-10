@@ -338,4 +338,86 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     for (const [id] of stackSpecs) panel(id).hidden = true;
     expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
   });
+
+  it('prevents flex-shrink crushing on non-.aw-panel docked tools (Dig + Draw + Build) and excludes fixed audio-captions from bottom-left rail gating', async () => {
+    await page.viewport(1440, 900);
+    try {
+      const { root, panel, ui } = mountFake();
+      root.style.width = '1440px';
+      root.style.height = '900px';
+      ui.flush();
+
+      const controlsHint = panel('controls-hint');
+      controlsHint.hidden = false;
+
+      const captions = panel('audio-captions');
+      captions.hidden = false;
+      if (captions.childElementCount === 0) {
+        const capBtn = document.createElement('button');
+        capBtn.type = 'button';
+        capBtn.textContent = 'Captions: On';
+        captions.append(capBtn);
+      }
+
+      const inFlowPanels: ReadonlyArray<readonly [string, number]> = [
+        ['time', 120],
+        ['mode', 40],
+        ['world-markings', 44],
+        ['building', 260],
+      ];
+      for (const [id, minHeightPx] of inFlowPanels) {
+        const el = panel(id);
+        el.hidden = false;
+        if (el.childElementCount === 0) {
+          const box = document.createElement('div');
+          box.style.minHeight = `${minHeightPx}px`;
+          box.textContent = id;
+          el.append(box);
+        }
+      }
+
+      const topLeft = root.querySelector<HTMLElement>('.aw-top-left');
+      const bottomLeft = root.querySelector<HTMLElement>('.aw-bottom-left');
+      expect(topLeft).toBeTruthy();
+      expect(bottomLeft).toBeTruthy();
+      if (!topLeft || !bottomLeft) return;
+
+      // Append a non-.aw-panel docked tool matching `.aw-digging-hud` (or `.aw-eco-hud`).
+      const digHud = document.createElement('section');
+      digHud.className = 'aw-digging-hud';
+      digHud.style.minHeight = '220px';
+      digHud.textContent = 'Terrain Digging';
+      bottomLeft.append(digHud);
+
+      const tlRect = topLeft.getBoundingClientRect();
+      const blRect = bottomLeft.getBoundingClientRect();
+      const blStyle = getComputedStyle(bottomLeft);
+      const digStyle = getComputedStyle(digHud);
+
+      expect(digStyle.flexShrink).toBe('0');
+      expect(blStyle.overflowX).toBe('hidden');
+      expect(blStyle.overflowY).toBe('auto');
+      expect(blStyle.rowGap).toBe('5px');
+      expect(blStyle.pointerEvents).toBe('auto');
+      expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top + 1);
+      expect(blRect.bottom).toBeLessThanOrEqual(900);
+      expect(bottomLeft.scrollHeight).toBeGreaterThan(bottomLeft.clientHeight);
+
+      // Scrolling to the bottom brings the uncrushed docked tool cleanly inside the viewport.
+      bottomLeft.scrollTop = bottomLeft.scrollHeight;
+      const digRect = digHud.getBoundingClientRect();
+      expect(digRect.height).toBeGreaterThanOrEqual(220);
+      expect(digRect.bottom).toBeLessThanOrEqual(blRect.bottom + 1);
+
+      // Hiding all .aw-panel cards while leaving only the non-.aw-panel tool keeps scrolling interactive.
+      for (const [id] of inFlowPanels) panel(id).hidden = true;
+      expect(getComputedStyle(bottomLeft).pointerEvents).toBe('auto');
+
+      // Hiding the non-.aw-panel tool too leaves only fixed bottom-center audio-captions -> rail releases pointer-events.
+      digHud.hidden = true;
+      expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
 });
