@@ -12,11 +12,13 @@ export {
 } from './orbit.ts';
 export {
   findRimPort,
+  isSystemSpacePosOnOptionBWindow,
   type NearestRimPortOut,
   nearestRimPortInto,
   resolveSystemSpaceBandPairs,
   rimPortsForRing,
   snapPortSNormToLandStrip,
+  wrapSystemSpaceAbsS,
 } from './ports.ts';
 export {
   abortSystemSpaceToSurface,

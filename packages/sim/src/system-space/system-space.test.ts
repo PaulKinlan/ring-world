@@ -17,10 +17,12 @@ import {
   updateShadowPlatesInto,
 } from './orbit.ts';
 import {
+  isSystemSpacePosOnOptionBWindow,
   nearestRimPortInto,
   resolveSystemSpaceBandPairs,
   rimPortsForRing,
   snapPortSNormToLandStrip,
+  wrapSystemSpaceAbsS,
 } from './ports.ts';
 import {
   abortSystemSpaceToSurface,
@@ -655,5 +657,72 @@ describe('sim-system-space (Wave M6-A)', () => {
       expect(Math.abs(dotFU)).toBeLessThan(1e-10);
       expect(Math.abs(dotRU)).toBeLessThan(1e-10);
     }
+  });
+
+  it('normalizes defaulted Option B oneill-banded-v1 ports, guards prototype condition/NaN sNorm/control-char jump targets, and wraps huge ts0', () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const optionBDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_200,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1' as const,
+      condition: 'toString' as unknown as typeof base.condition,
+    };
+    const optionBNaN = { ...optionBDefaulted, bands: Number.NaN };
+    expect(resolveSystemSpaceBandPairs(optionBDefaulted)).toBe(3);
+    expect(resolveSystemSpaceBandPairs(optionBNaN)).toBe(3);
+    expect(resolveSystemSpaceBandPairs(null)).toBe(0);
+
+    // Defaulted Option B snaps all generated ports onto solid Land Strips and guards prototype condition.
+    const ports = rimPortsForRing(optionBDefaulted);
+    expect(ports.length).toBeGreaterThanOrEqual(4);
+    for (const p of ports) {
+      expect(typeof p.conditionFactor).toBe('number');
+      expect(p.conditionFactor).toBe(0.9);
+      expect(isSystemSpacePosOnOptionBWindow(optionBDefaulted, p.pos, 0.04)).toBe(false);
+    }
+
+    // NaN / Infinity sNorm in snapPortSNormToLandStrip stays finite inside [0, 1).
+    const nanSnap = snapPortSNormToLandStrip(Number.NaN, 3);
+    expect(Number.isFinite(nanSnap)).toBe(true);
+    expect((nanSnap * 3) % 1).toBeCloseTo(0.25, 6);
+
+    // Overflow-safe huge safe-integer ts0 finds exact nearest port cleanly.
+    const targetPort = ports[0];
+    if (!targetPort) throw new Error('expected at least one port');
+    const tilesPerRing = Math.round(optionBDefaulted.circumferenceM / 64);
+    const hugeAtPort = {
+      ...targetPort.pos,
+      ts0: targetPort.pos.ts0 + tilesPerRing * 1_000_000,
+    };
+    const origAbsS = wrapSystemSpaceAbsS(targetPort.pos, optionBDefaulted.circumferenceM);
+    expect(
+      Math.abs(wrapSystemSpaceAbsS(hugeAtPort, optionBDefaulted.circumferenceM) - origAbsS),
+    ).toBeLessThan(1e-6);
+    const hit = { port: null as typeof targetPort | null, distM: Number.POSITIVE_INFINITY };
+    nearestRimPortInto(optionBDefaulted, hugeAtPort, hit);
+    expect(hit.port?.id).toBe(targetPort.id);
+    expect(hit.distM).toBeLessThan(1e-4);
+
+    // Control-char jump targets are rejected; nullish world calls never throw.
+    const w = createWorld([SYSTEM_SPACE_FLAG]);
+    setRing(w, optionBDefaulted, { ...targetPort.pos }, [0, 0]);
+    expect(requestInterRingJump(w, 'NextRing\u0007Bad')).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(requestInterRingJump(w, 'NextRing\nBad')).toEqual({
+      ok: false,
+      reason: 'invalid-target',
+    });
+    expect(systemSpaceEnabled(null)).toBe(false);
+    expect(getSystemSpaceState(null)).toBeNull();
+    expect(beginRimLaunch(null as unknown as typeof w).ok).toBe(false);
+    expect(beginReturnEntry(null as unknown as typeof w).ok).toBe(false);
+    expect(requestInterRingJump(null as unknown as typeof w, 'ok').ok).toBe(false);
+    expect(() => abortSystemSpaceToSurface(null)).not.toThrow();
   });
 });

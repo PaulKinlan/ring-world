@@ -1,9 +1,8 @@
 // Per-world WeakMap runtime, zero-alloc snapshot container, and public controls/transitions
 // for `sim-system-space` (`?flags=system-space`, docs/design/29-leaving-the-ring.md).
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import { wrapPos } from '../core/pos.ts';
 import type { World } from '../core/types.ts';
 import { setMode, teleport } from '../core/world.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
@@ -19,6 +18,7 @@ import {
   type NearestRimPortOut,
   nearestRimPortInto,
   rimPortsForRing,
+  wrapSystemSpaceAbsS,
 } from './ports.ts';
 import {
   type BeginLaunchOptions,
@@ -329,17 +329,27 @@ export function syncRingMetadata(
     : null;
 }
 
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /** True when `?flags=system-space` is enabled on `world`. */
-export function systemSpaceEnabled(world: World): boolean {
-  return world.flags.has(SYSTEM_SPACE_FLAG);
+export function systemSpaceEnabled(world: World | null | undefined): boolean {
+  return Boolean(world?.flags?.has(SYSTEM_SPACE_FLAG));
 }
 
 /**
  * Latest zero-allocation `SystemSpaceSnapshot` for `world`, or `null` when
  * `?flags=system-space` is disabled or no ring is loaded yet.
  */
-export function getSystemSpaceState(world: World): Readonly<SystemSpaceSnapshot> | null {
-  if (!world.flags.has(SYSTEM_SPACE_FLAG) || !world.ring) return null;
+export function getSystemSpaceState(
+  world: World | null | undefined,
+): Readonly<SystemSpaceSnapshot> | null {
+  if (!world?.flags?.has(SYSTEM_SPACE_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
   return rt?.hasTicked && rt.lastRing === world.ring ? rt.snapshot : null;
 }
@@ -349,7 +359,7 @@ export function setOrbitalControls(
   world: World,
   controls: Partial<SystemSpaceOrbitalControls>,
 ): void {
-  if (!world.flags.has(SYSTEM_SPACE_FLAG) || !controls) return;
+  if (!world?.flags?.has(SYSTEM_SPACE_FLAG) || !controls) return;
   const rt = getOrCreateSystemSpaceRuntime(world);
   const c = rt.orbitalControls;
   if (controls.forward !== undefined && Number.isFinite(controls.forward)) {
@@ -370,7 +380,7 @@ export function setOrbitalControls(
 
 /** Initiates an assisted rim-wall spin-velocity launch into star-centered system space. */
 export function beginRimLaunch(world: World, options: BeginLaunchOptions = {}): LaunchOutcome {
-  if (!world.flags.has(SYSTEM_SPACE_FLAG)) return { ok: false, reason: 'disabled' };
+  if (!world?.flags?.has(SYSTEM_SPACE_FLAG)) return { ok: false, reason: 'disabled' };
   const ring = world.ring;
   if (!isValidRingSpec(ring)) return { ok: false, reason: 'no-ring' };
 
@@ -389,11 +399,12 @@ export function beginRimLaunch(world: World, options: BeginLaunchOptions = {}): 
       if (!isFiniteRingPos(world.view.pos)) {
         return { ok: false, reason: 'out-of-range', portId: chosen.id };
       }
-      rt.scratchRingPos.ts0 = world.view.pos.ts0;
-      rt.scratchRingPos.s = world.view.pos.s;
+      const wrappedAbsS = wrapSystemSpaceAbsS(world.view.pos, ring.circumferenceM);
+      const ts0 = Math.floor(wrappedAbsS / TILE_BASE_M);
+      rt.scratchRingPos.ts0 = ts0;
+      rt.scratchRingPos.s = wrappedAbsS - ts0 * TILE_BASE_M;
       rt.scratchRingPos.u = world.view.pos.u;
       rt.scratchRingPos.h = world.view.pos.h;
-      wrapPos(rt.scratchRingPos, ring.circumferenceM);
       const ds = deltaPosS(rt.scratchRingPos, chosen.pos, ring.circumferenceM);
       distM = Math.hypot(
         ds,
@@ -448,7 +459,7 @@ export function beginRimLaunch(world: World, options: BeginLaunchOptions = {}): 
 
 /** Initiates assisted spin-matching return autopilot back to the selected or nearest rim port. */
 export function beginReturnEntry(world: World, portId?: string): ReturnOutcome {
-  if (!world.flags.has(SYSTEM_SPACE_FLAG)) return { ok: false, reason: 'disabled' };
+  if (!world?.flags?.has(SYSTEM_SPACE_FLAG)) return { ok: false, reason: 'disabled' };
   const ring = world.ring;
   if (!isValidRingSpec(ring)) return { ok: false, reason: 'no-ring' };
 
@@ -498,14 +509,14 @@ export function beginReturnEntry(world: World, portId?: string): ReturnOutcome {
 
 /** Requests a Builders' Gate inter-ring jump when docked/orbiting near a gate-equipped port. */
 export function requestInterRingJump(world: World, targetRingName: string): JumpRequestOutcome {
-  if (!world.flags.has(SYSTEM_SPACE_FLAG)) return { ok: false, reason: 'disabled' };
+  if (!world?.flags?.has(SYSTEM_SPACE_FLAG)) return { ok: false, reason: 'disabled' };
   const ring = world.ring;
   if (!isValidRingSpec(ring)) return { ok: false, reason: 'no-ring' };
   if (typeof targetRingName !== 'string') {
     return { ok: false, reason: 'invalid-target' };
   }
   const cleanName = targetRingName.trim();
-  if (cleanName.length === 0 || cleanName.length > 80) {
+  if (cleanName.length === 0 || cleanName.length > 80 || hasControlChars(cleanName)) {
     return { ok: false, reason: 'invalid-target' };
   }
 
@@ -540,7 +551,8 @@ export function requestInterRingJump(world: World, targetRingName: string): Jump
 }
 
 /** Immediately resets orbital flight back to surface coordinates cleanly. */
-export function abortSystemSpaceToSurface(world: World): void {
+export function abortSystemSpaceToSurface(world: World | null | undefined): void {
+  if (!world) return;
   const rt = runtimes.get(world);
   if (!rt) return;
   resetSystemSpaceToSurface(rt, world, false);
