@@ -11,6 +11,7 @@ import type { RenderWorkerHooks } from '@arcward/render';
 export type RenderWorkerBridgeAttach = (
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks?: RenderWorkerHooks,
+  rootHooks?: RenderWorkerHooks,
 ) => RenderWorkerHooks;
 
 const ATTACH_EXPORT_RE = /^attach[A-Za-z0-9]*RenderBridge$/;
@@ -61,10 +62,11 @@ export function composeRenderWorkerBridges(
   modules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = DISCOVERED_BRIDGE_MODULES,
 ): RenderWorkerHooks {
   const attachers = collectRenderWorkerBridgeAttachers(modules);
-  let hooks: RenderWorkerHooks = baseHooks && typeof baseHooks === 'object' ? baseHooks : {};
+  const rootHooks = baseHooks && typeof baseHooks === 'object' ? baseHooks : {};
+  let hooks: RenderWorkerHooks = rootHooks;
   for (const attach of attachers) {
     try {
-      const next = attach(scope, hooks);
+      const next = attach(scope, hooks, rootHooks);
       if (next && typeof next === 'object') {
         hooks = next;
       }

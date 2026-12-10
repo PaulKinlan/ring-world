@@ -3,27 +3,17 @@ import type { RenderWorker } from '@arcward/render';
 import { bootstrapSeededWorker } from '../integration/detmath-seed.ts';
 
 bootstrapSeededWorker(async () => {
-  const [
-    { absS },
-    { startRenderWorker },
-    { attachCraftLookaheadRenderBridge },
-    { linkWorldgen },
-    { attachOverviewPlantsRenderBridge },
-    { composeRenderWorkerBridges },
-  ] = await Promise.all([
-    import('@arcward/core'),
-    import('@arcward/render'),
-    import('../craft/lookahead.ts'),
-    import('../integration/worldgen-link.ts'),
-    import('../overview-plants/tinter.ts'),
-    import('./render-bridges.ts'),
-  ]);
+  const [{ absS }, { startRenderWorker }, { linkWorldgen }, { composeRenderWorkerBridges }] =
+    await Promise.all([
+      import('@arcward/core'),
+      import('@arcward/render'),
+      import('../integration/worldgen-link.ts'),
+      import('./render-bridges.ts'),
+    ]);
   let worker: RenderWorker | null = null;
   const scope = self as unknown as WorkerScope;
   const worldgenHooks = linkWorldgen({
     getFocusS: () => (worker?.renderer ? absS(worker.renderer.view) : 0),
   });
-  attachCraftLookaheadRenderBridge(scope, worldgenHooks);
-  attachOverviewPlantsRenderBridge(scope, worldgenHooks);
   worker = startRenderWorker(scope, composeRenderWorkerBridges(scope, worldgenHooks));
 });

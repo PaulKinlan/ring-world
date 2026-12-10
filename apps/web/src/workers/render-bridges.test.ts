@@ -1,7 +1,9 @@
-import type { RenderPass, WorkerScope } from '@arcward/core';
+import { PROTOCOL_VERSION, type RenderPass, type WorkerScope } from '@arcward/core';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
+import { attachRenderBridge as attachCraftRenderBridge } from '../craft/render-bridge.ts';
+import { attachRenderBridge as attachOverviewPlantsRenderBridge } from '../overview-plants/render-bridge.ts';
 import {
   collectRenderWorkerBridgeAttachers,
   composeRenderWorkerBridges,
@@ -118,5 +120,54 @@ describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () =>
       {},
     );
     expect(fromNullBase).toEqual({});
+  });
+
+  it('auto-discovers craft & overview-plants worldgen bridges even when earlier bridges omit ...baseHooks', () => {
+    const attachers = collectRenderWorkerBridgeAttachers();
+    expect(attachers).toContain(attachCraftRenderBridge);
+    expect(attachers).toContain(attachOverviewPlantsRenderBridge);
+
+    // Without worldgen target methods on baseHooks/rootHooks, adapters stay inert.
+    const inertListeners: EventListener[] = [];
+    const inertScope = {
+      addEventListener(_type: string, fn: EventListener) {
+        inertListeners.push(fn);
+      },
+    } as unknown as Pick<WorkerScope, 'addEventListener'>;
+    const inertBase: RenderWorkerHooks = {};
+    expect(attachCraftRenderBridge(inertScope, inertBase)).toBe(inertBase);
+    expect(attachOverviewPlantsRenderBridge(inertScope, inertBase)).toBe(inertBase);
+    expect(inertListeners).toHaveLength(0);
+
+    // Full discovered composition passes rootHooks so worldgen targets still attach after
+    // bridges (such as caves-lighting) that return a new object without spreading baseHooks.
+    const listeners: EventListener[] = [];
+    const scope = {
+      addEventListener(_type: string, fn: EventListener) {
+        listeners.push(fn);
+      },
+    } as unknown as Pick<WorkerScope, 'addEventListener'>;
+
+    const setCraftLookaheadTelemetry = vi.fn();
+    const setOverviewPlantsEnabled = vi.fn();
+    const onRing = vi.fn();
+    const worldgenHooks = {
+      onRing,
+      setCraftLookaheadTelemetry,
+      setOverviewPlantsEnabled,
+    } as unknown as RenderWorkerHooks;
+
+    const composed = composeRenderWorkerBridges(scope, worldgenHooks);
+    const { spec } = ringSpecFromName('worldgen-bridge-autodiscovery', { ringClass: 'small' });
+    composed.onRing?.(spec);
+    expect(onRing).toHaveBeenCalledWith(spec);
+
+    for (const listener of listeners) {
+      listener({ data: { v: PROTOCOL_VERSION, type: 'setRing', spec } } as MessageEvent);
+      listener({ data: { __arcwardOverviewPlants: true, enabled: true } } as MessageEvent);
+    }
+
+    expect(setCraftLookaheadTelemetry).toHaveBeenCalledWith(null);
+    expect(setOverviewPlantsEnabled).toHaveBeenCalledWith(true);
   });
 });
