@@ -10,6 +10,35 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  createSeaSmokeWasmViews,
+  isSeaSmokeTsFallbackForced,
+  SEA_SMOKE_WASM_MAX_CELLS,
+  SEA_SMOKE_WASM_MAX_INSTANCES,
+  SEA_SMOKE_WASM_STATIC_F32S,
+  type SeaSmokeWasmViews,
+  SK_F64_BIOME_SCALE,
+  SK_F64_CELL_SIZE_M,
+  SK_F64_CIRC,
+  SK_F64_EFFECTIVE_SPAWN,
+  SK_F64_HALF_WIDTH,
+  SK_I32_ANCHOR_COUNT,
+  SK_I32_BANDS,
+  SK_I32_CENTER_CELL_S,
+  SK_I32_CENTER_CELL_U,
+  SK_I32_GRID_RADIUS,
+  SK_I32_SEED_LO,
+  SK_I32_TOTAL_CELLS_S,
+  SK_SF32_BASE_Z,
+  SK_SF32_CURL_FREQ,
+  SK_SF32_DEPTH_WEIGHT,
+  SK_SF32_DRIFT_DIR_S,
+  SK_SF32_DRIFT_DIR_U,
+  SK_SF32_HEIGHT_M,
+  SK_SF32_INTENSITY,
+  SK_SF32_PHASE01,
+  SK_SF32_SEED01,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating Arctic fjord evaporation sea-smoke steam tendrils (`?flags=sea-smoke`). */
 export const SEA_SMOKE_FLAG = 'sea-smoke';
@@ -131,18 +160,18 @@ function writeSeaSmokeResult(
 }
 
 interface CachedSeaSmokeAnchor {
-  readonly absS: number;
-  readonly absU: number;
-  readonly baseZ: number;
-  readonly halfWidthM: number;
-  readonly heightM: number;
-  readonly driftDirS: number;
-  readonly driftDirU: number;
-  readonly curlFreq: number;
-  readonly intensity: number;
-  readonly phase01: number;
-  readonly depthWeight: number;
-  readonly seed01: number;
+  absS: number;
+  absU: number;
+  baseZ: number;
+  halfWidthM: number;
+  heightM: number;
+  driftDirS: number;
+  driftDirU: number;
+  curlFreq: number;
+  intensity: number;
+  phase01: number;
+  depthWeight: number;
+  seed01: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -243,6 +272,306 @@ export function seaSmokeSkipReason(
   return 'ok';
 }
 
+function isWindowStripByPairs(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  const p = floorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+function isInOneillWindowRaw(
+  circ: number,
+  pairs: number,
+  absSM: number,
+  halfSpanM: number,
+): boolean {
+  if (pairs <= 0 || !Number.isFinite(circ) || circ <= 0) return false;
+  const margin = WINDOW_STRIP_MARGIN + Math.max(0, halfSpanM) / circ;
+  const sNorm = floorMod(absSM, circ) / circ;
+  if (isWindowStripByPairs(pairs, sNorm)) return true;
+  if (isWindowStripByPairs(pairs, floorMod(sNorm + margin, 1))) return true;
+  if (isWindowStripByPairs(pairs, floorMod(sNorm - margin, 1))) return true;
+  return false;
+}
+
+function sinCosPoly(theta: number): readonly [number, number] {
+  const kf = Math.floor(theta * 0.6366197723675814 + 0.5);
+  const q = Math.trunc(kf) & 3;
+  const r =
+    theta - kf * 1.5707963267341256 - kf * 6.077100506303966e-11 - kf * 2.0222662487959506e-21;
+  const r2 = r * r;
+  const s =
+    r *
+    (1 +
+      r2 *
+        (-0.16666666666666666 +
+          r2 *
+            (0.008333333333333333 +
+              r2 *
+                (-0.0001984126984126984 +
+                  r2 *
+                    (0.0000027557319223985893 +
+                      r2 *
+                        (-2.505210838544172e-8 +
+                          r2 * (1.6059043836821613e-10 + r2 * -7.647163731819816e-13)))))));
+  const c =
+    1 +
+    r2 *
+      (-0.5 +
+        r2 *
+          (0.041666666666666664 +
+            r2 *
+              (-0.001388888888888889 +
+                r2 *
+                  (0.0000248015873015873 +
+                    r2 *
+                      (-2.755731922398589e-7 +
+                        r2 * (2.08767569878681e-9 + r2 * -1.1470745597729725e-11))))));
+  if (q === 0) return [c, s];
+  if (q === 1) return [-s, c];
+  if (q === 2) return [-c, -s];
+  return [s, -c];
+}
+
+function prepSeaSmokeCellsTs(
+  views: SeaSmokeWasmViews,
+  overrideTotalCellsS?: number,
+  overrideCenterCellS?: number,
+  overrideCenterCellU?: number,
+): number {
+  const { cfgI32, cfgF64, candCellS, candCellU, anchorAbsS, anchorAbsU, anchorHalfWidthM } = views;
+  const totalCellsS = overrideTotalCellsS ?? cfgI32[SK_I32_TOTAL_CELLS_S] ?? 0;
+  const centerCellS = overrideCenterCellS ?? cfgI32[SK_I32_CENTER_CELL_S] ?? 0;
+  const centerCellU = overrideCenterCellU ?? cfgI32[SK_I32_CENTER_CELL_U] ?? 0;
+  const seedLo = cfgI32[SK_I32_SEED_LO] ?? 0;
+  const bands = cfgI32[SK_I32_BANDS] ?? 0;
+  const gridRadius = Math.min(16, cfgI32[SK_I32_GRID_RADIUS] ?? 0);
+  const cellSizeM = cfgF64[SK_F64_CELL_SIZE_M] ?? 0;
+  const circ = cfgF64[SK_F64_CIRC] ?? 0;
+  const halfWidth = cfgF64[SK_F64_HALF_WIDTH] ?? 0;
+  const effectiveSpawn = cfgF64[SK_F64_EFFECTIVE_SPAWN] ?? 0;
+
+  if (
+    totalCellsS <= 0 ||
+    gridRadius <= 0 ||
+    !Number.isFinite(cellSizeM) ||
+    !(cellSizeM > 0) ||
+    !Number.isFinite(circ) ||
+    !(circ > 0) ||
+    !Number.isFinite(halfWidth) ||
+    !Number.isFinite(effectiveSpawn)
+  ) {
+    return 0;
+  }
+
+  let candCount = 0;
+  const tryCellTs = (dsCell: number, duCell: number): void => {
+    if (candCount >= SEA_SMOKE_WASM_MAX_CELLS) return;
+    const cellS = Math.trunc(floorMod(centerCellS + dsCell, totalCellsS));
+    const cellU = (centerCellU + duCell) | 0;
+
+    if (hashCell(seedLo, cellS, cellU, 0x13a7) > effectiveSpawn) return;
+    const jS = hashCell(seedLo, cellS, cellU, 0x29c1);
+    const jU = hashCell(seedLo, cellS, cellU, 0x4b1d);
+
+    const absS = floorMod((cellS + 0.16 + 0.68 * jS) * cellSizeM, circ);
+    const absU = (cellU + 0.16 + 0.68 * jU) * cellSizeM;
+    if (Math.abs(absU) > halfWidth) return;
+
+    const rSpan = hashCell(seedLo, cellS, cellU, 0x62f3);
+    const halfWidthM = 12 + rSpan * 16;
+    if (bands > 0 && isInOneillWindowRaw(circ, bands, absS, halfWidthM)) return;
+
+    candCellS[candCount] = cellS;
+    candCellU[candCount] = cellU;
+    anchorAbsS[candCount] = absS;
+    anchorAbsU[candCount] = absU;
+    anchorHalfWidthM[candCount] = halfWidthM;
+    candCount++;
+  };
+
+  tryCellTs(0, 0);
+  for (let shell = 1; shell <= gridRadius; shell += 1) {
+    for (let d = -shell; d <= shell; d += 1) {
+      tryCellTs(d, -shell);
+      tryCellTs(d, shell);
+    }
+    for (let d = -shell + 1; d <= shell - 1; d += 1) {
+      tryCellTs(-shell, d);
+      tryCellTs(shell, d);
+    }
+  }
+
+  return candCount;
+}
+
+function evalSeaSmokeCellTs(
+  views: SeaSmokeWasmViews,
+  candIdx: number,
+  h: number,
+  anchorCount: number,
+): number {
+  let aIdx = Math.max(anchorCount, 0);
+  if (aIdx >= SEA_SMOKE_WASM_MAX_CELLS) return SEA_SMOKE_WASM_MAX_CELLS;
+  if (candIdx < 0 || candIdx >= SEA_SMOKE_WASM_MAX_CELLS || aIdx > candIdx) return aIdx;
+  if (!Number.isFinite(h) || h < SEA_SMOKE_MIN_WATER_H_M || h > SEA_SMOKE_MAX_WATER_H_M) {
+    return aIdx;
+  }
+
+  const {
+    cfgI32,
+    cfgF64,
+    candCellS,
+    candCellU,
+    anchorAbsS,
+    anchorAbsU,
+    anchorHalfWidthM,
+    anchorStaticF32,
+  } = views;
+
+  const seedLo = cfgI32[SK_I32_SEED_LO] ?? 0;
+  const biomeScale = cfgF64[SK_F64_BIOME_SCALE] ?? 1.0;
+  const cellS = candCellS[candIdx] ?? 0;
+  const cellU = candCellU[candIdx] ?? 0;
+  const absS = anchorAbsS[candIdx] ?? 0;
+  const absU = anchorAbsU[candIdx] ?? 0;
+  const halfWidthM = anchorHalfWidthM[candIdx] ?? 0;
+
+  const rHeight = hashCell(seedLo, cellS, cellU, 0x7e41);
+  const rDrift = hashCell(seedLo, cellS, cellU, 0x91b9);
+  const rCurl = hashCell(seedLo, cellS, cellU, 0xa52d);
+  const rPhase = hashCell(seedLo, cellS, cellU, 0xb873);
+  const rSeed = hashCell(seedLo, cellS, cellU, 0xcd91);
+
+  const shallowFade = smoothstep(-1.5, -6.5, h);
+  const deepFade = 1 - smoothstep(-48, -60, h);
+  const depthWeight = clamp(0.35 + 0.65 * shallowFade * deepFade, 0.2, 1);
+
+  const heightM =
+    SEA_SMOKE_MIN_HEIGHT_M +
+    (SEA_SMOKE_MAX_HEIGHT_M - SEA_SMOKE_MIN_HEIGHT_M) * (0.28 + 0.72 * rHeight);
+  const baseZ = 0.18 + 0.22 * rSeed;
+  const driftAngle = (rDrift - 0.5) * 1.15 + 0.35;
+  const [driftDirS, driftDirU] = sinCosPoly(driftAngle);
+  const curlFreq = 0.85 + 0.55 * rCurl;
+  const intensity = clamp(biomeScale * depthWeight * (0.72 + 0.28 * rHeight), 0.25, 1);
+
+  anchorAbsS[aIdx] = absS;
+  anchorAbsU[aIdx] = absU;
+  anchorHalfWidthM[aIdx] = halfWidthM;
+
+  const sOff = aIdx * SEA_SMOKE_WASM_STATIC_F32S;
+  anchorStaticF32[sOff + SK_SF32_BASE_Z] = baseZ;
+  anchorStaticF32[sOff + SK_SF32_HEIGHT_M] = heightM;
+  anchorStaticF32[sOff + SK_SF32_DRIFT_DIR_S] = driftDirS;
+  anchorStaticF32[sOff + SK_SF32_DRIFT_DIR_U] = driftDirU;
+  anchorStaticF32[sOff + SK_SF32_CURL_FREQ] = curlFreq;
+  anchorStaticF32[sOff + SK_SF32_INTENSITY] = intensity;
+  anchorStaticF32[sOff + SK_SF32_PHASE01] = rPhase;
+  anchorStaticF32[sOff + SK_SF32_DEPTH_WEIGHT] = depthWeight;
+  anchorStaticF32[sOff + SK_SF32_SEED01] = rSeed;
+
+  aIdx += 1;
+  return aIdx;
+}
+
+function packSeaSmokeInstancesTs(
+  views: SeaSmokeWasmViews,
+  anchorCount: number,
+  maxInstances: number,
+  camS: number,
+  camU: number,
+  circ: number,
+  farDistSq: number,
+  outTarget: Float32Array,
+): number {
+  if (anchorCount <= 0 || maxInstances <= 0) return 0;
+  const clampedAnchors = Math.min(anchorCount, SEA_SMOKE_WASM_MAX_CELLS);
+  const clampedMax = Math.min(
+    maxInstances,
+    Math.floor(outTarget.length / SEA_SMOKE_INSTANCE_FLOATS),
+  );
+  if (
+    !Number.isFinite(circ) ||
+    !(circ > 0) ||
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU) ||
+    !Number.isFinite(farDistSq)
+  ) {
+    return 0;
+  }
+
+  const { anchorAbsS, anchorAbsU, anchorHalfWidthM, anchorStaticF32 } = views;
+
+  let visible = 0;
+  for (let i = 0; i < clampedAnchors && visible < clampedMax; i += 1) {
+    const dS = wrapDeltaS(anchorAbsS[i] ?? 0, camS, circ);
+    const dU = (anchorAbsU[i] ?? 0) - camU;
+    if (dS * dS + dU * dU > farDistSq) continue;
+
+    const sOff = i * SEA_SMOKE_WASM_STATIC_F32S;
+    const base = visible * SEA_SMOKE_INSTANCE_FLOATS;
+    outTarget[base + 0] = dS;
+    outTarget[base + 1] = dU;
+    outTarget[base + 2] = anchorStaticF32[sOff + SK_SF32_BASE_Z] ?? 0;
+    outTarget[base + 3] = anchorHalfWidthM[i] ?? 0;
+    outTarget[base + 4] = anchorStaticF32[sOff + SK_SF32_HEIGHT_M] ?? 0;
+    outTarget[base + 5] = anchorStaticF32[sOff + SK_SF32_DRIFT_DIR_S] ?? 0;
+    outTarget[base + 6] = anchorStaticF32[sOff + SK_SF32_DRIFT_DIR_U] ?? 0;
+    outTarget[base + 7] = anchorStaticF32[sOff + SK_SF32_CURL_FREQ] ?? 0;
+    outTarget[base + 8] = anchorStaticF32[sOff + SK_SF32_INTENSITY] ?? 0;
+    outTarget[base + 9] = anchorStaticF32[sOff + SK_SF32_PHASE01] ?? 0;
+    outTarget[base + 10] = anchorStaticF32[sOff + SK_SF32_DEPTH_WEIGHT] ?? 0;
+    outTarget[base + 11] = anchorStaticF32[sOff + SK_SF32_SEED01] ?? 0;
+    visible += 1;
+  }
+  return visible;
+}
+
+function syncSeaSmokePool(
+  pool: CachedSeaSmokeAnchor[],
+  anchors: CachedSeaSmokeAnchor[],
+  views: SeaSmokeWasmViews,
+  count: number,
+): void {
+  const { anchorAbsS, anchorAbsU, anchorHalfWidthM, anchorStaticF32 } = views;
+  anchors.length = 0;
+  for (let i = 0; i < count; i += 1) {
+    let slot = pool[i];
+    if (!slot) {
+      slot = {
+        absS: 0,
+        absU: 0,
+        baseZ: 0,
+        halfWidthM: 0,
+        heightM: 0,
+        driftDirS: 0,
+        driftDirU: 0,
+        curlFreq: 0,
+        intensity: 0,
+        phase01: 0,
+        depthWeight: 0,
+        seed01: 0,
+      };
+      pool.push(slot);
+    }
+    const sOff = i * SEA_SMOKE_WASM_STATIC_F32S;
+    slot.absS = anchorAbsS[i] ?? 0;
+    slot.absU = anchorAbsU[i] ?? 0;
+    slot.baseZ = anchorStaticF32[sOff + SK_SF32_BASE_Z] ?? 0;
+    slot.halfWidthM = anchorHalfWidthM[i] ?? 0;
+    slot.heightM = anchorStaticF32[sOff + SK_SF32_HEIGHT_M] ?? 0;
+    slot.driftDirS = anchorStaticF32[sOff + SK_SF32_DRIFT_DIR_S] ?? 0;
+    slot.driftDirU = anchorStaticF32[sOff + SK_SF32_DRIFT_DIR_U] ?? 0;
+    slot.curlFreq = anchorStaticF32[sOff + SK_SF32_CURL_FREQ] ?? 0;
+    slot.intensity = anchorStaticF32[sOff + SK_SF32_INTENSITY] ?? 0;
+    slot.phase01 = anchorStaticF32[sOff + SK_SF32_PHASE01] ?? 0;
+    slot.depthWeight = anchorStaticF32[sOff + SK_SF32_DEPTH_WEIGHT] ?? 0;
+    slot.seed01 = anchorStaticF32[sOff + SK_SF32_SEED01] ?? 0;
+    anchors.push(slot);
+  }
+}
+
 /** Warm-frame 0-probe cache storing discovered open frigid fjord sea-smoke ribbon anchors. */
 export class SeaSmokeCellCache {
   #ringRef: RingSpec | null = null;
@@ -252,6 +581,9 @@ export class SeaSmokeCellCache {
   #cellSizeM = 0;
   #gridRadius = 0;
   #spawnChance = 0;
+  #anchorCount = 0;
+  readonly #anchorPool: CachedSeaSmokeAnchor[] = [];
+  readonly wasmViews: SeaSmokeWasmViews = createSeaSmokeWasmViews();
   readonly anchors: CachedSeaSmokeAnchor[] = [];
   readonly syncStats: SeaSmokeSyncStats = { cacheHit: false, probes: 0 };
   readonly result: PackSeaSmokeResult = {
@@ -261,11 +593,17 @@ export class SeaSmokeCellCache {
     probesThisFrame: 0,
   };
 
+  get anchorCount(): number {
+    return this.#anchorCount;
+  }
+
   clear(): void {
     this.#ringRef = null;
     this.#samplerRef = null;
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
+    this.#anchorCount = 0;
+    this.wasmViews.cfgI32[SK_I32_ANCHOR_COUNT] = 0;
     this.anchors.length = 0;
   }
 
@@ -299,6 +637,8 @@ export class SeaSmokeCellCache {
     this.#cellSizeM = cellSizeM;
     this.#gridRadius = gridRadius;
     this.#spawnChance = spawnChance;
+    this.#anchorCount = 0;
+    this.wasmViews.cfgI32[SK_I32_ANCHOR_COUNT] = 0;
     this.anchors.length = 0;
 
     const biomeMode = seaSmokeBiomeMode(ring);
@@ -309,87 +649,55 @@ export class SeaSmokeCellCache {
     }
 
     const effectiveSpawn = biomeMode === 'polar-rich' ? spawnChance : spawnChance * 0.48;
+    const biomeScale = biomeMode === 'polar-rich' ? 1.0 : 0.72;
     const circ = ring.circumferenceM;
     const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
     const halfWidth = ring.widthM * 0.5 - cellSizeM;
     const seedLo = seedLowBits(ring.seed);
+    const bands = windowBandPairCount(ring);
+    const canUseInt32Grid =
+      totalCellsS <= 0x70000000 &&
+      Math.abs(centerCellS) <= 0x70000000 &&
+      Math.abs(centerCellU) <= 0x70000000;
+    const useWasm =
+      canUseInt32Grid &&
+      !isSeaSmokeTsFallbackForced() &&
+      this.wasmViews.hasWasm &&
+      this.wasmViews.prepSeaSmokeCells !== null &&
+      this.wasmViews.evalSeaSmokeCell !== null;
+
+    const { cfgI32, cfgF64, anchorAbsS, anchorAbsU } = this.wasmViews;
+    cfgI32[SK_I32_TOTAL_CELLS_S] = canUseInt32Grid ? totalCellsS : 1;
+    cfgI32[SK_I32_CENTER_CELL_S] = canUseInt32Grid ? centerCellS : 0;
+    cfgI32[SK_I32_CENTER_CELL_U] = canUseInt32Grid ? centerCellU : 0;
+    cfgI32[SK_I32_SEED_LO] = seedLo | 0;
+    cfgI32[SK_I32_BANDS] = bands;
+    cfgI32[SK_I32_GRID_RADIUS] = gridRadius;
+    cfgF64[SK_F64_CELL_SIZE_M] = cellSizeM;
+    cfgF64[SK_F64_CIRC] = circ;
+    cfgF64[SK_F64_HALF_WIDTH] = halfWidth;
+    cfgF64[SK_F64_EFFECTIVE_SPAWN] = effectiveSpawn;
+    cfgF64[SK_F64_BIOME_SCALE] = biomeScale;
+
+    const candCount =
+      useWasm && this.wasmViews.prepSeaSmokeCells
+        ? this.wasmViews.prepSeaSmokeCells()
+        : prepSeaSmokeCellsTs(this.wasmViews, totalCellsS, centerCellS, centerCellU);
+
     let probes = 0;
-
-    // Traverse concentric outward shells around the camera cell so open fjord expanses surround
-    // the explorer 360 degrees symmetrically even when maxInstances caps the drawn count.
-    const tryCell = (dsCell: number, duCell: number): void => {
-      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
-      const cellU = centerCellU + duCell;
-
-      const roll = hashCell(seedLo, cellS, cellU, 0x13a7);
-      if (roll > effectiveSpawn) return;
-
-      const jS = hashCell(seedLo, cellS, cellU, 0x29c1);
-      const jU = hashCell(seedLo, cellS, cellU, 0x4b1d);
-      const absS = floorMod((cellS + 0.16 + 0.68 * jS) * cellSizeM, circ);
-      const absU = (cellU + 0.16 + 0.68 * jU) * cellSizeM;
-      if (Math.abs(absU) > halfWidth) return;
-
-      const rSpan = hashCell(seedLo, cellS, cellU, 0x62f3);
-      const halfWidthM = 12 + rSpan * 16; // 12..28 m half-width (24..56 m curling ribbon sheet)
-      if (isSeaSmokeInOneillWindow(ring, absS, halfWidthM)) return;
-
-      const h = sampler(ring, absS, absU);
+    let count = 0;
+    for (let c = 0; c < candCount; c += 1) {
+      const h = sampler(ring, anchorAbsS[c] ?? 0, anchorAbsU[c] ?? 0);
       probes += 1;
-      if (!Number.isFinite(h) || h < SEA_SMOKE_MIN_WATER_H_M || h > SEA_SMOKE_MAX_WATER_H_M) {
-        return;
-      }
-
-      const rHeight = hashCell(seedLo, cellS, cellU, 0x7e41);
-      const rDrift = hashCell(seedLo, cellS, cellU, 0x91b9);
-      const rCurl = hashCell(seedLo, cellS, cellU, 0xa52d);
-      const rPhase = hashCell(seedLo, cellS, cellU, 0xb873);
-      const rSeed = hashCell(seedLo, cellS, cellU, 0xcd91);
-
-      // Smooth depth suitability: strongest over open cold fjord channels (-4..-45 m), tapering
-      // cleanly near shoals (-1.5 m) and deep abyssal boundary (-60 m).
-      const shallowFade = smoothstep(-1.5, -6.5, h);
-      const deepFade = 1 - smoothstep(-48, -60, h);
-      const depthWeight = clamp(0.35 + 0.65 * shallowFade * deepFade, 0.2, 1);
-
-      const heightM =
-        SEA_SMOKE_MIN_HEIGHT_M +
-        (SEA_SMOKE_MAX_HEIGHT_M - SEA_SMOKE_MIN_HEIGHT_M) * (0.28 + 0.72 * rHeight);
-      const baseZ = 0.18 + 0.22 * rSeed;
-      const driftAngle = (rDrift - 0.5) * 1.15 + 0.35; // gentle coherent katabatic fjord drift
-      const driftDirS = Math.cos(driftAngle);
-      const driftDirU = Math.sin(driftAngle);
-      const curlFreq = 0.85 + 0.55 * rCurl;
-      const biomeScale = biomeMode === 'polar-rich' ? 1.0 : 0.72;
-      const intensity = clamp(biomeScale * depthWeight * (0.72 + 0.28 * rHeight), 0.25, 1);
-
-      this.anchors.push({
-        absS,
-        absU,
-        baseZ,
-        halfWidthM,
-        heightM,
-        driftDirS,
-        driftDirU,
-        curlFreq,
-        intensity,
-        phase01: rPhase,
-        depthWeight,
-        seed01: rSeed,
-      });
-    };
-
-    tryCell(0, 0);
-    for (let shell = 1; shell <= gridRadius; shell += 1) {
-      for (let d = -shell; d <= shell; d += 1) {
-        tryCell(d, -shell);
-        tryCell(d, shell);
-      }
-      for (let d = -shell + 1; d <= shell - 1; d += 1) {
-        tryCell(-shell, d);
-        tryCell(shell, d);
-      }
+      count =
+        useWasm && this.wasmViews.evalSeaSmokeCell
+          ? this.wasmViews.evalSeaSmokeCell(c, h, count)
+          : evalSeaSmokeCellTs(this.wasmViews, c, h, count);
     }
+
+    this.#anchorCount = count;
+    cfgI32[SK_I32_ANCHOR_COUNT] = count;
+    syncSeaSmokePool(this.#anchorPool, this.anchors, this.wasmViews, count);
 
     this.syncStats.cacheHit = false;
     this.syncStats.probes = probes;
@@ -445,34 +753,40 @@ export function packSeaSmokeInto(
 
   const farDistM = Math.max(cellSizeM * gridRadius, SEA_SMOKE_FAR_FADE_M);
   const farDistSq = farDistM * farDistM;
-  const anchors = cache.anchors;
+  const anchorCount = cache.anchorCount;
+  const wasmViews = cache.wasmViews;
+  const canUseWasm =
+    !isSeaSmokeTsFallbackForced() &&
+    wasmViews.hasWasm &&
+    wasmViews.packSeaSmokeInstances !== null &&
+    maxInstances <= SEA_SMOKE_WASM_MAX_INSTANCES;
+
   let visible = 0;
-
-  for (let i = 0; i < anchors.length && visible < maxInstances; i += 1) {
-    const a = anchors[i];
-    if (!a) continue;
-    const dS = wrapDeltaS(a.absS, camS, circ);
-    const dU = a.absU - camU;
-    const distSq = dS * dS + dU * dU;
-    if (distSq > farDistSq) continue;
-
-    const base = visible * SEA_SMOKE_INSTANCE_FLOATS;
-    // vec4 posSpan = (deltaS, deltaU, baseZ, halfWidthM)
-    out[base + 0] = dS;
-    out[base + 1] = dU;
-    out[base + 2] = a.baseZ;
-    out[base + 3] = a.halfWidthM;
-    // vec4 shape = (heightM, driftDirS, driftDirU, curlFreq)
-    out[base + 4] = a.heightM;
-    out[base + 5] = a.driftDirS;
-    out[base + 6] = a.driftDirU;
-    out[base + 7] = a.curlFreq;
-    // vec4 meta = (intensity, phase01, depthWeight, seed01)
-    out[base + 8] = a.intensity;
-    out[base + 9] = a.phase01;
-    out[base + 10] = a.depthWeight;
-    out[base + 11] = a.seed01;
-    visible += 1;
+  if (canUseWasm && wasmViews.packSeaSmokeInstances) {
+    visible = wasmViews.packSeaSmokeInstances(
+      anchorCount,
+      maxInstances,
+      camS,
+      camU,
+      circ,
+      farDistSq,
+    );
+    const copyCount = visible * SEA_SMOKE_INSTANCE_FLOATS;
+    const src = wasmViews.instances;
+    for (let k = 0; k < copyCount; k += 1) {
+      out[k] = src[k] ?? 0;
+    }
+  } else {
+    visible = packSeaSmokeInstancesTs(
+      wasmViews,
+      anchorCount,
+      maxInstances,
+      camS,
+      camU,
+      circ,
+      farDistSq,
+      out,
+    );
   }
 
   if (visible === 0) {
