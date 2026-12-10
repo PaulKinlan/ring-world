@@ -1310,4 +1310,77 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(vacSilent.find((c) => c.id === 'obsidian-steppe')?.active).toBe(false);
     expect(vacSilent.find((c) => c.id === 'obsidian-steppe')?.detail).toBe('Standby');
   });
+
+  it('Sound Mixer v10: exposes live coral-lagoon telemetry chip across all 4 reef modes, vacuum/Option B honesty & generator layer parity', () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+
+    // 1. Curated generator soundscape layer parity for coral-lagoon across atoll/archipelago/biolum worlds.
+    for (const gen of ['coral-atoll-v1', 'archipelago-v1', 'bioluminescent-fjords-v1']) {
+      expect(
+        resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: gen }).layers,
+      ).toContain('coral-lagoon');
+    }
+
+    // 2. Live `coralLagoon` AudioDirectorStatus telemetry extraction across modes.
+    const modeChecks: ReadonlyArray<readonly [string, string]> = [
+      ['atoll-reef', 'Atoll Reef 88%'],
+      ['kelp-cove', 'Kelp Cove 88%'],
+      ['tide-pool', 'Tide Pool 88%'],
+      ['biolum-shoal', 'Biolum Shoal 88%'],
+    ];
+    for (const [mode, expectedDetail] of modeChecks) {
+      const chips = extractDirectorTelemetry(
+        {
+          coralLagoon: {
+            active: true,
+            mode,
+            lagoonPresence: 0.88,
+            inOptionBWindow: false,
+            vacuumSilent: false,
+            optionBSilent: false,
+          },
+        },
+        false,
+      );
+      expect(chips.find((c) => c.id === 'coral-lagoon')).toEqual({
+        id: 'coral-lagoon',
+        label: 'Coral Lagoon',
+        active: true,
+        detail: expectedDetail,
+      });
+    }
+
+    // 3. Vacuum & O'Neill Option B glass bays keep coral-lagoon Standby.
+    const optionBSilent = extractDirectorTelemetry(
+      {
+        coralLagoon: {
+          active: true,
+          mode: 'atoll-reef',
+          lagoonPresence: 0.9,
+          inOptionBWindow: true,
+          optionBSilent: true,
+          vacuumSilent: false,
+        },
+      },
+      false,
+    );
+    expect(optionBSilent.find((c) => c.id === 'coral-lagoon')?.active).toBe(false);
+    expect(optionBSilent.find((c) => c.id === 'coral-lagoon')?.detail).toBe('Standby');
+
+    const vacSilent = extractDirectorTelemetry(
+      {
+        coralLagoon: {
+          active: true,
+          mode: 'kelp-cove',
+          lagoonPresence: 0.9,
+          inOptionBWindow: false,
+          optionBSilent: false,
+          vacuumSilent: true,
+        },
+      },
+      false,
+    );
+    expect(vacSilent.find((c) => c.id === 'coral-lagoon')?.active).toBe(false);
+    expect(vacSilent.find((c) => c.id === 'coral-lagoon')?.detail).toBe('Standby');
+  });
 });
