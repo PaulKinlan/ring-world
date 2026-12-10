@@ -73,6 +73,10 @@ function hashUnit(h: number): number {
   return (h & 0x00ffffff) * (1 / 16_777_216);
 }
 
+function hashUnit16(h: number): number {
+  return (h & 0xffff) * (1 / 65_536);
+}
+
 function seedLow32(ring: RingSpec): number {
   const s = ring.seed;
   if (typeof s === 'bigint') return Number(s & 0xffffffffn) >>> 0;
@@ -225,9 +229,11 @@ export function packCloudVirgaInto(
 
         const h1 = hashU32(seed ^ 0x6f4a8e91, cS * 17 + 3, cU * 31 + 7);
         const h2 = hashU32(seed ^ 0x9b71c2f5, cS * 29 + 11, cU * 13 + 19);
+        const h3 = hashU32(seed ^ 0x3a6e5b1d, cS * 37 + 13, cU * 41 + 23);
+        const h4 = hashU32(seed ^ 0x51a7c3d9, cS * 43 + 5, cU * 53 + 29);
 
-        const jitterS = (0.15 + 0.7 * hashUnit(h0 >>> 8)) * cellS;
-        const jitterU = (0.15 + 0.7 * hashUnit(h0 >>> 16)) * cellU;
+        const jitterS = (0.15 + 0.7 * hashUnit16(h1)) * cellS;
+        const jitterU = (0.15 + 0.7 * hashUnit16(h1 >>> 16)) * cellU;
         const worldAbsS = floorMod(cS * cellS + jitterS, circM);
         const worldU = cU * cellU + jitterU;
 
@@ -239,8 +245,8 @@ export function packCloudVirgaInto(
         if (distSq < minDistSq || distSq > maxDistSq) continue;
 
         // Coriolis wind-sheared rain curtain slant (spinward + subtle cross-ring drift).
-        const slantS = (capped ? 140 : 420) * (0.55 + 0.9 * hashUnit(h1));
-        const slantU = (capped ? 60 : 180) * (hashUnit(h1 >>> 8) - 0.5) * 2;
+        const slantS = (capped ? 140 : 420) * (0.55 + 0.9 * hashUnit16(h2));
+        const slantU = (capped ? 60 : 180) * (hashUnit16(h2 >>> 16) - 0.5) * 2;
 
         // Strictly exclude O'Neill Option B glass window strips at BOTH cloud-base anchor and slanted tail.
         if (
@@ -251,18 +257,18 @@ export function packCloudVirgaInto(
         }
 
         const topAltM = capped
-          ? radiusM * (0.24 + 0.16 * hashUnit(h1 >>> 16)) // strictly <= 0.40 * R (< 0.42 * R)
-          : 1950 + hashUnit(h1 >>> 16) * 1200; // 1.95..3.15 km open-ring cloud base
+          ? radiusM * (0.24 + 0.16 * hashUnit16(h3)) // strictly <= 0.40 * R (< 0.42 * R)
+          : 1950 + hashUnit16(h3) * 1200; // 1.95..3.15 km open-ring cloud base
         const dropHeightM = capped
-          ? radiusM * (0.14 + 0.12 * hashUnit(h2)) // hangs down gracefully inside cavity
-          : 1250 + hashUnit(h2) * 1000; // 1.25..2.25 km virga descent curtain
-        const halfWidthM = capped ? 200 + hashUnit(h2 >>> 8) * 260 : 380 + hashUnit(h2 >>> 8) * 520;
+          ? radiusM * (0.14 + 0.12 * hashUnit16(h3 >>> 16)) // hangs down gracefully inside cavity
+          : 1250 + hashUnit16(h3 >>> 16) * 1000; // 1.25..2.25 km virga descent curtain
+        const halfWidthM = capped ? 200 + hashUnit16(h4) * 260 : 380 + hashUnit16(h4) * 520;
         const density =
-          (0.48 + 0.52 * hashUnit(h2 >>> 16)) * Math.min(1.15, 0.55 + airDensity * 0.5);
-        const phase01 = hashUnit(h0 >>> 4);
-        const streakFreq = 10.0 + hashUnit(h1 >>> 4) * 12.0;
+          (0.48 + 0.52 * hashUnit16(h4 >>> 16)) * Math.min(1.15, 0.55 + airDensity * 0.5);
+        const phase01 = hashUnit(h1 ^ h4);
+        const streakFreq = 10.0 + hashUnit(h2 ^ h3) * 12.0;
         // Heavier squall cores reach further downward before evaporating.
-        const rainIntensity = 0.35 + 0.65 * hashUnit(h2 >>> 4);
+        const rainIntensity = 0.35 + 0.65 * hashUnit(h3 ^ h4);
 
         const o = count * CLOUD_VIRGA_INSTANCE_FLOATS;
         // anchorAndTop: (ds, du, topAltM, dropHeightM)
