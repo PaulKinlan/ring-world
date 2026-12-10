@@ -18,6 +18,8 @@ import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { dismountCraft, mountCraft, setCraftGround } from '../craft/state.ts';
 import { CRAFT_FLAG } from '../craft/types.ts';
+import { wadeSpeedFactor } from '../water/controller.ts';
+import { getWaterState, setWorldWater } from '../water/state.ts';
 import {
   createFlatGround,
   createHeightFieldGround,
@@ -602,5 +604,87 @@ describe('player system', () => {
     expect(() => playerSystem.tick(null as never, 1 / 60)).not.toThrow();
     expect(() => playerSystem.tick({ ring: spec } as never, 1 / 60)).not.toThrow();
     expect(placePlayer(null as never, flat, a, [0, 0], [] as never).mode).toBe('walk');
+  });
+
+  it('walks continuously across curved real-ring terrain and wades at full wadeSpeedFactor without stalling (#4785)', () => {
+    const systems = discoverSystems();
+    const cases: readonly (readonly [string, Parameters<typeof ringSpecFromName>[1], number])[] = [
+      ['amber-reach', presets.orbital, 0],
+      ['amber-reach', presets.orbital, Math.PI],
+      ['amber-hollow', presets.bishop, 0],
+      ['amber-hollow', presets.bishop, (270 * Math.PI) / 180],
+      ['nurril-kaszu-kolpir', {}, Math.PI],
+    ];
+
+    for (const [name, over, yaw] of cases) {
+      const { spec } = ringSpecFromName(name, over);
+      const ground = defaultGroundForRing(spec);
+
+      const flagSets: readonly (readonly string[])[] = [
+        ['traversal-feel', 'sim-water'],
+        ['sim-water'],
+      ];
+      for (const flags of flagSets) {
+        const world = createWorld(flags);
+        setRing(world, spec, { ts0: 0, s: 0, u: 0, h: 0 }, [yaw, 0]);
+        const placed = placePlayer(world, ground, { ts0: 0, s: 0, u: 0, h: 0 }, [yaw, 0], {
+          maxSearchRadiusM: Math.max(512, spec.widthM * 0.48),
+        });
+        expect(placed.mode).toBe('walk');
+
+        const start = { ...world.view.pos };
+        let prev = { ...start };
+        let dryStallTicks = 0;
+        const minExpectedSpd = flags.includes('traversal-feel') ? 0.8 : 0.4;
+        const inp = input({ moveY: 1 });
+        for (let t = 1; t <= 180; t++) {
+          stepWorld(world, systems, inp, { x: 0, y: 0 }, 1 / 60);
+          const cur = world.view.pos;
+          const cap = getPlayerState(world);
+          const ws = getWaterState(world);
+          const spd = Math.hypot(deltaPosS(prev, cur, spec.circumferenceM), cur.u - prev.u) * 60;
+          if (
+            t > 20 &&
+            ws.mode === 'dry' &&
+            cap?.grounded &&
+            cap.groundNormal[2] >= 0.72 &&
+            spd < minExpectedSpd
+          ) {
+            dryStallTicks++;
+          }
+          prev = { ...cur };
+        }
+        const totalDist = Math.hypot(
+          deltaPosS(start, world.view.pos, spec.circumferenceM),
+          world.view.pos.u - start.u,
+        );
+        expect(dryStallTicks, `${name} yaw=${yaw} flags=${flags.join(',')}`).toBe(0);
+        expect(totalDist, `${name} yaw=${yaw} flags=${flags.join(',')}`).toBeGreaterThan(
+          flags.includes('traversal-feel') ? 8.5 : 3.0,
+        );
+      }
+    }
+
+    // Wading with traversal-feel + sim-water must apply wadeSpeedFactor(depth) once rather than
+    // compounding it every tick via rt.feel.vel sync.
+    const { spec } = ringSpecFromName('wade-feel-check', presets.small);
+    const flat = createFlatGround(spec.circumferenceM, 0);
+    const world = createWorld(['traversal-feel', 'sim-water']);
+    setRing(world, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(world, flat);
+    setWorldWater(world, {
+      waterAt: () => ({ kind: 'sea', surfaceM: 1.2, depthM: 1.2, flowS: 0, flowU: 0 }),
+    });
+    const inp = input({ moveY: 1 });
+    let prev = { ...world.view.pos };
+    let steadySpd = 0;
+    for (let t = 1; t <= 90; t++) {
+      stepWorld(world, systems, inp, { x: 0, y: 0 }, 1 / 60);
+      steadySpd = deltaPosS(prev, world.view.pos, spec.circumferenceM) * 60;
+      prev = { ...world.view.pos };
+    }
+    const expectedWadeSpd = 4.0 * wadeSpeedFactor(1.2);
+    expect(getWaterState(world).mode).toBe('wade');
+    expect(steadySpd).toBeCloseTo(expectedWadeSpd, 1);
   });
 });
