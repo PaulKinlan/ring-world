@@ -25,6 +25,10 @@ import {
   type DesertCanyonHandle,
   type DesertCanyonSample,
   type DesertCanyonTargets,
+  type ExcavationBedHandle,
+  type ExcavationBedSample,
+  type ExcavationBedTargets,
+  type ExcavationStratum,
   getSharedAudioDirector,
   type HabitatAcousticProfile,
   type HabitatAcousticsHandle,
@@ -46,6 +50,7 @@ import {
   type StartBuildersGateOptions,
   type StartCylinderResonanceOptions,
   type StartDesertCanyonOptions,
+  type StartExcavationBedOptions,
   type StartHabitatAcousticsOptions,
   type StartShelterHearthOptions,
   type StartSoaringWindOptions,
@@ -61,6 +66,7 @@ import {
   startBuildersGate,
   startCylinderResonance,
   startDesertCanyon,
+  startExcavationBed,
   startHabitatAcoustics,
   startShelterHearth,
   startSoaringWind,
@@ -108,6 +114,7 @@ import {
   AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_DESERT_BASE_GAIN,
+  AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
   AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
@@ -132,6 +139,7 @@ import {
   buildBuildersGateSample,
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
+  buildExcavationBedSample,
   buildShelterHearthSample,
   buildSoaringWindSample,
   buildTransitMaglevSample,
@@ -142,13 +150,16 @@ import {
   createEclipseTracker,
   deriveHabitatBiomeMix,
   detectEclipseTransition,
+  EXCAVATION_ACTIVITY_DECAY_MS,
   extractStormWeatherSample,
   isPoseInOptionBWindow,
+  normalizeDigStratum,
   resolveAudioDirectorBeaconStatus,
   resolveAudioDirectorBiomeStatus,
   resolveAudioDirectorBuildersGateStatus,
   resolveAudioDirectorCylinderStatus,
   resolveAudioDirectorDesertStatus,
+  resolveAudioDirectorExcavationStatus,
   resolveAudioDirectorGlacierStatus,
   resolveAudioDirectorMaglevStatus,
   resolveAudioDirectorShelterStatus,
@@ -193,6 +204,12 @@ const TRANSIT_RIDE_EVENT_NAME = 'arcward:transit-ride';
 
 /** Matches `TRANSIT_RELAY_REPAIRED_EVENT` in `apps/web/src/transit/relay-bridge.ts`. */
 const TRANSIT_RELAY_REPAIRED_EVENT_NAME = 'arcward:transit-relay-repaired';
+
+/** Matches `DIG_SALVAGE_YIELD_EVENT` in `apps/web/src/digging/excavation-bridge.ts`. */
+const DIG_SALVAGE_YIELD_EVENT_NAME = 'arcward:dig-salvage-yield';
+
+/** Matches `DIGGING_STATE_EVENT` in `apps/web/src/digging/boot.ts`. */
+const DIGGING_STATE_EVENT_NAME = 'arcward:digging-state';
 
 export interface LightModuleLike {
   readonly createLightSample: () => LightSample;
@@ -351,6 +368,14 @@ export interface AttachAudioDirectorOptions {
         options: StartSoaringWindOptions,
       ) => SoaringWindHandle)
     | null;
+  /** Optional injected `startExcavationBed` factory (defaults to `@arcward/audio` `startExcavationBed`). */
+  readonly startExcavation?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartExcavationBedOptions,
+      ) => ExcavationBedHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -458,6 +483,12 @@ export function attachAudioDirector(
   let soaringBankOverride: number | null = null;
   let soaringWasInThermal = false;
   let soaringWasInCloud = false;
+  let excavationStratum: ExcavationStratum = 'soil';
+  let excavationDigIntensity = 0;
+  let excavationDepthM = 0;
+  let excavationLastDigMs = Number.NEGATIVE_INFINITY;
+  let lastHandledDigYieldEv: Event | null = null;
+  let lastHandledDigStateEv: Event | null = null;
   let daylight = 0.85;
   let eclipse = 0;
   let lastAglM = 2;
@@ -542,6 +573,9 @@ export function attachAudioDirector(
   let soaringWindHandle: SoaringWindHandle | null = null;
   let soaringWindActive = false;
   let lastSoaringWindTargets: SoaringWindTargets | null = null;
+  let excavationHandle: ExcavationBedHandle | null = null;
+  let excavationActive = false;
+  let lastExcavationTargets: ExcavationBedTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -1829,6 +1863,84 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentExcavationSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): ExcavationBedSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps;
+    return buildExcavationBedSample({
+      spec: app.spec,
+      stratum: excavationStratum,
+      digIntensity: excavationDigIntensity,
+      depthM: excavationDepthM,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncExcavationParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !excavationHandle) return;
+    const sample = computeCurrentExcavationSample(prefs);
+    try {
+      lastExcavationTargets = excavationHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureExcavationStarted = (): void => {
+    if (disposed || excavationHandle || opts.startExcavation === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startExcavation === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startExcavation ?? startExcavationBed;
+    const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentExcavationSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      excavationHandle = created;
+      excavationActive = true;
+      lastExcavationTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (excavationHandle === created) {
+            excavationActive = true;
+            syncExcavationParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (excavationHandle === created) {
+            excavationHandle = null;
+            excavationActive = false;
+            lastExcavationTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      excavationHandle = null;
+      excavationActive = false;
+      lastExcavationTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -1858,6 +1970,7 @@ export function attachAudioDirector(
     syncBuildersGateParams(prefs);
     syncMaglevParams(prefs);
     syncSoaringWindParams(prefs);
+    syncExcavationParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -1952,6 +2065,11 @@ export function attachAudioDirector(
         computeCurrentSoaringWindSample(),
         lastSoaringWindTargets,
       ),
+      excavation: resolveAudioDirectorExcavationStatus(
+        excavationActive && !disposed,
+        computeCurrentExcavationSample(),
+        lastExcavationTargets,
+      ),
     };
   };
 
@@ -2001,6 +2119,7 @@ export function attachAudioDirector(
     ensureBuildersGateStarted();
     ensureMaglevStarted();
     ensureSoaringWindStarted();
+    ensureExcavationStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -2192,6 +2311,7 @@ export function attachAudioDirector(
       syncBuildersGateParams();
       syncMaglevParams();
       syncSoaringWindParams();
+      syncExcavationParams();
       emitStatus();
     }
   };
@@ -2222,6 +2342,7 @@ export function attachAudioDirector(
       syncBuildersGateParams();
       syncMaglevParams();
       syncSoaringWindParams();
+      syncExcavationParams();
       emitStatus();
     }
   };
@@ -2526,6 +2647,52 @@ export function attachAudioDirector(
     }
   };
 
+  const onDigSalvageYield = (ev: Event): void => {
+    if (disposed || ev === lastHandledDigYieldEv) return;
+    lastHandledDigYieldEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    excavationStratum = normalizeDigStratum(detail.stratum);
+    if (
+      typeof detail.depthBelowSurfaceM === 'number' &&
+      Number.isFinite(detail.depthBelowSurfaceM)
+    ) {
+      excavationDepthM = Math.max(0, Math.min(200, detail.depthBelowSurfaceM));
+    }
+    const vol =
+      typeof detail.excavatedVolumeM3 === 'number' && Number.isFinite(detail.excavatedVolumeM3)
+        ? Math.max(0, detail.excavatedVolumeM3)
+        : 1.5;
+    excavationDigIntensity = clamp01(0.35 + vol * 0.14);
+    excavationLastDigMs = nowMs();
+    syncExcavationParams();
+    if (excavationHandle && !director.getMixState().muted) {
+      try {
+        const strength = reducedMotion ? 0.5 : Math.max(0.55, excavationDigIntensity);
+        excavationHandle.triggerFractureBurst(excavationStratum, strength, 0);
+      } catch {
+        // Isolate fracture port errors.
+      }
+    }
+    emitStatus();
+  };
+
+  const onDiggingState = (ev: Event): void => {
+    if (disposed || ev === lastHandledDigStateEv) return;
+    lastHandledDigStateEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (detail.lastReason === 'option-b-window') {
+      if (excavationHandle && !director.getMixState().muted) {
+        try {
+          excavationHandle.triggerGlassGuardPing(reducedMotion ? 0.5 : 0.85, 0);
+        } catch {
+          // Isolate glass-guard port errors.
+        }
+      }
+    }
+  };
+
   const attachShelterListeners = (
     target: Pick<EventTarget, 'addEventListener'> | null | undefined,
   ): void => {
@@ -2535,6 +2702,8 @@ export function attachAudioDirector(
     target?.addEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
     target?.addEventListener?.(TRANSIT_RIDE_EVENT_NAME, onTransitRide);
     target?.addEventListener?.(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired);
+    target?.addEventListener?.(DIG_SALVAGE_YIELD_EVENT_NAME, onDigSalvageYield);
+    target?.addEventListener?.(DIGGING_STATE_EVENT_NAME, onDiggingState);
   };
   const detachShelterListeners = (
     target: Pick<EventTarget, 'removeEventListener'> | null | undefined,
@@ -2555,6 +2724,8 @@ export function attachAudioDirector(
     safeCall(() =>
       target?.removeEventListener?.(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired),
     );
+    safeCall(() => target?.removeEventListener?.(DIG_SALVAGE_YIELD_EVENT_NAME, onDigSalvageYield));
+    safeCall(() => target?.removeEventListener?.(DIGGING_STATE_EVENT_NAME, onDiggingState));
   };
 
   const attachWeatherListeners = (
@@ -2970,11 +3141,32 @@ export function attachAudioDirector(
       }
       syncSoaringWindParams();
     }
+    excavationStratum = 'soil';
+    excavationDigIntensity = 0;
+    excavationDepthM = 0;
+    excavationLastDigMs = Number.NEGATIVE_INFINITY;
+    if (excavationHandle) {
+      lastExcavationTargets = null;
+      try {
+        excavationHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncExcavationParams();
+    }
     emitStatus();
   });
 
   const pollWorldState = (): void => {
-    if (disposed || !lightMod || !lightScratch) return;
+    if (disposed) return;
+    if (
+      excavationDigIntensity > 0 &&
+      nowMs() - excavationLastDigMs >= EXCAVATION_ACTIVITY_DECAY_MS
+    ) {
+      excavationDigIntensity = 0;
+      syncExcavationParams();
+    }
+    if (!lightMod || !lightScratch) return;
     const spec = app.spec;
     if (!spec) return;
     const live = app.readLiveView?.();
@@ -3038,6 +3230,7 @@ export function attachAudioDirector(
     syncBuildersGateParams();
     syncMaglevParams();
     syncSoaringWindParams();
+    syncExcavationParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -3133,6 +3326,9 @@ export function attachAudioDirector(
     },
     get soaringWind(): SoaringWindHandle | null {
       return disposed ? null : soaringWindHandle;
+    },
+    get excavation(): ExcavationBedHandle | null {
+      return disposed ? null : excavationHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -3265,6 +3461,13 @@ export function attachAudioDirector(
         soaringWindHandle = null;
         soaringWindActive = false;
         lastSoaringWindTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (excavationHandle) {
+        const toStop = excavationHandle;
+        excavationHandle = null;
+        excavationActive = false;
+        lastExcavationTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
