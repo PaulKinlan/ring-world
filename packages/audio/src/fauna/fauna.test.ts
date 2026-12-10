@@ -557,5 +557,49 @@ describe('audio-fauna types, weights, DSP voice, cues, and lazy lifecycle (#1309
     } finally {
       (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevAWN;
     }
+
+    // 4. Click-free cancelAndHoldAtTime in setVolume, negative currentTime clamp, nullish opts & nullish onmessage data.
+    const cancelAndHoldAtTime = vi.fn();
+    const setTargetAtTime = vi.fn();
+    let capturedNode: { port: { onmessage: ((ev: MessageEvent) => void) | null } } | null = null;
+    class ClickFreeNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+        close: vi.fn(),
+      };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        capturedNode = this;
+      }
+    }
+    (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = ClickFreeNode;
+    try {
+      const clickCtx = {
+        state: 'running',
+        sampleRate: 48_000,
+        currentTime: -3,
+        destination: {},
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+        createGain: () => ({
+          gain: { value: 0.65, cancelAndHoldAtTime, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+      } as unknown as AudioContext;
+      const ctrl2 = createFaunaAudioController(clickCtx, null);
+      ctrl2.unlock();
+      ctrl2.update({ birdActivity: 0.8, ecologyHealth: 0.8, airDensity: 1 }, 6000);
+      await ctrl2.ready;
+      ctrl2.setVolume(0.9);
+      expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+      expect(setTargetAtTime).toHaveBeenCalledWith(0.9, 0, 0.04);
+      expect(() => capturedNode?.port.onmessage?.({ data: null } as MessageEvent)).not.toThrow();
+      ctrl2.dispose();
+    } finally {
+      (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevAWN;
+    }
   });
 });

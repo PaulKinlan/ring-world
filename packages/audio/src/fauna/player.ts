@@ -124,10 +124,11 @@ function isFaunaCallKind(kind: unknown): kind is FaunaCallKind {
  */
 export function createFaunaAudioController(
   ctx?: BaseAudioContext | null,
-  opts: CreateFaunaAudioControllerOptions = {},
+  opts?: CreateFaunaAudioControllerOptions | null,
 ): FaunaAudioController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const createCtxFn = safeOpts.createContext ?? defaultCreateContext;
+  const safeOpts: CreateFaunaAudioControllerOptions = opts && typeof opts === 'object' ? opts : {};
+  const createCtxFn =
+    typeof safeOpts.createContext === 'function' ? safeOpts.createContext : defaultCreateContext;
   const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
 
   let audioCtx: BaseAudioContext | null = ctx ?? null;
@@ -328,7 +329,8 @@ export function createFaunaAudioController(
       hasSent = true;
 
       workletNode.port.onmessage = (ev: MessageEvent<FaunaWorkletOut>) => {
-        const m = ev.data;
+        const m = ev?.data;
+        if (!m || typeof m !== 'object') return;
         const w = waiting.get(m.id);
         if (!w) return;
         waiting.delete(m.id);
@@ -339,7 +341,11 @@ export function createFaunaAudioController(
         if (workletFailed || disposed || gen !== startGen) return;
         workletFailed = true;
         teardownWorklet(true);
-        obs.error(new Error('fauna audio processor error'));
+        try {
+          obs.error(new Error('fauna audio processor error'));
+        } catch {
+          // Isolate telemetry failures.
+        }
       };
 
       const queued = pending.splice(0, pending.length);
@@ -361,24 +367,36 @@ export function createFaunaAudioController(
             underruns ?? 0,
           );
           if (delta > 0) {
-            obs.count('audio.underruns', delta);
-            obs.event('audio.underrun', { events: delta, total, source: 'fauna' });
+            try {
+              obs.count('audio.underruns', delta);
+              obs.event('audio.underrun', { events: delta, total, source: 'fauna' });
+            } catch {
+              // Isolate telemetry failures.
+            }
           }
           underruns = total;
         }, UNDERRUN_POLL_MS);
       }
 
-      obs.event('audio.fauna.start', {
-        sampleRate: c.sampleRate,
-        underrunsMeasured: pStats !== null,
-      });
+      try {
+        obs.event('audio.fauna.start', {
+          sampleRate: c.sampleRate,
+          underrunsMeasured: pStats !== null,
+        });
+      } catch {
+        // Isolate telemetry failures.
+      }
     })();
 
     readyPromise = startup.catch((err: unknown) => {
       if (!workletFailed && !disposed && gen === startGen) {
         workletFailed = true;
         teardownWorklet(node !== null);
-        obs.error(err, { where: 'audio.fauna.start' });
+        try {
+          obs.error(err, { where: 'audio.fauna.start' });
+        } catch {
+          // Isolate telemetry failures.
+        }
       }
     });
   };
@@ -499,12 +517,24 @@ export function createFaunaAudioController(
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
       if (output && audioCtx && audioCtx.state !== 'closed') {
-        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
+        const t = Number.isFinite(audioCtx.currentTime) ? Math.max(0, audioCtx.currentTime) : 0;
+        const param = output.gain as AudioParam & {
+          cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+        };
         try {
-          output.gain.setTargetAtTime(masterVolume, t, 0.04);
+          if (typeof param.cancelAndHoldAtTime === 'function') {
+            param.cancelAndHoldAtTime(t);
+          } else if (typeof param.cancelScheduledValues === 'function') {
+            param.cancelScheduledValues(t);
+          }
+        } catch {
+          // Ignore non-standard AudioParam cancellation errors.
+        }
+        try {
+          param.setTargetAtTime(masterVolume, t, 0.04);
         } catch {
           try {
-            output.gain.value = masterVolume;
+            param.value = masterVolume;
           } catch {
             // Ignore read-only/closed AudioParam fallback errors.
           }
@@ -551,7 +581,11 @@ export function createFaunaAudioController(
       ownsContext = false;
 
       if (startedAudio) {
-        obs.event('audio.fauna.stop', {});
+        try {
+          obs.event('audio.fauna.stop', {});
+        } catch {
+          // Isolate telemetry failures during teardown.
+        }
       }
     },
   };
