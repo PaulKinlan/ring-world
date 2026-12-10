@@ -69,14 +69,18 @@ describe('attachWorldLab lifecycle & navigation', () => {
     expect(published[0]?.generators?.map((g) => g.id)).toContain('cloud-forest-v1');
     expect(published[0]?.generators?.map((g) => g.id)).toContain('badlands-hoodoos-v1');
     expect(published[0]?.generators?.map((g) => g.id)).toContain('glacial-lagoons-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('sea-stacks-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('limestone-cenotes-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('mangrove-deltas-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('obsidian-steppes-v1');
     expect(published[0]?.generators?.length).toBe(listWorldGenerators().length);
-    expect(published[0]?.generators?.length).toBeGreaterThanOrEqual(20);
+    expect(published[0]?.generators?.length).toBeGreaterThanOrEqual(24);
     expect(resolveLiveWorldLabGenerators().map((g) => g.id)).toEqual(
       expect.arrayContaining(listWorldGenerators().map((g) => g.id)),
     );
     const liveIds = new Set(listWorldGenerators().map((g) => g.id));
     const showcaseGens = new Set(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator));
-    expect(showcaseGens.size).toBeGreaterThanOrEqual(20);
+    expect(showcaseGens.size).toBeGreaterThanOrEqual(24);
     for (const genId of showcaseGens) {
       expect(liveIds.has(genId)).toBe(true);
     }
@@ -87,6 +91,10 @@ describe('attachWorldLab lifecycle & navigation', () => {
       'cloud-forest-v1',
       'badlands-hoodoos-v1',
       'glacial-lagoons-v1',
+      'sea-stacks-v1',
+      'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
     ]) {
       expect(showcaseGens.has(added)).toBe(true);
     }

@@ -326,6 +326,42 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
+  {
+    id: 'sea-stacks-v1',
+    label: 'Sea-Stack Headland Coast (sea-stacks-v1)',
+    description:
+      'Sculpted Pacific-coast headlands, crescent sand coves, terraced coastal bluffs & towering offshore sea-stacks.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'limestone-cenotes-v1',
+    label: 'Turquoise Cenote Karst (limestone-cenotes-v1)',
+    description:
+      'Sunlit limestone plateau punctuated by deep circular turquoise sinkhole cenotes, scalloped rims & jungle basins.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'mangrove-deltas-v1',
+    label: 'Tidal Mangrove Deltas (mangrove-deltas-v1)',
+    description:
+      'Braided estuarine river-delta islands, shallow tidal channels, warm silty sandbars & emerald mangrove hummocks.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'obsidian-steppes-v1',
+    label: 'Obsidian Basalt Steppes (obsidian-steppes-v1)',
+    description:
+      'Stepped columnar basalt plateaus, fractured obsidian scarps, windswept mesas & deep tectonic rift lakes.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
 ];
 
 export type WorldLabShowcaseCategory =
@@ -451,6 +487,17 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     pairingFlags: ['iceberg-drift', 'glacier-calving', 'diamond-dust'],
   },
   {
+    id: 'sea-stack-headlands',
+    label: 'Sea-Stack Headlands',
+    tag: 'Coast',
+    category: 'oceans-ice',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'sea-stacks-v1',
+    pairingFlags: ['cliff-spray', 'coastal-surf', 'kelp-forest'],
+  },
+  {
     id: 'glaciated-fjords',
     label: 'Glaciated Fjords',
     tag: 'Peaks',
@@ -550,6 +597,17 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     pairingFlags: ['sand-devils', 'canyon-swifts', 'anticrepuscular-rays'],
   },
   {
+    id: 'obsidian-basalt-steppes',
+    label: 'Obsidian Basalt Steppes',
+    tag: 'Basalt',
+    category: 'arid-volcanic',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'obsidian-steppes-v1',
+    pairingFlags: ['caldera-glow', 'volcanic-embers', 'wind-ribbons'],
+  },
+  {
     id: 'terraced-canals',
     label: 'Terraced Canals',
     tag: 'Lush',
@@ -581,6 +639,28 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     bands: 1,
     generator: 'cloud-forest-v1',
     pairingFlags: ['canopy-mist', 'valley-mist', 'cloud-glory'],
+  },
+  {
+    id: 'turquoise-cenotes',
+    label: 'Turquoise Cenotes',
+    tag: 'Karst',
+    category: 'lush-wetlands',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'limestone-cenotes-v1',
+    pairingFlags: ['lagoon-shafts', 'water-caustics', 'canopy-mist'],
+  },
+  {
+    id: 'tidal-mangrove-deltas',
+    label: 'Tidal Mangrove Deltas',
+    tag: 'Estuary',
+    category: 'lush-wetlands',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'mangrove-deltas-v1',
+    pairingFlags: ['river-dragonflies', 'canopy-mist', 'meadow-fireflies'],
   },
 ];
 
