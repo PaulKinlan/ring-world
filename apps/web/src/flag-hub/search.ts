@@ -9,6 +9,7 @@ const styleRefCounts = new WeakMap<Document, number>();
 
 export const FLAG_HUB_SEARCH_CSS = `
 dialog.aw-flaghub-dialog .aw-flaghub-search {
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -20,7 +21,9 @@ dialog.aw-flaghub-dialog .aw-flaghub-search {
   background: #0b101b;
 }
 dialog.aw-flaghub-dialog .aw-flaghub-search-input {
+  box-sizing: border-box;
   flex: 1 1 14rem;
+  min-width: 0;
   min-height: 34px;
   padding: 0.35rem 0.65rem;
   border-radius: 0.45em;
@@ -100,6 +103,7 @@ dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:disabled {
 html.aw-clean dialog.aw-flaghub-dialog,
 body.aw-clean dialog.aw-flaghub-dialog,
 .aw-clean dialog.aw-flaghub-dialog,
+.aw-ui.aw-clean dialog.aw-flaghub-dialog,
 body:has(.aw-ui.aw-clean) dialog.aw-flaghub-dialog {
   display: none;
 }
@@ -110,6 +114,7 @@ dialog.aw-flaghub-dialog .aw-flaghub-group[data-search-hidden="true"] {
   display: none;
 }
 dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
+  box-sizing: border-box;
   margin: 0.5rem 0;
   padding: 0.7rem 0.85rem;
   border-radius: 0.55em;
@@ -122,6 +127,35 @@ dialog.aw-flaghub-dialog .aw-flaghub-search-empty {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+}
+@media (max-width: 600px) {
+  dialog.aw-flaghub-dialog {
+    box-sizing: border-box;
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    padding: 12px;
+  }
+  dialog.aw-flaghub-dialog .aw-flaghub-search {
+    padding: 8px;
+    gap: 8px;
+  }
+  dialog.aw-flaghub-dialog .aw-flaghub-search-input {
+    flex: 1 1 100%;
+    width: 100%;
+    min-height: 36px;
+  }
+  dialog.aw-flaghub-dialog button.aw-flaghub-search-clear,
+  dialog.aw-flaghub-dialog button.aw-flaghub-copy-url {
+    min-height: 36px;
+  }
+}
+:where(body:has(.aw-live-presence:not([hidden]))) dialog.aw-flaghub-dialog,
+:where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-flaghub-dialog {
+  max-height: max(220px, calc(100dvh - 220px));
+}
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog,
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-flaghub-dialog {
+  max-height: max(220px, calc(100dvh - 300px));
 }
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-flaghub-dialog .aw-flaghub-search-input,

@@ -74,7 +74,7 @@ export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
     id: 'oneill-habitat',
     label: "O'Neill Habitat",
     summary:
-      'Closed O’Neill cylinder end-caps & 3+3 windows, 24+-generator World Lab switcher & live microgravity g(h) telemetry.',
+      'Closed O’Neill cylinder end-caps & 3+3 windows, 26+-generator World Lab switcher & live microgravity g(h) telemetry.',
     flags: ['oneill-cylinder', 'world-lab', 'habitat-telemetry'],
   },
   {
@@ -198,7 +198,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'living-explore':
     'Flagship Living Explore v5 bundle: 30+ zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
   'world-lab':
-    'World Lab v8 switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders, 20+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
+    'World Lab v8 switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders, 26+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
   'oneill-cylinder':
     'Closed O’Neill habitat cylinder end-caps, Option B 3+3 window bands, axial microgravity & mirrored solar vistas.',
   'habitat-telemetry':
@@ -210,11 +210,11 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'sound-mixer':
     'Sound Mixer v3: interactive category mixer, 5 acoustic presets & live habitat/Option B acoustic status (Alt+Shift+4).',
   'audio-compass':
-    'Audio Compass v3: directional spatial sound radar, 18-generator soundscape profiles & Copy Acoustic Snapshot (Alt+Shift+8).',
+    'Audio Compass v7: directional spatial sound radar, 26+-generator soundscape profiles & Copy Acoustic Snapshot (Alt+Shift+8).',
   'shared-directory':
-    'Shared Worlds Directory v2: browse active /w/ worlds with habitat/generator filters, live counts & MCP join CLI copy (Alt+Shift+7).',
+    'Shared Worlds Directory v3: browse active /w/ worlds with habitat/generator filters, live counts & MCP join CLI copy (Alt+Shift+7).',
   'photo-studio':
-    'Photo Studio v4: 20+ generator postcard stamps, 4:3 framing, live compass bearing, WCAG AAA copy & PNG export (Alt+Shift+9).',
+    'Photo Studio v4: 26+ generator postcard stamps, 4:3 framing, live compass bearing, WCAG AAA copy & PNG export (Alt+Shift+9).',
   'scenic-tour':
     'Scenic Tour v3: O’Neill cylinder interior flythrough & pluggable world-generator spline tours with instant player take-over (Alt+Shift+U).',
   'ring-atlas':
@@ -242,7 +242,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'perf-profiler':
     'Live 300-frame sparkline, p50/p95/p99 frame times, GPU pass bars & JSON snapshot copy (Alt+Shift+O).',
   'expedition-journal':
-    'Expedition Journal v3: searchbox, habitat/bookmark filters, 20+-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
+    'Expedition Journal v4: searchbox, habitat/bookmark filters, 26+-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
   'fast-travel':
     'Scenic Waypoint Warp launcher for 1-click leaps across ring sectors & curated overlooks (Alt+Shift+2).',
   'field-guide':
@@ -489,7 +489,7 @@ const EXTRA_WEB_CONTROLS: readonly FlagHubControlItem[] = [
     id: 'flag-world-lab',
     keys: 'Alt+Shift+0',
     action: 'World Lab',
-    summary: 'Open World Lab geometry, 18-generator & seed roller switcher.',
+    summary: 'Open World Lab geometry, 26+-generator & seed roller switcher.',
     flag: 'world-lab',
   },
   {
@@ -544,11 +544,22 @@ function formatFlagLabel(flagName: string): string {
     .join(' ');
 }
 
+/** Prototype-key-safe check for whether `flagId` has a curated Flag Hub description override. */
+export function hasCuratedFlagHubDescription(flagId: string | null | undefined): boolean {
+  return (
+    typeof flagId === 'string' &&
+    flagId.length > 0 &&
+    Object.hasOwn(ENTRY_DESCRIPTION_OVERRIDES, flagId)
+  );
+}
+
 export function buildWebEntries(
   discoveredFlags: readonly FlagHubCatalogInput[] = [],
 ): readonly FlagHubEntry[] {
   const out: FlagHubEntry[] = FLAG_HUB_CATALOG.map((entry) => {
-    const nextDesc = ENTRY_DESCRIPTION_OVERRIDES[entry.id];
+    const nextDesc = hasCuratedFlagHubDescription(entry.id)
+      ? ENTRY_DESCRIPTION_OVERRIDES[entry.id]
+      : undefined;
     return nextDesc ? { ...entry, description: nextDesc } : entry;
   });
   const seen = new Set(out.map((e) => e.id));
@@ -568,7 +579,9 @@ export function buildWebEntries(
   }
   for (const flag of discoveredFlags) {
     if (seen.has(flag.name)) continue;
-    const curatedDesc = ENTRY_DESCRIPTION_OVERRIDES[flag.name];
+    const curatedDesc = hasCuratedFlagHubDescription(flag.name)
+      ? ENTRY_DESCRIPTION_OVERRIDES[flag.name]
+      : undefined;
     const rawDesc = curatedDesc ?? (flag.turnsOn || flag.task || flag.name).trim();
     out.push({
       id: flag.name,
