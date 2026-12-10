@@ -8,9 +8,11 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -46,7 +48,7 @@ import seaSmokeBodyWgsl from './sea-smoke.wgsl?raw';
 
 /** Feature flag gating Arctic fjord evaporation sea-smoke steam tendrils (`?flags=sea-smoke`). */
 export const flag = SEA_SMOKE_FLAG;
-export { SEA_SMOKE_PASS_ORDER };
+export { SEA_SMOKE_HDR_CAP, SEA_SMOKE_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
@@ -70,6 +72,25 @@ export function buildSeaSmokeShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const SEA_SMOKE_SHADER_WGSL = buildSeaSmokeShaderWgsl(false);
+
+/** Full composed WGSL source (`shader-f16` variant prebuilt at module load). */
+export const SEA_SMOKE_SHADER_F16_WGSL = buildSeaSmokeShaderWgsl(true);
+
+/** Returns true when the WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  return Boolean(
+    device?.features &&
+      typeof device.features.has === 'function' &&
+      device.features.has('shader-f16'),
+  );
+}
+
+function floatsEqual(a: Float32Array, b: Float32Array, count: number): boolean {
+  for (let i = 0; i < count; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -128,7 +149,13 @@ export class SeaSmokePass implements RenderPass {
   readonly #cache = new SeaSmokeCellCache();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(SEA_SMOKE_UNIFORM_FLOATS);
+  readonly #uploadedUniforms = new Float32Array(SEA_SMOKE_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #instances = new Float32Array(SEA_SMOKE_MAX_INSTANCES * SEA_SMOKE_INSTANCE_FLOATS);
+  readonly #uploadedInstances = new Float32Array(
+    SEA_SMOKE_MAX_INSTANCES * SEA_SMOKE_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceCount = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -149,6 +176,7 @@ export class SeaSmokePass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(options: SeaSmokePassOptions = {}) {
@@ -237,7 +265,7 @@ export class SeaSmokePass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const useF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'sea-smoke.bgl',
         entries: [
@@ -264,7 +292,7 @@ export class SeaSmokePass implements RenderPass {
       });
       const module = device.createShaderModule({
         label: 'sea-smoke.shader',
-        code: buildSeaSmokeShaderWgsl(useF16),
+        code: useF16 ? SEA_SMOKE_SHADER_F16_WGSL : SEA_SMOKE_SHADER_WGSL,
       });
       const desc: GPURenderPipelineDescriptor = {
         label: 'sea-smoke.pipeline',
@@ -301,7 +329,9 @@ export class SeaSmokePass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
+          ? await device
+              .createRenderPipelineAsync(desc)
+              .catch(() => device.createRenderPipeline(desc))
           : device.createRenderPipeline(desc);
       if (token !== this.#initToken) return;
 
@@ -326,8 +356,11 @@ export class SeaSmokePass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#uploadedInstanceCount = -1;
       this.#usedF16 = useF16;
       this.#stats.usedF16 = useF16;
+      this.#stats.lastUploadedBytes = 0;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -349,6 +382,8 @@ export class SeaSmokePass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
       !pipeline ||
@@ -356,10 +391,12 @@ export class SeaSmokePass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -384,7 +421,11 @@ export class SeaSmokePass implements RenderPass {
     }
 
     const ring = ctx.ring ?? this.#ring;
-    const camS = absS(ctx.view);
+    const rawAbsS = absS(ctx.view);
+    const camS = Number.isFinite(rawAbsS)
+      ? rawAbsS
+      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
+        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const packOpts = ctx.quality === 'low' ? this.#packOptsLow : this.#packOptsHigh;
@@ -405,7 +446,11 @@ export class SeaSmokePass implements RenderPass {
       return;
     }
 
-    const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
+    const safeViewTime = this.#reducedMotion
+      ? 0
+      : Number.isFinite(ctx.view.timeS)
+        ? ctx.view.timeS
+        : 0;
     lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =
@@ -427,7 +472,8 @@ export class SeaSmokePass implements RenderPass {
     const camRightS = -Math.sin(yaw);
     const camRightU = Math.cos(yaw);
 
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
     const altFade = 1 - smoothstep(SEA_SMOKE_MAX_ALT_M * 0.72, SEA_SMOKE_MAX_ALT_M, camH);
     const atmDensity = ring.atmosphere?.density ?? 1;
     const starColdness = isSeaSmokeCoolStar(ring) ? 1 : 0.45;
@@ -454,14 +500,37 @@ export class SeaSmokePass implements RenderPass {
     u[14] = farFadeM;
     u[15] = polarRich;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * SEA_SMOKE_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    if (
+      !this.#hasUploadedUniforms ||
+      !floatsEqual(u, this.#uploadedUniforms, SEA_SMOKE_UNIFORM_FLOATS)
+    ) {
+      device.queue.writeBuffer(uniformBuf, 0, u.buffer, u.byteOffset, SEA_SMOKE_UNIFORM_BYTES);
+      this.#uploadedUniforms.set(u);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += SEA_SMOKE_UNIFORM_BYTES;
+    }
+
+    const instanceFloats = packed.visibleCount * SEA_SMOKE_INSTANCE_FLOATS;
+    if (
+      this.#uploadedInstanceCount !== packed.visibleCount ||
+      !floatsEqual(this.#instances, this.#uploadedInstances, instanceFloats)
+    ) {
+      const instanceBytes = packed.visibleCount * SEA_SMOKE_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        instanceBytes,
+      );
+      for (let i = 0; i < instanceFloats; i++) {
+        this.#uploadedInstances[i] = this.#instances[i] ?? 0;
+      }
+      this.#uploadedInstanceCount = packed.visibleCount;
+      uploadedBytes += instanceBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -476,8 +545,7 @@ export class SeaSmokePass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -540,6 +608,8 @@ export class SeaSmokePass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#uploadedInstanceCount = -1;
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.cacheHit = false;
@@ -547,6 +617,7 @@ export class SeaSmokePass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: SeaSmokeSkipReason, cacheHit: boolean, probes: number): void {
@@ -556,6 +627,7 @@ export class SeaSmokePass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {

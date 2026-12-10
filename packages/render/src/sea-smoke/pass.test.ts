@@ -7,14 +7,18 @@ import { isOneillWindowStrip } from '../sky/oneill.ts';
 import defaultFactory, {
   buildSeaSmokeShaderWgsl,
   createSeaSmokePass,
+  deviceHasShaderF16,
   flag,
+  SEA_SMOKE_HDR_CAP,
   SEA_SMOKE_PASS_ORDER,
+  SEA_SMOKE_SHADER_F16_WGSL,
   SEA_SMOKE_SHADER_WGSL,
   SeaSmokePass,
 } from './pass.ts';
 import {
   isSeaSmokeCoolStar,
   isSeaSmokeInOneillWindow,
+  isSeaSmokePosInOneillWindow,
   packSeaSmokeInto,
   SEA_SMOKE_CELL_SIZE_M,
   SEA_SMOKE_FLAG,
@@ -28,9 +32,14 @@ import {
   SeaSmokeCellCache,
   type SeaSmokeHeightSampler,
   seaSmokeBiomeMode,
+  seaSmokeOneillBandPairCount,
   seaSmokeSkipReason,
   wrapDeltaS,
 } from './placement.ts';
+
+function stripWgslComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
 
 function makeFjordRing(overrides: Partial<RingSpec> = {}): RingSpec {
   return {
@@ -173,16 +182,25 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
     expect(p.order).toBe(385);
   });
 
-  it('produces safe f32 and f16 WGSL without pow(), derivatives, or inverted smoothsteps', () => {
+  it('produces safe f32 and f16 WGSL without discard;, pow(), derivatives, or inverted smoothsteps', () => {
     const f32Wgsl = buildSeaSmokeShaderWgsl(false);
-    const f16Wgsl = buildSeaSmokeShaderWgsl(true);
+    const f16Wgsl = SEA_SMOKE_SHADER_F16_WGSL;
 
     expect(f32Wgsl).toBe(SEA_SMOKE_SHADER_WGSL);
+    expect(f16Wgsl).toBe(buildSeaSmokeShaderWgsl(true));
+    expect(SEA_SMOKE_HDR_CAP).toBe(0.3);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f16Wgsl).toContain('enable f16;');
+    expect(deviceHasShaderF16(makeMockGpu(true).device)).toBe(true);
+    expect(deviceHasShaderF16(makeMockGpu(false).device)).toBe(false);
 
     for (const src of [f32Wgsl, f16Wgsl]) {
+      const stripped = stripWgslComments(src);
       expect(src).toContain('cylinderCamRelPos');
+      expect(stripped).not.toContain('discard;');
+      expect(stripped).toContain('SS_HDR_CAP');
+      expect(stripped).toContain('clampSeaSmokeHdr');
+      expect(stripped).not.toContain('normalize(');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       for (const m of src.matchAll(
@@ -315,7 +333,7 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
     expect(seamRes.skipReason).toBe('ok');
     expect(seamRes.visibleCount).toBeGreaterThan(16);
 
-    // O'Neill Option B exclusion for BOTH even (6) and odd (3) bands at center & span edge!
+    // O'Neill Option B exclusion for even (6), odd (3), and defaulted capped oneill-banded-v1!
     for (const bands of [6, 3]) {
       const cyl: RingSpec = {
         ...base,
@@ -325,9 +343,13 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
         radiusM: 20_480 / (2 * Math.PI),
         widthM: 20_000,
       };
+      expect(seaSmokeOneillBandPairCount(cyl)).toBe(3);
       // Window midpoint around sNorm = 0.25 (odd band 1 of 6) must be excluded.
       expect(isOneillWindowStrip(cyl, 0.25)).toBe(true);
       expect(isSeaSmokeInOneillWindow(cyl, cyl.circumferenceM * 0.25, 0)).toBe(true);
+      expect(isSeaSmokePosInOneillWindow(cyl, { ts0: 0, s: cyl.circumferenceM * 0.25 }, 0)).toBe(
+        true,
+      );
 
       // Edge-margin check: land point just outside window boundary is excluded when halfSpan overlaps.
       const boundaryS = cyl.circumferenceM / 6;
@@ -346,6 +368,31 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
         expect(isSeaSmokeInOneillWindow(cyl, a.absS, a.halfWidthM)).toBe(false);
       }
     }
+
+    const defaultedOptionB: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      generator: '  Oneill-Banded-V1 ',
+      star: coolRedStar,
+      circumferenceM: 20_480,
+      radiusM: 20_480 / (2 * Math.PI),
+      widthM: 20_000,
+    };
+    const optionA: RingSpec = { ...defaultedOptionB, bands: 1 };
+    const openRing: RingSpec = { ...defaultedOptionB, ends: 'rim' };
+    expect(seaSmokeOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(seaSmokeOneillBandPairCount(optionA)).toBe(0);
+    expect(seaSmokeOneillBandPairCount(openRing)).toBe(0);
+    expect(isSeaSmokeInOneillWindow(defaultedOptionB, defaultedOptionB.circumferenceM * 0.25)).toBe(
+      true,
+    );
+    expect(isSeaSmokeInOneillWindow(optionA, optionA.circumferenceM * 0.25)).toBe(false);
+    expect(isSeaSmokeInOneillWindow(openRing, openRing.circumferenceM * 0.25)).toBe(false);
+    expect(seaSmokeBiomeMode({ ...base, generator: '  Alpine-Fjord-V1 ' })).toBe('polar-rich');
+    expect(seaSmokeBiomeMode({ ...base, generator: '  Desert-Dunes-V1 ', star: coolRedStar })).toBe(
+      'non-polar',
+    );
   });
 
   it('coalesces into depth-attached sharedColorPass with HiFi-TAA viewport, falls back to depthReadOnly standalone, enforces all 0-draw skips, freezes under reducedMotion, guards stale init, and stays fast', async () => {
@@ -405,16 +452,56 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
     expect(gpu.counts.lastViewport).toEqual([0, 0, 640, 360, 0, 1]);
     expect(gpu.counts.lastRenderPassDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
 
-    // 4. Exact reducedMotion freeze: animTimeS === 0 across varying timeS.
+    // 4. Exact reducedMotion freeze: animTimeS === 0, frozen lightAtInto, and 0-byte steady-state upload skip across varying timeS.
     pass.setReducedMotion(true);
-    pass.encode(makeFrameCtx(gpu.encoder, ring, { shared, timeS: 10 }));
+    gpu.resetCounts();
+    pass.encode(
+      makeFrameCtx(gpu.encoder, ring, { shared, timeS: 10, viewOverrides: { timeS: 10 } }),
+    );
     const uA = new Float32Array(pass.getLastUniforms());
-    pass.encode(makeFrameCtx(gpu.encoder, ring, { shared, timeS: 87.5 }));
+    expect(pass.getStats().lastUploadedBytes).toBeGreaterThan(0);
+    gpu.resetCounts();
+    pass.encode(
+      makeFrameCtx(gpu.encoder, ring, { shared, timeS: 87.5, viewOverrides: { timeS: 900 } }),
+    );
     const uB = new Float32Array(pass.getLastUniforms());
     expect(uA[2]).toBe(0);
     expect(uB[2]).toBe(0);
     expect(Array.from(uA)).toEqual(Array.from(uB));
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
+    expect(gpu.counts.writeBufferCount).toBe(0);
     pass.setReducedMotion(false);
+
+    // 4b. Read-only depth sharedColorPass without standalone colorView/depthView/encoder still coalesces!
+    gpu.resetCounts();
+    pass.encode({
+      ...makeFrameCtx(gpu.encoder, ring, {
+        shared: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true },
+      }),
+      colorView: undefined,
+      depthView: undefined,
+      encoder: undefined,
+    } as unknown as HifiFrameContext);
+    expect(pass.getStats().lastSkipReason).toBe('ok');
+    expect(pass.getStats().lastCoalesced).toBe(true);
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(gpu.counts.drawCount).toBe(1);
+
+    // 4c. createRenderPipelineAsync rejection falls back cleanly to sync createRenderPipeline.
+    const fbGpu = makeMockGpu(false);
+    const fbDevice = {
+      ...fbGpu.device,
+      createRenderPipelineAsync: async () => {
+        throw new Error('async pipeline failed');
+      },
+    } as unknown as GPUDevice;
+    const fbPass = createSeaSmokePass({ heightSampler: fjordWater });
+    await fbPass.init(fbDevice, ring);
+    expect(fbPass.getStats().lastSkipReason).toBe('ok');
+    expect(fbPass.getStats().usedF16).toBe(false);
+    fbPass.destroy();
+    expect(fbPass.getStats().lastUploadedBytes).toBe(0);
 
     // 5. All strict 0-draw & 0-writeBuffer skips.
     const skipCases: Array<{ label: string; fn: () => void; expected: string }> = [

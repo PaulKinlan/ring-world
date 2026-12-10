@@ -1,8 +1,24 @@
 // Arctic fjord evaporation sea-smoke steam tendrils shader (`?flags=sea-smoke`).
 // Single instanced vertical curling ribbon draw (`draw(6, visible)`), exact `cylinderCamRelPos`,
-// algebraic braided curling tendrils + low-sun backlit silver-cyan scatter (zero power calls,
-// zero screen-space derivatives, strict `smoothstep(lo < hi)` ordering), premultiplied alpha
-// WCAG-calm `<= 0.30` HDR cap, and exact `0`-px `reducedMotion` freeze when `animTimeS == 0`.
+// algebraic braided curling tendrils + low-sun backlit silver-cyan scatter (zero `discard;` so
+// Metal TBDR Early-Z stays active via premultiplied zero output, zero power calls, zero
+// screen-space derivatives, strict `smoothstep(lo < hi)` ordering), hue-preserving NaN/+Inf-safe
+// f32 WCAG-calm `<= 0.30` HDR cap, and exact `0`-px `reducedMotion` freeze when `animTimeS == 0`.
+
+const SS_HDR_CAP: f32 = 0.30;
+
+fn clampSeaSmokeHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(SS_HDR_CAP, clamp(capIn, 0.05, 4.0), capIn > 0.0 && capIn < 1e9);
+  let r = select(0.0, max(0.0, rgbIn.x), rgbIn.x >= 0.0 && rgbIn.x < 1e9);
+  let g = select(0.0, max(0.0, rgbIn.y), rgbIn.y >= 0.0 && rgbIn.y < 1e9);
+  let b = select(0.0, max(0.0, rgbIn.z), rgbIn.z >= 0.0 && rgbIn.z < 1e9);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.x, max(safe.y, safe.z));
+  if (peak > cap) {
+    return safe * (cap / peak);
+  }
+  return safe;
+}
 
 struct SeaSmokeUniforms {
   // (camRightS, camRightU, animTimeS, hdrCap)
@@ -79,24 +95,32 @@ fn vsMain(
   let farFadeM = max(120.0, u.params.z);
   let nearFade = smoothstep(3.5, 16.0, horizDist);
   let farFade = 1.0 - smoothstep(farFadeM * 0.62, farFadeM, horizDist);
-  let distFade = nearFade * farFade * u.skyAtm.w;
+  let distFade = clamp(nearFade * farFade * u.skyAtm.w, 0.0, 1.0);
 
   let rayLen = max(1e-4, length(camRel));
   let viewRay = camRel / rayLen;
 
   var out: VsOut;
+  if (distFade <= 0.002) {
+    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.uvFade = ssvec4(ssf16(0.0), ssf16(0.0), ssf16(0.0), ssf16(1.0));
+    out.attrib = ssvec4(ssf16(0.0), ssf16(0.0), ssf16(0.0), ssf16(0.0));
+    out.viewRay = ssvec3(ssf16(0.0), ssf16(0.0), ssf16(1.0));
+    return out;
+  }
+
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.uvFade = ssvec4(
     ssf16(qx),
     ssf16(qv),
     ssf16(distFade),
-    ssf16(inst.shape.w),
+    ssf16(clamp(inst.shape.w, 0.2, 4.0)),
   );
   out.attrib = ssvec4(
-    ssf16(inst.attrib.x),
-    ssf16(inst.attrib.y),
-    ssf16(inst.attrib.z),
-    ssf16(inst.attrib.w),
+    ssf16(clamp(inst.attrib.x, 0.0, 2.0)),
+    ssf16(clamp(inst.attrib.y, 0.0, 1.0)),
+    ssf16(clamp(inst.attrib.z, 0.0, 1.0)),
+    ssf16(clamp(inst.attrib.w, 0.0, 1.0)),
   );
   out.viewRay = ssvec3(ssf16(viewRay.x), ssf16(viewRay.y), ssf16(viewRay.z));
   return out;
@@ -155,7 +179,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let alpha = clamp(densityShape * intensity * distFade * atmFactor * polarBoost * 0.52, 0.0, 0.48);
 
   if alpha <= 0.002 {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Silver-cyan Arctic sea-smoke palette modulated by sky light & low-sun backlit forward scatter.
@@ -163,7 +187,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let coldTint = clamp(u.skyAtm.z, 0.0, 1.0);
   let sunDir = u.sunDirVis.xyz;
   let sunVis = clamp(u.sunDirVis.w, 0.0, 1.0);
-  let viewRay = normalize(vec3<f32>(f32(in.viewRay.x), f32(in.viewRay.y), f32(in.viewRay.z)));
+  let rawRay = vec3<f32>(f32(in.viewRay.x), f32(in.viewRay.y), f32(in.viewRay.z));
+  let viewRay = rawRay / max(1e-4, length(rawRay));
 
   // Algebraic forward-scatter phase (zero power calls: fwd^4 = (fwd^2)^2).
   let fwd = clamp(dot(viewRay, sunDir), 0.0, 1.0);
@@ -182,7 +207,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   // Subtle vertical brightening at wispy curl tops while keeping water-hugging base cool & calm.
   let heightLift = 0.86 + 0.24 * vCoord;
   let rawRgb = (mistBase * heightLift + backlitGlow) * 0.52;
-  let rgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let rgb = clampSeaSmokeHdr(rawRgb, hdrCap);
 
   // Premultiplied alpha output for `one` / `one-minus-src-alpha` compositing.
   return vec4<f32>(rgb * alpha, alpha);
