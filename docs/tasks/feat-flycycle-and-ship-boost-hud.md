@@ -27,7 +27,7 @@ design:
 
 ## Goal
 
-Consolidate the Ringworld **Kzinti Flycycle** and **Pulse-Boost Ship** flight experience into a modular, zero-`packages/core`-churn cockpit pack wired cleanly into the existing `?flags=craft` bridge (`apps/web/src/craft/bridge.ts` & `controller.ts`):
+Consolidate the ring habitat **Arcward Flycycle** and **Pulse-Boost Ship** flight experience into a modular, zero-`packages/core`-churn cockpit pack wired cleanly into the existing `?flags=craft` bridge (`apps/web/src/craft/bridge.ts` & `controller.ts`):
 1. **Cockpit Telemetry Deck (`?flags=flight-deck`, `Alt+Shift+F`):** live SVG artificial horizon, heading tape, Mach number against local scale height `H = 8500 / g`, spinward/anti-spinward `v^2 / R` apparent-gravity readout, `2 * omega * dv` Coriolis deflection, boost pulse charge (`0..100%`), and stall/overspeed warnings across Walk, Flycycle, and Ship profiles.
 2. **Craft Slipstream & Mach Shock Pass (`?flags=craft-slipstream`, `Alt+Shift+S`):** auto-discovered `CraftSlipstreamPass` (`order = PASS_ORDER.clouds + 36`) rendering ionized twin wingtip ribbons and Mach boost shock rings in cylinder space (`deltaPosS` + `cylinderCamRelPos`).
 3. **Flycycle & Ship Time-Trial Courses (`?flags=flight-trials`, `Alt+Shift+T`):** deterministic curated checkpoint courses across Great, Small, and Bishop presets with seam-safe `deltaPosS` gates, Gold/Silver/Bronze medal targets, and `try/catch`-guarded `localStorage` personal-best persistence.
@@ -42,7 +42,7 @@ Consolidate the Ringworld **Kzinti Flycycle** and **Pulse-Boost Ship** flight ex
 ## Produces
 
 - `apps/web/src/flight-deck/{telemetry,ui,boot,flight-deck.test}.ts` + `apps/web/src/flags/flight-deck.ts`: lazy-loaded telemetry HUD deck (`0` bytes on bare `/`).
-- `apps/web/src/flight-trials/{courses,timer,ui,boot,flight-trials.test}.ts` + `apps/web/src/flags/flight-trials.ts`: deterministic Ringworld flight courses, split timer, and SVG elevation profile.
+- `apps/web/src/flight-trials/{courses,timer,ui,boot,flight-trials.test}.ts` + `apps/web/src/flags/flight-trials.ts`: deterministic ring habitat flight courses, split timer, and SVG elevation profile.
 - `packages/render/src/craft-slipstream/{slipstream.ts,slipstream.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` & `apps/web/src/craft-slipstream/{wake,render-bridge,boot,slipstream.test}.ts` + `apps/web/src/flags/craft-slipstream.ts`.
 - Shared `#5106` UI & keyboard guarantees across all 3 modules: `0` `innerHTML`, `0` `.aw-ui[hidden]`, `0` `!important`, `body:has(.aw-ui.aw-clean)` screenshot hiding, `try/catch` modal checks (`dialog[open]` + `[aria-modal="true"]:not([hidden])`), `isComposing`/`keyCode === 229`/`composedPath()[0]`, scoped `host` `keydown` preserving `Escape` and `KeyH`, discrete `role="status"` `aria-live="polite"`, and complete `stop()`/`destroy()` teardown.
 
