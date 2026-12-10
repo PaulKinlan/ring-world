@@ -1,5 +1,20 @@
 // Public exports for packages/sim/src/craft (#1495, #2049).
 export {
+  CRAFT_MAX_GRAVITY_G,
+  CRAFT_MIN_GRAVITY_G,
+  CRAFT_ONEILL_INTERIOR_CEILING_FRAC,
+  CRAFT_ORBITAL_HANDOFF_MAX_ALT_M,
+  type CraftFlightEnvelopeSample,
+  type CraftFlightRegime,
+  type CraftLandingRejectReason,
+  type CraftLandingZoneAdvice,
+  createCraftFlightEnvelopeSample,
+  evaluateCraftFlightEnvelopeInto,
+  evaluateCraftLandingZone,
+  isCraftPosOverOptionBWindow,
+  resolveCraftOptionBBandPairs,
+} from './envelope.ts';
+export {
   airDensityAt,
   craftAirThicknessM,
   ringGravityMps2,
