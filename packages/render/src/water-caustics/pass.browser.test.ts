@@ -7,6 +7,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createWaterCausticsPass, {
+  buildWaterCausticsShaderWgsl,
   flag,
   WATER_CAUSTICS_PASS_ORDER,
   type WaterCausticsPass,
@@ -85,6 +86,28 @@ describe('WaterCausticsPass (WebGPU, ?flags=water-caustics)', () => {
 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter);
+
+    // 0. Validate both pure-f32 fallback and shader-f16 WGSL compile with 0 errors.
+    if (adapter) {
+      const hasF16 = adapter.features.has('shader-f16');
+      const checkDevice = await adapter.requestDevice({
+        requiredFeatures: hasF16 ? ['shader-f16'] : [],
+      });
+      try {
+        const f32Info = await checkDevice
+          .createShaderModule({ code: buildWaterCausticsShaderWgsl(false) })
+          .getCompilationInfo();
+        expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+        if (hasF16) {
+          const f16Info = await checkDevice
+            .createShaderModule({ code: buildWaterCausticsShaderWgsl(true) })
+            .getCompilationInfo();
+          expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+        }
+      } finally {
+        checkDevice.destroy();
+      }
+    }
 
     const ring = { ...debugRing(), seed: 88283n };
     const vacuumRing = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };

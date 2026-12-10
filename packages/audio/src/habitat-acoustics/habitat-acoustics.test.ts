@@ -363,4 +363,96 @@ describe('habitat-acoustics — AudioDirector-compatible worklet host lifecycle'
     expect(disconnect).toHaveBeenCalledOnce();
     expect(posted.some((m) => (m as { type?: string }).type === 'stop')).toBe(true);
   });
+
+  it('processes 1-channel worklet blocks > 128 frames with zero Float32Array allocations and bit-exact mono parity (#2555)', async () => {
+    type RegisteredProcCtor = new (
+      opts?: AudioWorkletNodeOptions,
+    ) => {
+      process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean;
+    };
+    let registeredName = '';
+    let ProcCtor: RegisteredProcCtor | null = null;
+
+    class StubAudioWorkletProcessor {
+      readonly port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+      };
+    }
+
+    vi.stubGlobal('AudioWorkletProcessor', StubAudioWorkletProcessor);
+    vi.stubGlobal('sampleRate', 48_000);
+    vi.stubGlobal('registerProcessor', (name: string, ctor: RegisteredProcCtor) => {
+      registeredName = name;
+      ProcCtor = ctor;
+    });
+
+    vi.resetModules();
+    await import('./worklet.ts');
+
+    expect(registeredName).toBe(HABITAT_ACOUSTICS_PROCESSOR_NAME);
+    expect(ProcCtor).not.toBeNull();
+    if (!ProcCtor) return;
+
+    const ring = {
+      seed: 404n,
+      ends: 'caps' as const,
+      bands: 6,
+      radiusM: 3_259,
+      atmosphere: { density: 1 },
+    };
+    const initialParams = {
+      biome: 'forest' as const,
+      forestCanopy: 0.85,
+      coastProximity: 0.4,
+      daylight: 0.32,
+      aglM: 750,
+    };
+
+    const proc = new (ProcCtor as RegisteredProcCtor)({
+      processorOptions: { ring, initialParams },
+    });
+    const ref = new HabitatAcousticsEngine({ sampleRate: 48_000, ring, initialParams });
+
+    const outMono128 = new Float32Array(128);
+    const outMono512 = new Float32Array(512);
+    const refL = new Float32Array(128);
+    const refR = new Float32Array(128);
+    const expected512 = new Float32Array(512);
+
+    // Track Float32Array constructor calls during process() to enforce strict zero-alloc audio hot path.
+    const RealF32 = globalThis.Float32Array;
+    let f32Allocs = 0;
+    const TrackedF32 = new Proxy(RealF32, {
+      construct(target, argArray, newTarget) {
+        f32Allocs++;
+        return Reflect.construct(target, argArray, newTarget);
+      },
+    });
+    vi.stubGlobal('Float32Array', TrackedF32);
+
+    try {
+      expect(proc.process([], [[outMono128]])).toBe(true);
+      expect(proc.process([], [[outMono512]])).toBe(true);
+      expect(f32Allocs).toBe(0);
+    } finally {
+      vi.stubGlobal('Float32Array', RealF32);
+    }
+
+    // Advance reference by 128 frames, then 4x128 = 512 frames, and verify exact bit-for-bit mono fold-down.
+    ref.processBlock(refL, refR, 128);
+    for (let i = 0; i < 128; i++) {
+      expect(outMono128[i]).toBe(Math.fround(0.5 * ((refL[i] ?? 0) + (refR[i] ?? 0))));
+    }
+    for (let chunk = 0; chunk < 4; chunk++) {
+      ref.processBlock(refL, refR, 128);
+      for (let i = 0; i < 128; i++) {
+        expected512[chunk * 128 + i] = 0.5 * ((refL[i] ?? 0) + (refR[i] ?? 0));
+      }
+    }
+    for (let i = 0; i < 512; i++) {
+      expect(outMono512[i]).toBe(expected512[i]);
+      expect(Number.isFinite(outMono512[i])).toBe(true);
+    }
+  });
 });

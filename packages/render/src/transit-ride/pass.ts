@@ -28,8 +28,19 @@ import {
 /** Feature flag gating transit visuals (`?flags=transit`, OFF by default). */
 export const flag = TRANSIT_RIDE_FLAG;
 
-/** Full composed WGSL source for static inspection and WebGPU pipeline compilation. */
-export const TRANSIT_RIDE_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${transitRideBodyWgsl}`;
+const TRANSIT_RIDE_F32_ALIASES = 'alias trf16 = f32;\nalias trvec3 = vec3<f32>;';
+const TRANSIT_RIDE_F16_ALIASES = 'alias trf16 = f16;\nalias trvec3 = vec3<f16>;';
+
+/** Builds the transit-ride WGSL source, opting into `enable f16;` only when `useF16` is true. */
+export function buildTransitRideShaderWgsl(useF16 = false): string {
+  const body = useF16
+    ? transitRideBodyWgsl.replace(TRANSIT_RIDE_F32_ALIASES, TRANSIT_RIDE_F16_ALIASES)
+    : transitRideBodyWgsl;
+  return `${useF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${body}`;
+}
+
+/** Pure-f32 composed WGSL source for static inspection and WebGPU pipeline compilation. */
+export const TRANSIT_RIDE_SHADER_WGSL = buildTransitRideShaderWgsl(false);
 
 export { TRANSIT_RIDE_PASS_ORDER };
 
@@ -125,15 +136,20 @@ export class TransitRidePass implements RenderPass {
     const gen = ++this.#initGen;
     this.#ring = ring;
 
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
       label: 'transit-ride',
-      code: TRANSIT_RIDE_SHADER_WGSL,
+      code: buildTransitRideShaderWgsl(hasF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'transit-ride',
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
@@ -220,7 +236,16 @@ export class TransitRidePass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
-    if (!device || !pipeline || !paramsBuffer || !this.#ring) return;
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !this.#ring ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
+      return;
+    }
 
     const hifiCtx = ctx as HifiFrameContext;
     const targets = hifiCtx.targets;
@@ -325,10 +350,18 @@ export class TransitRidePass implements RenderPass {
       return;
     }
 
+    if (!ctx.colorView || !ctx.encoder) return;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(depthless);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
