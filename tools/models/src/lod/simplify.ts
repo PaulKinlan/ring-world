@@ -53,6 +53,31 @@ export function simplifyMesh(mesh: SourceMesh, targetTriangles: number): SourceM
 
 /** `simplifyMesh` with a report of how it got there. */
 export function simplifyMeshDetailed(mesh: SourceMesh, targetTriangles: number): SimplifyResult {
+  if (!mesh || typeof mesh !== 'object' || Array.isArray(mesh)) {
+    throw new RangeError('simplifyMeshDetailed: mesh must be an object');
+  }
+  if (
+    !(mesh.positions instanceof Float32Array) ||
+    !(mesh.normals instanceof Float32Array) ||
+    !(mesh.uvs instanceof Float32Array) ||
+    !(mesh.materialIds instanceof Uint8Array) ||
+    !(mesh.indices instanceof Uint32Array)
+  ) {
+    throw new RangeError('simplifyMeshDetailed: mesh arrays must be typed arrays');
+  }
+  if (mesh.positions.length % 3 !== 0) {
+    throw new RangeError(`positions length ${mesh.positions.length} is not a multiple of 3`);
+  }
+  const vCount = mesh.positions.length / 3;
+  if (mesh.normals.length !== vCount * 3) {
+    throw new RangeError(`normals length ${mesh.normals.length} does not match ${vCount * 3}`);
+  }
+  if (mesh.uvs.length !== vCount * 2) {
+    throw new RangeError(`uvs length ${mesh.uvs.length} does not match ${vCount * 2}`);
+  }
+  if (mesh.materialIds.length !== vCount) {
+    throw new RangeError(`materialIds length ${mesh.materialIds.length} does not match ${vCount}`);
+  }
   if (!Number.isInteger(targetTriangles) || targetTriangles < 0) {
     throw new RangeError(`targetTriangles must be a whole number >= 0, got ${targetTriangles}`);
   }
@@ -209,6 +234,9 @@ class Simplifier {
       const x = mesh.positions[3 * v] as number;
       const y = mesh.positions[3 * v + 1] as number;
       const z = mesh.positions[3 * v + 2] as number;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        throw new RangeError(`position at vertex ${v} is not finite`);
+      }
       const key = `${x},${y},${z}`;
       let p = weld.get(key);
       if (p === undefined) {
@@ -302,7 +330,7 @@ class Simplifier {
   private addFaceQuadric(a: number, b: number, c: number): void {
     const n = this.faceNormal(a, b, c);
     const len = Math.hypot(n[0], n[1], n[2]);
-    if (len === 0) return;
+    if (!Number.isFinite(len) || len === 0) return;
     const area = len / 2;
     const nx = n[0] / len;
     const ny = n[1] / len;
@@ -351,7 +379,7 @@ class Simplifier {
       s(7) * z * z +
       2 * s(8) * z +
       s(9);
-    return Math.max(e, 0);
+    return Number.isFinite(e) ? Math.max(e, 0) : Number.POSITIVE_INFINITY;
   }
 
   private faceNormal(a: number, b: number, c: number): [number, number, number] {
@@ -477,18 +505,19 @@ class Simplifier {
       posOf[tris[3 * t + 2] as number] as number,
     );
     const nl = Math.hypot(n[0], n[1], n[2]);
-    if (nl === 0) return;
+    if (!Number.isFinite(nl) || nl === 0) return;
     const p = this.px;
     const ex = (p[3 * hi] as number) - (p[3 * lo] as number);
     const ey = (p[3 * hi + 1] as number) - (p[3 * lo + 1] as number);
     const ez = (p[3 * hi + 2] as number) - (p[3 * lo + 2] as number);
     const e2 = ex * ex + ey * ey + ez * ez;
+    if (!Number.isFinite(e2) || e2 === 0) return;
     // m = e x n, the in-surface direction at right angles to the edge.
     let mx = ey * n[2] - ez * n[1];
     let my = ez * n[0] - ex * n[2];
     let mz = ex * n[1] - ey * n[0];
     const ml = Math.hypot(mx, my, mz);
-    if (ml === 0) return;
+    if (!Number.isFinite(ml) || ml === 0) return;
     mx /= ml;
     my /= ml;
     mz /= ml;
@@ -644,7 +673,9 @@ class Simplifier {
       const a = this.vertexAt(t, u);
       if (map.has(a)) continue;
       if (relax === 0) return false;
-      map.set(a, this.nearestVertexAt(a, tv, v));
+      const nearest = this.nearestVertexAt(a, tv, v);
+      if (nearest < 0) return false;
+      map.set(a, nearest);
     }
     if (relax === 0) {
       for (const [a, b] of map) if (mat[a] !== mat[b]) return false;

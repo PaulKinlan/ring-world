@@ -11,6 +11,9 @@ export type ModelLods = [SourceMesh, SourceMesh, SourceMesh];
  * as it is. Throws if a level cannot be brought under its ceiling.
  */
 export function buildLods(mesh: SourceMesh, kind: ModelKind): ModelLods {
+  if (typeof kind !== 'string' || !Object.hasOwn(MODEL_LIMITS, kind)) {
+    throw new RangeError(`buildLods: unknown model kind '${String(kind)}'`);
+  }
   const ceilings = MODEL_LIMITS[kind].maxTrianglesPerLod;
   const lods: SourceMesh[] = [];
   let prev = mesh;

@@ -38,16 +38,27 @@ function toByte(v: number): number {
 
 /** Per-vertex masks, `MODEL_MASK_BYTES` a vertex, laid out as `MODEL_MASK` says. */
 export function bakeMasks(mesh: SourceMesh): Uint8Array {
+  if (!mesh || typeof mesh !== 'object' || Array.isArray(mesh)) {
+    throw new RangeError('bakeMasks: mesh must be an object');
+  }
   const { positions: p, normals, indices, materialIds } = mesh;
+  if (
+    !(p instanceof Float32Array) ||
+    !(normals instanceof Float32Array) ||
+    !(indices instanceof Uint32Array) ||
+    !(materialIds instanceof Uint8Array)
+  ) {
+    throw new RangeError('bakeMasks: mesh arrays must be typed arrays');
+  }
   const vertexCount = Math.floor(p.length / 3);
   const { ids: weldId, count: weldCount } = weld(p);
   // A representative source vertex for each welded position.
   const weldPos = new Float32Array(weldCount * 3);
   for (let i = vertexCount - 1; i >= 0; i--) {
     const w = weldId[i] ?? 0;
-    weldPos[w * 3] = p[i * 3] ?? 0;
-    weldPos[w * 3 + 1] = p[i * 3 + 1] ?? 0;
-    weldPos[w * 3 + 2] = p[i * 3 + 2] ?? 0;
+    weldPos[w * 3] = (p[i * 3] ?? 0) + 0;
+    weldPos[w * 3 + 1] = (p[i * 3 + 1] ?? 0) + 0;
+    weldPos[w * 3 + 2] = (p[i * 3 + 2] ?? 0) + 0;
   }
 
   // Welded neighbours of every welded position, and welded edges with their triangles.
@@ -93,7 +104,7 @@ export function bakeMasks(mesh: SourceMesh): Uint8Array {
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
     const len = Math.hypot(nx, ny, nz);
-    if (len > 0) {
+    if (len > 0 && Number.isFinite(len)) {
       faceN[t * 3] = nx / len;
       faceN[t * 3 + 1] = ny / len;
       faceN[t * 3 + 2] = nz / len;
@@ -112,8 +123,9 @@ export function bakeMasks(mesh: SourceMesh): Uint8Array {
       (faceN[t1 * 3] ?? 0) * (faceN[t2 * 3] ?? 0) +
       (faceN[t1 * 3 + 1] ?? 0) * (faceN[t2 * 3 + 1] ?? 0) +
       (faceN[t1 * 3 + 2] ?? 0) * (faceN[t2 * 3 + 2] ?? 0);
+    if (!Number.isFinite(d)) continue;
     const angle = Math.acos(Math.max(-1, Math.min(1, d)));
-    if (angle <= 0) continue;
+    if (!Number.isFinite(angle) || angle <= 0) continue;
     // The corner of t2 that is not on the edge lies below t1's plane on a convex crease.
     let opposite = -1;
     for (let k = 0; k < 3; k++) {
@@ -125,7 +137,7 @@ export function bakeMasks(mesh: SourceMesh): Uint8Array {
       (faceN[t1 * 3] ?? 0) * ((weldPos[opposite * 3] ?? 0) - (weldPos[lo * 3] ?? 0)) +
       (faceN[t1 * 3 + 1] ?? 0) * ((weldPos[opposite * 3 + 1] ?? 0) - (weldPos[lo * 3 + 1] ?? 0)) +
       (faceN[t1 * 3 + 2] ?? 0) * ((weldPos[opposite * 3 + 2] ?? 0) - (weldPos[lo * 3 + 2] ?? 0));
-    if (side >= 0) continue;
+    if (!(side < 0)) continue;
     const amount = Math.min(1, angle / (Math.PI / 2));
     wear[lo] = Math.max(wear[lo] ?? 0, amount);
     wear[hi] = Math.max(wear[hi] ?? 0, amount);
@@ -140,10 +152,11 @@ export function bakeMasks(mesh: SourceMesh): Uint8Array {
     const nx = normals[i * 3] ?? 0;
     const ny = normals[i * 3 + 1] ?? 0;
     const nz = normals[i * 3 + 2] ?? 0;
+    const validPos = Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz);
     const validNormal = Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz);
     let occluded = 0;
     let count = 0;
-    if (validNormal) {
+    if (validPos && validNormal) {
       for (const q of neighbours[w] ?? []) {
         const dx = (weldPos[q * 3] ?? 0) - px;
         const dy = (weldPos[q * 3 + 1] ?? 0) - py;

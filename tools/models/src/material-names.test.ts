@@ -24,4 +24,22 @@ describe('materialNameErrors (per-model material names, #2320)', () => {
       "prop/a: material name 'stone' is listed for ids 0 and 1",
     ]);
   });
+
+  it('guards non-array materials, invalid maxMaterialId, empty lists, and non-string entries', () => {
+    expect(materialNameErrors('prop/a', null as unknown as string[], 0)).toEqual([
+      "prop/a: 'materials' must be an array of material names",
+    ]);
+    expect(materialNameErrors('prop/a', ['stone'], Number.NaN)).toEqual([
+      'prop/a: invalid maxMaterialId NaN',
+    ]);
+    expect(materialNameErrors('prop/a', ['stone'], -1)).toEqual([
+      'prop/a: invalid maxMaterialId -1',
+    ]);
+    expect(materialNameErrors('prop/a', [], 0)).toEqual([
+      "prop/a: material id 0 is used but 'materials' names only 0 (no material names listed)",
+    ]);
+    expect(materialNameErrors('prop/a', [123 as unknown as string], 0)).toEqual([
+      "prop/a: material name '123' (id 0) is not valid: use lower-case letters, digits and inner hyphens",
+    ]);
+  });
 });
