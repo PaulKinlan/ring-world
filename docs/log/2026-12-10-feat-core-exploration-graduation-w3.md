@@ -12,10 +12,10 @@ Graduates 5 mature, cold-boot-safe, `apply()`-only exploration, accessibility/co
 - `apps/web/src/flags/ring-thermals.ts` (`ring-thermals`, `defaultEnabled: true`, dormant `KeyL` thermal lift-variometer HUD, `{ progressiveInit: true }`, zero fixed overlays)
 - `apps/web/src/flags/ui-adaptive-scrim.ts` (`ui-adaptive-scrim`, `defaultEnabled: true`, adaptive `--aw-bg-alpha` luminance contrast, zero DOM elements)
 - `apps/web/src/flags/ui-survey-callouts.ts` (`ui-survey-callouts`, `defaultEnabled: true`, projected survey callout pins `KeyI`, zero initial overlays)
-- `apps/web/src/skeleton/skeleton-test-helpers.ts`: Updated `PLUMBING` to derive `no-<name>` dynamically from `allFlags().filter((f) => f.defaultEnabled)`.
 - `apps/web/src/flags/core-graduation-w3.test.ts`: Unit regression tests verifying `defaultEnabled: true`, `configure === undefined`, bare-boot `flagsOn([], allFlags())` activation, and independent `no-<name>` / `-<name>` opt-outs for all 5 Wave 3 flags.
-- `README.md`: Regenerated via `pnpm --filter @arcward/web run flags:doc`.
+- `README.md`: Regenerated via `pnpm --filter @arcward/web run flags:doc` (`239 flags, 36 on by default`).
 
-## Off-GPU Verification (`origin/main` `b1f1691d7`)
+## Off-GPU Verification (`origin/main` `65836512a`)
 
-- Pending off-GPU verification (`flags:doc`, `biome`, `tsc --noEmit`, targeted `vitest --project node`, `pnpm check --browser=none`) and `[gpu-lock]` full `pnpm check`.
+- `biome check --vcs-enabled=false` on touched `.ts` files, `@arcward/web` `tsc --noEmit` (`tsconfig.json` + `tsconfig.node.json`), `vitest run --project node --repeats 10 src/flags/core-graduation-w3.test.ts`, `vitest run --project node src/skeleton/{bundle-diet,flags-doc}.test.ts src/flags/{audio-stings,field-journal,ring-thermals,ui-survey-callouts}.test.ts`, and `pnpm check --browser=none` (`repo checks` `17/17`, `biome`, `typecheck`, `@arcward/web:test:node`, `vite build`).
+- Browser suite + full `pnpm check`: pending `[gpu-lock]` slot.

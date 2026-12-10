@@ -169,7 +169,7 @@ export const PLUMBING = [
   'no-render-terrain',
   'no-render-atmosphere',
   // Opt out of all `defaultEnabled` page flags (`audio-soundscape`, `lighter-graphics-offer`,
-  // graduated core exploration/comfort tools, etc.) so `sk.flags` stays exact for plumbing tests.
+  // Wave 2 craft/exploration tools, etc.) so `sk.flags` stays exact for plumbing tests.
   ...allFlags()
     .filter((f) => f.defaultEnabled)
     .map((f) => `no-${f.name}`),
