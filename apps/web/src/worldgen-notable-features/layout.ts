@@ -7,6 +7,10 @@ const BADGE_MARGIN_BOTTOM = 12;
 /** Stacking order kept strictly below `.aw-ui` (`z-index: 10`) so HUD panels stay on top. */
 export const OVERLAY_Z_INDEX = 5;
 
+function normZero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
 /** Clamps a callout label's top-left `x` and vertical-center `y` inside the overlay canvas. */
 export function clampFeatureLabelPos(
   anchorX: number,
@@ -22,8 +26,10 @@ export function clampFeatureLabelPos(
   const safeCssH = Number.isFinite(cssH) && cssH > 0 ? cssH : 0;
   const maxX = Math.max(LABEL_MARGIN_X, Math.floor(safeCssW - safeBoxW - LABEL_MARGIN_X));
   const maxY = Math.max(LABEL_MIN_Y, Math.floor(safeCssH - LABEL_MIN_Y));
-  const lx = Math.min(Math.max(Math.round(safeAx - safeBoxW * 0.5), LABEL_MARGIN_X), maxX);
-  const ly = Math.min(Math.max(Math.round(safeAy - 14), LABEL_MIN_Y), maxY);
+  const lx = normZero(
+    Math.min(Math.max(Math.round(safeAx - safeBoxW * 0.5), LABEL_MARGIN_X), maxX),
+  );
+  const ly = normZero(Math.min(Math.max(Math.round(safeAy - 14), LABEL_MIN_Y), maxY));
   return [lx, ly];
 }
 
@@ -37,7 +43,11 @@ export function computeBadgeRect(
   const safeCssW = Number.isFinite(cssW) && cssW > 0 ? cssW : 0;
   const safeCssH = Number.isFinite(cssH) && cssH > 0 ? cssH : 0;
   const maxX = Math.max(LABEL_MARGIN_X, Math.floor(safeCssW - safeBadgeW - LABEL_MARGIN_X));
-  const bx = Math.min(Math.max(Math.round((safeCssW - safeBadgeW) * 0.5), LABEL_MARGIN_X), maxX);
-  const by = Math.max(LABEL_MARGIN_X, Math.floor(safeCssH - BADGE_HEIGHT - BADGE_MARGIN_BOTTOM));
+  const bx = normZero(
+    Math.min(Math.max(Math.round((safeCssW - safeBadgeW) * 0.5), LABEL_MARGIN_X), maxX),
+  );
+  const by = normZero(
+    Math.max(LABEL_MARGIN_X, Math.floor(safeCssH - BADGE_HEIGHT - BADGE_MARGIN_BOTTOM)),
+  );
   return [bx, by, safeBadgeW, BADGE_HEIGHT];
 }

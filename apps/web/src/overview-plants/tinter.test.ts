@@ -309,5 +309,33 @@ describe('overview-plants render-worker tinter & bridge', () => {
     expect(() => detach()).not.toThrow();
     expect(() => detach()).not.toThrow();
     expect(removeCount).toBe(1);
+
+    // 5. Rejects prototype-inherited and array control messages, array opts/band, and throwing addEventListener.
+    const inheritedMsg = Object.create({ __arcwardOverviewPlants: true, enabled: true });
+    expect(isOverviewPlantsControlMessage(inheritedMsg)).toBe(false);
+    const arrMsg = Object.assign([], { __arcwardOverviewPlants: true, enabled: true });
+    expect(isOverviewPlantsControlMessage(arrMsg)).toBe(false);
+
+    const tArrOpts = createOverviewPlantsTinter(
+      [] as unknown as Parameters<typeof createOverviewPlantsTinter>[0],
+    );
+    expect(tArrOpts.tintBand(specA, [] as unknown as OverviewData)).toEqual({
+      band: [] as unknown as OverviewData,
+      changed: false,
+    });
+
+    expect(() =>
+      attachOverviewPlantsRenderBridge(
+        {
+          addEventListener() {
+            throw new Error('add failed');
+          },
+          removeEventListener() {
+            throw new Error('remove failed');
+          },
+        },
+        { setOverviewPlantsEnabled: vi.fn() },
+      )(),
+    ).not.toThrow();
   });
 });

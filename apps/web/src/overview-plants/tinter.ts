@@ -37,9 +37,14 @@ export interface OverviewPlantsControlMessage {
 export function isOverviewPlantsControlMessage(
   value: unknown,
 ): value is OverviewPlantsControlMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
-  return rec.__arcwardOverviewPlants === true && typeof rec.enabled === 'boolean';
+  return (
+    Object.hasOwn(rec, '__arcwardOverviewPlants') &&
+    rec.__arcwardOverviewPlants === true &&
+    Object.hasOwn(rec, 'enabled') &&
+    typeof rec.enabled === 'boolean'
+  );
 }
 
 export interface OverviewPlantsTintResult {
@@ -78,6 +83,7 @@ function isValidOverviewBand(
     band !== null &&
     band !== undefined &&
     typeof band === 'object' &&
+    !Array.isArray(band) &&
     typeof band.ringKey === 'string' &&
     Number.isSafeInteger(band.width) &&
     band.width >= 1 &&
@@ -134,7 +140,8 @@ function sanitizeNonNegInt(v: number | undefined, fallback: number): number {
 export function createOverviewPlantsTinter(
   opts: OverviewPlantsTinterOptions = {},
 ): OverviewPlantsTinter {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: OverviewPlantsTinterOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const maxCells = sanitizePositiveInt(safeOpts.maxCells, OVERVIEW_PLANTS_ECOLOGY_MAX_CELLS, 1);
   const warmupSteps = sanitizeNonNegInt(safeOpts.warmupSteps, OVERVIEW_PLANTS_WARMUP_STEPS);
   const maxRings = sanitizeNonNegInt(safeOpts.maxRings, OVERVIEW_PLANTS_CACHE_MAX_RINGS);
@@ -287,7 +294,11 @@ export function attachOverviewPlantsRenderBridge(
       // Isolate target toggle errors from the worker message loop.
     }
   };
-  scope.addEventListener('message', onMessage);
+  try {
+    scope.addEventListener('message', onMessage);
+  } catch {
+    return () => {};
+  }
   let detached = false;
   return () => {
     if (detached) return;

@@ -4,11 +4,13 @@ import type { App } from '../app.ts';
 import perfProfilerFlag, { PERF_PROFILER_FLAG } from '../flags/perf-profiler.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachPerfProfiler, shouldIgnorePerfProfilerHotkey } from './boot.ts';
+import { attachPerfProfiler, PERF_PROFILER_CSS, shouldIgnorePerfProfilerHotkey } from './boot.ts';
 import {
   buildSparklinePoints,
   FrameProfilerRing,
   formatPerfSnapshotJson,
+  MAX_PERF_GPU_PASSES,
+  MAX_PERF_PASS_NAME_CHARS,
   PERF_HITCH_THRESHOLD_MS,
   PERF_PROFILER_HOTKEY_CODE,
   PERF_RING_CAPACITY,
@@ -453,5 +455,128 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(head.children).toHaveLength(0);
     expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
     expect(g.__arcwardPerfProfiler).toBeUndefined();
+  });
+
+  it('caps GPU passes, rejects prototype/NaN sparkline inputs, pauses rAF on visibilitychange, and survives headless/throwing hooks', async () => {
+    // 1. Model: MAX_PERF_GPU_PASSES cap, pass name truncation, prototype rejection, and NaN-free sparkline.
+    const ring = new FrameProfilerRing();
+    const inheritedRec = Object.create({ k: 'hist', n: 'gpu.proto', p50: 1.5, p95: 2.0 });
+    ring.recordObsRecord(inheritedRec);
+    ring.recordObsRecord([] as never);
+    for (let i = 0; i < MAX_PERF_GPU_PASSES + 12; i++) {
+      ring.recordObsRecord({
+        k: 'hist',
+        th: 'render',
+        t: 1,
+        n: `gpu.${'p'.repeat(MAX_PERF_PASS_NAME_CHARS + 16)}-${i}`,
+        p50: 0.1 + i * 0.01,
+        p95: 0.2 + i * 0.01,
+        p99: 0.3,
+        max: 0.4,
+        count: 1,
+      });
+    }
+    const snap = ring.snapshot([] as never);
+    expect(snap.passes.length).toBeLessThanOrEqual(MAX_PERF_GPU_PASSES);
+    expect(snap.passes.every((p) => p.pass.length <= MAX_PERF_PASS_NAME_CHARS)).toBe(true);
+    expect(snap.passes.some((p) => p.pass === 'proto')).toBe(false);
+    expect(buildSparklinePoints(null as never, 200, 40, 33)).toBe('');
+    expect(buildSparklinePoints([16, Number.NaN, -0, Infinity], 200, 40, Number.NaN)).toBe('');
+    const cleanPts = buildSparklinePoints([16, Number.NaN, -0], 200, 40, 32);
+    expect(cleanPts).not.toContain('NaN');
+    expect(cleanPts.split(' ')).toHaveLength(3);
+
+    // 2. CSS: all 5 Clean View selectors + mobile 36px touch targets before forced-colors, zero !important.
+    expect(PERF_PROFILER_CSS).not.toContain('!important');
+    expect(PERF_PROFILER_CSS).toContain('html.aw-clean .aw-pp-root');
+    expect(PERF_PROFILER_CSS).toContain('body.aw-clean .aw-pp-root');
+    expect(PERF_PROFILER_CSS).toContain('.aw-clean .aw-pp-root');
+    expect(PERF_PROFILER_CSS).toContain('.aw-ui.aw-clean .aw-pp-root');
+    expect(PERF_PROFILER_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-pp-root');
+    expect(PERF_PROFILER_CSS).toContain('min(288px, calc(100dvw - 16px))');
+    expect(PERF_PROFILER_CSS.indexOf('@media (max-width: 680px)')).toBeGreaterThan(-1);
+    expect(PERF_PROFILER_CSS.indexOf('@media (max-width: 680px)')).toBeLessThan(
+      PERF_PROFILER_CSS.indexOf('@media (forced-colors: active)'),
+    );
+
+    // 3. Headless !doc / array opts fallback never throws.
+    const dormant = attachPerfProfiler({} as unknown as App, [] as never);
+    expect(dormant.snapshot().sampleCount).toBe(0);
+    expect(() => dormant.setOpen(true)).not.toThrow();
+    expect(() => dormant.stop()).not.toThrow();
+
+    // 4. Per-document WeakMap style ref-counting, visibilitychange rAF pause/resume, and sync copyText throw isolation.
+    const { doc, win, head, body } = makeFakeDom();
+    let hidden = false;
+    const docListeners = new Map<string, Set<() => void>>();
+    const docWithVis = Object.assign(doc, {
+      addEventListener(type: string, fn: () => void) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+    });
+    Object.defineProperty(docWithVis, 'hidden', {
+      get: () => hidden,
+      configurable: true,
+    });
+    const app = {
+      address: { ring: 'vis-test', overrides: {}, flags: [] },
+      hub: {
+        addSink: () => {
+          throw new Error('sink add failed');
+        },
+        removeSink: () => {
+          throw new Error('sink remove failed');
+        },
+      },
+    } as unknown as App;
+
+    const c1 = attachPerfProfiler(app, {
+      doc: docWithVis,
+      win: win as unknown as Window,
+      copyText: () => {
+        throw new Error('sync clipboard throw');
+      },
+    });
+    const c2 = attachPerfProfiler(app, {
+      doc: docWithVis,
+      win: win as unknown as Window,
+    });
+    expect(head.children).toHaveLength(1);
+
+    // Sync throw in copyText is caught and updates status line instead of uncaught rejection.
+    c1.setOpen(true);
+    const root1 = body.children[0];
+    const copyBtn = root1?.findByText('Copy JSON');
+    expect(() => copyBtn?.dispatch('click')).not.toThrow();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      root1?.findByText('Clipboard unavailable; use __arcwardPerfProfiler.json().'),
+    ).not.toBeNull();
+
+    // Hide pauses rAF and resets lastFrameMs so returning doesn't count hidden duration as a hitch.
+    win.flushRaf(100);
+    hidden = true;
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+    expect(win.cancelAnimationFrame).toHaveBeenCalled();
+    hidden = false;
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn();
+    win.flushRaf(10_000);
+    win.flushRaf(10_016);
+    expect(c1.snapshot().hitchCount).toBe(0);
+
+    // First stop keeps shared <style>; second stop removes it cleanly.
+    c1.stop();
+    expect(head.children).toHaveLength(1);
+    c2.stop();
+    expect(head.children).toHaveLength(0);
   });
 });
