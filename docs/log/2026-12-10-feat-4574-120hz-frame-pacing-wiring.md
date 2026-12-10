@@ -21,4 +21,5 @@
 ## Checks & Measurements
 
 - Off-GPU checks (`origin/main` `1685f2633` / `fd3b3c732`): `biome check` (`6` `.ts` files, `0` fixes), `tsc --noEmit` (`@arcward/render` + `@arcward/web`), `vitest --project node --repeats 10` (`worker`, `dynres`, `pass`, `pacing`: `4/4` files, `47/47` tests PASS in `33.41s`), full `@arcward/render` node suite (`286/286` files, `1997/1997` tests PASS in `10.43s`), `tools/check` (`17/17` repo checks PASS).
-- `pnpm check` (under `[gpu-lock]`): pending `[gpu-lock]` turn.
+- Full uncached `pnpm check` on merged `origin/main` (`498552ba4`) commit `ce06d35e7` (`[gpu-lock]`): **`pnpm check passed on ce06d35e7 in 55 s`** (`repo checks` `17/17`; `typecheck, lint, Node tests, and build` `7/7` in `29.4 s`: `@arcward/render:lint` `1134` files, `@arcward/web:lint` `887` files, `@arcward/render:test:node` `292/292` files `2024/2024` tests in `14.15s`, `@arcward/web:test:node` `247/247` files `1433/1433` tests in `18.00s`; `@arcward/render:test:browser` `177 passed | 1 skipped (178)` files / `524 passed | 1 skipped (525)` tests in `14.15s` [`1` pre-existing skip in `src/models/material/screenshots.browser.test.ts`]).
+- Cached re-run of `pnpm check` on final log commit executed right before push.
