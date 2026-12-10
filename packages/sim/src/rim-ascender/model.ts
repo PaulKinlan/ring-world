@@ -35,6 +35,7 @@ import {
   type RimWallSide,
   type SkyTrackDirection,
 } from './types.ts';
+import { runClimbProfileWasm, runReentryProfileWasm } from './wasm/runtime.ts';
 
 const bitBuf = new ArrayBuffer(8);
 const bitF64 = new Float64Array(bitBuf);
@@ -687,6 +688,37 @@ export function solveRimClimbProfile(
   );
   const maxComfortG = clamp(input.maxComfortG ?? RIM_ASCENDER_DEFAULT_MAX_COMFORT_G, 1.1, 10);
   const cruiseSpeed = clamp(input.cruiseSpeedMps ?? RIM_ASCENDER_DEFAULT_CLIMB_SPEED_MPS, 1, 5000);
+  const userMaxAccel = Number.isFinite(input.maxAccelMps2)
+    ? clamp(input.maxAccelMps2 as number, 0.1, 50)
+    : 6.0;
+  const segments = Math.round(clamp(input.segments ?? 48, 16, 128));
+  const sampleCount = Math.round(clamp(input.recordSamples ?? 0, 0, 128));
+
+  if (trackLengthM > 1e-6) {
+    const wasmResult = runClimbProfileWasm(
+      rimSide,
+      resolveRimWallU(spec.widthM, rimSide),
+      spec.radiusM,
+      spec.rimWallHeightM,
+      spec.gravityG,
+      resolveSurfaceDensityScale(spec),
+      startAlt,
+      targetAlt,
+      verticalGainM,
+      trackLengthM,
+      sinTheta,
+      massKg,
+      dragAreaM2,
+      driveEff,
+      maglevCoeff,
+      maxComfortG,
+      cruiseSpeed,
+      userMaxAccel,
+      segments,
+      sampleCount,
+    );
+    if (wasmResult) return wasmResult;
+  }
 
   const g0 = spec.gravityG * RIM_ASCENDER_STANDARD_G_MPS2;
   const omega = exactAscenderSqrt(g0 * spec.radiusM) / spec.radiusM;
@@ -699,9 +731,6 @@ export function solveRimClimbProfile(
     alongTrackBudgetSq > 0
       ? Math.max(0.2, exactAscenderSqrt(alongTrackBudgetSq) - g0 * sinTheta)
       : 0.2;
-  const userMaxAccel = Number.isFinite(input.maxAccelMps2)
-    ? clamp(input.maxAccelMps2 as number, 0.1, 50)
-    : 6.0;
   const aClimb = Math.max(0.1, Math.min(userMaxAccel, comfortAccelCap * 0.96));
 
   const atmosScratch = createRimAtmosphereState();
@@ -755,7 +784,6 @@ export function solveRimClimbProfile(
   }
   const totalTimeS = 2 * tAccel + tCruise;
 
-  const segments = Math.round(clamp(input.segments ?? 48, 16, 128));
   const dt = totalTimeS / segments;
   const climbScratch = createRimClimbState();
   const instantIn = {
@@ -873,7 +901,6 @@ export function solveRimClimbProfile(
         : -1;
 
   const endAtmos = evaluateRimAtmosphereInto(spec, targetAlt, 0, dragAreaM2, atmosScratch);
-  const sampleCount = Math.round(clamp(input.recordSamples ?? 0, 0, 128));
   const samples: RimClimbSample[] = [];
   if (sampleCount >= 2) {
     for (let j = 0; j < sampleCount; j++) {
@@ -1408,12 +1435,6 @@ export function solveRimReentryProfile(
   const targetAlt = clamp(input.targetAltitudeM ?? 0, 0, startAlt);
   const targetSpeed = clamp(input.targetSpeedMps ?? 40, 0, 1000);
   const maxDescentSpeed = clamp(input.maxDescentSpeedMps ?? 160, 5, 2000);
-  const state = createRimReentryStepState(spec, {
-    ...input,
-    rimSide,
-    direction,
-    startAltitudeM: startAlt,
-  });
 
   // Auto-select a fast bounded step size if caller omitted `stepS` (keeps Rule-9 <= 0.05 ms).
   const estBrakeS =
@@ -1423,6 +1444,82 @@ export function solveRimReentryProfile(
   const stepS = Number.isFinite(input.stepS) ? clamp(input.stepS as number, 0.05, 40) : autoStepS;
 
   const sampleCap = Math.round(clamp(input.recordSamples ?? 0, 0, 128));
+  const rimWallUM = resolveRimWallU(spec.widthM, rimSide);
+  const directionSign = direction === 'spinward' ? 1 : -1;
+  const massKg = clamp(input.massKg ?? RIM_ASCENDER_DEFAULT_MASS_KG, 50, 1e9);
+  const dragAreaM2 = clamp(input.dragAreaM2 ?? RIM_ASCENDER_DEFAULT_DRAG_AREA_M2, 0, 1e4);
+  const regenEff = clamp(input.regenEfficiency ?? RIM_ASCENDER_DEFAULT_REGEN_EFFICIENCY, 0, 0.95);
+  const surfaceDensityKgM3 = RIM_ASCENDER_SEA_LEVEL_DENSITY_KGM3 * resolveSurfaceDensityScale(spec);
+
+  const wasmSamples: RimReentrySample[] = [];
+  const wasmOut = runReentryProfileWasm(
+    spec.radiusM,
+    spec.gravityG,
+    surfaceDensityKgM3,
+    startAlt,
+    targetAlt,
+    input.entrySpeedMps,
+    targetSpeed,
+    directionSign,
+    maxComfortG,
+    maxDescentSpeed,
+    massKg,
+    dragAreaM2,
+    regenEff,
+    stepS,
+    sampleCap,
+    wasmSamples,
+  );
+  if (wasmOut) {
+    const landedPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    offsetRimAscenderPosInPlace(
+      isFiniteRimAscenderPos(input.startPos)
+        ? input.startPos
+        : { ts0: 0, s: 0, u: rimWallUM, h: startAlt },
+      0,
+      rimWallUM,
+      startAlt,
+      spec.circumferenceM,
+      landedPos,
+    );
+    offsetRimAscenderPosInPlace(
+      landedPos,
+      directionSign * wasmOut.arcDistanceM,
+      rimWallUM,
+      wasmOut.altitudeM,
+      spec.circumferenceM,
+      landedPos,
+    );
+    return {
+      valid: true,
+      completed: wasmOut.completed,
+      rimSide,
+      direction,
+      startAltitudeM: normZero(startAlt),
+      targetAltitudeM: normZero(targetAlt),
+      entrySpeedMps: normZero(input.entrySpeedMps),
+      finalSpeedMps: wasmOut.finalSpeedMps,
+      maxComfortG: normZero(maxComfortG),
+      withinComfortLimit: wasmOut.withinComfortLimit,
+      durationS: wasmOut.durationS,
+      arcDistanceM: wasmOut.arcDistanceM,
+      peakGLoad: wasmOut.peakGLoad,
+      peakDynamicPressurePa: wasmOut.peakDynamicPressurePa,
+      peakHeatFluxProxyWm2: wasmOut.peakHeatFluxProxyWm2,
+      regenEnergyRecoveredJ: wasmOut.regenEnergyRecoveredJ,
+      aeroDissipatedEnergyJ: wasmOut.aeroDissipatedEnergyJ,
+      landedPos,
+      samples: wasmSamples,
+    };
+  }
+
+  const state = createRimReentryStepState(spec, {
+    ...input,
+    rimSide,
+    direction,
+    startAltitudeM: startAlt,
+  });
+
   const rawSamples: RimReentrySample[] = [];
   if (sampleCap >= 2) {
     rawSamples.push({
@@ -1438,15 +1535,9 @@ export function solveRimReentryProfile(
     });
   }
 
-  const rimWallUM = resolveRimWallU(spec.widthM, rimSide);
-  const directionSign = direction === 'spinward' ? 1 : -1;
-  const massKg = clamp(input.massKg ?? RIM_ASCENDER_DEFAULT_MASS_KG, 50, 1e9);
-  const dragAreaM2 = clamp(input.dragAreaM2 ?? RIM_ASCENDER_DEFAULT_DRAG_AREA_M2, 0, 1e4);
-  const regenEff = clamp(input.regenEfficiency ?? RIM_ASCENDER_DEFAULT_REGEN_EFFICIENCY, 0, 0.95);
   const g0 = spec.gravityG * RIM_ASCENDER_STANDARD_G_MPS2;
   const omega = exactAscenderSqrt(g0 * spec.radiusM) / spec.radiusM;
   const scaleHeightM = RIM_ASCENDER_BASE_SCALE_HEIGHT_M / spec.gravityG;
-  const surfaceDensityKgM3 = RIM_ASCENDER_SEA_LEVEL_DENSITY_KGM3 * resolveSurfaceDensityScale(spec);
   const maxTotalAccel = maxComfortG * RIM_ASCENDER_STANDARD_G_MPS2;
 
   const maxSteps = 2000;
