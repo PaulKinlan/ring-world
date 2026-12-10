@@ -31,7 +31,9 @@ import {
   HERO_LANDMARK_VERTEX_FLOATS,
   HERO_LANDMARKS_FLAG,
   HERO_LANDMARKS_PASS_ORDER,
+  isOneillWindowStrip,
   packHeroLandmarksInto,
+  resolveOneillBandPairs,
 } from './placement.ts';
 
 function cylinderRing(): RingSpec {
@@ -278,6 +280,29 @@ describe('HeroLandmarksPass (Node)', () => {
       () => -12.0,
     );
     expect(underwaterCount).toBe(0);
+
+    // Excludes O'Neill Option B recessed glass window strips for both even (6) and odd (3) bands.
+    for (const bands of [6, 3] as const) {
+      const bandedCyl: RingSpec = { ...cyl, bands };
+      expect(resolveOneillBandPairs(bandedCyl)).toBe(3);
+      const stripPairM = bandedCyl.circumferenceM / 3;
+      expect(isOneillWindowStrip(bandedCyl, stripPairM * 0.25)).toBe(false);
+      expect(isOneillWindowStrip(bandedCyl, stripPairM * 0.75)).toBe(true);
+
+      const winCenterS = stripPairM * 0.75;
+      const winTs0 = Math.floor(winCenterS / TILE_BASE_M);
+      const winS = winCenterS - winTs0 * TILE_BASE_M;
+      const winCount = packHeroLandmarksInto(
+        bandedCyl,
+        { ts0: winTs0, s: winS, u: 0, h: 45 },
+        0,
+        1.2,
+        1_200,
+        sCyl,
+        () => 40.0,
+      );
+      expect(winCount).toBe(0);
+    }
   });
 
   it('enforces WGSL invariants: zero scale shrinking, f16/f32 parity, zero pow() calls, and reducedMotion freeze', () => {

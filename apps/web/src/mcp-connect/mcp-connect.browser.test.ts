@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import {
   attachMcpConnect,
@@ -47,7 +48,8 @@ describe('mcp-connect Chromium', () => {
     document.documentElement.classList.remove('aw-clean');
   });
 
-  it('opens on Alt+Shift+N, copies MCP config & Explorer prompt, switches to /w/, passes WCAG AA, ignores input focus, closes on Escape/backdrop, and cleans up on stop', async () => {
+  it('opens on Alt+Shift+N, copies MCP config, Explorer prompt & v7 Circuit/Party commands, switches to /w/, passes WCAG AA at 1440x900, ignores input focus, closes on Escape/backdrop, and cleans up on stop', async () => {
+    await page.viewport(1440, 900);
     const copied: string[] = [];
     const navigated: string[] = [];
     const exitPointerLock = vi.fn();
@@ -87,10 +89,12 @@ describe('mcp-connect Chromium', () => {
     expect(dialog).toBeTruthy();
     expect(dialog?.open).toBe(false);
 
-    // WCAG 2.2 AA contrast on trigger pill.
+    // WCAG 2.2 AA contrast & exact top-right slot (`top: 12px; right: 176px`) on trigger pill at 1440x900.
     if (trigger) {
       const st = getComputedStyle(trigger);
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      expect(st.top).toBe('12px');
+      expect(st.right).toBe('176px');
     }
 
     // Focused text input blocks Alt+Shift+N.
@@ -151,23 +155,30 @@ describe('mcp-connect Chromium', () => {
     expect(copied[1]).toContain('amber-reach');
     expect(copied[1]).toContain('s = 106 m, u = -15 m');
 
-    // Remote MCP v6 (16 tools), WebMCP v5 (15 tools) & native MCP 2025-03-26 resources (5) / prompts (4) directories are rendered in full.
+    // Remote MCP v7 (17 tools), WebMCP v6 (16 tools) & native MCP 2025-03-26 resources (5) / prompts (5) directories are rendered in full.
     const remoteChips = dialog?.querySelectorAll('[data-tool-dir="remote-mcp"] .aw-mcpc-tool');
     const webMcpChips = dialog?.querySelectorAll('[data-tool-dir="webmcp"] .aw-mcpc-tool');
     const resCards = dialog?.querySelectorAll('[data-mcp-dir="resources"] .aw-mcpc-rp-card');
     const promptCards = dialog?.querySelectorAll('[data-mcp-dir="prompts"] .aw-mcpc-rp-card');
+    expect(remoteChips?.length).toBe(17);
     expect(remoteChips?.length).toBe(REMOTE_MCP_TOOL_NAMES.length);
+    expect(webMcpChips?.length).toBe(16);
     expect(webMcpChips?.length).toBe(WEBMCP_TOOL_NAMES.length);
+    expect(resCards?.length).toBe(5);
     expect(resCards?.length).toBe(MCP_RESOURCE_DIRECTORY.length);
+    expect(promptCards?.length).toBe(5);
     expect(promptCards?.length).toBe(MCP_PROMPT_DIRECTORY.length);
     expect(dialog?.textContent).toContain('list_world_activity');
     expect(dialog?.textContent).toContain('compare_world_generators');
+    expect(dialog?.textContent).toContain('plan_scenic_circuit');
     expect(dialog?.textContent).toContain('arcward_navigate_habitat');
     expect(dialog?.textContent).toContain('arcward_compare_generators');
     expect(dialog?.textContent).toContain('arcward_get_expedition_brief');
+    expect(dialog?.textContent).toContain('arcward_plan_scenic_circuit');
     expect(dialog?.textContent).toContain('arcward://world/{ringKey}/activity');
     expect(dialog?.textContent).toContain('arcward://world/{ringKey}/expedition-brief');
     expect(dialog?.textContent).toContain('join-live-expedition');
+    expect(dialog?.textContent).toContain('plan_multi_agent_expedition');
 
     // WCAG 2.2 AA contrast on Resources & Prompts directory card URI & text.
     const firstUri = dialog?.querySelector<HTMLElement>(
@@ -241,6 +252,27 @@ describe('mcp-connect Chromium', () => {
     await Promise.resolve();
     expect(copied[8]).toContain('cli.ts compare-live --url');
     expect(copied[8]).toContain('--ends caps --bands 6');
+
+    // 1-click Copy Circuit Command & v7 circuit/party CLI snippet cards work cleanly.
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-circuit-cmd"]')?.click();
+    await Promise.resolve();
+    expect(copied[9]).toContain('cli.ts circuit --url');
+    expect(copied[9]).toContain('--ring amber-reach');
+    expect(copied[9]).toContain('--generator oneill-banded-v1');
+    expect(copied[9]).toContain('--ends caps --bands 6');
+    expect(dialog?.querySelector('.aw-mcpc-status')?.textContent).toContain(
+      'Scenic Circuit Planner (MCP v7)',
+    );
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-circuit"]')?.click();
+    await Promise.resolve();
+    expect(copied[10]).toBe(copied[9]);
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-party"]')?.click();
+    await Promise.resolve();
+    expect(copied[11]).toContain('cli.ts party --url');
+    expect(copied[11]).toContain('--ring amber-reach --party-size 3');
+    expect(dialog?.querySelectorAll('[data-cli-snippet]').length).toBe(9);
 
     // Switch to shared world button emits safe /w/ URL with WebMCP suite.
     dialog?.querySelector<HTMLButtonElement>('button[data-action="switch-shared"]')?.click();

@@ -404,6 +404,7 @@ export class HeroLandmarksPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
 
+    const ring = ctx.ring ?? this.#ring;
     if (
       !this.#enabled ||
       this.#destroyed ||
@@ -417,7 +418,7 @@ export class HeroLandmarksPass implements RenderPass {
       !this.#paramsBuffer ||
       !this.#shadows ||
       !this.#ambient ||
-      !this.#ring ||
+      !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.encoder
@@ -452,7 +453,7 @@ export class HeroLandmarksPass implements RenderPass {
     this.#camPos.h = ctx.view.h;
 
     const visible = packHeroLandmarksInto(
-      this.#ring,
+      ring,
       this.#camPos,
       ctx.view.yaw,
       ctx.view.fovRad,

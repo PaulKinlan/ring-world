@@ -73,6 +73,19 @@ import {
   type McpToolName,
   parseOptionalRingPos,
 } from './types.ts';
+import {
+  listActiveSharedWorlds,
+  type OrbitalLaunchEndsInput,
+  planOrbitalLaunch,
+} from './v9-orbital-shared-transit.ts';
+import {
+  findLandmarkVista,
+  type LandmarkVistaEndsInput,
+  type LandmarkVistaFeature,
+  MAX_VISTA_COUNT,
+  MIN_VISTA_COUNT,
+  VISTA_FEATURES,
+} from './vista-profile.ts';
 import { queryWorldActivity, type WorldActivityAuthorFilter } from './world-activity.ts';
 import {
   createHeadlessMcpSession,
@@ -481,7 +494,7 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: 'plan_scenic_circuit',
     description:
-      "Deterministically computes a wrap-safe multi-waypoint scenic expedition circuit (3..6 stops) across any Ringworld or O'Neill cylinder (all 18+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands so waypoints never land on glass windows), cylinder ceiling clamping, total distance, estimated duration, and a shareable Arcward URL.",
+      "Deterministically computes a wrap-safe multi-waypoint scenic expedition circuit (3..6 stops) across any Ringworld or O'Neill cylinder (all 20+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands so waypoints never land on glass windows), cylinder ceiling clamping, total distance, estimated duration, and a shareable Arcward URL.",
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -494,6 +507,56 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         loop: { type: 'boolean' },
         ends: { type: 'string', enum: ['open', 'rim', 'caps'] },
         bands: { type: 'integer', minimum: 1, maximum: 12 },
+      },
+    },
+  },
+  {
+    name: 'find_landmark_vista',
+    description:
+      'Deterministically probes the live @arcward/worldgen heightfield across all 20+ registered generators to find top-ranked scenic viewpoints (1..5 vistas: peak, shoreline, valley, ridge, or option-b-seam) with Option B land-strip safety (normalizing even 6 & odd 3 bands -> 3L+3W), cylinder altitude clamping <= 0.85 R, look heading, local relief, and shareable URL.',
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ringKey: { type: 'string' },
+        generatorId: { type: 'string' },
+        feature: { type: 'string', enum: [...VISTA_FEATURES] },
+        ends: { type: 'string', enum: ['open', 'rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+        count: { type: 'integer', minimum: MIN_VISTA_COUNT, maximum: MAX_VISTA_COUNT },
+      },
+    },
+  },
+  {
+    name: 'plan_orbital_launch',
+    description:
+      "Plans an M6 Beyond-the-Ring orbital launch from any Ringworld or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['ringKey'],
+      properties: {
+        ringKey: { type: 'string' },
+        ends: { type: 'string', enum: ['open', 'rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+        targetRingKey: { type: 'string' },
+        pos: RING_POS_SCHEMA,
+      },
+    },
+  },
+  {
+    name: 'list_active_shared_worlds',
+    description:
+      'Surfaces active /w/ multiplayer shared worlds from D1 (or deterministic curated starter worlds when D1 is empty) with canonical /w/<ringKey>?flags=shared-edits,live-presence join URLs, human/AI activity digest, and strict ring-key validation (no ".." or ":").',
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 30 },
+        includeCuratedFallback: { type: 'boolean' },
       },
     },
   },
@@ -1179,6 +1242,198 @@ export async function executeMcpTool(
       return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
     }
     return okResult({ ...outcome.circuit });
+  }
+
+  if (toolName === 'find_landmark_vista') {
+    let optionalRingKey: string | undefined;
+    if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
+      const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+      if (!parsed) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
+        };
+      }
+      optionalRingKey = parsed;
+    }
+
+    let generatorId: string | undefined;
+    if (args.generatorId !== undefined && args.generatorId !== null && args.generatorId !== '') {
+      if (typeof args.generatorId !== 'string' || args.generatorId.trim().length === 0) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'generatorId must be a non-empty string' },
+        };
+      }
+      generatorId = args.generatorId.trim();
+    }
+
+    let feature: LandmarkVistaFeature | undefined;
+    if (args.feature !== undefined) {
+      if (
+        typeof args.feature !== 'string' ||
+        !(VISTA_FEATURES as readonly string[]).includes(args.feature)
+      ) {
+        return {
+          ok: false,
+          error: {
+            kind: 'invalid_params',
+            message: `feature must be one of ${VISTA_FEATURES.join(', ')}`,
+          },
+        };
+      }
+      feature = args.feature as LandmarkVistaFeature;
+    }
+
+    let ends: LandmarkVistaEndsInput | undefined;
+    if (args.ends !== undefined) {
+      if (args.ends !== 'open' && args.ends !== 'rim' && args.ends !== 'caps') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ends must be "open", "rim", or "caps"' },
+        };
+      }
+      ends = args.ends;
+    }
+
+    let bands: number | undefined;
+    if (args.bands !== undefined) {
+      if (
+        typeof args.bands !== 'number' ||
+        !Number.isSafeInteger(args.bands) ||
+        args.bands < 1 ||
+        args.bands > 12
+      ) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'bands must be an integer between 1 and 12' },
+        };
+      }
+      bands = args.bands;
+    }
+
+    let count: number | undefined;
+    if (args.count !== undefined) {
+      if (
+        typeof args.count !== 'number' ||
+        !Number.isSafeInteger(args.count) ||
+        args.count < MIN_VISTA_COUNT ||
+        args.count > MAX_VISTA_COUNT
+      ) {
+        return {
+          ok: false,
+          error: {
+            kind: 'invalid_params',
+            message: `count must be an integer between ${MIN_VISTA_COUNT} and ${MAX_VISTA_COUNT}`,
+          },
+        };
+      }
+      count = args.count;
+    }
+
+    const outcome = findLandmarkVista({
+      ...(optionalRingKey ? { ringKey: optionalRingKey } : {}),
+      ...(generatorId ? { generatorId } : {}),
+      ...(feature ? { feature } : {}),
+      ...(ends ? { ends } : {}),
+      ...(bands !== undefined ? { bands } : {}),
+      ...(count !== undefined ? { count } : {}),
+    });
+    if (!outcome.ok) {
+      return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
+    }
+    return okResult({ ...outcome.result });
+  }
+
+  if (toolName === 'plan_orbital_launch') {
+    const rawRingKey = typeof args.ringKey === 'string' ? args.ringKey : '';
+    let ends: OrbitalLaunchEndsInput | undefined;
+    if (args.ends !== undefined) {
+      if (args.ends !== 'open' && args.ends !== 'rim' && args.ends !== 'caps') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ends must be "open", "rim", or "caps"' },
+        };
+      }
+      ends = args.ends;
+    }
+    let bands: number | undefined;
+    if (args.bands !== undefined) {
+      if (
+        typeof args.bands !== 'number' ||
+        !Number.isSafeInteger(args.bands) ||
+        args.bands < 1 ||
+        args.bands > 12
+      ) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'bands must be an integer between 1 and 12' },
+        };
+      }
+      bands = args.bands;
+    }
+    let targetRingKey: string | undefined;
+    if (args.targetRingKey !== undefined) {
+      if (typeof args.targetRingKey !== 'string') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'targetRingKey must be a string' },
+        };
+      }
+      targetRingKey = args.targetRingKey;
+    }
+    const pos = parseOptionalRingPos(args.pos);
+    if (pos === null) {
+      return {
+        ok: false,
+        error: { kind: 'invalid_params', message: 'pos must be a valid RingPos object' },
+      };
+    }
+
+    const outcome = planOrbitalLaunch({
+      ringKey: rawRingKey,
+      ...(ends ? { ends } : {}),
+      ...(bands !== undefined ? { bands } : {}),
+      ...(targetRingKey !== undefined ? { targetRingKey } : {}),
+      ...(pos ? { pos } : {}),
+    });
+    if (!outcome.ok) {
+      return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
+    }
+    return okResult({ ...outcome.result });
+  }
+
+  if (toolName === 'list_active_shared_worlds') {
+    let limit: number | undefined;
+    if (args.limit !== undefined) {
+      if (
+        typeof args.limit !== 'number' ||
+        !Number.isSafeInteger(args.limit) ||
+        args.limit < 1 ||
+        args.limit > 30
+      ) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'limit must be an integer between 1 and 30' },
+        };
+      }
+      limit = args.limit;
+    }
+    let includeCuratedFallback: boolean | undefined;
+    if (args.includeCuratedFallback !== undefined) {
+      if (typeof args.includeCuratedFallback !== 'boolean') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'includeCuratedFallback must be a boolean' },
+        };
+      }
+      includeCuratedFallback = args.includeCuratedFallback;
+    }
+    const result = await listActiveSharedWorlds(env, {
+      ...(limit !== undefined ? { limit } : {}),
+      ...(includeCuratedFallback !== undefined ? { includeCuratedFallback } : {}),
+    });
+    return okResult({ ...result });
   }
 
   const worldAccess = classifyWorldAccess(args);

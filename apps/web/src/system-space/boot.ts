@@ -61,12 +61,42 @@ export interface AttachSystemSpaceOptions {
   readonly createAudioController?: CreateSystemSpaceAudioBridgeOptions['createAudioController'];
 }
 
+export interface SystemSpaceOrbitalInput {
+  readonly forward: number;
+  readonly strafe: number;
+  readonly up: number;
+  readonly yawRate: number;
+  readonly pitchRate: number;
+  readonly boost: boolean;
+  readonly brake: boolean;
+  readonly matchRingSpin: boolean;
+}
+
+export interface SystemSpaceOrbitalTelemetry {
+  readonly active: boolean;
+  readonly portId: string | null;
+  readonly portName: string | null;
+  readonly distanceToPortM: number;
+  readonly relativeSpeedMps: number;
+  readonly spinMatched: boolean;
+  readonly speedKms: number;
+  readonly mirrorDeploy: number;
+  readonly shipStarPosM: readonly [number, number, number];
+  readonly shipStarVelMps: readonly [number, number, number];
+  readonly camForward: readonly [number, number, number];
+  readonly camRight: readonly [number, number, number];
+  readonly camUp: readonly [number, number, number];
+}
+
 export interface SystemSpaceController {
   readonly mode: UniverseFlightMode;
   readonly dialogOpen: boolean;
   toggleDialog(open?: boolean): void;
-  launchFromRimPort(): boolean;
-  returnToRimPort(): boolean;
+  launchFromRimPort(portId?: string): boolean;
+  returnToRimPort(portId?: string): boolean;
+  selectPort(portId: string): boolean;
+  setOrbitalControls(patch: Partial<SystemSpaceOrbitalInput>): void;
+  getOrbitalTelemetry(): SystemSpaceOrbitalTelemetry;
   jumpToSystem(systemId: string, method?: 'gate' | 'jump-drive'): boolean;
   sampleNow(): UniverseChartPanelDetail | null;
   stepFlight(dtS: number): UniverseChartPanelDetail | null;
@@ -192,6 +222,181 @@ function smootherstep01(t: number): number {
   return x * x * x * (x * (x * 6 - 15) + 10);
 }
 
+function resolveOptionBBandPairs(spec: Pick<RingSpec, 'ends' | 'bands'> | undefined): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+}
+
+/**
+ * Computes a safe arrival spawn on `spec`, projecting O'Neill Option B cylinders (`bands: 6` & `3`)
+ * squarely onto Land Strip 1 center so Builders' Gate jumps never land on glass window edges.
+ */
+export function computeSafeInterRingSpawn(spec: RingSpec): RingPos {
+  const pairs = resolveOptionBBandPairs(spec);
+  if (pairs <= 0 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+    return { ts0: 0, s: 10, u: 0, h: 10 };
+  }
+  const absS = floorMod((0.25 / pairs) * spec.circumferenceM, spec.circumferenceM);
+  const ts0 = Math.floor(absS / TILE_BASE_M);
+  const s = absS - ts0 * TILE_BASE_M;
+  return { ts0, s, u: 0, h: 10 };
+}
+
+function computeRingCenterAndAxisInto(
+  ring: RingSpec,
+  clockTimeS: number,
+  outCenter: [number, number, number],
+  outAxis: [number, number, number],
+): void {
+  if (ring.light.kind === 'squares') {
+    outCenter[0] = 0;
+    outCenter[1] = 0;
+    outCenter[2] = 0;
+    outAxis[0] = 0;
+    outAxis[1] = 1;
+    outAxis[2] = 0;
+    return;
+  }
+  const orbitDist = starOrbitDistanceForRing(ring);
+  const rawOrbitPhase =
+    ring.light.kind === 'orbital' ? ring.light.orbit.phase : ring.light.artificial.phase;
+  const orbitPhase = Number.isFinite(rawOrbitPhase) ? rawOrbitPhase : 0;
+  const rawTilt = ring.light.kind === 'orbital' ? ring.light.orbit.tiltRad : 0.25;
+  const tilt = Number.isFinite(rawTilt) ? rawTilt : 0.25;
+  void clockTimeS;
+  outCenter[0] = orbitDist * Math.cos(orbitPhase);
+  outCenter[1] = 0;
+  outCenter[2] = orbitDist * Math.sin(orbitPhase);
+  outAxis[0] = 0;
+  outAxis[1] = Math.cos(tilt);
+  outAxis[2] = Math.sin(tilt);
+}
+
+function computeStarVelInto(
+  ring: RingSpec,
+  pos: Readonly<RingPos>,
+  clockTimeS: number,
+  outVel: [number, number, number],
+): void {
+  const safeTimeS = Number.isFinite(clockTimeS) ? clockTimeS : 0;
+  const rotS = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
+  const ringPhaseRad = floorMod((floorMod(safeTimeS, rotS) / rotS) * TWO_PI, TWO_PI);
+  const circ =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
+  const safeTs0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos?.s) ? pos.s : 0;
+  const safeH = Number.isFinite(pos?.h) ? pos.h : 0;
+  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
+  const wrappedAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, circ) : 0;
+  const theta = ringPhaseRad + (wrappedAbsS / circ) * TWO_PI;
+  const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+  const rLocal = Math.max(1, safeRadiusM - safeH);
+  const spinMps = Number.isFinite(ring.spinMps) ? ring.spinMps : 0;
+  // Launch rails impart at least full ring floor spin velocity (`ring.spinMps`) on departure.
+  const speed = Math.max(spinMps, (rLocal / safeRadiusM) * spinMps);
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+
+  if (ring.light.kind === 'squares') {
+    outVel[0] = -s * speed;
+    outVel[1] = 0;
+    outVel[2] = c * speed;
+  } else {
+    const rawTilt = ring.light.kind === 'orbital' ? ring.light.orbit.tiltRad : 0.25;
+    const tilt = Number.isFinite(rawTilt) ? rawTilt : 0.25;
+    outVel[0] = -s * speed;
+    outVel[1] = -c * Math.sin(tilt) * speed;
+    outVel[2] = c * Math.cos(tilt) * speed;
+  }
+}
+
+function computeOrbitalBasisInto(
+  shipPos: readonly [number, number, number],
+  center: readonly [number, number, number],
+  axis: readonly [number, number, number],
+  yawRad: number,
+  pitchRad: number,
+  outFwd: [number, number, number],
+  outRight: [number, number, number],
+  outUp: [number, number, number],
+): void {
+  let fx = center[0] - shipPos[0];
+  let fy = center[1] - shipPos[1];
+  let fz = center[2] - shipPos[2];
+  const fLen = Math.hypot(fx, fy, fz);
+  if (fLen > 1e-6) {
+    fx /= fLen;
+    fy /= fLen;
+    fz /= fLen;
+  } else {
+    fx = -1;
+    fy = 0;
+    fz = 0;
+  }
+
+  let refUx = axis[0];
+  let refUy = axis[1];
+  let refUz = axis[2];
+  if (Math.abs(fx * refUx + fy * refUy + fz * refUz) > 0.99) {
+    refUx = Math.abs(fx) < 0.9 ? 1 : 0;
+    refUy = 0;
+    refUz = Math.abs(fx) < 0.9 ? 0 : 1;
+  }
+
+  let rx = fy * refUz - fz * refUy;
+  let ry = fz * refUx - fx * refUz;
+  let rz = fx * refUy - fy * refUx;
+  const rLen = Math.hypot(rx, ry, rz) || 1;
+  rx /= rLen;
+  ry /= rLen;
+  rz /= rLen;
+
+  const ux = ry * fz - rz * fy;
+  const uy = rz * fx - rx * fz;
+  const uz = rx * fy - ry * fx;
+
+  const yaw = Number.isFinite(yawRad) ? yawRad : 0;
+  const pitch = Math.max(-1.45, Math.min(1.45, Number.isFinite(pitchRad) ? pitchRad : 0));
+  const cyaw = Math.cos(yaw);
+  const syaw = Math.sin(yaw);
+  const cpitch = Math.cos(pitch);
+  const spitch = Math.sin(pitch);
+
+  const yFx = cyaw * fx + syaw * rx;
+  const yFy = cyaw * fy + syaw * ry;
+  const yFz = cyaw * fz + syaw * rz;
+
+  const yRx = -syaw * fx + cyaw * rx;
+  const yRy = -syaw * fy + cyaw * ry;
+  const yRz = -syaw * fz + cyaw * rz;
+
+  let outFx = cpitch * yFx + spitch * ux;
+  let outFy = cpitch * yFy + spitch * uy;
+  let outFz = cpitch * yFz + spitch * uz;
+  const outFLen = Math.hypot(outFx, outFy, outFz) || 1;
+  outFx /= outFLen;
+  outFy /= outFLen;
+  outFz /= outFLen;
+
+  const outUx = yRy * outFz - yRz * outFy;
+  const outUy = yRz * outFx - yRx * outFz;
+  const outUz = yRx * outFy - yRy * outFx;
+  const outULen = Math.hypot(outUx, outUy, outUz) || 1;
+
+  outFwd[0] = outFx;
+  outFwd[1] = outFy;
+  outFwd[2] = outFz;
+  outRight[0] = yRx;
+  outRight[1] = yRy;
+  outRight[2] = yRz;
+  outUp[0] = outUx / outULen;
+  outUp[1] = outUy / outULen;
+  outUp[2] = outUz / outULen;
+}
+
 /**
  * Guards `Shift+U` cleanly against non-Shift `KeyU` (reserved for sky-arch beacons),
  * other modifiers, repeat events, open modal dialogs, editable fields, and `.aw-clean`.
@@ -284,10 +489,66 @@ export function attachSystemSpace(
   });
 
   const camStarPosM: [number, number, number] = [0, 0, 0];
+  const orbitalPosM: [number, number, number] = [0, 0, 0];
+  const orbitalVelMps: [number, number, number] = [0, 0, 0];
+  const returnStartPosM: [number, number, number] = [0, 0, 0];
+  const portStarPosM: [number, number, number] = [0, 0, 0];
+  const portStarVelMps: [number, number, number] = [0, 0, 0];
+  const ringCenterM: [number, number, number] = [0, 0, 0];
+  const ringAxisDir: [number, number, number] = [0, 1, 0];
+  const camForward: [number, number, number] = [-1, 0, 0];
+  const camRight: [number, number, number] = [0, 0, 1];
+  const camUp: [number, number, number] = [0, 1, 0];
+  const orbitalControls = {
+    forward: 0,
+    strafe: 0,
+    up: 0,
+    yawRate: 0,
+    pitchRate: 0,
+    boost: false,
+    brake: false,
+    matchRingSpin: false,
+  };
+  const heldOrbitalKeys = new Set<string>();
+  let orbitalLookYaw = 0;
+  let orbitalLookPitch = 0;
+  let hasOrbitalStarState = false;
   const nearestOut: NearestRimPortOut = { port: null, distM: Number.POSITIVE_INFINITY };
   let shadowPhaseRad = 0;
   let launchArcProgress = 0;
   let blendAlpha = 0;
+  let lastDistToPortM = 0;
+  let lastRelSpeedMps = 0;
+  let lastSpinMatched = true;
+
+  function clearOrbitalControls(): void {
+    orbitalControls.forward = 0;
+    orbitalControls.strafe = 0;
+    orbitalControls.up = 0;
+    orbitalControls.yawRate = 0;
+    orbitalControls.pitchRate = 0;
+    orbitalControls.boost = false;
+    orbitalControls.brake = false;
+    orbitalControls.matchRingSpin = false;
+    heldOrbitalKeys.clear();
+  }
+
+  function syncKeyboardOrbitalControls(): void {
+    if (heldOrbitalKeys.size === 0) return;
+    orbitalControls.forward =
+      (heldOrbitalKeys.has('KeyW') ? 1 : 0) - (heldOrbitalKeys.has('KeyS') ? 1 : 0);
+    orbitalControls.strafe =
+      (heldOrbitalKeys.has('KeyD') ? 1 : 0) - (heldOrbitalKeys.has('KeyA') ? 1 : 0);
+    orbitalControls.up =
+      (heldOrbitalKeys.has('Space') ? 1 : 0) - (heldOrbitalKeys.has('KeyC') ? 1 : 0);
+    orbitalControls.yawRate =
+      (heldOrbitalKeys.has('ArrowRight') ? 1 : 0) - (heldOrbitalKeys.has('ArrowLeft') ? 1 : 0);
+    orbitalControls.pitchRate =
+      (heldOrbitalKeys.has('ArrowUp') ? 1 : 0) - (heldOrbitalKeys.has('ArrowDown') ? 1 : 0);
+    orbitalControls.boost = heldOrbitalKeys.has('ShiftLeft') || heldOrbitalKeys.has('ShiftRight');
+    orbitalControls.brake = heldOrbitalKeys.has('KeyX');
+    orbitalControls.matchRingSpin = heldOrbitalKeys.has('KeyM');
+  }
 
   function readPose(): { pos: RingPos; timeS: number } {
     const snap = app.readCurrentView?.();
@@ -313,6 +574,22 @@ export function attachSystemSpace(
     if (stopped || !activeSpec) return null;
     const { pos, timeS } = readPose();
     shadowPhaseRad = computeStarPosInto(activeSpec, pos, timeS, camStarPosM);
+    computeRingCenterAndAxisInto(activeSpec, timeS, ringCenterM, ringAxisDir);
+    if (hasOrbitalStarState && (mode === 'whole-ring-reveal' || mode === 'system-space')) {
+      camStarPosM[0] = orbitalPosM[0];
+      camStarPosM[1] = orbitalPosM[1];
+      camStarPosM[2] = orbitalPosM[2];
+    }
+    computeOrbitalBasisInto(
+      camStarPosM,
+      ringCenterM,
+      ringAxisDir,
+      orbitalLookYaw,
+      orbitalLookPitch,
+      camForward,
+      camRight,
+      camUp,
+    );
 
     try {
       nearestRimPortInto(activeSpec, pos, nearestOut);
@@ -322,13 +599,42 @@ export function attachSystemSpace(
     }
     const nearest = nearestOut.port;
     const nearestDistM = nearestOut.distM;
+    const targetPort = activePort ?? nearest ?? ports[0] ?? null;
+    if (targetPort) {
+      computeStarPosInto(activeSpec, targetPort.pos, timeS, portStarPosM);
+      computeStarVelInto(activeSpec, targetPort.pos, timeS, portStarVelMps);
+      lastDistToPortM = Math.hypot(
+        camStarPosM[0] - portStarPosM[0],
+        camStarPosM[1] - portStarPosM[1],
+        camStarPosM[2] - portStarPosM[2],
+      );
+      lastRelSpeedMps = hasOrbitalStarState
+        ? Math.hypot(
+            orbitalVelMps[0] - portStarVelMps[0],
+            orbitalVelMps[1] - portStarVelMps[1],
+            orbitalVelMps[2] - portStarVelMps[2],
+          )
+        : 0;
+      const tolMps = Math.max(50, Math.abs(activeSpec.spinMps) * 0.02);
+      lastSpinMatched = lastRelSpeedMps <= tolMps;
+    } else {
+      lastDistToPortM = Number.POSITIVE_INFINITY;
+      lastRelSpeedMps = 0;
+      lastSpinMatched = false;
+    }
 
     const starOrbitM = starOrbitDistanceForRing(activeSpec);
     const rimSpinKms =
       Number.isFinite(activeSpec.spinMps) && activeSpec.spinMps >= 0
         ? Math.round((activeSpec.spinMps / 1_000) * 10) / 10
         : 0;
-    const speedKms = mode === 'on-ring' ? 0 : rimSpinKms;
+    const liveOrbitalSpeedKms =
+      hasOrbitalStarState && mode === 'whole-ring-reveal'
+        ? Math.round(
+            (Math.hypot(orbitalVelMps[0], orbitalVelMps[1], orbitalVelMps[2]) / 1_000) * 10,
+          ) / 10
+        : rimSpinKms;
+    const speedKms = mode === 'on-ring' ? 0 : liveOrbitalSpeedKms;
     const starRangeAu = Math.round((starOrbitM / SYSTEM_SPACE_AU_M) * 100) / 100;
     const gateNearby =
       Boolean(nearest?.hasBuildersGate) &&
@@ -340,14 +646,19 @@ export function attachSystemSpace(
       if (p?.hasBuildersGate) gateAngles.push(p.sNorm * TWO_PI);
     }
 
+    const mirrorDeploy = resolveOptionBBandPairs(activeSpec) > 0 ? 1 : 0;
     const renderSnap: SystemSpaceRenderSnapshot = {
       active: mode !== 'on-ring',
       blendAlpha,
       camStarPosM: [camStarPosM[0], camStarPosM[1], camStarPosM[2]],
+      camForward: [camForward[0], camForward[1], camForward[2]],
+      camRight: [camRight[0], camRight[1], camRight[2]],
+      camUp: [camUp[0], camUp[1], camUp[2]],
       ringPos: pos,
       launchArcProgress,
       gateAnglesRad: gateAngles,
       shadowPhaseRad,
+      mirrorDeploy,
     };
     safeCall(() => opts.onRenderSnapshot?.(renderSnap));
     renderSender?.send(activeRingKey, renderSnap, isReducedMotion());
@@ -404,36 +715,144 @@ export function attachSystemSpace(
       launchArcProgress = smooth;
       blendAlpha = smooth;
       const sideSign = port.rimSide === 'north' ? 1 : -1;
-      const axialLift = sideSign * Math.max(12_000, activeSpec.widthM * 0.25) * smooth;
-      const radialOut = Math.max(25_000, activeSpec.radiusM * 0.12) * smooth;
+      const isClosedCylinder = activeSpec.ends === 'caps';
+      const axialLift = isClosedCylinder
+        ? sideSign * Math.max(2_500, activeSpec.widthM * 0.35) * smooth
+        : sideSign * Math.max(12_000, activeSpec.widthM * 0.25) * smooth;
+      const radialOut = isClosedCylinder
+        ? Math.max(2_500, activeSpec.radiusM * 1.8) * smooth
+        : Math.max(25_000, activeSpec.radiusM * 0.12) * smooth;
+      const launchPos: RingPos = {
+        ts0: port.pos.ts0,
+        s: port.pos.s,
+        u: port.pos.u + axialLift,
+        h: port.pos.h - radialOut,
+      };
       app.sim?.send({
         v: PROTOCOL_VERSION,
         type: 'teleport',
-        pos: {
-          ts0: port.pos.ts0,
-          s: port.pos.s,
-          u: port.pos.u + axialLift,
-          h: port.pos.h - radialOut,
-        },
+        pos: launchPos,
         look: [0, -0.35 * smooth],
       });
       if (t >= 1) {
+        const { timeS } = readPose();
+        computeStarPosInto(activeSpec, launchPos, timeS, orbitalPosM);
+        computeStarVelInto(activeSpec, port.pos, timeS, orbitalVelMps);
+        hasOrbitalStarState = true;
+        orbitalLookYaw = 0;
+        orbitalLookPitch = -0.18;
         mode = 'whole-ring-reveal';
         phaseElapsedS = 0;
-        statusMessage = `Spin departure stabilized (${Math.round(activeSpec.spinMps / 1_000)} km/s)`;
-        obs.event('web.system-space.reveal', { ring: activeSpec.name });
-        stopLoop();
+        statusMessage = `Spin departure stabilized (${Math.round(activeSpec.spinMps / 1_000)} km/s) · WASD/Space/Shift to fly`;
+        obs.event('web.system-space.reveal', { ring: activeSpec.name, portId: port.id });
       }
+    } else if (mode === 'whole-ring-reveal') {
+      currentSimTimeS += step;
+      syncKeyboardOrbitalControls();
+      computeRingCenterAndAxisInto(activeSpec, currentSimTimeS, ringCenterM, ringAxisDir);
+      const dx = orbitalPosM[0] - ringCenterM[0];
+      const dy = orbitalPosM[1] - ringCenterM[1];
+      const dz = orbitalPosM[2] - ringCenterM[2];
+      const dLen = Math.hypot(dx, dy, dz) || 1;
+      const rHatX = dx / dLen;
+      const rHatY = dy / dLen;
+      const rHatZ = dz / dLen;
+      const axX = ringAxisDir[0];
+      const axY = ringAxisDir[1];
+      const axZ = ringAxisDir[2];
+      let tHatX = axY * rHatZ - axZ * rHatY;
+      let tHatY = axZ * rHatX - axX * rHatZ;
+      let tHatZ = axX * rHatY - axY * rHatX;
+      const tLen = Math.hypot(tHatX, tHatY, tHatZ) || 1;
+      tHatX /= tLen;
+      tHatY /= tLen;
+      tHatZ /= tLen;
+
+      const safeSpinMps = Number.isFinite(activeSpec.spinMps) ? activeSpec.spinMps : 0;
+      const safeRadiusM =
+        Number.isFinite(activeSpec.radiusM) && activeSpec.radiusM > 0 ? activeSpec.radiusM : 1;
+      const accelMps2 =
+        Math.max(Math.abs(safeSpinMps) * 0.25, safeRadiusM * 0.04) *
+        (orbitalControls.boost ? 4 : 1);
+
+      if (
+        orbitalControls.forward !== 0 ||
+        orbitalControls.strafe !== 0 ||
+        orbitalControls.up !== 0
+      ) {
+        orbitalVelMps[0] +=
+          (orbitalControls.forward * tHatX +
+            orbitalControls.strafe * rHatX +
+            orbitalControls.up * axX) *
+          accelMps2 *
+          step;
+        orbitalVelMps[1] +=
+          (orbitalControls.forward * tHatY +
+            orbitalControls.strafe * rHatY +
+            orbitalControls.up * axY) *
+          accelMps2 *
+          step;
+        orbitalVelMps[2] +=
+          (orbitalControls.forward * tHatZ +
+            orbitalControls.strafe * rHatZ +
+            orbitalControls.up * axZ) *
+          accelMps2 *
+          step;
+      }
+
+      if (orbitalControls.brake) {
+        const damp = Math.exp(-3.5 * step);
+        orbitalVelMps[0] *= damp;
+        orbitalVelMps[1] *= damp;
+        orbitalVelMps[2] *= damp;
+      }
+
+      if (orbitalControls.matchRingSpin) {
+        computeStarVelInto(activeSpec, port.pos, currentSimTimeS, portStarVelMps);
+        const blend = 1 - Math.exp(-4.0 * step);
+        orbitalVelMps[0] += (portStarVelMps[0] - orbitalVelMps[0]) * blend;
+        orbitalVelMps[1] += (portStarVelMps[1] - orbitalVelMps[1]) * blend;
+        orbitalVelMps[2] += (portStarVelMps[2] - orbitalVelMps[2]) * blend;
+      }
+
+      orbitalPosM[0] += orbitalVelMps[0] * step;
+      orbitalPosM[1] += orbitalVelMps[1] * step;
+      orbitalPosM[2] += orbitalVelMps[2] * step;
+
+      if (orbitalControls.yawRate !== 0) {
+        orbitalLookYaw = floorMod(orbitalLookYaw + orbitalControls.yawRate * 1.1 * step, TWO_PI);
+      }
+      if (orbitalControls.pitchRate !== 0) {
+        orbitalLookPitch = Math.max(
+          -1.4,
+          Math.min(1.4, orbitalLookPitch + orbitalControls.pitchRate * 0.9 * step),
+        );
+      }
+      blendAlpha = 1;
+      launchArcProgress = 1;
     } else if (mode === 'system-space') {
       const t = Math.min(1, phaseElapsedS / SYSTEM_SPACE_RETURN_DURATION_S);
       const smooth = smootherstep01(t);
       launchArcProgress = 1 - smooth;
       blendAlpha = 1 - smooth;
+      if (hasOrbitalStarState) {
+        const { timeS } = readPose();
+        computeStarPosInto(activeSpec, port.dockPos, timeS, portStarPosM);
+        computeStarVelInto(activeSpec, port.dockPos, timeS, portStarVelMps);
+        orbitalPosM[0] = returnStartPosM[0] + (portStarPosM[0] - returnStartPosM[0]) * smooth;
+        orbitalPosM[1] = returnStartPosM[1] + (portStarPosM[1] - returnStartPosM[1]) * smooth;
+        orbitalPosM[2] = returnStartPosM[2] + (portStarPosM[2] - returnStartPosM[2]) * smooth;
+        orbitalVelMps[0] += (portStarVelMps[0] - orbitalVelMps[0]) * smooth;
+        orbitalVelMps[1] += (portStarVelMps[1] - orbitalVelMps[1]) * smooth;
+        orbitalVelMps[2] += (portStarVelMps[2] - orbitalVelMps[2]) * smooth;
+      }
       if (t >= 1) {
         mode = 'on-ring';
         phaseElapsedS = 0;
         blendAlpha = 0;
         launchArcProgress = 0;
+        hasOrbitalStarState = false;
+        clearOrbitalControls();
         app.sim?.send({
           v: PROTOCOL_VERSION,
           type: 'teleport',
@@ -471,7 +890,10 @@ export function attachSystemSpace(
     const initialNow = safeNowMs();
     lastFrameMs = Number.isFinite(initialNow) ? initialNow : 0;
     const tick = (): void => {
-      if (stopped || (mode !== 'rim-launch' && mode !== 'system-space')) {
+      if (
+        stopped ||
+        (mode !== 'rim-launch' && mode !== 'whole-ring-reveal' && mode !== 'system-space')
+      ) {
         rafId = 0;
         return;
       }
@@ -484,7 +906,7 @@ export function attachSystemSpace(
         lastFrameMs = now;
       }
       stepFlight(dt);
-      if (mode === 'rim-launch' || mode === 'system-space') {
+      if (mode === 'rim-launch' || mode === 'whole-ring-reveal' || mode === 'system-space') {
         rafId = requestAnimationFrame(tick);
       } else {
         rafId = 0;
@@ -493,14 +915,48 @@ export function attachSystemSpace(
     rafId = requestAnimationFrame(tick);
   }
 
-  function launchFromRimPort(): boolean {
+  function findPortById(portId: string | undefined): RimLaunchPort | null {
+    if (!portId) return null;
+    for (let i = 0; i < ports.length; i++) {
+      const p = ports[i];
+      if (p && p.id === portId) return p;
+    }
+    return null;
+  }
+
+  function selectPort(portId: string): boolean {
     if (stopped || !activeSpec) return false;
-    activePort = ports[0] ?? null;
+    const found = findPortById(portId);
+    if (!found) return false;
+    activePort = found;
+    statusMessage = `Targeted ${found.name}`;
+    emitUi();
+    return true;
+  }
+
+  function launchFromRimPort(portId?: string): boolean {
+    if (stopped || !activeSpec) return false;
+    const explicit = findPortById(portId);
+    let chosen: RimLaunchPort | null = explicit;
+    if (!chosen) {
+      const { pos } = readPose();
+      try {
+        nearestRimPortInto(activeSpec, pos, nearestOut);
+      } catch {
+        nearestOut.port = null;
+      }
+      chosen = nearestOut.port ?? ports[0] ?? null;
+    }
+    activePort = chosen;
     if (!activePort) return false;
     if (mode === 'on-ring' && preLaunchMode === null) {
       const curMode = app.readCurrentView?.()?.mode;
       preLaunchMode = curMode === 'fly' ? 'fly' : 'walk';
     }
+    clearOrbitalControls();
+    hasOrbitalStarState = false;
+    orbitalLookYaw = 0;
+    orbitalLookPitch = 0;
     mode = 'rim-launch';
     phaseElapsedS = 0;
     launchArcProgress = 0;
@@ -520,10 +976,17 @@ export function attachSystemSpace(
     return true;
   }
 
-  function returnToRimPort(): boolean {
+  function returnToRimPort(portId?: string): boolean {
     if (stopped || !activeSpec || mode === 'on-ring') return false;
-    activePort = activePort ?? ports[0] ?? null;
-    if (!activePort) return false;
+    const chosen = findPortById(portId) ?? activePort ?? ports[0] ?? null;
+    if (!chosen) return false;
+    activePort = chosen;
+    clearOrbitalControls();
+    if (hasOrbitalStarState) {
+      returnStartPosM[0] = orbitalPosM[0];
+      returnStartPosM[1] = orbitalPosM[1];
+      returnStartPosM[2] = orbitalPosM[2];
+    }
     mode = 'system-space';
     phaseElapsedS = 0;
     statusMessage = `Matching rim velocity for return to ${activePort.name}`;
@@ -532,6 +995,57 @@ export function attachSystemSpace(
     startLoop();
     emitUi();
     return true;
+  }
+
+  function setOrbitalControls(patch: Partial<SystemSpaceOrbitalInput>): void {
+    if (stopped) return;
+    if (patch.forward !== undefined && Number.isFinite(patch.forward)) {
+      orbitalControls.forward = Math.max(-1, Math.min(1, patch.forward));
+    }
+    if (patch.strafe !== undefined && Number.isFinite(patch.strafe)) {
+      orbitalControls.strafe = Math.max(-1, Math.min(1, patch.strafe));
+    }
+    if (patch.up !== undefined && Number.isFinite(patch.up)) {
+      orbitalControls.up = Math.max(-1, Math.min(1, patch.up));
+    }
+    if (patch.yawRate !== undefined && Number.isFinite(patch.yawRate)) {
+      orbitalControls.yawRate = Math.max(-1, Math.min(1, patch.yawRate));
+    }
+    if (patch.pitchRate !== undefined && Number.isFinite(patch.pitchRate)) {
+      orbitalControls.pitchRate = Math.max(-1, Math.min(1, patch.pitchRate));
+    }
+    if (patch.boost !== undefined) orbitalControls.boost = Boolean(patch.boost);
+    if (patch.brake !== undefined) orbitalControls.brake = Boolean(patch.brake);
+    if (patch.matchRingSpin !== undefined) {
+      orbitalControls.matchRingSpin = Boolean(patch.matchRingSpin);
+    }
+  }
+
+  function getOrbitalTelemetry(): SystemSpaceOrbitalTelemetry {
+    const port = activePort ?? ports[0] ?? null;
+    const speedKms =
+      hasOrbitalStarState && mode === 'whole-ring-reveal'
+        ? Math.round(
+            (Math.hypot(orbitalVelMps[0], orbitalVelMps[1], orbitalVelMps[2]) / 1_000) * 10,
+          ) / 10
+        : mode === 'on-ring'
+          ? 0
+          : Math.round(((activeSpec?.spinMps ?? 0) / 1_000) * 10) / 10;
+    return {
+      active: mode !== 'on-ring',
+      portId: port?.id ?? null,
+      portName: port?.name ?? null,
+      distanceToPortM: lastDistToPortM,
+      relativeSpeedMps: lastRelSpeedMps,
+      spinMatched: lastSpinMatched,
+      speedKms,
+      mirrorDeploy: resolveOptionBBandPairs(activeSpec) > 0 ? 1 : 0,
+      shipStarPosM: [camStarPosM[0], camStarPosM[1], camStarPosM[2]],
+      shipStarVelMps: [orbitalVelMps[0], orbitalVelMps[1], orbitalVelMps[2]],
+      camForward: [camForward[0], camForward[1], camForward[2]],
+      camRight: [camRight[0], camRight[1], camRight[2]],
+      camUp: [camUp[0], camUp[1], camUp[2]],
+    };
   }
 
   function jumpToSystem(systemId: string, method: 'gate' | 'jump-drive' = 'gate'): boolean {
@@ -563,7 +1077,7 @@ export function attachSystemSpace(
       const nextUpdate: AppRingUpdate = {
         spec: generated.spec,
         address: nextAddress,
-        spawn: { ts0: 0, s: 10, u: 0, h: 10 },
+        spawn: computeSafeInterRingSpawn(generated.spec),
         look: [0, 0],
         timeS: 0,
         mode: 'walk',
@@ -574,6 +1088,8 @@ export function attachSystemSpace(
       app.updateRing(nextUpdate);
     } else {
       stopLoop();
+      clearOrbitalControls();
+      hasOrbitalStarState = false;
       const prevRingKey = activeRingKey;
       if (prevRingKey) renderSender?.clear(prevRingKey);
       if (mode !== 'on-ring') restorePreLaunchMode();
@@ -593,24 +1109,65 @@ export function attachSystemSpace(
     return true;
   }
 
+  const ORBITAL_FLIGHT_KEYS = new Set([
+    'KeyW',
+    'KeyS',
+    'KeyA',
+    'KeyD',
+    'Space',
+    'KeyC',
+    'KeyX',
+    'KeyM',
+    'ShiftLeft',
+    'ShiftRight',
+    'ArrowLeft',
+    'ArrowRight',
+    'ArrowUp',
+    'ArrowDown',
+  ]);
+
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (stopped || !doc || e.code !== SYSTEM_SPACE_TOGGLE_KEY) return;
-    if (shouldIgnoreSystemSpaceHotkey(e, doc)) return;
-    e.preventDefault();
-    const domDialog = doc.querySelector?.('dialog.aw-uchart-dialog') as
-      | { open?: boolean; hasAttribute?: (name: string) => boolean }
-      | null
-      | undefined;
-    if (domDialog) {
-      const isOpen =
-        typeof domDialog.open === 'boolean'
-          ? domDialog.open
-          : Boolean(domDialog.hasAttribute?.('open'));
-      dialogOpen = !isOpen;
-    } else {
-      dialogOpen = !dialogOpen;
+    if (stopped || !doc) return;
+    if (e.code === SYSTEM_SPACE_TOGGLE_KEY) {
+      if (shouldIgnoreSystemSpaceHotkey(e, doc)) return;
+      e.preventDefault();
+      const domDialog = doc.querySelector?.('dialog.aw-uchart-dialog') as
+        | { open?: boolean; hasAttribute?: (name: string) => boolean }
+        | null
+        | undefined;
+      if (domDialog) {
+        const isOpen =
+          typeof domDialog.open === 'boolean'
+            ? domDialog.open
+            : Boolean(domDialog.hasAttribute?.('open'));
+        dialogOpen = !isOpen;
+      } else {
+        dialogOpen = !dialogOpen;
+      }
+      emitUi(dialogOpen);
+      return;
     }
-    emitUi(dialogOpen);
+    if (mode !== 'whole-ring-reveal' || !ORBITAL_FLIGHT_KEYS.has(e.code)) return;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return;
+    if (hasOpenModalDialog(doc)) return;
+    heldOrbitalKeys.add(e.code);
+    syncKeyboardOrbitalControls();
+  };
+
+  const onKeyUp = (e: KeyboardEvent): void => {
+    if (stopped || !heldOrbitalKeys.has(e.code)) return;
+    heldOrbitalKeys.delete(e.code);
+    if (heldOrbitalKeys.size === 0) {
+      clearOrbitalControls();
+    } else {
+      syncKeyboardOrbitalControls();
+    }
+  };
+
+  const onBlur = (): void => {
+    if (stopped) return;
+    clearOrbitalControls();
   };
 
   const onReady = (): void => {
@@ -647,6 +1204,8 @@ export function attachSystemSpace(
     phaseElapsedS = 0;
     blendAlpha = 0;
     launchArcProgress = 0;
+    hasOrbitalStarState = false;
+    clearOrbitalControls();
     activePort = null;
     if (wasInFlight && next.mode === undefined) {
       restorePreLaunchMode();
@@ -671,6 +1230,8 @@ export function attachSystemSpace(
   });
 
   win?.addEventListener('keydown', onKeyDown);
+  win?.addEventListener('keyup', onKeyUp);
+  win?.addEventListener('blur', onBlur);
   doc?.addEventListener(UNIVERSE_CHART_READY_EVENT, onReady);
   doc?.addEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction);
 
@@ -684,7 +1245,7 @@ export function attachSystemSpace(
     pollMs > 0
       ? setInterval(() => {
           if (stopped) return;
-          if (mode === 'rim-launch' || mode === 'system-space') {
+          if (mode === 'rim-launch' || mode === 'whole-ring-reveal' || mode === 'system-space') {
             if (!rafId) stepFlight(SYSTEM_SPACE_STEP_S);
           } else {
             emitUi();
@@ -708,6 +1269,9 @@ export function attachSystemSpace(
     },
     launchFromRimPort,
     returnToRimPort,
+    selectPort,
+    setOrbitalControls,
+    getOrbitalTelemetry,
     jumpToSystem,
     sampleNow: () => emitUi(),
     stepFlight,
@@ -715,9 +1279,13 @@ export function attachSystemSpace(
       if (stopped) return;
       stopped = true;
       safeCall(stopLoop);
+      clearOrbitalControls();
+      hasOrbitalStarState = false;
       if (pollTimer !== null) safeCall(() => clearInterval(pollTimer));
       safeCall(offRingChange);
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
+      safeCall(() => win?.removeEventListener('keyup', onKeyUp));
+      safeCall(() => win?.removeEventListener('blur', onBlur));
       safeCall(() => doc?.removeEventListener(UNIVERSE_CHART_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction));
       if (mode !== 'on-ring') {

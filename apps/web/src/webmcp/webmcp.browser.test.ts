@@ -3,6 +3,7 @@
 // live 9-tool registration, O'Neill Option B observe_surroundings + plan_route, and stop() cleanup.
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachWebMcp } from './boot.ts';
 import { WEBMCP_WEATHER_EVENT } from './telemetry.ts';
@@ -11,10 +12,12 @@ import type {
   WebMcpCompareGeneratorsResponse,
   WebMcpEnvironmentTelemetryResponse,
   WebMcpExpeditionBriefResponse,
+  WebMcpLandmarkVistaResponse,
   WebMcpObserveSurroundingsResponse,
   WebMcpPlanRouteResponse,
   WebMcpPreviewWorldGeneratorResponse,
   WebMcpScenicCircuitResponse,
+  WebMcpTerrainProfileResponse,
   WebMcpToolDefinition,
   WebMcpWorldGeneratorsResponse,
 } from './types.ts';
@@ -55,7 +58,8 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 }
 
 describe('webmcp v2 (Chromium)', () => {
-  it('mounts WCAG AA pill, registers 9 tools, and runs v2 habitat + catalog + route tools cleanly', async () => {
+  it('mounts WCAG AA pill, registers 18 tools, and runs v2–v7 habitat + catalog + route + vista + terrain-profile tools cleanly at 1440x900', async () => {
+    await page.viewport(1440, 900);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const registered: WebMcpToolDefinition[] = [];
     const unregistered: string[] = [];
@@ -88,8 +92,8 @@ describe('webmcp v2 (Chromium)', () => {
     const ctrl = attachWebMcp(app, { modelContext, now: () => clockMs });
 
     try {
-      expect(ctrl.tools.length).toBe(16);
-      expect(registered.length).toBe(16);
+      expect(ctrl.tools.length).toBe(18);
+      expect(registered.length).toBe(18);
 
       const pill = document.querySelector('.aw-webmcp-pill') as HTMLElement | null;
       expect(pill).not.toBeNull();
@@ -195,11 +199,32 @@ describe('webmcp v2 (Chromium)', () => {
       expect(circuit.waypoints).toHaveLength(4);
       expect(circuit.optionBSafe).toBe(true);
       expect(circuit.waypoints.every((w) => w.stripKind === 'land')).toBe(true);
+
+      clockMs += 600;
+      const vistaRes = await ctrl.invoke('arcward_find_landmark_vista', {
+        feature: 'option-b-seam',
+        count: 3,
+      });
+      expect(vistaRes.isError).toBeUndefined();
+      const vista = vistaRes.structuredContent as WebMcpLandmarkVistaResponse;
+      expect(vista.vistas).toHaveLength(3);
+      expect(vista.optionBSafe).toBe(true);
+      expect(vista.registeredGeneratorsCount).toBeGreaterThanOrEqual(20);
+      expect(vista.vistas.every((v) => v.stripKind === 'land')).toBe(true);
+
+      clockMs += 600;
+      const profRes = await ctrl.invoke('arcward_get_terrain_profile');
+      expect(profRes.isError).toBeUndefined();
+      const prof = profRes.structuredContent as WebMcpTerrainProfileResponse;
+      expect(prof.habitatClass).toBe('Island Three');
+      expect(prof.crossSection).toHaveLength(12);
+      expect(prof.optionBStrips.landStrips).toBe(3);
+      expect(prof.recommendedRenderFlags).toContain('oneill-mirror-glint');
     } finally {
       ctrl.stop();
     }
 
-    expect(unregistered.length).toBe(16);
+    expect(unregistered.length).toBe(18);
     expect(document.querySelector('.aw-webmcp-pill')).toBeNull();
   });
 });

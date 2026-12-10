@@ -33,6 +33,45 @@ const WATERFALL_AUDIBLE_RANGE_M = 180;
 const WATERFALL_FEATURE_RADIUS_M = 220;
 const CANOPY_MAX_AGL_M = 85;
 const SHELTER_MAX_AGL_M = 55;
+const DEFAULT_ONEILL_BANDED_PAIRS = 3;
+
+/**
+ * Resolves the active alternating land/window pair count for an O'Neill Option B cylinder
+ * (matching `@arcward/worldgen` `resolveCylinderBandPairs` bit-for-bit without importing worldgen):
+ * - Open rings (`ends !== 'caps'`): `0`.
+ * - Even `bands >= 2` (e.g. `bands: 6` = 3L+3W): `bands / 2` pairs (`3`).
+ * - Odd `bands >= 3` (legacy pair count, e.g. `bands: 3`): `bands` pairs (`3`), clamped to `1..12`.
+ * - `generator === 'oneill-banded-v1'` with omitted/`<= 1` bands: defaults to `3` pairs.
+ */
+export function resolveOneillOptionBWindowPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  const isBandedGen = spec.generator === 'oneill-banded-v1';
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const n = Math.floor(raw);
+    if (n <= 1) return isBandedGen ? DEFAULT_ONEILL_BANDED_PAIRS : 0;
+    const pairs = n % 2 === 0 ? n / 2 : n;
+    return Math.min(12, Math.max(1, pairs));
+  }
+  return isBandedGen ? DEFAULT_ONEILL_BANDED_PAIRS : 0;
+}
+
+/**
+ * True when normalized circumferential coordinate `sNorm` in `[0, 1)` lies on a transparent
+ * structural glass strip (`phase >= 0.5`) of an O'Neill Option B cylinder.
+ */
+export function isOneillOptionBWindowStrip(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+  sNorm: number,
+): boolean {
+  const pairs = resolveOneillOptionBWindowPairs(spec);
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const wrapped = ((sNorm % 1) + 1) % 1;
+  const phase = (((wrapped * pairs) % 1) + 1) % 1;
+  return phase >= 0.5;
+}
 
 function clamp01(x: number): number {
   if (!(x > 0)) return 0;
@@ -166,7 +205,7 @@ const DRY_WATER: Readonly<WaterSample> = {
   flowU: 0,
 };
 
-function safeSNorm(ts0: number, s: number, circM: number): number {
+export function safeSNorm(ts0: number, s: number, circM: number): number {
   if (!Number.isFinite(circM) || circM <= 0) return 0;
   const raw = ts0 * TILE_BASE_M + s;
   if (Number.isFinite(raw)) {
@@ -422,6 +461,7 @@ export function probeWorldAcoustics(
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
   const sNorm = safeSNorm(ts0, s, circM);
   const uNorm = Math.max(-1, Math.min(1, u / halfW));
+  const onOptionBWindow = isOneillOptionBWindowStrip(spec, sNorm);
 
   let tempC = 14;
   try {
@@ -435,7 +475,8 @@ export function probeWorldAcoustics(
   }
 
   const canopyFade = clamp01(1 - Math.max(0, agl - 6) / CANOPY_MAX_AGL_M);
-  if (canopyFade > 0 && submerged < 0.5 && !centerWet) {
+  // Transparent O'Neill Option B structural glass strips carry no vegetation or insect/bird chorus.
+  if (!onOptionBWindow && canopyFade > 0 && submerged < 0.5 && !centerWet) {
     let cover = 0;
     try {
       const c = queries.plantCover(ts0, s, u);
@@ -449,13 +490,16 @@ export function probeWorldAcoustics(
   }
 
   // Surface footstep material: shallow wading water overrides ground when feet are near a wet
-  // bed (pos.h is eye height ~1.65-1.75 m above groundH), otherwise query materialAt strictly
-  // while near ground (AGL <= 4 m) to keep high-altitude flight probes zero-overhead (#1172).
+  // bed (pos.h is eye height ~1.65-1.75 m above groundH); O'Neill Option B glass strips resolve
+  // to resonant structural `'foundation'` footsteps; otherwise query materialAt strictly while
+  // near ground (AGL <= 4 m) to keep high-altitude flight probes zero-overhead (#1172).
   let surfaceMaterial: FootstepMaterial = 'grass';
   const hasStandingWater =
     centerWet && (centerWater.surfaceM > groundH + 0.02 || centerWater.depthM > 0.02);
   if (hasStandingWater && agl <= 2.6 && h <= centerWater.surfaceM + 2.6) {
     surfaceMaterial = 'water';
+  } else if (onOptionBWindow && agl <= 4) {
+    surfaceMaterial = 'foundation';
   } else if (agl <= 4 && queries.materialAt) {
     try {
       const mat = queries.materialAt(ts0, s, u);

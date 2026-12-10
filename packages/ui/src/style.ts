@@ -327,8 +327,10 @@ export const UI_CSS = `
 :where(.aw-ui:has(.aw-p-compass:not([hidden]):not(:empty))) .aw-lock-hint { top: 64px; }
 .aw-lock-hint[hidden] { display: none; }
 .aw-ui {
+  --aw-rh-tool-dock: 0px;
   --aw-rh-craft: 0px;
   --aw-rh-atlas: 0px;
+  --aw-rh-iv2: 0px;
   --aw-rh-privacy: 0px;
   --aw-rh-presence: 0px;
   --aw-lh-ring: 0px;
@@ -337,9 +339,11 @@ export const UI_CSS = `
   --aw-lh-controls: 0px;
   --aw-lh-presence: 0px;
 }
+.aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 48px; }
 .aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
 .aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) { --aw-rh-craft: 290px; }
 .aw-ui:has(.aw-p-atlas:not([hidden])) { --aw-rh-atlas: 60px; }
+.aw-ui:has(.aw-iv2-pill:not([hidden])) { --aw-rh-iv2: 54px; }
 .aw-ui:has(.aw-privacy-card:not([hidden])) { --aw-rh-privacy: 228px; }
 .aw-ui:has(.aw-p-presence:not([hidden])) { --aw-rh-presence: 52px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden])) { --aw-lh-ring: 58px; }
@@ -369,8 +373,8 @@ export const UI_CSS = `
   max-height: max(
     72px,
     calc(
-      100dvh - 116px - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-privacy) -
-        var(--aw-rh-presence)
+      100dvh - 116px - var(--aw-rh-tool-dock) - var(--aw-rh-craft) - var(--aw-rh-atlas) -
+        var(--aw-rh-iv2) - var(--aw-rh-privacy) - var(--aw-rh-presence)
     )
   );
   overflow-y: auto;

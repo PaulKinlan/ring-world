@@ -22,6 +22,7 @@ import {
   setRing,
   stepFauna,
   teleport,
+  triggerFaunaCall,
   triggerFaunaScatter,
   type World,
 } from '@arcward/sim';
@@ -29,6 +30,28 @@ import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import {
+  computeCallEffectiveRadius,
+  createMutableSeasonalMigrationState,
+  ECOLOGY_MIGRATION_EVENT,
+  evaluateSpatialCallResponse,
+  FAUNA_CALL_COOLDOWN_MS,
+  FAUNA_CALL_DEFAULT_RADIUS_M,
+  FAUNA_CALL_EVENT,
+  FAUNA_CALL_FEEDBACK_WINDOW_S,
+  FAUNA_CALL_REQUEST_EVENT,
+  type FaunaCallKind,
+  type FaunaCallRequestDetail,
+  type FaunaCallResponseSummary,
+  type FaunaCallResult,
+  type FaunaSeasonalMigrationState,
+  formatFaunaCallMessage,
+  ingestEcologySnapshotInto,
+  isPosOnOptionBGlass,
+  normalizeFaunaCallKind,
+  resetSeasonalMigrationState,
+  snapshotSeasonalMigrationState,
+} from './calls.ts';
 import {
   createFaunaGuideBridge,
   type FaunaGuideBridge,
@@ -61,12 +84,20 @@ export interface FaunaStatusSnapshot {
   readonly submerged: boolean;
   readonly unlockedAudio: boolean;
   readonly audioFrame: FaunaAudioFrame;
+  readonly seasonalMigration?: FaunaSeasonalMigrationState;
+  readonly lastCall?: FaunaCallResponseSummary | null;
 }
 
 export interface FaunaController {
   readonly snapshot: FaunaStatusSnapshot | null;
   readonly quietObserve: boolean;
+  readonly seasonalMigration: FaunaSeasonalMigrationState;
   stepNow(): FaunaStatusSnapshot | null;
+  triggerCall(
+    kind: FaunaCallKind,
+    radiusM?: number,
+    callOpts?: { readonly force?: boolean },
+  ): FaunaCallResult;
   triggerScatter(radiusM?: number): number;
   unlockAudio(): void;
   stop(): void;
@@ -80,6 +111,13 @@ export interface AttachFaunaOptions {
   readonly nowMs?: () => number;
   readonly guideStorage?: FaunaGuideStorageLike | null;
   readonly discoverRadiusM?: number;
+  readonly callCooldownMs?: number;
+  readonly dispatchSimCall?: (
+    world: World,
+    pos: RingPos,
+    kind: FaunaCallKind,
+    radiusM: number,
+  ) => number;
   readonly createAudioController?: (opts: {
     readonly onCue?: (cue: FaunaCueEvent) => void;
     readonly seed?: bigint | number;
@@ -201,9 +239,22 @@ export function attachFaunaExperience(
   let cachedRenderSpecs: readonly FaunaSpeciesRenderSpec[] = [];
   let lastSnapshot: FaunaStatusSnapshot | null = null;
   let lastValidPos: RingPos | null = null;
+  let lastLookYaw = 0;
   let lastState: ReturnType<typeof getFaunaState> = null;
   let quietObserve = false;
   let guide: FaunaGuideBridge | null = null;
+  let lastCallTsMs = Number.NEGATIVE_INFINITY;
+  let activeCallSummary: FaunaCallResponseSummary | null = null;
+  const callCooldownMs =
+    typeof opts.callCooldownMs === 'number' &&
+    Number.isFinite(opts.callCooldownMs) &&
+    opts.callCooldownMs >= 0
+      ? opts.callCooldownMs
+      : FAUNA_CALL_COOLDOWN_MS;
+  const migrationState = createMutableSeasonalMigrationState();
+
+  const simCallFn: (world: World, pos: RingPos, kind: FaunaCallKind, radiusM: number) => number =
+    opts.dispatchSimCall ?? triggerFaunaCall;
 
   const packer = createFaunaBatchPacker(FAUNA_MAX_CREATURES);
   const sender: FaunaRenderSender | null = opts.renderPort
@@ -300,6 +351,9 @@ export function attachFaunaExperience(
     lastCatalog = null;
     cachedRenderSpecs = [];
     lastState = null;
+    activeCallSummary = null;
+    lastCallTsMs = Number.NEGATIVE_INFINITY;
+    resetSeasonalMigrationState(migrationState);
     guide?.resetForRing();
     obs.event('web.fauna.ring', { ring: spec.name });
   };
@@ -344,6 +398,151 @@ export function attachFaunaExperience(
     initRing(next.spec);
   });
 
+  const handleEcologyEvent = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent).detail;
+    if (ingestEcologySnapshotInto(migrationState, detail, currentRingKey)) {
+      guide?.setSeasonalContext(migrationState.corridorLabel);
+    }
+  };
+
+  const triggerCall = (
+    kind: FaunaCallKind,
+    radiusM = FAUNA_CALL_DEFAULT_RADIUS_M,
+    callOpts?: { readonly force?: boolean },
+  ): FaunaCallResult => {
+    const now = safeNowMs();
+    const validKind = normalizeFaunaCallKind(kind) ?? 'beckon';
+    const emptyResult = (
+      message: string,
+      cooledDown = false,
+      onGlass = false,
+    ): FaunaCallResult => ({
+      kind: validKind,
+      affectedCount: 0,
+      effectiveRadiusM: 0,
+      nearestDistM: null,
+      direction: 'nearby',
+      onOptionBGlass: onGlass,
+      cooledDown,
+      message,
+      tsMs: now,
+    });
+
+    if (stopped) return emptyResult('Fauna experience is inactive.');
+    const spec = app.spec;
+    const pos = app.readCurrentView?.()?.pos ?? app.readLiveView?.()?.pos ?? lastValidPos;
+    if (!spec || !isFinitePos(pos)) {
+      return emptyResult('Waiting for active ring position.');
+    }
+
+    const effectiveRadiusM = computeCallEffectiveRadius(validKind, radiusM, quietObserve);
+    if (effectiveRadiusM <= 0) {
+      return emptyResult('Call radius must be positive.');
+    }
+
+    const force = callOpts?.force === true;
+    if (!force && now - lastCallTsMs < callCooldownMs) {
+      return emptyResult('Call resting briefly — wait a moment before calling again.', true);
+    }
+
+    lastCallTsMs = now;
+    const onOptionBGlass = isPosOnOptionBGlass(spec, pos);
+    const spatial = evaluateSpatialCallResponse(
+      spec,
+      pos,
+      lastLookYaw,
+      lastState,
+      effectiveRadiusM,
+    );
+
+    let simAffected = 0;
+    try {
+      const res = simCallFn(simWorld, pos, validKind, effectiveRadiusM);
+      if (typeof res === 'number' && Number.isFinite(res) && res > 0) {
+        simAffected = Math.floor(res);
+      }
+    } catch {
+      // Isolate optional sim call errors cleanly.
+    }
+
+    const affectedCount = Math.max(simAffected, spatial.affectedCount);
+
+    lastState = getFaunaState(simWorld);
+    const message = formatFaunaCallMessage(
+      validKind,
+      affectedCount,
+      spatial.nearestDistM,
+      spatial.direction,
+      onOptionBGlass,
+    );
+
+    const callIntensity = validKind === 'scatter' ? 0.9 : validKind === 'beckon' ? 0.72 : 0.52;
+    safeCall(() => {
+      audio.triggerCall(spatial.dominantAudioKind, spatial.pan, callIntensity);
+    });
+
+    if (doc && typeof CustomEvent === 'function') {
+      safeCall(() => {
+        doc.dispatchEvent(
+          new CustomEvent(AUDIO_CAPTIONS_CUE_EVENT, {
+            detail: {
+              kind: `fauna-call-${validKind}`,
+              label: message,
+              direction: spatial.pan < -0.2 ? 'left' : spatial.pan > 0.2 ? 'right' : 'center',
+              pan: spatial.pan,
+              intensity: callIntensity,
+              tsMs: now,
+            },
+          }),
+        );
+      });
+    }
+
+    activeCallSummary = {
+      kind: validKind,
+      remainingS: FAUNA_CALL_FEEDBACK_WINDOW_S,
+      affectedCount,
+      message,
+    };
+    guide?.setExternalStatus(message);
+
+    const result: FaunaCallResult = {
+      kind: validKind,
+      affectedCount,
+      effectiveRadiusM,
+      nearestDistM: spatial.nearestDistM,
+      direction: spatial.direction,
+      onOptionBGlass,
+      cooledDown: false,
+      message,
+      tsMs: now,
+    };
+
+    if (win && typeof CustomEvent === 'function') {
+      safeCall(() => {
+        win.dispatchEvent(new CustomEvent<FaunaCallResult>(FAUNA_CALL_EVENT, { detail: result }));
+      });
+    }
+    obs.event('web.fauna.call', { kind: validKind, affected: affectedCount });
+    return result;
+  };
+
+  let lastHandledCallEvent: Event | null = null;
+  const handleCallRequestEvent = (ev: Event): void => {
+    if (stopped || ev === lastHandledCallEvent) return;
+    lastHandledCallEvent = ev;
+    const detail = (ev as CustomEvent<FaunaCallRequestDetail>).detail;
+    if (!detail || typeof detail !== 'object') return;
+    const validKind = normalizeFaunaCallKind(detail.kind);
+    if (!validKind) return;
+    triggerCall(validKind, detail.radiusM, { force: detail.force });
+  };
+
+  win?.addEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent);
+  win?.addEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent);
+  doc?.addEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent);
+
   const stepNow = (): FaunaStatusSnapshot | null => {
     if (stopped) return null;
     const spec = app.spec;
@@ -368,6 +567,7 @@ export function attachFaunaExperience(
       : Number.isFinite(liveView?.look?.[0])
         ? (liveView?.look?.[0] as number)
         : 0;
+    lastLookYaw = lookYaw;
     const lookPitch = Number.isFinite(currentView?.look?.[1])
       ? (currentView?.look?.[1] as number)
       : Number.isFinite(liveView?.look?.[1])
@@ -429,9 +629,15 @@ export function attachFaunaExperience(
     }
 
     const herdTotal = grazerCount + burrowerCount;
-    audioInput.ecologyHealth = 0.72;
-    audioInput.birdScore = clamp01(daylight * 0.8 + (gliderCount > 0 ? 0.25 : 0));
-    audioInput.insectScore = clamp01((1 - daylight * 0.4) * 0.65);
+    const ecoActive = migrationState.active && migrationState.ringKey === rk;
+    const ecoHealth = ecoActive ? migrationState.ecologyHealth : 0.72;
+    const growthBoost = ecoActive ? Math.max(0.65, Math.min(1.35, migrationState.growthScale)) : 1;
+    const wetBoost = ecoActive ? Math.max(0.7, Math.min(1.3, migrationState.wetnessScale)) : 1;
+    audioInput.ecologyHealth = ecoHealth;
+    audioInput.birdScore = clamp01(
+      (daylight * 0.8 + (gliderCount > 0 ? 0.25 : 0)) * (0.85 + 0.15 * growthBoost),
+    );
+    audioInput.insectScore = clamp01((1 - daylight * 0.4) * 0.65 * (0.85 + 0.15 * wetBoost));
     audioInput.gliderCount = gliderCount;
     audioInput.grazerCount = grazerCount;
     audioInput.burrowerCount = burrowerCount;
@@ -448,8 +654,21 @@ export function attachFaunaExperience(
 
     const audioFrame = audio.updateWorldState(audioInput as FaunaWorldAudioInput, safeNowMs());
 
+    if (activeCallSummary !== null) {
+      const nextRemaining = activeCallSummary.remainingS - dtS;
+      activeCallSummary =
+        nextRemaining > 0
+          ? {
+              kind: activeCallSummary.kind,
+              remainingS: nextRemaining,
+              affectedCount: activeCallSummary.affectedCount,
+              message: activeCallSummary.message,
+            }
+          : null;
+    }
+
     if (sender) {
-      const batch = packer.pack(rk, state.creatureCount, creatures, cachedRenderSpecs);
+      const batch = packer.pack(rk, state.creatureCount, creatures, cachedRenderSpecs, spec);
       sender.send(batch);
     }
 
@@ -465,6 +684,8 @@ export function attachFaunaExperience(
       submerged,
       unlockedAudio: audio.unlocked,
       audioFrame,
+      seasonalMigration: snapshotSeasonalMigrationState(migrationState),
+      lastCall: activeCallSummary,
     };
     lastSnapshot = snapshot;
     guide?.sync();
@@ -491,7 +712,11 @@ export function attachFaunaExperience(
     get quietObserve() {
       return quietObserve;
     },
+    get seasonalMigration() {
+      return snapshotSeasonalMigrationState(migrationState);
+    },
     stepNow,
+    triggerCall,
     triggerScatter(radiusM = 80): number {
       if (stopped) return 0;
       const safeRadius = typeof radiusM === 'number' && Number.isFinite(radiusM) ? radiusM : 80;
@@ -520,11 +745,17 @@ export function attachFaunaExperience(
       }
       safeCall(() => a11ySub.stop());
       safeCall(removeUnlockListeners);
+      safeCall(() => win?.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent));
+      safeCall(() => win?.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent));
+      safeCall(() => doc?.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent));
+      lastHandledCallEvent = null;
       safeCall(unsubRing);
       safeCall(() => guide?.stop());
       guide = null;
       lastState = null;
       lastValidPos = null;
+      activeCallSummary = null;
+      resetSeasonalMigrationState(migrationState);
       safeCall(() => sender?.clear());
       safeCall(() => sender?.close());
       safeCall(() => audio.dispose());

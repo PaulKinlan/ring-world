@@ -619,7 +619,10 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     expect(css).toContain('top: 152px;');
     expect(css).not.toContain('!important');
 
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
     ctrl.stop();
+    expect(ctrl.open).toBe(false);
     expect(styles).toHaveLength(0);
   });
 });
