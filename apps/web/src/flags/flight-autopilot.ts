@@ -1,7 +1,6 @@
-// ?flags=flight-autopilot — Live Terrain-Following Cruise & O'Neill Corridor Autopilot (#331, #2219).
-// Cold-boot-diet safe: zero static value imports from heavy packages; lazy-loads on opt-in only.
+// ?flags=flight-autopilot — Live Terrain-Following Cruise & O'Neill Corridor Autopilot (#331, #2219, #4765).
+// Explicit `?flags=flight-autopilot` loads eagerly; bare `/` mounts lightweight stub until opened.
 import { obs } from '@arcward/obs';
-import type { FlightAutopilotController } from '../flight-autopilot/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Canonical query flag enabling Live Terrain-Following Cruise & O'Neill Corridor Autopilot (`?flags=flight-autopilot`). */
@@ -15,21 +14,36 @@ const flag: FeatureFlag = {
     'Live Terrain-Following Cruise, Orbit Loiter & O’Neill Corridor Autopilot controls with instant manual override (Alt+Shift+=)',
   apply(app) {
     let stopped = false;
-    let ctrl: FlightAutopilotController | null = null;
+    let dispose: (() => void) | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(FLIGHT_AUTOPILOT_FLAG);
 
-    void import('../flight-autopilot/boot.ts')
-      .then(({ attachFlightAutopilot }) => {
-        if (stopped) return;
-        ctrl = attachFlightAutopilot(app);
-      })
-      .catch((err: unknown) => {
-        obs.error(err, { source: 'flight-autopilot-flag' });
-      });
+    if (explicit) {
+      void import('../flight-autopilot/boot.ts')
+        .then(({ attachFlightAutopilot }) => {
+          if (stopped) return;
+          const ctrl = attachFlightAutopilot(app);
+          dispose = () => ctrl.stop();
+        })
+        .catch((err: unknown) => {
+          obs.error(err, { source: 'flight-autopilot-flag' });
+        });
+    } else {
+      void import('../flight-autopilot/stub.ts')
+        .then(({ attachFlightAutopilotStub }) => {
+          if (stopped) return;
+          dispose = attachFlightAutopilotStub(app);
+        })
+        .catch((err: unknown) => {
+          obs.error(err, { source: 'flight-autopilot-flag' });
+        });
+    }
 
     return () => {
+      if (stopped) return;
       stopped = true;
-      ctrl?.stop();
-      ctrl = null;
+      dispose?.();
+      dispose = undefined;
     };
   },
 };
