@@ -28,6 +28,11 @@ import { verifyPng, writeRgbPng } from './png.ts';
 /** Decimal size limits from docs/tasks/assets-surface-library.md (12 MB @ 1K, 40 MB @ 2K). */
 export const BUDGET_1K_MAX_BYTES = 12_000_000;
 export const BUDGET_2K_MAX_BYTES = 40_000_000;
+/** Safety cap on a single downloaded upstream CC0 source file or archive (256 MiB). */
+export const MAX_SURFACE_DOWNLOAD_BYTES = 256 * 1024 * 1024;
+/** Default network timeout for upstream CC0 source downloads (60 s). */
+export const SURFACE_DOWNLOAD_TIMEOUT_MS = 60_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface PackedFileRef {
   path: string;
@@ -158,12 +163,30 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function hasControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function round4(n: number): number {
-  return Math.round(n * 10000) / 10000;
+  const r = Math.round(n * 10000) / 10000;
+  return r === 0 ? 0 : r;
 }
 
 function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+  const r = Math.round(n * 100) / 100;
+  return r === 0 ? 0 : r;
 }
 
 /** Compute mean and population standard deviation in `[0, 1]` over uint8 samples. */
@@ -431,7 +454,16 @@ function resolveCachedSourcePaths(
   cacheDir: string,
   entry: SurfaceCatalogEntry,
 ): { dir: string; heightPath: string; normalPath: string; roughnessPath: string } {
-  const dir = join(cacheDir, entry.id);
+  if (typeof cacheDir !== 'string' || cacheDir.trim() === '' || cacheDir.includes('\0')) {
+    throw new RangeError('Invalid cache directory');
+  }
+  if (!isPlainRecord(entry) || typeof entry.id !== 'string') {
+    throw new TypeError('Invalid surface catalog entry');
+  }
+  const dir = resolveContainedPath(cacheDir, entry.id);
+  if (!dir) {
+    throw new RangeError(`Unsafe surface catalog id: ${String(entry.id)}`);
+  }
   if (entry.source.kind === 'polyhaven') {
     return {
       dir,
@@ -440,11 +472,17 @@ function resolveCachedSourcePaths(
       roughnessPath: join(dir, 'rough.png'),
     };
   }
+  const heightPath = resolveContainedPath(dir, entry.source.heightFile);
+  const normalPath = resolveContainedPath(dir, entry.source.normalFile);
+  const roughnessPath = resolveContainedPath(dir, entry.source.roughnessFile);
+  if (!heightPath || !normalPath || !roughnessPath) {
+    throw new RangeError(`Unsafe cached source file path for surface "${entry.id}"`);
+  }
   return {
     dir,
-    heightPath: join(dir, entry.source.heightFile),
-    normalPath: join(dir, entry.source.normalFile),
-    roughnessPath: join(dir, entry.source.roughnessFile),
+    heightPath,
+    normalPath,
+    roughnessPath,
   };
 }
 
@@ -499,6 +537,126 @@ export function verifyCachedSourceInputs(cacheDir: string, entry: SurfaceCatalog
   }
 }
 
+async function cancelBody(res: Response): Promise<void> {
+  if (!res.body) return;
+  try {
+    await res.body.cancel();
+  } catch {
+    // Best-effort cleanup so sockets are not leaked on abort/error.
+  }
+}
+
+/**
+ * Download an HTTP/HTTPS resource into memory with timeout, HTTP error stream cancellation,
+ * `Content-Length` pre-check, and streaming byte cap (`MAX_SURFACE_DOWNLOAD_BYTES`).
+ */
+export async function downloadBoundedBytes(
+  url: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+  maxBytes = MAX_SURFACE_DOWNLOAD_BYTES,
+  timeoutMs = SURFACE_DOWNLOAD_TIMEOUT_MS,
+): Promise<Uint8Array> {
+  if (typeof url !== 'string' || hasControlChar(url)) {
+    throw new RangeError(`Invalid download URL: ${String(url)}`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new RangeError(`Invalid download URL: ${url}`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new RangeError(`Unsupported download URL protocol: ${parsed.protocol}`);
+  }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new RangeError(`Invalid maxBytes: ${String(maxBytes)}`);
+  }
+  const safeTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.max(1, Math.min(MAX_TIMEOUT_MS, Math.floor(timeoutMs)))
+      : SURFACE_DOWNLOAD_TIMEOUT_MS;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), safeTimeoutMs);
+  let res: Response;
+  try {
+    res = await fetchFn(parsed.toString(), { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    await cancelBody(res);
+    throw new Error(`HTTP ${res.status} downloading ${url}`);
+  }
+
+  const rawCl = res.headers?.get('content-length');
+  if (rawCl !== null && rawCl !== undefined) {
+    const trimmed = rawCl.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const declared = Number(trimmed);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        await cancelBody(res);
+        throw new Error(`Download for ${url} exceeds max size (${declared} > ${maxBytes} bytes)`);
+      }
+    }
+  }
+
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    let completed = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          completed = true;
+          break;
+        }
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            try {
+              await reader.cancel();
+            } catch {
+              // Ignore cancel errors during overflow abort.
+            }
+            throw new Error(`Download for ${url} exceeded max size (${maxBytes} bytes)`);
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      if (!completed) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Best-effort cancellation on error/abort.
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore if already released.
+      }
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+
+  const buf = new Uint8Array(await res.arrayBuffer());
+  if (buf.byteLength > maxBytes) {
+    throw new Error(`Download for ${url} exceeded max size (${maxBytes} bytes)`);
+  }
+  return buf;
+}
+
 async function ensureSourceDownloaded(cacheDir: string, entry: SurfaceCatalogEntry): Promise<void> {
   const paths = resolveCachedSourcePaths(cacheDir, entry);
   if (
@@ -522,9 +680,7 @@ async function ensureSourceDownloaded(cacheDir: string, entry: SurfaceCatalogEnt
         assertFileDigest(dest, expectedMd5, 'md5', url);
         continue;
       }
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${url}`);
-      const buf = new Uint8Array(await res.arrayBuffer());
+      const buf = await downloadBoundedBytes(url);
       const md5 = md5Hex(buf);
       if (md5 !== expectedMd5) {
         throw new Error(`MD5 mismatch for ${url}: got ${md5}, expected ${expectedMd5}`);
@@ -536,9 +692,7 @@ async function ensureSourceDownloaded(cacheDir: string, entry: SurfaceCatalogEnt
     if (existsSync(zipPath)) {
       assertFileDigest(zipPath, entry.source.zipSha256, 'sha256', entry.source.zipUrl);
     } else {
-      const res = await fetch(entry.source.zipUrl);
-      if (!res.ok) throw new Error(`HTTP ${res.status} downloading ${entry.source.zipUrl}`);
-      const buf = new Uint8Array(await res.arrayBuffer());
+      const buf = await downloadBoundedBytes(entry.source.zipUrl);
       const hash = sha256Hex(buf);
       if (hash !== entry.source.zipSha256) {
         throw new Error(
@@ -560,7 +714,10 @@ function writeAndRef(
   height: number,
   mipCount: number,
 ): PackedFileRef {
-  const full = join(outDir, relPath);
+  const full = resolveContainedPath(outDir, relPath);
+  if (!full) {
+    throw new RangeError(`Unsafe output path: ${String(relPath)}`);
+  }
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, bytes);
   return {
@@ -580,6 +737,15 @@ export async function packLibrary(opts: {
   download: boolean;
   size?: number;
 }): Promise<SurfaceManifest> {
+  if (!isPlainRecord(opts)) {
+    throw new TypeError('packLibrary: options must be a plain object');
+  }
+  if (typeof opts.cacheDir !== 'string' || opts.cacheDir.trim() === '') {
+    throw new RangeError('packLibrary: cacheDir must be a non-empty string');
+  }
+  if (typeof opts.outDir !== 'string' || opts.outDir.trim() === '') {
+    throw new RangeError('packLibrary: outDir must be a non-empty string');
+  }
   const size = opts.size ?? 2048;
   const entries: SurfaceManifestEntry[] = [];
   let bc1kBytes = 0;
@@ -777,22 +943,23 @@ export function verifyPackedLibrary(outDir: string): string[] {
   if (!existsSync(manifestPath)) {
     return [`Missing manifest: ${manifestPath}`];
   }
-  let manifest: SurfaceManifest;
+  let rawManifest: unknown;
   try {
-    manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as SurfaceManifest;
+    rawManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   } catch (err) {
     return [
       `Invalid manifest JSON (${manifestPath}): ${err instanceof Error ? err.message : String(err)}`,
     ];
   }
-  if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.surfaces)) {
+  const rawSurfaces = isPlainRecord(rawManifest) ? ownProp(rawManifest, 'surfaces') : undefined;
+  if (!isPlainRecord(rawManifest) || !Array.isArray(rawSurfaces)) {
     return [`Invalid manifest structure (${manifestPath}): missing surfaces array`];
   }
   const expectedIds = new Set(SURFACE_CATALOG.map((c) => c.id));
   const seenIds = new Set<string>();
-  if (manifest.surfaces.length !== SURFACE_CATALOG.length) {
+  if (rawSurfaces.length !== SURFACE_CATALOG.length) {
     errors.push(
-      `Expected ${SURFACE_CATALOG.length} surfaces in manifest, found ${manifest.surfaces.length}`,
+      `Expected ${SURFACE_CATALOG.length} surfaces in manifest, found ${rawSurfaces.length}`,
     );
   }
 
@@ -801,69 +968,104 @@ export function verifyPackedLibrary(outDir: string): string[] {
   let fb1kSum = 0;
   let fb2kSum = 0;
 
-  for (const s of manifest.surfaces) {
-    if (!s || typeof s !== 'object' || typeof s.id !== 'string') {
+  const getRef = (
+    tiers: unknown,
+    tier: '1k' | '2k',
+    group: 'bc' | 'fallback',
+    kind: 'normal' | 'hr',
+  ): Record<string, unknown> | null => {
+    if (!isPlainRecord(tiers)) return null;
+    const tierObj = ownProp(tiers, tier);
+    if (!isPlainRecord(tierObj)) return null;
+    const groupObj = ownProp(tierObj, group);
+    if (!isPlainRecord(groupObj)) return null;
+    const refObj = ownProp(groupObj, kind);
+    return isPlainRecord(refObj) ? refObj : null;
+  };
+
+  for (const s of rawSurfaces) {
+    const sid = isPlainRecord(s) ? ownProp(s, 'id') : undefined;
+    if (!isPlainRecord(s) || typeof sid !== 'string') {
       errors.push('Invalid surface entry in manifest');
       continue;
     }
-    if (seenIds.has(s.id)) errors.push(`Duplicate surface id in manifest: ${s.id}`);
-    seenIds.add(s.id);
-    if (!expectedIds.has(s.id)) errors.push(`Unexpected surface id in manifest: ${s.id}`);
-    if (s.licence !== 'CC0-1.0') {
-      errors.push(`${s.id}: non-CC0 licence ${s.licence}`);
+    if (seenIds.has(sid)) errors.push(`Duplicate surface id in manifest: ${sid}`);
+    seenIds.add(sid);
+    if (!expectedIds.has(sid)) errors.push(`Unexpected surface id in manifest: ${sid}`);
+    const licence = ownProp(s, 'licence');
+    if (licence !== 'CC0-1.0') {
+      errors.push(`${sid}: non-CC0 licence ${String(licence)}`);
     }
-    const bcRefs: readonly [PackedFileRef | undefined, '1k' | '2k', string][] = [
-      [s.tiers?.['1k']?.bc?.normal, '1k', '1k.bc.normal'],
-      [s.tiers?.['1k']?.bc?.hr, '1k', '1k.bc.hr'],
-      [s.tiers?.['2k']?.bc?.normal, '2k', '2k.bc.normal'],
-      [s.tiers?.['2k']?.bc?.hr, '2k', '2k.bc.hr'],
+    const tiers = ownProp(s, 'tiers');
+    const bcRefs: readonly [Record<string, unknown> | null, '1k' | '2k', string][] = [
+      [getRef(tiers, '1k', 'bc', 'normal'), '1k', '1k.bc.normal'],
+      [getRef(tiers, '1k', 'bc', 'hr'), '1k', '1k.bc.hr'],
+      [getRef(tiers, '2k', 'bc', 'normal'), '2k', '2k.bc.normal'],
+      [getRef(tiers, '2k', 'bc', 'hr'), '2k', '2k.bc.hr'],
     ];
     for (const [ref, tier, slot] of bcRefs) {
-      if (!ref || typeof ref !== 'object') {
-        errors.push(`${s.id}: missing manifest ref ${slot}`);
+      if (!ref) {
+        errors.push(`${sid}: missing manifest ref ${slot}`);
         continue;
       }
-      const full = resolveContainedPath(outDir, ref.path);
+      const refPath = ownProp(ref, 'path');
+      const full = resolveContainedPath(outDir, refPath);
       if (!full) {
-        errors.push(`${s.id}: unsafe or invalid path for ${slot}: ${String(ref.path)}`);
+        errors.push(`${sid}: unsafe or invalid path for ${slot}: ${String(refPath)}`);
         continue;
       }
       if (!existsSync(full)) {
-        errors.push(`Missing file: ${ref.path}`);
+        errors.push(`Missing file: ${String(refPath)}`);
         continue;
       }
-      const bytes = new Uint8Array(readFileSync(full));
-      if (bytes.byteLength !== ref.bytes) {
-        errors.push(`${ref.path}: size ${bytes.byteLength} != manifest ${ref.bytes}`);
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(readFileSync(full));
+      } catch (err) {
+        errors.push(
+          `${String(refPath)}: unreadable file (${err instanceof Error ? err.message : String(err)})`,
+        );
+        continue;
+      }
+      const refBytes = ownProp(ref, 'bytes');
+      if (bytes.byteLength !== refBytes) {
+        errors.push(`${String(refPath)}: size ${bytes.byteLength} != manifest ${String(refBytes)}`);
       }
       const hash = sha256Hex(bytes);
-      if (hash !== ref.sha256) {
-        errors.push(`${ref.path}: sha256 mismatch`);
+      if (hash !== ownProp(ref, 'sha256')) {
+        errors.push(`${String(refPath)}: sha256 mismatch`);
       }
       let parsed: ReturnType<typeof parseKtx2>;
       try {
         parsed = parseKtx2(bytes);
       } catch (err) {
         errors.push(
-          `${ref.path}: invalid KTX2 (${err instanceof Error ? err.message : String(err)})`,
+          `${String(refPath)}: invalid KTX2 (${err instanceof Error ? err.message : String(err)})`,
         );
         continue;
       }
       if (parsed.vkFormat !== VK_FORMAT_BC5_UNORM_BLOCK) {
-        errors.push(`${ref.path}: vkFormat ${parsed.vkFormat} != BC5`);
+        errors.push(`${String(refPath)}: vkFormat ${parsed.vkFormat} != BC5`);
       }
-      if (parsed.pixelWidth !== ref.width || parsed.pixelHeight !== ref.height) {
-        errors.push(`${ref.path}: dims ${parsed.pixelWidth}x${parsed.pixelHeight} != manifest`);
+      if (
+        parsed.pixelWidth !== ownProp(ref, 'width') ||
+        parsed.pixelHeight !== ownProp(ref, 'height')
+      ) {
+        errors.push(
+          `${String(refPath)}: dims ${parsed.pixelWidth}x${parsed.pixelHeight} != manifest`,
+        );
       }
-      if (parsed.levelCount !== ref.mipCount) {
-        errors.push(`${ref.path}: mipCount ${parsed.levelCount} != manifest ${ref.mipCount}`);
+      if (parsed.levelCount !== ownProp(ref, 'mipCount')) {
+        errors.push(
+          `${String(refPath)}: mipCount ${parsed.levelCount} != manifest ${String(ownProp(ref, 'mipCount'))}`,
+        );
       }
       if (parsed.supercompressionScheme === KTX_SS_ZLIB) {
         for (let i = 1; i < parsed.levels.length; i++) {
           const smaller = parsed.levels[i];
           const larger = parsed.levels[i - 1];
           if (smaller && larger && larger.byteOffset !== smaller.byteOffset + smaller.byteLength) {
-            errors.push(`${ref.path}: non-contiguous ZLIB mip levels ${i} -> ${i - 1}`);
+            errors.push(`${String(refPath)}: non-contiguous ZLIB mip levels ${i} -> ${i - 1}`);
           }
         }
       }
@@ -871,46 +1073,60 @@ export function verifyPackedLibrary(outDir: string): string[] {
       else bc2kSum += bytes.byteLength;
     }
 
-    const fbRefs: readonly [PackedFileRef | undefined, '1k' | '2k', string][] = [
-      [s.tiers?.['1k']?.fallback?.normal, '1k', '1k.fallback.normal'],
-      [s.tiers?.['1k']?.fallback?.hr, '1k', '1k.fallback.hr'],
-      [s.tiers?.['2k']?.fallback?.normal, '2k', '2k.fallback.normal'],
-      [s.tiers?.['2k']?.fallback?.hr, '2k', '2k.fallback.hr'],
+    const fbRefs: readonly [Record<string, unknown> | null, '1k' | '2k', string][] = [
+      [getRef(tiers, '1k', 'fallback', 'normal'), '1k', '1k.fallback.normal'],
+      [getRef(tiers, '1k', 'fallback', 'hr'), '1k', '1k.fallback.hr'],
+      [getRef(tiers, '2k', 'fallback', 'normal'), '2k', '2k.fallback.normal'],
+      [getRef(tiers, '2k', 'fallback', 'hr'), '2k', '2k.fallback.hr'],
     ];
     for (const [ref, tier, slot] of fbRefs) {
-      if (!ref || typeof ref !== 'object') {
-        errors.push(`${s.id}: missing manifest ref ${slot}`);
+      if (!ref) {
+        errors.push(`${sid}: missing manifest ref ${slot}`);
         continue;
       }
-      const full = resolveContainedPath(outDir, ref.path);
+      const refPath = ownProp(ref, 'path');
+      const full = resolveContainedPath(outDir, refPath);
       if (!full) {
-        errors.push(`${s.id}: unsafe or invalid path for ${slot}: ${String(ref.path)}`);
+        errors.push(`${sid}: unsafe or invalid path for ${slot}: ${String(refPath)}`);
         continue;
       }
       if (!existsSync(full)) {
-        errors.push(`Missing file: ${ref.path}`);
+        errors.push(`Missing file: ${String(refPath)}`);
         continue;
       }
-      const bytes = new Uint8Array(readFileSync(full));
-      if (bytes.byteLength !== ref.bytes) {
-        errors.push(`${ref.path}: size ${bytes.byteLength} != manifest ${ref.bytes}`);
+      let bytes: Uint8Array;
+      try {
+        bytes = new Uint8Array(readFileSync(full));
+      } catch (err) {
+        errors.push(
+          `${String(refPath)}: unreadable file (${err instanceof Error ? err.message : String(err)})`,
+        );
+        continue;
+      }
+      const refBytes = ownProp(ref, 'bytes');
+      if (bytes.byteLength !== refBytes) {
+        errors.push(`${String(refPath)}: size ${bytes.byteLength} != manifest ${String(refBytes)}`);
       }
       const hash = sha256Hex(bytes);
-      if (hash !== ref.sha256) {
-        errors.push(`${ref.path}: sha256 mismatch`);
+      if (hash !== ownProp(ref, 'sha256')) {
+        errors.push(`${String(refPath)}: sha256 mismatch`);
       }
       let hdr: ReturnType<typeof verifyPng>;
       try {
         hdr = verifyPng(bytes);
       } catch (err) {
         errors.push(
-          `${ref.path}: invalid PNG (${err instanceof Error ? err.message : String(err)})`,
+          `${String(refPath)}: invalid PNG (${err instanceof Error ? err.message : String(err)})`,
         );
         continue;
       }
-      if (hdr.width !== ref.width || hdr.height !== ref.height || hdr.colorType !== 2) {
+      if (
+        hdr.width !== ownProp(ref, 'width') ||
+        hdr.height !== ownProp(ref, 'height') ||
+        hdr.colorType !== 2
+      ) {
         errors.push(
-          `${ref.path}: PNG header mismatch (${hdr.width}x${hdr.height}, ct=${hdr.colorType})`,
+          `${String(refPath)}: PNG header mismatch (${hdr.width}x${hdr.height}, ct=${hdr.colorType})`,
         );
       }
       if (tier === '1k') fb1kSum += bytes.byteLength;
@@ -918,13 +1134,18 @@ export function verifyPackedLibrary(outDir: string): string[] {
     }
   }
 
-  if (!manifest.totals || typeof manifest.totals !== 'object') {
+  const rawTotals = ownProp(rawManifest, 'totals');
+  if (!isPlainRecord(rawTotals)) {
     errors.push('Invalid manifest: missing totals');
   } else {
-    if (bc1kSum !== manifest.totals.bc1kBytes) errors.push('totals.bc1kBytes mismatch');
-    if (bc2kSum !== manifest.totals.bc2kBytes) errors.push('totals.bc2kBytes mismatch');
-    if (fb1kSum !== manifest.totals.fallback1kBytes) errors.push('totals.fallback1kBytes mismatch');
-    if (fb2kSum !== manifest.totals.fallback2kBytes) errors.push('totals.fallback2kBytes mismatch');
+    if (bc1kSum !== ownProp(rawTotals, 'bc1kBytes')) errors.push('totals.bc1kBytes mismatch');
+    if (bc2kSum !== ownProp(rawTotals, 'bc2kBytes')) errors.push('totals.bc2kBytes mismatch');
+    if (fb1kSum !== ownProp(rawTotals, 'fallback1kBytes')) {
+      errors.push('totals.fallback1kBytes mismatch');
+    }
+    if (fb2kSum !== ownProp(rawTotals, 'fallback2kBytes')) {
+      errors.push('totals.fallback2kBytes mismatch');
+    }
   }
 
   if (bc1kSum >= BUDGET_1K_MAX_BYTES) {
@@ -943,17 +1164,49 @@ export function verifyPackedLibrary(outDir: string): string[] {
   return errors;
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const repoRoot = resolve(import.meta.dirname, '../..');
-  const flagVal = (name: string, fallback: string): string => {
-    const idx = args.indexOf(name);
-    return idx >= 0 && args[idx + 1] ? (args[idx + 1] as string) : fallback;
+export function parsePackCliArgs(
+  argv: readonly string[],
+  repoRoot: string,
+): { cacheDir: string; outDir: string; download: boolean; verifyOnly: boolean } {
+  if (!Array.isArray(argv)) {
+    throw new RangeError('argv must be an array of strings');
+  }
+  let cacheDir = join(repoRoot, '.cache/surfaces');
+  let outDir = join(repoRoot, 'assets/surfaces');
+  let download = false;
+  let verifyOnly = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--cache' || arg === '--out') {
+      const val = argv[i + 1];
+      if (typeof val !== 'string' || val.trim() === '' || val.startsWith('--')) {
+        throw new RangeError(`missing value for ${arg}`);
+      }
+      if (arg === '--cache') cacheDir = val;
+      else outDir = val;
+      i += 1;
+    } else if (arg === '--download') {
+      download = true;
+    } else if (arg === '--verify') {
+      verifyOnly = true;
+    } else {
+      throw new RangeError(`unknown argument: ${String(arg)}`);
+    }
+  }
+  return {
+    cacheDir: resolve(cacheDir),
+    outDir: resolve(outDir),
+    download,
+    verifyOnly,
   };
-  const cacheDir = resolve(flagVal('--cache', join(repoRoot, '.cache/surfaces')));
-  const outDir = resolve(flagVal('--out', join(repoRoot, 'assets/surfaces')));
-  const download = args.includes('--download');
-  const verifyOnly = args.includes('--verify');
+}
+
+if (import.meta.main) {
+  const repoRoot = resolve(import.meta.dirname, '../..');
+  const { cacheDir, outDir, download, verifyOnly } = parsePackCliArgs(
+    process.argv.slice(2),
+    repoRoot,
+  );
 
   if (verifyOnly) {
     const errs = verifyPackedLibrary(outDir);

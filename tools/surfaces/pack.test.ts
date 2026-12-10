@@ -33,7 +33,10 @@ import {
   BUDGET_1K_MAX_BYTES,
   BUDGET_2K_MAX_BYTES,
   computeChannelStats,
+  downloadBoundedBytes,
+  packLibrary,
   packSurfacePlanes,
+  parsePackCliArgs,
   type RawSurfacePlanes,
   type SurfaceManifest,
   sha256Hex,
@@ -610,9 +613,143 @@ describe('Deterministic end-to-end surface packing', () => {
       assert.ok(errs.some((e) => /invalid PNG/.test(e)));
       assert.ok(errs.some((e) => /missing manifest ref 2k\.bc\.normal/.test(e)));
       assert.ok(errs.some((e) => /missing totals/.test(e)));
+
+      // Unreadable directory target reports an error string rather than crashing with EISDIR.
+      mkdirSync(join(fakeDir, 'dir-as-file.ktx2'), { recursive: true });
+      mkdirSync(join(fakeDir, 'dir-as-file.png'), { recursive: true });
+      const dirManifest = {
+        version: 1,
+        surfaces: [
+          {
+            id: SURFACE_CATALOG[0]?.id ?? 'rock-layered',
+            licence: 'CC0-1.0',
+            tiers: {
+              '1k': {
+                bc: {
+                  normal: {
+                    path: 'dir-as-file.ktx2',
+                    width: 16,
+                    height: 16,
+                    mipCount: 1,
+                    bytes: 0,
+                    sha256: '',
+                  },
+                },
+                fallback: {
+                  normal: {
+                    path: 'dir-as-file.png',
+                    width: 16,
+                    height: 16,
+                    mipCount: 1,
+                    bytes: 0,
+                    sha256: '',
+                  },
+                },
+              },
+            },
+          },
+        ],
+      };
+      writeFileSync(join(fakeDir, 'manifest.json'), JSON.stringify(dirManifest));
+      const dirErrs = verifyPackedLibrary(fakeDir);
+      assert.ok(dirErrs.some((e) => /dir-as-file\.ktx2: unreadable file/.test(e)));
+      assert.ok(dirErrs.some((e) => /dir-as-file\.png: unreadable file/.test(e)));
+
+      // Array manifest rejected cleanly.
+      writeFileSync(join(fakeDir, 'manifest.json'), '[]');
+      const arrErrs = verifyPackedLibrary(fakeDir);
+      assert.ok(arrErrs.some((e) => /missing surfaces array/.test(e)));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('bounds source downloads, cancels error/oversized streams, and validates CLI flags & packLibrary inputs', async () => {
+    await assert.rejects(() => downloadBoundedBytes('ftp://example.com/a.png'), RangeError);
+    await assert.rejects(() => downloadBoundedBytes('https://example.com/a\r\n.png'), RangeError);
+
+    // Non-OK response cancels stream before throwing.
+    let errCancelled = false;
+    await assert.rejects(
+      () =>
+        downloadBoundedBytes(
+          'https://example.com/a.png',
+          async () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel() {
+                  errCancelled = true;
+                },
+              }),
+              { status: 502 },
+            ),
+        ),
+      /HTTP 502/,
+    );
+    assert.equal(errCancelled, true);
+
+    // Oversized Content-Length cancels stream immediately.
+    let clCancelled = false;
+    await assert.rejects(
+      () =>
+        downloadBoundedBytes(
+          'https://example.com/big.zip',
+          async () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel() {
+                  clCancelled = true;
+                },
+              }),
+              { status: 200, headers: { 'Content-Length': '1024' } },
+            ),
+          64,
+        ),
+      /exceeds max size/,
+    );
+    assert.equal(clCancelled, true);
+
+    // Streaming overflow without Content-Length cancels reader immediately.
+    let streamCancelled = false;
+    let pulled = 0;
+    await assert.rejects(
+      () =>
+        downloadBoundedBytes(
+          'https://example.com/stream.zip',
+          async () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  pulled += 1;
+                  controller.enqueue(new Uint8Array(32));
+                },
+                cancel() {
+                  streamCancelled = true;
+                },
+              }),
+              { status: 200 },
+            ),
+          48,
+        ),
+      /exceeded max size/,
+    );
+    assert.equal(streamCancelled, true);
+    assert.ok(pulled <= 3);
+
+    // packLibrary & CLI argument validation.
+    await assert.rejects(
+      () => packLibrary(null as unknown as { cacheDir: string; outDir: string; download: boolean }),
+      TypeError,
+    );
+    await assert.rejects(
+      () => packLibrary({ cacheDir: '   ', outDir: '/tmp/out', download: false }),
+      RangeError,
+    );
+    assert.throws(() => parsePackCliArgs(['--cache', '--verify'], '/repo'), RangeError);
+    assert.throws(() => parsePackCliArgs(['--unknown'], '/repo'), RangeError);
+    const parsed = parsePackCliArgs(['--cache', 'cdir', '--out', 'odir', '--verify'], '/repo');
+    assert.equal(parsed.verifyOnly, true);
+    assert.equal(parsed.download, false);
   });
 });
 
