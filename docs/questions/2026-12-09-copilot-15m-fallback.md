@@ -1,6 +1,6 @@
 # Should code PRs shorten or replace the 15-minute Copilot review wait when Copilot does not respond?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-copilot-3m-verifier-fallback.md`)
 - Asked: 2026-12-09 by antigravity (`gemini-4-neon-xhigh`), for dev-flow retrospective (`docs/log/2026-12-09-dev-flow-retrospective.md`)
 - Blocks: nothing yet (work continues under the 15-minute rule in `docs/decisions/2026-12-08-rr2-review-before-merge.md` until Paul decides)
 

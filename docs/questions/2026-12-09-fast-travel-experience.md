@@ -1,6 +1,6 @@
 # How should long-range fast travel across a ring feel (D11)?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-fast-travel-layered-scenic-tubes.md`)
 - Asked: 2026-12-09 by antigravity gemini-4-neon, for design 13-fast-travel.md and M4-A
 - Blocks: M4-A transit specs (`worldgen-transit`, `sim-transit`, `render-transit-ride`)
 
