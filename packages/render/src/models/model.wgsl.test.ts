@@ -3,6 +3,8 @@ import {
   buildModelCasterWgsl,
   buildModelShaderWgsl,
   MODEL_CASTER_WGSL,
+  MODEL_HDR_CAP,
+  MODEL_SHADER_F16_WGSL,
   MODEL_SHADER_WGSL,
   MODEL_SURFACE_WGSL,
 } from './model.wgsl.ts';
@@ -102,5 +104,24 @@ describe('model.wgsl optimization invariants (#736, #1116)', () => {
     const custom = buildModelShaderWgsl(MODEL_SURFACE_WGSL);
     expect(custom).toContain('fn modelRoleId(masks: vec4<f32>, _roles: u32) -> u32');
     expect(custom).not.toContain('modelMaterial.');
+  });
+
+  it('enforces star-tinted grazing silhouette rim, hue-preserving HDR cap 3.2, zero pow()/derivatives & ordered smoothstep in f32 & f16', () => {
+    expect(MODEL_HDR_CAP).toBe(3.2);
+    expect(MODEL_SHADER_F16_WGSL).toBe(buildModelShaderWgsl(undefined, true));
+    expect(MODEL_SHADER_F16_WGSL).toContain('enable f16;');
+
+    for (const src of [MODEL_SHADER_WGSL, MODEL_SHADER_F16_WGSL]) {
+      const noComments = src.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).toContain('fn clampModelHdr(');
+      expect(noComments).toContain('let modelSilhouetteRim =');
+      expect(noComments).not.toMatch(/\bpow\s*\(/);
+      expect(noComments).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      for (const m of noComments.matchAll(
+        /smoothstep\(\s*(?:mf16\()?\s*(-?\d+(?:\.\d+)?)\s*\)?\s*,\s*(?:mf16\()?\s*(-?\d+(?:\.\d+)?)\s*\)?\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
   });
 });

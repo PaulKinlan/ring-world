@@ -2,6 +2,7 @@
 // Worker (apps/collector/src/routes/admin-api.ts) instead of a local database. The API
 // returns rows in the shapes of queries.ts, so the same formatters print them.
 import { filterActivityReport, formatActivityReport, parseActivityReport } from './activity.ts';
+import { formatActivityMarkdown } from './activity-digest.ts';
 import { ArgError, type LogsArgs } from './args.ts';
 import { formatErrors, formatEvents, formatFrames, formatReports, formatSlow } from './format.ts';
 import {
@@ -257,7 +258,9 @@ export async function runRemote(
         habitat: a.habitat,
         since: a.since,
       });
-      return a.json ? JSON.stringify(report) : formatActivityReport(report);
+      if (a.json) return JSON.stringify(report);
+      if (a.markdown) return formatActivityMarkdown(report, { joinCmd: a.joinCmd, origin: a.url });
+      return formatActivityReport(report, { joinCmd: a.joinCmd, origin: a.url });
     }
     default:
       throw new ArgError('--remote needs a command');

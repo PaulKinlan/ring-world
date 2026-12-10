@@ -1,6 +1,7 @@
 // Types, closed timbre/cadence render presets, zero-alloc camera-relative packer, and procedural
 // CW-wound monolith geometry for Resonance Echo-Stones (`?flags=echo-stones`, Refs #193).
-import { deltaPosS, PASS_ORDER, type RingPos } from '@arcward/core';
+import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating Resonance Echo-Stones rendering (`?flags=echo-stones`). */
 export const ECHO_STONES_FLAG = 'echo-stones';
@@ -32,6 +33,34 @@ export const MAX_VISIBLE_ECHO_STONES = 48;
 export const ECHO_STONE_DRAW_DISTANCE_M = 160;
 /** Fade start distance near maximum draw range, metres. */
 export const ECHO_STONE_FADE_START_M = 136;
+
+/** Hue-preserving HDR luminance ceiling for Echo-Stone monoliths & harmonic pulse rings. */
+export const ECHO_STONES_HDR_CAP = 2.4;
+
+const ONEILL_WINDOW_STRIP_MARGIN = 0.015;
+
+/**
+ * Returns `true` when `pos` falls inside (or within a 1.5% seam margin of) a translucent glass
+ * Window Strip on an O'Neill Option B cylinder (normalizing even `6` & odd `3` bands via
+ * `windowBandPairCount`). Always `false` on open Ringworlds and Option A solid cylinders.
+ */
+export function isEchoStoneInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos || !isCappedCylinder(ring)) return false;
+  if (windowBandPairCount(ring) <= 0) return false;
+  const circM = ring.circumferenceM;
+  if (!Number.isFinite(circM) || circM <= 0) return false;
+  const rawS = absS(pos);
+  if (!Number.isFinite(rawS)) return false;
+  const sNorm = floorMod(rawS, circM) / circM;
+  return (
+    isOneillWindowStrip(ring, sNorm) ||
+    isOneillWindowStrip(ring, sNorm - ONEILL_WINDOW_STRIP_MARGIN) ||
+    isOneillWindowStrip(ring, sNorm + ONEILL_WINDOW_STRIP_MARGIN)
+  );
+}
 
 /** Per-vertex float stride: `posAccent (vec4)` + `normRough (vec4)`. */
 export const ECHO_STONE_VERTEX_FLOATS = 8;
@@ -142,6 +171,7 @@ export function packVisibleEchoStonesInto(
   selDistSq: Float64Array,
   maxDistM = ECHO_STONE_DRAW_DISTANCE_M,
   maxVisible = MAX_VISIBLE_ECHO_STONES,
+  ring?: Readonly<RingSpec> | null,
 ): number {
   if (
     items.length === 0 ||
@@ -169,6 +199,7 @@ export function packVisibleEchoStonesInto(
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (!item?.pos || !isValidRingPos(item.pos)) continue;
+    if (ring && isEchoStoneInOneillWindow(ring, item.pos)) continue;
 
     const ds = deltaPosS(camPos, item.pos, circumferenceM);
     const du = item.pos.u - camPos.u;

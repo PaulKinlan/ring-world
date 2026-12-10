@@ -50,6 +50,7 @@ override ECHO_REDUCED_MOTION: bool = false;
 
 // Clip position outside the view volume (x > w): every triangle of a culled instance is rejected before rasterization.
 const ECHO_CULLED_CLIP: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+const ECHO_HDR_CAP: f32 = 2.4;
 
 struct StoneBasis {
   tangentAxis: vec3<f32>,
@@ -179,29 +180,50 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  let albedo = in.albedo;
+  let albedo = es_v3(es_f(in.albedo.r), es_f(in.albedo.g), es_f(in.albedo.b));
+  let sunCol16 = es_v3(es_f(sunCol.r), es_f(sunCol.g), es_f(sunCol.b));
   let ndotl = max(dot(N, L), 0.0);
-  var direct = vec3<f32>(0.0);
-  var specAmt = 0.0;
+  let V = -in.camRelPos * inverseSqrt(max(distSq, 1e-8));
+  let ndotv = max(dot(N, V), 0.0);
+  var direct = es_v3(es_f(0.0));
+  var specAmt: f32 = 0.0;
+  var rimAmt: f32 = 0.0;
   if (ndotl > 0.0 && sunVis > 1e-5) {
     let sh = shadowAt(in.camRelPos, N);
-    direct = albedo * sunCol * (ndotl * 1.85 * sunVis * sh);
-    let V = -in.camRelPos * inverseSqrt(max(distSq, 1e-8));
+    direct = albedo * sunCol16 * es_f(ndotl * 1.85 * sunVis * sh);
     let hv = L + V;
     let hvLen2 = dot(hv, hv);
     let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
-    let ndoth = max(dot(N, H), 1e-4);
-    let specPow = in.specParams.x;
-    specAmt = pow(ndoth, specPow) * in.specParams.y * sunVis * sh;
+    let ndoth = max(dot(N, H), 0.0);
+    // Power-free Blinn-Phong lobe matching smooth/rough brass & basalt finishes.
+    let ndh2 = ndoth * ndoth;
+    let ndh4 = ndh2 * ndh2;
+    let ndh8 = ndh4 * ndh4;
+    let ndh16 = ndh8 * ndh8;
+    let ndh32 = ndh16 * ndh16;
+    let specTight = clamp((in.specParams.x - 6.0) / 50.0, 0.0, 1.0);
+    let specLobe = mix(ndh8, ndh32, specTight);
+    specAmt = specLobe * in.specParams.y * sunVis * sh;
+    // Grazing star-tinted silhouette rim highlight on monolith & brass collar edges.
+    let f1 = 1.0 - ndotv;
+    rimAmt = f1 * f1 * f1 * sunVis * sh * 0.22;
   }
 
   let upFactor = 0.5 + 0.5 * N.z;
-  let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
-  let groundBounce = vec3<f32>(0.06, 0.055, 0.045) * (0.3 + 0.7 * sunVis);
-  let hemi = mix(groundBounce, skyCol, upFactor);
+  let skyCol = max(sunCol16 * es_f(0.28 * sunVis), es_v3(es_f(0.035), es_f(0.048), es_f(0.072)));
+  let groundBounce = es_v3(es_f(0.06), es_f(0.055), es_f(0.045)) * es_f(0.3 + 0.7 * sunVis);
+  let hemi = mix(groundBounce, skyCol, es_f(upFactor));
+  let emissive16 = es_v3(es_f(in.emissive.r), es_f(in.emissive.g), es_f(in.emissive.b));
 
-  let color = albedo * hemi * ao + direct + sunCol * specAmt + in.emissive;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  var color = vec3<f32>(
+    albedo * hemi * es_f(ao) + direct + sunCol16 * es_f(specAmt + rimAmt) + emissive16,
+  );
+  color = max(color, vec3<f32>(0.0));
+  let peak = max(color.r, max(color.g, color.b));
+  if (peak > ECHO_HDR_CAP) {
+    color = color * (ECHO_HDR_CAP / peak);
+  }
+  return vec4<f32>(color, 1.0);
 }
 
 struct RingVOut {
@@ -286,6 +308,11 @@ fn fsPulseRing(in: RingVOut) -> @location(0) vec4<f32> {
   let baseHalo = exp(r2 * -11.56) * 0.28;
   let edgeFade = 1.0 - smoothstep(0.75, 1.0, r);
   let intensity = (band1 + band2 + baseHalo) * edgeFade;
-
-  return vec4<f32>(in.preGlow * intensity, 0.0);
+  let glow16 = es_v3(es_f(in.preGlow.r), es_f(in.preGlow.g), es_f(in.preGlow.b)) * es_f(intensity);
+  var outRgb = vec3<f32>(glow16);
+  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
+  if (peak > ECHO_HDR_CAP) {
+    outRgb = outRgb * (ECHO_HDR_CAP / peak);
+  }
+  return vec4<f32>(outRgb, 0.0);
 }

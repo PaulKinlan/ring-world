@@ -19,12 +19,14 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import cairnsBodyWgsl from './cairns.wgsl?raw';
 import {
   createSignalCairnPackScratch,
   type PackedSignalCairnsResult,
   packSignalCairnsInto,
   SIGNAL_CAIRNS_FLAG,
+  SIGNAL_CAIRNS_HDR_CAP,
   SIGNAL_CAIRNS_PASS_ORDER,
   SIGNAL_CAIRNS_UNIFORM_BYTES,
   SIGNAL_CAIRNS_UNIFORM_FLOATS,
@@ -34,10 +36,21 @@ import {
 /** Feature flag gating Signal Cairns & Beacons rendering (`?flags=signal-cairns`). */
 export const flag = SIGNAL_CAIRNS_FLAG;
 
-export { SIGNAL_CAIRNS_PASS_ORDER };
+export { SIGNAL_CAIRNS_HDR_CAP, SIGNAL_CAIRNS_PASS_ORDER };
 
-/** Composed WGSL source exported for inspection & shader verification. */
-export const SIGNAL_CAIRNS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${cairnsBodyWgsl}`;
+const SC_F32_ALIASES = 'alias sc_f = f32;\nalias sc_v3 = vec3<f32>;';
+const SC_F16_ALIASES = 'enable f16;\nalias sc_f = f16;\nalias sc_v3 = vec3<f16>;';
+
+/** Composes `SignalCairnsPass` WGSL with optional hardware `shader-f16` fragment ALU. */
+export function buildSignalCairnsShaderWgsl(useF16 = false): string {
+  return composeWgsl(useF16 ? SC_F16_ALIASES : SC_F32_ALIASES, FRAME_UNIFORMS_WGSL, cairnsBodyWgsl);
+}
+
+/** Composed `f32` WGSL source exported for inspection & shader verification. */
+export const SIGNAL_CAIRNS_SHADER_WGSL = buildSignalCairnsShaderWgsl(false);
+
+/** Composed `shader-f16` WGSL source exported for hardware inspection & testing. */
+export const SIGNAL_CAIRNS_SHADER_F16_WGSL = buildSignalCairnsShaderWgsl(true);
 
 export type SignalCairnsSkipReason =
   | 'ok'
@@ -87,7 +100,10 @@ export class SignalCairnsPass implements RenderPass {
     SPEC_SLOT_COUNT,
   ).fill(null);
   #specPending = new Uint8Array(SPEC_SLOT_COUNT);
+  #pendingSpecCount = 0;
+  #pendingWaiters: Array<() => void> = [];
   #supportsAsyncPipeline = false;
+  #usingF16 = false;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -132,6 +148,22 @@ export class SignalCairnsPass implements RenderPass {
     return this.#reducedMotion;
   }
 
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecCount;
+  }
+
+  /** Resolves once all in-flight specialized pipelines finish (or on destroy/re-init). */
+  waitForPendingPipelines(): Promise<void> {
+    if (this.#pendingSpecCount <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.#pendingWaiters.push(resolve);
+    });
+  }
+
   /** Enables or mutes signal cairn rendering cleanly with zero GPU work when disabled. */
   setActive(active: boolean): void {
     this.#active = Boolean(active);
@@ -152,9 +184,10 @@ export class SignalCairnsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const hasF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
-      label: 'signal-cairns',
-      code: SIGNAL_CAIRNS_SHADER_WGSL,
+      label: hasF16 ? 'signal-cairns-f16' : 'signal-cairns',
+      code: buildSignalCairnsShaderWgsl(hasF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'signal-cairns',
@@ -219,6 +252,7 @@ export class SignalCairnsPass implements RenderPass {
     this.#specPending.fill(0);
     this.#specPipes[DEFAULT_SPEC_KEY] = basePair;
     this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
+    this.#usingF16 = hasF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -233,8 +267,17 @@ export class SignalCairnsPass implements RenderPass {
     const device = this.#device;
     const basePair = this.#basePair;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = this.#ring;
-    if (!device || !basePair || !paramsBuffer || !ring) {
+    const ring = ctx?.ring ?? this.#ring;
+    if (
+      !device ||
+      !basePair ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx?.frameUniforms ||
+      !ctx.depthView ||
+      !ctx.colorView ||
+      !ctx.encoder
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -369,6 +412,7 @@ export class SignalCairnsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
       rp.setPipeline(activePair.depthless);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instanceCount);
@@ -411,6 +455,7 @@ export class SignalCairnsPass implements RenderPass {
     if (!device || !module || !layout) return;
 
     this.#specPending[specKey] = 1;
+    this.#pendingSpecCount++;
     const token = this.#initToken;
     const desc: GPURenderPipelineDescriptor = {
       label: `signal-cairns-k${kindMode}-r${reducedMotion ? 1 : 0}-c${hasCharge ? 1 : 0}`,
@@ -443,7 +488,23 @@ export class SignalCairnsPass implements RenderPass {
       })
       .catch(() => {
         // Ignore background specialization failure; base pipeline remains active.
+      })
+      .finally(() => {
+        if (this.#initToken !== token) return;
+        this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+        if (this.#pendingSpecCount === 0) {
+          this.#flushPendingWaiters();
+        }
       });
+  }
+
+  #flushPendingWaiters(): void {
+    const waiters = this.#pendingWaiters;
+    if (waiters.length === 0) return;
+    this.#pendingWaiters = [];
+    for (let i = 0; i < waiters.length; i++) {
+      waiters[i]?.();
+    }
   }
 
   destroy(): void {
@@ -455,7 +516,10 @@ export class SignalCairnsPass implements RenderPass {
     this.#basePair = null;
     this.#specPipes.fill(null);
     this.#specPending.fill(0);
+    this.#pendingSpecCount = 0;
+    this.#flushPendingWaiters();
     this.#supportsAsyncPipeline = false;
+    this.#usingF16 = false;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

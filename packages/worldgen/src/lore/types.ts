@@ -150,6 +150,12 @@ export interface SiteInscription {
 /** Optional landmark inputs overriding/augmenting the O(1) builder anchor grid. */
 export interface GenerateSiteInscriptionOptions {
   readonly landmarks?: readonly Feature[];
+  /**
+   * When `true`, grounds the inscription monument's returned `pos` onto the active pluggable
+   * generator's terrain (and snaps Option B glass bays onto solid Land Strips). Defaults to
+   * `false` so zero-terrain-query golden fingerprints stay bit-exact.
+   */
+  readonly groundToTerrain?: boolean;
 }
 
 export interface DecodedToken {

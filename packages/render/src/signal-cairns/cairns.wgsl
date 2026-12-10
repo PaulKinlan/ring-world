@@ -4,6 +4,7 @@
 // tiers composite cleanly over terrain/sky while additive lantern halos bloom softly into HDR.
 
 const CAIRN_TWO_PI: f32 = 6.283185307179586;
+const CAIRN_HDR_CAP: f32 = 2.2;
 
 override CAIRN_KIND_MODE: u32 = 0u; // 0 = mixed, 1 = cairn-only, 2 = beacon-only
 override CAIRN_REDUCED_MOTION: bool = false;
@@ -206,18 +207,43 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let stoneMask = 1.0 - smoothstep(-0.025, 0.025, minEdge);
-  // Opaque stone facet lighting modulation (slight side highlight towards left/sky).
+  // Opaque basalt facet shading + star-tinted upper bevel catchlight + resonant mineral vein seams.
   let facet = clamp(0.85 - 0.35 * p.x + 0.22 * p.y, 0.45, 1.25);
-  var outRgb = in.stoneLitFade * (facet * stoneMask);
+  let bevelRim = smoothstep(-0.075, -0.008, minEdge) * stoneMask;
+  let upperCatch = clamp(0.55 - 0.55 * p.x + 0.35 * p.y, 0.0, 1.0);
+  let catchlight = bevelRim * upperCatch * (0.14 + 0.24 * clamp(cairns.sunDir.w, 0.0, 1.0));
+  let starCol = sc_v3(sc_f(cairns.starTint.r), sc_f(cairns.starTint.g), sc_f(cairns.starTint.b));
+  let stoneBase = sc_v3(sc_f(in.stoneLitFade.r), sc_f(in.stoneLitFade.g), sc_f(in.stoneLitFade.b));
+  var outRgb16 = stoneBase * sc_f(facet * stoneMask) + starCol * sc_f(catchlight * distFade);
 
-  // Warm lantern ember core + soft inverse-quadratic HDR glow (zero pow(0,y) UB).
+  // Subtle WCAG-calm resonant mineral veins hugging stacked stone seams when charged.
+  if (CAIRN_HAS_CHARGE && stoneMask > 0.01 && in.metaGlowFade.z > 0.001) {
+    let seamWave = abs(sin((p.y * 19.5 + p.x * 3.2) * 1.0));
+    let veinLine = 1.0 - smoothstep(0.02, 0.16, seamWave);
+    let veinCol = sc_v3(sc_f(0.45), sc_f(0.84), sc_f(0.96));
+    let veinAmp = veinLine * stoneMask * clamp(in.metaGlowFade.z, 0.0, 1.6) * 0.14;
+    outRgb16 = outRgb16 + veinCol * sc_f(veinAmp);
+  }
+
+  // Warm lantern ember core + soft inverse-quadratic HDR glow (power-free math).
   if (CAIRN_HAS_CHARGE && r2 < 1.0) {
     let w = clamp(1.0 - r2, 0.0, 1.0);
     let w2 = w * w;
     let w4 = w2 * w2;
     let w8 = w4 * w4;
-    let lanternHue = mix(vec3<f32>(1.0, 0.72, 0.28), vec3<f32>(1.0, 0.90, 0.56), w2);
-    outRgb = outRgb + lanternHue * ((w4 * 0.45 + w8 * 1.15) * in.metaGlowFade.z);
+    let lanternHue = mix(
+      sc_v3(sc_f(1.0), sc_f(0.72), sc_f(0.28)),
+      sc_v3(sc_f(1.0), sc_f(0.90), sc_f(0.56)),
+      sc_f(w2),
+    );
+    outRgb16 = outRgb16 + lanternHue * sc_f((w4 * 0.45 + w8 * 1.15) * in.metaGlowFade.z);
+  }
+
+  // Hue-preserving HDR ceiling so beacons bloom richly without clipping colour channels.
+  var outRgb = vec3<f32>(outRgb16);
+  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
+  if (peak > CAIRN_HDR_CAP) {
+    outRgb = outRgb * (CAIRN_HDR_CAP / peak);
   }
 
   let alpha = stoneMask * distFade;

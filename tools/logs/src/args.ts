@@ -49,6 +49,10 @@ export interface LogsArgs {
   generator?: string;
   /** `activity` only: optional habitat type filter (`open` | `oneill-option-a` | `oneill-option-b`). */
   habitat?: ActivityHabitatType;
+  /** `activity` only: render a GitHub-Flavored Markdown observatory digest with tables. */
+  markdown: boolean;
+  /** `activity` only: append canonical `/w/<ringKey>` URLs & `mcp-explorer` CLI join commands. */
+  joinCmd: boolean;
   /** `slow` only: a frame slower than this is over budget (ms). */
   budget: number;
   /** `--follow` only: how often to read the database (ms). */
@@ -98,6 +102,8 @@ options
   --author who     activity: filter by actor type: all | agent | human (default all)
   --generator id   activity: filter by world generator ID (e.g. oneill-banded-v1)
   --habitat type   activity: filter by habitat: open | oneill-option-a | oneill-option-b
+  --markdown       activity: print a Markdown observatory digest with M3–M6 tables
+  --join-cmd       activity: include /w/ URLs & tools/mcp-explorer CLI join commands
   --budget ms      slow: frame budget (default ${DEFAULT_BUDGET_MS})
   --raw-stack      errors: print the raw stack instead of resolved_stack
   --db file        read this D1 .sqlite file (default: $ARCWARD_LOGS_DB, else the
@@ -195,6 +201,8 @@ export function parseArgs(
   const args: LogsArgs = {
     follow: false,
     json: false,
+    markdown: false,
+    joinCmd: false,
     limit: DEFAULT_LIMIT,
     budget: DEFAULT_BUDGET_MS,
     interval: DEFAULT_INTERVAL_MS,
@@ -301,6 +309,12 @@ export function parseArgs(
         args.habitat = habVal as ActivityHabitatType;
         break;
       }
+      case '--markdown':
+        args.markdown = true;
+        break;
+      case '--join-cmd':
+        args.joinCmd = true;
+        break;
       case '--raw-stack':
         args.rawStack = true;
         break;
@@ -341,6 +355,15 @@ export function parseArgs(
     throw new ArgError(
       `--limit: activity supports at most ${MAX_ACTIVITY_LIMIT}, got ${args.limit}`,
     );
+  }
+  if (args.markdown && args.json) {
+    throw new ArgError('--markdown and --json do not go together');
+  }
+  if (args.markdown && args.command && args.command !== 'activity') {
+    throw new ArgError('--markdown is only supported by the activity command');
+  }
+  if (args.joinCmd && args.command && args.command !== 'activity') {
+    throw new ArgError('--join-cmd is only supported by the activity command');
   }
   if (args.remote && args.db) {
     if (argv.includes('--db')) throw new ArgError('--db and --remote do not go together');
