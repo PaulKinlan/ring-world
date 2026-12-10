@@ -326,23 +326,46 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
 }
 @media (forced-colors: active) {
   .aw-st-bar,
-  .aw-st-pill,
-  .aw-st-btn,
   .aw-st-pace,
-  .aw-st-pace-btn,
   .aw-st-alt,
-  .aw-st-alt-btn,
   .aw-st-sub {
-    border: 1px solid CanvasText;
+    forced-color-adjust: auto;
+    border: 1px solid ButtonBorder;
     background: Canvas;
     color: CanvasText;
   }
+  .aw-st-pill,
+  .aw-st-pill:hover,
+  .aw-st-btn,
+  .aw-st-btn:hover,
+  .aw-st-copy-btn,
+  .aw-st-copy-btn:hover,
+  .aw-st-pace-btn,
+  .aw-st-pace-btn:hover,
+  .aw-st-alt-btn,
+  .aw-st-alt-btn:hover {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
   .aw-st-btn[aria-pressed="true"],
+  .aw-st-btn[aria-pressed="true"]:hover,
   .aw-st-pace-btn[aria-pressed="true"],
-  .aw-st-alt-btn[aria-pressed="true"] {
+  .aw-st-pace-btn[aria-pressed="true"]:hover,
+  .aw-st-alt-btn[aria-pressed="true"],
+  .aw-st-alt-btn[aria-pressed="true"]:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-st-pill:focus-visible,
+  .aw-st-btn:focus-visible,
+  .aw-st-copy-btn:focus-visible,
+  .aw-st-pace-btn:focus-visible,
+  .aw-st-alt-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
