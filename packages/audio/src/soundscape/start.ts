@@ -78,7 +78,8 @@ export function startSoundscapeAudio(
   view: SharedArrayBuffer | null,
   opts: StartSoundscapeOptions = {},
 ): SoundscapeAudioHandle {
-  const safeOpts: StartSoundscapeOptions = opts ?? {};
+  const safeOpts: StartSoundscapeOptions =
+    opts !== null && opts !== undefined && typeof opts === 'object' ? opts : {};
   const output = ctx.createGain();
   output.gain.value = safeOpts.volume === undefined ? 0.6 : clampFinite(safeOpts.volume, 0, 2, 0);
   output.connect(ctx.destination);
@@ -271,8 +272,22 @@ export function startSoundscapeAudio(
     setVolume(v: number) {
       if (stopped || failed) return;
       const safe = clampFinite(v, 0, 2, 0);
-      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      const t = Math.max(0, Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0);
       try {
+        const gainParam = output.gain as AudioParam & {
+          cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+        };
+        if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+          try {
+            gainParam.cancelAndHoldAtTime(t);
+          } catch {
+            if (typeof gainParam.cancelScheduledValues === 'function') {
+              gainParam.cancelScheduledValues(t);
+            }
+          }
+        } else if (typeof gainParam.cancelScheduledValues === 'function') {
+          gainParam.cancelScheduledValues(t);
+        }
         output.gain.setTargetAtTime(safe, t, 0.05);
       } catch {
         try {
@@ -324,7 +339,11 @@ export function startSoundscapeAudio(
       pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      obs.event('audio.soundscape.stop', { underruns });
+      try {
+        obs.event('audio.soundscape.stop', { underruns });
+      } catch {
+        // Isolate telemetry failures during audio teardown.
+      }
     },
   };
 }
