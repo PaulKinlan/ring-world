@@ -154,6 +154,7 @@ describe('MeteorShowerPass (WebGPU, ?flags=meteor-shower)', () => {
     view.set({ timeS: 70.4 }, true);
     const calmFrameB = await captureFrame(r);
     expect(diffBytes(calmFrameA.rgba, calmFrameB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     view.set({ timeS: 10.4 }, true);
     pass.setReducedMotion(false);
 

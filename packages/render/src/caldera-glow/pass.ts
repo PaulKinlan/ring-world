@@ -20,9 +20,12 @@ import calderaGlowBodyWgsl from './caldera-glow.wgsl?raw';
 import {
   CALDERA_GLOW_FLAG,
   CALDERA_GLOW_INSTANCE_BYTES,
+  CALDERA_GLOW_INSTANCE_FLOATS,
   CALDERA_GLOW_PASS_ORDER,
   CALDERA_GLOW_STORAGE_BYTES,
+  CALDERA_GLOW_STORAGE_FLOATS,
   CALDERA_GLOW_UNIFORM_BYTES,
+  CALDERA_GLOW_UNIFORM_FLOATS,
   type CalderaGlowBiomeMode,
   type CalderaGlowDebugOverride,
   type CalderaGlowHeightSampler,
@@ -110,6 +113,20 @@ export class CalderaGlowPass implements RenderPass {
 
   // Pre-allocated CPU scratch & pass descriptors (zero per-frame allocations).
   readonly #scratch = createCalderaGlowScratch();
+  readonly #uniformU32 = new Uint32Array(
+    this.#scratch.uniforms.buffer,
+    this.#scratch.uniforms.byteOffset,
+    CALDERA_GLOW_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(CALDERA_GLOW_UNIFORM_FLOATS);
+  readonly #instanceU32 = new Uint32Array(
+    this.#scratch.instances.buffer,
+    this.#scratch.instances.byteOffset,
+    CALDERA_GLOW_STORAGE_FLOATS,
+  );
+  readonly #lastInstanceU32 = new Uint32Array(CALDERA_GLOW_STORAGE_FLOATS);
+  #hasUploadedUniforms = false;
+  #lastUploadedVentCount = -1;
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -135,6 +152,8 @@ export class CalderaGlowPass implements RenderPass {
   lastCacheHit = false;
   /** Number of terrain height probes executed on the last frame (`0` on warm cache hit). */
   lastProbes = 0;
+  /** Bytes uploaded via `writeBuffer` on the last frame (`0` on skip or steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: CalderaGlowPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -189,13 +208,8 @@ export class CalderaGlowPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? CALDERA_GLOW_SHADER_F16_WGSL : CALDERA_GLOW_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'caldera-glow.f16' : 'caldera-glow',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'caldera-glow',
         entries: [
@@ -216,36 +230,68 @@ export class CalderaGlowPass implements RenderPass {
           },
         ],
       });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'caldera-glow',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+      const buildPipeline = async (enableF16: boolean): Promise<GPURenderPipeline | null> => {
+        const code = enableF16 ? CALDERA_GLOW_SHADER_F16_WGSL : CALDERA_GLOW_SHADER_WGSL;
+        const module = device.createShaderModule({
+          label: enableF16 ? 'caldera-glow.f16' : 'caldera-glow',
+          code,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'caldera-glow',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        const built = await createPipe(desc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return built;
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
-      if (this.#initToken !== token || this.#destroyed) {
+      let hasF16 = wantsF16;
+      let pipeline: GPURenderPipeline | null;
+      try {
+        pipeline = await buildPipeline(hasF16);
+      } catch (err) {
+        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        hasF16 = false;
+        pipeline = await buildPipeline(false);
+      }
+      if (!pipeline || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -270,6 +316,9 @@ export class CalderaGlowPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#storageBuffer = storageBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedVentCount = -1;
+      this.lastUploadedBytes = 0;
       this.#usingF16 = hasF16;
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -287,6 +336,7 @@ export class CalderaGlowPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastProbes = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -348,20 +398,55 @@ export class CalderaGlowPass implements RenderPass {
     this.lastSkipReason = 'active';
     this.lastVentCount = packed.ventCount;
 
-    device.queue.writeBuffer(
-      uniformBuffer,
-      0,
-      this.#scratch.uniforms.buffer,
-      this.#scratch.uniforms.byteOffset,
-      CALDERA_GLOW_UNIFORM_BYTES,
-    );
-    device.queue.writeBuffer(
-      storageBuffer,
-      0,
-      this.#scratch.instances.buffer,
-      this.#scratch.instances.byteOffset,
-      packed.ventCount * CALDERA_GLOW_INSTANCE_BYTES,
-    );
+    let uploaded = 0;
+    let uniformDirty = !this.#hasUploadedUniforms;
+    if (!uniformDirty) {
+      for (let i = 0; i < CALDERA_GLOW_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformDirty) {
+      device.queue.writeBuffer(
+        uniformBuffer,
+        0,
+        this.#scratch.uniforms.buffer,
+        this.#scratch.uniforms.byteOffset,
+        CALDERA_GLOW_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      uploaded += CALDERA_GLOW_UNIFORM_BYTES;
+    }
+
+    const activeFloats = packed.ventCount * CALDERA_GLOW_INSTANCE_FLOATS;
+    let storageDirty = this.#lastUploadedVentCount !== packed.ventCount;
+    if (!storageDirty) {
+      for (let i = 0; i < activeFloats; i++) {
+        if (this.#instanceU32[i] !== this.#lastInstanceU32[i]) {
+          storageDirty = true;
+          break;
+        }
+      }
+    }
+    if (storageDirty) {
+      const storageBytes = packed.ventCount * CALDERA_GLOW_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        storageBytes,
+      );
+      for (let i = 0; i < activeFloats; i++) {
+        this.#lastInstanceU32[i] = this.#instanceU32[i] ?? 0;
+      }
+      this.#lastUploadedVentCount = packed.ventCount;
+      uploaded += storageBytes;
+    }
+    this.lastUploadedBytes = uploaded;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       if (!this.#layout) {
@@ -424,6 +509,9 @@ export class CalderaGlowPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedVentCount = -1;
+    this.lastUploadedBytes = 0;
   }
 }
 

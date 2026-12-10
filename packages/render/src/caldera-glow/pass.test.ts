@@ -22,10 +22,12 @@ import {
   CALDERA_GLOW_UNIFORM_BYTES,
   type CalderaGlowHeightSampler,
   type CalderaGlowViewInput,
+  calderaGlowOneillBandPairCount,
   classifyCalderaGlowBiome,
   createCalderaGlowScratch,
   isCalderaGlowInOneillWindow,
   packCalderaGlowInto,
+  wrapCalderaGlowAbsS,
 } from './placement.ts';
 
 function makeRing(generator: string, overrides: Partial<RingSpec> = {}): RingSpec {
@@ -201,6 +203,12 @@ describe('caldera-glow pass & placement', () => {
     expect(buildCalderaGlowShaderWgsl(true)).toBe(f16);
     expect(f32).toContain('cylinderCamRelPos(');
     expect(f32).toContain('exp2(');
+    expect(f32).toContain('fn clampCalderaGlowHdr(');
+    expect(f32).toContain('safeCap / max(peak, 1e-6)');
+    expect(f32).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+    expect(f32).not.toContain('vec4<f32>(0.0, 0.0, 2.0, 1.0)');
+    expect(f32).not.toMatch(/\bdiscard\b/i);
+    expect(f32).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
     expect(f32).not.toMatch(/\bpow\s*\(/);
     expect(f32).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
   });
@@ -226,6 +234,20 @@ describe('caldera-glow pass & placement', () => {
       // Near land/window boundary within 1.5% margin -> excluded!
       expect(isCalderaGlowInOneillWindow(cyl, circ * (0.5 / 3 - 0.002), 20)).toBe(true);
     }
+
+    // Defaulted `oneill-banded-v1` (bands omitted) resolves to 3 pairs, caps at 12, Option A -> 0
+    const defaultedBanded = makeOneillRing(6, 'oneill-banded-v1');
+    expect(calderaGlowOneillBandPairCount({ ...defaultedBanded, bands: undefined })).toBe(3);
+    expect(calderaGlowOneillBandPairCount(makeOneillRing(30))).toBe(12);
+    expect(calderaGlowOneillBandPairCount(makeOneillRing(1))).toBe(0);
+
+    // Overflow-safe wrapCalderaGlowAbsS stays finite at extreme ts0 and normalizes -0 -> 0
+    const circ = makeRing('volcanic-caldera-v1').circumferenceM;
+    const extremeS = wrapCalderaGlowAbsS({ ts0: 1e305, s: 42.5 }, circ);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(circ);
+    expect(Object.is(wrapCalderaGlowAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
   });
 
   it('enforces all strict 0-draw skip gates (disabled, non-volcanic, high-noon, wrecked, no-vents, zero-viewport)', async () => {
@@ -263,9 +285,9 @@ describe('caldera-glow pass & placement', () => {
     expect(pass.lastSkipReason).toBe('high-noon');
     expect(pass.lastDrawCalls).toBe(0);
 
-    // 4. Wrecked
+    // 4. Wrecked (trimmed case-insensitive)
     pass.setDebugOverride({ sunElevRad: -0.25 });
-    const wreckedRing = { ...volcanicRing, condition: 'wrecked' } as unknown as RingSpec;
+    const wreckedRing = { ...volcanicRing, condition: '  WReCkEd  ' } as unknown as RingSpec;
     pass.encode(gpu.makeCtx(wreckedRing, view));
     expect(pass.lastSkipReason).toBe('wrecked');
     expect(pass.lastDrawCalls).toBe(0);
@@ -342,13 +364,12 @@ describe('caldera-glow pass & placement', () => {
     );
     expect(pass.lastCacheHit).toBe(true);
     expect(pass.lastProbes).toBe(0);
-    // Uniform buffer writes are indices 0 (frame 1) and 2 (frame 2).
+    // Second steady-state reducedMotion frame skips redundant uniform+storage uploads (0 bytes)!
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(2);
     const u0 = gpu.writes[0];
-    const u1 = gpu.writes[2];
     expect(u0).toBeDefined();
-    expect(u1).toBeDefined();
-    if (!u0 || !u1) return;
-    expect(new Uint8Array(u0.data.buffer)).toEqual(new Uint8Array(u1.data.buffer));
+    if (!u0) return;
     expect(u0.data[2]).toBe(0); // animTimeS === 0
     expect(u0.data[3]).toBe(0); // motionScale === 0
     expect(u0.data[5]).toBeCloseTo(CALDERA_GLOW_MAX_HDR_CAP, 5);
@@ -368,10 +389,35 @@ describe('caldera-glow pass & placement', () => {
     );
     expect(pass.lastSkipReason).toBe('active');
     expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
     expect(pass.lastVentCount).toBeLessThanOrEqual(CALDERA_GLOW_MAX_VENTS_LOW);
     expect(gpu.viewports[2]).toEqual({ w: 640, h: 360 });
 
     pass.destroy();
+
+    // shader-f16 compile failure falls back cleanly to f32, and async pipeline rejection falls back to sync
+    const fbLabels: string[] = [];
+    const fbDevice = {
+      features: { has: (feat: string) => feat === 'shader-f16' },
+      createShaderModule: (d: { label?: string }) => {
+        fbLabels.push(d.label ?? '');
+        if (d.label?.includes('.f16')) throw new Error('simulated f16 compile fail');
+        return {};
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: () => Promise.reject(new Error('simulated async fail')),
+      createRenderPipeline: () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+    const fbPass = createCalderaGlowPass();
+    await fbPass.init(fbDevice, ring);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbLabels).toContain('caldera-glow.f16');
+    expect(fbLabels).toContain('caldera-glow');
+    fbPass.destroy();
   });
 
   it('meets warm CPU vent packing budget (< 0.05 ms target, 0.5 ms Rule-9 10x cap)', async () => {

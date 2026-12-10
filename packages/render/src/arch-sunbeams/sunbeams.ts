@@ -1,6 +1,6 @@
 // Deterministic volumetric crepuscular light-shaft & god-ray GPU data packing
 // (`?flags=arch-sunbeams`, order 342, Refs #736). Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
 
@@ -48,6 +48,41 @@ function clamp(value: number, lo: number, hi: number): number {
   if (!Number.isFinite(value)) return lo;
   const clamped = Math.min(Math.max(value, lo), hi);
   return clamped === 0 ? 0 : clamped;
+}
+
+/**
+ * Overflow-safe wrapped circumferential coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapArchSunbeamsAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Overflow-safe shortest signed circumferential delta on `[-circumferenceM / 2, circumferenceM / 2)`.
+ */
+export function safeArchSunbeamsDeltaS(
+  from: { readonly ts0: number; readonly s: number },
+  to: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const fromS = wrapArchSunbeamsAbsS(from, circumferenceM);
+  const toS = wrapArchSunbeamsAbsS(to, circumferenceM);
+  const half = circumferenceM * 0.5;
+  const d = floorMod(toS - fromS + half, circumferenceM) - half;
+  return d === 0 ? 0 : d;
 }
 
 export function sunbeamPaletteToId(palette: unknown): number {
@@ -147,7 +182,7 @@ export function packSunbeamShaftsInto(
       continue;
     }
 
-    const ds = deltaPosS(viewPos, p, circM);
+    const ds = safeArchSunbeamsDeltaS(viewPos, p, circM);
     const du = p.u - viewPos.u;
     if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
 
@@ -196,7 +231,8 @@ export function packSunbeamShaftsInto(
     sz = 0.976;
   }
 
-  const safeTime = reducedMotion ? 0 : cleanFinite(timeS, 0);
+  const rawTime = reducedMotion ? 0 : floorMod(cleanFinite(timeS, 0), 3600);
+  const safeTime = rawTime === 0 ? 0 : rawTime;
   const starRgb = ring.star?.colorRGB;
   const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.2, 2) : 1;
   const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.2, 2) : 1;
