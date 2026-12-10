@@ -45,6 +45,8 @@ export function isSafeWorldLabLaunchUrl(raw: unknown): raw is string {
 export interface AttachWorldLabOptions {
   readonly navigate?: (path: string) => void;
   readonly generators?: readonly WorldLabGeneratorOption[];
+  /** When `true`, opens the World Lab dialog immediately on initial publication (#4765). */
+  readonly openOnStart?: boolean;
 }
 
 /**
@@ -223,7 +225,7 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
       } catch {
         offRing = undefined;
       }
-      publish();
+      publish(safeOpts.openOnStart === true ? true : undefined);
     },
     () => {
       // Optional World Lab flag; startup errors are handled by the shell.

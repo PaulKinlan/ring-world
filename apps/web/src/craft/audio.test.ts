@@ -231,4 +231,19 @@ describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring re
     expect(ctrl.disposeSpy).toHaveBeenCalledTimes(1);
     expect(() => attachCraftAudio(null as unknown as App).stop()).not.toThrow();
   });
+
+  it('unlocks immediately on attach without extra gesture listeners when unlockOnAttach is true (#4765)', () => {
+    const win = makeFakeWin();
+    const ctrl = makeFakeController();
+    const app = {} as App;
+    const handle = attachCraftAudio(app, {
+      win,
+      createController: () => ctrl,
+      unlockOnAttach: true,
+    });
+    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(1);
+    expect(win.count('pointerdown')).toBe(0);
+    expect(win.count('keydown')).toBe(0);
+    handle.stop();
+  });
 });
