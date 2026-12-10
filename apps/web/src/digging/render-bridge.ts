@@ -83,63 +83,68 @@ const takesDiggingPass = (pass: RenderPass): pass is RenderPass & DiggingPassTak
   );
 };
 
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function isFiniteOrigin(origin: unknown): origin is RingPos {
-  if (!origin || typeof origin !== 'object') return false;
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
   const o = origin as Record<string, unknown>;
+  const ts0 = ownField(o, 'ts0');
+  const s = ownField(o, 's');
+  const u = ownField(o, 'u');
+  const h = ownField(o, 'h');
   return (
-    typeof o.ts0 === 'number' &&
-    Number.isFinite(o.ts0) &&
-    typeof o.s === 'number' &&
-    Number.isFinite(o.s) &&
-    typeof o.u === 'number' &&
-    Number.isFinite(o.u) &&
-    typeof o.h === 'number' &&
-    Number.isFinite(o.h)
+    typeof ts0 === 'number' &&
+    Number.isFinite(ts0) &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    typeof h === 'number' &&
+    Number.isFinite(h)
   );
 }
 
 function sanitizeChunkPayload(raw: unknown): DiggingDensityChunkPayload | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  if (typeof rec.key !== 'string' || rec.key.length === 0) return null;
-  if (!isFiniteOrigin(rec.origin)) return null;
-  if (
-    typeof rec.size !== 'number' ||
-    !Number.isInteger(rec.size) ||
-    rec.size < 3 ||
-    rec.size > 66
-  ) {
+  const key = ownField(rec, 'key');
+  if (typeof key !== 'string' || key.length === 0) return null;
+  const origin = ownField(rec, 'origin');
+  if (!isFiniteOrigin(origin)) return null;
+  const size = ownField(rec, 'size');
+  if (typeof size !== 'number' || !Number.isInteger(size) || size < 3 || size > 66) {
     return null;
   }
-  if (typeof rec.pad !== 'number' || !Number.isInteger(rec.pad) || rec.pad < 1 || rec.pad > 4) {
+  const pad = ownField(rec, 'pad');
+  if (typeof pad !== 'number' || !Number.isInteger(pad) || pad < 1 || pad > 4) {
     return null;
   }
-  if (
-    typeof rec.voxelSizeM !== 'number' ||
-    !Number.isFinite(rec.voxelSizeM) ||
-    rec.voxelSizeM <= 0
-  ) {
+  const voxelSizeM = ownField(rec, 'voxelSizeM');
+  if (typeof voxelSizeM !== 'number' || !Number.isFinite(voxelSizeM) || voxelSizeM <= 0) {
     return null;
   }
-  const sdf = rec.sdf;
-  const material = rec.material;
+  const sdf = ownField(rec, 'sdf');
+  const material = ownField(rec, 'material');
   if (!(sdf instanceof Int8Array || sdf instanceof Float32Array)) return null;
   if (!(material instanceof Uint8Array)) return null;
-  const expected = rec.size * rec.size * rec.size;
+  const expected = size * size * size;
   if (sdf.length < expected || material.length < expected) return null;
 
+  const rawFoundationId = ownField(rec, 'foundationMaterialId');
   const foundationId =
-    typeof rec.foundationMaterialId === 'number' && Number.isInteger(rec.foundationMaterialId)
-      ? rec.foundationMaterialId
+    typeof rawFoundationId === 'number' && Number.isInteger(rawFoundationId)
+      ? rawFoundationId
       : undefined;
 
   return {
-    key: rec.key,
-    origin: { ts0: rec.origin.ts0, s: rec.origin.s, u: rec.origin.u, h: rec.origin.h },
-    size: rec.size,
-    pad: rec.pad,
-    voxelSizeM: rec.voxelSizeM,
-    positiveIsSolid: rec.positiveIsSolid !== false,
+    key,
+    origin: { ts0: origin.ts0, s: origin.s, u: origin.u, h: origin.h },
+    size,
+    pad,
+    voxelSizeM,
+    positiveIsSolid: ownField(rec, 'positiveIsSolid') !== false,
     ...(foundationId !== undefined ? { foundationMaterialId: foundationId } : {}),
     sdf,
     material,

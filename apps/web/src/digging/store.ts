@@ -23,6 +23,9 @@ export const DEFAULT_DIG_SAVE_DEBOUNCE_MS = 1_500;
 /** Hard cap on persisted edit entries per ring to bound storage footprint cleanly. */
 export const MAX_PERSISTED_DIG_EDITS = 512;
 
+/** Maximum accepted persisted OPFS digging save size before rejecting prior to JSON.parse. */
+export const MAX_DIGGING_SAVE_BYTES = 1024 * 1024;
+
 export type DiggingStorageBackend = 'opfs' | 'idb' | 'memory';
 
 export interface DiggingPersistedEntry {
@@ -513,7 +516,7 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
 
   return {
     async load(rk: RingKey): Promise<DiggingRingSave | null> {
-      if (disposed || rk.length === 0) return null;
+      if (disposed || typeof rk !== 'string' || rk.length === 0) return null;
       const queued = pending.get(rk);
       if (queued !== undefined) return queued;
 
@@ -536,6 +539,10 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
             activeBackend = !idbFailed ? 'idb' : 'memory';
           }
           if (text !== null) {
+            if (text.length > MAX_DIGGING_SAVE_BYTES) {
+              reportRejected(rk, { reason: 'parse-error' }, opts.onRejected);
+              return null;
+            }
             let parsed: unknown;
             try {
               parsed = JSON.parse(text);
@@ -572,7 +579,10 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
           if (disposed) return null;
           if (raw !== undefined) {
             const candidate =
-              typeof raw === 'object' && raw !== null && 'save' in raw
+              typeof raw === 'object' &&
+              raw !== null &&
+              !Array.isArray(raw) &&
+              Object.hasOwn(raw, 'save')
                 ? (raw as { save: unknown }).save
                 : raw;
             const valid = sanitizeDiggingSave(candidate, rk);
@@ -590,7 +600,16 @@ export function createDiggingStore(opts: DiggingStoreOptions = {}): DiggingStore
     },
 
     save(record: DiggingRingSave): void {
-      if (disposed || typeof record.ringKey !== 'string' || record.ringKey.length === 0) return;
+      if (
+        disposed ||
+        !record ||
+        typeof record !== 'object' ||
+        typeof record.ringKey !== 'string' ||
+        record.ringKey.length === 0 ||
+        !Array.isArray(record.entries)
+      ) {
+        return;
+      }
       const trimmed: DiggingRingSave = {
         version: DIG_EDIT_LOG_STORE_VERSION,
         ringKey: record.ringKey,
