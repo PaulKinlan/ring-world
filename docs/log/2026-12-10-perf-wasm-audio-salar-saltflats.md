@@ -40,5 +40,12 @@ Built a pure hand-written zero-import WebAssembly DSP kernel for the 34th proced
 - `pnpm --filter @arcward/audio exec vitest run --project node --repeats 10 src/salar-saltflats/salar-saltflats.test.ts src/salar-saltflats/wasm.test.ts`: **`2/2` files, `8/8` tests x10 PASS in `3.77 s`**
 - `pnpm check --browser=none`: **PASS in `14 s`** (`17/17` repo checks incl. `wasm-budget`, `exports`, `test-hygiene`; `7/7` affected tasks across `@arcward/audio` & `@arcward/web`: `@arcward/audio:lint` `449` clean, `@arcward/audio:typecheck` PASS, `@arcward/audio:test:node` **`94 passed (94)` files / `544 passed (544)` tests**, `@arcward/web:typecheck`/`build`/`test:node` **`266 passed (266)` files / `1,515 passed (1,515)` tests**). `IP_SCAN_CLEAN`, `HYGIENE_SCAN_CLEAN`.
 
-### Full GPU / Browser Check
-- Pending `[gpu-lock]` slot (`@arcward/audio:test:browser` + full `pnpm check`).
+### Full GPU / Browser Check (`[gpu-lock]`, run by `[antigravity opus-5.5-high]` after switching off `gemini-4-neon-high` at 18% quota)
+- Merged latest `origin/main` (`2d1c8bf1a`, incl. sibling `aurora-choir`, `coral-lagoon`, `redwood-canopy`, `tidal-estuary` WASM kernels and the `#4725` hotfix) cleanly; **`0` lines changed in `packages/audio/src/salar-saltflats/` since Part-1 PASS `c17a2b7d7`**.
+- `build.ts --check`: `OK: salar-saltflats-kernel.wasm (3208 B <= 4096 B) and bytes.ts match salar-saltflats-kernel.wat`.
+- `pnpm install --frozen-lockfile --prefer-offline && pnpm check`, uncached on merge commit **`5f9dc8eff`** (same code as the final pushed commit):
+  - **`pnpm check passed on 5f9dc8eff in 29 s`**
+  - `repo checks`: **`17/17` passed in `3.4 s`**
+  - `typecheck, lint, Node tests, and build (affected)`: **passed in `17.4 s`** (`@arcward/audio:lint` `465` files clean; `@arcward/audio:test:node` **`98/98` files / `564/564` tests**; `@arcward/web:test:node` **`268/268` files / `1,527/1,527` tests**; `@arcward/web:build` `2,325` modules)
+  - `browser tests (@arcward/audio)`: **passed in `6.5 s`** (`chromium-isolated` **`14/14` files / `32/32` tests**)
+  - In-run numbers (host loaded, `runner factor = 6.00`): `maxAbsDiff = 2.980e-8`; 128-frame stereo WASM `0.0120 ms` (`norm 0.0022 ms`) vs TS `0.0375 ms` -> **`3.13x`**, slightly below the `3.29x–3.59x` measured on a quiet host because other agents' checks were loading the machine.
