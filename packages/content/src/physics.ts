@@ -13,17 +13,28 @@ export const SCALE_HEIGHT_1G_M = 8500;
 /** Rim walls must be at least this many scale heights tall, so the air above them is under 1e-5 of the floor's. */
 export const RIM_WALL_SCALE_HEIGHTS = 12;
 
-/** v = sqrt(g r), m/s. */
+/** v = sqrt(g r), m/s. Returns 0 for non-finite or non-positive inputs. */
 export function spinMps(radiusM: number, gravityG: number): number {
-  return Math.sqrt(gravityG * G0 * radiusM);
+  if (!Number.isFinite(radiusM) || !Number.isFinite(gravityG) || radiusM <= 0 || gravityG <= 0) {
+    return 0;
+  }
+  const v = Math.sqrt(gravityG * G0 * radiusM);
+  return Number.isFinite(v) ? v : 0;
 }
 
-/** T = 2 pi r / v, seconds. */
+/** T = 2 pi r / v, seconds. Returns 0 for non-finite or non-positive inputs. */
 export function rotationS(radiusM: number, gravityG: number): number {
-  return (2 * Math.PI * radiusM) / spinMps(radiusM, gravityG);
+  const v = spinMps(radiusM, gravityG);
+  if (v <= 0) return 0;
+  const t = (2 * Math.PI * radiusM) / v;
+  return Number.isFinite(t) ? t : 0;
 }
 
-/** A = 2 pi r w, m². */
+/** A = 2 pi r w, m². Returns 0 for non-finite or non-positive inputs. */
 export function areaM2(radiusM: number, widthM: number): number {
-  return 2 * Math.PI * radiusM * widthM;
+  if (!Number.isFinite(radiusM) || !Number.isFinite(widthM) || radiusM <= 0 || widthM <= 0) {
+    return 0;
+  }
+  const a = 2 * Math.PI * radiusM * widthM;
+  return Number.isFinite(a) ? a : 0;
 }

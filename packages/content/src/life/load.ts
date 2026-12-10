@@ -77,7 +77,14 @@ export function loadPlantSpecies(modules: JsonModules): LoadedPlantSpecies {
   const buckets = new Map<string, number[]>();
   for (let i = 0; i < species.length; i++) {
     const sp = species[i];
-    if (typeof sp !== 'object' || sp === null || !Array.isArray(sp.provinceStyles)) continue;
+    if (
+      typeof sp !== 'object' ||
+      sp === null ||
+      Array.isArray(sp) ||
+      !Array.isArray(sp.provinceStyles)
+    ) {
+      continue;
+    }
     const seenForSpecies = new Set<string>();
     for (const styleId of sp.provinceStyles) {
       if (typeof styleId !== 'string' || seenForSpecies.has(styleId)) continue;
@@ -115,14 +122,19 @@ export function validatePlantSpecies(
 ): ContentIssue[] {
   const issues: ContentIssue[] = [];
   const add = (file: string, message: string) => issues.push({ file, message });
-  if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.files)) {
+  if (
+    !loaded ||
+    typeof loaded !== 'object' ||
+    Array.isArray(loaded) ||
+    !Array.isArray(loaded.files)
+  ) {
     add('life/', 'loaded plant species missing');
     return issues;
   }
 
   // 1. JSON Schema checks.
   for (const entry of loaded.files) {
-    if (!entry || typeof entry !== 'object') {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       add('life/', 'malformed loaded plant species entry');
       continue;
     }
@@ -143,15 +155,26 @@ export function validatePlantSpecies(
   }
 
   // 3. Semantic & cross-reference checks.
-  const refStyles = Array.isArray(refs?.provinceStyles) ? refs.provinceStyles : [];
-  const refMaterials = Array.isArray(refs?.materials) ? refs.materials : [];
+  const safeRefs = refs && typeof refs === 'object' && !Array.isArray(refs) ? refs : undefined;
+  const refStyles =
+    safeRefs && Object.hasOwn(safeRefs, 'provinceStyles') && Array.isArray(safeRefs.provinceStyles)
+      ? safeRefs.provinceStyles
+      : [];
+  const refMaterials =
+    safeRefs && Object.hasOwn(safeRefs, 'materials') && Array.isArray(safeRefs.materials)
+      ? safeRefs.materials
+      : [];
   const validStyles = new Set<string>();
   for (const p of refStyles) {
-    if (typeof p === 'object' && p !== null && typeof p.id === 'string') validStyles.add(p.id);
+    if (typeof p === 'object' && p !== null && !Array.isArray(p) && typeof p.id === 'string') {
+      validStyles.add(p.id);
+    }
   }
   const validMaterials = new Set<string>();
   for (const m of refMaterials) {
-    if (typeof m === 'object' && m !== null && typeof m.key === 'string') validMaterials.add(m.key);
+    if (typeof m === 'object' && m !== null && !Array.isArray(m) && typeof m.key === 'string') {
+      validMaterials.add(m.key);
+    }
   }
   const treeCountByStyle = new Map<string, number>();
   const coverCountByStyle = new Map<string, number>();
@@ -209,7 +232,9 @@ export function validatePlantSpecies(
 
   // 4. Every province style needs at least two trees and one ground cover.
   for (const ps of refStyles) {
-    if (typeof ps !== 'object' || ps === null || typeof ps.id !== 'string') continue;
+    if (typeof ps !== 'object' || ps === null || Array.isArray(ps) || typeof ps.id !== 'string') {
+      continue;
+    }
     const trees = treeCountByStyle.get(ps.id) ?? 0;
     const covers = coverCountByStyle.get(ps.id) ?? 0;
     if (trees < 2) {

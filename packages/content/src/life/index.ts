@@ -32,5 +32,6 @@ export function plantSpecies(): readonly PlantSpecies[] {
  * `provinceStyleId`. Returns an empty list if no species lists that style.
  */
 export function plantSpeciesFor(provinceStyleId: string): readonly number[] {
+  if (typeof provinceStyleId !== 'string') return EMPTY_INDICES;
   return loadedPlantSpecies.byProvinceStyle.get(provinceStyleId) ?? EMPTY_INDICES;
 }
