@@ -21,6 +21,19 @@ export {
   parseActivityReport,
   queryLocalActivity,
 } from './activity.ts';
+export {
+  ACTIVITY_MILESTONE_LABELS,
+  type ActivityFormatOptions,
+  type ActivityJoinSpec,
+  type ActivityMilestoneId,
+  type ActivityMilestoneStat,
+  buildActivityJoinSpec,
+  buildMilestoneBreakdown,
+  classifyActivityMilestone,
+  collectActivityJoinSpecs,
+  formatActivityMarkdown,
+  isStrictObservatoryRingKey,
+} from './activity-digest.ts';
 export { type Command, type LogsArgs, parseArgs, parseSince } from './args.ts';
 export { candidateFiles, NoDatabase, openDatabase } from './db.ts';
 export {

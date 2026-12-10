@@ -1,6 +1,12 @@
 // Live Human & AI-Agent shared-world activity (`pnpm logs activity [--remote] [--preview] [--ring <key>] [--author all|agent|human] [--generator <id>] [--habitat open|oneill-option-a|oneill-option-b] [--since <t>] [--limit <n>] [--json]`).
 // Matches the exact response schema of `GET /admin/api/activity` v1 & v2 (`apps/collector/src/routes/admin-activity.ts`).
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  type ActivityFormatOptions,
+  type ActivityMilestoneStat,
+  buildMilestoneBreakdown,
+  collectActivityJoinSpecs,
+} from './activity-digest.ts';
 import { time } from './format.ts';
 
 export type ActivityAuthorFilter = 'all' | 'agent' | 'human';
@@ -42,6 +48,10 @@ const KNOWN_GENERATOR_SLUGS: readonly { readonly id: string; readonly prefix: st
   { id: 'mesa-buttes-v1', prefix: 'mesa-buttes' },
   { id: 'archipelago-v1', prefix: 'archipelago' },
   { id: 'salt-flats-v1', prefix: 'salt-flats' },
+  { id: 'sea-stacks-v1', prefix: 'sea-stacks' },
+  { id: 'limestone-cenotes-v1', prefix: 'limestone-cenotes' },
+  { id: 'mangrove-deltas-v1', prefix: 'mangrove-deltas' },
+  { id: 'obsidian-steppes-v1', prefix: 'obsidian-steppes' },
   { id: 'ring-v1', prefix: 'ring' },
 ];
 
@@ -147,6 +157,7 @@ export interface ActivityReport {
   readonly generatorBreakdown?: readonly ActivityGeneratorStat[];
   readonly habitatBreakdown?: readonly ActivityHabitatStat[];
   readonly agentSummary?: ActivityAgentSummary;
+  readonly milestoneBreakdown?: readonly ActivityMilestoneStat[];
   readonly activeWorlds: readonly ActivityWorldRow[];
   readonly entries: readonly ActivityEntry[];
 }
@@ -832,6 +843,7 @@ export function filterActivityReport(
     };
   }
 
+  const milestoneBreakdown = buildMilestoneBreakdown(filteredEntries);
   return {
     ...report,
     summary: {
@@ -847,6 +859,7 @@ export function filterActivityReport(
     ...(generatorBreakdown !== undefined ? { generatorBreakdown } : {}),
     ...(habitatBreakdown !== undefined ? { habitatBreakdown } : {}),
     ...(agentSummary !== undefined ? { agentSummary } : {}),
+    ...(milestoneBreakdown.length > 0 ? { milestoneBreakdown } : {}),
     activeWorlds: filteredWorlds,
     entries: filteredEntries,
   };
@@ -1252,6 +1265,7 @@ export function queryLocalActivity(
     .slice(0, limit);
 
   const totalOps = sharedEditsCount + worldOpsCount;
+  const milestoneBreakdown = buildMilestoneBreakdown(entries);
   const report: ActivityReport = {
     db: 'prod',
     scope: ringKey ? 'ring' : 'global',
@@ -1268,6 +1282,7 @@ export function queryLocalActivity(
       distinctAgents: distinctAgentsSet.size,
       activeWorldsCount: worldsMap.size,
     },
+    ...(milestoneBreakdown.length > 0 ? { milestoneBreakdown } : {}),
     generatorBreakdown: [...generatorMap.values()].sort(
       (a, b) =>
         b.totalOps - a.totalOps ||
@@ -1328,8 +1343,11 @@ export function queryLocalActivity(
   });
 }
 
-/** Plain-text operator report for `pnpm logs activity [--remote]` (supports both v1 & v2 payloads). */
-export function formatActivityReport(r: Readonly<ActivityReport>): string {
+/** Plain-text operator report for `pnpm logs activity [--remote]` (supports v1, v2 & v3 payloads). */
+export function formatActivityReport(
+  r: Readonly<ActivityReport>,
+  opts: Readonly<ActivityFormatOptions> = {},
+): string {
   const s = r.summary;
   const scopeLabel = r.ringKey ? `ring ${r.ringKey}` : 'all shared worlds';
   const lines: string[] = [
@@ -1398,6 +1416,19 @@ export function formatActivityReport(r: Readonly<ActivityReport>): string {
     }
   }
 
+  if (r.milestoneBreakdown && r.milestoneBreakdown.length > 0) {
+    lines.push(
+      '',
+      'M3/M4/M5/M6 feature breakdown:',
+      `${'milestone'.padEnd(42)} ${'ops'.padStart(6)} ${'share'.padStart(6)} ${'human'.padStart(6)} ${'agent'.padStart(6)} ${'worlds'.padStart(6)}`,
+    );
+    for (const m of r.milestoneBreakdown) {
+      lines.push(
+        `${m.label.padEnd(42)} ${String(m.totalOps).padStart(6)} ${`${m.sharePct}%`.padStart(6)} ${String(m.humanOps).padStart(6)} ${String(m.agentOps).padStart(6)} ${String(m.worldsCount).padStart(6)}`,
+      );
+    }
+  }
+
   if (r.activeWorlds.length > 0) {
     const hasMeta = r.activeWorlds.some((w) => w.generator || w.habitatLabel);
     if (hasMeta) {
@@ -1444,6 +1475,20 @@ export function formatActivityReport(r: Readonly<ActivityReport>): string {
     }
   } else {
     lines.push('', 'No recent activity entries found.');
+  }
+
+  if (opts.joinCmd) {
+    const joins = collectActivityJoinSpecs(r, opts.origin);
+    lines.push('', 'Shared /w/ join URLs & MCP Explorer CLI commands:');
+    if (joins.length > 0) {
+      for (const j of joins) {
+        lines.push(`  [${j.ringKey}]`);
+        lines.push(`    URL: ${j.sharedUrl}`);
+        lines.push(`    CLI: ${j.cliCommand}`);
+      }
+    } else {
+      lines.push('  No valid ring keys available for join commands.');
+    }
   }
 
   return lines.join('\n');
