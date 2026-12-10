@@ -1,5 +1,5 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   buildContactShaderWgsl,
   CONTACT_SHADER_F16_WGSL,
@@ -19,26 +19,27 @@ import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 import shadowSampleWgsl from './shadow-sample.wgsl?raw';
 
-const g = globalThis as unknown as {
-  GPUBufferUsage?: Record<string, number>;
-  GPUTextureUsage?: Record<string, number>;
-  GPUShaderStage?: Record<string, number>;
-};
-if (!g.GPUBufferUsage) {
-  g.GPUBufferUsage = { COPY_SRC: 0x04, COPY_DST: 0x08, VERTEX: 0x20, UNIFORM: 0x40, STORAGE: 0x80 };
-}
-if (!g.GPUTextureUsage) {
-  g.GPUTextureUsage = {
+beforeAll(() => {
+  vi.stubGlobal('GPUBufferUsage', {
+    COPY_SRC: 0x04,
+    COPY_DST: 0x08,
+    VERTEX: 0x20,
+    UNIFORM: 0x40,
+    STORAGE: 0x80,
+  });
+  vi.stubGlobal('GPUTextureUsage', {
     COPY_SRC: 0x01,
     COPY_DST: 0x02,
     TEXTURE_BINDING: 0x04,
     STORAGE_BINDING: 0x08,
     RENDER_ATTACHMENT: 0x10,
-  };
-}
-if (!g.GPUShaderStage) {
-  g.GPUShaderStage = { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
-}
+  });
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 });
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 function createMockDevice() {
   return {

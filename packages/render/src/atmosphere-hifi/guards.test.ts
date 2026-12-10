@@ -2,7 +2,7 @@
 // isolated destroy()/retire()/pass.end() cleanup, prototype condition key safety, and
 // copyBufferToBuffer readback recovery (#1966).
 import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import applyWgsl from './apply.wgsl?raw';
 import {
@@ -20,12 +20,21 @@ import { DeferredTextureRetirer } from './retire.ts';
 import skylightWgsl from './skylight.wgsl?raw';
 
 function stubWebGpuGlobals(): void {
-  const g = globalThis as Record<string, unknown>;
-  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
-  g.GPUBufferUsage ??= { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 };
-  g.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8 };
-  g.GPUMapMode ??= { READ: 1 };
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUBufferUsage', {
+    MAP_READ: 1,
+    COPY_SRC: 4,
+    COPY_DST: 8,
+    UNIFORM: 64,
+    STORAGE: 128,
+  });
+  vi.stubGlobal('GPUTextureUsage', { COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+  vi.stubGlobal('GPUMapMode', { READ: 1 });
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
   it('eliminates eager-select 0/0, vacuum-wall smoothstep(0,0), atan2(0,0), and zero-dim WGSL UBs', () => {

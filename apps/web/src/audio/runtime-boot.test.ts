@@ -2,7 +2,7 @@
 // `apps/web/src/audio/` (`slab.ts`, `gesture-unlock.ts`, `ambience-boot.ts`, `stings-boot.ts`,
 // `soundscape-boot.ts`) plus `a11y-bridge.ts` array/listener isolation.
 import { obs } from '@arcward/obs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import {
   AUDIO_A11Y_CHANGE_EVENT,
@@ -33,6 +33,18 @@ function makeFakeSpec() {
 }
 
 describe('apps/web/src/audio runtime hardening & coverage', () => {
+  // Pre-warm lazy dynamic imports once before tests run so `attachAudioStings` /
+  // `attachAudioSoundscape` settle synchronously on microtask flush instead of racing
+  // Vite module I/O or tearing down while `@arcward/ui` is still loading.
+  beforeAll(async () => {
+    await Promise.all([
+      import('@arcward/audio'),
+      import('@arcward/light'),
+      import('@arcward/ui'),
+      import('./world-probe-fallback.ts'),
+    ]);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();

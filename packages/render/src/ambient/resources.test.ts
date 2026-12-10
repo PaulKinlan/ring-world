@@ -151,16 +151,20 @@ describe('AmbientResources lifecycle', () => {
     expect(AMBIENT_BLIT_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
     expect(AMBIENT_PACK_R8_WGSL).toContain('dims.x <= 0 || dims.y <= 0');
 
-    const g = globalThis as Record<string, unknown>;
-    g.GPUTextureUsage = {
+    vi.stubGlobal('GPUTextureUsage', {
       TEXTURE_BINDING: 0x04,
       COPY_DST: 0x02,
       COPY_SRC: 0x01,
       STORAGE_BINDING: 0x08,
       RENDER_ATTACHMENT: 0x10,
-    };
-    g.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08, STORAGE: 0x80, COPY_SRC: 0x04 };
-    g.GPUShaderStage = { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
+    });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 0x40,
+      COPY_DST: 0x08,
+      STORAGE: 0x80,
+      COPY_SRC: 0x04,
+    });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 });
 
     let texDestroyed = 0;
     let bufDestroyed = 0;

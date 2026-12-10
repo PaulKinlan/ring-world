@@ -5,7 +5,7 @@ import {
   FRAME_UNIFORM_OFFSETS as O,
   type RingSpec,
 } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CanvasOutput, TextureOutput } from './output.ts';
 import { FrameUniformWriter } from './uniforms.ts';
 
@@ -19,6 +19,9 @@ const ring = {
 } as unknown as RingSpec;
 
 describe('FrameUniformWriter', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
   it('fills the block from the view, ring and viewport', () => {
     const w = new FrameUniformWriter();
     const view = { ...emptyViewState(), ts0: 0, s: 32, u: 4, h: 1.7, timeS: 12 };
@@ -143,8 +146,7 @@ describe('FrameUniformWriter', () => {
     expect(good.every((x) => Number.isFinite(x))).toBe(true);
 
     // CanvasOutput.resize sanitizes non-finite and <= 0 extents to >= 1.
-    const g = globalThis as Record<string, unknown>;
-    g.GPUTextureUsage ??= { RENDER_ATTACHMENT: 16, COPY_SRC: 1 };
+    vi.stubGlobal('GPUTextureUsage', { RENDER_ATTACHMENT: 16, COPY_SRC: 1 });
     const fakeCanvas = {
       width: 100,
       height: 100,
@@ -227,8 +229,7 @@ describe('FrameUniformWriter', () => {
     expect(deg2.every((x) => Number.isFinite(x))).toBe(true);
 
     // 3. TextureOutput isolates lost-device texture.destroy() throws in both current() and destroy().
-    const g = globalThis as Record<string, unknown>;
-    g.GPUTextureUsage ??= { RENDER_ATTACHMENT: 16, COPY_SRC: 1 };
+    vi.stubGlobal('GPUTextureUsage', { RENDER_ATTACHMENT: 16, COPY_SRC: 1 });
     let created = 0;
     const fakeDevice = {
       createTexture: (desc: GPUTextureDescriptor) => {

@@ -540,6 +540,8 @@ export interface SharedBrowserServer {
 }
 
 export interface SharedBrowserServerOptions {
+  /** Bind address for the WebSocket server (default: `'127.0.0.1'` to avoid macOS IPv6 `::1` connect/openPage stalls). */
+  host?: string;
   /** Playwright launch options (defaults to headless Chromium with WebGPU flags). */
   launchOptions?: LaunchOptions;
   /** Per-attempt launch timeout in ms (default: `BROWSER_LAUNCH_TIMEOUT_MS`). */
@@ -550,14 +552,22 @@ export interface SharedBrowserServerOptions {
  * Starts one warm Playwright Chromium `BrowserServer` that multiple Vitest packages can
  * connect to via `ARCWARD_BROWSER_WS_ENDPOINT`, avoiding repeated Chromium + GPU process
  * cold launches across a multi-package `pnpm check` run.
+ *
+ * Binds IPv4 loopback (`127.0.0.1`) by default because Playwright's default IPv6 `ws://[::1]`
+ * bind triggers 5–30 s connect/openPage stalls under Vitest browser mode on macOS.
  */
 export async function startSharedBrowserServer(
   options: SharedBrowserServerOptions = {},
 ): Promise<SharedBrowserServer> {
   const safeOpts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const launchTimeoutMs = sanitizeTimeoutMs(safeOpts.launchTimeoutMs, BROWSER_LAUNCH_TIMEOUT_MS);
+  const host =
+    typeof safeOpts.host === 'string' && safeOpts.host.trim().length > 0
+      ? safeOpts.host.trim()
+      : '127.0.0.1';
   const pw = await import('playwright');
   const server = await pw.chromium.launchServer({
+    host,
     headless: true,
     ...safeOpts.launchOptions,
     timeout: sanitizeTimeoutMs(safeOpts.launchOptions?.timeout, launchTimeoutMs),

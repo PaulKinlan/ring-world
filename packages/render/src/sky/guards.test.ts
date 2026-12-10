@@ -1,5 +1,5 @@
 import { emptyViewState, type FrameContext, type OverviewData, type RingSpec } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   atmosTransmittance,
   evalFarAtmosphere,
@@ -35,24 +35,15 @@ import { buildSkyShaderWgsl, createSkyPass, SKY_SHADER_WGSL } from './pass.ts';
 import { skyPresetById } from './presets.ts';
 import skyWgsl from './sky.wgsl?raw';
 
-if (typeof globalThis.GPUBufferUsage === 'undefined') {
-  (globalThis as unknown as Record<string, unknown>).GPUBufferUsage = {
-    UNIFORM: 0x40,
-    COPY_DST: 0x08,
-  };
-}
-if (typeof globalThis.GPUTextureUsage === 'undefined') {
-  (globalThis as unknown as Record<string, unknown>).GPUTextureUsage = {
-    TEXTURE_BINDING: 0x04,
-    COPY_DST: 0x02,
-  };
-}
-if (typeof globalThis.GPUShaderStage === 'undefined') {
-  (globalThis as unknown as Record<string, unknown>).GPUShaderStage = {
-    VERTEX: 0x1,
-    FRAGMENT: 0x2,
-  };
-}
+beforeAll(() => {
+  vi.stubGlobal('GPUBufferUsage', { UNIFORM: 0x40, COPY_DST: 0x08 });
+  vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 0x04, COPY_DST: 0x02 });
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 0x1, FRAGMENT: 0x2 });
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('render/sky non-finite, overflow, and lifecycle guards (#1011)', () => {
   const great = skyPresetById('great').spec;

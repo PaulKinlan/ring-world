@@ -189,6 +189,9 @@ async function startSharedBrowserServer(): Promise<SharedBrowserHandle | null> {
         ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
         : ['--enable-unsafe-webgpu'];
     const server = await pw.chromium.launchServer({
+      // Bind IPv4 loopback explicitly: Playwright's default `::1` bind stalls Vitest browser
+      // connect/openPage for 5–30 s per package on macOS.
+      host: '127.0.0.1',
       headless: true,
       ...(executablePath
         ? { executablePath }
@@ -288,24 +291,14 @@ async function main() {
   const repoRes = await runStreaming('repo checks', 'node', ['tools/check/src/cli.ts']);
   let ok = repoRes.ok;
 
-  // Phase 2: overlapped Turbo DAG + optional shared Playwright Chromium server.
+  // Phase 2: Node DAG first, then serialized browser tests against one shared Chromium server.
   let sharedBrowser: SharedBrowserHandle | null = null;
   const onSignal = () => {
     void sharedBrowser?.close().finally(() => process.exit(130));
   };
-  if (willRunBrowser && !noSharedBrowser) {
-    sharedBrowser = await startSharedBrowserServer();
-    if (sharedBrowser) {
-      process.once('SIGINT', onSignal);
-      process.once('SIGTERM', onSignal);
-    }
-  }
 
   const outputs: string[] = [];
   try {
-    const turboEnv: NodeJS.ProcessEnv = sharedBrowser
-      ? { ...env, ARCWARD_BROWSER_WS_ENDPOINT: sharedBrowser.wsEndpoint }
-      : env;
     const coreScope = !base || rootChanged ? [] : ['--affected'];
 
     // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
@@ -326,6 +319,25 @@ async function main() {
     // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
     // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
     if (willRunBrowser) {
+      if (!noSharedBrowser) {
+        sharedBrowser = await startSharedBrowserServer();
+        if (sharedBrowser) {
+          process.once('SIGINT', onSignal);
+          process.once('SIGTERM', onSignal);
+        }
+      }
+      const existingNoProxy = process.env.NO_PROXY ?? process.env.no_proxy ?? '';
+      const loopbackNoProxy = existingNoProxy
+        ? `${existingNoProxy},127.0.0.1,localhost`
+        : '127.0.0.1,localhost';
+      const turboEnv: NodeJS.ProcessEnv = sharedBrowser
+        ? {
+            ...env,
+            ARCWARD_BROWSER_WS_ENDPOINT: sharedBrowser.wsEndpoint,
+            NO_PROXY: loopbackNoProxy,
+            no_proxy: loopbackNoProxy,
+          }
+        : env;
       const browserFilters = runAllBrowser
         ? coreScope
         : changedBrowserNames.map((n) => `--filter=${n}`);
