@@ -69,6 +69,7 @@ html[data-chud-active="true"][data-chud-flight-deck="hide"] .aw-flight-deck:not(
   transition: opacity 220ms ease, visibility 0s linear 220ms;
 }
 .aw-chud-peek-pill {
+  box-sizing: border-box;
   position: fixed;
   top: 60px;
   left: 50%;
@@ -76,7 +77,9 @@ html[data-chud-active="true"][data-chud-flight-deck="hide"] .aw-flight-deck:not(
   z-index: 22;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  max-width: calc(100vw - 24px);
   min-height: 28px;
   padding: 4px 12px;
   border-radius: 999px;
@@ -85,6 +88,7 @@ html[data-chud-active="true"][data-chud-flight-deck="hide"] .aw-flight-deck:not(
   color: #f3f6fb;
   font: 600 12px/1.25 system-ui, -apple-system, "Segoe UI", sans-serif;
   letter-spacing: 0.02em;
+  overflow-wrap: anywhere;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(10px);
   cursor: pointer;
@@ -97,7 +101,16 @@ html[data-chud-active="true"][data-chud-flight-deck="hide"] .aw-flight-deck:not(
   outline: 2px solid #ffc872;
   outline-offset: 2px;
 }
+@media (max-width: 600px) {
+  .aw-chud-peek-pill {
+    min-height: 36px;
+    padding: 6px 14px;
+  }
+}
 html.aw-clean .aw-chud-peek-pill,
+body.aw-clean .aw-chud-peek-pill,
+.aw-ui.aw-clean .aw-chud-peek-pill,
+.aw-clean .aw-chud-peek-pill,
 body:has(.aw-ui.aw-clean) .aw-chud-peek-pill {
   display: none;
 }
@@ -122,13 +135,63 @@ body:has(.aw-ui.aw-clean) .aw-chud-peek-pill {
 }
 @media (forced-colors: active) {
   .aw-chud-peek-pill {
-    background: Canvas;
-    color: CanvasText;
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-chud-peek-pill:focus-visible {
+    outline: 2px solid Highlight;
     border-color: Highlight;
-    forced-color-adjust: none;
   }
 }
 `;
+
+const styleRefCounts = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document | undefined): () => void {
+  if (!doc || typeof doc.createElement !== 'function') return () => {};
+  let owned = false;
+  try {
+    const prev = styleRefCounts.get(doc) ?? 0;
+    styleRefCounts.set(doc, prev + 1);
+    owned = true;
+    const existing =
+      typeof doc.getElementById === 'function' ? doc.getElementById(CONTEXTUAL_HUD_STYLE_ID) : null;
+    if (!existing && doc.head && typeof doc.head.appendChild === 'function') {
+      const nextStyle = doc.createElement('style');
+      nextStyle.id = CONTEXTUAL_HUD_STYLE_ID;
+      nextStyle.textContent = CONTEXTUAL_HUD_CSS;
+      doc.head.appendChild(nextStyle);
+    }
+  } catch {
+    // Isolate style injection errors on minimal document stubs.
+  }
+  return () => {
+    if (!owned) return;
+    owned = false;
+    try {
+      const next = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+      if (next === 0) {
+        styleRefCounts.delete(doc);
+        doc.getElementById?.(CONTEXTUAL_HUD_STYLE_ID)?.remove?.();
+      } else {
+        styleRefCounts.set(doc, next);
+      }
+    } catch {
+      // Isolate detached style cleanup errors.
+    }
+  };
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate telemetry and teardown errors so cleanup completes cleanly.
+  }
+}
 
 export interface AttachContextualHudOptions {
   readonly doc?: Document;
@@ -161,45 +224,43 @@ export function attachContextualHud(
   app: App,
   opts: AttachContextualHudOptions = {},
 ): ContextualHudHandle {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const safeOpts: AttachContextualHudOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const root = doc?.documentElement;
 
   let stopped = false;
-  const initialView = app.readCurrentView?.();
-  let state: ContextualHudState = defaultContextualHudState(initialView?.mode ?? 'walk');
+  let initialMode: 'walk' | 'fly' = 'walk';
+  try {
+    const initialView = app?.readCurrentView?.();
+    if (initialView?.mode === 'fly' || initialView?.mode === 'walk') {
+      initialMode = initialView.mode;
+    }
+  } catch {
+    initialMode = 'walk';
+  }
+  let state: ContextualHudState = defaultContextualHudState(initialMode);
   let visibility: ContextualPanelVisibility = evaluateContextualHud(state);
 
-  let styleEl: HTMLStyleElement | null = null;
-  let ownsStyleEl = false;
+  const releaseStyle = acquireStyle(doc);
   let peekPill: HTMLButtonElement | null = null;
 
   if (doc && typeof doc.createElement === 'function') {
-    const existing =
-      typeof doc.getElementById === 'function'
-        ? (doc.getElementById(CONTEXTUAL_HUD_STYLE_ID) as HTMLStyleElement | null)
-        : null;
-    if (existing) {
-      styleEl = existing;
-    } else if (doc.head && typeof doc.head.appendChild === 'function') {
-      const nextStyle = doc.createElement('style');
-      nextStyle.id = CONTEXTUAL_HUD_STYLE_ID;
-      nextStyle.textContent = CONTEXTUAL_HUD_CSS;
-      doc.head.appendChild(nextStyle);
-      styleEl = nextStyle;
-      ownsStyleEl = true;
-    }
-
     if (doc.body && typeof doc.body.appendChild === 'function') {
-      const btn = doc.createElement('button');
-      btn.type = 'button';
-      btn.className = CONTEXTUAL_HUD_PEEK_PILL_CLASS;
-      btn.hidden = true;
-      btn.setAttribute('aria-pressed', 'false');
-      btn.setAttribute('aria-label', 'Exit HUD peek all mode (Alt+Shift+K)');
-      btn.textContent = 'HUD Peek · Alt+Shift+K';
-      doc.body.appendChild(btn);
-      peekPill = btn;
+      try {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = CONTEXTUAL_HUD_PEEK_PILL_CLASS;
+        btn.hidden = true;
+        btn.setAttribute('aria-pressed', 'false');
+        btn.setAttribute('aria-label', 'Exit HUD peek all mode (Alt+Shift+K)');
+        btn.textContent = 'HUD Peek · Alt+Shift+K';
+        doc.body.appendChild(btn);
+        peekPill = btn;
+      } catch {
+        peekPill = null;
+      }
     }
   }
 
@@ -255,7 +316,7 @@ export function attachContextualHud(
     const next = peek ?? !state.peekAll;
     if (next !== state.peekAll) {
       updateState({ peekAll: next });
-      obs.event('contextual_hud.peek', { peekAll: next });
+      safeCall(() => obs.event('contextual_hud.peek', { peekAll: next }));
     }
     return state.peekAll;
   };
@@ -335,41 +396,58 @@ export function attachContextualHud(
     }
   }
 
-  const offView = app.sim?.on('view', (m) => {
-    if (stopped) return;
-    if (m.mode === 'walk' || m.mode === 'fly') {
-      updateState({ mode: m.mode });
-    }
-  });
-
-  const offCraft = app.sim?.on('craft', (m) => {
-    if (stopped) return;
-    if (
-      m &&
-      (m.tier === 'none' || m.tier === 'suit' || m.tier === 'flycycle' || m.tier === 'ship')
-    ) {
-      updateState({ craftTier: m.tier });
-    }
-  });
-
-  const offRing = app.onRingChange?.((next) => {
-    if (stopped) return;
-    updateState({
-      mode: next.mode,
-      gliding: false,
-      caveActive: false,
-      caveEnclosure: 0,
-      weatherActive: false,
-      weatherPrecipKind: 'none',
-      weatherPrecipRate: 0,
-      weatherFrontPhase: 'clear',
-      weatherStormCellDistM: 100_000,
-      weatherWindSpeedMps: 0,
+  let offView: (() => void) | undefined;
+  try {
+    offView = app?.sim?.on('view', (m) => {
+      if (stopped || !m || typeof m !== 'object' || Array.isArray(m) || !Object.hasOwn(m, 'mode')) {
+        return;
+      }
+      if (m.mode === 'walk' || m.mode === 'fly') {
+        updateState({ mode: m.mode });
+      }
     });
-  });
+  } catch {
+    offView = undefined;
+  }
+
+  let offCraft: (() => void) | undefined;
+  try {
+    offCraft = app?.sim?.on('craft', (m) => {
+      if (stopped || !m || typeof m !== 'object' || Array.isArray(m) || !Object.hasOwn(m, 'tier')) {
+        return;
+      }
+      if (m.tier === 'none' || m.tier === 'suit' || m.tier === 'flycycle' || m.tier === 'ship') {
+        updateState({ craftTier: m.tier });
+      }
+    });
+  } catch {
+    offCraft = undefined;
+  }
+
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.((next) => {
+      if (stopped) return;
+      const nextMode = next?.mode === 'fly' || next?.mode === 'walk' ? next.mode : state.mode;
+      updateState({
+        mode: nextMode,
+        gliding: false,
+        caveActive: false,
+        caveEnclosure: 0,
+        weatherActive: false,
+        weatherPrecipKind: 'none',
+        weatherPrecipRate: 0,
+        weatherFrontPhase: 'clear',
+        weatherStormCellDistM: 100_000,
+        weatherWindSpeedMps: 0,
+      });
+    });
+  } catch {
+    offRing = undefined;
+  }
 
   syncDom();
-  obs.event('contextual_hud.attached', { mode: state.mode });
+  safeCall(() => obs.event('contextual_hud.attached', { mode: state.mode }));
 
   return {
     getState() {
@@ -382,22 +460,19 @@ export function attachContextualHud(
     stop() {
       if (stopped) return;
       stopped = true;
-      offView?.();
-      offCraft?.();
-      offRing?.();
-      doc?.removeEventListener(RING_THERMALS_EVENT, onThermals);
-      doc?.removeEventListener(CAVES_HUD_EVENT, onCaves);
-      doc?.removeEventListener(WEATHER_PRECIP_HUD_EVENT, onWeather);
-      win?.removeEventListener('keydown', onKeyDown);
-      peekPill?.removeEventListener('click', onPillClick);
-      peekPill?.remove();
+      safeCall(offView);
+      safeCall(offCraft);
+      safeCall(offRing);
+      safeCall(() => doc?.removeEventListener(RING_THERMALS_EVENT, onThermals));
+      safeCall(() => doc?.removeEventListener(CAVES_HUD_EVENT, onCaves));
+      safeCall(() => doc?.removeEventListener(WEATHER_PRECIP_HUD_EVENT, onWeather));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown));
+      safeCall(() => peekPill?.removeEventListener('click', onPillClick));
+      safeCall(() => peekPill?.remove());
       peekPill = null;
-      if (ownsStyleEl && styleEl) {
-        styleEl.remove();
-      }
-      styleEl = null;
+      releaseStyle();
       for (const attr of Object.values(DATASET_ATTRS)) {
-        removeRootAttr(root, attr);
+        safeCall(() => removeRootAttr(root, attr));
       }
     },
   };

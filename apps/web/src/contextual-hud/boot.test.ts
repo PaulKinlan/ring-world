@@ -22,6 +22,7 @@ import {
   CONTEXTUAL_HUD_PEEK_KEY,
   defaultContextualHudState,
   evaluateContextualHud,
+  isContextualHudCleanViewActive,
   shouldToggleContextualHudPeek,
 } from './rules.ts';
 
@@ -564,5 +565,52 @@ describe('contextual-hud runtime controller & CSS compliance (#2822, #5106)', ()
     const stop = contextualHudFlag.apply?.(fake.app);
     expect(typeof stop).toBe('function');
     stop?.();
+  });
+
+  it('enforces v2 forced-colors auto/ButtonFace, 5-selector Clean View, ref-counted styles, prototype-safe sim & isolated teardown', () => {
+    // WCAG forced-colors must use forced-color-adjust: auto + ButtonFace/ButtonText (never forced-color-adjust: none).
+    expect(CONTEXTUAL_HUD_CSS).not.toContain('forced-color-adjust: none');
+    expect(CONTEXTUAL_HUD_CSS).toContain('forced-color-adjust: auto;');
+    expect(CONTEXTUAL_HUD_CSS).toContain('background: ButtonFace;');
+    expect(CONTEXTUAL_HUD_CSS).toContain('body.aw-clean .aw-chud-peek-pill');
+    expect(CONTEXTUAL_HUD_CSS).toContain('.aw-clean .aw-chud-peek-pill');
+    expect(CONTEXTUAL_HUD_CSS).toContain('min-height: 36px;');
+
+    // body.aw-clean, .aw-clean, and nullish inputs are safely guarded.
+    const bodyCleanDoc = {
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    } as unknown as Document;
+    const bareCleanDoc = {
+      querySelector: (s: string) => (s === '.aw-clean' ? {} : null),
+    } as unknown as Document;
+    expect(isContextualHudCleanViewActive(bodyCleanDoc)).toBe(true);
+    expect(isContextualHudCleanViewActive(bareCleanDoc)).toBe(true);
+    expect(shouldToggleContextualHudPeek(null as never, bodyCleanDoc)).toBe(false);
+    expect(evaluateContextualHud(null)).toEqual({
+      thermals: false,
+      'caves-hud': false,
+      'weather-hud': false,
+      craft: false,
+      'flight-deck': false,
+    });
+
+    // Ref-counted styles stay mounted until the last instance stops.
+    const env = makeStubEnv();
+    const fakeA = makeFakeApp('walk');
+    const fakeB = makeFakeApp('walk');
+    const h1 = attachContextualHud(fakeA.app, { doc: env.doc, win: env.win });
+    const h2 = attachContextualHud(fakeB.app, { doc: env.doc, win: env.win });
+    expect(env.headChildren.length).toBe(1);
+    h1.stop();
+    expect(env.headChildren[0]?.removed).toBe(false);
+
+    // Prototype-inherited sim view/craft payloads are ignored cleanly.
+    fakeB.emitSim('view', Object.create({ mode: 'fly' }));
+    fakeB.emitSim('craft', Object.create({ tier: 'ship' }));
+    expect(h2.getState().mode).toBe('walk');
+    expect(h2.getState().craftTier).toBeNull();
+
+    h2.stop();
+    expect(env.headChildren[0]?.removed).toBe(true);
   });
 });
