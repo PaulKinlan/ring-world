@@ -17,6 +17,8 @@ import {
   CHORD_DRIVE_ACTION_EVENT,
   CHORD_DRIVE_EVENT,
   type ChordDriveHudDetail,
+  CORIOLIS_HOPS_EVENT,
+  type CoriolisHopsHudDetail,
   ECHO_STONES_ACTION_EVENT,
   ECHO_STONES_EVENT,
   type EchoStonesPanelDetail,
@@ -25,11 +27,15 @@ import {
   type FieldJournalPanelDetail,
   FLIGHT_OVERDRIVE_EVENT,
   type FlightOverdriveHudDetail,
+  HYDRO_SKIMMER_EVENT,
+  type HydroSkimmerHudDetail,
   mountUi,
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
   type PhysicalArtifactsPanelDetail,
+  RIM_ASCENDER_EVENT,
   RING_THERMALS_EVENT,
+  type RimAscenderHudDetail,
   type RingThermalsHudDetail,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
@@ -102,11 +108,14 @@ export type ExtendedPanelId =
   | 'audio-captions'
   | 'cairns'
   | 'chord-arc'
+  | 'coriolis-hops'
   | 'craft'
   | 'echo-stones'
   | 'field-journal'
   | 'flight-overdrive'
+  | 'hydro-skimmer'
   | 'presence'
+  | 'rim-ascender'
   | 'survey-callouts'
   | 'thermals'
   | 'tool-dock'
@@ -146,6 +155,12 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     eventName: CHORD_DRIVE_EVENT,
   },
   {
+    id: 'coriolis-hops',
+    label: 'Coriolis Hops',
+    kind: 'inline',
+    eventName: CORIOLIS_HOPS_EVENT,
+  },
+  {
     id: 'craft',
     label: 'Craft',
     kind: 'inline',
@@ -170,10 +185,22 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     eventName: FLIGHT_OVERDRIVE_EVENT,
   },
   {
+    id: 'hydro-skimmer',
+    label: 'Hydro Skimmer',
+    kind: 'inline',
+    eventName: HYDRO_SKIMMER_EVENT,
+  },
+  {
     id: 'presence',
     label: 'Presence',
     kind: 'inline',
     eventName: SKY_ARCH_BEACONS_EVENT,
+  },
+  {
+    id: 'rim-ascender',
+    label: 'Rim Ascender',
+    kind: 'inline',
+    eventName: RIM_ASCENDER_EVENT,
   },
   {
     id: 'survey-callouts',
@@ -223,11 +250,14 @@ export interface ExtendedPanelPayloads {
   readonly audioCaptionCue: AudioCaptionCue;
   readonly cairns: SignalCairnsPanelDetail;
   readonly chordArc: ChordDriveHudDetail;
+  readonly coriolisHops: CoriolisHopsHudDetail;
   readonly craft: UiCraftState;
   readonly echoStones: EchoStonesPanelDetail;
   readonly fieldJournal: FieldJournalPanelDetail;
   readonly flightOverdrive: FlightOverdriveHudDetail;
+  readonly hydroSkimmer: HydroSkimmerHudDetail;
   readonly presence: SkyArchBeaconsPanelDetail;
+  readonly rimAscender: RimAscenderHudDetail;
   readonly surveyCallouts: SurveyCalloutsDetail;
   readonly thermals: RingThermalsHudDetail;
   readonly toolDock: ToolDockDetail;
@@ -364,6 +394,18 @@ export function createExtendedPanelPayloads(
         { x: 0.95, y: 0.78 },
       ],
     },
+    coriolisHops: {
+      active: true,
+      effectiveG: 0.42,
+      nominalG: 1.0,
+      tangentialSpeedMps: -420,
+      spinSpeedMps: 1200,
+      airborne: true,
+      hopProgress: 0.45,
+      hopDirection: 'anti-spin',
+      antiSpinHop: { apexM: 48.2, rangeM: 124 },
+      spinwardHop: { apexM: 18.6, rangeM: 54.3 },
+    },
     craft: {
       tier: 'flycycle',
       mounted: true,
@@ -482,6 +524,23 @@ export function createExtendedPanelPayloads(
       comboTimerFrac: 0.74,
       lastComboEvent: 'boost-gate',
     },
+    hydroSkimmer: {
+      active: true,
+      groundSpeedMps: 24.5,
+      waterRelativeSpeedMps: 20.3,
+      currentSpeedMps: 4.2,
+      foilTakeoffSpeedMps: 7.4,
+      cavitationSpeedMps: 38.0,
+      foilFraction: 0.96,
+      foilDragDropRatio: 0.18,
+      rideHeightM: 0.92,
+      waveHeightM: 0.24,
+      gRatio: 0.82,
+      coriolisBankG: 0.14,
+      cascadeUpdraftMps: 6.5,
+      gliderHandoffReady: true,
+      direction: 'anti-spin',
+    },
     presence: {
       active: true,
       overlayVisible: true,
@@ -515,6 +574,22 @@ export function createExtendedPanelPayloads(
           canJump: true,
         },
       ],
+    },
+    rimAscender: {
+      active: true,
+      phase: 'vacuum-cruise',
+      altitudeM: 44_200,
+      rimWallHeightM: 60_000,
+      cabinPressurizationAltitudeM: 3_660,
+      vacuumEntryAltitudeM: 39_140,
+      densityRatio: 0.004,
+      skyTrackSpeedMps: 2_400,
+      comfortG: 0.92,
+      coriolisGuidewayG: 0.14,
+      vacuumSavingsPercent: 94.4,
+      rimSide: 'north',
+      direction: 'anti-spin',
+      tripProgress: 0.52,
     },
     surveyCallouts: {
       enabled: true,
@@ -751,10 +826,13 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       'audio-captions': () => dispatch(AUDIO_SOUNDSCAPE_CUE_EVENT, ext.audioCaptionCue),
       cairns: () => dispatch(SIGNAL_CAIRNS_EVENT, { ...ext.cairns }),
       'chord-arc': () => dispatch(CHORD_DRIVE_EVENT, { ...ext.chordArc }),
+      'coriolis-hops': () => dispatch(CORIOLIS_HOPS_EVENT, { ...ext.coriolisHops }),
       'echo-stones': () => dispatch(ECHO_STONES_EVENT, { ...ext.echoStones }),
       'field-journal': () => dispatch(FIELD_JOURNAL_EVENT, { ...ext.fieldJournal }),
       'flight-overdrive': () => dispatch(FLIGHT_OVERDRIVE_EVENT, { ...ext.flightOverdrive }),
+      'hydro-skimmer': () => dispatch(HYDRO_SKIMMER_EVENT, { ...ext.hydroSkimmer }),
       presence: () => dispatch(SKY_ARCH_BEACONS_EVENT, { ...ext.presence }),
+      'rim-ascender': () => dispatch(RIM_ASCENDER_EVENT, { ...ext.rimAscender }),
       'survey-callouts': () => dispatch(SURVEY_CALLOUTS_EVENT, { ...ext.surveyCallouts }),
       thermals: () => dispatch(RING_THERMALS_EVENT, { ...ext.thermals }),
       'tool-dock': () => dispatch(TOOL_DOCK_EVENT, { ...ext.toolDock }),

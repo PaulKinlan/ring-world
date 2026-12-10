@@ -13,7 +13,9 @@ import type { ShadowResources } from './resources.ts';
 /** Builds the ContactShadowPass compute WGSL, enabling `shader-f16` attenuation when supported. */
 export function buildContactShaderWgsl(useShaderF16 = false): string {
   const body = useShaderF16
-    ? contactBodyWgsl.replace('alias hf = f32;', 'alias hf = f16;')
+    ? contactBodyWgsl
+        .replace('alias hf = f32;', 'alias hf = f16;')
+        .replace('alias hvec2 = vec2<f32>;', 'alias hvec2 = vec2<f16>;')
     : contactBodyWgsl;
   return `${useShaderF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${DEPTH_RECONSTRUCT_WGSL}\n${body}`;
 }
@@ -318,7 +320,7 @@ export class ContactShadowPass {
     try {
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 32));
     } finally {
       pass.end();
     }

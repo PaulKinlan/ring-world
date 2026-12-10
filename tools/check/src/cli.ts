@@ -4,7 +4,9 @@ import { checkContentManifest } from './content-manifest.ts';
 import { checkDecisions } from './decisions.ts';
 import { checkDeterminism } from './determinism.ts';
 import { checkExports } from './exports.ts';
+import { checkHudZLadder } from './hud-z-ladder.ts';
 import { checkImports } from './imports.ts';
+import { checkIpHygiene } from './ip-hygiene.ts';
 import { checkLayers } from './layers.ts';
 import { checkLockfile } from './lockfile.ts';
 import { checkModels } from './models.ts';
@@ -38,6 +40,8 @@ export function runAll(root: string): string[] {
       ...checkNoInnerHtml(root),
       ...checkNoAwUiHidden(root),
       ...checkUiHygiene(root),
+      ...checkHudZLadder(root),
+      ...checkIpHygiene(root),
       ...checkContentManifest(root),
       ...checkTestHygiene(root),
       ...checkPrQualityGuards(root),
@@ -54,6 +58,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, content-manifest, test-hygiene, pr-quality-guards',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards',
   );
 }

@@ -151,25 +151,40 @@ export function terminalLakes(b: Build): void {
   terminalLakesTs(b);
 }
 
+const EMPTY_POLYGON = new Float32Array(0);
+
 /** Pure-TS reference path for `finishLakes` (parity testing and `workerd` fallback). */
-export function finishLakesTs(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array } {
-  return finishLakesImpl(b, false);
+export function finishLakesTs(
+  b: Build,
+  skipOutlines = false,
+): { lakes: Lake[]; lakeIndex: Uint16Array } {
+  return finishLakesImpl(b, false, skipOutlines);
 }
 
 /** Turn raw flood depressions and closed-basin lakes into lakes; mark their cells. */
-export function finishLakes(b: Build): { lakes: Lake[]; lakeIndex: Uint16Array } {
-  return finishLakesImpl(b, true);
+export function finishLakes(
+  b: Build,
+  skipOutlines = false,
+): { lakes: Lake[]; lakeIndex: Uint16Array } {
+  return finishLakesImpl(b, true, skipOutlines);
 }
 
-function finishLakesImpl(b: Build, useWasm: boolean): { lakes: Lake[]; lakeIndex: Uint16Array } {
+function finishLakesImpl(
+  b: Build,
+  useWasm: boolean,
+  skipOutlines: boolean,
+): { lakes: Lake[]; lakeIndex: Uint16Array } {
   if (!b || !Number.isSafeInteger(b.n) || b.n <= 0 || !Number.isInteger(b.nx) || b.nx <= 0) {
     return { lakes: [], lakeIndex: new Uint16Array(0) };
   }
   const lakeIndex = new Uint16Array(b.n).fill(0xffff);
+  let provinceCells = 0;
   const groups: number[][] = [];
   for (let idx = 0; idx < b.n; idx++) {
+    if (((b.flags[idx] as number) & CELL_IN) === 0) continue;
+    provinceCells++;
     const l = b.lakeRaw[idx] as number;
-    if (l < 0 || ((b.flags[idx] as number) & CELL_IN) === 0) continue;
+    if (l < 0) continue;
     let g = groups[l];
     if (!g) {
       g = [];
@@ -178,9 +193,6 @@ function finishLakesImpl(b: Build, useWasm: boolean): { lakes: Lake[]; lakeIndex
     g.push(idx);
   }
   const dry = b.node.rainMm < DRY_RAIN_MM;
-  let provinceCells = 0;
-  for (let idx = 0; idx < b.n; idx++)
-    if (((b.flags[idx] as number) & CELL_IN) !== 0) provinceCells++;
   const maxOpen = 2 + Math.floor(provinceCells / CELLS_PER_LAKE);
 
   interface Candidate {
@@ -224,7 +236,9 @@ function finishLakesImpl(b: Build, useWasm: boolean): { lakes: Lake[]; lakeIndex
 
   const lakes: Lake[] = [];
   const outlineScratch =
-    useWasm && keep.size > 0 ? createLakeOutlineScratch(b.nx, b.ny, lakeIndex) : null;
+    !skipOutlines && useWasm && keep.size > 0
+      ? createLakeOutlineScratch(b.nx, b.ny, lakeIndex)
+      : null;
   for (const cand of candidates) {
     if (!keep.has(cand.raw)) continue;
     const { raw, closed, wet, maxDepth, levelM } = cand;
@@ -245,9 +259,11 @@ function finishLakesImpl(b: Build, useWasm: boolean): { lakes: Lake[]; lakeIndex
       outletCell: closed ? -1 : (b.lakeOutlet[raw] ?? -1),
       cellCount: wet.length,
       flags,
-      polygon: outlineScratch
-        ? outlineScratch.extractOutline(b.nx, b.ny, index, b.cellM, wet.length)
-        : outline(b, lakeIndex, index),
+      polygon: skipOutlines
+        ? EMPTY_POLYGON
+        : outlineScratch
+          ? outlineScratch.extractOutline(b.nx, b.ny, index, b.cellM, wet.length)
+          : outline(b, lakeIndex, index),
     });
   }
   return { lakes, lakeIndex };

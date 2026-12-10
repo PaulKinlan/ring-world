@@ -31,10 +31,18 @@ struct EcologyUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-  @location(1) color: vec3<f32>,
-  @location(2) @interpolate(flat) shape: f32,
+  @location(0) uv: ecovec2,
+  @location(1) @interpolate(flat) color: ecovec3,
+  @location(2) @interpolate(flat) shape: ecof16,
 };
+
+fn ecoSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> ecovec3 {
+  let finite = select(vec3<f32>(0.0), rgb, (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)));
+  let bounded = select(finite, vec3<f32>(maxVal), rgb > vec3<f32>(1e20));
+  let peak = max(bounded.r, max(bounded.g, bounded.b));
+  let scale = select(1.0, maxVal / max(peak, maxVal), peak > maxVal);
+  return ecovec3(bounded * scale);
+}
 
 fn ecoHash(n: u32) -> f32 {
   var x = n;
@@ -54,9 +62,9 @@ fn ecoQuadCorner(vid: u32) -> vec2<f32> {
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
   out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
-  out.uv = vec2<f32>(0.0);
-  out.color = vec3<f32>(0.0);
-  out.shape = 0.0;
+  out.uv = ecovec2(ecof16(0.0));
+  out.color = ecovec3(ecof16(0.0));
+  out.shape = ecof16(0.0);
 
   let seedSalt = u32(clamp(eco.box.z, 0.0, 1.0) * 65535.0) * 977u;
   let baseId = iid * 7u + seedSalt + 29u;
@@ -131,7 +139,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
   let dist2 = dot(rel, rel);
-  let dist = sqrt(max(dist2, 1e-8));
+  let invDist = inverseSqrt(max(dist2, 1e-8));
+  let dist = dist2 * invDist;
   let nearFade = smoothstep(1.1, 3.0, dist);
   let farFade = 1.0 - smoothstep(boxXY * 0.32, boxXY * 0.48, dist);
   let zFade = 1.0 - smoothstep(boxZ * 0.34, boxZ * 0.49, abs(rel.z));
@@ -165,40 +174,54 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let corner = ecoQuadCorner(vid);
   let reducedMotion = eco.camUp.w > 0.5;
-  let stressMix = clamp(eco.gains.w, 0.0, 1.0);
-  let springWarm = clamp(0.5 + 0.5 * eco.starTint.w, 0.0, 1.0);
-  let dryShift = vec3<f32>(0.92, 0.78, 0.54);
+  let stressMixH = ecof16(clamp(eco.gains.w, 0.0, 1.0));
+  let springWarmH = ecof16(clamp(0.5 + 0.5 * eco.starTint.w, 0.0, 1.0));
+  let dryShiftH = ecovec3(ecof16(0.92), ecof16(0.78), ecof16(0.54));
+  let gainEnvH = ecof16(min(gain, 16.0) * clamp(envFade, 0.0, 1.0));
 
   var sizeM = 0.036;
-  var col = vec3<f32>(0.0);
+  var colH = ecovec3(ecof16(0.0));
   var shape = 0.0;
 
   if (isBloom) {
     sizeM = 0.024 + 0.020 * h5;
-    let viewDir = rel / max(dist, 1e-4);
-    let mieBase = max(dot(viewDir, eco.sunDir.xyz), 0.0);
-    let mie2 = mieBase * mieBase;
+    let viewDir = rel * invDist;
+    let mieBaseH = ecof16(clamp(dot(viewDir, eco.sunDir.xyz), 0.0, 1.0));
+    let mie2H = mieBaseH * mieBaseH;
     let pulseFreq = select((0.12 + 0.13 * h3) * clamp(eco.box.w / 0.25, 0.0, 1.0), 0.0, reducedMotion);
-    let shimmer = 0.82 + 0.18 * sin(eco.camWrap.w * pulseFreq * ECO_TWO_PI + h4 * ECO_TWO_PI);
-    let springCol = vec3<f32>(0.88, 1.0, 0.52);
-    let summerCol = vec3<f32>(1.0, 0.90, 0.54);
-    let pollenCol = mix(mix(summerCol, springCol, springWarm), dryShift, stressMix * 0.65);
-    col = pollenCol * eco.starTint.rgb * (gain * envFade * (0.72 + 0.95 * (mie2 * mie2)) * shimmer * 0.95);
+    let shimmerH = ecof16(0.82 + 0.18 * sin(eco.camWrap.w * pulseFreq * ECO_TWO_PI + h4 * ECO_TWO_PI));
+    let springColH = ecovec3(ecof16(0.88), ecof16(1.0), ecof16(0.52));
+    let summerColH = ecovec3(ecof16(1.0), ecof16(0.90), ecof16(0.54));
+    let pollenColH = mix(mix(summerColH, springColH, springWarmH), dryShiftH, stressMixH * ecof16(0.65));
+    let starH = ecoSafeF16Vec3(eco.starTint.rgb, 64.0);
+    colH =
+      pollenColH *
+      starH *
+      (gainEnvH * (ecof16(0.72) + ecof16(0.95) * (mie2H * mie2H)) * shimmerH * ecof16(0.95));
     shape = 0.0;
   } else if (isSpore) {
     sizeM = 0.030 + 0.024 * h5;
-    let seedBase = mix(vec3<f32>(0.96, 0.88, 0.62), vec3<f32>(0.76, 0.94, 0.58), h3);
-    let seedCol = mix(seedBase, dryShift, stressMix * 0.75);
-    col = seedCol * eco.starTint.rgb * (gain * envFade * 0.82);
+    let seedBaseH = mix(
+      ecovec3(ecof16(0.96), ecof16(0.88), ecof16(0.62)),
+      ecovec3(ecof16(0.76), ecof16(0.94), ecof16(0.58)),
+      ecof16(h3),
+    );
+    let seedColH = mix(seedBaseH, dryShiftH, stressMixH * ecof16(0.75));
+    let starH = ecoSafeF16Vec3(eco.starTint.rgb, 64.0);
+    colH = seedColH * starH * (gainEnvH * ecof16(0.82));
     shape = 1.0;
   } else {
     sizeM = 0.042 + 0.032 * h5;
     let pulseFreq = select((0.10 + 0.15 * h3) * clamp(eco.box.w / 0.25, 0.0, 1.0), 0.0, reducedMotion);
-    let wave = sin(eco.camWrap.w * pulseFreq * ECO_TWO_PI + h5 * ECO_TWO_PI);
-    let w2 = wave * wave;
-    let pulse = select(0.55 + 0.45 * (w2 * w2), 0.85, reducedMotion);
-    let moistCol = mix(vec3<f32>(0.44, 0.98, 0.74), vec3<f32>(0.56, 0.92, 1.0), h4);
-    col = moistCol * (gain * envFade * pulse * 1.45);
+    let waveH = ecof16(sin(eco.camWrap.w * pulseFreq * ECO_TWO_PI + h5 * ECO_TWO_PI));
+    let w2H = waveH * waveH;
+    let pulseH = select(ecof16(0.55) + ecof16(0.45) * (w2H * w2H), ecof16(0.85), reducedMotion);
+    let moistColH = mix(
+      ecovec3(ecof16(0.44), ecof16(0.98), ecof16(0.74)),
+      ecovec3(ecof16(0.56), ecof16(0.92), ecof16(1.0)),
+      ecof16(h4),
+    );
+    colH = moistColH * (gainEnvH * pulseH * ecof16(1.45));
     shape = 0.0;
   }
 
@@ -215,9 +238,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let clip = frame.viewProj * vec4<f32>(rel + worldOffset, 1.0);
 
   out.pos = clip;
-  out.uv = corner;
-  out.color = col;
-  out.shape = shape;
+  out.uv = ecovec2(corner);
+  out.color = colH;
+  out.shape = ecof16(shape);
   return out;
 }
 
@@ -233,8 +256,8 @@ fn ecoClampHdr(rawCol: ecovec3, cap: ecof16) -> ecovec3 {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let r2 = dot(in.uv, in.uv);
-  if (!(r2 < 1.0)) {
+  let r2H = dot(in.uv, in.uv);
+  if (!(r2H < ecof16(1.0))) {
     return vec4<f32>(0.0);
   }
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
@@ -247,19 +270,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
   // Pure polynomial Gaussian/core approximation avoiding power calls and exp() ALU.
-  let w = 1.0 - r2;
-  let w2 = w * w;
-  let w4 = w2 * w2;
-  let w8 = w4 * w4;
-  let isSeed = in.shape > 0.5;
-  let falloff = select(w4 * w, w4, isSeed);
-  let core = (w8 * w4 * w2) * select(0.70, 0.36, isSeed);
-  let safeColor = select(
-    vec3<f32>(0.0),
-    min(in.color, vec3<f32>(64.0)),
-    (in.color >= vec3<f32>(0.0)) & (in.color <= vec3<f32>(1e20)),
-  );
-  let rawRgb = ecovec3(safeColor) * ecof16(clamp(falloff + core, 0.0, 2.0));
+  let wH = ecof16(1.0) - r2H;
+  let w2H = wH * wH;
+  let w4H = w2H * w2H;
+  let w8H = w4H * w4H;
+  let isSeed = in.shape > ecof16(0.5);
+  let falloffH = select(w4H * wH, w4H, isSeed);
+  let coreH = (w8H * w4H * w2H) * select(ecof16(0.70), ecof16(0.36), isSeed);
+  let rawRgb = in.color * clamp(falloffH + coreH, ecof16(0.0), ecof16(2.0));
   let rgb = ecoClampHdr(rawRgb, ecof16(ECO_HDR_CAP));
   return vec4<f32>(vec3<f32>(rgb), 0.0);
 }

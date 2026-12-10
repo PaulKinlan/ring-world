@@ -24,6 +24,8 @@ export interface AttachCraftAudioOptions {
   readonly storage?: Pick<Storage, 'getItem'> | null;
   /** Override audio controller factory (defaults to `createCraftAudioController`). */
   readonly createController?: () => CraftAudioController;
+  /** When `true`, unlocks Web Audio immediately on attach (e.g., loaded after a user gesture, #4765). */
+  readonly unlockOnAttach?: boolean;
 }
 
 export interface CraftAudioBridgeHandle {
@@ -86,7 +88,9 @@ export function attachCraftAudio(
     if (!stopped) safeCall(() => ctrl.unlock());
   };
 
-  if (win) {
+  if (opts.unlockOnAttach === true) {
+    safeCall(() => ctrl.unlock());
+  } else if (win) {
     gestureAttached = true;
     safeCall(() => win.addEventListener('pointerdown', onGesture, { passive: true }));
     safeCall(() => win.addEventListener('keydown', onGesture, { passive: true }));

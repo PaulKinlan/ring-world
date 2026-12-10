@@ -76,6 +76,12 @@ afterEach(async () => {
   }
 });
 
+// Cold first swap lazily imports `instant-class-switch/swap.ts` and `@arcward/worldgen`
+// plus builds two `ringContext` ground samplers; give every swap wait the same 10 s budget
+// used in the live-worker test instead of Vitest's 1 s default (#4756).
+const SWAP_WAIT = { timeout: 10_000, interval: 5 } as const;
+const UI_WAIT = { timeout: 4_000, interval: 5 } as const;
+
 async function waitForSelector<T extends Element>(selector: string, ms = 4_000): Promise<T> {
   return await vi.waitFor(
     () => {
@@ -153,21 +159,15 @@ describe('instant-class-switch integration (#179)', () => {
     document.body.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'Digit5', bubbles: true, cancelable: true }),
     );
-    await vi.waitFor(
-      () => {
-        if (sk?.app.spec?.ringClass !== 'bishop') throw new Error('waiting for bishop swap');
-      },
-      { interval: 5 },
-    );
+    await vi.waitFor(() => {
+      if (sk?.app.spec?.ringClass !== 'bishop') throw new Error('waiting for bishop swap');
+    }, SWAP_WAIT);
     expect(urls.at(-1)).toContain('class=bishop');
     expect(urls.at(-1)).toContain('q=low');
     expect(urls.at(-1)).toContain('tour=1');
-    await vi.waitFor(
-      () => {
-        expect(select.value).toBe('bishop');
-      },
-      { interval: 5 },
-    );
+    await vi.waitFor(() => {
+      expect(select.value).toBe('bishop');
+    }, UI_WAIT);
 
     const bishopRender = getRender()
       .messages.filter((m) => (m as { type?: string }).type === 'setRing')
@@ -177,30 +177,21 @@ describe('instant-class-switch integration (#179)', () => {
     document.body.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'Digit3', bubbles: true, cancelable: true }),
     );
-    await vi.waitFor(
-      () => {
-        if (sk?.app.spec?.ringClass !== 'tuned') throw new Error('waiting for tuned swap');
-      },
-      { interval: 5 },
-    );
+    await vi.waitFor(() => {
+      if (sk?.app.spec?.ringClass !== 'tuned') throw new Error('waiting for tuned swap');
+    }, SWAP_WAIT);
     expect(urls.at(-1)).toContain('class=tuned');
-    await vi.waitFor(
-      () => {
-        expect(select.value).toBe('tuned');
-      },
-      { interval: 5 },
-    );
+    await vi.waitFor(() => {
+      expect(select.value).toBe('tuned');
+    }, UI_WAIT);
     expect(sk.app.readCurrentView?.()?.look).toEqual(flyLook);
 
     // Dropdown change while Keep view is checked also swaps in place back to orbital.
     select.value = 'orbital';
     select.dispatchEvent(new Event('change'));
-    await vi.waitFor(
-      () => {
-        if (sk?.app.spec?.ringClass !== 'orbital') throw new Error('waiting for orbital swap');
-      },
-      { interval: 5 },
-    );
+    await vi.waitFor(() => {
+      if (sk?.app.spec?.ringClass !== 'orbital') throw new Error('waiting for orbital swap');
+    }, SWAP_WAIT);
     expect(urls.at(-1)).toContain('class=orbital');
     expect(sk.app.readCurrentView?.()?.mode).toBe('fly');
     expect(Number.isFinite(sk.app.readCurrentView?.()?.pos.h)).toBe(true);
@@ -283,35 +274,23 @@ describe('instant-class-switch integration (#179)', () => {
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { code: 'Digit5', bubbles: true, cancelable: true }),
       );
-      await vi.waitFor(
-        () => {
-          if (sk?.app.spec?.ringClass !== 'bishop') throw new Error('waiting for bishop');
-        },
-        { timeout: 10_000, interval: 5 },
-      );
-      await vi.waitFor(
-        () => {
-          expect(select.value).toBe('bishop');
-        },
-        { interval: 5 },
-      );
+      await vi.waitFor(() => {
+        if (sk?.app.spec?.ringClass !== 'bishop') throw new Error('waiting for bishop');
+      }, SWAP_WAIT);
+      await vi.waitFor(() => {
+        expect(select.value).toBe('bishop');
+      }, UI_WAIT);
       expect(urls.at(-1)).toContain('class=bishop');
 
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { code: 'Digit3', bubbles: true, cancelable: true }),
       );
-      await vi.waitFor(
-        () => {
-          if (sk?.app.spec?.ringClass !== 'tuned') throw new Error('waiting for tuned');
-        },
-        { timeout: 10_000, interval: 5 },
-      );
-      await vi.waitFor(
-        () => {
-          expect(select.value).toBe('tuned');
-        },
-        { interval: 5 },
-      );
+      await vi.waitFor(() => {
+        if (sk?.app.spec?.ringClass !== 'tuned') throw new Error('waiting for tuned');
+      }, SWAP_WAIT);
+      await vi.waitFor(() => {
+        expect(select.value).toBe('tuned');
+      }, UI_WAIT);
       expect(urls.at(-1)).toContain('class=tuned');
 
       // Poll until the post-swap sim/render view is settled in fly mode at +40 deg pitch (#807).

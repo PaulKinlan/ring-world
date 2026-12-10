@@ -4,6 +4,7 @@
 // and 100% identity bypass for `'ring-v1'` so golden placement fingerprints stay bit-exact.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
+import { lineageValues, resolveByLineage } from '../../generators/lineage.ts';
 
 /** Classic Island Three Option B alternating land/window pair count (`6` strips -> `3` land + `3` glass). */
 const DEFAULT_OPTION_B_BAND_PAIRS = 3;
@@ -716,8 +717,9 @@ const GENERATOR_CANOPY_PROFILES: Readonly<Record<string, GeneratorCanopyProfile>
   },
 };
 
-const PROFILE_LIST: readonly GeneratorCanopyProfile[] = Object.values(
+const PROFILE_LIST: readonly GeneratorCanopyProfile[] = lineageValues(
   GENERATOR_CANOPY_PROFILES,
+  'id',
 ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
 /**
@@ -731,8 +733,7 @@ export function getGeneratorCanopyProfile(
   if (typeof generatorId !== 'string') return null;
   const lower = generatorId.trim().toLowerCase();
   if (lower.length === 0 || lower === 'ring-v1') return null;
-  if (!Object.hasOwn(GENERATOR_CANOPY_PROFILES, lower)) return null;
-  return GENERATOR_CANOPY_PROFILES[lower] ?? null;
+  return resolveByLineage(GENERATOR_CANOPY_PROFILES, lower, 'id') ?? null;
 }
 
 /**

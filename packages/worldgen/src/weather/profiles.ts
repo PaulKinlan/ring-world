@@ -2,6 +2,7 @@
 // meteorological profiles across all built-in pluggable world generators (24+ future-proof).
 // Pure deterministic arithmetic via @arcward/core (zero Math.sin/cos/exp/pow).
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { resolveByLineage } from '../generators/lineage.ts';
 
 /** Default normalized circumferential safety margin around Option B mullion seams (`1.5%`). */
 export const ONEILL_WEATHER_WINDOW_MARGIN_FRAC = 0.015;
@@ -260,10 +261,8 @@ export function resolveGeneratorWeatherProfile(generatorId?: string): GeneratorW
   if (trimmed.length === 0) return NEUTRAL_WEATHER_PROFILE;
   const lower = trimmed.toLowerCase();
   if (lower === 'ring-v1') return NEUTRAL_WEATHER_PROFILE;
-  if (Object.hasOwn(GENERATOR_WEATHER_PROFILES, lower)) {
-    const known = GENERATOR_WEATHER_PROFILES[lower];
-    if (known) return known;
-  }
+  const known = resolveByLineage(GENERATOR_WEATHER_PROFILES, lower, 'generatorId');
+  if (known) return known;
   return Object.freeze({
     ...NEUTRAL_WEATHER_PROFILE,
     generatorId: trimmed,

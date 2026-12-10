@@ -34,7 +34,7 @@ const SKY_PATROL_CSS = `
   position: fixed;
   top: 90px;
   left: 16px;
-  z-index: 10;
+  z-index: var(--aw-z-hud-pill, 15);
   display: flex;
   flex-direction: column;
   gap: 5px;

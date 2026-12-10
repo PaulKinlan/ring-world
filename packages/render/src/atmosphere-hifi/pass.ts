@@ -14,13 +14,14 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import commonWgsl from './common.wgsl?raw';
 import froxelBodyWgsl from './froxel.wgsl?raw';
 import {
-  HIFI_MS_SHADER_WGSL,
-  HIFI_SKYVIEW_SHADER_WGSL,
-  HIFI_TRANS_SHADER_WGSL,
+  buildHifiMsShaderWgsl,
+  buildHifiSkyViewShaderWgsl,
+  buildHifiTransShaderWgsl,
 } from './lut-shaders.ts';
 import { buildMultiScatterLutCpu, buildSkyViewLutCpu, buildTransmittanceLutCpu } from './luts.ts';
 import { DeferredTextureRetirer } from './retire.ts';
@@ -32,6 +33,7 @@ import {
   type HifiArtDials,
   type HifiAtmosphereResources,
   type HifiAtmosTierSettings,
+  hifiAtmosSettingsForTier,
   type SkyLightSample,
 } from './tiers.ts';
 import {
@@ -39,12 +41,23 @@ import {
   HIFI_ATMOS_UNIFORM_FLOATS,
   packHifiAtmosUniforms,
 } from './uniforms.ts';
+import { hifiPrecisionHeaderWgsl } from './wgsl-precision.ts';
 
 /** Feature flag gating this pass behind `?flags=atmo-hifi` so M1 output is unchanged by default. */
 export const flag = 'atmo-hifi';
 
-export const HIFI_FROXEL_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${commonWgsl}\n${froxelBodyWgsl}`;
-export const HIFI_SKYLIGHT_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${commonWgsl}\n${HIFI_SKYLIGHT_WGSL}\n${skylightBodyWgsl}`;
+/** Builds the order-20 froxel compute shader with `f16` or `f32` precision aliases. */
+export function buildHifiFroxelShaderWgsl(useF16 = false): string {
+  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${commonWgsl}\n${froxelBodyWgsl}`;
+}
+
+/** Builds the order-20 skylight compute shader with `f16` or `f32` precision aliases. */
+export function buildHifiSkyLightShaderWgsl(useF16 = false): string {
+  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${commonWgsl}\n${HIFI_SKYLIGHT_WGSL}\n${skylightBodyWgsl}`;
+}
+
+export const HIFI_FROXEL_SHADER_WGSL = buildHifiFroxelShaderWgsl(false);
+export const HIFI_SKYLIGHT_SHADER_WGSL = buildHifiSkyLightShaderWgsl(false);
 
 const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
 const SKYLIGHT_BUFFER_BYTES = 64; // 4 vec4<f32> = 64 bytes
@@ -90,6 +103,7 @@ export class AtmosphereHifiPass implements RenderPass {
   #dials: HifiArtDials = { ...DEFAULT_HIFI_ART_DIALS };
   #tierOverride: QualityLevel | null = null;
   #enabled = true;
+  #usingF16 = false;
   #reducedMotion = false;
   #lastUploadedBytes = 0;
   readonly #lastUploadedUniforms = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
@@ -155,6 +169,16 @@ export class AtmosphereHifiPass implements RenderPass {
 
   constructor(opts?: { reducedMotion?: boolean }) {
     this.#reducedMotion = Boolean(opts?.reducedMotion);
+  }
+
+  /** True when the active prepare compute pipelines compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Alias of `usingF16` matching the shared render-pass f16 diagnostic contract. */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
   }
 
   get reducedMotion(): boolean {
@@ -367,7 +391,7 @@ export class AtmosphereHifiPass implements RenderPass {
 
       this.#ensureFroxelTexture(device, cfg);
 
-      // 1. Transmittance compute pipeline
+      // 1..5. Bind-group layouts for Transmittance, Multi-Scatter, Sky-View, SkyLight, and Froxel
       const transLayout = device.createBindGroupLayout({
         label: 'atmo-hifi trans',
         entries: [
@@ -379,27 +403,6 @@ export class AtmosphereHifiPass implements RenderPass {
           },
         ],
       });
-      const transMod = device.createShaderModule({
-        label: 'atmo-hifi trans',
-        code: HIFI_TRANS_SHADER_WGSL,
-      });
-      const transPipe = await compileCompute({
-        label: 'atmo-hifi trans',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [transLayout] }),
-        compute: { module: transMod, entryPoint: 'buildTransmittance' },
-      });
-      if (this.#initToken !== token) return;
-      this.#transPipe = transPipe;
-      this.#transBG = device.createBindGroup({
-        label: 'atmo-hifi trans',
-        layout: transLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.#paramsBuffer } },
-          { binding: 1, resource: this.#transView },
-        ],
-      });
-
-      // 2. Multiple-scattering compute pipeline
       const msLayout = device.createBindGroupLayout({
         label: 'atmo-hifi ms',
         entries: [
@@ -413,26 +416,6 @@ export class AtmosphereHifiPass implements RenderPass {
           },
         ],
       });
-      const msMod = device.createShaderModule({ label: 'atmo-hifi ms', code: HIFI_MS_SHADER_WGSL });
-      const msPipe = await compileCompute({
-        label: 'atmo-hifi ms',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [msLayout] }),
-        compute: { module: msMod, entryPoint: 'buildMultiScatter' },
-      });
-      if (this.#initToken !== token) return;
-      this.#msPipe = msPipe;
-      this.#msBG = device.createBindGroup({
-        label: 'atmo-hifi ms',
-        layout: msLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.#paramsBuffer } },
-          { binding: 1, resource: this.#sampler },
-          { binding: 2, resource: this.#transView },
-          { binding: 3, resource: this.#msView },
-        ],
-      });
-
-      // 3. Sky-View compute pipeline
       const svLayout = device.createBindGroupLayout({
         label: 'atmo-hifi skyview',
         entries: [
@@ -447,30 +430,6 @@ export class AtmosphereHifiPass implements RenderPass {
           },
         ],
       });
-      const svMod = device.createShaderModule({
-        label: 'atmo-hifi skyview',
-        code: HIFI_SKYVIEW_SHADER_WGSL,
-      });
-      const skyViewPipe = await compileCompute({
-        label: 'atmo-hifi skyview',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [svLayout] }),
-        compute: { module: svMod, entryPoint: 'buildSkyView' },
-      });
-      if (this.#initToken !== token) return;
-      this.#skyViewPipe = skyViewPipe;
-      this.#skyViewBG = device.createBindGroup({
-        label: 'atmo-hifi skyview',
-        layout: svLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.#paramsBuffer } },
-          { binding: 1, resource: this.#sampler },
-          { binding: 2, resource: this.#transView },
-          { binding: 3, resource: this.#msView },
-          { binding: 4, resource: this.#skyViewView },
-        ],
-      });
-
-      // 4. Ambient SkyLight compute pipeline (integrates Sky-View + curved arch)
       this.#skyLightLayout = device.createBindGroupLayout({
         label: 'atmo-hifi skylight',
         entries: [
@@ -482,19 +441,6 @@ export class AtmosphereHifiPass implements RenderPass {
           { binding: 5, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
-      const slMod = device.createShaderModule({
-        label: 'atmo-hifi skylight',
-        code: HIFI_SKYLIGHT_SHADER_WGSL,
-      });
-      const skyLightPipe = await compileCompute({
-        label: 'atmo-hifi skylight',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#skyLightLayout] }),
-        compute: { module: slMod, entryPoint: 'integrateSkyLight' },
-      });
-      if (this.#initToken !== token) return;
-      this.#skyLightPipe = skyLightPipe;
-
-      // 5. 3D Froxel compute pipeline (512 ray-column threads marching front-to-back)
       this.#froxelLayout = device.createBindGroupLayout({
         label: 'atmo-hifi froxel',
         entries: [
@@ -510,17 +456,122 @@ export class AtmosphereHifiPass implements RenderPass {
           },
         ],
       });
-      const froxMod = device.createShaderModule({
-        label: 'atmo-hifi froxel',
-        code: HIFI_FROXEL_SHADER_WGSL,
+
+      const transPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [transLayout] });
+      const msPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [msLayout] });
+      const svPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [svLayout] });
+      const slPipeLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#skyLightLayout],
       });
-      const froxelPipe = await compileCompute({
-        label: 'atmo-hifi froxel',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#froxelLayout] }),
-        compute: { module: froxMod, entryPoint: 'buildFroxel' },
+      const froxPipeLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#froxelLayout],
       });
-      if (this.#initToken !== token) return;
-      this.#froxelPipe = froxelPipe;
+
+      let useF16 = Boolean(device.features?.has('shader-f16'));
+      const compileVariant = async (f16: boolean) => {
+        const transMod = device.createShaderModule({
+          label: 'atmo-hifi trans',
+          code: buildHifiTransShaderWgsl(f16),
+        });
+        const transPipe = await compileCompute({
+          label: 'atmo-hifi trans',
+          layout: transPipeLayout,
+          compute: { module: transMod, entryPoint: 'buildTransmittance' },
+        });
+        if (this.#initToken !== token) return null;
+
+        const msMod = device.createShaderModule({
+          label: 'atmo-hifi ms',
+          code: buildHifiMsShaderWgsl(f16),
+        });
+        const msPipe = await compileCompute({
+          label: 'atmo-hifi ms',
+          layout: msPipeLayout,
+          compute: { module: msMod, entryPoint: 'buildMultiScatter' },
+        });
+        if (this.#initToken !== token) return null;
+
+        const svMod = device.createShaderModule({
+          label: 'atmo-hifi skyview',
+          code: buildHifiSkyViewShaderWgsl(f16),
+        });
+        const skyViewPipe = await compileCompute({
+          label: 'atmo-hifi skyview',
+          layout: svPipeLayout,
+          compute: { module: svMod, entryPoint: 'buildSkyView' },
+        });
+        if (this.#initToken !== token) return null;
+
+        const slMod = device.createShaderModule({
+          label: 'atmo-hifi skylight',
+          code: buildHifiSkyLightShaderWgsl(f16),
+        });
+        const skyLightPipe = await compileCompute({
+          label: 'atmo-hifi skylight',
+          layout: slPipeLayout,
+          compute: { module: slMod, entryPoint: 'integrateSkyLight' },
+        });
+        if (this.#initToken !== token) return null;
+
+        const froxMod = device.createShaderModule({
+          label: 'atmo-hifi froxel',
+          code: buildHifiFroxelShaderWgsl(f16),
+        });
+        const froxelPipe = await compileCompute({
+          label: 'atmo-hifi froxel',
+          layout: froxPipeLayout,
+          compute: { module: froxMod, entryPoint: 'buildFroxel' },
+        });
+        if (this.#initToken !== token) return null;
+
+        return { transPipe, msPipe, skyViewPipe, skyLightPipe, froxelPipe };
+      };
+
+      let compiled: Awaited<ReturnType<typeof compileVariant>>;
+      try {
+        compiled = await compileVariant(useF16);
+      } catch (err) {
+        if (!useF16 || this.#initToken !== token) throw err;
+        useF16 = false;
+        compiled = await compileVariant(false);
+      }
+      if (!compiled || this.#initToken !== token) return;
+
+      this.#usingF16 = useF16;
+      this.#transPipe = compiled.transPipe;
+      this.#transBG = device.createBindGroup({
+        label: 'atmo-hifi trans',
+        layout: transLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#paramsBuffer } },
+          { binding: 1, resource: this.#transView },
+        ],
+      });
+      this.#msPipe = compiled.msPipe;
+      this.#msBG = device.createBindGroup({
+        label: 'atmo-hifi ms',
+        layout: msLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#paramsBuffer } },
+          { binding: 1, resource: this.#sampler },
+          { binding: 2, resource: this.#transView },
+          { binding: 3, resource: this.#msView },
+        ],
+      });
+      this.#skyViewPipe = compiled.skyViewPipe;
+      this.#skyViewBG = device.createBindGroup({
+        label: 'atmo-hifi skyview',
+        layout: svLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.#paramsBuffer } },
+          { binding: 1, resource: this.#sampler },
+          { binding: 2, resource: this.#transView },
+          { binding: 3, resource: this.#msView },
+          { binding: 4, resource: this.#skyViewView },
+        ],
+      });
+      this.#skyLightPipe = compiled.skyLightPipe;
+      this.#froxelPipe = compiled.froxelPipe;
     } catch (err) {
       if (this.#initToken === token) this.destroy();
       throw err;
@@ -629,7 +680,9 @@ export class AtmosphereHifiPass implements RenderPass {
 
     const tier = this.#tierOverride ?? QUALITY_LEVEL_OF[ctx.quality];
     this.#activeTier = tier;
-    const cfg = HIFI_ATMOS_QUALITY_SETTINGS[tier];
+    const cfg = this.#tierOverride
+      ? HIFI_ATMOS_QUALITY_SETTINGS[tier]
+      : hifiAtmosSettingsForTier(tier, (ctx as HifiFrameContext).tierSettings);
     this.#ensureFroxelTexture(device, cfg);
     const froxelView = this.#froxelView;
     if (!froxelView) return;
@@ -899,6 +952,7 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#froxelLayout = null;
     this.#froxelBG = null;
     this.#boundFrameUniforms = null;
+    this.#usingF16 = false;
     this.#lastUploadedBytes = 0;
     this.#hasUploadedUniforms = false;
     this.#device = null;

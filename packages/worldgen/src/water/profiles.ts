@@ -4,6 +4,7 @@
 // zero changes to canonical `'ring-v1'` river network, carving, or golden hashes.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
+import { hasByLineage, lineageValues, resolveByLineage } from '../generators/lineage.ts';
 
 /** Default normalized circumferential safety margin around Option B mullion seams (`2.5%`). */
 export const WATER_ONEILL_SEAM_MARGIN_PHASE = 0.025;
@@ -277,7 +278,7 @@ const GENERATOR_HYDROLOGY_PROFILES: Readonly<Record<string, GeneratorHydrologyPr
   });
 
 const HYDROLOGY_PROFILE_LIST: readonly GeneratorHydrologyProfile[] = Object.freeze(
-  Object.values(GENERATOR_HYDROLOGY_PROFILES).sort((a, b) =>
+  lineageValues(GENERATOR_HYDROLOGY_PROFILES, 'generatorId').sort((a, b) =>
     a.generatorId < b.generatorId ? -1 : a.generatorId > b.generatorId ? 1 : 0,
   ),
 );
@@ -375,9 +376,7 @@ export function resolveGeneratorHydrologyProfile(generatorId?: string): Generato
   if (typeof generatorId !== 'string') return NEUTRAL_HYDROLOGY_PROFILE;
   const trimmed = generatorId.trim().toLowerCase();
   if (!trimmed || trimmed === 'ring-v1') return NEUTRAL_HYDROLOGY_PROFILE;
-  const known = Object.hasOwn(GENERATOR_HYDROLOGY_PROFILES, trimmed)
-    ? GENERATOR_HYDROLOGY_PROFILES[trimmed]
-    : undefined;
+  const known = resolveByLineage(GENERATOR_HYDROLOGY_PROFILES, trimmed, 'generatorId');
   if (known) return known;
   return Object.freeze({
     ...NEUTRAL_HYDROLOGY_PROFILE,
@@ -408,7 +407,7 @@ export function hasCuratedHydrologyProfile(generatorId?: string): boolean {
   if (typeof generatorId !== 'string') return false;
   const clean = generatorId.trim().toLowerCase();
   if (!clean) return false;
-  return Object.hasOwn(GENERATOR_HYDROLOGY_PROFILES, clean);
+  return hasByLineage(GENERATOR_HYDROLOGY_PROFILES, clean);
 }
 
 /** Lists all curated generator hydrology profiles in deterministic sorted ID order. */

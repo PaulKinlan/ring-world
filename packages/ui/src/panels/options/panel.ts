@@ -4,7 +4,14 @@
 // `.aw-sheet` on phones). Pure DOM (`h()` only — zero `innerHTML`), zero `!important`,
 // full 4-selector Clean View, all 6 `#3053`/`#3088` progressive `max-height` tiers,
 // `OPTIONS_NO_ACTIVE_DOC` Escape isolation, and complete `@media (forced-colors: active)`.
-import type { Quality } from '@arcward/core';
+import {
+  isQualityPreset,
+  QUALITY_PRESET_BASE,
+  QUALITY_PRESETS,
+  type Quality,
+  type QualityPreset,
+  resolveQualityPreset,
+} from '@arcward/core';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import type { A11yOneHandedPreset } from '../a11y-settings/types.ts';
@@ -17,10 +24,12 @@ import {
   OPTIONS_NO_ACTIVE_DOC,
   OPTIONS_OPEN_EVENT,
   OPTIONS_PANEL_ID,
+  OPTIONS_PERF_HUD_EVENT,
   OPTIONS_QUICK_LAUNCHERS,
   OPTIONS_STORAGE_KEY,
   OPTIONS_STYLE_ID,
   OPTIONS_UI_SCALE_CHOICES,
+  type OptionsPerfHudEventDetail,
   type OptionsQuickLauncher,
   type OptionsSettings,
   saveOptionsSettings,
@@ -31,7 +40,11 @@ import {
 export const OPTIONS_CSS = `
 .aw-panel.aw-p-options {
   padding: 0;
+  background: transparent;
+  border: 0;
   border-radius: 999px;
+  box-shadow: none;
+  backdrop-filter: none;
 }
 .aw-panel.aw-p-options[hidden],
 html.aw-clean .aw-panel.aw-p-options,
@@ -59,6 +72,7 @@ button.aw-opt-trigger {
   color: #f4f7fc;
   font: 600 0.88em/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
   cursor: pointer;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
 }
 .aw-ui button.aw-opt-trigger:hover:not(:disabled),
 button.aw-opt-trigger:hover:not(:disabled) {
@@ -169,6 +183,13 @@ dialog.aw-opt-dialog::backdrop {
   align-items: center;
   gap: 0.32em;
   flex-wrap: wrap;
+}
+.aw-opt-hint {
+  margin: 0;
+  width: 100%;
+  font-size: 0.78em;
+  line-height: 1.3;
+  color: #cbd5e1;
 }
 .aw-opt-slider-row {
   display: flex;
@@ -292,6 +313,7 @@ button.aw-opt-launcher:hover:not(:disabled) {
   .aw-opt-section-title,
   .aw-opt-label,
   .aw-opt-value,
+  .aw-opt-hint,
   .aw-opt-launcher-hint,
   .aw-opt-status,
   .aw-opt-glyph {
@@ -423,6 +445,7 @@ const optionsPanel: Panel = {
     const masterId = uid('aw-opt-master');
     const effectsId = uid('aw-opt-effects');
     const sensId = uid('aw-opt-sens');
+    const perfHudHintId = uid('aw-opt-fps-hint');
 
     const triggerBtn = h(
       'button',
@@ -461,6 +484,14 @@ const optionsPanel: Panel = {
 
     const statusLine = h('span', { class: 'aw-opt-status', 'aria-live': 'polite' }, '');
 
+    const fourTierEnabled = typeof api.setQualityPreset === 'function';
+    const qualityPresetLabels: Readonly<Record<QualityPreset, string>> = {
+      low: 'Low',
+      medium: 'Medium',
+      high: 'High',
+      ultra: 'Ultra',
+    };
+
     // --- Graphics & Display controls ---
     const qualityHighBtn = h(
       'button',
@@ -472,6 +503,20 @@ const optionsPanel: Panel = {
       { type: 'button', class: 'aw-opt-chip', 'data-opt-quality': 'low' },
       'Low',
     );
+    const qualityPresetBtns = fourTierEnabled
+      ? QUALITY_PRESETS.map((preset) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'aw-opt-chip',
+              'data-quality-preset': preset,
+              'aria-label': `${qualityPresetLabels[preset]} quality preset`,
+            },
+            qualityPresetLabels[preset],
+          ),
+        )
+      : [];
     const scaleBtns = OPTIONS_UI_SCALE_CHOICES.map((scale) =>
       h(
         'button',
@@ -495,7 +540,14 @@ const optionsPanel: Panel = {
     );
     const perfHudBtn = h(
       'button',
-      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'showPerfHud' },
+      {
+        type: 'button',
+        class: 'aw-opt-chip',
+        'data-opt-toggle': 'showPerfHud',
+        'aria-keyshortcuts': 'Alt+Shift+O',
+        'aria-describedby': perfHudHintId,
+        title: 'FPS counter (Alt+Shift+O)',
+      },
       'Off',
     );
     const telemetryBtn = h(
@@ -602,12 +654,40 @@ const optionsPanel: Panel = {
       'section',
       { class: 'aw-opt-section', 'data-opt-section': 'graphics' },
       h('h3', { class: 'aw-opt-section-title' }, 'Graphics & Display'),
+      // FPS counter first: the most-asked-for display toggle (#4741).
       h(
         'div',
-        { class: 'aw-opt-row' },
-        h('span', { class: 'aw-opt-label' }, 'Render Quality'),
-        h('div', { class: 'aw-opt-group' }, qualityHighBtn, qualityLowBtn),
+        { class: 'aw-opt-row', 'data-opt-row': 'fps' },
+        h('span', { class: 'aw-opt-label' }, 'FPS counter (Alt+Shift+O)'),
+        perfHudBtn,
+        h(
+          'p',
+          { class: 'aw-opt-hint', id: perfHudHintId },
+          'Shows live FPS in the corner; click it for frame times. Press ` (backquote) for the detailed Performance panel.',
+        ),
       ),
+      fourTierEnabled
+        ? h(
+            'div',
+            { class: 'aw-opt-row' },
+            h('span', { class: 'aw-opt-label' }, 'Render Quality'),
+            h(
+              'div',
+              { class: 'aw-opt-group', role: 'group', 'aria-label': 'Render Quality Preset' },
+              ...qualityPresetBtns,
+            ),
+            h(
+              'p',
+              { class: 'aw-opt-hint' },
+              'Medium = balanced Apple Silicon/integrated 60 fps · Ultra = showcase max',
+            ),
+          )
+        : h(
+            'div',
+            { class: 'aw-opt-row' },
+            h('span', { class: 'aw-opt-label' }, 'Render Quality'),
+            h('div', { class: 'aw-opt-group' }, qualityHighBtn, qualityLowBtn),
+          ),
       h(
         'div',
         { class: 'aw-opt-row' },
@@ -625,12 +705,6 @@ const optionsPanel: Panel = {
         { class: 'aw-opt-row' },
         h('span', { class: 'aw-opt-label' }, 'High Contrast'),
         highContrastBtn,
-      ),
-      h(
-        'div',
-        { class: 'aw-opt-row' },
-        h('span', { class: 'aw-opt-label' }, 'Show FPS / Perf HUD'),
-        perfHudBtn,
       ),
       ...(api.setTelemetryConsent
         ? [
@@ -776,8 +850,22 @@ const optionsPanel: Panel = {
     );
 
     const syncControls = (): void => {
-      setAttr(qualityHighBtn, 'aria-pressed', settings.quality === 'high' ? 'true' : 'false');
-      setAttr(qualityLowBtn, 'aria-pressed', settings.quality === 'low' ? 'true' : 'false');
+      if (fourTierEnabled) {
+        const activePreset = resolveQualityPreset(
+          settings.quality,
+          settings.qualityPreset ?? state.qualityPreset ?? api.getQualityInfo?.().preset,
+        );
+        for (let i = 0; i < qualityPresetBtns.length; i += 1) {
+          const btn = qualityPresetBtns[i];
+          const preset = QUALITY_PRESETS[i];
+          if (btn && preset) {
+            setAttr(btn, 'aria-pressed', activePreset === preset ? 'true' : 'false');
+          }
+        }
+      } else {
+        setAttr(qualityHighBtn, 'aria-pressed', settings.quality === 'high' ? 'true' : 'false');
+        setAttr(qualityLowBtn, 'aria-pressed', settings.quality === 'low' ? 'true' : 'false');
+      }
       for (let i = 0; i < scaleBtns.length; i += 1) {
         const btn = scaleBtns[i];
         const sc = OPTIONS_UI_SCALE_CHOICES[i] ?? 1;
@@ -855,15 +943,36 @@ const optionsPanel: Panel = {
       if (destroyed || dialog.open) return;
       api.exitPointerLock?.();
       api.releaseGameInput?.();
-      const liveQuality = api.getQualityInfo?.().quality;
-      if (liveQuality && liveQuality !== settings.quality) {
-        settings = { ...settings, quality: liveQuality };
+      const liveInfo = api.getQualityInfo?.();
+      const liveQuality = liveInfo?.quality;
+      const livePreset = liveInfo?.preset ?? state.qualityPreset;
+      if (
+        (liveQuality && liveQuality !== settings.quality) ||
+        (fourTierEnabled && isQualityPreset(livePreset) && livePreset !== settings.qualityPreset)
+      ) {
+        settings = {
+          ...settings,
+          ...(liveQuality ? { quality: liveQuality } : {}),
+          ...(fourTierEnabled && isQualityPreset(livePreset) ? { qualityPreset: livePreset } : {}),
+        };
       }
       if (!unsubQuality && typeof api.subscribeQuality === 'function') {
         unsubQuality = api.subscribeQuality((info) => {
           if (destroyed) return;
-          if (info.quality !== settings.quality) {
-            settings = { ...settings, quality: info.quality };
+          const nextPreset = info.preset;
+          if (
+            info.quality !== settings.quality ||
+            (fourTierEnabled &&
+              isQualityPreset(nextPreset) &&
+              nextPreset !== settings.qualityPreset)
+          ) {
+            settings = {
+              ...settings,
+              quality: info.quality,
+              ...(fourTierEnabled && isQualityPreset(nextPreset)
+                ? { qualityPreset: nextPreset }
+                : {}),
+            };
             syncControls();
           }
         });
@@ -962,11 +1071,22 @@ const optionsPanel: Panel = {
     };
     const onCloseClick = (): void => closeModal(true);
     const onResetClick = (): void => {
-      commitSettings({ ...DEFAULT_OPTIONS_SETTINGS }, 'Defaults restored');
+      commitSettings(
+        {
+          ...DEFAULT_OPTIONS_SETTINGS,
+          qualityPreset: fourTierEnabled ? 'high' : undefined,
+        },
+        'Defaults restored',
+      );
       toast('Options reset to defaults');
     };
     const onQualityHigh = (): void => commitSettings({ quality: 'high' }, 'Quality: High');
     const onQualityLow = (): void => commitSettings({ quality: 'low' }, 'Quality: Low');
+    const onQualityPreset = (preset: QualityPreset): void =>
+      commitSettings(
+        { quality: QUALITY_PRESET_BASE[preset], qualityPreset: preset },
+        `Quality: ${qualityPresetLabels[preset]}`,
+      );
     const onReducedMotion = (): void =>
       commitSettings(
         { reducedMotion: !settings.reducedMotion },
@@ -982,9 +1102,26 @@ const optionsPanel: Panel = {
     const onPerfHud = (): void =>
       commitSettings(
         { showPerfHud: !settings.showPerfHud },
-        settings.showPerfHud ? 'FPS / Perf HUD off' : 'FPS / Perf HUD on',
+        settings.showPerfHud ? 'FPS counter off' : 'FPS counter on',
         false,
       );
+    // Mirror FPS counter changes made elsewhere (Options Drawer, `?flags=perf-profiler`) so the
+    // chip and the saved choice never disagree with what is on screen (#4741). Session-only
+    // `Alt+Shift+O` activations are not persisted.
+    const onPerfHudEvent = (e: Event): void => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<Partial<OptionsPerfHudEventDetail> | null>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      const { active, source } = detail;
+      if (typeof active !== 'boolean') return;
+      if (active === settings.showPerfHud) return;
+      if (active && source !== 'flag') return;
+      settings = { ...settings, showPerfHud: active };
+      saveOptionsSettings(storage, settings);
+      // Adopt the persistent Drawer activation as ours so a later chip Off clears it too.
+      if (active) api.setPerfHud?.(true);
+      syncControls();
+    };
     const onTelemetry = (): void => {
       telemetryOn = !telemetryOn;
       syncControls();
@@ -1131,6 +1268,13 @@ const optionsPanel: Panel = {
       btn.addEventListener('click', fn);
       return [{ btn, fn }];
     });
+    const qualityPresetHandlers = qualityPresetBtns.flatMap((btn, idx) => {
+      const preset = QUALITY_PRESETS[idx];
+      if (!preset) return [];
+      const fn = (): void => onQualityPreset(preset);
+      btn.addEventListener('click', fn);
+      return [{ btn, fn }];
+    });
     const launcherHandlers = launcherBtns.flatMap((btn, idx) => {
       const entry = OPTIONS_QUICK_LAUNCHERS[idx];
       if (!entry) return [];
@@ -1162,6 +1306,7 @@ const optionsPanel: Panel = {
     dialog.addEventListener('cancel', onDialogCancel);
     dialog.addEventListener('close', onDialogClose);
     doc.addEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
+    doc.addEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
     win?.addEventListener('keydown', onWindowKeyDown, true);
 
     el.append(triggerBtn, dialog);
@@ -1194,6 +1339,19 @@ const optionsPanel: Panel = {
           setAttr(walkModeBtn, 'aria-pressed', currentMode === 'walk' ? 'true' : 'false');
           setAttr(flyModeBtn, 'aria-pressed', currentMode === 'fly' ? 'true' : 'false');
         }
+        if (
+          fourTierEnabled &&
+          (changed.size === 0 || changed.has('qualityPreset')) &&
+          isQualityPreset(state.qualityPreset) &&
+          state.qualityPreset !== settings.qualityPreset
+        ) {
+          settings = {
+            ...settings,
+            qualityPreset: state.qualityPreset,
+            quality: QUALITY_PRESET_BASE[state.qualityPreset],
+          };
+          syncControls();
+        }
       },
       destroy() {
         if (destroyed) return;
@@ -1222,11 +1380,13 @@ const optionsPanel: Panel = {
         holdToggleBtn.removeEventListener('click', onHoldToggle);
         for (const hnd of scaleHandlers) hnd.btn.removeEventListener('click', hnd.fn);
         for (const hnd of presetHandlers) hnd.btn.removeEventListener('click', hnd.fn);
+        for (const hnd of qualityPresetHandlers) hnd.btn.removeEventListener('click', hnd.fn);
         for (const hnd of launcherHandlers) hnd.btn.removeEventListener('click', hnd.fn);
         dialog.removeEventListener('click', onDialogClick);
         dialog.removeEventListener('cancel', onDialogCancel);
         dialog.removeEventListener('close', onDialogClose);
         doc.removeEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
+        doc.removeEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
         win?.removeEventListener('keydown', onWindowKeyDown, true);
         releaseStyle?.();
         releaseStyle = null;

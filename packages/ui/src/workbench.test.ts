@@ -13,7 +13,10 @@ import {
 import { SHOWCASE_TABS } from '../workbench/m3-m6.ts';
 import {
   normalizeChordDriveDetail,
+  normalizeCoriolisHopsDetail,
   normalizeFlightOverdriveDetail,
+  normalizeHydroSkimmerDetail,
+  normalizeRimAscenderDetail,
   normalizeThermalDetail,
   UI_MARKING_PIGMENT_IDS,
   UI_MARKING_STAMP_IDS,
@@ -64,7 +67,7 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
 
     expect(M1_PANEL_IDS.length).toBeGreaterThanOrEqual(17);
     expect(M3_M6_PANEL_IDS.length).toBe(12);
-    expect(EXTENDED_PANELS.length).toBe(14);
+    expect(EXTENDED_PANELS.length).toBe(17);
 
     const uniqueCovered = new Set(WORKBENCH_COVERED_PANEL_IDS);
     expect(uniqueCovered.size).toBe(WORKBENCH_COVERED_PANEL_IDS.length);
@@ -122,6 +125,11 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
     expect(normalizedChord?.phase).toBe('coast');
     expect(normalizedChord?.previewPoints?.length).toBeGreaterThanOrEqual(2);
 
+    const normalizedCoriolis = normalizeCoriolisHopsDetail(payloads.coriolisHops);
+    expect(normalizedCoriolis).not.toBeNull();
+    expect(normalizedCoriolis?.active).toBe(true);
+    expect(normalizedCoriolis?.antiSpinHop?.apexM).toBeGreaterThan(0);
+
     expect(payloads.craft.tier).toBe('flycycle');
     expect(payloads.craft.mounted).toBe(true);
 
@@ -134,7 +142,20 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
     expect(normalizedOverdrive?.active).toBe(true);
     expect(normalizedOverdrive?.comboMultiplier).toBe(4);
 
+    const normalizedHydroSkimmer = normalizeHydroSkimmerDetail(payloads.hydroSkimmer);
+    expect(normalizedHydroSkimmer).not.toBeNull();
+    expect(normalizedHydroSkimmer?.active).toBe(true);
+    expect(normalizedHydroSkimmer?.regime).toBe('foil-borne');
+    expect(normalizedHydroSkimmer?.gliderHandoffReady).toBe(true);
+
     expect(payloads.presence.beacons?.length).toBeGreaterThanOrEqual(2);
+
+    const normalizedRimAscender = normalizeRimAscenderDetail(payloads.rimAscender);
+    expect(normalizedRimAscender).not.toBeNull();
+    expect(normalizedRimAscender?.active).toBe(true);
+    expect(normalizedRimAscender?.phase).toBe('vacuum-cruise');
+    expect(normalizedRimAscender?.inVacuum).toBe(true);
+
     expect(payloads.surveyCallouts.pins?.length).toBeGreaterThanOrEqual(1);
 
     const normalizedThermals = normalizeThermalDetail(payloads.thermals);

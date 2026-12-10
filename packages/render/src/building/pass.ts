@@ -35,8 +35,19 @@ import {
 /** Feature flag gating modular building structures (`?flags=building`). */
 export const flag = BUILDING_FLAG;
 
-const BLDG_F32_ALIASES = ['alias b_f = f32;', 'alias b_v3 = vec3<f32>;'].join('\n');
-const BLDG_F16_ALIASES = ['enable f16;', 'alias b_f = f16;', 'alias b_v3 = vec3<f16>;'].join('\n');
+const BLDG_F32_ALIASES = [
+  'alias b_f = f32;',
+  'alias b_v2 = vec2<f32>;',
+  'alias b_v3 = vec3<f32>;',
+  'alias b_v4 = vec4<f32>;',
+].join('\n');
+const BLDG_F16_ALIASES = [
+  'enable f16;',
+  'alias b_f = f16;',
+  'alias b_v2 = vec2<f16>;',
+  'alias b_v3 = vec3<f16>;',
+  'alias b_v4 = vec4<f16>;',
+].join('\n');
 
 /** Builds `BuildingPass` WGSL source with optional `shader-f16` color-ALU precision. */
 export function buildBuildingShaderWgsl(useF16 = false): string {
@@ -44,7 +55,7 @@ export function buildBuildingShaderWgsl(useF16 = false): string {
     useF16 ? BLDG_F16_ALIASES : BLDG_F32_ALIASES,
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
-    shadowAtWgsl(1),
+    shadowAtWgsl(1, useF16),
     ambientSampleWgsl(2),
     buildingBodyWgsl,
   );

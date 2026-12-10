@@ -343,30 +343,41 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
     );
   }
   let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
   var out: TreeMeshPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.worldNormal = g.worldNormal;
   out.prevUvNum = vec3<f32>(
-    prevClip.x * 0.5 + prevClip.w * 0.5,
-    prevClip.w * 0.5 - prevClip.y * 0.5,
+    prevClip.x * 0.5 + prevClip.w * pBias.x,
+    prevClip.w * pBias.y - prevClip.y * 0.5,
     prevClip.w,
   );
   out.prepassMeta = vec2<f32>(g.inst.yawTintFadePhase.z, clamp(in.attrs.x, 0.0, 1.0));
   return out;
 }
 
+fn octEncodeTreeMeshH(n: tvec3) -> vec2<tf16> {
+  let invL1 = tf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), tf16(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < tf16(0.0)) {
+    let sx = select(tf16(-1.0), tf16(1.0), p.x >= tf16(0.0));
+    let sy = select(tf16(-1.0), tf16(1.0), p.y >= tf16(0.0));
+    p = (vec2<tf16>(tf16(1.0)) - abs(p.yx)) * vec2<tf16>(sx, sy);
+  }
+  return clamp(p * tf16(0.5) + tf16(0.5), vec2<tf16>(tf16(0.0)), vec2<tf16>(tf16(1.0)));
+}
+
 fn buildTreeMeshPrepass(in: TreeMeshPrepassVOut) -> TreePrepassOut {
-  let N = normalize(in.worldNormal);
-  let roughness = mix(0.88, 0.72, in.prepassMeta.y);
-  let curUv =
-    in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  let rawN = tvec3(in.worldNormal);
+  let N = rawN * inverseSqrt(max(dot(rawN, rawN), tf16(1e-4)));
+  let roughness = mix(tf16(0.88), tf16(0.72), tf16(in.prepassMeta.y));
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevUvNum.z > 1e-6) {
-    motionUv = curUv - (in.prevUvNum.xy / in.prevUvNum.z);
+    motionUv = in.clipPos.xy * frame.internalSize.zw - (in.prevUvNum.xy / in.prevUvNum.z);
   }
   // Flag byte 3 = opaque/foliage vegetation.
   var out: TreePrepassOut;
-  out.normalRoughness = vec4<f32>(octEncode(N), roughness, 3.0 / 255.0);
+  out.normalRoughness = vec4<f32>(vec2<f32>(octEncodeTreeMeshH(N)), f32(roughness), 3.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -423,12 +434,13 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
     prevCamRelPos = g.camRelPos + prevWindDelta;
   }
   let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
   var out: TreeImpPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.quadUv = g.quadUv;
   out.prevUvNum = vec3<f32>(
-    prevClip.x * 0.5 + prevClip.w * 0.5,
-    prevClip.w * 0.5 - prevClip.y * 0.5,
+    prevClip.x * 0.5 + prevClip.w * pBias.x,
+    prevClip.w * pBias.y - prevClip.y * 0.5,
     prevClip.w,
   );
   out.rotTrig = g.rotTrig;
@@ -438,6 +450,17 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
 }
 
 override IMP_ALLOW_CLOSE_NORMAL: bool = true;
+
+fn octEncodeTreeImpH(n: tvec3) -> vec2<tf16> {
+  let invL1 = tf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), tf16(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < tf16(0.0)) {
+    let sx = select(tf16(-1.0), tf16(1.0), p.x >= tf16(0.0));
+    let sy = select(tf16(-1.0), tf16(1.0), p.y >= tf16(0.0));
+    p = (vec2<tf16>(tf16(1.0)) - abs(p.yx)) * vec2<tf16>(sx, sy);
+  }
+  return clamp(p * tf16(0.5) + tf16(0.5), vec2<tf16>(tf16(0.0)), vec2<tf16>(tf16(1.0)));
+}
 
 @fragment
 fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
@@ -466,25 +489,24 @@ fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
   // On high quality (simpleFadeStartM > 240 m), pipeline specialization folds this branch away completely.
   if (IMP_ALLOW_CLOSE_NORMAL && in.impMeta.w <= 240.0) {
     let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
-    let nLocal = ndSample.rgb * 2.0 - 1.0;
-    let cy = in.rotTrig.x;
-    let sy = in.rotTrig.y;
-    let sinTheta = in.rotTrig.z;
-    let cosTheta = in.rotTrig.w;
+    let nLocal = tvec3(ndSample.rgb) * tf16(2.0) - tf16(1.0);
+    let cy = tf16(in.rotTrig.x);
+    let sy = tf16(in.rotTrig.y);
+    let sinTheta = tf16(in.rotTrig.z);
+    let cosTheta = tf16(in.rotTrig.w);
     let nTanX = nLocal.x * cy - nLocal.y * sy;
     let nTanY = nLocal.x * sy + nLocal.y * cy;
-    let worldN = normalize(vec3<f32>(
+    let rawWorldN = tvec3(
       nTanX * cosTheta - nLocal.z * sinTheta,
       nTanY,
       nTanX * sinTheta + nLocal.z * cosTheta,
-    ));
-    encN = octEncode(worldN);
+    );
+    let worldN = rawWorldN * inverseSqrt(max(dot(rawWorldN, rawWorldN), tf16(1e-4)));
+    encN = vec2<f32>(octEncodeTreeImpH(worldN));
   }
-  let curUv =
-    in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevUvNum.z > 1e-6) {
-    motionUv = curUv - (in.prevUvNum.xy / in.prevUvNum.z);
+    motionUv = in.clipPos.xy * frame.internalSize.zw - (in.prevUvNum.xy / in.prevUvNum.z);
   }
   var out: TreeImpPrepassOut;
   out.normalRoughness = vec4<f32>(encN, 0.76, 3.0 / 255.0);
@@ -552,7 +574,7 @@ export function buildTreeMeshShaderWgsl(useF16 = false): string {
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(TREE_AMBIENT_BIND_GROUP),
-    shadowAtWgsl(2),
+    shadowAtWgsl(2, useF16),
     foliageWgsl,
     windWgsl,
     buildTreeLightingWgsl(),
@@ -605,7 +627,7 @@ export function buildTreeImpostorShaderWgsl(useF16 = false): string {
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(TREE_AMBIENT_BIND_GROUP),
-    shadowAtWgsl(2),
+    shadowAtWgsl(2, useF16),
     foliageWgsl,
     windWgsl,
     buildTreeLightingWgsl(),
@@ -614,13 +636,20 @@ export function buildTreeImpostorShaderWgsl(useF16 = false): string {
   );
 }
 
+/** Composes cull.wgsl with optional `shader-f16` fade/tint/wind-amplitude precision (`f32` fallback). */
+export function buildTreeCullShaderWgsl(useShaderF16 = false): string {
+  const body = useShaderF16 ? cullWgsl.replace('alias cf16 = f32;', 'alias cf16 = f16;') : cullWgsl;
+  return `${useShaderF16 ? 'enable f16;\n' : ''}${composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    windWgsl,
+    body,
+  )}`;
+}
+
 /** Compiled shader source exports so browser smoke tests can inspect them directly. */
-export const TREE_CULL_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  CYLINDER_MATH_WGSL,
-  windWgsl,
-  cullWgsl,
-);
+export const TREE_CULL_SHADER_WGSL = buildTreeCullShaderWgsl(false);
+export const TREE_CULL_SHADER_F16_WGSL = buildTreeCullShaderWgsl(true);
 export const TREE_MESH_SHADER_WGSL = buildTreeMeshShaderWgsl(false);
 export const TREE_MESH_SHADER_F16_WGSL = buildTreeMeshShaderWgsl(true);
 export const TREE_IMPOSTOR_SHADER_WGSL = buildTreeImpostorShaderWgsl(false);
@@ -762,6 +791,7 @@ export class TreePass implements RenderPass {
   #windStrength: number;
   #reducedMotion: boolean;
   #usingF16 = false;
+  #cullUsingF16 = false;
   #pendingPipelines = 0;
   #initPromise: Promise<void> | null = null;
   #bakeViewsPerFrame: number;
@@ -964,6 +994,11 @@ export class TreePass implements RenderPass {
   /** Mirror of `usingF16` matching other core render passes' diagnostic interface. */
   get lastUsedF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when active cull compute pipelines compiled with hardware `shader-f16`. */
+  get cullUsingF16(): boolean {
+    return this.#cullUsingF16;
   }
 
   /** Byte count uploaded to the tree params uniform buffer on the most recent distinct frame (`0` when deduplicated). */
@@ -1250,10 +1285,6 @@ export class TreePass implements RenderPass {
 
       const hasF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const cullModule = device.createShaderModule({
-        label: 'trees cull',
-        code: TREE_CULL_SHADER_WGSL,
-      });
       const cullLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullBgl] });
 
       this.#shadows?.release();
@@ -1478,10 +1509,12 @@ export class TreePass implements RenderPass {
         return shadowCaster;
       });
 
-      const [impostors, shadowCaster, clearP, countP, prefixP, scatterP, drawRes] =
-        await Promise.all([
-          impostorsPromise,
-          shadowCasterPromise,
+      const buildCullPipelines = (useF16: boolean) => {
+        const cullModule = device.createShaderModule({
+          label: useF16 ? 'trees cull.f16' : 'trees cull',
+          code: useF16 ? TREE_CULL_SHADER_F16_WGSL : TREE_CULL_SHADER_WGSL,
+        });
+        return Promise.all([
           device.createComputePipelineAsync({
             label: 'trees cull clear',
             layout: cullLayout,
@@ -1502,10 +1535,33 @@ export class TreePass implements RenderPass {
             layout: cullLayout,
             compute: { module: cullModule, entryPoint: 'csScatter' },
           }),
-          compileDrawPipelines(),
         ]);
+      };
+
+      const compileCullPipelines = async (): Promise<{
+        usedF16: boolean;
+        pipelines: Awaited<ReturnType<typeof buildCullPipelines>>;
+      }> => {
+        if (!hasF16) {
+          return { usedF16: false, pipelines: await buildCullPipelines(false) };
+        }
+        try {
+          return { usedF16: true, pipelines: await buildCullPipelines(true) };
+        } catch (err) {
+          if (gen !== this.#initGen) throw err;
+          return { usedF16: false, pipelines: await buildCullPipelines(false) };
+        }
+      };
+
+      const [impostors, shadowCaster, cullRes, drawRes] = await Promise.all([
+        impostorsPromise,
+        shadowCasterPromise,
+        compileCullPipelines(),
+        compileDrawPipelines(),
+      ]);
 
       if (gen !== this.#initGen || !impostors || !shadowCaster) return;
+      const [clearP, countP, prefixP, scatterP] = cullRes.pipelines;
       const [
         meshOpaqueP,
         meshFadeP,
@@ -1531,6 +1587,7 @@ export class TreePass implements RenderPass {
       this.#impostorPrepassPipeline = impostorPreP;
       this.#impostorPrepassFarPipeline = impostorPreFarP;
       this.#usingF16 = drawRes.usedF16;
+      this.#cullUsingF16 = cullRes.usedF16;
       this.#variantsDirty = true;
       if (this.#shadowCaster) {
         this.#unregisterShadowCaster = registerShadowCaster(device, this.#shadowCaster);
@@ -2151,6 +2208,7 @@ export class TreePass implements RenderPass {
   destroy(): void {
     this.#initGen++;
     this.#usingF16 = false;
+    this.#cullUsingF16 = false;
     this.#pendingPipelines = 0;
     this.#initPromise = null;
     this.#unregisterShadowCaster?.();

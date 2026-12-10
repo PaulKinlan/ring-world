@@ -8,6 +8,8 @@ import {
   QUALITY_TIERS,
   type Quality,
   type QualityLevel,
+  type QualityPreset,
+  type QualityTierSettings,
   type RenderPass,
   type RenderTargetName,
   type RingSpec,
@@ -41,6 +43,8 @@ export interface FrameHooks {
   internalScale?(quality: QualityLevel, rafDeltaMs: number): number;
   /** Called with the summed GPU pass duration (ms) when a timed frame readback lands. */
   gpuSample?(ms: number): void;
+  /** Optional 4-tier quality preset synchronization for dynamic resolution (#4603). */
+  setQualityPreset?(preset: QualityPreset | null): void;
 }
 
 /** Optional extensions a RenderPass may expose to participate in M1.5 frame hooks. */
@@ -69,7 +73,12 @@ export interface FrameHookPass extends RenderPass {
    * run before the `[PASS_ORDER.water .. PASS_ORDER.resolve)` shared color pass opens.
    */
   preparePreComposite?(ctx: FrameContext): void;
-  /** Optional compute prep run by `PrepassPass` immediately before opening the opaque render pass. */
+  /**
+   * Optional compute prep (e.g. groundcover scatter, tree cull, impostor bakes) run immediately
+   * before the opaque prepass render pass opens. `Renderer` calls it in this pass's own
+   * `GpuTimer` segment (so its compute is charged to `gpu.<pass>`, not `gpu.prepass`, #4730);
+   * `PrepassPass` only calls it itself when encoded standalone (workbenches, tests).
+   */
   preparePrepass?(ctx: FrameContext): void;
   /**
    * Optional non-discard foreground opaque subset of a `prepassHasDiscard` pass (e.g. close-up
@@ -226,6 +235,11 @@ export interface HifiFrameContext extends FrameContext {
   prepassRan?: boolean;
   /** Monotonic per-attempt frame counter (increments even if a frame is aborted mid-encode). */
   frameSeq?: number;
+  /**
+   * Set to `frameSeq` once `Renderer` has run every `preparePrepass` hook for this frame in its
+   * owning pass's timer segment, so `PrepassPass` does not run them again (#4730).
+   */
+  prepassPreparedSeq?: number;
   /** True when a resolve pass at `PASS_ORDER.resolve` (800) ran and wrote `targets.historyWrite`. */
   resolvedHistory?: boolean;
   /** Frame interval (seconds) derived from `frame(nowMs)` timestamps. */
@@ -245,6 +259,27 @@ export interface HifiFrameContext extends FrameContext {
    * (reused array reference matching `FrameUniforms.artDials`; do not mutate).
    */
   artDials?: readonly [number, number, number, number];
+  /** Active 4-tier quality preset (`low | medium | high | ultra`, #4603). */
+  preset?: QualityPreset;
+  /** Resolved per-tier settings matching `preset` (or legacy `QUALITY_TIERS[level]`). */
+  tierSettings?: Readonly<QualityTierSettings>;
+}
+
+/**
+ * True when `PrepassPass.encode()` will open its opaque render pass this frame: the M1.5
+ * `normalRoughness` and `motion` views, scene depth, and a usable encoder are all present.
+ * `Renderer` uses the same test before hoisting `preparePrepass` hooks into each owning pass's
+ * timer segment (#4730).
+ */
+export function prepassCanEncode(ctx: HifiFrameContext): boolean {
+  const views = ctx.targets?.views;
+  return Boolean(
+    views?.normalRoughness &&
+      views.motion &&
+      ctx.depthView &&
+      ctx.encoder &&
+      typeof ctx.encoder.beginRenderPass === 'function',
+  );
 }
 
 const HIFI_PASS_ORDERS = new Set<number>([
@@ -286,8 +321,12 @@ export function sortPassesInOrder<T extends { readonly order: number }>(passes: 
 }
 
 /** Clamps a requested dynamic-resolution scale to the tier's bounds (or 1 if invalid). */
-export function clampInternalScale(quality: QualityLevel, rawScale: number): number {
-  const tier = QUALITY_TIERS[quality];
+export function clampInternalScale(
+  quality: QualityLevel,
+  rawScale: number,
+  tierSettings?: Readonly<QualityTierSettings>,
+): number {
+  const tier = tierSettings ?? QUALITY_TIERS[quality];
   if (!Number.isFinite(rawScale)) return 1;
   return Math.min(tier.internalScaleMax, Math.max(tier.internalScaleMin, rawScale));
 }
@@ -306,8 +345,11 @@ export const NO_INTERNAL_PIXEL_CAP_FLAG = 'no-internal-pixel-cap';
  * scale (hero 2560x1440 = 3.69 MP, laptop 1440x810 = 1.17 MP). The tier's GPU budgets in 34
  * are for at most this much (issue #4572, decision 2026-12-10-internal-pixel-budget).
  */
-export function internalPixelBudget(quality: QualityLevel): number {
-  const tier = QUALITY_TIERS[quality];
+export function internalPixelBudget(
+  quality: QualityLevel,
+  tierSettings?: Readonly<QualityTierSettings>,
+): number {
+  const tier = tierSettings ?? QUALITY_TIERS[quality];
   const h = tier.outputHeightPx * tier.internalScaleMax;
   return Math.round((h * 16) / 9) * h;
 }
@@ -321,11 +363,13 @@ export function pixelBudgetFactor(
   quality: QualityLevel,
   outputWidth: number,
   outputHeight: number,
+  tierSettings?: Readonly<QualityTierSettings>,
 ): number {
-  const max = QUALITY_TIERS[quality].internalScaleMax;
+  const tier = tierSettings ?? QUALITY_TIERS[quality];
+  const max = tier.internalScaleMax;
   const atMax = outputWidth * max * (outputHeight * max);
   if (!Number.isFinite(atMax) || atMax <= 0) return 1;
-  return Math.min(1, Math.sqrt(internalPixelBudget(quality) / atMax));
+  return Math.min(1, Math.sqrt(internalPixelBudget(quality, tier) / atMax));
 }
 
 /**
@@ -343,6 +387,7 @@ export function resolveInternalSize(
   maxDim: number,
   out2: Int32Array,
   capPixels = true,
+  tierSettings?: Readonly<QualityTierSettings>,
 ): void {
   const safeMax = Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 8192;
   const rawW = Number.isFinite(outputWidth) && outputWidth >= 1 ? Math.floor(outputWidth) : 1;
@@ -354,9 +399,9 @@ export function resolveInternalSize(
     out2[1] = oh;
     return;
   }
-  let scale = clampInternalScale(quality, hooks.internalScale(quality, rafDeltaMs));
+  let scale = clampInternalScale(quality, hooks.internalScale(quality, rafDeltaMs), tierSettings);
   if (capPixels) {
-    const budgeted = scale * pixelBudgetFactor(quality, ow, oh);
+    const budgeted = scale * pixelBudgetFactor(quality, ow, oh, tierSettings);
     scale = Math.min(scale, Math.max(INTERNAL_SCALE_FLOOR, budgeted));
   }
   out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));

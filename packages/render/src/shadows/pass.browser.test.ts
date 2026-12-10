@@ -120,6 +120,22 @@ fn main() {
     const info = await module.getCompilationInfo();
     expect(info.messages.filter((m) => m.type === 'error')).toEqual([]);
 
+    if (device.features.has('shader-f16')) {
+      const f16Module = device.createShaderModule({
+        code: /* wgsl */ `enable f16;
+${FRAME_UNIFORMS_WGSL}
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+${shadowAtWgsl(1, true)}
+@group(0) @binding(1) var<storage, read_write> outVis: array<f32>;
+@compute @workgroup_size(1)
+fn main() {
+  outVis[0] = shadowAt(vec3<f32>(10.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+}`,
+      });
+      const f16Info = await f16Module.getCompilationInfo();
+      expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+    }
+
     const g0Layout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },

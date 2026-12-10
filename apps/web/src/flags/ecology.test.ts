@@ -1,8 +1,13 @@
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, WorkerKind } from '../app.ts';
 import { ECOLOGY_PORT_FLAG, isEcologyPortMessage } from '../ecology/render-bridge.ts';
 import ecologyFlag, { ECOLOGY_FLAG } from './ecology.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function fakeApp(spec = ringSpecFromName('amber-arc').spec): App {
   return {

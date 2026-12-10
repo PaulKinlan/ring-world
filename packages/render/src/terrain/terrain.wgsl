@@ -16,6 +16,7 @@ alias tv4 = vec4<f32>;
 override TER_HAS_DETAIL: bool = true;
 override TER_HAS_SUPPRESS: bool = true;
 override TER_HAS_WINDOW_CUTOUT: bool = true;
+override TER_HAS_DIG_CUTOUT: bool = true;
 override TER_HAS_WATER: bool = true;
 
 const TERRAIN_HDR_CAP: f32 = 32.0;
@@ -51,6 +52,15 @@ struct TileInstance {
   tileInfo: vec4<u32>,
 };
 
+struct DigCutoutBuffer {
+  // x: active cutout count (0..256), yzw: unused
+  header: vec4<u32>,
+  // xy: union (dsMin, duMin), zw: union (dsMax, duMax) in camera-relative metres
+  bounds: vec4<f32>,
+  // xy: rect (dsMin, duMin), zw: rect (dsMax, duMax) in camera-relative metres
+  rects: array<vec4<f32>, 256>,
+};
+
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> terrain: TerrainParams;
 @group(0) @binding(2) var<storage, read> tiles: array<TileInstance>;
@@ -58,6 +68,7 @@ struct TileInstance {
 @group(0) @binding(4) var slopeTex: texture_2d_array<f32>;
 @group(0) @binding(5) var materialTex: texture_2d_array<f32>;
 @group(0) @binding(6) var linearSampler: sampler;
+@group(0) @binding(7) var<uniform> digCutouts: DigCutoutBuffer;
 
 struct VIn {
   // x: gridX (0..64), y: gridY (0..64), z: skirtFlag (0 or 1), w: unused
@@ -78,7 +89,27 @@ struct VOut {
   @location(5) waterState: vec4<f32>,
   // x: resident layer, y: packedParent bitfield
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
+  // Camera-relative tangent (ds, du) in metres for exact digging cutout discard (DCE'd when !TER_HAS_DIG_CUTOUT)
+  @location(7) digSU: vec2<f32>,
 };
+
+fn isInDigCutout(su: vec2<f32>) -> bool {
+  let count = digCutouts.header.x;
+  if (count == 0u) {
+    return false;
+  }
+  let b = digCutouts.bounds;
+  if (su.x < b.x || su.x > b.z || su.y < b.y || su.y > b.w) {
+    return false;
+  }
+  for (var i: u32 = 0u; i < count; i++) {
+    let r = digCutouts.rects[i];
+    if (su.x >= r.x && su.x <= r.z && su.y >= r.y && su.y <= r.w) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // sin(x) / x without cancellation near 0 (exact to float32 precision everywhere).
 fn sincSafe(x: f32) -> f32 {
@@ -607,6 +638,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let sBandCoord = select(0.0, frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w, TER_HAS_WINDOW_CUTOUT);
   out.waterState = vec4<f32>(h - waterLevel, surface.y, surface.z - waterLevel, sBandCoord);
   out.layerInfo = vec2<u32>(layer, packedParent);
+  out.digSU = vec2<f32>(ds, du);
   return out;
 }
 
@@ -805,29 +837,41 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       discard;
     }
   }
+  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
+    discard;
+  }
 
   let L = normalize(frame.sunDir.xyz);
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVisH = tf(sunVis);
   let sunCol = tv3(frame.sunColor.rgb);
+  let Nh = tv3(N);
+  let Lh = tv3(L);
 
-  let ndotl = max(dot(N, L), 0.0);
+  let ndotlH = clamp(dot(Nh, Lh), tf(0.0), tf(1.0));
+  let ndotl = f32(ndotlH);
   var spec = tv3(0.0);
   if (ndotl > 1e-4 && sunVis > 1e-4) {
+    // Compute normalized view direction in f32 before casting to tv3 so large camRelPos (> 65504 m) never overflows f16.
     let V = -in.camRelPos * invDist;
-    let H = normalize(L + V);
-    let ndoth = max(dot(N, H), 0.0);
+    let Vh = tv3(V);
+    let hvSum = Lh + Vh;
+    let hvLen2 = dot(hvSum, hvSum);
+    let Hh = select(Nh, hvSum * inverseSqrt(max(hvLen2, tf(1e-4))), hvLen2 > tf(1e-4));
+    let ndoth = clamp(dot(Nh, Hh), tf(0.0), tf(1.0));
     var landSpec = tv3(0.0);
     if (shoreWater < 0.999 && ndoth > 1e-4) {
-      let shininess = mix(96.0, 4.0, f32(roughness) * f32(roughness));
-      let specWeight = mix(0.32, 0.02, f32(roughness));
-      landSpec = sunCol * tf(exp2(log2(ndoth) * shininess) * specWeight * sunVis);
+      let r2 = roughness * roughness;
+      let shininess = mix(tf(96.0), tf(4.0), r2);
+      let specWeight = mix(tf(0.32), tf(0.02), roughness);
+      landSpec = sunCol * (exp2(log2(ndoth) * shininess) * specWeight * sunVisH);
     }
     spec = landSpec;
 
     // Anisotropic micro-ripple Fresnel star glint on M1 water (materialId == 0, #252).
     if (shoreWater > 0.02) {
       let rippleFade = 1.0 - smoothstep(400.0, 8000.0, distM);
-      var Nw = N;
+      var Nwh = Nh;
       if (rippleFade > 0.001) {
         let wave = periodicNoiseGrad(in.detailCoord * vec2<f32>(0.24, 0.62), 511);
         let waveLocalN = normalize(vec3<f32>(
@@ -835,22 +879,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           localN.y - wave.z * (0.095 * rippleFade),
           localN.z,
         ));
-        Nw = vec3<f32>(
+        Nwh = tv3(vec3<f32>(
           waveLocalN.x * cosTheta - waveLocalN.z * sinTheta,
           waveLocalN.y,
           waveLocalN.x * sinTheta + waveLocalN.z * cosTheta,
-        );
+        ));
       }
-      let ndotvW = clamp(dot(Nw, V), 0.001, 1.0);
-      let omv = 1.0 - ndotvW;
+      let ndotvW = clamp(dot(Nwh, Vh), tf(0.001), tf(1.0));
+      let omv = tf(1.0) - ndotvW;
       let omv2 = omv * omv;
-      let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
-      let ndothW = max(dot(Nw, H), 0.0);
+      let fresnel = tf(0.02) + tf(0.98) * (omv2 * omv2 * omv);
+      let ndothW = clamp(f32(dot(Nwh, Hh)), 0.0, 1.0);
+      // Keep GGX denominator in f32 so denom * denom (down to ~3.9e-7) never underflows to 0.0 in f16.
       let a = max(0.025, f32(roughness) * f32(roughness));
       let a2 = a * a;
       let denom = ndothW * ndothW * (a2 - 1.0) + 1.0;
       let ggxD = a2 / (3.14159265 * denom * denom);
-      let waterSpec = sunCol * tf(min(ggxD * fresnel * max(dot(Nw, L), 0.0) * 0.45, 8.0) * sunVis);
+      let ndotlW = clamp(dot(Nwh, Lh), tf(0.0), tf(1.0));
+      let waterSpec = sunCol * (tf(min(ggxD * f32(fresnel) * f32(ndotlW) * 0.45, 8.0)) * sunVisH);
       spec = mix(landSpec, waterSpec, tf(shoreWater));
     }
   }
@@ -864,12 +910,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let shadedAlbedo = calmedAlbedo * brightTrim;
 
   // Hemisphere ambient scaled by star visibility and subtle self-occlusion on away-facing slopes.
-  let skyOcc = tf(0.50 + 0.50 * ndotl);
-  let skyFill = tv3(0.15, 0.22, 0.34) * tf(0.12 + 0.88 * sunVis) * skyOcc;
-  let groundFill = tv3(0.04, 0.035, 0.03) * tf(0.15 + 0.85 * sunVis);
-  let hemi = mix(groundFill, skyFill, tf(0.5 + 0.5 * N.z));
+  let skyOcc = tf(0.50) + tf(0.50) * ndotlH;
+  let skyFill = tv3(0.15, 0.22, 0.34) * (tf(0.12) + tf(0.88) * sunVisH) * skyOcc;
+  let groundFill = tv3(0.04, 0.035, 0.03) * (tf(0.15) + tf(0.85) * sunVisH);
+  let hemi = mix(groundFill, skyFill, tf(0.5) + tf(0.5) * Nh.z);
 
-  let diffuse = shadedAlbedo * sunCol * tf(ndotl * sunVis * 2.2);
+  let diffuse = shadedAlbedo * sunCol * (ndotlH * sunVisH * tf(2.2));
   let color = shadedAlbedo * hemi + diffuse + spec;
   var outColor: tv3 = color;
   // Match WaterPass grazing Schlick Fresnel sky reflection on distant TerrainPass ocean
@@ -878,28 +924,28 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
   if (TER_HAS_SUPPRESS) {
     if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
-      let Vw = -in.camRelPos * invDist;
-      let nw = vec3<f32>(-sinTheta, 0.0, cosTheta);
-      let ndotvW = clamp(dot(nw, Vw), 0.001, 1.0);
-      let omv = 1.0 - ndotvW;
+      let Vwh = tv3(-in.camRelPos * invDist);
+      let nwh = tv3(tf(-sinTheta), tf(0.0), tf(cosTheta));
+      let ndotvW = clamp(dot(nwh, Vwh), tf(0.001), tf(1.0));
+      let omv = tf(1.0) - ndotvW;
       let omv2 = omv * omv;
-      let fresnelW = tf(0.02 + 0.98 * (omv2 * omv2 * omv));
-      let Rw = reflect(-Vw, nw);
-      let rUp = clamp(dot(Rw, nw), 0.0, 1.0);
-      let omr = max(1.0 - rUp, 0.0);
-      let horizonLift = tf(select(0.0, exp2(log2(max(omr, 1e-7)) * 2.2), omr > 0.0));
-      let skyLight = tf(clamp(L.z * 2.5 + 0.18, 0.0, 1.0) * sunVis);
-      let sunFwdBase = tf(max(dot(Rw, L), 0.0));
+      let fresnelW = tf(0.02) + tf(0.98) * (omv2 * omv2 * omv);
+      let Rwh = reflect(-Vwh, nwh);
+      let rUp = clamp(dot(Rwh, nwh), tf(0.0), tf(1.0));
+      let omr = max(tf(1.0) - rUp, tf(0.0));
+      let horizonLift = select(tf(0.0), exp2(log2(max(omr, tf(1e-3))) * tf(2.2)), omr > tf(1e-3));
+      let skyLight = clamp(Lh.z * tf(2.5) + tf(0.18), tf(0.0), tf(1.0)) * sunVisH;
+      let sunFwdBase = clamp(dot(Rwh, Lh), tf(0.0), tf(1.0));
       let sunFwd2 = sunFwdBase * sunFwdBase;
-      let sunFwd = (sunFwd2 * sunFwd2 * sunFwd2) * tf(sunVis);
+      let sunFwd = (sunFwd2 * sunFwd2 * sunFwd2) * sunVisH;
       let skyZenith = tv3(0.10, 0.17, 0.30);
       let skyHorizon = tv3(0.36, 0.48, 0.66);
       let skyBase = mix(skyZenith, skyHorizon, horizonLift);
       let skyReflDay = sunCol * (skyBase * (tf(0.14) + tf(0.86) * skyLight) + tv3(sunFwd * tf(0.24)));
       let skyReflNight = tv3(0.008, 0.012, 0.022);
-      let skyRefl = mix(skyReflNight, skyReflDay, tf(smoothstep(0.0, 0.15, sunVis)));
-      let reflFade = smoothstep(2000.0, 10000.0, distM);
-      let reflWeight = tf(shoreWater * reflFade) * clamp(fresnelW * tf(0.86), tf(0.0), tf(0.88));
+      let skyRefl = mix(skyReflNight, skyReflDay, smoothstep(tf(0.0), tf(0.15), sunVisH));
+      let reflFade = tf(smoothstep(2000.0, 10000.0, distM));
+      let reflWeight = tf(shoreWater) * reflFade * clamp(fresnelW * tf(0.86), tf(0.0), tf(0.88));
       let specContribution = min(spec, color);
       outColor = mix(color - specContribution, skyRefl, reflWeight) + specContribution;
     }

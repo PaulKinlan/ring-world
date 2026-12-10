@@ -9,17 +9,22 @@ import {
   heightAt,
   ringContext,
 } from '@arcward/worldgen';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, AppRingUpdate, WorkerFactory } from '../app.ts';
-import { attachUndergroundCavesRenderBridge } from '../underground-caves/render-bridge.ts';
-import { buildRing } from '../world.ts';
-import flag, {
+import {
   computeCaveAcousticCoupling,
   type NaturalCaveWorldgenApi,
   probeCaveEnclosure,
   probeNaturalCaveAt,
-  UNDERGROUND_CAVES_FLAG,
-} from './underground-caves.ts';
+} from '../underground-caves/acoustics.ts';
+import { attachUndergroundCavesRenderBridge } from '../underground-caves/render-bridge.ts';
+import { buildRing } from '../world.ts';
+import flag, { UNDERGROUND_CAVES_FLAG } from './underground-caves.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function sampleSpec(name = 'cavern-audio') {
   return buildRing(name, { ringClass: 'tuned' }).spec;

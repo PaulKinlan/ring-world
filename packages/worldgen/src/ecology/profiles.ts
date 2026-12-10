@@ -3,6 +3,7 @@
 // Pure @arcward/core arithmetic (zero host Math.sin/cos/atan2/sqrt), zero per-call allocations
 // on hot paths, and 100% neutral passthrough on canonical open `'ring-v1'`.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { resolveByLineage } from '../generators/lineage.ts';
 import type { Habitat } from '../life/tree-of-life/index.ts';
 
 /**
@@ -331,10 +332,8 @@ export function resolveGeneratorEcologyProfile(
   const key = generatorId.trim();
   if (key.length === 0) return NEUTRAL_ECOLOGY_PROFILE;
   const lower = key.toLowerCase();
-  if (Object.hasOwn(GENERATOR_ECOLOGY_PROFILES, lower)) {
-    const found = GENERATOR_ECOLOGY_PROFILES[lower];
-    if (found) return found;
-  }
+  const found = resolveByLineage(GENERATOR_ECOLOGY_PROFILES, lower, 'generatorId');
+  if (found) return found;
   return Object.freeze({
     generatorId: key,
     productivityScale: 1,

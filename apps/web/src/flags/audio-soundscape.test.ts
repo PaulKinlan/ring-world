@@ -15,11 +15,17 @@ import {
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
 } from '../audio/a11y-bridge.ts';
+import { computeSoundscapeSnapshotParams } from '../audio/soundscape-params.ts';
 import { clearCraftTelemetry, publishCraftTelemetry } from '../craft/bridge.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags } from '../skeleton/wire.ts';
 import { buildRing } from '../world.ts';
-import flag, { computeSoundscapeSnapshotParams } from './audio-soundscape.ts';
+import flag from './audio-soundscape.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 const mathFns = {
   computeCraftAirspeedFactor,

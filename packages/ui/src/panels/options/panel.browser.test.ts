@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { mountUi } from '../../mount.ts';
-import { fakeApi } from '../../testing.ts';
-import { OPTIONS_OPEN_EVENT, OPTIONS_STORAGE_KEY, OPTIONS_STYLE_ID } from './public.ts';
+import { fakeApi, fakeState } from '../../testing.ts';
+import {
+  OPTIONS_OPEN_EVENT,
+  OPTIONS_PERF_HUD_EVENT,
+  OPTIONS_STORAGE_KEY,
+  OPTIONS_STYLE_ID,
+  type OptionsPerfHudEventDetail,
+} from './public.ts';
 
 function fakeStorage() {
   const map = new Map<string, string>();
@@ -335,6 +341,166 @@ describe('options panel browser integration', () => {
     } finally {
       ui.destroy();
       root.remove();
+    }
+  });
+
+  it('puts the FPS counter first in Graphics with its hotkey and Performance-panel hint, and mirrors Off/On from other controls (#4741)', async () => {
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.append(root);
+    const perfHudCalls: boolean[] = [];
+    const mem = new Map<string, string>();
+    // The Options Drawer's keys live in the same object and must survive.
+    mem.set(
+      OPTIONS_STORAGE_KEY,
+      JSON.stringify({ version: 1, flagOverrides: { craft: true }, audioMuted: false }),
+    );
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+    };
+    const ui = mountUi(
+      root,
+      fakeApi({ storage, setPerfHud: (enabled) => perfHudCalls.push(enabled) }),
+    );
+    let uiAlive = true;
+    const fire = (detail: OptionsPerfHudEventDetail) =>
+      document.dispatchEvent(new CustomEvent(OPTIONS_PERF_HUD_EVENT, { detail }));
+    try {
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const graphics = root.querySelector('[data-opt-section="graphics"]');
+      const firstRow = graphics?.querySelector('.aw-opt-row');
+      expect(firstRow?.getAttribute('data-opt-row')).toBe('fps');
+      expect(firstRow?.querySelector('.aw-opt-label')?.textContent).toBe(
+        'FPS counter (Alt+Shift+O)',
+      );
+      const btn = firstRow?.querySelector<HTMLButtonElement>(
+        'button[data-opt-toggle="showPerfHud"]',
+      );
+      expect(btn?.getAttribute('aria-keyshortcuts')).toBe('Alt+Shift+O');
+      const hintId = btn?.getAttribute('aria-describedby') ?? '';
+      const hint = hintId ? document.getElementById(hintId) : null;
+      expect(hint?.textContent).toContain('`');
+      expect(hint?.textContent).toContain('Performance panel');
+      expect(root.textContent).not.toContain('Show FPS / Perf HUD');
+
+      // Boot with an existing shared storage key applies the initial `false` once.
+      expect(perfHudCalls).toEqual([false]);
+      perfHudCalls.length = 0;
+
+      // Session hotkey activation is not persisted and does not flip the chip.
+      fire({ active: true, source: 'hotkey' });
+      expect(btn?.getAttribute('aria-pressed')).toBe('false');
+      expect(perfHudCalls).toEqual([]);
+
+      // Drawer / URL flag turned it on: chip shows On and adopts it so a chip Off clears it.
+      fire({ active: true, source: 'flag' });
+      expect(btn?.getAttribute('aria-pressed')).toBe('true');
+      expect(perfHudCalls).toEqual([true]);
+      expect(JSON.parse(mem.get(OPTIONS_STORAGE_KEY) ?? '{}')).toMatchObject({
+        showPerfHud: true,
+        flagOverrides: { craft: true },
+        version: 1,
+      });
+
+      // Hidden from another control: chip and saved choice follow, no extra runtime call.
+      fire({ active: false, source: 'flag' });
+      expect(btn?.getAttribute('aria-pressed')).toBe('false');
+      expect(btn?.textContent).toBe('Off');
+      expect(perfHudCalls).toEqual([true]);
+      expect(JSON.parse(mem.get(OPTIONS_STORAGE_KEY) ?? '{}').showPerfHud).toBe(false);
+
+      // After destroy the listener is gone.
+      ui.destroy();
+      uiAlive = false;
+      fire({ active: true, source: 'flag' });
+      expect(perfHudCalls).toEqual([true]);
+    } finally {
+      if (uiAlive) ui.destroy();
+      root.remove();
+    }
+  });
+
+  it('keeps 2-button Low/High when setQualityPreset is omitted and renders 4-tier Low|Medium|High|Ultra picker with 0 overflow when wired (#4603)', async () => {
+    // 1. Default (setQualityPreset omitted): preserves exact 2-button Low / High layout.
+    const defaultRoot = document.createElement('div');
+    document.body.append(defaultRoot);
+    const defaultMem = new Map<string, string>();
+    const defaultUi = mountUi(
+      defaultRoot,
+      fakeApi({
+        storage: {
+          getItem: (k) => defaultMem.get(k) ?? null,
+          setItem: (k, v) => void defaultMem.set(k, v),
+        },
+      }),
+    );
+    try {
+      defaultRoot.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      expect(defaultRoot.querySelectorAll('[data-opt-quality]')).toHaveLength(2);
+      expect(defaultRoot.querySelectorAll('[data-quality-preset]')).toHaveLength(0);
+    } finally {
+      defaultUi.destroy();
+      defaultRoot.remove();
+    }
+
+    // 2. When setQualityPreset is wired: 4-tier Low | Medium | High | Ultra + hint + 390x844 zero overflow.
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.append(root);
+    const presetCalls: string[] = [];
+    const mem = new Map<string, string>();
+    const ui = mountUi(
+      root,
+      fakeApi({
+        initial: fakeState({ qualityPreset: 'medium' }),
+        storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v) },
+        setQualityPreset: (preset) => presetCalls.push(preset),
+      }),
+    );
+    try {
+      await page.viewport(390, 844);
+      ui.flush();
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
+      expect(dialog?.open).toBe(true);
+      const btns = [...root.querySelectorAll<HTMLButtonElement>('button[data-quality-preset]')];
+      expect(btns.map((b) => b.dataset.qualityPreset)).toEqual(['low', 'medium', 'high', 'ultra']);
+      expect(btns.map((b) => b.textContent)).toEqual(['Low', 'Medium', 'High', 'Ultra']);
+      const qualityHint = btns[0]?.closest('.aw-opt-row')?.querySelector('.aw-opt-hint');
+      expect(qualityHint?.textContent).toContain('Medium');
+      expect(qualityHint?.textContent).toContain('Ultra');
+      expect(btns[1]?.getAttribute('aria-pressed')).toBe('true');
+
+      // Zero horizontal overflow at 390x844 mobile width.
+      expect((dialog as HTMLDialogElement).scrollWidth).toBeLessThanOrEqual(
+        (dialog as HTMLDialogElement).clientWidth + 1,
+      );
+
+      // Click Ultra -> persists qualityPreset: 'ultra', invokes setQualityPreset('ultra').
+      btns[3]?.click();
+      expect(btns[3]?.getAttribute('aria-pressed')).toBe('true');
+      expect(btns[1]?.getAttribute('aria-pressed')).toBe('false');
+      expect(presetCalls).toEqual(['ultra']);
+      expect(JSON.parse(mem.get(OPTIONS_STORAGE_KEY) ?? '{}')).toMatchObject({
+        quality: 'high',
+        qualityPreset: 'ultra',
+      });
+
+      // Live external ui.update({ qualityPreset: 'low' }) syncs button aria-pressed.
+      ui.update({ qualityPreset: 'low' });
+      ui.flush();
+      expect(btns[0]?.getAttribute('aria-pressed')).toBe('true');
+      expect(btns[3]?.getAttribute('aria-pressed')).toBe('false');
+
+      // Reset Defaults resets to High preset.
+      root.querySelector<HTMLButtonElement>('.aw-opt-footer button.aw-opt-btn')?.click();
+      expect(btns[2]?.getAttribute('aria-pressed')).toBe('true');
+      expect(presetCalls).toEqual(['ultra', 'high']);
+    } finally {
+      ui.destroy();
+      root.remove();
+      await page.viewport(1280, 720);
     }
   });
 });

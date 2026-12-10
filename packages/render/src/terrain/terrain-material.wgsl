@@ -107,6 +107,30 @@ fn surfaceOctEncode(n: vec3<f32>) -> vec2<f32> {
   return p * 0.5 + 0.5;
 }
 
+fn surfaceOctSignH(v: sm_v2) -> sm_v2 {
+  return sm_v2(
+    select(sm_f(-1.0), sm_f(1.0), v.x >= sm_f(0.0)),
+    select(sm_f(-1.0), sm_f(1.0), v.y >= sm_f(0.0)),
+  );
+}
+
+fn surfaceOctEncodeH(n: sm_v3) -> sm_v2 {
+  let invL1 = sm_f(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), sm_f(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < sm_f(0.0)) {
+    p = (sm_v2(sm_f(1.0)) - abs(p.yx)) * surfaceOctSignH(p);
+  }
+  return clamp(p * sm_f(0.5) + sm_f(0.5), sm_v2(sm_f(0.0)), sm_v2(sm_f(1.0)));
+}
+
+fn surfaceRotateToWorldH(localN: sm_v3, c: sm_f, s: sm_f) -> sm_v3 {
+  return sm_v3(
+    localN.x * c - localN.z * s,
+    localN.y,
+    localN.x * s + localN.z * c,
+  );
+}
+
 fn surfaceRotateToWorld(localN: vec3<f32>, cylCosSin: vec2<f32>) -> vec3<f32> {
   return surfaceSafeNormalize(
     vec3<f32>(
@@ -291,21 +315,21 @@ fn surfaceStrataTint(
   let warp =
     sin(detailSU.x * 0.0065 + detailSU.y * 0.0042) * 0.24 +
     sin(detailSU.x * 0.019 - detailSU.y * 0.014) * 0.09;
-  let phase = (fract(heightM * invStepM + warp + 0.5) - 0.5) * SURFACE_TAU;
+  let phase = sm_f((fract(heightM * invStepM + warp + 0.5) - 0.5) * SURFACE_TAU);
   let s1 = sin(phase);
   let c1 = cos(phase);
-  let s2 = 2.0 * s1 * c1;
+  let s2 = sm_f(2.0) * s1 * c1;
   let c2 = c1 * c1 - s1 * s1;
-  let s4 = 2.0 * s2 * c2;
+  let s4 = sm_f(2.0) * s2 * c2;
   let c4 = c2 * c2 - s2 * s2;
-  let s8 = 2.0 * s4 * c4;
+  let s8 = sm_f(2.0) * s4 * c4;
   let c8 = c4 * c4 - s4 * s4;
   let s9 = s8 * c1 + c8 * s1;
   let c9 = c8 * c1 - s8 * s1;
-  let macroB = sm_f(0.5 + 0.5 * s1);
+  let macroB = sm_f(0.5) + sm_f(0.5) * s1;
   // cos(1.15), sin(1.15) and cos(2.3), sin(2.3) via Chebyshev angle-addition from sin(phase), cos(phase).
-  let fineB = sm_f(0.5 + 0.5 * (s4 * 0.4084874408841574 + c4 * 0.912763940260521));
-  let ledgeB = sm_f(0.5 + 0.5 * (s9 * -0.6662760212798241 + c9 * 0.7457052121767203));
+  let fineB = sm_f(0.5) + sm_f(0.5) * (s4 * sm_f(0.40848744) + c4 * sm_f(0.91276394));
+  let ledgeB = sm_f(0.5) + sm_f(0.5) * (s9 * sm_f(-0.66627602) + c9 * sm_f(0.74570521));
   let bandT = clamp(macroB * sm_f(0.58) + fineB * sm_f(0.28) + ledgeB * sm_f(0.14), sm_f(0.0), sm_f(1.0));
   let col = mix(sm_v3(colorB), sm_v3(colorA), bandT);
   let mean = max(dot(col, sm_v3(0.2126, 0.7152, 0.0722)), sm_f(0.12));
@@ -469,7 +493,7 @@ struct FarCanopyResult {
   roughness: sm_f,
 };
 
-fn applyFarForestCanopy(
+fn applyFarForestCanopyCore(
   detailPosM: vec3<f32>,
   macroN: vec3<f32>,
   albedo: sm_v3,
@@ -479,6 +503,8 @@ fn applyFarForestCanopy(
   materialId: u32,
   snowMask: f32,
   d: f32,
+  hasStandX: bool,
+  cachedStandX: sm_f,
 ) -> FarCanopyResult {
   var res: FarCanopyResult;
   res.albedo = albedo;
@@ -510,43 +536,86 @@ fn applyFarForestCanopy(
     return res;
   }
 
-  let distIn = smoothstep(260.0, 1050.0, d);
-  let distOut = 1.0 - smoothstep(16000.0, 26000.0, d);
-  let slopeMask = 1.0 - smoothstep(0.14, 0.36, slope);
-  let baseMask = strength * distIn * distOut * altMask * slopeMask * (1.0 - snowMask);
-  if (baseMask <= 0.002) {
+  let distIn = sm_f(smoothstep(260.0, 1050.0, d));
+  let distOut = sm_f(1.0 - smoothstep(16000.0, 26000.0, d));
+  let slopeMask = sm_f(1.0 - smoothstep(0.14, 0.36, slope));
+  let baseMask = sm_f(strength * altMask) * distIn * distOut * slopeMask * sm_f(1.0 - snowMask);
+  if (baseMask <= sm_f(0.002)) {
     return res;
   }
 
   // Exact power-of-two divisors of 4096 m periodic detailCoord (zero wrap seam at ts0 = 0):
   // 16 m crown clusters (256), 64 m grove stands (64), 256 m forest-vs-clearing macro belts (16).
-  let cCrown = surfaceNoiseGradH(detailPosM.xy * 0.0625, 255);
-  let cGrove = surfaceNoiseGradH(detailPosM.xy * 0.015625, 63);
-  let cStandX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
+  // Skip analytical derivatives beyond 18 km where crown bump fade is strictly 0.
+  let bumpFade = sm_f(1.0 - smoothstep(3800.0, 18000.0, d));
+  var cCrownX = sm_f(0.0);
+  var cCrownGrad = sm_v2(0.0, 0.0);
+  var cGroveX = sm_f(0.0);
+  var cGroveGrad = sm_v2(0.0, 0.0);
+  if (bumpFade > sm_f(0.005)) {
+    let cCrown = surfaceNoiseGradH(detailPosM.xy * 0.0625, 255);
+    let cGrove = surfaceNoiseGradH(detailPosM.xy * 0.015625, 63);
+    cCrownX = cCrown.x;
+    cCrownGrad = cCrown.yz;
+    cGroveX = cGrove.x;
+    cGroveGrad = cGrove.yz;
+  } else {
+    cCrownX = surfaceNoiseValH(detailPosM.xy * 0.0625, 255);
+    cGroveX = surfaceNoiseValH(detailPosM.xy * 0.015625, 63);
+  }
+  var cStandX = cachedStandX;
+  if (!hasStandX) {
+    cStandX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
+  }
 
   // Organic forest density: dense canopy mats with subtle natural glades/clearings.
-  let standCoverage = smoothstep(sm_f(0.18), sm_f(0.68), cStandX * sm_f(0.62) + cGrove.x * sm_f(0.38));
-  let canopyWeight = clamp(sm_f(baseMask) * (sm_f(0.42) + sm_f(0.58) * standCoverage), sm_f(0.0), sm_f(0.90));
+  let standCoverage = smoothstep(sm_f(0.18), sm_f(0.68), cStandX * sm_f(0.62) + cGroveX * sm_f(0.38));
+  let canopyWeight = clamp(baseMask * (sm_f(0.42) + sm_f(0.58) * standCoverage), sm_f(0.0), sm_f(0.90));
 
   // Mottled multi-species crown colour (dominant crimson/plum + secondary sunlit green/violet).
-  let speciesMix = smoothstep(sm_f(0.24), sm_f(0.78), cGrove.x * sm_f(0.55) + cCrown.x * sm_f(0.45));
+  let speciesMix = smoothstep(sm_f(0.24), sm_f(0.78), cGroveX * sm_f(0.55) + cCrownX * sm_f(0.45));
   var canopyAlb = mix(sm_v3(surfaceMat.canopyColorA.rgb), sm_v3(surfaceMat.canopyColorB.rgb), speciesMix);
-  let crownTone = sm_f(0.78) + sm_f(0.44) * (cCrown.x * sm_f(0.65) + cGrove.x * sm_f(0.35));
+  let crownTone = sm_f(0.78) + sm_f(0.44) * (cCrownX * sm_f(0.65) + cGroveX * sm_f(0.35));
   canopyAlb = clamp(canopyAlb * crownTone, sm_v3(0.0), sm_v3(1.5));
 
   res.albedo = mix(albedo, canopyAlb, canopyWeight);
   res.roughness = mix(roughness, sm_f(0.87), canopyWeight);
 
   // Soft volumetric crown-top bump shading catching raking sunlight out to 18 km.
-  let bumpFade = 1.0 - smoothstep(3800.0, 18000.0, d);
-  if (bumpFade > 0.005) {
-    let crownSlope = (cCrown.yz * sm_f(0.14) + cGrove.yz * sm_f(0.11)) * (canopyWeight * sm_f(bumpFade));
+  if (bumpFade > sm_f(0.005)) {
+    let crownSlope = (cCrownGrad * sm_f(0.14) + cGroveGrad * sm_f(0.11)) * (canopyWeight * bumpFade);
     res.localNormal = surfaceSafeNormalizeH(
       sm_v3(localN.x - crownSlope.x, localN.y - crownSlope.y, localN.z),
       sm_v3(macroN),
     );
   }
   return res;
+}
+
+fn applyFarForestCanopy(
+  detailPosM: vec3<f32>,
+  macroN: vec3<f32>,
+  albedo: sm_v3,
+  roughness: sm_f,
+  localN: sm_v3,
+  slope: f32,
+  materialId: u32,
+  snowMask: f32,
+  d: f32,
+) -> FarCanopyResult {
+  return applyFarForestCanopyCore(
+    detailPosM,
+    macroN,
+    albedo,
+    roughness,
+    localN,
+    slope,
+    materialId,
+    snowMask,
+    d,
+    false,
+    sm_f(0.0),
+  );
 }
 
 struct SurfaceGeoResult {
@@ -576,31 +645,31 @@ fn applyCliffGeology(
   if (materialId == 0u || slope <= 0.42 || snowMask >= 0.95 || d >= 4800.0) {
     return res;
   }
-  let steepMask = smoothstep(0.42, 0.62, slope);
-  let distFade = 1.0 - smoothstep(1400.0, 4800.0, d);
-  let weight = steepMask * distFade * (1.0 - snowMask);
-  if (weight <= 0.002) {
+  let steepMask = sm_f(smoothstep(0.42, 0.62, slope));
+  let distFade = sm_f(1.0 - smoothstep(1400.0, 4800.0, d));
+  let weightH = steepMask * distFade * sm_f(1.0 - snowMask);
+  if (weightH <= sm_f(0.002)) {
     return res;
   }
 
   let macroH = sm_v3(macroN);
-  let weightH = sm_f(weight);
 
   // Gently warped horizontal sedimentary bedding bands (4096 m exact periodic warp).
+  // Keep large elevation wrap in f32 before reducing radA/radB to [-pi, pi] in sm_f (f16 SFU).
   let bedWarpX = surfaceNoiseValH(detailPosM.xy * 0.015625, 63); // 64 m geological fold
   let zBed = detailPosM.z + (f32(bedWarpX) - 0.5) * 9.5;
   let phaseA = zBed * 0.38;
   let phaseB = zBed * 1.15 + f32(bedWarpX) * 2.1;
-  let radA = (fract(phaseA + 0.5) - 0.5) * SURFACE_TAU;
-  let radB = (fract(phaseB + 0.5) - 0.5) * SURFACE_TAU;
+  let radA = sm_f((fract(phaseA + 0.5) - 0.5) * SURFACE_TAU);
+  let radB = sm_f((fract(phaseB + 0.5) - 0.5) * SURFACE_TAU);
   let sinA = sin(radA);
   let cosA = cos(radA);
   let sinB = sin(radB);
   let cosB = cos(radB);
-  let strataVal = clamp(sm_f(0.5 + 0.32 * sinA + 0.18 * sinB), sm_f(0.0), sm_f(1.0));
+  let strataVal = clamp(sm_f(0.5) + sm_f(0.32) * sinA + sm_f(0.18) * sinB, sm_f(0.0), sm_f(1.0));
   // Subtle mineral bedding tint (warm iron-ochre ledge vs cool slate bedding seam).
   let bedTint = mix(sm_v3(0.82, 0.84, 0.88), sm_v3(1.14, 1.09, 1.01), strataVal);
-  let bedGradZ = sm_f((cosA * 0.64 + cosB * 0.36) * 0.18);
+  let bedGradZ = (cosA * sm_f(0.64) + cosB * sm_f(0.36)) * sm_f(0.18);
 
   // Sharp vertical joint/fracture crevices via algebraic ridged noise (zero pow(), 4096 m exact wrap).
   let fCoarse = surfaceNoiseGradH(detailPosM.xy * 0.0625, 255); // 16 m joint spacing
@@ -609,7 +678,7 @@ fn applyCliffGeology(
   let nearCrev = sm_f(1.0 - smoothstep(320.0, 1400.0, d));
   var fFine = sm_v3(0.0, 0.0, 0.0);
   var rF4 = sm_f(0.0);
-  if (d < 1400.0) {
+  if (d < 1400.0 && nearCrev * weightH > sm_f(0.001)) {
     fFine = surfaceNoiseGradH(detailPosM.xy * 0.25, 1023); // 4 m crack network
     let rF = sm_f(1.0) - abs(fFine.x * sm_f(2.0) - sm_f(1.0));
     let rF2 = rF * rF;
@@ -638,7 +707,7 @@ fn applyCliffGeology(
 
 // Pure procedural talus/scree foothill gravel transition across slope in [0.30, 0.50].
 // Strict no-op on flat plains (<= 0.30) and sheer cliffs (>= 0.50); exact 4096 m periodic wrap.
-fn applyTalusScreeTransition(
+fn applyTalusScreeTransitionCore(
   detailPosM: vec3<f32>,
   macroN: vec3<f32>,
   albedo: sm_v3,
@@ -648,6 +717,8 @@ fn applyTalusScreeTransition(
   materialId: u32,
   snowMask: f32,
   d: f32,
+  hasApron: bool,
+  cachedApron: sm_v3,
 ) -> SurfaceGeoResult {
   var res: SurfaceGeoResult;
   res.albedo = albedo;
@@ -657,17 +728,20 @@ fn applyTalusScreeTransition(
   if (materialId == 0u || slope <= 0.30 || slope >= 0.50 || snowMask >= 0.95 || d >= 1200.0) {
     return res;
   }
-  let bandBell = smoothstep(0.30, 0.39, slope) * (1.0 - smoothstep(0.41, 0.50, slope));
-  let distFade = 1.0 - smoothstep(320.0, 1200.0, d);
-  let baseW = bandBell * distFade * (1.0 - snowMask);
-  if (baseW <= 0.002) {
+  let bandBell = sm_f(smoothstep(0.30, 0.39, slope) * (1.0 - smoothstep(0.41, 0.50, slope)));
+  let distFade = sm_f(1.0 - smoothstep(320.0, 1200.0, d));
+  let baseW = bandBell * distFade * sm_f(1.0 - snowMask);
+  if (baseW <= sm_f(0.002)) {
     return res;
   }
 
   let gCobble = surfaceNoiseGradH(detailPosM.xy * 0.5, 2047); // 2 m talus cobble grain
-  let gApron = surfaceNoiseGradH(detailPosM.xy * 0.125, 511); // 8 m scree fan aprons
+  var gApron = cachedApron;
+  if (!hasApron) {
+    gApron = surfaceNoiseGradH(detailPosM.xy * 0.125, 511); // 8 m scree fan aprons
+  }
   let fanMask = smoothstep(sm_f(0.24), sm_f(0.78), gApron.x * sm_f(0.65) + gCobble.x * sm_f(0.35));
-  let screeW = clamp(sm_f(baseW) * (sm_f(0.34) + sm_f(0.44) * fanMask), sm_f(0.0), sm_f(0.68));
+  let screeW = clamp(baseW * (sm_f(0.34) + sm_f(0.44) * fanMask), sm_f(0.0), sm_f(0.68));
 
   let rockRef = mix(sm_v3(surfaceMat.layerTint1.rgb), sm_v3(surfaceMat.layerTint2.rgb), sm_f(0.52));
   let mottle = sm_f(0.78) + sm_f(0.44) * gCobble.x;
@@ -685,6 +759,32 @@ fn applyTalusScreeTransition(
     sm_v3(macroN),
   );
   return res;
+}
+
+fn applyTalusScreeTransition(
+  detailPosM: vec3<f32>,
+  macroN: vec3<f32>,
+  albedo: sm_v3,
+  roughness: sm_f,
+  localN: sm_v3,
+  slope: f32,
+  materialId: u32,
+  snowMask: f32,
+  d: f32,
+) -> SurfaceGeoResult {
+  return applyTalusScreeTransitionCore(
+    detailPosM,
+    macroN,
+    albedo,
+    roughness,
+    localN,
+    slope,
+    materialId,
+    snowMask,
+    d,
+    false,
+    sm_v3(0.0),
+  );
 }
 
 // Pure procedural alpine wind-sculpted snow sastrugi & cool glacial shadow-blue micro-relief.
@@ -718,7 +818,10 @@ fn applyAlpineSnowSastrugi(
   let wAcross = (-detailPosM.x + detailPosM.y) * 0.125;
   let sMacro = surfaceNoiseGradH(vec2<f32>(wAlong, wAcross), 127);
   let nearFade = sm_f(1.0 - smoothstep(260.0, 1400.0, d));
-  let sFine = surfaceNoiseGradH(vec2<f32>(wAlong * 2.0, wAcross * 2.0), 255);
+  var sFine = sm_v3(0.0, 0.0, 0.0);
+  if (nearFade > sm_f(0.001)) {
+    sFine = surfaceNoiseGradH(vec2<f32>(wAlong * 2.0, wAcross * 2.0), 255);
+  }
 
   // Asymmetric wind-scoured sastrugi crest vs concave leeward trough.
   let ridge = clamp(
@@ -1069,6 +1172,13 @@ fn evaluateTerrainSurfaceGrad(
       }
     }
 
+    var hasApronNoise = false;
+    var nearPatchA = sm_v3(0.5, 0.0, 0.0);
+    var hasMidNoise = false;
+    var nearPatchB = sm_v3(0.5, 0.0, 0.0);
+    var hasMassifVal = false;
+    var cachedMassifVal = sm_f(0.5);
+
     if (detailVis <= 0.001) {
       let safeBaseH = sm_v3(safeBase);
       let col0 = mix(safeBaseH, sm_v3(surfaceMat.layerTint0.rgb), sm_f(flatTintBlend));
@@ -1124,11 +1234,11 @@ fn evaluateTerrainSurfaceGrad(
       let flatCoverMask = (1.0 - triFactor) * (1.0 - smoothstep(0.18, 0.42, slope));
       let nearPatchVis = select(0.0, (1.0 - smoothstep(55.0, 145.0, d)) * flatCoverMask, TER_HAS_FINE);
       var flatDetailPos = detailPosM;
-      var nearPatchA = sm_v3(0.5, 0.0, 0.0);
-      var nearPatchB = sm_v3(0.5, 0.0, 0.0);
       if (nearPatchVis > 0.005) {
         nearPatchA = surfaceNoiseGradH(detailPosM.xy * 0.125, 511); // ~8 m turf/soil patches (4096 m exact wrap)
         nearPatchB = surfaceNoiseGradH(detailPosM.xy * 0.03125, 127); // ~32 m meadow swells (4096 m exact wrap)
+        hasApronNoise = true;
+        hasMidNoise = true;
         let warpAmp = sm_f(select(0.16, 0.30, isOrganicMeadow) * nearPatchVis);
         let warpM = (nearPatchA.yz * sm_f(0.65) + nearPatchB.yz * sm_f(0.95)) * warpAmp;
         flatDetailPos = vec3<f32>(detailPosM.xy + vec2<f32>(warpM), detailPosM.z);
@@ -1284,13 +1394,27 @@ fn evaluateTerrainSurfaceGrad(
         let tonalAmp = sm_f(mix(0.48, 1.0, rockness) * geoVis);
         let gFarPos = vec2<f32>(detailPosM.x * 0.0078125 + detailPosM.z * 0.015625, detailPosM.y * 0.0078125 - detailPosM.z * 0.011);
         if (d < 16000.0) {
-          let gMid = surfaceNoiseGradH(detailPosM.xy * 0.03125, 127); // ~32 m rock buttresses (4096 m exact wrap)
+          let midGradFade = 1.0 - smoothstep(1600.0, 6000.0, d);
+          var gMidX = sm_f(0.0);
+          var gMidGrad = sm_v2(0.0, 0.0);
+          if (hasMidNoise) {
+            gMidX = nearPatchB.x;
+            gMidGrad = nearPatchB.yz;
+          } else if (midGradFade > 0.001) {
+            let gMid = surfaceNoiseGradH(detailPosM.xy * 0.03125, 127); // ~32 m rock buttresses (4096 m exact wrap)
+            gMidX = gMid.x;
+            gMidGrad = gMid.yz;
+          } else {
+            gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
+          }
           let gFar = surfaceNoiseGradH(gFarPos, 31); // ~128 m massif weathering & elevation-coupled fracture bands
           let gMassif = surfaceNoiseGradH(detailPosM.xy * 0.00390625, 15); // ~256 m valley/ridge relief
-          let tonalDelta = (gMid.x - sm_f(0.5)) * sm_f(0.28) + (gFar.x - sm_f(0.5)) * sm_f(0.36) + (gMassif.x - sm_f(0.5)) * sm_f(0.26);
+          cachedMassifVal = gMassif.x;
+          hasMassifVal = true;
+          let tonalDelta = (gMidX - sm_f(0.5)) * sm_f(0.28) + (gFar.x - sm_f(0.5)) * sm_f(0.36) + (gMassif.x - sm_f(0.5)) * sm_f(0.26);
           albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
           let cragSlope =
-            (gMid.yz * sm_f(0.14 * (1.0 - smoothstep(1600.0, 6000.0, d))) +
+            (gMidGrad * sm_f(0.14 * midGradFade) +
               gFar.yz * sm_f(0.13) +
               gMassif.yz * sm_f(0.09)) *
             sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
@@ -1302,6 +1426,8 @@ fn evaluateTerrainSurfaceGrad(
           let gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
           let gFarX = surfaceNoiseValH(gFarPos, 31);
           let gMassifX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
+          cachedMassifVal = gMassifX;
+          hasMassifVal = true;
           let tonalDelta = (gMidX - sm_f(0.5)) * sm_f(0.28) + (gFarX - sm_f(0.5)) * sm_f(0.36) + (gMassifX - sm_f(0.5)) * sm_f(0.26);
           albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
         }
@@ -1309,37 +1435,46 @@ fn evaluateTerrainSurfaceGrad(
     }
 
     // Talus/scree foothill gravel transition (slope in [0.30, 0.50]) & steep cliff strata/crevices (slope > 0.42).
-    if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0) {
-      let talusRes = applyTalusScreeTransition(
-        detailPosM,
-        macroN,
-        albedo,
-        roughness,
-        localN,
-        slope,
-        materialId,
-        snowMask,
-        d,
-      );
-      let cliffRes = applyCliffGeology(
-        detailPosM,
-        macroN,
-        talusRes.albedo,
-        talusRes.roughness,
-        talusRes.localNormal,
-        slope,
-        materialId,
-        snowMask,
-        d,
-      );
-      albedo = cliffRes.albedo;
-      roughness = cliffRes.roughness;
-      localN = cliffRes.localNormal;
+    if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0 && materialId != 0u && snowMask < 0.95) {
+      if (slope < 0.50 && d < 1200.0) {
+        let talusRes = applyTalusScreeTransitionCore(
+          detailPosM,
+          macroN,
+          albedo,
+          roughness,
+          localN,
+          slope,
+          materialId,
+          snowMask,
+          d,
+          hasApronNoise,
+          nearPatchA,
+        );
+        albedo = talusRes.albedo;
+        roughness = talusRes.roughness;
+        localN = talusRes.localNormal;
+      }
+      if (slope > 0.42) {
+        let cliffRes = applyCliffGeology(
+          detailPosM,
+          macroN,
+          albedo,
+          roughness,
+          localN,
+          slope,
+          materialId,
+          snowMask,
+          d,
+        );
+        albedo = cliffRes.albedo;
+        roughness = cliffRes.roughness;
+        localN = cliffRes.localNormal;
+      }
     }
 
     // Province-canopy-matched macro forest continuity (> 260 m) for flying & vista draw distance.
-    if (TER_HAS_CANOPY && d > 260.0) {
-      let canopyRes = applyFarForestCanopy(
+    if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95) {
+      let canopyRes = applyFarForestCanopyCore(
         detailPosM,
         macroN,
         albedo,
@@ -1349,6 +1484,8 @@ fn evaluateTerrainSurfaceGrad(
         materialId,
         snowMask,
         d,
+        hasMassifVal,
+        cachedMassifVal,
       );
       albedo = canopyRes.albedo;
       roughness = canopyRes.roughness;
@@ -1391,18 +1528,23 @@ fn evaluateTerrainSurfaceGrad(
     let snowCav = clamp(sm_f(1.0) + (sSnow.height - sm_f(snowSt.y)) * sm_f(0.35 * detailVis), sm_f(0.85), sm_f(1.15));
     let rawSnowAlb = mix(sm_v3(safeBase), sm_v3(surfaceMat.snowColor.rgb), sm_f(tintBlend)) * snowCav;
     let rawSnowR = clamp(sm_f(surfaceMat.strataColorA.a) + (sSnow.roughness - sm_f(snowSt.z)) * sm_f(detailVis), sm_f(0.08), sm_f(0.96));
-    let sastrugi = applyAlpineSnowSastrugi(
-      detailPosM,
-      macroN,
-      rawSnowAlb,
-      rawSnowR,
-      sSnow.normal,
-      slope,
-      d,
-    );
-    let snowAlb = sastrugi.albedo;
-    let snowR = sastrugi.roughness;
-    let snowN = sastrugi.localNormal;
+    var snowAlb = rawSnowAlb;
+    var snowR = rawSnowR;
+    var snowN = sSnow.normal;
+    if (d < 5500.0 && slope < 0.62) {
+      let sastrugi = applyAlpineSnowSastrugi(
+        detailPosM,
+        macroN,
+        rawSnowAlb,
+        rawSnowR,
+        sSnow.normal,
+        slope,
+        d,
+      );
+      snowAlb = sastrugi.albedo;
+      snowR = sastrugi.roughness;
+      snowN = sastrugi.localNormal;
+    }
     let snowMaskH = sm_f(snowMask);
     if (snowFull) {
       albedo = snowAlb;
@@ -1440,7 +1582,7 @@ fn evaluateTerrainSurfaceGrad(
 }
 
 // Single-scale planar fine tap for the lightweight prepass normalRoughness path.
-fn surfaceSampleFinePlanar(
+fn surfaceSampleFineNormalPlanar(
   layerId: u32,
   detailXY: vec2<f32>,
   dxXY: vec2<f32>,
@@ -1448,38 +1590,27 @@ fn surfaceSampleFinePlanar(
   macroN: vec3<f32>,
   fineFade: f32,
   activeWeight: f32,
-) -> SurfaceTap {
+) -> sm_v3 {
   let clampedId = min(layerId, 15u);
   let st = surfaceMat.layerStats[clampedId];
   let invTile = st.x;
-  let meanH = st.y;
-  let meanR = st.z;
   let resident = st.w;
   let macroH = sm_v3(macroN);
 
   if (activeWeight <= 0.03 || resident < 0.5 || fineFade <= 0.005) {
-    var flatTap: SurfaceTap;
-    flatTap.normal = macroH;
-    flatTap.height = sm_f(meanH);
-    flatTap.roughness = sm_f(meanR);
-    return flatTap;
+    return macroH;
   }
 
   let lIdx = i32(clampedId);
   let uv = detailXY * invTile;
   let duvDx = dxXY * invTile;
   let duvDy = dyXY * invTile;
+  // Prepass omits height/roughness texture fetches: GTAO/contact only consume .rg/.a,
+  // and SSR skips terrain (flagByte <= 2/255 <= 0.01) (#736).
   let nRg = textureSampleGrad(surfaceNormalTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
-  let hr = textureSampleGrad(surfaceHrTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
   let tN = sm_v3(surfaceDecodeNormal(nRg, 1.35 * fineFade));
   let nZ = sm_v3(tN.x + macroH.x, tN.y + macroH.y, abs(tN.z) * macroH.z);
-  let ff = sm_f(fineFade);
-
-  var out: SurfaceTap;
-  out.normal = surfaceSafeNormalizeH(nZ, macroH);
-  out.height = mix(sm_f(meanH), sm_f(hr.r), ff);
-  out.roughness = mix(sm_f(meanR), sm_f(hr.g), ff);
-  return out;
+  return surfaceSafeNormalizeH(nZ, macroH);
 }
 
 // Lightweight prepass normalRoughness evaluator (#794): omits discarded albedo/cavity/strata,
@@ -1498,13 +1629,16 @@ fn evaluateTerrainSurfacePrepassGrad(
   cylCosSin: vec2<f32>,
 ) -> vec4<f32> {
   let macroN = surfaceSafeNormalize(macroNormal, vec3<f32>(0.0, 0.0, 1.0));
+  let macroH = sm_v3(macroN);
+  let cylC = sm_f(cylCosSin.x);
+  let cylS = sm_f(cylCosSin.y);
   let isWater = materialId == 0u;
   let flagByte = select(1.0 / 255.0, 2.0 / 255.0, isWater);
   let enabledMix = clamp(surfaceMat.flags.x, 0.0, 1.0);
   if (enabledMix <= 0.0 || isWater) {
-    let worldN = surfaceRotateToWorld(macroN, cylCosSin);
+    let worldNH = surfaceRotateToWorldH(macroH, cylC, cylS);
     let rClamp = clamp(baseRoughness, 0.04, 1.0);
-    return vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte);
+    return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), rClamp, flagByte);
   }
 
   let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
@@ -1531,13 +1665,12 @@ fn evaluateTerrainSurfacePrepassGrad(
       }
     }
     let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-    let worldN = surfaceRotateToWorld(macroN, cylCosSin);
-    return vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+    let worldNH = surfaceRotateToWorldH(macroH, cylC, cylS);
+    return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), finalRough, flagByte);
   }
 
   let prepassMaxLayers = min(surfaceMat.flags.y, 2.0);
   var roughness = sm_f(clamp(baseRoughness, 0.04, 1.0));
-  let macroH = sm_v3(macroN);
   var localN = macroH;
 
   if (!snowFull) {
@@ -1584,26 +1717,14 @@ fn evaluateTerrainSurfacePrepassGrad(
       surfaceMat.layerIds.w,
       iB == 3u,
     );
-    let tapA = surfaceSampleFinePlanar(idA, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vA);
-    let tapB = surfaceSampleFinePlanar(idB, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vB);
+    let tapNA = surfaceSampleFineNormalPlanar(idA, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vA);
+    let tapNB = surfaceSampleFineNormalPlanar(idB, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vB);
 
     let bA = select(select(select(baseW.x, baseW.y, iA == 1u), baseW.z, iA == 2u), baseW.w, iA == 3u);
     let bB = select(select(select(baseW.x, baseW.y, iB == 1u), baseW.z, iB == 2u), baseW.w, iB == 3u);
-    let c = max(surfaceMat.strata.z, 0.02);
-    let scA = bA * (1.0 + clamp(f32(tapA.height), 0.0, 1.0));
-    let scB = bB * (1.0 + clamp(f32(tapB.height), 0.0, 1.0));
-    let top = max(select(-1.0, scA, bA > 0.0), select(-1.0, scB, bB > 0.0));
-    let flr = top - c;
-    let rAraw = select(0.0, max(scA - flr, 0.0), bA > 0.0);
-    let rBraw = select(0.0, max(scB - flr, 0.0), bB > 0.0);
-    let rSum = rAraw + rBraw;
-    let rawA = select(bA, rAraw / max(rSum, 1e-6), rSum > 1e-6);
-    let rawB = select(bB, rBraw / max(rSum, 1e-6), rSum > 1e-6);
-    let wA = sm_f(mix(bA, rawA, fineFade));
-    let wB = sm_f(mix(bB, rawB, fineFade));
-    let ff = sm_f(fineFade);
-    let stA = surfaceMat.layerStats[min(idA, 15u)];
-    let stB = surfaceMat.layerStats[min(idB, 15u)];
+    let wSum = max(bA + bB, 1e-4);
+    let wA = sm_f(bA / wSum);
+    let wB = sm_f(bB / wSum);
     let tA = select(
       select(select(surfaceMat.layerTint0.a, surfaceMat.layerTint1.a, iA == 1u), surfaceMat.layerTint2.a, iA == 2u),
       surfaceMat.layerTint3.a,
@@ -1614,16 +1735,13 @@ fn evaluateTerrainSurfacePrepassGrad(
       surfaceMat.layerTint3.a,
       iB == 3u,
     );
-    let rA = clamp(sm_f(tA) + (tapA.roughness - sm_f(stA.z)) * ff, sm_f(0.06), sm_f(0.98));
-    let rB = clamp(sm_f(tB) + (tapB.roughness - sm_f(stB.z)) * ff, sm_f(0.06), sm_f(0.98));
-    roughness = rA * wA + rB * wB;
-    localN = surfaceSafeNormalizeH(tapA.normal * wA + tapB.normal * wB, macroH);
+    roughness = clamp(sm_f(tA), sm_f(0.06), sm_f(0.98)) * wA + clamp(sm_f(tB), sm_f(0.06), sm_f(0.98)) * wB;
+    localN = surfaceSafeNormalizeH(tapNA * wA + tapNB * wB, macroH);
   }
 
   if (TER_HAS_SNOW && snowMask > 0.005) {
     let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 15.0));
-    let snowSt = surfaceMat.layerStats[snowId];
-    let sSnow = surfaceSampleFinePlanar(
+    let snowN = surfaceSampleFineNormalPlanar(
       snowId,
       detailPosM.xy,
       posDx.xy,
@@ -1632,26 +1750,22 @@ fn evaluateTerrainSurfacePrepassGrad(
       fineFade,
       snowMask,
     );
-    let snowR = clamp(sm_f(surfaceMat.strataColorA.a) + (sSnow.roughness - sm_f(snowSt.z)) * sm_f(fineFade), sm_f(0.08), sm_f(0.96));
+    let snowR = clamp(sm_f(surfaceMat.strataColorA.a), sm_f(0.08), sm_f(0.96));
     let smH = sm_f(snowMask);
     if (snowFull) {
       roughness = snowR;
-      localN = sSnow.normal;
+      localN = snowN;
     } else {
       roughness = mix(roughness, snowR, smH);
-      localN = surfaceSafeNormalizeH(mix(localN, sSnow.normal, smH), macroH);
+      localN = surfaceSafeNormalizeH(mix(localN, snowN, smH), macroH);
     }
   }
 
   let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-  let finalLocalN = vec3<f32>(surfaceSafeNormalizeH(mix(macroH, localN, sm_f(enabledMix)), macroH));
-  // finalLocalN is already normalized above; inline cylinder rotation avoids a redundant normalize.
-  let worldN = vec3<f32>(
-    finalLocalN.x * cylCosSin.x - finalLocalN.z * cylCosSin.y,
-    finalLocalN.y,
-    finalLocalN.x * cylCosSin.y + finalLocalN.z * cylCosSin.x,
-  );
-  return vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+  let finalLocalN = surfaceSafeNormalizeH(mix(macroH, localN, sm_f(enabledMix)), macroH);
+  // finalLocalN is already normalized above; rotate and octEncode in sm_v3/sm_f (f16 on Metal 3).
+  let worldNH = surfaceRotateToWorldH(finalLocalN, cylC, cylS);
+  return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), finalRough, flagByte);
 }
 
 // Convenience single-call fragment entry point for `terrain.wgsl`.

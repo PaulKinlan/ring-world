@@ -14,11 +14,22 @@ import {
 } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { CascadeShadowPart } from '../shadows/cascade-part.ts';
+import {
+  CASTER_REACH_M,
+  computeCascades,
+  createCascadeFrame,
+  createCascadeInput,
+  SHADOW_DISTANCE_M,
+} from '../shadows/cascades.ts';
+import { SHADOW_UNIFORM_FLOATS } from '../shadows/layout.ts';
+import { ShadowResources } from '../shadows/resources.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { MODEL_MATERIAL_UNIFORM_BYTES } from './material/index.ts';
 import { MODEL_MATERIAL_GROUP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
 import {
+  computeModelShadowCascadeMask,
   createModelPass,
   isModelPlacementInOneillWindow,
   MODEL_ONEILL_SEAM_MARGIN,
@@ -89,13 +100,28 @@ function makeMockGpu(opts?: { deferAsyncPipelines?: boolean; failPipeline?: bool
   };
 
   const device = {
+    limits: { minUniformBufferOffsetAlignment: 256, maxTextureDimension2D: 8192 },
     createBuffer: (desc: GPUBufferDescriptor) => makeBuf(desc),
-    createTexture: (desc: GPUTextureDescriptor) =>
-      ({
+    createTexture: (desc: GPUTextureDescriptor) => {
+      const sz = desc.size;
+      const width = Array.isArray(sz)
+        ? (sz[0] ?? 1)
+        : typeof sz === 'object' && sz !== null && 'width' in sz
+          ? sz.width
+          : 1;
+      const height = Array.isArray(sz)
+        ? (sz[1] ?? 1)
+        : typeof sz === 'object' && sz !== null && 'height' in sz
+          ? (sz.height ?? 1)
+          : 1;
+      return {
         label: desc.label ?? '',
+        width,
+        height,
         createView: () => ({ label: `${desc.label ?? ''}.view` }) as unknown as GPUTextureView,
         destroy: () => {},
-      }) as unknown as GPUTexture,
+      } as unknown as GPUTexture;
+    },
     createSampler: () => ({}) as unknown as GPUSampler,
     createShaderModule: () => ({}) as unknown as GPUShaderModule,
     createBindGroupLayout: () => ({}) as unknown as GPUBindGroupLayout,
@@ -807,5 +833,263 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(gpu.sharedCalls).toHaveLength(0);
     expect(gpu.writes.length).toBeGreaterThan(0);
     pass.destroy();
+  });
+
+  it('computes exact per-cascade bitmasks in computeModelShadowCascadeMask (empty, out-of-range, far-only, behind-camera, invalid)', () => {
+    const uniforms = new Float32Array(SHADOW_UNIFORM_FLOATS);
+    const frame = createCascadeFrame();
+    const input = createCascadeInput();
+    input.cascades = 4;
+    input.mapSize = 2048;
+    input.distanceM = SHADOW_DISTANCE_M.hero; // 1200 m
+    input.sunX = 0;
+    input.sunY = 0;
+    input.sunZ = 1;
+    input.yaw = 0;
+    input.pitch = 0;
+    input.fovRad = 1.0;
+    input.aspect = 16 / 9;
+    expect(computeCascades(input, uniforms, frame)).toBe(4);
+
+    const radii = new Float32Array(4);
+    radii[0] = 2;
+    const packOne = (x: number, y: number, z: number, scale = 1, fade = 1, model = 0) => {
+      const a = new Float32Array(MODEL_INSTANCE_STRIDE);
+      a[F.x] = x;
+      a[F.y] = y;
+      a[F.z] = z;
+      a[F.yaw] = 0;
+      a[F.scale] = scale;
+      a[F.modelIndex] = model;
+      a[F.tintSeed] = 0.5;
+      a[F.fade] = fade;
+      return a;
+    };
+
+    // 0 instances -> 0.
+    expect(computeModelShadowCascadeMask(new Float32Array(0), 0, radii, frame)).toBe(0);
+
+    // Invalid / faded / zero-scale / non-drawable / out-of-range model -> 0.
+    expect(computeModelShadowCascadeMask(packOne(8, 0, 0, 1, 0), 1, radii, frame)).toBe(0);
+    expect(computeModelShadowCascadeMask(packOne(8, 0, 0, 0, 1), 1, radii, frame)).toBe(0);
+    expect(computeModelShadowCascadeMask(packOne(8, 0, 0, 1, 1, 2), 1, radii, frame)).toBe(0);
+    expect(computeModelShadowCascadeMask(packOne(Number.NaN, 0, 0), 1, radii, frame)).toBe(0);
+    expect(
+      computeModelShadowCascadeMask(
+        packOne(8, 0, 0),
+        1,
+        radii,
+        frame,
+        CASTER_REACH_M,
+        new Uint8Array([0, 1, 1, 1]),
+      ),
+    ).toBe(0);
+
+    // Far beyond shadow distance (1200 m) -> 0.
+    expect(computeModelShadowCascadeMask(packOne(2500, 0, 0), 1, radii, frame)).toBe(0);
+
+    // Near camera -> overlaps all 4 cascades (0..3).
+    expect(computeModelShadowCascadeMask(packOne(8, 0, 0), 1, radii, frame)).toBe(0b1111);
+
+    // Placed strictly past cascade 2's sphere but inside cascade 3 -> bit 3 only!
+    const far2 = frame.farM[2] as number;
+    const far3 = frame.farM[3] as number;
+    const farOnlyX = (far2 + far3) * 0.5;
+    const farOnlyMask = computeModelShadowCascadeMask(packOne(farOnlyX, 0, 0), 1, radii, frame);
+    expect(farOnlyMask & 0b0111).toBe(0);
+    expect(farOnlyMask).toBe(0b1000);
+
+    // Upstream reach: beyond CASTER_REACH_M overhead -> 0; within CASTER_REACH_M -> overlaps.
+    const c0Radius = frame.sphere[3] as number;
+    expect(
+      computeModelShadowCascadeMask(
+        packOne(8, 0, c0Radius + CASTER_REACH_M + 2000),
+        1,
+        radii,
+        frame,
+      ),
+    ).toBe(0);
+    expect(computeModelShadowCascadeMask(packOne(8, 0, c0Radius + 50), 1, radii, frame) & 1).toBe(
+      1,
+    );
+
+    // Behind-camera caster casting forward along angled sun ray into cascade 0!
+    input.sunX = -0.6;
+    input.sunY = 0;
+    input.sunZ = 0.8;
+    expect(computeCascades(input, uniforms, frame)).toBe(4);
+    // Cascade 0 centre shifted upstream along (-0.6, 0, 0.8) by 100 m puts caster at x < 0 (behind camera).
+    const c0x = frame.sphere[0] as number;
+    const c0y = frame.sphere[1] as number;
+    const c0z = frame.sphere[2] as number;
+    const bx = c0x - 0.6 * 100;
+    const by = c0y;
+    const bz = c0z + 0.8 * 100;
+    expect(bx).toBeLessThan(0);
+    expect(computeModelShadowCascadeMask(packOne(bx, by, bz), 1, radii, frame) & 1).toBe(1);
+
+    // Star below horizon -> 0.
+    frame.sun[2] = 0;
+    expect(computeModelShadowCascadeMask(packOne(8, 0, 0), 1, radii, frame)).toBe(0);
+  });
+
+  it('reports accurate activeCascadeMask to CascadeShadowPart: skips all 4 cascades when 0 models or out of range, opens only overlapped cascades', async () => {
+    const gpu = makeMockGpu();
+    const resources = ShadowResources.acquire(gpu.device);
+    const part = new CascadeShadowPart({
+      star: (_ctx, out) => {
+        out.x = 0;
+        out.y = 0;
+        out.z = 1;
+        out.visible = 1;
+      },
+    });
+    part.init(gpu.device, RING, resources);
+
+    const model = makeUnitTriangleModel();
+    const pass = new ModelPass({ getModel: () => model });
+    await pass.init(gpu.device, RING);
+
+    let seq = 1;
+    const runShadowFrame = () => {
+      const ctx = gpu.makeCtx({ frameSeq: seq++ });
+      part.encode(ctx, resources);
+      return {
+        passes: part.stats.passes,
+        cascades: part.stats.cascades,
+        mask: pass.shadowCascadeMask,
+        drawsShadow: pass.stats.drawsShadow,
+      };
+    };
+
+    // 1. Zero instances: mask === 0. Frame 1 clears dirty maps; Frame 2+ opens 0 render passes!
+    pass.setInstances(new Float32Array(0), 0);
+    const empty1 = runShadowFrame();
+    expect(empty1.cascades).toBe(4);
+    expect(empty1.mask).toBe(0);
+    expect(empty1.drawsShadow).toBe(0);
+    const empty2 = runShadowFrame();
+    expect(empty2.mask).toBe(0);
+    expect(empty2.passes).toBe(0);
+    expect(empty2.drawsShadow).toBe(0);
+
+    // 2. Out-of-range model (3000 m ahead, well past 1200 m hero shadow distance): mask === 0, 0 passes.
+    const farOut = packInstances(1);
+    farOut[F.x] = 3000;
+    pass.setInstances(farOut, 1);
+    const outOfRange = runShadowFrame();
+    expect(outOfRange.mask).toBe(0);
+    expect(outOfRange.passes).toBe(0);
+    expect(outOfRange.drawsShadow).toBe(0);
+
+    // 3. Model in cascade 3 only (past cascade 2's sphere, inside cascade 3): only cascade 3 opens!
+    const far2 = part.frame.farM[2] as number;
+    const far3 = part.frame.farM[3] as number;
+    const outerOnly = packInstances(1);
+    outerOnly[F.x] = (far2 + far3) * 0.5;
+    pass.setInstances(outerOnly, 1);
+    const outerRes = runShadowFrame();
+    expect(outerRes.mask).toBe(0b1000);
+    expect(outerRes.passes).toBe(1);
+    expect(outerRes.drawsShadow).toBe(1);
+
+    // 4. Near model (8 m ahead) with rotated view (invalidating cascade 3 temporal cache): all 4 cascades open.
+    const near = packInstances(1);
+    near[F.x] = 8;
+    pass.setInstances(near, 1);
+    const nearCtx = gpu.makeCtx({ frameSeq: seq++ });
+    nearCtx.view.yaw = 0.5;
+    part.encode(nearCtx, resources);
+    expect(pass.shadowCascadeMask).toBe(0b1111);
+    expect(part.stats.passes).toBe(4);
+    expect(pass.stats.drawsShadow).toBe(4);
+
+    // 5. Back to 0 instances: clears stale shadows once, then 0 steady-state passes again.
+    pass.setInstances(new Float32Array(0), 0);
+    expect(pass.shadowCascadeMask).toBe(0);
+    const clearRes = runShadowFrame();
+    expect(clearRes.mask).toBe(0);
+    expect(clearRes.passes).toBe(4); // one-time clear of the 4 dirty layers
+    expect(clearRes.drawsShadow).toBe(0);
+    const idleRes = runShadowFrame();
+    expect(idleRes.mask).toBe(0);
+    expect(idleRes.passes).toBe(0);
+    expect(idleRes.drawsShadow).toBe(0);
+
+    // 6. Empty-LOD model source: mask === 0, 0 passes.
+    const emptyLodModel: DecodedModel = { ...model, lods: [] };
+    pass.setModelSource(() => emptyLodModel);
+    pass.setInstances(near, 1);
+    const emptyLodRes = runShadowFrame();
+    expect(emptyLodRes.mask).toBe(0);
+    expect(emptyLodRes.passes).toBe(0);
+    expect(emptyLodRes.drawsShadow).toBe(0);
+
+    pass.destroy();
+    expect(pass.shadowCascadeMask).toBe(0);
+    part.destroy();
+    resources.release();
+  });
+
+  it('falls back cleanly from shader-f16 to f32 when f16 pipeline compilation fails (#736)', async () => {
+    const gpu = makeMockGpu();
+    (gpu.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const moduleLabels: string[] = [];
+    const origModule = gpu.device.createShaderModule.bind(gpu.device);
+    (gpu.device as { createShaderModule: typeof origModule }).createShaderModule = (desc) => {
+      moduleLabels.push(desc.label ?? '');
+      return { label: desc.label } as unknown as GPUShaderModule;
+    };
+    const origPipe = gpu.device.createRenderPipelineAsync.bind(gpu.device);
+    (gpu.device as { createRenderPipelineAsync: typeof origPipe }).createRenderPipelineAsync = (
+      desc,
+    ) => {
+      const mod = desc.vertex.module as unknown as { label?: string };
+      if (mod?.label === 'models.f16') {
+        return Promise.reject(new Error('simulated f16 backend error'));
+      }
+      return origPipe(desc);
+    };
+
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+    await pass.waitForPendingPipelines();
+    expect(pass.usingF16).toBe(false);
+    expect(moduleLabels).toEqual(['models.shadow', 'models.f16', 'models']);
+    pass.destroy();
+  });
+
+  it('does not trigger f32 fallback when destroyed mid-flight during f16 compile rejection (#736)', async () => {
+    const gpu = makeMockGpu();
+    (gpu.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const moduleLabels: string[] = [];
+    const rejectF16: Array<(err: Error) => void> = [];
+    (gpu.device as { createShaderModule: GPUDevice['createShaderModule'] }).createShaderModule = (
+      desc,
+    ) => {
+      moduleLabels.push(desc.label ?? '');
+      return { label: desc.label } as unknown as GPUShaderModule;
+    };
+    const origPipe = gpu.device.createRenderPipelineAsync.bind(gpu.device);
+    (gpu.device as { createRenderPipelineAsync: typeof origPipe }).createRenderPipelineAsync = (
+      desc,
+    ) => {
+      const mod = desc.vertex.module as unknown as { label?: string };
+      if (mod?.label === 'models.f16') {
+        return new Promise<GPURenderPipeline>((_res, rej) => {
+          rejectF16.push(rej);
+        });
+      }
+      return origPipe(desc);
+    };
+
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    const initP = pass.init(gpu.device, RING);
+    // Destroy before f16 pipelines settle -> rejection must NOT spawn a fallback `models` (f32) module.
+    pass.destroy();
+    for (const rej of rejectF16) rej(new Error('aborted f16'));
+    await expect(initP).rejects.toThrow('aborted f16');
+    expect(pass.usingF16).toBe(false);
+    expect(moduleLabels).toEqual(['models.shadow', 'models.f16']);
   });
 });

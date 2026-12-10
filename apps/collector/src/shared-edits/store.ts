@@ -1,5 +1,6 @@
 // Phase-3 D1 persistence, hourly rate buckets, >256 ops/chunk snapshot compaction,
 // and 1-action moderator rollback-by-author (`apps/collector/src/shared-edits/store.ts`).
+import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
 import { parseRingKey, type WorldAuthorKind } from '../routes/world-validate.ts';
 import {
   checkProtectedZones,
@@ -14,75 +15,22 @@ import {
   type ValidatedBuildPlacePayload,
 } from './validate.ts';
 
-const ONE_HOUR_MS = 3_600_000;
-
-/** Per-author sliding 1-hour op quota limiter (`256 ops/hr` human, `128 ops/hr` agent). */
-export class HourlyEditRateLimiter {
-  readonly #buckets = new Map<string, number[]>();
-  readonly #humanLimit: number;
-  readonly #agentLimit: number;
-  readonly #maxKeys: number;
-
+/** Per-author sliding 1-hour op quota limiter (`256 ops/hr` human, `128 ops/hr` agent) with LRU eviction. */
+export class HourlyEditRateLimiter extends HourlyQuotaLimiter {
   constructor(
     humanLimit = SHARED_EDIT_HOURLY_LIMIT_HUMAN,
     agentLimit = SHARED_EDIT_HOURLY_LIMIT_AGENT,
     maxKeys = 10_000,
   ) {
-    this.#humanLimit =
+    super(
       typeof humanLimit === 'number' && Number.isFinite(humanLimit)
         ? Math.max(1, Math.floor(humanLimit))
-        : SHARED_EDIT_HOURLY_LIMIT_HUMAN;
-    this.#agentLimit =
+        : SHARED_EDIT_HOURLY_LIMIT_HUMAN,
       typeof agentLimit === 'number' && Number.isFinite(agentLimit)
         ? Math.max(1, Math.floor(agentLimit))
-        : SHARED_EDIT_HOURLY_LIMIT_AGENT;
-    this.#maxKeys =
-      typeof maxKeys === 'number' && Number.isFinite(maxKeys)
-        ? Math.max(1, Math.floor(maxKeys))
-        : 10_000;
-  }
-
-  limitFor(kind: WorldAuthorKind): number {
-    return kind === 'agent' ? this.#agentLimit : this.#humanLimit;
-  }
-
-  allow(authorId: string, authorKind: WorldAuthorKind, nowMs: number): boolean {
-    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
-    const limit = this.limitFor(authorKind);
-    const cutoff = safeNow - ONE_HOUR_MS;
-    let list = this.#buckets.get(authorId);
-    if (!list) {
-      if (this.#buckets.size >= this.#maxKeys) this.#evict(cutoff);
-      list = [];
-      this.#buckets.set(authorId, list);
-    }
-    while (list.length > 0 && (list[0] ?? 0) <= cutoff) {
-      list.shift();
-    }
-    if (list.length >= limit) return false;
-    list.push(safeNow);
-    return true;
-  }
-
-  remaining(authorId: string, authorKind: WorldAuthorKind, nowMs: number): number {
-    const safeNow = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
-    const limit = this.limitFor(authorKind);
-    const list = this.#buckets.get(authorId);
-    if (!list) return limit;
-    const cutoff = safeNow - ONE_HOUR_MS;
-    let active = 0;
-    for (const ts of list) {
-      if (ts > cutoff) active += 1;
-    }
-    return Math.max(0, limit - active);
-  }
-
-  #evict(cutoff: number): void {
-    for (const [k, list] of this.#buckets.entries()) {
-      while (list.length > 0 && (list[0] ?? 0) <= cutoff) list.shift();
-      if (list.length === 0) this.#buckets.delete(k);
-    }
-    if (this.#buckets.size >= this.#maxKeys) this.#buckets.clear();
+        : SHARED_EDIT_HOURLY_LIMIT_AGENT,
+      maxKeys,
+    );
   }
 }
 
@@ -126,6 +74,8 @@ export interface SubmitSharedEditOptions {
   readonly circumferenceM?: number;
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
   readonly limiter?: HourlyEditRateLimiter;
+  readonly ipLimiter?: HourlyEditRateLimiter;
+  readonly ipKey?: string;
   readonly compactionThreshold?: number;
   readonly now?: () => number;
 }
@@ -223,6 +173,63 @@ function rowToOpRecord(row: OpDbRow): SharedEditOpRecord {
   };
 }
 
+function rowToSnapshotRecord(row: SnapshotDbRow): SharedChunkSnapshotRecord {
+  return {
+    ringKey: row.ring_key,
+    chunk: { chunkX: row.chunk_x, chunkY: row.chunk_y, chunkZ: row.chunk_z },
+    upToSeq: row.up_to_seq,
+    opCount: row.op_count,
+    snapshotHash: row.snapshot_hash,
+    r2Key: row.r2_key,
+    updatedAt: row.updated_at,
+    payload: decodeJsonObj(row.payload_json) as SharedChunkSnapshotRecord['payload'],
+  };
+}
+
+/**
+ * Computes active chunk op count and whether uncompacted delta ops since the latest snapshot
+ * cross `threshold` (avoids re-compacting on every single op past `#256`).
+ */
+async function readChunkCompactionState(
+  db: D1Database,
+  ringKey: string,
+  chunk: SharedEditChunkCoord,
+  threshold: number,
+  fallbackCount: number,
+): Promise<{ readonly chunkOpCount: number; readonly needsCompaction: boolean }> {
+  const countRow = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM shared_edit_ops
+       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4 AND hidden = 0`,
+    )
+    .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
+    .first<{ cnt: number }>();
+  const chunkOpCount = countRow?.cnt ?? fallbackCount;
+
+  const snapHeader = await db
+    .prepare(
+      `SELECT up_to_seq FROM shared_chunk_snapshots
+       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4`,
+    )
+    .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
+    .first<{ up_to_seq: number }>();
+
+  if (!snapHeader) {
+    return { chunkOpCount, needsCompaction: chunkOpCount > threshold };
+  }
+
+  const deltaRow = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM shared_edit_ops
+       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4
+         AND hidden = 0 AND seq > ?5`,
+    )
+    .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ, snapHeader.up_to_seq)
+    .first<{ cnt: number }>();
+  const uncompactedCount = deltaRow?.cnt ?? 0;
+  return { chunkOpCount, needsCompaction: uncompactedCount > threshold };
+}
+
 /**
  * Validates, rate-limits, checks 35 m protected zones, deduplicates by `clientOpId`,
  * and persists one authoritative digging or building op into D1 `shared_edit_ops`.
@@ -289,32 +296,51 @@ export async function submitSharedEditOp(
         error: 'clientOpId already used with a different op payload',
       };
     }
-    const countRow = await db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM shared_edit_ops
-         WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4 AND hidden = 0`,
-      )
-      .bind(ringKey, existing.chunk_x, existing.chunk_y, existing.chunk_z)
-      .first<{ cnt: number }>();
-    const chunkOpCount = countRow?.cnt ?? 0;
     const threshold = opts.compactionThreshold ?? SHARED_EDIT_COMPACTION_THRESHOLD;
+    const { chunkOpCount, needsCompaction } = await readChunkCompactionState(
+      db,
+      ringKey,
+      { chunkX: existing.chunk_x, chunkY: existing.chunk_y, chunkZ: existing.chunk_z },
+      threshold,
+      0,
+    );
     return {
       ok: true,
       duplicate: true,
       seq: existing.seq,
       chunkOpCount,
-      needsCompaction: chunkOpCount > threshold,
+      needsCompaction,
       op: rowToOpRecord(existing),
     };
   }
 
-  // 3. Per-author hourly quota check (`256 ops/hr` human, `128 ops/hr` agent).
+  // 3. Per-IP and per-author hourly quota checks (`256 ops/hr` human, `128 ops/hr` agent).
+  if (
+    opts.ipLimiter &&
+    opts.ipKey &&
+    opts.ipLimiter.remaining(opts.ipKey, op.authorKind, nowMs) < 1
+  ) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'rate_limited',
+      error: `hourly IP edit quota exceeded (${opts.ipLimiter.limitFor(op.authorKind)} ops/hr)`,
+    };
+  }
   if (opts.limiter && !opts.limiter.allow(op.authorId, op.authorKind, nowMs)) {
     return {
       ok: false,
       status: 429,
       code: 'rate_limited',
       error: `hourly edit quota exceeded (${opts.limiter.limitFor(op.authorKind)} ops/hr)`,
+    };
+  }
+  if (opts.ipLimiter && opts.ipKey && !opts.ipLimiter.allow(opts.ipKey, op.authorKind, nowMs)) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'rate_limited',
+      error: `hourly IP edit quota exceeded (${opts.ipLimiter.limitFor(op.authorKind)} ops/hr)`,
     };
   }
 
@@ -368,22 +394,21 @@ export async function submitSharedEditOp(
     .first<{ seq: number }>();
 
   const seq = inserted?.seq ?? 0;
-  const countRow = await db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM shared_edit_ops
-       WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4 AND hidden = 0`,
-    )
-    .bind(ringKey, op.chunk.chunkX, op.chunk.chunkY, op.chunk.chunkZ)
-    .first<{ cnt: number }>();
-  const chunkOpCount = countRow?.cnt ?? 1;
   const threshold = opts.compactionThreshold ?? SHARED_EDIT_COMPACTION_THRESHOLD;
+  const { chunkOpCount, needsCompaction } = await readChunkCompactionState(
+    db,
+    ringKey,
+    op.chunk,
+    threshold,
+    1,
+  );
 
   return {
     ok: true,
     duplicate: false,
     seq,
     chunkOpCount,
-    needsCompaction: chunkOpCount > threshold,
+    needsCompaction,
     op: {
       seq,
       ringKey,
@@ -467,7 +492,7 @@ export async function compactChunkSnapshot(
   const snapshotHash = fnv1aHex(`${ringKey}:${upToSeq}:${rows.length}:${payloadJson}`);
   const r2Key = opts.r2Key ?? null;
 
-  await db
+  const upsertRes = await db
     .prepare(
       `INSERT INTO shared_chunk_snapshots (
          ring_key, chunk_x, chunk_y, chunk_z, up_to_seq, op_count,
@@ -479,7 +504,8 @@ export async function compactChunkSnapshot(
          snapshot_hash = excluded.snapshot_hash,
          r2_key = excluded.r2_key,
          payload_json = excluded.payload_json,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at
+       WHERE excluded.up_to_seq >= shared_chunk_snapshots.up_to_seq`,
     )
     .bind(
       ringKey,
@@ -494,6 +520,19 @@ export async function compactChunkSnapshot(
       nowMs,
     )
     .run();
+
+  if (Number(upsertRes.meta?.changes ?? 1) === 0) {
+    const winningRow = await db
+      .prepare(
+        `SELECT ring_key, chunk_x, chunk_y, chunk_z, up_to_seq, op_count,
+                snapshot_hash, r2_key, payload_json, updated_at
+         FROM shared_chunk_snapshots
+         WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4`,
+      )
+      .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
+      .first<SnapshotDbRow>();
+    if (winningRow) return rowToSnapshotRecord(winningRow);
+  }
 
   return {
     ringKey,
@@ -546,16 +585,7 @@ export async function queryChunkEdits(
       .bind(ringKey, chunk.chunkX, chunk.chunkY, chunk.chunkZ)
       .first<SnapshotDbRow>();
     if (snapRow) {
-      snapshot = {
-        ringKey: snapRow.ring_key,
-        chunk: { chunkX: snapRow.chunk_x, chunkY: snapRow.chunk_y, chunkZ: snapRow.chunk_z },
-        upToSeq: snapRow.up_to_seq,
-        opCount: snapRow.op_count,
-        snapshotHash: snapRow.snapshot_hash,
-        r2Key: snapRow.r2_key,
-        updatedAt: snapRow.updated_at,
-        payload: decodeJsonObj(snapRow.payload_json) as SharedChunkSnapshotRecord['payload'],
-      };
+      snapshot = rowToSnapshotRecord(snapRow);
       effectiveSince = Math.max(effectiveSince, snapRow.up_to_seq);
     }
   }

@@ -157,8 +157,10 @@ export function computeLodMultiplier(
   const rawFlyT = safeAgl > 25 ? Math.min(1, (safeAgl - 25) / 325) : 0;
   const flyT = rawFlyT * rawFlyT * (3 - 2 * rawFlyT);
   if (quality === 'high') {
-    const base = Math.max(3.85, Math.min(5.2, sseC));
-    return Math.min(5.8, base * (1 + 0.18 * flyT));
+    // Cap Retina/1440p+ base multiplier at 4.45 (5.0 flying) so high-DPR internal buffers
+    // avoid quadratic C^2 tile/vertex blowups while keeping 1080p (sseC = 3.854) bit-identical.
+    const base = Math.max(3.85, Math.min(4.45, sseC));
+    return Math.min(5.0, base * (1 + 0.14 * flyT));
   }
   const base = Math.max(MIN_LOD_MULTIPLIER, Math.min(4.5, sseC));
   return Math.min(4.95, base * (1 + 0.12 * flyT));

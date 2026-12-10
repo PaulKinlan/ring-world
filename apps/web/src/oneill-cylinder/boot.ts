@@ -48,7 +48,7 @@ export const ONEILL_CYLINDER_CSS = `
   top: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -120,7 +120,7 @@ body:has(.aw-ui.aw-clean) .aw-oneill-popover {
   top: 108px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 44;
+  z-index: var(--aw-z-hud-popover, 50);
   width: min(460px, calc(100dvw - 24px));
   max-height: min(72dvh, calc(100dvh - 128px));
   box-sizing: border-box;

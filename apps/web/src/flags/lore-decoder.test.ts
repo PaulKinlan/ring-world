@@ -1,8 +1,13 @@
 // Tests for lazy `?flags=lore-decoder` registration & render port handoff (#1353, #1801).
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import loreDecoderFlag, { LORE_DECODER_FLAG } from './lore-decoder.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function fakeApp(spec = ringSpecFromName('amber-reach').spec): App {
   return {

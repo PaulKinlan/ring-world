@@ -17,10 +17,11 @@
 //   pnpm check --no-build      skip build tasks during fast local iteration
 //   pnpm check --no-shared-browser  disable shared Chromium server reuse
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripNonImportCode } from './imports.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -71,10 +72,212 @@ export function isRootInputChanged(files: readonly string[]): boolean {
 export function changedPackageDirs(files: readonly string[]): string[] {
   const dirs = new Set<string>();
   for (const f of files) {
-    const [top, name] = f.split('/');
+    const [top, name] = f.replace(/\\/g, '/').split('/');
     if (top && name && WORKSPACE_DIRS.includes(top)) dirs.add(`${top}/${name}`);
   }
   return [...dirs].sort();
+}
+
+const BROWSER_TEST_FILE_RE = /\.browser\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const VITEST_CONFIG_RE = /^vitest(?:\.[^/]+)?\.config\.[cm]?[jt]s$/i;
+const CODE_OR_CONFIG_EXT_RE = /\.[cm]?[jt]sx?$/i;
+const RELATIVE_SPEC_IMPORT_RE =
+  /^[ \t]*(?:import|export)\b[^;'"=():]*?\bfrom\s*['"](\.[^'"]+)['"]|\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)|^[ \t]*import[ \t]*['"](\.[^'"]+)['"]/gm;
+const VITEST_RELATIVE_STRING_RE = /['"](\.[^'"]+)['"]/g;
+
+function walkBrowserCheckSources(dirAbs: string, rootPkgAbs: string, out: string[]): void {
+  if (!existsSync(dirAbs)) return;
+  for (const entry of readdirSync(dirAbs, { withFileTypes: true })) {
+    const name = entry.name;
+    if (
+      name === 'node_modules' ||
+      name === 'dist' ||
+      name === '.git' ||
+      name === 'fixtures' ||
+      name.startsWith('.vite')
+    ) {
+      continue;
+    }
+    const full = join(dirAbs, name);
+    if (entry.isDirectory()) {
+      walkBrowserCheckSources(full, rootPkgAbs, out);
+      continue;
+    }
+    const rel = relative(rootPkgAbs, full).replace(/\\/g, '/');
+    if (
+      BROWSER_TEST_FILE_RE.test(rel) ||
+      (!rel.includes('/') && VITEST_CONFIG_RE.test(name)) ||
+      (CODE_OR_CONFIG_EXT_RE.test(name) && !TEST_FILE_RE.test(name))
+    ) {
+      out.push(full);
+    }
+  }
+}
+
+function addResolvedSpecTarget(
+  pkgDirAbs: string,
+  fromFileAbs: string,
+  rawSpec: string,
+  out: Set<string>,
+): void {
+  if (rawSpec.includes('*')) return;
+  const q = rawSpec.search(/[?#]/);
+  const cleanSpec = q >= 0 ? rawSpec.slice(0, q) : rawSpec;
+  if (!cleanSpec) return;
+  const resolved = resolve(dirname(fromFileAbs), cleanSpec);
+  const rel = relative(pkgDirAbs, resolved).replace(/\\/g, '/');
+  if (!rel || rel.startsWith('..')) return;
+  out.add(rel);
+  out.add(rel.replace(CODE_OR_CONFIG_EXT_RE, ''));
+}
+
+function stripConfigComments(src: string): string {
+  let out = '';
+  let i = 0;
+  let quote = 0;
+  while (i < src.length) {
+    const ch = src.charCodeAt(i);
+    if (quote !== 0) {
+      out += src[i];
+      if (ch === 0x5c && i + 1 < src.length) {
+        out += src[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = 0;
+      i++;
+      continue;
+    }
+    if (ch === 0x27 || ch === 0x22 || ch === 0x60) {
+      quote = ch;
+      out += src[i];
+      i++;
+      continue;
+    }
+    if (ch === 0x2f && src.charCodeAt(i + 1) === 0x2f) {
+      const nl = src.indexOf('\n', i + 2);
+      if (nl === -1) break;
+      out += '\n';
+      i = nl + 1;
+      continue;
+    }
+    if (ch === 0x2f && src.charCodeAt(i + 1) === 0x2a) {
+      const end = src.indexOf('*/', i + 2);
+      if (end === -1) break;
+      out += ' ';
+      i = end + 2;
+      continue;
+    }
+    out += src[i];
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Collects package-relative paths (exact and extension-stripped) referenced by any
+ * `*.browser.test.*`, `vitest*.config.*`, or non-test source file inside `pkgDirAbs`.
+ */
+export function collectBrowserImportedFiles(pkgDirAbs: string): Set<string> {
+  const imported = new Set<string>();
+  const sources: string[] = [];
+  walkBrowserCheckSources(pkgDirAbs, pkgDirAbs, sources);
+  for (const fileAbs of sources) {
+    let raw: string;
+    try {
+      raw = readFileSync(fileAbs, 'utf8');
+    } catch {
+      continue;
+    }
+    const relFromPkg = relative(pkgDirAbs, fileAbs).replace(/\\/g, '/');
+    const isVitestConfig = !relFromPkg.includes('/') && VITEST_CONFIG_RE.test(relFromPkg);
+    if (!isVitestConfig && !raw.includes('import') && !raw.includes('from')) continue;
+    if (isVitestConfig) {
+      const stripped = stripConfigComments(raw);
+      for (const m of stripped.matchAll(VITEST_RELATIVE_STRING_RE)) {
+        if (m[1]) addResolvedSpecTarget(pkgDirAbs, fileAbs, m[1], imported);
+      }
+      continue;
+    }
+    const stripped = stripNonImportCode(raw);
+    for (const m of stripped.matchAll(RELATIVE_SPEC_IMPORT_RE)) {
+      const spec = m[1] ?? m[2] ?? m[3];
+      if (spec) addResolvedSpecTarget(pkgDirAbs, fileAbs, spec, imported);
+    }
+  }
+  return imported;
+}
+
+/**
+ * Workspace package directories that should run `test:browser` under `--browser=changed`.
+ * Skips package-local `.md`/`.txt` docs and pure Node-only `*.test.*` files unless imported
+ * by a browser test, `vitest*.config.*`, or non-test runtime source in the same package.
+ */
+export function changedBrowserPackageDirs(
+  files: readonly string[],
+  repoRoot: string = ROOT,
+): string[] {
+  const dirs = new Set<string>();
+  const importedByPkg = new Map<string, Set<string>>();
+
+  const getImported = (pkgDir: string): Set<string> => {
+    let set = importedByPkg.get(pkgDir);
+    if (!set) {
+      set = collectBrowserImportedFiles(resolve(repoRoot, pkgDir));
+      importedByPkg.set(pkgDir, set);
+    }
+    return set;
+  };
+
+  for (const rawFile of files) {
+    const norm = rawFile.replace(/\\/g, '/');
+    const parts = norm.split('/');
+    const top = parts[0];
+    const name = parts[1];
+    if (!top || !name || parts.length < 3 || !WORKSPACE_DIRS.includes(top)) continue;
+    const pkgDir = `${top}/${name}`;
+    if (dirs.has(pkgDir)) continue;
+
+    const relInPkg = parts.slice(2).join('/');
+    const lower = relInPkg.toLowerCase();
+    if (lower.endsWith('.md') || lower.endsWith('.txt')) continue;
+    if (BROWSER_TEST_FILE_RE.test(relInPkg)) {
+      dirs.add(pkgDir);
+      continue;
+    }
+    if (TEST_FILE_RE.test(relInPkg)) {
+      const imported = getImported(pkgDir);
+      const stem = relInPkg.replace(CODE_OR_CONFIG_EXT_RE, '');
+      if (imported.has(relInPkg) || imported.has(stem)) {
+        dirs.add(pkgDir);
+      }
+      continue;
+    }
+    dirs.add(pkgDir);
+  }
+  return [...dirs].sort();
+}
+
+/**
+ * Resolves package names requiring `test:browser` under `--browser=changed`, ignoring
+ * pure Node-only unit test edits (not imported by browser/runtime/vitest files) and `.md`/`.txt`.
+ */
+export function resolveChangedBrowserNames(
+  files: readonly string[],
+  browser: BrowserMode,
+  repoRoot: string = ROOT,
+): string[] {
+  if (browser !== 'changed') return [];
+  const metas = changedBrowserPackageDirs(files, repoRoot)
+    .map((dir) => readPackageMeta(dir, repoRoot))
+    .filter((m): m is PackageMeta => !!m);
+  const changedBrowserSet = new Set(metas.filter((m) => m.hasBrowserTest).map((m) => m.name));
+  if (files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))) {
+    changedBrowserSet.add('@arcward/render');
+    changedBrowserSet.add('@arcward/web');
+  }
+  return [...changedBrowserSet].sort();
 }
 
 function changedFiles(base: string): string[] {
@@ -88,9 +291,9 @@ interface PackageMeta {
   readonly hasBrowserTest: boolean;
 }
 
-function readPackageMeta(dir: string): PackageMeta | undefined {
+function readPackageMeta(dir: string, repoRoot: string = ROOT): PackageMeta | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(join(ROOT, dir, 'package.json'), 'utf8')) as {
+    const parsed = JSON.parse(readFileSync(join(repoRoot, dir, 'package.json'), 'utf8')) as {
       name?: unknown;
       scripts?: Record<string, unknown>;
     };
@@ -172,14 +375,19 @@ interface SharedBrowserHandle {
   close(): Promise<void>;
 }
 
+interface SharedBrowserStartResult {
+  readonly handle: SharedBrowserHandle | null;
+  readonly skippedReason?: string;
+}
+
 /**
  * Starts one shared Playwright Chromium server (`ARCWARD_BROWSER_WS_ENDPOINT`) so multiple
  * workspace packages running `test:browser` reuse one browser + GPU process instead of
- * spawning Chromium per package. Gracefully returns `null` if unavailable (e.g. sandbox).
+ * spawning Chromium per package. Gracefully returns `handle: null` if unavailable (e.g. sandbox).
  */
-async function startSharedBrowserServer(): Promise<SharedBrowserHandle | null> {
+async function startSharedBrowserServer(): Promise<SharedBrowserStartResult> {
   if (process.env.ARCWARD_BROWSER_WS_ENDPOINT) {
-    return null;
+    return { handle: null };
   }
   try {
     const pw = await import('playwright');
@@ -203,23 +411,25 @@ async function startSharedBrowserServer(): Promise<SharedBrowserHandle | null> {
     const wsEndpoint = server.wsEndpoint();
     let closed = false;
     return {
-      wsEndpoint,
-      async close() {
-        if (closed) return;
-        closed = true;
-        try {
-          await server.close();
-        } catch {
-          // Best-effort browser server shutdown.
-        }
+      handle: {
+        wsEndpoint,
+        async close() {
+          if (closed) return;
+          closed = true;
+          try {
+            await server.close();
+          } catch {
+            // Best-effort browser server shutdown.
+          }
+        },
       },
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.log(
-      `  [shared-browser] skipped shared Chromium server (${msg.split('\n')[0] ?? 'unavailable'}); packages will launch directly.`,
-    );
-    return null;
+    return {
+      handle: null,
+      skippedReason: msg.split('\n')[0] ?? 'unavailable',
+    };
   }
 }
 
@@ -258,23 +468,7 @@ async function main() {
 
   const files = base ? changedFiles(base) : [];
   const rootChanged = base ? isRootInputChanged(files) : true;
-  const changedMetas = base
-    ? changedPackageDirs(files)
-        .map(readPackageMeta)
-        .filter((m): m is PackageMeta => !!m)
-    : [];
-  const changedBrowserSet = new Set(
-    changedMetas.filter((m) => m.hasBrowserTest).map((m) => m.name),
-  );
-  if (
-    base &&
-    browser === 'changed' &&
-    files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))
-  ) {
-    changedBrowserSet.add('@arcward/render');
-    changedBrowserSet.add('@arcward/web');
-  }
-  const changedBrowserNames = [...changedBrowserSet].sort();
+  const changedBrowserNames = base ? resolveChangedBrowserNames(files, browser, ROOT) : [];
 
   const runAllBrowser = browser === 'all' || (!base && browser !== 'none');
   const willRunBrowser = runAllBrowser || (browser === 'changed' && changedBrowserNames.length > 0);
@@ -292,14 +486,42 @@ async function main() {
   let ok = repoRes.ok;
 
   // Phase 2: Node DAG first, then serialized browser tests against one shared Chromium server.
+  let cancelled = false;
   let sharedBrowser: SharedBrowserHandle | null = null;
+  let sharedBrowserPromise: Promise<SharedBrowserStartResult> | null = null;
+  const cleanupSharedBrowser = async () => {
+    let handle = sharedBrowser;
+    if (!handle && sharedBrowserPromise) {
+      const res = await sharedBrowserPromise.catch(() => ({ handle: null }));
+      handle = res.handle;
+    }
+    sharedBrowser = null;
+    sharedBrowserPromise = null;
+    await handle?.close();
+  };
   const onSignal = () => {
-    void sharedBrowser?.close().finally(() => process.exit(130));
+    cancelled = true;
+    void cleanupSharedBrowser().finally(() => process.exit(130));
   };
 
   const outputs: string[] = [];
   try {
     const coreScope = !base || rootChanged ? [] : ['--affected'];
+
+    // Pre-warm the shared Playwright Chromium server while Phase 2a runs Node tasks so it is
+    // ready without CPU-competing during browser execution (#4620).
+    if (willRunBrowser && !noSharedBrowser) {
+      process.once('SIGINT', onSignal);
+      process.once('SIGTERM', onSignal);
+      sharedBrowserPromise = startSharedBrowserServer().then(async (res) => {
+        if (cancelled) {
+          await res.handle?.close();
+          return { handle: null };
+        }
+        sharedBrowser = res.handle;
+        return res;
+      });
+    }
 
     // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
     // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
@@ -319,11 +541,13 @@ async function main() {
     // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
     // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
     if (willRunBrowser) {
-      if (!noSharedBrowser) {
-        sharedBrowser = await startSharedBrowserServer();
-        if (sharedBrowser) {
-          process.once('SIGINT', onSignal);
-          process.once('SIGTERM', onSignal);
+      if (sharedBrowserPromise) {
+        const startRes = await sharedBrowserPromise;
+        sharedBrowser = startRes.handle;
+        if (startRes.skippedReason) {
+          console.log(
+            `  [shared-browser] skipped shared Chromium server (${startRes.skippedReason}); packages will launch directly.`,
+          );
         }
       }
       const existingNoProxy = process.env.NO_PROXY ?? process.env.no_proxy ?? '';
@@ -354,9 +578,10 @@ async function main() {
       outputs.push(browserRes.output);
     }
   } finally {
+    cancelled = true;
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
-    await sharedBrowser?.close();
+    await cleanupSharedBrowser();
   }
 
   const times = outputs.flatMap(parseFileTimes).sort((a, b) => b.seconds - a.seconds);

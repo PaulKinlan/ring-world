@@ -105,9 +105,14 @@ export const FAST_TRAVEL_CSS = `
   left: 14px;
   top: 50%;
   transform: translateY(-50%);
-  z-index: 26;
+  z-index: var(--aw-z-hud-pill, 15);
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6fc;
+}
+.aw-ft-host[data-open="true"],
+.aw-ft-host:has([data-open="true"]),
+.aw-ft-host:has([aria-expanded="true"]) {
+  z-index: var(--aw-z-hud-popover, 50);
 }
 html.aw-clean .aw-ft-host,
 body.aw-clean .aw-ft-host,

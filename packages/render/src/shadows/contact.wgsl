@@ -8,6 +8,7 @@ override CS_HAS_NR: bool = true;
 override CS_SAME_DIMS: bool = false;
 override CS_REDUCED_MOTION: bool = false;
 alias hf = f32;
+alias hvec2 = vec2<f32>;
 
 const CONTACT_STEPS: i32 = 12;
 const CONTACT_FADE_START_M: f32 = 30.0;
@@ -74,11 +75,17 @@ fn contactStepCandidate(
   }
   let t16 = hf(tFrac);
   let rayFade = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), t16), t16 > hf(0.85));
-  let edge = hf(max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0);
-  let edgeFade = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), edge), edge > hf(0.85));
-  let candidate = rayFade * edgeFade * distFade;
+  var candidate = rayFade * distFade;
   if (candidate <= occ) {
     return occ;
+  }
+  let dEdge = hvec2(abs(suv - 0.5));
+  let edge = max(dEdge.x, dEdge.y) * hf(2.0);
+  if (edge > hf(0.85)) {
+    candidate = candidate * (hf(1.0) - smoothstep(hf(0.85), hf(1.0), edge));
+    if (candidate <= occ) {
+      return occ;
+    }
   }
   var casterWeight = hf(1.0);
   if (hasNr) {
@@ -86,7 +93,7 @@ fn contactStepCandidate(
     if (!CS_SAME_DIMS) {
       hitNrCoord = min(vec2<i32>(floor(suv * fNrDims)), maxNrCoord);
     }
-    let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
+    let hitFlags = u32(round(hf(textureLoad(normalRoughnessTex, hitNrCoord, 0).a) * hf(255.0)));
     if ((hitFlags & 2u) != 0u) {
       // Thin grass blades and leaves transmit diffuse light; soften umbra and self-shadowing.
       casterWeight = select(hf(CONTACT_FOLIAGE_CASTER_WEIGHT), hf(CONTACT_FOLIAGE_SELF_WEIGHT), receiverIsFoliage);
@@ -112,13 +119,17 @@ fn contactResolveHit(
   occ: hf,
 ) -> hf {
   var candidate = rayFade * distFade;
-  let suv = (cXY * (1.0 / clipW)) * invFDims;
-  let edge = hf(max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0);
-  if (edge > hf(0.85)) {
-    candidate = candidate * (hf(1.0) - smoothstep(hf(0.85), hf(1.0), edge));
-  }
   if (candidate <= occ) {
     return occ;
+  }
+  let suv = (cXY * (1.0 / clipW)) * invFDims;
+  let dEdge = hvec2(abs(suv - 0.5));
+  let edge = max(dEdge.x, dEdge.y) * hf(2.0);
+  if (edge > hf(0.85)) {
+    candidate = candidate * (hf(1.0) - smoothstep(hf(0.85), hf(1.0), edge));
+    if (candidate <= occ) {
+      return occ;
+    }
   }
   var casterWeight = hf(1.0);
   if (hasNr) {
@@ -126,7 +137,7 @@ fn contactResolveHit(
     if (!CS_SAME_DIMS) {
       hitNrCoord = min(vec2<i32>(floor(suv * fNrDims)), maxNrCoord);
     }
-    let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
+    let hitFlags = u32(round(hf(textureLoad(normalRoughnessTex, hitNrCoord, 0).a) * hf(255.0)));
     if ((hitFlags & 2u) != 0u) {
       casterWeight = select(hf(CONTACT_FOLIAGE_CASTER_WEIGHT), hf(CONTACT_FOLIAGE_SELF_WEIGHT), receiverIsFoliage);
     }
@@ -290,6 +301,7 @@ fn contactEvalPairTail(
 
 fn traceContactShadow(
   uv: vec2<f32>,
+  invOutDims: vec2<f32>,
   pxCoord: vec2<f32>,
   depth: f32,
   normal: vec3<f32>,
@@ -318,7 +330,7 @@ fn traceContactShadow(
 
   let maxCoord = depthDims - vec2<i32>(1);
   let fDims = vec2<f32>(depthDims);
-  let invFDims = 1.0 / fDims;
+  let invFDims = select(1.0 / fDims, invOutDims, CS_SAME_DIMS);
   // Project ray start and hoist uniform `viewProj * vec4(sun, 0)` before scaling by `marchLen`.
   let clipStart = frame.viewProj * vec4<f32>(start, 1.0);
   let clipSun = frame.viewProj * vec4<f32>(sun, 0.0);
@@ -333,7 +345,8 @@ fn traceContactShadow(
     clipStart.w,
   );
   let sd = vec4<f32>(sdSun * marchLen);
-  let invSteps = 1.0 / f32(CONTACT_STEPS);
+  let midDist = dist >= 18.0;
+  let invSteps = select(1.0 / f32(CONTACT_STEPS), 1.0 / 8.0, midDist);
   let fNrDims = select(vec2<f32>(1.0), vec2<f32>(nrDims), hasNr && !CS_SAME_DIMS);
   let maxNrCoord = select(vec2<i32>(0), nrDims - vec2<i32>(1), hasNr && !CS_SAME_DIMS);
   // Convexity in homogeneous clip space: when both endpoints have positive w inside (0, w)^2,
@@ -376,7 +389,7 @@ fn traceContactShadow(
         pBase, pStep, 6.0, 7.0, invFDims, maxCoord, fNrDims, maxNrCoord,
         minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
       );
-      if (occ >= stopThresh) { break; }
+      if (occ >= stopThresh || midDist) { break; }
       occ = contactEvalPairEarly(
         pBase, pStep, 8.0, 9.0, invFDims, maxCoord, fNrDims, maxNrCoord,
         minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
@@ -389,7 +402,8 @@ fn traceContactShadow(
       break;
     }
   } else {
-    for (var i = 0; i < CONTACT_STEPS; i++) {
+    let steps = select(CONTACT_STEPS, 8, midDist);
+    for (var i = 0; i < steps; i++) {
       let tFrac = clamp((f32(i) + jitter) * invSteps, 0.02, 1.0);
       let clip = s0 + sd * tFrac;
       if (clip.w <= 1e-5) {
@@ -416,7 +430,8 @@ fn traceContactShadow(
   return select(1.0, clamp(vis, 0.0, 1.0), vis >= 0.0);
 }
 
-@compute @workgroup_size(8, 8)
+// 8x32 workgroup (256 threads = 8 Apple SIMD32 groups) improves Metal 3 latency hiding.
+@compute @workgroup_size(8, 32)
 fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   let outDims = textureDimensions(outContact);
   if (id.x >= outDims.x || id.y >= outDims.y) {
@@ -433,8 +448,10 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   var coord = vec2<i32>(id.xy);
   var uv = vec2<f32>(0.0);
+  var invOutDims = vec2<f32>(0.0);
   if (!CS_SAME_DIMS) {
-    uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(outDims);
+    invOutDims = 1.0 / vec2<f32>(outDims);
+    uv = (vec2<f32>(id.xy) + 0.5) * invOutDims;
     coord = clamp(vec2<i32>(floor(uv * vec2<f32>(depthDims))), vec2<i32>(0), depthDims - vec2<i32>(1));
   }
   let depth = textureLoad(depthTex, coord, 0);
@@ -460,13 +477,14 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
       return;
     }
     normal = select(vec3<f32>(0.0, 0.0, 1.0), rawN * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
-    receiverIsFoliage = (u32(round(nr.a * 255.0)) & 2u) != 0u;
+    receiverIsFoliage = (u32(round(hf(nr.a) * hf(255.0))) & 2u) != 0u;
   }
   if (CS_SAME_DIMS) {
-    uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(outDims);
+    invOutDims = 1.0 / vec2<f32>(outDims);
+    uv = (vec2<f32>(id.xy) + 0.5) * invOutDims;
   }
   let vis = traceContactShadow(
-    uv, vec2<f32>(id.xy), depth, normal, depthDims, nrDims, hasNr, receiverIsFoliage,
+    uv, invOutDims, vec2<f32>(id.xy), depth, normal, depthDims, nrDims, hasNr, receiverIsFoliage,
   );
   textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(vis, 0.0, 0.0, 1.0));
 }

@@ -226,7 +226,7 @@ export const WEATHER_HUD_CSS = `
   top: 88px;
   left: auto;
   bottom: auto;
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   box-sizing: border-box;
   min-width: 236px;
   max-width: min(296px, calc(100dvw - 24px));

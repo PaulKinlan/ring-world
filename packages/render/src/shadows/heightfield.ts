@@ -585,6 +585,7 @@ export class HeightfieldPart implements ShadowPart {
     const levels = this.#levels;
     const source = this.#source;
 
+    let starAtZenith = false;
     if (source) {
       if (source.generation !== this.#sourceGeneration || !this.#blitBind) {
         // The terrain's texture was replaced: everything copied from it is stale.
@@ -600,20 +601,28 @@ export class HeightfieldPart implements ShadowPart {
       const star = this.#starAt(ctx, this.#star);
       const starValid =
         Number.isFinite(star.x) && Number.isFinite(star.y) && Number.isFinite(star.z);
-      // A level the camera has left altogether is no use: drop it until it is rebuilt.
-      for (let i = 0; i < MAX_HF_LEVELS; i++) {
-        const l = levels[i] as Level;
-        if (!l.valid) continue;
-        const dS = deltaS(l.centreS, camS, circ);
-        const limit = hfHalfM(i) * 0.9;
-        if (i >= count || Math.abs(dS) > limit || Math.abs(camU - l.centreU) > limit)
-          l.valid = false;
+      // At exact zenith (`hypot(sun.x, sun.y) < 1e-5`, e.g. every `great` ring with shadow
+      // squares in daylight), `heightfield-march.wgsl` unconditionally outputs 1.0 (unshadowed).
+      // Skip tile blits, mid-frame queue.submit(), compute marches, and per-pixel shadowHf lookups.
+      starAtZenith = starValid && star.z > 0 && Math.hypot(star.x, star.y) < 1e-5;
+      if (starAtZenith) {
+        this.#job = -1;
+      } else {
+        // A level the camera has left altogether is no use: drop it until it is rebuilt.
+        for (let i = 0; i < MAX_HF_LEVELS; i++) {
+          const l = levels[i] as Level;
+          if (!l.valid) continue;
+          const dS = deltaS(l.centreS, camS, circ);
+          const limit = hfHalfM(i) * 0.9;
+          if (i >= count || Math.abs(dS) > limit || Math.abs(camU - l.centreU) > limit)
+            l.valid = false;
+        }
+        if (this.#job >= count) this.#job = -1;
+        if (this.#job < 0 && starValid) {
+          this.#startJob(device, source, star, count, camS, camU, circ);
+        }
+        if (this.#job >= 0) this.#stepJob(ctx, device, count, circ);
       }
-      if (this.#job >= count) this.#job = -1;
-      if (this.#job < 0 && starValid) {
-        this.#startJob(device, source, star, count, camS, camU, circ);
-      }
-      if (this.#job >= 0) this.#stepJob(ctx, device, count, circ);
     }
 
     // The uniforms `shadowAt` reads: where each level sits relative to the camera now.
@@ -635,7 +644,7 @@ export class HeightfieldPart implements ShadowPart {
       if (writeSlotIfChanged(u, at + 2, s2)) dirty = true;
       if (writeSlotIfChanged(u, at + 3, s3)) dirty = true;
     }
-    if (writeSlotIfChanged(u, O.hfInfo, source ? count : 0)) dirty = true;
+    if (writeSlotIfChanged(u, O.hfInfo, source && !starAtZenith ? count : 0)) dirty = true;
     if (writeSlotIfChanged(u, O.hfInfo + 1, HF_TEXELS)) dirty = true;
     if (writeSlotIfChanged(u, O.hfInfo + 2, radiusM)) dirty = true;
     if (writeSlotIfChanged(u, O.hfInfo + 3, ctx.view.h)) dirty = true;
@@ -837,7 +846,7 @@ export class HeightfieldPart implements ShadowPart {
     try {
       pass.setPipeline(this.#marchPipeline as GPUComputePipeline);
       pass.setBindGroup(0, this.#marchBind);
-      pass.dispatchWorkgroups(HF_TEXELS / 8, HF_ROWS_PER_FRAME / 8);
+      pass.dispatchWorkgroups(HF_TEXELS / 16, HF_ROWS_PER_FRAME / 8);
     } finally {
       pass.end();
     }

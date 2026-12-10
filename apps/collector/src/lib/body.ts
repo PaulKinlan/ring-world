@@ -1,12 +1,21 @@
 /** Thrown when a request body is larger than the limit. */
 export class TooLarge extends Error {}
 
+/** Safely parses `request.url`, returning `null` instead of throwing on malformed URLs. */
+export function parseRequestUrl(request: Request): URL | null {
+  try {
+    return new URL(request.url);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Reads a request body as text, failing fast once it passes `limit` bytes, whatever
+ * Reads a request body as raw bytes, failing fast once it passes `limit` bytes, whatever
  * Content-Length claims.
  */
-export async function readLimited(request: Request, limit: number): Promise<string> {
-  if (!request) return '';
+export async function readLimitedBytes(request: Request, limit: number): Promise<Uint8Array> {
+  if (!request) return new Uint8Array(0);
   if (!Number.isFinite(limit) || limit < 0) throw new TooLarge();
   const safeLimit = limit;
   const declared = Number(request.headers?.get('Content-Length') ?? 'NaN');
@@ -14,7 +23,7 @@ export async function readLimited(request: Request, limit: number): Promise<stri
     await request.body?.cancel().catch(() => {});
     throw new TooLarge();
   }
-  if (!request.body) return '';
+  if (!request.body) return new Uint8Array(0);
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -46,7 +55,17 @@ export async function readLimited(request: Request, limit: number): Promise<stri
     all.set(c, at);
     at += c.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return all;
+}
+
+/**
+ * Reads a request body as text, failing fast once it passes `limit` bytes, whatever
+ * Content-Length claims.
+ */
+export async function readLimited(request: Request, limit: number): Promise<string> {
+  if (!request) return '';
+  const all = await readLimitedBytes(request, limit);
+  return all.byteLength === 0 ? '' : new TextDecoder().decode(all);
 }
 
 export function json(data: unknown, status = 200): Response {

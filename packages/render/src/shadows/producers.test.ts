@@ -1,5 +1,19 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { BUILDING_SHADER_F16_WGSL, BUILDING_SHADER_WGSL } from '../building/pass.ts';
+import {
+  GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_SHADER_WGSL,
+  GROUNDCOVER_SHADER_F16_WGSL,
+  GROUNDCOVER_SHADER_WGSL,
+} from '../groundcover/pass.ts';
+import { TERRAIN_SHADER_F16_WGSL, TERRAIN_SHADER_WGSL } from '../terrain/pass.ts';
+import {
+  TREE_IMPOSTOR_SHADER_F16_WGSL,
+  TREE_IMPOSTOR_SHADER_WGSL,
+  TREE_MESH_SHADER_F16_WGSL,
+  TREE_MESH_SHADER_WGSL,
+} from '../trees/pass.ts';
 import {
   buildContactShaderWgsl,
   CONTACT_SHADER_F16_WGSL,
@@ -15,8 +29,11 @@ import {
   HeightfieldPart,
 } from './heightfield.ts';
 import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
+import { HF_ROWS_PER_FRAME, HF_TEXELS } from './heightfield-math.ts';
+import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
+import { shadowAtWgsl } from './shadow-at.ts';
 import shadowSampleWgsl from './shadow-sample.wgsl?raw';
 
 beforeAll(() => {
@@ -83,15 +100,15 @@ function createMockDevice() {
 }
 
 describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () => {
-  it('dispatches workgroups matching @compute @workgroup_size(8, 8) in contact.wgsl', () => {
+  it('dispatches workgroups matching @compute @workgroup_size(8, 32) in contact.wgsl', () => {
     const wgMatch = /@compute\s+@workgroup_size\((\d+),\s*(\d+)\)/.exec(contactBodyWgsl);
     expect(wgMatch).not.toBeNull();
     const wgX = Number(wgMatch?.[1] ?? 0);
     const wgY = Number(wgMatch?.[2] ?? 0);
-    expect([wgX, wgY]).toEqual([8, 8]);
-    expect(wgX * wgY).toBe(64);
-    expect(CONTACT_SHADER_WGSL).toContain('@compute @workgroup_size(8, 8)');
-    expect(CONTACT_SHADER_F16_WGSL).toContain('@compute @workgroup_size(8, 8)');
+    expect([wgX, wgY]).toEqual([8, 32]);
+    expect(wgX * wgY).toBe(256);
+    expect(CONTACT_SHADER_WGSL).toContain('@compute @workgroup_size(8, 32)');
+    expect(CONTACT_SHADER_F16_WGSL).toContain('@compute @workgroup_size(8, 32)');
 
     const device = createMockDevice();
     const resources = ShadowResources.acquire(device);
@@ -692,6 +709,485 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
       const vFull = Math.min(Math.max(((rayH - ground) / w) * 0.5 + 0.5, 0), 1);
       const isOccluded = ground > rayH - w;
       expect(vFull < 1).toBe(isOccluded);
+    }
+  });
+
+  it('skips heightfield blits, mid-frame queue.submit, and shadowHf lookups at zenith sun (0, 0, 1) and resumes when tilted', async () => {
+    let submitCalls = 0;
+    let computePasses = 0;
+    const dev = {
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 8192, minUniformBufferOffsetAlignment: 256 },
+      queue: {
+        writeBuffer: () => {},
+        writeTexture: () => {},
+        submit: () => {
+          submitCalls++;
+        },
+      },
+      createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createRenderPipeline: () => ({}),
+      createComputePipeline: () => ({}),
+      createShaderModule: () => ({}),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+        beginComputePass: () => {
+          computePasses++;
+          return {
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            dispatchWorkgroups: () => {},
+            end: () => {},
+          };
+        },
+        copyBufferToBuffer: () => {},
+        copyTextureToTexture: () => {},
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const resources = ShadowResources.acquire(dev);
+    let starX = 0;
+    let starZ = 1;
+    const hf = new HeightfieldPart((_ctx, out) => {
+      out.x = starX;
+      out.y = 0;
+      out.z = starZ;
+      out.visible = 1;
+      out.angularRadius = 0.0045;
+      return out;
+    });
+    hf.init(dev, ring, resources);
+    hf.setTerrainSource({
+      heightView: {} as GPUTextureView,
+      generation: 1,
+      layerOf: () => 0,
+    });
+    const ctx = {
+      device: dev,
+      encoder: dev.createCommandEncoder(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.2, timeS: 0 },
+      ring,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<HeightfieldPart['encode']>[0];
+
+    // Exact zenith sun: zero blit submits, zero march compute dispatches, hfInfo.x == 0.
+    hf.encode(ctx, resources);
+    expect(submitCalls).toBe(0);
+    expect(computePasses).toBe(0);
+    expect(hf.stats.activeLevel).toBe(-1);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.hfInfo]).toBe(0);
+
+    // Tilted sun immediately resumes normal heightfield job + publishes level count.
+    starX = 0.4;
+    starZ = Math.sqrt(1 - starX * starX);
+    hf.encode(ctx, resources);
+    expect(submitCalls).toBe(1);
+    expect(computePasses).toBeGreaterThanOrEqual(2);
+    expect(hf.stats.activeLevel).toBeGreaterThanOrEqual(0);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.hfInfo]).toBe(8);
+
+    hf.destroy();
+    resources.release();
+  });
+
+  it('uses half-res contact shadows above 1080p (Retina/4K) and full-res at <= 1080p', async () => {
+    const createdSizes: Array<[number, number]> = [];
+    const dev = {
+      features: new Set<string>(),
+      limits: { maxTextureDimension2D: 8192 },
+      queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+      createTexture: (desc: { label?: string; size: { width: number; height: number } }) => {
+        if (desc.label === 'contact shadows') {
+          createdSizes.push([desc.size.width, desc.size.height]);
+        }
+        return {
+          width: desc.size.width,
+          height: desc.size.height,
+          createView: () => ({}),
+          destroy: () => {},
+        };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createComputePipeline: () => ({}),
+      createShaderModule: () => ({}),
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const pass = new ContactShadowsRenderPass();
+    await pass.init(dev, ring);
+    const enc = {
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        dispatchWorkgroups: () => {},
+        end: () => {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    const makeCtx = (w: number, h: number) =>
+      ({
+        device: dev,
+        encoder: enc,
+        frameUniforms: {} as GPUBuffer,
+        depthView: {} as GPUTextureView,
+        prepassRan: true,
+        quality: 'high' as const,
+        width: w,
+        height: h,
+        targets: {
+          internalWidth: w,
+          internalHeight: h,
+          views: { normalRoughness: {} as GPUTextureView },
+        },
+      }) as unknown as Parameters<ContactShadowsRenderPass['encode']>[0];
+
+    pass.encode(makeCtx(1920, 1080));
+    pass.encode(makeCtx(2429, 1518));
+    expect(createdSizes).toEqual([
+      [1920, 1080],
+      [1215, 759],
+    ]);
+
+    pass.destroy();
+  });
+
+  it('aliases hvec2 to vec2<f16>, early-outs before 1/clipW, and keeps binary16 flag/fade parity < 1/255', () => {
+    expect(CONTACT_SHADER_WGSL).toContain('alias hvec2 = vec2<f32>;');
+    expect(CONTACT_SHADER_F16_WGSL).toContain('alias hvec2 = vec2<f16>;');
+    expect(CONTACT_SHADER_F16_WGSL).not.toContain('alias hvec2 = vec2<f32>;');
+
+    // `contactResolveHit` must bail out on `candidate <= occ` before `1.0 / clipW` and `textureLoad`.
+    const resolveIdx = contactBodyWgsl.indexOf('fn contactResolveHit(');
+    const resolveEnd = contactBodyWgsl.indexOf('fn contactEvalPairFirst(');
+    expect(resolveIdx).toBeGreaterThan(-1);
+    expect(resolveEnd).toBeGreaterThan(resolveIdx);
+    const resolveBody = contactBodyWgsl.slice(resolveIdx, resolveEnd);
+    const earlyCheckIdx = resolveBody.indexOf('if (candidate <= occ)');
+    const invWIdx = resolveBody.indexOf('1.0 / clipW');
+    expect(earlyCheckIdx).toBeGreaterThan(-1);
+    expect(invWIdx).toBeGreaterThan(earlyCheckIdx);
+    expect(resolveBody).toContain('hvec2(abs(suv - 0.5))');
+    expect(contactBodyWgsl).toContain('select(1.0 / fDims, invOutDims, CS_SAME_DIMS)');
+
+    const f16 = (x: number): number => {
+      const f = Math.fround(x);
+      const buf = new ArrayBuffer(4);
+      new Float32Array(buf)[0] = f;
+      const bits = new Uint32Array(buf)[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127;
+      const mant = bits & 0x7fffff;
+      if (exp > 15) return sign ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+      // Flush subnormals to zero (conservative Metal 3 FTZ bound).
+      if (exp < -14) return sign ? -0 : 0;
+      const halfMant = Math.round(mant / 8192);
+      const val = (1 + halfMant / 1024) * 2 ** exp;
+      return sign ? -val : val;
+    };
+    const smoothstep = (e0: number, e1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+    const smoothstepH = (e0: number, e1: number, x: number): number => {
+      const t = f16(Math.min(1, Math.max(0, f16(f16(x - e0) / f16(e1 - e0)))));
+      return f16(f16(t * t) * f16(f16(3) - f16(f16(2) * t)));
+    };
+
+    // Exhaustive bit-exact check for rgba8unorm `.a` flag unpacking in binary16.
+    for (let k = 0; k <= 255; k++) {
+      const unpacked = Math.round(f16(f16(k / 255) * f16(255)));
+      expect(unpacked).toBe(k);
+    }
+
+    // Distance fade + hvec2 screen-edge fade parity across 2000 deterministic samples.
+    let maxErr = 0;
+    let seed = 0x51a7f161;
+    const next01 = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 2000; i++) {
+      const dist = next01() * 45.0;
+      const sx = next01();
+      const sy = next01();
+      const df32 = 1 - smoothstep(30, 45, dist);
+      const df16 = f16(df32);
+      const e32 = Math.max(Math.abs(sx - 0.5), Math.abs(sy - 0.5)) * 2;
+      const ef32 = e32 > 0.85 ? 1 - smoothstep(0.85, 1.0, e32) : 1;
+      const dx16 = f16(Math.abs(sx - 0.5));
+      const dy16 = f16(Math.abs(sy - 0.5));
+      const e16 = f16(Math.max(dx16, dy16) * f16(2));
+      const ef16 = e16 > f16(0.85) ? f16(1 - smoothstepH(f16(0.85), f16(1.0), e16)) : f16(1);
+      const c32 = df32 * ef32;
+      const c16 = f16(df16 * ef16);
+      expect(Number.isFinite(c16)).toBe(true);
+      maxErr = Math.max(maxErr, Math.abs(c32 - c16));
+    }
+    expect(maxErr).toBeLessThan(1 / 255);
+  });
+
+  it('dispatches heightfield march matching @workgroup_size(16, 8) and preserves algebraic/umbra parity', () => {
+    const wgMatch = /@compute\s+@workgroup_size\((\d+),\s*(\d+)\)/.exec(heightfieldMarchWgsl);
+    expect(wgMatch).not.toBeNull();
+    const wgX = Number(wgMatch?.[1]);
+    const wgY = Number(wgMatch?.[2]);
+    expect([wgX, wgY]).toEqual([16, 8]);
+    expect(HF_TEXELS % wgX).toBe(0);
+    expect(HF_ROWS_PER_FRAME % wgY).toBe(0);
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain('fn marchPairNew(');
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).toContain('fn marchPairNew(');
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain('let baseH = ground - (rayH - h);');
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain(
+      'let needVis = (*full > hf(0.0)) || (isFar && (*far > hf(0.0)));',
+    );
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain('if (diff > -w)');
+
+    const dispatches: Array<[number, number]> = [];
+    const dev = {
+      features: new Set<string>(['shader-f16']),
+      queue: { writeBuffer: () => {}, writeTexture: () => {}, submit: () => {} },
+      createTexture: (desc: { size: { width: number; height: number } }) => ({
+        width: desc.size.width,
+        height: desc.size.height,
+        createView: () => ({}),
+        destroy: () => {},
+      }),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipeline: () => ({}),
+      createComputePipeline: () => ({}),
+      createCommandEncoder: () => ({
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+        beginComputePass: (desc?: { label?: string }) => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          dispatchWorkgroups: (x: number, y = 1) => {
+            if (desc?.label === 'hf march') dispatches.push([x, y]);
+          },
+          end: () => {},
+        }),
+        copyTextureToTexture: () => {},
+        copyBufferToBuffer: () => {},
+        finish: () => ({}),
+      }),
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const resources = ShadowResources.for(dev);
+    const hf = new HeightfieldPart((_ctx, out) => {
+      out.x = 0.7;
+      out.y = 0.2;
+      out.z = Math.sqrt(1 - 0.7 * 0.7 - 0.2 * 0.2);
+      out.visible = 1;
+      out.angularRadius = 0.0047;
+      return out;
+    });
+    hf.init(dev, ring, resources);
+    hf.setTerrainSource({
+      heightView: {} as GPUTextureView,
+      generation: 1,
+      layerOf: () => 0,
+    });
+    const ctx = {
+      device: dev,
+      encoder: dev.createCommandEncoder(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1.2, timeS: 0 },
+      ring,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<HeightfieldPart['encode']>[0];
+    hf.encode(ctx, resources);
+    expect(dispatches).toEqual([[HF_TEXELS / wgX, HF_ROWS_PER_FRAME / wgY]]);
+    hf.destroy();
+    resources.release();
+
+    // Algebraic parity: `ground - (rayH - h)` vs `ground - t * tanE - penBias`,
+    // plus deep-umbra zero-division guard `diff <= -w` & umbra-saturation `needVis`.
+    let seed = 0x7364f169;
+    const next01 = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    let maxBaseHErr = 0;
+    let maxRelBaseHErr = 0;
+    let maxVisErr = 0;
+    for (let i = 0; i < 2000; i++) {
+      const level = i % 8;
+      const texel = 2 * 2 ** level;
+      const h = Math.fround(-500 + next01() * 5500);
+      const tanE = Math.fround(0.05 + next01() * 3.0);
+      const soft = Math.fround(0.01 + next01() * 0.02);
+      const penBias = Math.fround(0.02 + 0.02 * texel);
+      const h0 = Math.fround(h + penBias);
+      const minSoft = Math.fround(0.5 * texel * tanE);
+      const step = i % 96;
+      const t = Math.fround((0.75 + step) * texel);
+      const w = Math.fround(Math.max(Math.fround(t * soft + minSoft), 1e-5));
+      const rayH = Math.fround(h0 + Math.fround(t * tanE));
+      const ground = Math.fround(rayH - w + next01() * 3.0 * w);
+
+      const refBaseH = Math.fround(Math.fround(ground - Math.fround(t * tanE)) - penBias);
+      const fastBaseH = Math.fround(ground - Math.fround(rayH - h));
+      const baseHErr = Math.abs(refBaseH - fastBaseH);
+      maxBaseHErr = Math.max(maxBaseHErr, baseHErr);
+      maxRelBaseHErr = Math.max(maxRelBaseHErr, baseHErr / Math.max(1, Math.abs(rayH)));
+
+      const refV = Math.min(1, Math.max(0, ((rayH - ground) / w) * 0.5 + 0.5));
+      const diff = Math.fround(rayH - ground);
+      const fastV = diff > -w ? Math.min(1, Math.max(0, diff * (0.5 / w) + 0.5)) : 0;
+      maxVisErr = Math.max(maxVisErr, Math.abs(refV - fastV));
+      if (diff <= -w) expect(refV).toBe(0);
+    }
+    expect(maxBaseHErr).toBeLessThan(1e-2);
+    expect(maxRelBaseHErr).toBeLessThan(1e-6);
+    expect(maxVisErr).toBeLessThan(1e-6);
+  });
+
+  it('supports optional shader-f16 aliases in shadowAtWgsl and preserves exact small-angle shadowRingPos + binary16 PCF parity (#736)', () => {
+    const f32Code = shadowAtWgsl(1, false);
+    const f16Code = shadowAtWgsl(1, true);
+    expect(f32Code).toContain('alias sh_f = f32;');
+    expect(f32Code).toContain('alias sh_v2 = vec2<f32>;');
+    expect(f32Code).toContain('alias sh_v4 = vec4<f32>;');
+    expect(f32Code).not.toContain('alias sh_f = f16;');
+    expect(f16Code).toContain('alias sh_f = f16;');
+    expect(f16Code).toContain('alias sh_v2 = vec2<f16>;');
+    expect(f16Code).toContain('alias sh_v4 = vec4<f16>;');
+    expect(f16Code).not.toContain('alias sh_f = f32;');
+    // Zero bare h-suffix float literals so f32 callers always compile cleanly.
+    expect(f32Code).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    expect(f16Code).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+
+    // 1. Small-angle shadowRingPos polynomial fast path matches atan2 + tan within < 1e-6 m across [-0.01, 0.01] rad.
+    let maxSErr = 0;
+    let maxHErr = 0;
+    for (const radius of [1_000_000, 150_000_000]) {
+      const camH = 120;
+      const toAxis = radius - camH;
+      for (let i = -20; i <= 20; i++) {
+        const u = (i / 20) * 0.0099;
+        const z = (i % 5) * 400;
+        const dAxis = toAxis - z;
+        const x = u * dAxis;
+        const refTheta = Math.atan2(x, dAxis);
+        const refS = refTheta * radius;
+        const refH = camH + z - x * Math.tan(0.5 * refTheta);
+
+        const u2 = u * u;
+        const fastTheta = u * (1 - u2 * (1 / 3 - u2 * 0.2));
+        const fastS = fastTheta * radius;
+        const fastH = camH + z - (x * u) / (2 + u2 * (0.5 - u2 * 0.125));
+        maxSErr = Math.max(maxSErr, Math.abs(refS - fastS));
+        maxHErr = Math.max(maxHErr, Math.abs(refH - fastH));
+      }
+    }
+    expect(maxSErr).toBeLessThan(1e-6);
+    expect(maxHErr).toBeLessThan(1e-6);
+
+    // 2. IEEE binary16 + FTZ parity for vectorized 3x3 PCF and heightfield elevation smoothstep.
+    const f16 = (val: number): number => {
+      if (!Number.isFinite(val)) return Number.isNaN(val) ? Number.NaN : Math.sign(val) * 65504;
+      if (val === 0) return 0;
+      const sign = val < 0 ? -1 : 1;
+      const abs = Math.abs(val);
+      if (abs >= 65520) return sign * Number.POSITIVE_INFINITY;
+      if (abs < 2 ** -14) return 0;
+      const exp = Math.floor(Math.log2(abs));
+      const scale = 2 ** (10 - exp);
+      return sign * (Math.round(abs * scale) / scale);
+    };
+    let maxPcfErr = 0;
+    for (let k = 0; k <= 16; k++) {
+      const fx = k / 16;
+      const fy = ((k * 7) % 17) / 16;
+      const g = [k % 2, (k + 1) % 2, 1, 0, 1, k % 2, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0] as const;
+      const wx0 = 1 - fx;
+      const wy0 = 1 - fy;
+      const r0 = g[0] * wx0 + g[1] + g[2] + g[3] * fx;
+      const r1 = g[4] * wx0 + g[5] + g[6] + g[7] * fx;
+      const r2 = g[8] * wx0 + g[9] + g[10] + g[11] * fx;
+      const r3 = g[12] * wx0 + g[13] + g[14] + g[15] * fx;
+      const ref = (r0 * wy0 + r1 + r2 + r3 * fy) / 9;
+
+      const fxH = f16(fx);
+      const fyH = f16(fy);
+      const wx0H = f16(1 - fxH);
+      const wy0H = f16(1 - fyH);
+      const rowH = (a: number, b: number, c: number, d: number) =>
+        f16(f16(f16(a * wx0H) + f16(b + c)) + f16(d * fxH));
+      const rh0 = rowH(g[0], g[1], g[2], g[3]);
+      const rh1 = rowH(g[4], g[5], g[6], g[7]);
+      const rh2 = rowH(g[8], g[9], g[10], g[11]);
+      const rh3 = rowH(g[12], g[13], g[14], g[15]);
+      const fast = f16(f16(f16(f16(rh0 * wy0H) + rh1) + f16(rh2 + f16(rh3 * fyH))) * f16(1 / 9));
+      expect(Number.isFinite(fast)).toBe(true);
+      maxPcfErr = Math.max(maxPcfErr, Math.abs(ref - fast));
+    }
+    expect(maxPcfErr).toBeLessThanOrEqual(2e-3);
+  });
+
+  it('wires shadowAtWgsl(group, useF16) across major lit passes while preserving f32 fallback (#736)', () => {
+    const litPasses = [
+      ['terrain', TERRAIN_SHADER_WGSL, TERRAIN_SHADER_F16_WGSL, 1],
+      ['trees-mesh', TREE_MESH_SHADER_WGSL, TREE_MESH_SHADER_F16_WGSL, 2],
+      ['trees-impostor', TREE_IMPOSTOR_SHADER_WGSL, TREE_IMPOSTOR_SHADER_F16_WGSL, 2],
+      ['groundcover', GROUNDCOVER_SHADER_WGSL, GROUNDCOVER_SHADER_F16_WGSL, 1],
+      ['groundcover-rock', GROUNDCOVER_ROCK_SHADER_WGSL, GROUNDCOVER_ROCK_SHADER_F16_WGSL, 1],
+      ['building', BUILDING_SHADER_WGSL, BUILDING_SHADER_F16_WGSL, 1],
+    ] as const;
+
+    for (const [label, f32Code, f16Code, group] of litPasses) {
+      expect(f32Code, `${label} f32 must omit enable f16`).not.toContain('enable f16;');
+      expect(f32Code, `${label} f32 must use f32 shadow aliases`).toContain('alias sh_f = f32;');
+      expect(f32Code, `${label} f32 must use f32 sh_v4`).toContain('alias sh_v4 = vec4<f32>;');
+      expect(f32Code, `${label} f32 must not leak f16 shadow alias`).not.toContain(
+        'alias sh_f = f16;',
+      );
+      expect(f32Code, `${label} f32 must bind shadowU at group ${group}`).toContain(
+        `@group(${group}) @binding(0) var<uniform> shadowU: ShadowUniforms;`,
+      );
+
+      expect(f16Code.startsWith('enable f16;\n'), `${label} f16 must start with enable f16`).toBe(
+        true,
+      );
+      expect(f16Code, `${label} f16 must use f16 shadow aliases`).toContain('alias sh_f = f16;');
+      expect(f16Code, `${label} f16 must use f16 sh_v2`).toContain('alias sh_v2 = vec2<f16>;');
+      expect(f16Code, `${label} f16 must use f16 sh_v4`).toContain('alias sh_v4 = vec4<f16>;');
+      expect(f16Code, `${label} f16 must not keep f32 sh_f`).not.toContain('alias sh_f = f32;');
+      expect(f16Code, `${label} f16 must bind shadowU at group ${group}`).toContain(
+        `@group(${group}) @binding(0) var<uniform> shadowU: ShadowUniforms;`,
+      );
     }
   });
 });

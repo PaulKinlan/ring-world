@@ -5,6 +5,7 @@ import type {
   CraftTier,
   ObsRecord,
   Quality,
+  QualityPreset,
   RingClass,
   RingPos,
   SurveyResult,
@@ -90,6 +91,8 @@ export interface UiState {
   sceneLuminance?: number;
   /** Personal craft tier & flight telemetry when `?flags=craft` is active (#331). */
   craft?: CraftTelemetry | null;
+  /** Active four-tier quality preset when `?flags=four-tier-quality` is active (#4603). */
+  qualityPreset?: QualityPreset;
 }
 
 /** Quick debug transport hops offered by the mode panel while flying. */
@@ -228,6 +231,8 @@ export interface UiApi {
   subscribeQuality?(listener: (info: UiQualityInfo) => void): () => void;
   /** Switches the active render quality tier (`'low'` or `'high'`) without reloading (#300). */
   setQuality?(quality: Quality): void;
+  /** Switches the active 4-tier quality preset (`'low'|'medium'|'high'|'ultra'`) when enabled (#4603). */
+  setQualityPreset?(preset: QualityPreset): void;
   /** Sends a remote relay repair command for Scheme C artificial-light segment `0..23` (#264). */
   repairArtificialSegment?(segmentIndex: number): void;
   /** Switches active personal craft tier (`none`, `suit`, `flycycle`, `ship`) behind `?flags=craft` (#331). */
@@ -243,6 +248,7 @@ export interface UiApi {
 /** Active offscreen render quality tier and backing pixel dimensions for `perf-hud` (#300). */
 export interface UiQualityInfo {
   readonly quality: Quality;
+  readonly preset?: QualityPreset;
   readonly width: number;
   readonly height: number;
   readonly dpr: number;

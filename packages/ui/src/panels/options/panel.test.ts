@@ -207,6 +207,9 @@ describe('options panel pure model & guards', () => {
     expect(OPTIONS_CSS).toContain('max-height: calc(100dvh - 36px);');
     expect(OPTIONS_CSS).not.toContain('calc(100dvh - 196px)');
     expect(OPTIONS_CSS).not.toContain('calc(100dvh - 328px)');
+    expect(OPTIONS_CSS).toMatch(
+      /\.aw-panel\.aw-p-options\s*\{[^}]*border:\s*0;[^}]*box-shadow:\s*none;/s,
+    );
     expect(OPTIONS_CSS).toContain('@media (forced-colors: active)');
     expect(OPTIONS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
   });
@@ -273,5 +276,99 @@ describe('options panel pure model & guards', () => {
     );
     expect(gains.length).toBeGreaterThan(0);
     expect(gains.every((g) => Number.isFinite(g) && g >= 0 && g <= 1)).toBe(true);
+  });
+
+  it('normalizes optional 4-tier qualityPreset, rejects prototype pollution, and routes setQualityPreset vs setQuality (#4603)', () => {
+    const protoPreset = Object.create({ qualityPreset: 'ultra' });
+    expect(normalizeOptionsSettings(protoPreset).qualityPreset).toBeUndefined();
+    expect(normalizeOptionsSettings({ qualityPreset: 'potato' }).qualityPreset).toBeUndefined();
+
+    const normalizedMedium = normalizeOptionsSettings({ qualityPreset: 'medium' });
+    expect(normalizedMedium.qualityPreset).toBe('medium');
+    expect(normalizedMedium.quality).toBe('low');
+
+    const normalizedUltra = normalizeOptionsSettings({ qualityPreset: 'ultra' });
+    expect(normalizedUltra.qualityPreset).toBe('ultra');
+    expect(normalizedUltra.quality).toBe('high');
+
+    const fakeDocRuntime = {
+      defaultView: null,
+      dispatchEvent: () => true,
+    } as unknown as Document;
+
+    // When setQualityPreset is wired, applyOptionsToRuntime calls setQualityPreset (resolved).
+    const presetCalls: string[] = [];
+    const legacyCalls: string[] = [];
+    applyOptionsToRuntime({
+      settings: { ...DEFAULT_OPTIONS_SETTINGS, quality: 'low', qualityPreset: 'medium' },
+      api: fakeApi({
+        setQualityPreset: (p) => presetCalls.push(p),
+        setQuality: (q) => legacyCalls.push(q),
+      }),
+      doc: fakeDocRuntime,
+      uiRoot: null,
+      storage: null,
+    });
+    expect(presetCalls).toEqual(['medium']);
+    expect(legacyCalls).toEqual([]);
+
+    // When setQualityPreset is omitted (bare / default), applyOptionsToRuntime preserves 2-tier setQuality.
+    applyOptionsToRuntime({
+      settings: { ...DEFAULT_OPTIONS_SETTINGS, quality: 'low' },
+      api: fakeApi({ setQuality: (q) => legacyCalls.push(q) }),
+      doc: fakeDocRuntime,
+      uiRoot: null,
+      storage: null,
+    });
+    expect(legacyCalls).toEqual(['low']);
+  });
+
+  it('keeps Options Drawer keys in the shared arcward.options.v1 object and migrates its FPS choice (#4741)', () => {
+    const store = memoryStorage();
+    // What the web Options Drawer writes into the same key.
+    store.setItem(
+      OPTIONS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        flagOverrides: { 'perf-profiler': true, craft: false },
+        audioMuted: false,
+        qualityPreset: 'ultra',
+      }),
+    );
+    // One-time migration: a Drawer-enabled FPS & Perf HUD shows the chip On.
+    const loaded = loadOptionsSettings(store);
+    expect(loaded.showPerfHud).toBe(true);
+    // An explicit chip choice wins over the Drawer override.
+    expect(
+      normalizeOptionsSettings({ showPerfHud: false, flagOverrides: { 'perf-profiler': true } })
+        .showPerfHud,
+    ).toBe(false);
+    expect(
+      normalizeOptionsSettings({ flagOverrides: { 'perf-profiler': 'yes' } }).showPerfHud,
+    ).toBe(false);
+
+    const next = { ...DEFAULT_OPTIONS_SETTINGS, uiScale: 1.25, showPerfHud: false };
+    saveOptionsSettings(store, next);
+    const raw = JSON.parse(store.getItem(OPTIONS_STORAGE_KEY) ?? '{}') as Record<string, unknown>;
+    // Drawer keys survive; the panel's own keys are replaced (a stale qualityPreset is dropped).
+    expect(raw.version).toBe(1);
+    expect(raw.flagOverrides).toEqual({ 'perf-profiler': true, craft: false });
+    expect(raw.uiScale).toBe(1.25);
+    expect(raw.showPerfHud).toBe(false);
+    expect('qualityPreset' in raw).toBe(false);
+    expect(loadOptionsSettings(store)).toEqual(next);
+
+    // Corrupt or oversized foreign data never blocks the panel's own write.
+    store.setItem(OPTIONS_STORAGE_KEY, '{not json');
+    saveOptionsSettings(store, next);
+    expect(loadOptionsSettings(store)).toEqual(next);
+    store.setItem(OPTIONS_STORAGE_KEY, JSON.stringify({ pad: 'x'.repeat(20_000) }));
+    saveOptionsSettings(store, next);
+    expect(JSON.parse(store.getItem(OPTIONS_STORAGE_KEY) ?? '{}').pad).toBeUndefined();
+
+    // setItem-only storage (no getItem) still writes.
+    const writes: string[] = [];
+    saveOptionsSettings({ setItem: (_k, v) => writes.push(v) }, next);
+    expect(JSON.parse(writes[0] ?? '{}')).toEqual(next);
   });
 });

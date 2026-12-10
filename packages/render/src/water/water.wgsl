@@ -73,6 +73,7 @@ struct WaterTileInstance {
 // Periodic detail domain matching tile.detailOrigin wrap (64 * TILE_BASE_M = 4096 m, #792).
 const WATER_INV_DETAIL_PERIOD: f32 = 1.0 / 4096.0;
 const WATER_TAU: f32 = 6.28318530718;
+const WATER_LOG2E: f32 = 1.44269504;
 
 struct GerstnerSpec {
   dir: vec2<f32>,
@@ -107,7 +108,8 @@ struct PrepassVOut {
   @location(0) camRelAndAct: vec4<f32>,
   @location(1) worldCoordInfo: vec4<f32>,
   @location(2) flowDepthCov: vec4<f32>,
-  @location(3) worldNormal: vec3<f32>,
+  // Unit macro wave normal packed in f16 (saves 6 B/frag TBDR interpolation on Metal 3, #736)
+  @location(3) worldNormal: wvec3,
   @location(4) oneillBandPhase: f32,
 };
 
@@ -119,10 +121,10 @@ struct VOut {
   @location(1) worldCoordInfo: vec4<f32>,
   // xy: flow (m/s), z: signed depth (surfaceM - bedM), w: wet coverage (0..1)
   @location(2) flowDepthCov: vec4<f32>,
-  // Pre-rotated world-space macro wave normal in camera-relative frame
-  @location(3) worldNormal: vec3<f32>,
-  // Precomputed vertex foam drivers: (speedMask, dropMask, crestMask, rapidsBoost)
-  @location(4) foamInfo: vec4<f32>,
+  // Pre-rotated world-space macro wave normal packed in f16 (-6 B/frag TBDR bandwidth, #736)
+  @location(3) worldNormal: wvec3,
+  // Precomputed [0, 1] vertex foam drivers packed in f16 (-8 B/frag TBDR bandwidth, #736)
+  @location(4) foamInfo: wvec4,
   // Continuous O'Neill Option B strip phase (fract >= 0.5 -> transparent window strip; 0 when inactive)
   @location(5) oneillBandPhase: f32,
 };
@@ -335,7 +337,7 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
   out.camRelAndAct = vec4<f32>(camRelPos, activity);
   out.worldCoordInfo = vec4<f32>(worldCoord, speed, f32(kindId));
   out.flowDepthCov = vec4<f32>(flow, depthM, cov);
-  out.worldNormal = worldN;
+  out.worldNormal = wvec3(worldN);
   out.oneillBandPhase = select(
     0.0,
     water.oneillWindow.z + ds * water.oneillWindow.y,
@@ -345,9 +347,9 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
     let speedMask = smoothstep(water.rapids.y, water.rapids.y + 2.5, speed);
     let dropMask = smoothstep(water.rapids.x, water.rapids.x + 0.19, metaSample.b * 0.35);
     let crestMask = smoothstep(0.55, 1.0, crest);
-    out.foamInfo = vec4<f32>(speedMask, dropMask, crestMask, metaSample.a);
+    out.foamInfo = wvec4(wf16(speedMask), wf16(dropMask), wf16(crestMask), wf16(metaSample.a));
   } else {
-    out.foamInfo = vec4<f32>(0.0);
+    out.foamInfo = wvec4(wf16(0.0));
   }
   return out;
 }
@@ -397,17 +399,20 @@ fn evaluateMacroSwell(
   flyFactor: f32,
 ) -> wvec3 {
   let mipScale = mix(1.0, 0.52, flyFactor);
+  let baseMip = log2(max(distM * 0.0022 * mipScale, 1e-4));
+  let mipA = clamp(baseMip, 0.0, mix(4.5, 3.0, flyFactor));
+  // Exact log2(0.0008 / 0.0022) = -1.4594316 avoids a second log2() on every mid/far ocean pixel (#736).
+  let mipB = clamp(baseMip - 1.4594316, 0.0, mix(4.0, 2.8, flyFactor));
   let driftA = effFlow * (timeS * 1.15);
   let uvA = (worldCoord - driftA) * (4.0 * WATER_INV_DETAIL_PERIOD);
-  let mipA = clamp(log2(max(distM * 0.0022 * mipScale, 1e-4)), 0.0, mix(4.5, 3.0, flyFactor));
-  let tA = textureSampleLevel(rippleTex, rippleSampler, uvA, mipA);
-  let gA = wvec2(tA.gb) * wf16(WATER_RIPPLE_SCALE) - wf16(WATER_RIPPLE_BIAS);
-
   let rotCoord = vec2<f32>(worldCoord.x - worldCoord.y, worldCoord.x + worldCoord.y);
   let rotDrift = vec2<f32>(effFlow.x - effFlow.y, effFlow.x + effFlow.y) * (timeS * 0.65);
   let uvB = (rotCoord - rotDrift) * WATER_INV_DETAIL_PERIOD;
-  let mipB = clamp(log2(max(distM * 0.0008 * mipScale, 1e-4)), 0.0, mix(4.0, 2.8, flyFactor));
+
+  // Issue both macro-swell texture fetches back-to-back to hide latency on Apple Metal 3.
+  let tA = textureSampleLevel(rippleTex, rippleSampler, uvA, mipA);
   let tB = textureSampleLevel(rippleTex, rippleSampler, uvB, mipB);
+  let gA = wvec2(tA.gb) * wf16(WATER_RIPPLE_SCALE) - wf16(WATER_RIPPLE_BIAS);
   let gB = wvec2(tB.gb) * wf16(WATER_RIPPLE_SCALE) - wf16(WATER_RIPPLE_BIAS);
   let grB = wvec2(gB.x + gB.y, -gB.x + gB.y) * wf16(0.70710678);
 
@@ -450,7 +455,7 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32, kindIdFs: u32, flyFactor: f32) ->
   let windVel = frame.wind.xy * 0.12 + vec2<f32>(0.22, 0.14);
   let effFlow = select(windVel, flow, speed > 0.05);
 
-  var nXY = wvec2(in.worldNormal.xy);
+  var nXY = in.worldNormal.xy;
   var foamNoise = wf16(0.5);
   var hasMicro = false;
 
@@ -495,19 +500,25 @@ fn evaluateSurfaceDetail(in: VOut, distM: f32, kindIdFs: u32, flyFactor: f32) ->
   if (distM > 55.0) {
     let macroFade = wf16(smoothstep(55.0, 150.0, distM));
     let macroSwell = evaluateMacroSwell(worldCoord, effFlow, timeS, distM, flyFactor);
-    let kindScale = waveKindScaleW(kindIdFs);
-    let depthMask = 0.25 + 0.75 * smoothstep(0.0, 4.0, max(in.flowDepthCov.z, 0.0));
-    let farCalm = 1.0 - mix(0.35, 0.12, flyFactor) * smoothstep(2200.0, 4800.0, distM);
-    let altSwellGain = 1.0 + 0.65 * flyFactor;
-    let macroAmp = wf16(
-      in.camRelAndAct.w * (0.08 + 0.20 * kindScale) * depthMask * farCalm * altSwellGain,
-    ) * macroFade;
+    let kindScaleH = wf16(waveKindScaleW(kindIdFs));
+    let depthMaskH =
+      wf16(0.25) + wf16(0.75) * smoothstep(wf16(0.0), wf16(4.0), wf16(min(max(in.flowDepthCov.z, 0.0), 8.0)));
+    let flyH = wf16(flyFactor);
+    let farCalmH = wf16(1.0) - mix(wf16(0.35), wf16(0.12), flyH) * wf16(smoothstep(2200.0, 4800.0, distM));
+    let altSwellGainH = wf16(1.0) + wf16(0.65) * flyH;
+    let macroAmp =
+      wf16(in.camRelAndAct.w) *
+      (wf16(0.08) + wf16(0.20) * kindScaleH) *
+      depthMaskH *
+      farCalmH *
+      altSwellGainH *
+      macroFade;
     nXY -= macroSwell.yz * macroAmp;
     foamNoise = select(macroSwell.x, mix(foamNoise, macroSwell.x, macroFade), hasMicro);
   }
 
   let worldN = safeNormalizeWater16(
-    wvec3(nXY.x, nXY.y, wf16(in.worldNormal.z)),
+    wvec3(nXY.x, nXY.y, in.worldNormal.z),
     wvec3(wf16(0.0), wf16(0.0), wf16(1.0)),
   );
   return wvec4(worldN, foamNoise);
@@ -521,7 +532,18 @@ override W_HAS_ONEILL_PREPASS: bool = true;
 override W_HAS_FAR_PREPASS: bool = true;
 override W_PREPASS_DISCARD: bool = true;
 
-fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> vec3<f32> {
+fn octEncodeWater16(n: wvec3) -> wvec2 {
+  let invL1 = wf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), wf16(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < wf16(0.0)) {
+    let sx = select(wf16(-1.0), wf16(1.0), p.x >= wf16(0.0));
+    let sy = select(wf16(-1.0), wf16(1.0), p.y >= wf16(0.0));
+    p = (wvec2(wf16(1.0)) - abs(p.yx)) * wvec2(sx, sy);
+  }
+  return clamp(p * wf16(0.5) + wf16(0.5), wvec2(wf16(0.0)), wvec2(wf16(1.0)));
+}
+
+fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> wvec3 {
   let flow = in.flowDepthCov.xy;
   let speed = in.worldCoordInfo.z;
   let worldCoord = in.worldCoordInfo.xy;
@@ -530,7 +552,8 @@ fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> vec3<f32> {
   let effFlow = select(windVel, flow, speed > 0.05);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
-  var nXY = wvec2(in.worldNormal.xy);
+  var nXY = in.worldNormal.xy;
+  let prepassKind = waveKindScaleW(u32(max(round(in.worldCoordInfo.w), 0.0)));
 
   if (W_HAS_MICRO && distSq < 12100.0) {
     let distFade = wf16(1.0 - smoothstep(28.0, 110.0, distM));
@@ -544,7 +567,6 @@ fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> vec3<f32> {
     } else {
       rSample = rippleFieldGrad1Mip(rippleP, mip);
     }
-    let prepassKind = waveKindScaleW(u32(max(round(in.worldCoordInfo.w), 0.0)));
     let calmScale = 0.45 + 0.55 * max(prepassKind, clamp(speed * 0.4, 0.0, 1.0));
     let bumpAmp = wf16(in.camRelAndAct.w * 0.16 * calmScale) * distFade;
     nXY -= rSample.yz * bumpAmp;
@@ -559,16 +581,23 @@ fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> vec3<f32> {
     let tB = textureSampleLevel(rippleTex, rippleSampler, uvB, mipB);
     let gB = wvec2(tB.gb) * wf16(WATER_RIPPLE_SCALE) - wf16(WATER_RIPPLE_BIAS);
     let grB = wvec2(gB.x + gB.y, -gB.x + gB.y) * wf16(0.70710678);
-    let kindScale = waveKindScaleW(u32(max(round(in.worldCoordInfo.w), 0.0)));
-    let prepassFly = select(0.0, smoothstep(40.0, 320.0, max(-in.camRelAndAct.z, 0.0)), W_CAN_FLY);
-    let macroAmp = wf16(in.camRelAndAct.w * (0.08 + 0.16 * kindScale) * (1.0 + 0.45 * prepassFly)) * macroFade;
+    let prepassFlyH = select(
+      wf16(0.0),
+      smoothstep(wf16(40.0), wf16(320.0), wf16(min(max(-in.camRelAndAct.z, 0.0), 512.0))),
+      W_CAN_FLY,
+    );
+    let macroAmp =
+      wf16(in.camRelAndAct.w) *
+      (wf16(0.08) + wf16(0.16) * wf16(prepassKind)) *
+      (wf16(1.0) + wf16(0.45) * prepassFlyH) *
+      macroFade;
     nXY -= grB * macroAmp;
   }
 
-  return vec3<f32>(safeNormalizeWater16(
-    wvec3(nXY.x, nXY.y, wf16(in.worldNormal.z)),
+  return safeNormalizeWater16(
+    wvec3(nXY.x, nXY.y, in.worldNormal.z),
     wvec3(wf16(0.0), wf16(0.0), wf16(1.0)),
-  ));
+  );
 }
 
 struct WaterPrepassOut {
@@ -595,6 +624,9 @@ fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
     let farDistSq = dot(camRelPos.xy, camRelPos.xy);
     let farStart = max(water.tuning.x, 0.0);
     let farEnd = max(water.tuning.y, farStart + 1.0);
+    if (farDistSq >= farEnd * farEnd) {
+      discard;
+    }
     if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
       let farAlpha = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
       if (farAlpha <= 0.01) {
@@ -607,7 +639,7 @@ fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
   var out: WaterPrepassOut;
   out.waterDepth = in.pos.z;
   out.waterSurface = vec4<f32>(
-    octEncode(worldN),
+    vec2<f32>(octEncodeWater16(worldN)),
     clamp(water.absorptionAndRoughness.w, 0.0, 1.0),
     (kindByte + 0.5) / 16.0,
   );
@@ -621,7 +653,7 @@ fn sampleSmoothWaterReflection(
   reflectDir: vec3<f32>,
   roughness: f32,
   invSize: vec2<f32>,
-) -> vec3<f32> {
+) -> wvec3 {
   let d = invSize * 1.25;
   let s0 = wvec4(textureSampleLevel(reflectionTex, reflectionSampler, uv + vec2<f32>(-d.x, -d.y), 0.0));
   let s1 = wvec4(textureSampleLevel(reflectionTex, reflectionSampler, uv + vec2<f32>(d.x, -d.y), 0.0));
@@ -635,20 +667,25 @@ fn sampleSmoothWaterReflection(
   let wSum = w0 + w1 + w2 + w3;
   if (wSum <= wf16(0.5)) {
     let p = sampleReflectionProbe(reflectDir, roughness);
-    return min(select(vec3<f32>(0.0), p, p >= vec3<f32>(0.0)), vec3<f32>(64.0));
+    return wvec3(min(select(vec3<f32>(0.0), p, p >= vec3<f32>(0.0)), vec3<f32>(64.0)));
   }
-  let ssr = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) / wSum;
+  let invWSum = wf16(1.0) / wSum;
+  let ssr = (s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) * invWSum;
   let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
-  let inBounds = wf16(1.0 - smoothstep(0.92, 1.0, edge));
+  let inBounds = select(
+    wf16(1.0),
+    wf16(1.0 - smoothstep(0.92, 1.0, edge)),
+    edge > 0.92,
+  );
   let weight = clamp(ssr.a, wf16(0.0), wf16(1.0)) * inBounds;
+  let ssrRgb = min(select(wvec3(wf16(0.0)), ssr.rgb, ssr.rgb >= wvec3(wf16(0.0))), wvec3(wf16(64.0)));
   if (weight >= wf16(0.999)) {
-    let r = vec3<f32>(ssr.rgb);
-    return min(select(vec3<f32>(0.0), r, r >= vec3<f32>(0.0)), vec3<f32>(64.0));
+    return ssrRgb;
   }
   let pRaw = sampleReflectionProbe(reflectDir, roughness);
   let probe = wvec3(min(select(vec3<f32>(0.0), pRaw, pRaw >= vec3<f32>(0.0)), vec3<f32>(64.0)));
-  let mixed = vec3<f32>(mix(probe, ssr.rgb, weight));
-  return min(select(vec3<f32>(0.0), mixed, mixed >= vec3<f32>(0.0)), vec3<f32>(64.0));
+  let mixed = mix(probe, ssrRgb, weight);
+  return min(select(wvec3(wf16(0.0)), mixed, mixed >= wvec3(wf16(0.0))), wvec3(wf16(64.0)));
 }
 
 // Hue-preserving NaN/+Inf-safe HDR headroom clamp (WATER_HDR_CAP = 6.0) keeping star glints vivid
@@ -749,12 +786,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let foamRgb = wvec3(min(select(vec3<f32>(0.0), water.foamAndWind.xyz, water.foamAndWind.xyz >= vec3<f32>(0.0)), vec3<f32>(64.0)));
   let emissive = wvec3(min(select(vec3<f32>(0.0), water.emissiveAndTime.xyz, water.emissiveAndTime.xyz >= vec3<f32>(0.0)), vec3<f32>(64.0)));
 
-  // Optical path lengthens at grazing viewing angles; skip exp() on optically deep water (< 0.4%).
+  // Optical path lengthens at grazing viewing angles; skip exp2() on optically deep water (< 0.4%).
   let minAbs = min(absorption.r, min(absorption.g, absorption.b));
   var transmittance = wvec3(wf16(0.0));
   if (depthM * minAbs < 5.6) {
     let optDepth = depthM / max(0.32, f32(ndotv));
-    transmittance = wvec3(exp(-absorption * optDepth));
+    transmittance = wvec3(exp2(-absorption * (optDepth * WATER_LOG2E)));
   }
   let sunElev = clamp(f32(L.z) * 2.5 + 0.12, 0.0, 1.0);
   let dayLight = sunVis * wf16(sunElev);
@@ -770,21 +807,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // High-altitude bathymetric absorption gradient: luminous shallow-turquoise shelves
     // transitioning smoothly into rich deep-cobalt basins & open ocean (zero extra fetches).
     let d16 = wf16(min(depthM, 64.0));
-    let shallowShelf = f32(
-      smoothstep(wf16(0.25), wf16(2.2), d16) * (wf16(1.0) - smoothstep(wf16(4.5), wf16(16.0), d16)),
-    );
+    let flyH = wf16(flyFactor);
+    let shallowShelfH =
+      smoothstep(wf16(0.25), wf16(2.2), d16) * (wf16(1.0) - smoothstep(wf16(4.5), wf16(16.0), d16));
     deepBasin = f32(smoothstep(wf16(5.5), wf16(34.0), d16));
+    let deepBasinH = wf16(deepBasin);
     let shelfTint = mix(
       wvec3(wf16(1.0)),
       wvec3(wf16(0.58), wf16(1.36), wf16(1.30)),
-      wf16(shallowShelf * 0.72 * flyFactor),
+      shallowShelfH * wf16(0.72) * flyH,
     );
     let cobaltTint = mix(
       wvec3(wf16(1.0)),
       wvec3(wf16(0.26), wf16(0.54), wf16(0.92)),
-      wf16(deepBasin * 0.80 * flyFactor),
+      deepBasinH * wf16(0.80) * flyH,
     );
-    let deepLuma = wf16(1.0 - 0.44 * deepBasin * flyFactor);
+    let deepLuma = wf16(1.0) - wf16(0.44) * deepBasinH * flyH;
     bodyCol = bodyCol * shelfTint * cobaltTint * deepLuma;
   }
 
@@ -817,7 +855,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           cRidge * cRidge *
           wf16(
             smoothstep(0.08, 0.55, depthM) *
-            exp(-depthM * 0.35) *
+            exp2(depthM * (-0.35 * WATER_LOG2E)) *
             (1.0 - smoothstep(25.0, 85.0, distM)),
           ) *
           L.z * sunVis;
@@ -835,18 +873,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Foam from shore shallows, downstream speed, steep surface drop, and wave crests.
-  let speedMask = wf16(in.foamInfo.x);
-  let dropMask = wf16(in.foamInfo.y);
-  let crestMask = wf16(in.foamInfo.z);
-  let rapidsBoost = wf16(in.foamInfo.w);
+  let speedMask = in.foamInfo.x;
+  let dropMask = in.foamInfo.y;
+  let crestMask = in.foamInfo.z;
+  let rapidsBoost = in.foamInfo.w;
   // Scale open-sea surf band gently with viewing distance so distant island coasts keep readable
   // broken white surf lace without ringing calm inland lakes or narrow river banks (#1049).
-  let waveEnergy = clamp(water.scatterAndWave.w * water.foamAndWind.w, 0.0, 1.5);
-  let shoreKindGain = select(
-    select(0.22, 0.30, kindIdFs == 2u) * clamp(0.45 + 0.55 * waveEnergy, 0.25, 1.25),
-    1.0,
-    kindIdFs == 1u,
-  );
   let shoreMaxDepth = select(
     0.42,
     clamp(0.78 + max(0.0, distM - 180.0) * 0.0009, 0.78, 1.85),
@@ -856,6 +888,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (depthM < shoreMaxDepth) {
     // Multi-frequency organic breakup prevents a razor-straight continuous white shoreline stripe
     // on calm inland ponds while preserving scalloped, broken coastal surf on open seas.
+    let waveEnergy = clamp(water.scatterAndWave.w * water.foamAndWind.w, 0.0, 1.5);
+    let shoreKindGain = select(
+      select(0.22, 0.30, kindIdFs == 2u) * clamp(0.45 + 0.55 * waveEnergy, 0.25, 1.25),
+      1.0,
+      kindIdFs == 1u,
+    );
     let wc = in.worldCoordInfo.xy;
     let tShore = water.emissiveAndTime.w;
     let shorePatch = wf16(textureSampleLevel(
@@ -907,15 +945,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // reusing already-sampled macro swell height & normal slope (zero extra texture fetches).
   if (flyFactor > 0.001 && distM > 140.0 && depthM > 1.5 && kindIdFs <= 2u) {
     let windSpeed = length(frame.wind.xy);
-    let windDrive = smoothstep(2.0, 10.5, windSpeed) * clamp(waveEnergy, 0.0, 1.5);
+    let waveEnergy = clamp(water.scatterAndWave.w * water.foamAndWind.w, 0.0, 1.5);
+    let windDrive = smoothstep(2.0, 10.5, windSpeed) * waveEnergy;
     if (windDrive > 0.005) {
-      let swellSlope = length(vec2<f32>(N.xy));
-      let kindWhitecap = select(0.45, 1.0, kindIdFs == 1u);
-      let crestBreak = smoothstep(0.66, 0.88, f32(foamNoise)) * smoothstep(0.05, 0.20, swellSlope);
+      let swellSlope = length(N.xy);
+      let kindWhitecap = select(wf16(0.45), wf16(1.0), kindIdFs == 1u);
+      let crestBreak =
+        smoothstep(wf16(0.66), wf16(0.88), foamNoise) * smoothstep(wf16(0.05), wf16(0.20), swellSlope);
       let distWhitecapFade =
-        smoothstep(140.0, 380.0, distM) * (1.0 - 0.55 * smoothstep(2600.0, 5200.0, distM));
-      let whitecap = wf16(
-        clamp(windDrive * kindWhitecap * crestBreak * distWhitecapFade * flyFactor * 0.65, 0.0, 0.55),
+        wf16(smoothstep(140.0, 380.0, distM) * (1.0 - 0.55 * smoothstep(2600.0, 5200.0, distM)));
+      let whitecap = clamp(
+        wf16(windDrive * flyFactor) * kindWhitecap * crestBreak * distWhitecapFade * wf16(0.65),
+        wf16(0.0),
+        wf16(0.55),
       );
       foam = clamp(max(foam, whitecap), wf16(0.0), wf16(1.0));
     }
@@ -975,15 +1017,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let D = (a2 * 0.318309886) / (denom * denom);
         var glintF = min(D * f32(fresnel * ndotl) * 0.45, 18.0);
         // Power-free star-tinted capillary wave micro-glint on near/mid shorelines, lakes, and rivers.
-        let capFade = 1.0 - smoothstep(25.0, 260.0, distM);
-        if (capFade > 0.001) {
-          let ndh2 = ndoth * ndoth;
-          let ndh4 = ndh2 * ndh2;
-          let ndh8 = ndh4 * ndh4;
-          let ndh32 = ndh8 * ndh8 * ndh8 * ndh8;
-          let capFacet = 0.35 + 0.65 * f32(smoothstep(wf16(0.45), wf16(0.85), foamNoise));
-          let capGlint = ndh32 * f32(fresnel * ndotl) * capFade * capFacet * 1.35;
-          glintF = min(glintF + capGlint, 18.0);
+        if (distM < 260.0 && ndoth > 0.65) {
+          let capFade = 1.0 - smoothstep(25.0, 260.0, distM);
+          if (capFade > 0.001) {
+            let ndh2 = ndoth * ndoth;
+            let ndh4 = ndh2 * ndh2;
+            let ndh8 = ndh4 * ndh4;
+            let ndh32 = ndh8 * ndh8 * ndh8 * ndh8;
+            let capFacet = 0.35 + 0.65 * f32(smoothstep(wf16(0.45), wf16(0.85), foamNoise));
+            let capGlint = ndh32 * f32(fresnel * ndotl) * capFade * capFacet * 1.35;
+            glintF = min(glintF + capGlint, 18.0);
+          }
         }
         if (flyFactor > 0.001) {
           // Crisp grazing Fresnel sparkle lobe across sunlit distant wave ridges.
@@ -1012,7 +1056,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     color = mix(surfaceCol, foamLit, foam);
   }
   if (W_HAS_EMISSIVE && dot(water.emissiveAndTime.xyz, water.emissiveAndTime.xyz) > 1e-8) {
-    let glowDepth = wf16(0.45 + 0.55 * (1.0 - exp(-depthM * 1.2))) + foam * wf16(0.4);
+    let glowDepth = wf16(0.45 + 0.55 * (1.0 - exp2(depthM * (-1.2 * WATER_LOG2E)))) + foam * wf16(0.4);
     color += emissive * glowDepth;
   }
 

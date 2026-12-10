@@ -1,9 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import { shouldIgnoreCairnHotkey } from '../cairns/boot.ts';
 import { isSignalCairnsPortMessage } from '../cairns/render-bridge.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import signalCairnsFlag, { SIGNAL_CAIRNS_FLAG } from './signal-cairns.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function fakeDoc(
   opts: { openDialog?: boolean; cleanRoot?: boolean; cleanUi?: boolean; activeTag?: string } = {},

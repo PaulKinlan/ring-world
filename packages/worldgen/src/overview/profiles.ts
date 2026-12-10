@@ -7,6 +7,7 @@ import {
   type RingSpec,
   type WorldGeneratorId,
 } from '@arcward/core';
+import { hasByLineage, lineageKeys, resolveByLineage } from '../generators/lineage.ts';
 
 /** Classic Island Three alternating land/window pair count (`6` strips = `3` land + `3` window). */
 export const DEFAULT_OVERVIEW_OPTION_B_BAND_PAIRS = 3;
@@ -278,7 +279,7 @@ export const GENERATOR_OVERVIEW_PROFILES: Readonly<
 
 /** Sorted list of all curated world generator ids with overview profiles (`26/26`). */
 export const OVERVIEW_PROFILE_GENERATORS: readonly WorldGeneratorId[] = Object.freeze(
-  Object.keys(GENERATOR_OVERVIEW_PROFILES).sort() as WorldGeneratorId[],
+  lineageKeys(GENERATOR_OVERVIEW_PROFILES).sort() as WorldGeneratorId[],
 );
 
 /**
@@ -346,7 +347,7 @@ export function isOverviewTexelInOptionBWindow(
 export function hasCuratedOverviewProfile(generatorId: string | null | undefined): boolean {
   if (typeof generatorId !== 'string') return false;
   const lower = generatorId.trim().toLowerCase();
-  return lower.length > 0 && Object.hasOwn(GENERATOR_OVERVIEW_PROFILES, lower);
+  return lower.length > 0 && hasByLineage(GENERATOR_OVERVIEW_PROFILES, lower);
 }
 
 /**
@@ -360,10 +361,8 @@ export function resolveOverviewProfile(
   const trimmed = generatorId.trim();
   if (trimmed.length === 0) return NEUTRAL_OVERVIEW_PROFILE;
   const lower = trimmed.toLowerCase();
-  if (Object.hasOwn(GENERATOR_OVERVIEW_PROFILES, lower)) {
-    const found = GENERATOR_OVERVIEW_PROFILES[lower as WorldGeneratorId];
-    if (found !== undefined) return found;
-  }
+  const found = resolveByLineage(GENERATOR_OVERVIEW_PROFILES, lower, 'generatorId');
+  if (found !== undefined) return found;
   return Object.freeze({
     ...NEUTRAL_OVERVIEW_PROFILE,
     generatorId: trimmed,

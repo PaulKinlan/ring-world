@@ -10,6 +10,10 @@ const HALF_PI: f32 = 1.5707963267948966;
 const MAX_PACKED_DEPTH_M: f32 = 65000.0;
 const INV_LN2: f32 = 1.4426950408889634;
 
+alias gt_f = f32;
+alias gt_v2 = vec2<f32>;
+alias gt_v3 = vec3<f32>;
+alias gt_v4 = vec4<f32>;
 alias bilat_v2 = vec2<f32>;
 
 struct GtaoUniforms {
@@ -45,15 +49,17 @@ fn ignNoise(p: vec2<f32>) -> f32 {
   return fract(m.z * fract(dot(p, m.xy)));
 }
 
-// Fast polynomial acos (Jimenez 2016 / Eberly minimax, < 6.7e-5 rad max error).
-fn fastAcos(x: f32) -> f32 {
-  let ax = min(abs(x), 1.0);
-  let res = (((-0.0187293 * ax + 0.0742610) * ax - 0.2121144) * ax + 1.5707288) * sqrt(max(0.0, 1.0 - ax));
-  return select(res, PI - res, x < 0.0);
+// Fast polynomial acos (Jimenez 2016 / Eberly minimax, < 6.7e-5 rad max error in f32).
+fn fastAcos(x: gt_f) -> gt_f {
+  let ax = min(abs(x), gt_f(1.0));
+  let res =
+    (((gt_f(-0.0187293) * ax + gt_f(0.0742610)) * ax - gt_f(0.2121144)) * ax + gt_f(1.5707288)) *
+    sqrt(max(gt_f(0.0), gt_f(1.0) - ax));
+  return select(res, gt_f(PI) - res, x < gt_f(0.0));
 }
 
-fn integrateHalfArcTrig(h: f32, n: f32, cosN: f32, sinN: f32) -> f32 {
-  return 0.25 * (-cos(2.0 * h - n) + cosN + 2.0 * h * sinN);
+fn integrateHalfArcTrig(h: gt_f, n: gt_f, cosN: gt_f, sinN: gt_f) -> gt_f {
+  return gt_f(0.25) * (-cos(gt_f(2.0) * h - n) + cosN + gt_f(2.0) * h * sinN);
 }
 
 fn packAoDepth(ao: f32, linZ: f32) -> u32 {
@@ -65,6 +71,11 @@ fn packAoDepth(ao: f32, linZ: f32) -> u32 {
 fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let l2 = dot(v, v);
   return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-10);
+}
+
+fn safeNormalize3H(v: gt_v3, fallback: gt_v3) -> gt_v3 {
+  let l2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(l2, gt_f(1e-4))), l2 > gt_f(1e-4));
 }
 
 fn evalGtaoTap(
@@ -84,9 +95,9 @@ fn evalGtaoTap(
   startM: f32,
   invFalloffSpan: f32,
   sinBias2: f32,
-  cosFloor: f32,
-  cosH: f32,
-) -> f32 {
+  cosFloor: gt_f,
+  cosH: gt_f,
+) -> gt_f {
   // Precomputed reversed-Z bounds cull sky (d == 0) and |z - linZ| >= radiusM before division.
   if (d <= dMin || d >= dMax) {
     return cosH;
@@ -109,9 +120,13 @@ fn evalGtaoTap(
     return cosH;
   }
   let invDist = inverseSqrt(dist2);
-  let hCos = dot(diff, V) * invDist;
+  let hCos = gt_f(dot(diff, V) * invDist);
   let distM = dist2 * invDist;
-  let invW = clamp(1.0 - max(0.0, distM - startM) * invFalloffSpan, 0.0, 1.0);
+  let invW = clamp(
+    gt_f(1.0) - max(gt_f(0.0), gt_f(distM - startM) * gt_f(invFalloffSpan)),
+    gt_f(0.0),
+    gt_f(1.0),
+  );
   let w = invW * invW;
   return max(cosH, mix(cosFloor, hCos, w));
 }
@@ -159,24 +174,26 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     (centerFullF.y * scaleY + biasY) * linZ,
     linZ,
   );
-  let V = safeNormalize3(-P, vec3<f32>(0.0, 0.0, -1.0));
+  let V32 = safeNormalize3(-P, vec3<f32>(0.0, 0.0, -1.0));
+  let V = gt_v3(V32);
   let nr = textureLoad(normalRoughTex, centerFull, 0);
-  let nWorld = octDecode(nr.rg);
-  let N = safeNormalize3(
-    vec3<f32>(
-      dot(nWorld, cfg.camRightAndInvFa.xyz),
-      dot(nWorld, cfg.camUpAndInvF.xyz),
-      dot(nWorld, cfg.camFwdAndF.xyz),
+  let nWorld = gt_v3(octDecode(nr.rg));
+  let N = safeNormalize3H(
+    gt_v3(
+      dot(nWorld, gt_v3(cfg.camRightAndInvFa.xyz)),
+      dot(nWorld, gt_v3(cfg.camUpAndInvF.xyz)),
+      dot(nWorld, gt_v3(cfg.camFwdAndF.xyz)),
     ),
-    vec3<f32>(0.0, 0.0, -1.0),
+    gt_v3(gt_f(0.0), gt_f(0.0), gt_f(-1.0)),
   );
+  let N32 = vec3<f32>(N);
 
   let radiusM = cfg.radiusParams.x;
   let radiusM2 = radiusM * radiusM;
   let dMin = REVERSED_Z_NEAR_M / (linZ + radiusM);
   let dMax = select(2.0, REVERSED_Z_NEAR_M / (linZ - radiusM), linZ > radiusM);
   let maxRadPx = cfg.radiusParams.z;
-  let biasRad = cfg.radiusParams.w;
+  let biasRad = gt_f(cfg.radiusParams.w);
   let sinBias = cfg.grading.y;
   let sinBias2 = sinBias * sinBias;
   let startM = cfg.grading.z;
@@ -192,21 +209,22 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let slices = max(1u, cfg.controls.x);
   let baseSteps = max(1u, cfg.controls.y);
-  // Keep full 4-step precision on near foreground (< 10 m) while tapering mid/far terrain samples.
+  // Keep full 4-step precision on near foreground (< 10 m), taper mid terrain (10..100 m),
+  // and use 1 opposing pair (temporally accumulated) in the 100..220 m fade-out tail.
   let steps = select(
     baseSteps,
-    select(2u, 3u, linZ < 20.0),
+    select(select(1u, 2u, linZ < 100.0), 3u, linZ < 20.0),
     baseSteps >= 4u && linZ >= 10.0,
   );
   let invSteps = 1.0 / f32(steps);
   let stepScale = screenRadFull * invSteps * invSteps;
-  let nLimit = HALF_PI - 1e-4;
+  let nLimit = gt_f(HALF_PI - 2e-3);
   let dPhi = select(PI / f32(slices), PI, slices == 1u);
   let phi0 = noisePhi * dPhi;
-  var omega = vec2<f32>(cos(phi0), sin(phi0));
-  var dRot = vec2<f32>(-1.0, 0.0);
+  var omega = gt_v2(gt_f(cos(phi0)), gt_f(sin(phi0)));
+  var dRot = gt_v2(gt_f(-1.0), gt_f(0.0));
   if (slices > 1u) {
-    dRot = vec2<f32>(cos(dPhi), sin(dPhi));
+    dRot = gt_v2(gt_f(cos(dPhi)), gt_f(sin(dPhi)));
   }
 
   var visSum: f32 = 0.0;
@@ -214,36 +232,35 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   for (var sIdx: u32 = 0u; sIdx < slices; sIdx = sIdx + 1u) {
     if (sIdx > 0u) {
-      omega = vec2<f32>(
+      omega = gt_v2(
         omega.x * dRot.x - omega.y * dRot.y,
         omega.x * dRot.y + omega.y * dRot.x,
       );
     }
     // Screen +v runs downward while view +y runs upward.
-    let dirStepFull = vec2<f32>(omega.x, -omega.y);
+    let dirStepFull = vec2<f32>(f32(omega.x), -f32(omega.y));
 
     let dirDotV = omega.x * V.x + omega.y * V.y;
-    let orthoLen2 = 1.0 - dirDotV * dirDotV;
-    if (orthoLen2 <= 1e-10) {
+    let orthoLen2 = gt_f(1.0) - dirDotV * dirDotV;
+    if (orthoLen2 <= gt_f(1e-4)) {
       continue;
     }
-    let orthoDir = (vec3<f32>(omega.x, omega.y, 0.0) - dirDotV * V) * inverseSqrt(max(orthoLen2, 1e-12));
+    let orthoDir = (gt_v3(omega.x, omega.y, gt_f(0.0)) - dirDotV * V) * inverseSqrt(max(orthoLen2, gt_f(1e-4)));
     // orthoDir and V are orthonormal, so cross(orthoDir, V) is already unit-length.
     let sliceAxis = cross(orthoDir, V);
     let projN = N - sliceAxis * dot(N, sliceAxis);
     let projNLen2 = dot(projN, projN);
-    if (projNLen2 <= 1e-8) {
+    if (projNLen2 <= gt_f(1e-4)) {
       continue;
     }
     let invProjN = inverseSqrt(projNLen2);
-    let cosGamma = clamp(dot(projN, V) * invProjN, -1.0, 1.0);
-    let sinSign = select(-1.0, 1.0, dot(projN, orthoDir) >= 0.0);
+    let cosGamma = clamp(dot(projN, V) * invProjN, gt_f(-1.0), gt_f(1.0));
+    let sinSign = select(gt_f(-1.0), gt_f(1.0), dot(projN, orthoDir) >= gt_f(0.0));
 
-    // Since n is clamped to [-HALF_PI + 1e-4, HALF_PI - 1e-4], cos(n) >= sin(1e-4) ~= 1e-4 even
-    // for back-facing double-sided foliage where cosGamma < 0; clamp cosN to match clamped n.
-    // cos(n - HALF_PI) == sin(n) and cos(n + HALF_PI) == -sin(n), saving 4 trig calls per slice.
-    let cosN = max(cosGamma, 1e-4);
-    let sinN = sinSign * sqrt(max(0.0, 1.0 - cosN * cosN));
+    // Since n is clamped to [-HALF_PI + 2e-3, HALF_PI - 2e-3], cos(n) >= 1e-3 even for
+    // back-facing double-sided foliage where cosGamma < 0; cos(n -/+ HALF_PI) == +/-sin(n).
+    let cosN = max(cosGamma, gt_f(1e-3));
+    let sinN = sinSign * sqrt(max(gt_f(0.0), gt_f(1.0) - cosN * cosN));
     let cosMinH1 = sinN;
     let cosMaxH2 = -sinN;
     var cosH1 = cosMinH1;
@@ -265,19 +282,19 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
       let dP1 = textureLoad(depthTex, cP1, 0);
       let dN1 = textureLoad(depthTex, cN1, 0);
       cosH2 = evalGtaoTap(
-        cP0, dP0, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        cP0, dP0, P, N32, V32, linZ, scaleX, biasX, scaleY, biasY,
         dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMaxH2, cosH2,
       );
       cosH1 = evalGtaoTap(
-        cN0, dN0, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        cN0, dN0, P, N32, V32, linZ, scaleX, biasX, scaleY, biasY,
         dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMinH1, cosH1,
       );
       cosH2 = evalGtaoTap(
-        cP1, dP1, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        cP1, dP1, P, N32, V32, linZ, scaleX, biasX, scaleY, biasY,
         dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMaxH2, cosH2,
       );
       cosH1 = evalGtaoTap(
-        cN1, dN1, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        cN1, dN1, P, N32, V32, linZ, scaleX, biasX, scaleY, biasY,
         dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMinH1, cosH1,
       );
     }
@@ -291,40 +308,53 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
       let dPos = textureLoad(depthTex, cPos, 0);
       let dNeg = textureLoad(depthTex, cNeg, 0);
       cosH2 = evalGtaoTap(
-        cPos, dPos, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        cPos, dPos, P, N32, V32, linZ, scaleX, biasX, scaleY, biasY,
         dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMaxH2, cosH2,
       );
       cosH1 = evalGtaoTap(
-        cNeg, dNeg, P, N, V, linZ, scaleX, biasX, scaleY, biasY,
+        cNeg, dNeg, P, N32, V32, linZ, scaleX, biasX, scaleY, biasY,
         dMin, dMax, radiusM2, startM, invFalloffSpan, sinBias2, cosMinH1, cosH1,
       );
     }
 
     // Fast path: when neither horizon rose above the tangent floor, slice visibility is identically 1.0
     // (defers fastAcos(cosGamma) and tangent arc integration to occluded pixels only).
-    var sliceVis: f32 = 1.0;
+    var sliceVis: gt_f = gt_f(1.0);
     if (cosH1 > cosMinH1 || cosH2 > cosMaxH2) {
       let n = clamp(sinSign * fastAcos(cosGamma), -nLimit, nLimit);
-      let minH1 = n - HALF_PI;
-      let maxH2 = n + HALF_PI;
-      let rawH1 = select(minH1, -fastAcos(clamp(cosH1, -1.0, 1.0)) - biasRad, cosH1 > cosMinH1);
-      let rawH2 = select(maxH2, fastAcos(clamp(cosH2, -1.0, 1.0)) + biasRad, cosH2 > cosMaxH2);
+      let minH1 = n - gt_f(HALF_PI);
+      let maxH2 = n + gt_f(HALF_PI);
+      let rawH1 = select(
+        minH1,
+        -fastAcos(clamp(cosH1, gt_f(-1.0), gt_f(1.0))) - biasRad,
+        cosH1 > cosMinH1,
+      );
+      let rawH2 = select(
+        maxH2,
+        fastAcos(clamp(cosH2, gt_f(-1.0), gt_f(1.0))) + biasRad,
+        cosH2 > cosMaxH2,
+      );
       // Apply subtle horizon angle bias only away from the tangent plane to eliminate flat-plane striping.
-      let h1 = min(0.0, max(minH1, rawH1));
-      let h2 = max(0.0, min(maxH2, rawH2));
+      let h1 = min(gt_f(0.0), max(minH1, rawH1));
+      let h2 = max(gt_f(0.0), min(maxH2, rawH2));
       let maxVis = cosN + n * sinN;
       sliceVis = clamp(
-        (integrateHalfArcTrig(h1, n, cosN, sinN) + integrateHalfArcTrig(h2, n, cosN, sinN)) / max(1e-4, maxVis),
-        0.0,
-        1.0,
+        (integrateHalfArcTrig(h1, n, cosN, sinN) + integrateHalfArcTrig(h2, n, cosN, sinN)) /
+          max(gt_f(1e-3), maxVis),
+        gt_f(0.0),
+        gt_f(1.0),
       );
     }
     let projNLen = projNLen2 * invProjN;
-    visSum = visSum + projNLen * sliceVis;
-    weightSum = weightSum + projNLen;
+    visSum = visSum + f32(projNLen * sliceVis);
+    weightSum = weightSum + f32(projNLen);
   }
 
-  let rawAo = select(1.0, clamp(visSum / max(weightSum, 1e-4), 0.0, 1.0), weightSum > 1e-4);
+  let rawAo = select(
+    1.0,
+    clamp(visSum / max(weightSum, 1e-4), 0.0, 1.0),
+    weightSum > 1e-4,
+  );
   let fadeEndSafe = max(fadeEnd, fadeStart + 1.0);
   let distFade = smoothstep(fadeStart, fadeEndSafe, linZ);
   let powAo = select(
@@ -368,9 +398,9 @@ fn csTemporalBilateral(
   let lx = i32(lid.x) + 1;
   let ly = i32(lid.y) + 1;
   let rowC = ly * 18 + lx;
-  let center = vec2<f32>(tileAoZ[rowC]);
-  let centerAo = center.x;
-  let centerZ = center.y;
+  let center = tileAoZ[rowC];
+  let centerAo = gt_f(center.x);
+  let centerZ = f32(center.y);
 
   if (centerZ >= MAX_PACKED_DEPTH_M * 0.99 || centerZ >= cfg.temporalParams.y) {
     textureStore(packedOut, coord, vec4<u32>(packAoDepth(1.0, centerZ), 0u, 0u, 0u));
@@ -381,30 +411,32 @@ fn csTemporalBilateral(
   let depthSigma = max(0.12, centerZ * 0.05);
   let depthK = -INV_LN2 / (depthSigma * depthSigma);
   let maxDiffZ = 2.2 * depthSigma;
-  let n0 = vec2<f32>(tileAoZ[rowC - 18]);
-  let n1 = vec2<f32>(tileAoZ[rowC - 1]);
-  let n2 = vec2<f32>(tileAoZ[rowC + 1]);
-  let n3 = vec2<f32>(tileAoZ[rowC + 18]);
-  let d0 = vec2<f32>(tileAoZ[rowC - 19]);
-  let d1 = vec2<f32>(tileAoZ[rowC - 17]);
-  let d2 = vec2<f32>(tileAoZ[rowC + 17]);
-  let d3 = vec2<f32>(tileAoZ[rowC + 19]);
-  let axAo = vec4<f32>(n0.x, n1.x, n2.x, n3.x);
-  let axDz = abs(vec4<f32>(n0.y, n1.y, n2.y, n3.y) - centerZ);
-  let diAo = vec4<f32>(d0.x, d1.x, d2.x, d3.x);
-  let diDz = abs(vec4<f32>(d0.y, d1.y, d2.y, d3.y) - centerZ);
-  let axW = exp2((axDz * axDz) * depthK) * 0.5;
-  let diW = exp2((diDz * diDz) * depthK) * 0.25;
-  let ones4 = vec4<f32>(1.0);
+  let n0 = tileAoZ[rowC - 18];
+  let n1 = tileAoZ[rowC - 1];
+  let n2 = tileAoZ[rowC + 1];
+  let n3 = tileAoZ[rowC + 18];
+  let d0 = tileAoZ[rowC - 19];
+  let d1 = tileAoZ[rowC - 17];
+  let d2 = tileAoZ[rowC + 17];
+  let d3 = tileAoZ[rowC + 19];
+  let axAo = gt_v4(gt_f(n0.x), gt_f(n1.x), gt_f(n2.x), gt_f(n3.x));
+  let axDz = abs(vec4<f32>(f32(n0.y), f32(n1.y), f32(n2.y), f32(n3.y)) - centerZ);
+  let diAo = gt_v4(gt_f(d0.x), gt_f(d1.x), gt_f(d2.x), gt_f(d3.x));
+  let diDz = abs(vec4<f32>(f32(d0.y), f32(d1.y), f32(d2.y), f32(d3.y)) - centerZ);
+  let axW = gt_v4(exp2((axDz * axDz) * depthK) * 0.5);
+  let diW = gt_v4(exp2((diDz * diDz) * depthK) * 0.25);
+  let ones4 = gt_v4(gt_f(1.0));
   let aoAccum = centerAo + dot(axAo, axW) + dot(diAo, diW);
-  let wAccum = 1.0 + dot(axW, ones4) + dot(diW, ones4);
-  let axC = select(vec4<f32>(centerAo), axAo, axDz < vec4<f32>(maxDiffZ));
-  let diC = select(vec4<f32>(centerAo), diAo, diDz < vec4<f32>(maxDiffZ));
-  let m1 = centerAo + dot(axC, ones4) + dot(diC, ones4);
-  let m2 = centerAo * centerAo + dot(axC, axC) + dot(diC, diC);
+  let wAccum = gt_f(1.0) + dot(axW, ones4) + dot(diW, ones4);
+  let axC = select(gt_v4(centerAo), axAo, axDz < vec4<f32>(maxDiffZ));
+  let diC = select(gt_v4(centerAo), diAo, diDz < vec4<f32>(maxDiffZ));
+  let m1 = f32(centerAo) + f32(dot(axC, ones4)) + f32(dot(diC, ones4));
+  let axC32 = vec4<f32>(axC);
+  let diC32 = vec4<f32>(diC);
+  let m2 = f32(centerAo) * f32(centerAo) + dot(axC32, axC32) + dot(diC32, diC32);
 
-  let spatialAo = aoAccum / max(1e-4, wAccum);
-  var finalAo = spatialAo;
+  let spatialAo = aoAccum / max(gt_f(1e-4), wAccum);
+  var finalAo: gt_f = spatialAo;
 
   // When the entire 3x3 neighborhood is open unoccluded surface (m1 >= 8.999 -> mean >= 0.99988, sigma ~ 0),
   // variance clamping pins history within [0.999, 1.0], bypassing motionTex & historyPrev bandwidth cleanly.
@@ -442,11 +474,11 @@ fn csTemporalBilateral(
         let mean = m1 * (1.0 / 9.0);
         let sigma = sqrt(max(0.0, m2 * (1.0 / 9.0) - mean * mean));
         let gamma = max(cfg.temporalParams.w, 0.0);
-        let prevClamped = clamp(prev.x, max(0.0, mean - gamma * sigma), min(1.0, mean + gamma * sigma));
-        finalAo = mix(prevClamped, spatialAo, cfg.temporalParams.z);
+        let prevClamped = gt_f(clamp(prev.x, max(0.0, mean - gamma * sigma), min(1.0, mean + gamma * sigma)));
+        finalAo = mix(prevClamped, spatialAo, gt_f(cfg.temporalParams.z));
       }
     }
   }
 
-  textureStore(packedOut, coord, vec4<u32>(packAoDepth(finalAo, centerZ), 0u, 0u, 0u));
+  textureStore(packedOut, coord, vec4<u32>(packAoDepth(f32(finalAo), centerZ), 0u, 0u, 0u));
 }
