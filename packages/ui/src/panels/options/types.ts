@@ -104,6 +104,12 @@ export interface OptionsAudioDirectorLike {
 const VALID_PRESETS: ReadonlySet<string> = new Set(['standard', 'left-hand', 'right-hand']);
 const AUDIO_EFFECTS_CATEGORIES = ['stings', 'fauna', 'craft', 'footsteps', 'echoStones'] as const;
 const AUDIO_AMBIENCE_CATEGORIES = ['ambience', 'soundscape', 'weather'] as const;
+const MAX_OPTIONS_STORAGE_BYTES = 16 * 1024;
+const VALID_FLAG_TOKEN = /^[a-z0-9-]+$/;
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
 
 export function clampLookSensitivity(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_OPTIONS_SETTINGS.lookSensitivity;
@@ -118,30 +124,45 @@ export function normalizeOptionsSettings(
   raw: unknown,
   fallback: OptionsSettings = DEFAULT_OPTIONS_SETTINGS,
 ): OptionsSettings {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
+  const base =
+    fallback && typeof fallback === 'object' && !Array.isArray(fallback)
+      ? fallback
+      : DEFAULT_OPTIONS_SETTINGS;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
   const r = raw as Record<string, unknown>;
+  const quality = ownProp(r, 'quality');
+  const uiScale = ownProp(r, 'uiScale');
+  const reducedMotion = ownProp(r, 'reducedMotion');
+  const highContrast = ownProp(r, 'highContrast');
+  const audioMuted = ownProp(r, 'audioMuted');
+  const masterVolume = ownProp(r, 'masterVolume');
+  const effectsVolume = ownProp(r, 'effectsVolume');
+  const monoAudio = ownProp(r, 'monoAudio');
+  const lookSensitivity = ownProp(r, 'lookSensitivity');
+  const invertY = ownProp(r, 'invertY');
+  const holdToToggleInput = ownProp(r, 'holdToToggleInput');
+  const oneHandedPreset = ownProp(r, 'oneHandedPreset');
   return {
-    quality: r.quality === 'low' || r.quality === 'high' ? r.quality : fallback.quality,
-    uiScale: typeof r.uiScale === 'number' ? clampA11yScale(r.uiScale) : fallback.uiScale,
-    reducedMotion: typeof r.reducedMotion === 'boolean' ? r.reducedMotion : fallback.reducedMotion,
-    highContrast: typeof r.highContrast === 'boolean' ? r.highContrast : fallback.highContrast,
-    audioMuted: typeof r.audioMuted === 'boolean' ? r.audioMuted : fallback.audioMuted,
-    masterVolume:
-      typeof r.masterVolume === 'number' ? clampGain(r.masterVolume) : fallback.masterVolume,
+    quality: quality === 'low' || quality === 'high' ? quality : base.quality,
+    uiScale: typeof uiScale === 'number' ? clampA11yScale(uiScale) : base.uiScale,
+    reducedMotion: typeof reducedMotion === 'boolean' ? reducedMotion : base.reducedMotion,
+    highContrast: typeof highContrast === 'boolean' ? highContrast : base.highContrast,
+    audioMuted: typeof audioMuted === 'boolean' ? audioMuted : base.audioMuted,
+    masterVolume: typeof masterVolume === 'number' ? clampGain(masterVolume) : base.masterVolume,
     effectsVolume:
-      typeof r.effectsVolume === 'number' ? clampGain(r.effectsVolume) : fallback.effectsVolume,
-    monoAudio: typeof r.monoAudio === 'boolean' ? r.monoAudio : fallback.monoAudio,
+      typeof effectsVolume === 'number' ? clampGain(effectsVolume) : base.effectsVolume,
+    monoAudio: typeof monoAudio === 'boolean' ? monoAudio : base.monoAudio,
     lookSensitivity:
-      typeof r.lookSensitivity === 'number'
-        ? clampLookSensitivity(r.lookSensitivity)
-        : fallback.lookSensitivity,
-    invertY: typeof r.invertY === 'boolean' ? r.invertY : fallback.invertY,
+      typeof lookSensitivity === 'number'
+        ? clampLookSensitivity(lookSensitivity)
+        : base.lookSensitivity,
+    invertY: typeof invertY === 'boolean' ? invertY : base.invertY,
     holdToToggleInput:
-      typeof r.holdToToggleInput === 'boolean' ? r.holdToToggleInput : fallback.holdToToggleInput,
+      typeof holdToToggleInput === 'boolean' ? holdToToggleInput : base.holdToToggleInput,
     oneHandedPreset:
-      typeof r.oneHandedPreset === 'string' && VALID_PRESETS.has(r.oneHandedPreset)
-        ? (r.oneHandedPreset as A11yOneHandedPreset)
-        : fallback.oneHandedPreset,
+      typeof oneHandedPreset === 'string' && VALID_PRESETS.has(oneHandedPreset)
+        ? (oneHandedPreset as A11yOneHandedPreset)
+        : base.oneHandedPreset,
   };
 }
 
@@ -152,7 +173,7 @@ export function loadOptionsSettings(
   const a11y = loadA11yPreferences(storage);
   const seeded: OptionsSettings = {
     ...DEFAULT_OPTIONS_SETTINGS,
-    quality: fallbackQuality,
+    quality: fallbackQuality === 'low' || fallbackQuality === 'high' ? fallbackQuality : 'high',
     uiScale: a11y.uiScale,
     reducedMotion: a11y.reducedMotion,
     highContrast: a11y.highContrast,
@@ -164,7 +185,7 @@ export function loadOptionsSettings(
   if (!storage) return seeded;
   try {
     const raw = storage.getItem(OPTIONS_STORAGE_KEY);
-    if (!raw) return seeded;
+    if (!raw || raw.length > MAX_OPTIONS_STORAGE_BYTES) return seeded;
     return normalizeOptionsSettings(JSON.parse(raw), seeded);
   } catch {
     return seeded;
@@ -206,34 +227,36 @@ export function applyOptionsAudioToDirector(
   bridge: OptionsAudioDirectorLike | null | undefined,
 ): boolean {
   if (!bridge || typeof bridge !== 'object') return false;
+  const master = clampGain(settings.masterVolume);
+  const effects = clampGain(settings.effectsVolume);
   let applied = false;
   try {
     const dir = bridge.director;
     if (dir && typeof dir === 'object') {
       if (typeof dir.setMasterVolume === 'function') {
-        dir.setMasterVolume(settings.masterVolume);
+        dir.setMasterVolume(master);
         applied = true;
       }
       if (typeof dir.setCategoryGain === 'function') {
         for (const cat of AUDIO_AMBIENCE_CATEGORIES) {
-          dir.setCategoryGain(cat, settings.masterVolume);
+          dir.setCategoryGain(cat, master);
         }
         for (const cat of AUDIO_EFFECTS_CATEGORIES) {
-          dir.setCategoryGain(cat, settings.effectsVolume);
+          dir.setCategoryGain(cat, effects);
         }
-        dir.setCategoryGain('ui', settings.masterVolume);
+        dir.setCategoryGain('ui', master);
         applied = true;
       }
       if (typeof dir.setMono === 'function') {
-        dir.setMono(settings.monoAudio);
+        dir.setMono(Boolean(settings.monoAudio));
         applied = true;
       }
     }
     if (typeof bridge.setMuted === 'function') {
-      bridge.setMuted(settings.audioMuted);
+      bridge.setMuted(Boolean(settings.audioMuted));
       applied = true;
     } else if (typeof dir?.setMuted === 'function') {
-      dir.setMuted(settings.audioMuted);
+      dir.setMuted(Boolean(settings.audioMuted));
       applied = true;
     }
   } catch {
@@ -257,7 +280,10 @@ export function applyOptionsToRuntime(opts: {
   applyA11yPreferencesToHost(uiRoot, nextA11y);
 
   if (uiRoot) {
-    uiRoot.setAttribute('data-aw-look-sensitivity', settings.lookSensitivity.toFixed(2));
+    uiRoot.setAttribute(
+      'data-aw-look-sensitivity',
+      clampLookSensitivity(settings.lookSensitivity).toFixed(2),
+    );
     if (settings.invertY) {
       uiRoot.setAttribute('data-aw-invert-y', 'true');
     } else {
@@ -285,21 +311,40 @@ export function applyOptionsToRuntime(opts: {
   }
 }
 
-/** Builds a clean flag-enabled path preserving the current `/r/<ring>` path and existing query params. */
+/** Builds a clean flag-enabled path preserving the current `/r/<ring>` or `/w/<ring>` path and existing query params. */
 export function buildOptionsFlagPath(
   currentPathname: string,
   currentSearch: string,
   flag: string,
 ): string {
-  const safePath = currentPathname.startsWith('/') ? currentPathname : '/';
-  const params = new URLSearchParams(
-    currentSearch.startsWith('?') ? currentSearch.slice(1) : currentSearch,
-  );
-  const existing = (params.get('flags') ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0 && s !== `no-${flag}` && s !== `-${flag}`);
-  if (!existing.includes(flag)) existing.push(flag);
+  const safePath =
+    typeof currentPathname === 'string' &&
+    currentPathname.startsWith('/') &&
+    !currentPathname.startsWith('//')
+      ? currentPathname
+      : '/';
+  const rawSearch = typeof currentSearch === 'string' ? currentSearch : '';
+  const params = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch);
+  const cleanFlag = typeof flag === 'string' ? flag.trim().toLowerCase() : '';
+  if (!cleanFlag || !VALID_FLAG_TOKEN.test(cleanFlag)) {
+    const qs = params.toString();
+    return qs.length > 0 ? `${safePath}?${qs}` : safePath;
+  }
+  const existing: string[] = [];
+  for (const rawParam of params.getAll('flags')) {
+    for (const part of rawParam.split(',')) {
+      const token = part.trim();
+      if (
+        token.length === 0 ||
+        token.toLowerCase() === `no-${cleanFlag}` ||
+        token.toLowerCase() === `-${cleanFlag}`
+      ) {
+        continue;
+      }
+      if (!existing.includes(token)) existing.push(token);
+    }
+  }
+  if (!existing.some((t) => t.toLowerCase() === cleanFlag)) existing.push(cleanFlag);
   params.set('flags', existing.join(','));
   const qs = params.toString();
   return qs.length > 0 ? `${safePath}?${qs}` : safePath;
