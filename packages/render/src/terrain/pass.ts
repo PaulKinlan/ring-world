@@ -12,6 +12,7 @@
 import type { ProvinceStyleData } from '@arcward/content';
 import {
   type CraftTelemetry,
+  deltaPosS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
@@ -117,6 +118,16 @@ const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
 const WATER_LEVEL_M = 0;
 const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
+/** Maximum active digging cutout footprints uploaded to `TerrainPass` (`digCutouts.rects`). */
+export const MAX_TERRAIN_DIG_CUTOUTS = 256;
+/** Uniform header (meta: vec4<u32> + union bounds: vec4<f32>) + 256 * vec4<f32> rects = 4,128 B. */
+const DIG_CUTOUT_HEADER_FLOATS = 8;
+const DIG_CUTOUT_BUFFER_FLOATS = DIG_CUTOUT_HEADER_FLOATS + MAX_TERRAIN_DIG_CUTOUTS * 4;
+const DIG_CUTOUT_BUFFER_BYTES = DIG_CUTOUT_BUFFER_FLOATS * 4;
+/** Inward inset (m) on non-adjacent outer cutout rims so DiggingPass meets TerrainPass without hairline cracks. */
+const DIG_CUTOUT_OUTER_INSET_M = 0.05;
+/** Tolerance (m) for recognizing two edited chunks that share an interior seam (0 inset across shared seams). */
+const DIG_CUTOUT_SEAM_EPS_M = 0.05;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632). */
 const COARSE_MESH_MIN_LEVEL_LOW = 3;
 const COARSE_MESH_MIN_LEVEL_HIGH = 6;
@@ -581,6 +592,7 @@ struct PrepassVOut {
   @location(5) waterState: vec3<f32>,
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
   @location(7) prevClip: vec4<f32>,
+  @location(8) digSU: vec2<f32>,
 };
 
 @vertex
@@ -596,6 +608,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   out.waterState = vec3<f32>(base.waterState.xy, base.waterState.w);
   out.layerInfo = base.layerInfo;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
+  out.digSU = base.digSU;
   return out;
 }
 
@@ -609,6 +622,7 @@ struct PrepassFarVOut {
   @location(0) prevClip: vec4<f32>,
   // xy: cylCosSin, z: unwrapped Option B cylinder sBandCoord
   @location(1) cylCosSin: vec3<f32>,
+  @location(2) digSU: vec2<f32>,
 };
 
 @vertex
@@ -618,6 +632,7 @@ fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOu
   out.pos = base.pos;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   out.cylCosSin = vec3<f32>(base.cylAndMorph.xy, base.waterState.w);
+  out.digSU = base.digSU;
   return out;
 }
 
@@ -644,6 +659,9 @@ fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;
     }
+  }
+  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
+    discard;
   }
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
@@ -675,6 +693,9 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;
     }
+  }
+  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
+    discard;
   }
 
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
@@ -830,6 +851,7 @@ function buildM1SpecConstants(key: number): Record<string, number> {
     TER_HAS_DETAIL: (key & 2) !== 0 ? 1 : 0,
     TER_HAS_SUPPRESS: (key & 4) !== 0 ? 1 : 0,
     TER_HAS_WINDOW_CUTOUT: (key & 8) !== 0 ? 1 : 0,
+    TER_HAS_DIG_CUTOUT: (key & 64) !== 0 ? 1 : 0,
   };
 }
 
@@ -847,6 +869,7 @@ function buildSurfSpecConstants(key: number): Record<string, number> {
     TER_HAS_FINE: (key & 256) !== 0 ? 1 : 0,
     TER_MAX_2_LAYERS: (key & 512) !== 0 ? 1 : 0,
     TER_HAS_WINDOW_CUTOUT: (key & 1024) !== 0 ? 1 : 0,
+    TER_HAS_DIG_CUTOUT: (key & 8192) !== 0 ? 1 : 0,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,
   };
@@ -862,6 +885,7 @@ function buildSurfFarSpecConstants(key: number): Record<string, number> {
     TER_HAS_SNOW: (key & 8) !== 0 ? 1 : 0,
     TER_HAS_GEOLOGY: (key & 16) !== 0 ? 1 : 0,
     TER_HAS_WINDOW_CUTOUT: (key & 32) !== 0 ? 1 : 0,
+    TER_HAS_DIG_CUTOUT: (key & 256) !== 0 ? 1 : 0,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,
   };
@@ -869,15 +893,18 @@ function buildSurfFarSpecConstants(key: number): Record<string, number> {
 
 function buildPrepassSpecConstants(key: number): Record<string, number> {
   const cutout = (key & 2) !== 0 ? 1 : 0;
+  const digCutout = (key & 128) !== 0 ? 1 : 0;
   if ((key & 1) === 0) {
     return {
       TER_SURFACES_ACTIVE: 0,
       TER_HAS_WINDOW_CUTOUT: cutout,
+      TER_HAS_DIG_CUTOUT: digCutout,
     };
   }
   return {
     TER_SURFACES_ACTIVE: 1,
     TER_HAS_WINDOW_CUTOUT: cutout,
+    TER_HAS_DIG_CUTOUT: digCutout,
     TER_HAS_SNOW: (key & 4) !== 0 ? 1 : 0,
     TER_HAS_WET: (key & 8) !== 0 ? 1 : 0,
     TER_MAX_2_LAYERS: (key & 16) !== 0 ? 1 : 0,
@@ -887,6 +914,7 @@ function buildPrepassSpecConstants(key: number): Record<string, number> {
 function buildPrepassFarSpecConstants(key: number): Record<string, number> {
   return {
     TER_HAS_WINDOW_CUTOUT: (key & 1) !== 0 ? 1 : 0,
+    TER_HAS_DIG_CUTOUT: (key & 8) !== 0 ? 1 : 0,
   };
 }
 
@@ -1039,6 +1067,39 @@ function sanitizeSuppressFlatWaterM(distanceM: number | undefined): number {
 function detailLevelFor(quality: Quality, enabled: boolean): number {
   if (!enabled) return 0;
   return quality === 'high' ? 1 : 0.5;
+}
+
+/**
+ * Horizontal terrain footprint carved by an active `DiggingPass` volume chunk.
+ * `TerrainPass` discards fragments inside active footprints so carved craters and shafts
+ * rendered by `DiggingPass` (`order = 205`) are never occluded by the untouched heightfield lid.
+ */
+export interface TerrainDigCutoutRect {
+  readonly key: string;
+  /** Chunk origin in ring coordinates `{ ts0, s, u, h }`. */
+  readonly origin: RingPos;
+  /** Horizontal footprint span in metres (e.g. `16`). */
+  readonly spanM: number;
+}
+
+interface InternalDigCutout {
+  readonly key: string;
+  readonly ts0: number;
+  readonly s: number;
+  readonly u: number;
+  readonly h: number;
+  readonly spanM: number;
+}
+
+interface ActiveDigCutoutWork {
+  ds: number;
+  du: number;
+  spanM: number;
+  baseS0: number;
+  baseS1: number;
+  baseU0: number;
+  baseU1: number;
+  distSq: number;
 }
 
 export interface TerrainPassOptions {
@@ -1232,6 +1293,16 @@ export class TerrainPass implements RenderPass {
   #coarseIndexCount = 0;
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
+  #digCutoutBuffer: GPUBuffer | null = null;
+  readonly #digCutoutBufData = new ArrayBuffer(DIG_CUTOUT_BUFFER_BYTES);
+  readonly #digCutoutF32 = new Float32Array(this.#digCutoutBufData);
+  readonly #digCutoutU32 = new Uint32Array(this.#digCutoutBufData);
+  readonly #lastDigCutoutU32 = new Uint32Array(DIG_CUTOUT_BUFFER_FLOATS);
+  readonly #digCutouts: InternalDigCutout[] = [];
+  readonly #digCutoutWork: ActiveDigCutoutWork[] = [];
+  #digCutoutActiveCount = 0;
+  #digCutoutUploadedCount = 0;
+  #hasUploadedDigCutout = false;
   #sampler: GPUSampler | null = null;
   #cache: GpuTileCache | null = null;
   #tileSource: TerrainTileSource | null = null;
@@ -1366,6 +1437,51 @@ export class TerrainPass implements RenderPass {
 
   get suppressFlatWaterBeforeM(): number {
     return this.#suppressFlatWaterBeforeM;
+  }
+
+  /** Number of sanitized active digging cutout footprints registered on this pass. */
+  get digCutoutCount(): number {
+    return this.#digCutouts.length;
+  }
+
+  /**
+   * Registers active horizontal `DiggingPass` chunk footprints that `TerrainPass` discards
+   * across prepass and lit shading passes so carved craters are never occluded by the untouched
+   * terrain heightfield. Passing `[]` restores `TER_HAS_DIG_CUTOUT = 0` (zero discard overhead).
+   */
+  setDigCutouts(rects: readonly TerrainDigCutoutRect[]): void {
+    this.#digCutouts.length = 0;
+    if (!Array.isArray(rects) || rects.length === 0) {
+      return;
+    }
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (!r || typeof r !== 'object') continue;
+      const key = typeof r.key === 'string' ? r.key : '';
+      const origin = r.origin;
+      const spanM = r.spanM;
+      if (
+        !key ||
+        !origin ||
+        typeof origin !== 'object' ||
+        !Number.isFinite(origin.ts0) ||
+        !Number.isFinite(origin.s) ||
+        !Number.isFinite(origin.u) ||
+        !Number.isFinite(origin.h) ||
+        !Number.isFinite(spanM) ||
+        !(spanM > 0)
+      ) {
+        continue;
+      }
+      this.#digCutouts.push({
+        key,
+        ts0: origin.ts0,
+        s: origin.s,
+        u: origin.u,
+        h: origin.h,
+        spanM,
+      });
+    }
   }
 
   /**
@@ -1588,6 +1704,23 @@ export class TerrainPass implements RenderPass {
         size: TERRAIN_PARAMS_BYTES,
         usage: bufUniformCopyDst,
       });
+      this.#digCutoutBuffer = device.createBuffer({
+        label: 'terrain dig cutouts',
+        size: DIG_CUTOUT_BUFFER_BYTES,
+        usage: bufUniformCopyDst,
+      });
+      this.#digCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
+      this.#lastDigCutoutU32.fill(0);
+      this.#digCutoutActiveCount = 0;
+      this.#digCutoutUploadedCount = 0;
+      this.#hasUploadedDigCutout = true;
+      device.queue.writeBuffer(
+        this.#digCutoutBuffer,
+        0,
+        this.#digCutoutBufData,
+        0,
+        DIG_CUTOUT_HEADER_FLOATS * 4,
+      );
       this.#hasUploadedParams = false;
       this.#lastParamsUploadedBytes = 0;
       this.#uploadParams(ring);
@@ -1629,6 +1762,11 @@ export class TerrainPass implements RenderPass {
             binding: 6,
             visibility: stageFragment,
             sampler: { type: 'filtering' },
+          },
+          {
+            binding: 7,
+            visibility: stageFragment,
+            buffer: { type: 'uniform' },
           },
         ],
       });
@@ -1850,6 +1988,8 @@ export class TerrainPass implements RenderPass {
       this.#streamer.reset();
       this.#resetVelocity();
       this.#cache?.clear();
+      this.#digCutouts.length = 0;
+      this.#digCutoutActiveCount = 0;
     }
     this.#uploadParams(ring);
   }
@@ -1883,6 +2023,7 @@ export class TerrainPass implements RenderPass {
     this.#preparedFrameSeq = seq !== undefined ? seq : -2;
     if (hasDraws) {
       const hasCutout = (this.#paramsData[10] ?? 0) > 0;
+      const hasDigCutout = this.#digCutoutActiveCount > 0;
       const preFlags =
         (this.#bucketMetaFlags[BUCKET_PRE_NEAR_FLAT] ?? 0) |
         (this.#bucketMetaFlags[BUCKET_PRE_NEAR_STEEP] ?? 0);
@@ -1890,7 +2031,11 @@ export class TerrainPass implements RenderPass {
       const preVertSup = this.#suppressFlatWaterBeforeM > 0 && preWater;
       let prepassKey: number;
       if (!this.#surfacesEnabled) {
-        prepassKey = (hasCutout ? 2 : 0) | (preWater ? 32 : 0) | (preVertSup ? 64 : 0);
+        prepassKey =
+          (hasCutout ? 2 : 0) |
+          (preWater ? 32 : 0) |
+          (preVertSup ? 64 : 0) |
+          (hasDigCutout ? 128 : 0);
       } else {
         const hasSnow = (preFlags & TILE_BAND_FLAG_SNOW) !== 0;
         const hasWet = (preFlags & TILE_LAYER_FLAG_WET) !== 0;
@@ -1902,7 +2047,8 @@ export class TerrainPass implements RenderPass {
           (hasWet ? 8 : 0) |
           (max2 ? 16 : 0) |
           (preWater ? 32 : 0) |
-          (preVertSup ? 64 : 0);
+          (preVertSup ? 64 : 0) |
+          (hasDigCutout ? 128 : 0);
       }
       const activePrepass = this.#resolveSpecializedPipeline(
         this.#specPrepass,
@@ -1932,7 +2078,11 @@ export class TerrainPass implements RenderPass {
       }
       const preFarWater = (preFarFlags & TILE_LAYER_FLAG_WATER) !== 0;
       const preFarVertSup = this.#suppressFlatWaterBeforeM > 0 && preFarWater;
-      const prepassFarKey = (hasCutout ? 1 : 0) | (preFarWater ? 2 : 0) | (preFarVertSup ? 4 : 0);
+      const prepassFarKey =
+        (hasCutout ? 1 : 0) |
+        (preFarWater ? 2 : 0) |
+        (preFarVertSup ? 4 : 0) |
+        (hasDigCutout ? 8 : 0);
       const activePrepassFar = hasFarPre
         ? this.#resolveSpecializedPipeline(
             this.#specPrepassFar,
@@ -2000,6 +2150,7 @@ export class TerrainPass implements RenderPass {
     const hasDetail = this.#detailEnabled;
     const hasSuppress = this.#suppressFlatWaterBeforeM > 0;
     const hasCutout = (this.#paramsData[10] ?? 0) > 0;
+    const hasDigCutout = this.#digCutoutActiveCount > 0;
     const prov = this.#surfaces?.province;
     const hasStrata = prov ? prov.strataStepM > 0 && prov.strataStrength > 0 : true;
     const hasCanopy = prov ? (prov.canopyStrength ?? 0) > 0.001 : true;
@@ -2025,8 +2176,10 @@ export class TerrainPass implements RenderPass {
       const canopyBit = hasCanopy ? 8 : 0;
       const max2Bit = max2 ? 512 : 0;
       const cutoutSurfBit = hasCutout ? 1024 : 0;
+      const digCutoutSurfBit = hasDigCutout ? 8192 : 0;
       const farStrataBit = hasStrata ? 2 : 0;
       const farCutoutBit = hasCutout ? 32 : 0;
+      const farDigCutoutBit = hasDigCutout ? 256 : 0;
 
       const nearAny =
         (fineCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) +
@@ -2057,6 +2210,7 @@ export class TerrainPass implements RenderPass {
         256 | // TER_HAS_FINE
         max2Bit |
         cutoutSurfBit |
+        digCutoutSurfBit |
         equalSurfBit;
       const flatNearWaterBit = (flatNearFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
       const steepNearWaterBit = (steepNearFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
@@ -2130,6 +2284,7 @@ export class TerrainPass implements RenderPass {
           (midWet ? 32 : 0) |
           max2Bit |
           cutoutSurfBit |
+          digCutoutSurfBit |
           equalSurfBit;
         const midFlatWaterBit = (midFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
         const midSteepWaterBit = (midSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
@@ -2185,6 +2340,7 @@ export class TerrainPass implements RenderPass {
           (farCanopy ? 4 : 0) |
           (farSnow ? 8 : 0) |
           farCutoutBit |
+          farDigCutoutBit |
           equalFarBit;
         const farFlatWaterBit = (farFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
         const farSteepWaterBit = (farSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
@@ -2237,7 +2393,8 @@ export class TerrainPass implements RenderPass {
         (hasSuppress ? 4 : 0) |
         (hasCutout ? 8 : 0) |
         (useEqual ? 16 : 0) |
-        (m1Water ? 32 : 0);
+        (m1Water ? 32 : 0) |
+        (hasDigCutout ? 64 : 0);
       activePipeline = this.#resolveSpecializedPipeline(
         this.#specM1,
         this.#specM1Pending,
@@ -2489,6 +2646,8 @@ export class TerrainPass implements RenderPass {
     cam.s = v.s;
     cam.u = v.u;
     cam.h = v.h;
+
+    this.#uploadDigCutouts(device, cam, C);
 
     // Estimate ground elevation directly under the camera from the finest resident tile
     // so standing 2 m above a high mountain still selects level 0 underfoot.
@@ -2785,6 +2944,14 @@ export class TerrainPass implements RenderPass {
     this.#instanceBuffer = null;
     this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
+    this.#digCutoutBuffer?.destroy();
+    this.#digCutoutBuffer = null;
+    this.#digCutouts.length = 0;
+    this.#digCutoutWork.length = 0;
+    this.#digCutoutActiveCount = 0;
+    this.#digCutoutUploadedCount = 0;
+    this.#hasUploadedDigCutout = false;
+    this.#lastDigCutoutU32.fill(0);
     this.#sampler = null;
     this.#ring = null;
     this.#color.view = undefined as unknown as GPUTextureView;
@@ -2994,6 +3161,182 @@ export class TerrainPass implements RenderPass {
     }
   }
 
+  #uploadDigCutouts(device: GPUDevice, cam: RingPos, circ: number): void {
+    const buf = this.#digCutoutBuffer;
+    const rawList = this.#digCutouts;
+    if (rawList.length === 0) {
+      this.#digCutoutActiveCount = 0;
+      if (buf && (this.#digCutoutUploadedCount > 0 || !this.#hasUploadedDigCutout)) {
+        this.#digCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
+        this.#lastDigCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
+        this.#digCutoutUploadedCount = 0;
+        this.#hasUploadedDigCutout = true;
+        device.queue.writeBuffer(buf, 0, this.#digCutoutBufData, 0, DIG_CUTOUT_HEADER_FLOATS * 4);
+      }
+      return;
+    }
+
+    const work = this.#digCutoutWork;
+    let workCount = 0;
+    for (let i = 0; i < rawList.length; i++) {
+      const r = rawList[i] as InternalDigCutout;
+      let ds = deltaPosS(cam, r, circ);
+      if (!Number.isFinite(ds)) {
+        ds = deltaAlong(cam.ts0, cam.s, r.ts0, r.s, circ);
+      }
+      const du = r.u - cam.u;
+      if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
+
+      const spanM = r.spanM;
+      const halfShift = Math.min(0.5, spanM * 0.25);
+      const baseS0 = ds - halfShift;
+      const baseS1 = baseS0 + spanM;
+      const baseU0 = du - halfShift;
+      const baseU1 = baseU0 + spanM;
+
+      // Deduplicate vertically stacked chunks sharing the same horizontal (s, u, spanM) footprint.
+      let dup = false;
+      for (let j = 0; j < workCount; j++) {
+        const w = work[j] as ActiveDigCutoutWork;
+        if (
+          Math.abs(w.baseS0 - baseS0) < 1e-3 &&
+          Math.abs(w.baseU0 - baseU0) < 1e-3 &&
+          Math.abs(w.spanM - spanM) < 1e-3
+        ) {
+          dup = true;
+          break;
+        }
+      }
+      if (dup) continue;
+
+      const cs = 0.5 * (baseS0 + baseS1);
+      const cu = 0.5 * (baseU0 + baseU1);
+      const distSq = cs * cs + cu * cu;
+      let entry = work[workCount];
+      if (!entry) {
+        entry = { ds, du, spanM, baseS0, baseS1, baseU0, baseU1, distSq };
+        work[workCount] = entry;
+      } else {
+        entry.ds = ds;
+        entry.du = du;
+        entry.spanM = spanM;
+        entry.baseS0 = baseS0;
+        entry.baseS1 = baseS1;
+        entry.baseU0 = baseU0;
+        entry.baseU1 = baseU1;
+        entry.distSq = distSq;
+      }
+      workCount++;
+    }
+
+    if (workCount > MAX_TERRAIN_DIG_CUTOUTS) {
+      // Partial selection keeps the nearest MAX_TERRAIN_DIG_CUTOUTS footprints in O(N * K).
+      for (let i = 0; i < MAX_TERRAIN_DIG_CUTOUTS; i++) {
+        let bestIdx = i;
+        let bestDist = (work[i] as ActiveDigCutoutWork).distSq;
+        for (let j = i + 1; j < workCount; j++) {
+          const d = (work[j] as ActiveDigCutoutWork).distSq;
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = j;
+          }
+        }
+        if (bestIdx !== i) {
+          const tmp = work[i] as ActiveDigCutoutWork;
+          work[i] = work[bestIdx] as ActiveDigCutoutWork;
+          work[bestIdx] = tmp;
+        }
+      }
+      workCount = MAX_TERRAIN_DIG_CUTOUTS;
+    }
+
+    if (workCount === 0) {
+      this.#digCutoutActiveCount = 0;
+      if (buf && (this.#digCutoutUploadedCount > 0 || !this.#hasUploadedDigCutout)) {
+        this.#digCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
+        this.#lastDigCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
+        this.#digCutoutUploadedCount = 0;
+        this.#hasUploadedDigCutout = true;
+        device.queue.writeBuffer(buf, 0, this.#digCutoutBufData, 0, DIG_CUTOUT_HEADER_FLOATS * 4);
+      }
+      return;
+    }
+
+    const f32 = this.#digCutoutF32;
+    const u32 = this.#digCutoutU32;
+    let allSMin = Number.POSITIVE_INFINITY;
+    let allUMin = Number.POSITIVE_INFINITY;
+    let allSMax = Number.NEGATIVE_INFINITY;
+    let allUMax = Number.NEGATIVE_INFINITY;
+
+    for (let i = 0; i < workCount; i++) {
+      const wi = work[i] as ActiveDigCutoutWork;
+      let adjNegS = false;
+      let adjPosS = false;
+      let adjNegU = false;
+      let adjPosU = false;
+      for (let j = 0; j < workCount; j++) {
+        if (j === i) continue;
+        const wj = work[j] as ActiveDigCutoutWork;
+        const uOverlap = Math.min(wi.baseU1, wj.baseU1) - Math.max(wi.baseU0, wj.baseU0) > 0.5;
+        if (uOverlap) {
+          if (Math.abs(wj.baseS1 - wi.baseS0) <= DIG_CUTOUT_SEAM_EPS_M) adjNegS = true;
+          if (Math.abs(wj.baseS0 - wi.baseS1) <= DIG_CUTOUT_SEAM_EPS_M) adjPosS = true;
+        }
+        const sOverlap = Math.min(wi.baseS1, wj.baseS1) - Math.max(wi.baseS0, wj.baseS0) > 0.5;
+        if (sOverlap) {
+          if (Math.abs(wj.baseU1 - wi.baseU0) <= DIG_CUTOUT_SEAM_EPS_M) adjNegU = true;
+          if (Math.abs(wj.baseU0 - wi.baseU1) <= DIG_CUTOUT_SEAM_EPS_M) adjPosU = true;
+        }
+      }
+      const inset = Math.min(DIG_CUTOUT_OUTER_INSET_M, wi.spanM * 0.125);
+      const sMin = wi.baseS0 + (adjNegS ? 0 : inset);
+      const sMax = wi.baseS1 - (adjPosS ? 0 : inset);
+      const uMin = wi.baseU0 + (adjNegU ? 0 : inset);
+      const uMax = wi.baseU1 - (adjPosU ? 0 : inset);
+
+      const o = DIG_CUTOUT_HEADER_FLOATS + i * 4;
+      f32[o] = sMin;
+      f32[o + 1] = uMin;
+      f32[o + 2] = sMax;
+      f32[o + 3] = uMax;
+
+      if (sMin < allSMin) allSMin = sMin;
+      if (uMin < allUMin) allUMin = uMin;
+      if (sMax > allSMax) allSMax = sMax;
+      if (uMax > allUMax) allUMax = uMax;
+    }
+
+    u32[0] = workCount >>> 0;
+    u32[1] = 0;
+    u32[2] = 0;
+    u32[3] = 0;
+    f32[4] = allSMin;
+    f32[5] = allUMin;
+    f32[6] = allSMax;
+    f32[7] = allUMax;
+    this.#digCutoutActiveCount = workCount;
+
+    if (!buf) return;
+    const wordCount = DIG_CUTOUT_HEADER_FLOATS + workCount * 4;
+    const prev = this.#lastDigCutoutU32;
+    let changed = !this.#hasUploadedDigCutout || this.#digCutoutUploadedCount !== workCount;
+    if (!changed) {
+      for (let i = 0; i < wordCount; i++) {
+        if (u32[i] !== prev[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      prev.set(u32.subarray(0, wordCount));
+      this.#digCutoutUploadedCount = workCount;
+      this.#hasUploadedDigCutout = true;
+      device.queue.writeBuffer(buf, 0, this.#digCutoutBufData, 0, wordCount * 4);
+    }
+  }
+
   /**
    * Derives conservative per-tile height bounds from resident tile / ancestor metadata.
    * Clamps rendered heights up to WATER_LEVEL_M so flattened open-water tiles are never
@@ -3039,7 +3382,13 @@ export class TerrainPass implements RenderPass {
     ) {
       return;
     }
-    if (!this.#bindGroupLayout || !this.#paramsBuffer || !this.#instanceBuffer || !this.#sampler) {
+    if (
+      !this.#bindGroupLayout ||
+      !this.#paramsBuffer ||
+      !this.#digCutoutBuffer ||
+      !this.#instanceBuffer ||
+      !this.#sampler
+    ) {
       return;
     }
     this.#bindGroup = device.createBindGroup({
@@ -3053,6 +3402,7 @@ export class TerrainPass implements RenderPass {
         { binding: 4, resource: cache.slopeView },
         { binding: 5, resource: cache.materialView },
         { binding: 6, resource: this.#sampler },
+        { binding: 7, resource: { buffer: this.#digCutoutBuffer } },
       ],
     });
     this.#boundUniforms = frameUniforms;

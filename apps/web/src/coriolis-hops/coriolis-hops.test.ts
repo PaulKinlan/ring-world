@@ -159,10 +159,10 @@ function makeFakeDocAndWin() {
 }
 
 describe('?flags=coriolis-hops lazy flag, seam math, physics bridge & hotkey guards (#173)', () => {
-  it('stays opt-in (0 bare-/ cost), returns undefined without spec, and cancels cleanly if stopped mid-load', async () => {
+  it('is core default-on (Wave 7, lazy, 0 eager bytes), returns undefined without spec, and cancels cleanly if stopped mid-load', async () => {
     expect(CORIOLIS_HOPS_FLAG).toBe('coriolis-hops');
     expect(coriolisHopsFlag.name).toBe('coriolis-hops');
-    expect(coriolisHopsFlag.defaultEnabled).toBeUndefined();
+    expect(coriolisHopsFlag.defaultEnabled).toBe(true);
     expect(coriolisHopsFlag.configure).toBeUndefined();
 
     expect(coriolisHopsFlag.apply?.({ spec: undefined } as never)).toBeUndefined();
