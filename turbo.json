@@ -1,9 +1,10 @@
 {
   "$schema": "https://turborepo.com/schema.json",
-  "globalDependencies": ["assets/surfaces/**"],
+  "globalDependencies": ["assets/surfaces/**", "assets/models/**"],
   "globalPassThroughEnv": [
     "ARCWARD_BROWSER_SLOTS",
     "ARCWARD_BROWSER_SLOT_DIR",
+    "ARCWARD_BROWSER_WS_ENDPOINT",
     "ARCWARD_CHROMIUM",
     "CI",
     "PLAYWRIGHT_BROWSERS_PATH"
@@ -32,6 +33,32 @@
       "outputs": [],
       "dependsOn": ["transit"],
       "env": ["ARCWARD_NODE_ONLY"]
+    },
+    "test:node": {
+      "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
+      "outputs": [],
+      "dependsOn": ["transit"]
+    },
+    "test:browser": {
+      "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
+      "outputs": [],
+      "dependsOn": ["transit"]
+    },
+    "build": {
+      "inputs": [
+        "src/**",
+        "public/**",
+        "index.html",
+        "dev/**",
+        "scripts/**",
+        "wrangler.jsonc",
+        "*.config.ts",
+        "tsconfig*.json",
+        "package.json",
+        "$TURBO_ROOT$/tsconfig.base.json"
+      ],
+      "outputs": ["dist/**"],
+      "dependsOn": ["transit"]
     },
     "golden:update": {
       "cache": false

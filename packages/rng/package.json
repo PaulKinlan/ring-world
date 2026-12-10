@@ -14,6 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
+    "test:node": "vitest run --project node --passWithNoTests",
+    "test:browser": "vitest run --project chromium-isolated --passWithNoTests",
     "golden:update": "GOLDEN_UPDATE=1 vitest run --project node src/golden.test.ts && biome format --write golden",
     "bench": "node src/rng.bench.ts"
   },

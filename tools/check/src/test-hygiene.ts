@@ -4,9 +4,9 @@
 //   2. Forbids flaky relative wall-clock speedup-ratio assertions (`expect(speedup).toBeGreaterThan*`,
 //      `expect(tsMs / wasmMs).toBeGreaterThan*`, `expect(wasmMs).toBeLessThan(tsMs)`) per Rule 9;
 //      tests must assert constant 10x `measureBudget().normalisedMs` ceilings and log speedups.
-import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { stripNonCode } from './determinism.ts';
+import { readSnapshotStrippedCode, readSnapshotText } from './snapshot.ts';
 import { GROUPS, listTs } from './workspace.ts';
 
 const SW_ADAPTER_RE = /\b(?:isSoftwareWebGpuAdapter|isSoftwareWebGpuAdapterInfo|tierForAdapter)\b/;
@@ -583,13 +583,13 @@ export function checkTestHygiene(root: string, dirs: readonly string[] = GROUPS)
   for (const dir of dirs) {
     for (const file of listTs(join(root, dir))) {
       if (!file.endsWith('.test.ts')) continue;
-      const src = readFileSync(file, 'utf8');
+      const src = readSnapshotText(file);
       const checkSw = file.endsWith('.browser.test.ts') && mightHaveSoftwareWebGpuSkip(src);
       const checkSpeedup = mightHaveSpeedupRatioAssertion(src);
       if (!checkSw && !checkSpeedup) continue;
 
       const rel = toPosix(relative(root, file));
-      const code = stripNonCode(src);
+      const code = readSnapshotStrippedCode(file, stripNonCode);
       if (checkSw) {
         errors.push(...checkSoftwareWebGpuSkipsInStripped(rel, code));
       }

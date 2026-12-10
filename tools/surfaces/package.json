@@ -13,6 +13,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
-    "test": "node --test pack.test.ts"
+    "test": "node --test pack.test.ts",
+    "test:node": "node --test pack.test.ts"
   }
 }

@@ -1,6 +1,6 @@
 // Generation packages must use only exactly specified arithmetic (plan section 3).
-import { readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
+import { readSnapshotStrippedCode, readSnapshotText } from './snapshot.ts';
 import { listTs } from './workspace.ts';
 
 export const DETERMINISTIC_PACKAGES = [
@@ -43,6 +43,45 @@ const BANNED_RE = new RegExp(
   'g',
 );
 
+function blankSlice(src: string, start: number, end: number): string {
+  if (end <= start) return '';
+  const firstNl = src.indexOf('\n', start);
+  if (firstNl === -1 || firstNl >= end) return ' '.repeat(end - start);
+  let out = '';
+  let cursor = start;
+  let nl = firstNl;
+  while (nl !== -1 && nl < end) {
+    if (nl > cursor) out += ' '.repeat(nl - cursor);
+    out += '\n';
+    cursor = nl + 1;
+    nl = src.indexOf('\n', cursor);
+  }
+  if (cursor < end) out += ' '.repeat(end - cursor);
+  return out;
+}
+
+/** Extracts the trailing non-whitespace context slice from `parts` without flattening the whole string. */
+export function trailingCodeTail(parts: readonly string[], maxLen = 64): string {
+  let out = '';
+  for (let p = parts.length - 1; p >= 0 && out.length < maxLen; p--) {
+    const chunk = parts[p] as string;
+    if (chunk.length === 0) continue;
+    let end = chunk.length - 1;
+    while (end >= 0 && isAsciiSpace(chunk.charCodeAt(end))) end--;
+    if (end < 0) {
+      if (out.length === 0) continue;
+      if (!isAsciiSpace(out.charCodeAt(0))) out = ` ${out}`;
+      continue;
+    }
+    const need = maxLen - out.length;
+    const takeStart = Math.max(0, end + 1 - need);
+    out =
+      chunk.slice(takeStart, end + 1) +
+      (out.length > 0 && end < chunk.length - 1 ? ` ${out}` : out);
+  }
+  return out;
+}
+
 /**
  * Replaces comments and the contents of string, template and regex literals with spaces
  * (and each literal's closing delimiter with `_`), keeping every newline and the length,
@@ -50,138 +89,218 @@ const BANNED_RE = new RegExp(
  * `${...}` of a template is kept.
  */
 export function stripNonCode(src: string): string {
-  let out = '';
+  const parts: string[] = [];
   let i = 0;
   const n = src.length;
-  const blank = (c: string): string => (c === '\n' ? '\n' : ' ');
   // Stack of template nesting: each entry is the brace depth inside a `${...}`.
   const templates: number[] = [];
   let inTemplate = false;
   while (i < n) {
-    const c = src[i] as string;
-    const d = src[i + 1];
     if (inTemplate) {
-      if (c === '\\') {
-        if (i + 1 < n) {
-          out += ` ${blank(d as string)}`;
+      const start = i;
+      while (i < n) {
+        const ch = src.charCodeAt(i);
+        if (ch === 0x5c) {
+          i += i + 1 < n ? 2 : 1;
+        } else if (ch === 0x60) {
+          parts.push(blankSlice(src, start, i), '_');
+          inTemplate = false;
+          i++;
+          break;
+        } else if (ch === 0x24 && src.charCodeAt(i + 1) === 0x7b) {
+          parts.push(blankSlice(src, start, i), '  ');
+          inTemplate = false;
+          templates.push(0);
           i += 2;
+          break;
         } else {
-          out += ' ';
           i++;
         }
-      } else if (c === '`') {
-        inTemplate = false;
-        out += '_';
-        i++;
-      } else if (c === '$' && d === '{') {
-        inTemplate = false;
-        templates.push(0);
-        out += '  ';
-        i += 2;
-      } else {
-        out += blank(c);
-        i++;
       }
+      if (inTemplate) parts.push(blankSlice(src, start, i));
       continue;
     }
-    if (c === '/' && d !== '/' && d !== '*' && regexMayStart(out)) {
-      // A regular-expression literal: blank it, minding escapes and [classes], so a quote
-      // or ** inside it is not read as code.
-      out += ' ';
-      i++;
-      let inClass = false;
-      while (i < n && src[i] !== '\n' && (inClass || src[i] !== '/')) {
-        if (src[i] === '\\' && i + 1 < n && src[i + 1] !== '\n') {
-          out += '  ';
-          i += 2;
-          continue;
-        }
-        if (src[i] === '[') inClass = true;
-        else if (src[i] === ']') inClass = false;
-        out += blank(src[i] as string);
+    const ch = src.charCodeAt(i);
+    if (ch === 0x2f) {
+      const d = src.charCodeAt(i + 1);
+      if (d === 0x2f) {
+        const nl = src.indexOf('\n', i + 2);
+        const stop = nl === -1 ? n : nl;
+        parts.push(' '.repeat(stop - i));
+        i = stop;
+      } else if (d === 0x2a) {
+        const end = src.indexOf('*/', i + 2);
+        const stop = end === -1 ? n : end + 2;
+        parts.push(blankSlice(src, i, stop));
+        i = stop;
+      } else if (regexMayStart(trailingCodeTail(parts))) {
+        // A regular-expression literal: blank it, minding escapes and [classes].
+        const start = i;
         i++;
-      }
-      if (i < n && src[i] === '/') {
-        out += '_';
-        i++;
-      }
-    } else if (c === '/' && d === '/') {
-      while (i < n && src[i] !== '\n') {
-        out += ' ';
-        i++;
-      }
-    } else if (c === '/' && d === '*') {
-      const end = src.indexOf('*/', i + 2);
-      const stop = end === -1 ? n : end + 2;
-      for (; i < stop; i++) out += blank(src[i] as string);
-    } else if (c === "'" || c === '"') {
-      out += ' ';
-      i++;
-      while (i < n && src[i] !== c && src[i] !== '\n') {
-        if (src[i] === '\\' && i + 1 < n) {
-          out += ` ${blank(src[i + 1] as string)}`;
-          i += 2;
-          continue;
-        }
-        out += blank(src[i] as string);
-        i++;
-      }
-      if (i < n && src[i] === c) {
-        out += '_';
-        i++;
-      }
-    } else if (c === '`') {
-      inTemplate = true;
-      out += ' ';
-      i++;
-    } else {
-      if (templates.length > 0) {
-        const top = templates.length - 1;
-        if (c === '{') templates[top] = (templates[top] as number) + 1;
-        else if (c === '}') {
-          if (templates[top] === 0) {
-            templates.pop();
-            inTemplate = true;
-            out += ' ';
-            i++;
+        let inClass = false;
+        while (i < n && src.charCodeAt(i) !== 0x0a && (inClass || src.charCodeAt(i) !== 0x2f)) {
+          const rc = src.charCodeAt(i);
+          if (rc === 0x5c && i + 1 < n && src.charCodeAt(i + 1) !== 0x0a) {
+            i += 2;
             continue;
           }
-          templates[top] = (templates[top] as number) - 1;
+          if (rc === 0x5b) inClass = true;
+          else if (rc === 0x5d) inClass = false;
+          i++;
+        }
+        parts.push(blankSlice(src, start, i));
+        if (i < n && src.charCodeAt(i) === 0x2f) {
+          parts.push('_');
+          i++;
+        }
+      } else {
+        parts.push('/');
+        i++;
+      }
+    } else if (ch === 0x27 || ch === 0x22) {
+      const start = i;
+      i++;
+      while (i < n) {
+        const sc = src.charCodeAt(i);
+        if (sc === ch || sc === 0x0a) break;
+        if (sc === 0x5c && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        i++;
+      }
+      parts.push(blankSlice(src, start, i));
+      if (i < n && src.charCodeAt(i) === ch) {
+        parts.push('_');
+        i++;
+      }
+    } else if (ch === 0x60) {
+      inTemplate = true;
+      parts.push(' ');
+      i++;
+    } else if (templates.length > 0 && (ch === 0x7b || ch === 0x7d)) {
+      const top = templates.length - 1;
+      if (ch === 0x7b) {
+        templates[top] = (templates[top] as number) + 1;
+        parts.push('{');
+        i++;
+      } else if (templates[top] === 0) {
+        templates.pop();
+        inTemplate = true;
+        parts.push(' ');
+        i++;
+      } else {
+        templates[top] = (templates[top] as number) - 1;
+        parts.push('}');
+        i++;
+      }
+    } else {
+      const runStart = i;
+      i++;
+      if (templates.length > 0) {
+        while (i < n) {
+          const c = src.charCodeAt(i);
+          if (c === 0x2f || c === 0x27 || c === 0x22 || c === 0x60 || c === 0x7b || c === 0x7d) {
+            break;
+          }
+          i++;
+        }
+      } else {
+        while (i < n) {
+          const c = src.charCodeAt(i);
+          if (c === 0x2f || c === 0x27 || c === 0x22 || c === 0x60) break;
+          i++;
         }
       }
-      out += c;
-      i++;
+      parts.push(src.slice(runStart, i));
     }
   }
-  return out;
+  return parts.join('');
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'typeof',
+  'case',
+  'in',
+  'of',
+  'void',
+  'do',
+  'else',
+  'yield',
+  'await',
+]);
+
+function isAsciiSpace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x0c ||
+    code === 0x0b ||
+    code === 0xa0 ||
+    code === 0xfeff
+  );
+}
+
+function isIdentChar(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    code === 0x5f ||
+    code === 0x24
+  );
+}
+
+function skipSpaceBack(str: string, from: number): number {
+  let i = from;
+  while (i >= 0 && isAsciiSpace(str.charCodeAt(i))) i--;
+  return i;
+}
+
+function endsWithRegexKeyword(str: string, endIdx: number): boolean {
+  let start = endIdx;
+  while (start >= 0 && isIdentChar(str.charCodeAt(start))) start--;
+  const wordStart = start + 1;
+  if (wordStart > endIdx) return false;
+  if (start >= 0 && str.charCodeAt(start) === 0x2e) return false; // property access: foo.return
+  return REGEX_PRECEDING_KEYWORDS.has(str.slice(wordStart, endIdx + 1));
 }
 
 /**
  * Whether a `/` after the code so far starts a regular expression and is not a division.
- * A closed string, template or regex literal leaves a `_` in the output, so it counts as
- * an operand like any name. After `)` this says division, which is right for `(a) / b`
- * and wrong for the rare `if (x) /re/.test(y)`; the cost of that case is a false report
- * (loud), never a hidden one.
+ * O(1) backward scan — never flattens or scans the entire prefix string.
  */
 export function regexMayStart(codeSoFar: string): boolean {
-  const before = codeSoFar.trimEnd();
-  if (before === '') return true;
-  if (before.endsWith('++') || before.endsWith('--')) return false; // n++ / 2
-  const last = before[before.length - 1] as string;
-  if (last === '!') {
+  const end = skipSpaceBack(codeSoFar, codeSoFar.length - 1);
+  if (end < 0) return true;
+  const last = codeSoFar.charCodeAt(end);
+  if (
+    (last === 0x2b && end > 0 && codeSoFar.charCodeAt(end - 1) === 0x2b) ||
+    (last === 0x2d && end > 0 && codeSoFar.charCodeAt(end - 1) === 0x2d)
+  ) {
+    return false; // n++ / 2 or n-- / 2
+  }
+  if (last === 0x21) {
     // Distinguish TypeScript postfix non-null assertions (`count! / 2`, `arr[0]! / 2`, `fn()! / 2`)
     // from prefix logical negation (`!/re/.test(x)`, `return !/re/.test(x)`).
-    const prev = before.slice(0, -1).trimEnd();
-    if (prev !== '') {
-      const prevLast = prev[prev.length - 1] as string;
-      const prevIsKeyword =
-        /(?:^|[^\w$.])(?:return|throw|typeof|case|in|of|void|do|else|yield|await)$/.test(prev);
-      if (!prevIsKeyword && /[\w$)\]]/.test(prevLast)) return false;
+    const prevEnd = skipSpaceBack(codeSoFar, end - 1);
+    if (prevEnd >= 0) {
+      const prevCode = codeSoFar.charCodeAt(prevEnd);
+      if (
+        !endsWithRegexKeyword(codeSoFar, prevEnd) &&
+        (isIdentChar(prevCode) || prevCode === 0x29 || prevCode === 0x5d)
+      ) {
+        return false;
+      }
     }
     return true;
   }
-  if ('(,=:[&|?{};+-*%<>~^'.includes(last)) return true;
-  return /(?:^|[^\w$.])(?:return|throw|typeof|case|in|of|void|do|else|yield|await)$/.test(before);
+  if ('(,=:[&|?{};+-*%<>~^'.includes(codeSoFar[end] as string)) return true;
+  return endsWithRegexKeyword(codeSoFar, end);
 }
 
 /** Test files may use Math.* freely (to compare against), so only non-test sources are checked. */
@@ -190,7 +309,9 @@ export function checkDeterminism(root: string, dirs = DETERMINISTIC_PACKAGES): s
   for (const dir of dirs) {
     for (const file of listTs(resolve(root, dir, 'src'))) {
       if (file.endsWith('.test.ts') || file.endsWith('.bench.ts')) continue;
-      const code = stripNonCode(readFileSync(file, 'utf8'));
+      const raw = readSnapshotText(file);
+      if (!raw.includes('Math') && !raw.includes('**') && !raw.includes('Date')) continue;
+      const code = readSnapshotStrippedCode(file, stripNonCode);
       for (const m of code.matchAll(BANNED_RE)) {
         const line = code.slice(0, m.index).split('\n').length;
         const what = m[0].replace(/\s+/g, '');

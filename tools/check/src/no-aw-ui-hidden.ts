@@ -1,9 +1,10 @@
 // Forbids `.aw-ui[hidden]` selectors (use `body:has(.aw-ui.aw-clean)` / `.aw-ui.aw-clean` instead)
 // and bare `[aria-modal="true"]` selectors missing `:not([hidden])` across non-test runtime
 // UI and web TypeScript / CSS files (`packages/ui/src/**`, `apps/web/src/**`), Refs #5106.
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { regexMayStart } from './determinism.ts';
+import { readSnapshotText } from './snapshot.ts';
 
 export const NO_AW_UI_HIDDEN_DIRS = ['packages/ui/src', 'apps/web/src'] as const;
 
@@ -184,8 +185,10 @@ export function checkNoAwUiHidden(
   const errors: string[] = [];
   for (const dir of dirs) {
     for (const file of listRuntimeFiles(join(root, dir))) {
+      const raw = readSnapshotText(file);
+      if (!raw.includes('aw-ui') && !raw.includes('aria-modal')) continue;
       const rel = toPosix(relative(root, file));
-      const code = stripCommentsPreserveStrings(readFileSync(file, 'utf8'), file.endsWith('.css'));
+      const code = stripCommentsPreserveStrings(raw, file.endsWith('.css'));
 
       const awUiMatches = [...code.matchAll(AW_UI_HIDDEN_RE)];
       const allowed = Object.hasOwn(allowlist, rel) ? (allowlist[rel] ?? 0) : 0;

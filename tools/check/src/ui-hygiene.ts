@@ -4,10 +4,10 @@
 //   2. Forbids `!important` inside CSS / `<style>` strings (capping legacy occurrences).
 //   3. Forbids `.aw-ui[hidden]` selectors (capping legacy occurrences).
 //   4. Forbids root class collisions combining `aw-ui` with a panel class (`aw-<name>`) or `data-panel=`.
-import { readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { stripNonCode } from './determinism.ts';
 import { stripCommentsPreserveStrings } from './no-aw-ui-hidden.ts';
+import { readSnapshotStrippedCode, readSnapshotText } from './snapshot.ts';
 import { listTs } from './workspace.ts';
 
 export const UI_HYGIENE_DIRS = ['apps/web/src'] as const;
@@ -170,16 +170,24 @@ export function checkUiHygiene(
     for (const file of listTs(join(root, dir))) {
       if (file.endsWith('.test.ts') || file.endsWith('.d.ts')) continue;
       const rel = toPosix(relative(root, file));
-      const raw = readFileSync(file, 'utf8');
+      const raw = readSnapshotText(file);
 
       // 1. Unsafe HTML DOM writes (`innerHTML`, `outerHTML`, `insertAdjacentHTML`).
-      const codeOnly = stripNonCode(raw);
-      for (const m of codeOnly.matchAll(UNSAFE_HTML_RE)) {
-        const line = lineAt(codeOnly, m.index ?? 0);
-        errors.push(
-          `${rel}:${line}: unsafe DOM HTML write ('${m[0].trim()}') is forbidden (#5106); use createElement / textContent`,
-        );
+      if (
+        raw.includes('innerHTML') ||
+        raw.includes('outerHTML') ||
+        raw.includes('insertAdjacentHTML')
+      ) {
+        const codeOnly = readSnapshotStrippedCode(file, stripNonCode);
+        for (const m of codeOnly.matchAll(UNSAFE_HTML_RE)) {
+          const line = lineAt(codeOnly, m.index ?? 0);
+          errors.push(
+            `${rel}:${line}: unsafe DOM HTML write ('${m[0].trim()}') is forbidden (#5106); use createElement / textContent`,
+          );
+        }
       }
+
+      if (!raw.includes('important') && !raw.includes('aw-ui')) continue;
 
       // 2 & 3. CSS `!important` and `.aw-ui[hidden]` inside string/template literals.
       const withStrings = stripCommentsPreserveStrings(raw, false);

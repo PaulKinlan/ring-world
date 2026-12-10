@@ -14,6 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
+    "test:node": "vitest run --passWithNoTests --exclude visual/visual.test.ts",
+    "test:browser": "vitest run visual/visual.test.ts",
     "bench": "node src/cli.ts"
   }
 }

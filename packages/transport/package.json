@@ -14,6 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run && vitest run -c vitest.copy.config.ts --passWithNoTests",
+    "test:node": "vitest run --project node --passWithNoTests",
+    "test:browser": "vitest run --project chromium-isolated --passWithNoTests && vitest run -c vitest.copy.config.ts --project chromium --passWithNoTests",
     "bench": "vitest run -c vitest.bench.config.ts --silent=false && ARCWARD_ISOLATED=0 vitest run -c vitest.bench.config.ts --silent=false"
   },
   "dependencies": {

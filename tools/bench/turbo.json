@@ -1,0 +1,37 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "typecheck": {
+      "inputs": [
+        "src/**",
+        "visual/**",
+        "gpu-checks/**",
+        "scenes/**",
+        "tsconfig.json",
+        "package.json",
+        "$TURBO_ROOT$/tsconfig.base.json"
+      ]
+    },
+    "lint": {
+      "inputs": [
+        "src/**",
+        "visual/**",
+        "gpu-checks/**",
+        "scenes/**",
+        "*.json",
+        "*.ts",
+        "$TURBO_ROOT$/biome.json"
+      ]
+    },
+    "test": {
+      "inputs": ["src/**", "visual/**", "gpu-checks/**", "scenes/**", "*.config.ts", "package.json"]
+    },
+    "test:node": {
+      "inputs": ["src/**", "visual/**", "gpu-checks/**", "scenes/**", "*.config.ts", "package.json"]
+    },
+    "test:browser": {
+      "inputs": ["src/**", "visual/**", "gpu-checks/**", "scenes/**", "*.config.ts", "package.json"]
+    }
+  }
+}
