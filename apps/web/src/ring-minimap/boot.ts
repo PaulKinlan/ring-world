@@ -77,8 +77,8 @@ export const RING_MINIMAP_CSS = `
 .aw-rm-card {
   box-sizing: border-box;
   width: 214px;
-  max-width: calc(100vw - 24px);
-  max-height: max(180px, calc(100vh - 280px));
+  max-width: calc(100dvw - 24px);
+  max-height: max(180px, calc(100dvh - 280px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 10px;
@@ -116,19 +116,19 @@ export const RING_MINIMAP_CSS = `
   .aw-rm-root {
     left: 12px;
     right: 12px;
-    max-width: calc(100vw - 24px);
+    max-width: calc(100dvw - 24px);
   }
   .aw-rm-card {
     width: 100%;
-    max-width: calc(100vw - 24px);
+    max-width: calc(100dvw - 24px);
   }
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-rm-card {
-  max-height: max(180px, calc(100vh - 380px));
+  max-height: max(180px, calc(100dvh - 380px));
 }
 :where(body:has(.aw-toast.aw-show)) .aw-rm-card,
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-rm-card {
-  max-height: max(180px, calc(100vh - 448px));
+  max-height: max(180px, calc(100dvh - 448px));
 }
 .aw-rm-card[hidden] {
   display: none;
@@ -812,12 +812,15 @@ export function attachRingMinimap(
   app: App,
   opts: AttachRingMinimapOptions = {},
 ): RingMinimapController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachRingMinimapOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const refreshMs =
-    typeof safeOpts.refreshMs === 'number' && safeOpts.refreshMs >= 50
-      ? safeOpts.refreshMs
+    typeof safeOpts.refreshMs === 'number' &&
+    Number.isFinite(safeOpts.refreshMs) &&
+    safeOpts.refreshMs >= 50
+      ? Math.min(60_000, Math.floor(safeOpts.refreshMs))
       : REFRESH_MS;
 
   let stopped = false;
@@ -944,6 +947,7 @@ export function attachRingMinimap(
         copyResetTimer = null;
         if (!stopped && dom) dom.copyStatusEl.textContent = '';
       }, COPY_STATUS_RESET_MS);
+      (copyResetTimer as unknown as { unref?: () => void }).unref?.();
     }
   };
 
@@ -1040,14 +1044,26 @@ export function attachRingMinimap(
         })
       : undefined;
 
+  const isDocHidden = (): boolean => {
+    if (!doc) return false;
+    try {
+      return doc.hidden === true || doc.visibilityState === 'hidden';
+    } catch {
+      return false;
+    }
+  };
+
   const timer =
     typeof setInterval === 'function'
       ? setInterval(() => {
-          if (!stopped && open) {
+          if (!stopped && open && !isDocHidden()) {
             refresh();
           }
         }, refreshMs)
       : null;
+  if (timer !== null) {
+    (timer as unknown as { unref?: () => void }).unref?.();
+  }
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;

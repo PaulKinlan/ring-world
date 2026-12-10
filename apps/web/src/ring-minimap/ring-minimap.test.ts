@@ -43,6 +43,7 @@ import {
   projectTacticalPinToSvg,
   pruneExpiredMinimapPins,
   upsertMinimapTacticalPin,
+  wrapMinimapPinAbsS,
 } from './pins.ts';
 
 function makeRingSpec(over: Partial<RingSpec> = {}): RingSpec {
@@ -1254,5 +1255,57 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
       expect(dom.winListeners.get(evType)?.size ?? 0).toBe(0);
     }
     expect(ctrl.tacticalPins()).toHaveLength(0);
+  });
+
+  it('guards 100dvw/100dvh CSS, extreme ts0 pin projection overflow, prototype-inherited tactical fields, and non-array pins', () => {
+    expect(RING_MINIMAP_CSS).toContain('calc(100dvw - 24px)');
+    expect(RING_MINIMAP_CSS).toContain('calc(100dvh - 280px)');
+    expect(RING_MINIMAP_CSS).not.toContain('100vw');
+    expect(RING_MINIMAP_CSS).not.toContain('100vh');
+
+    // Exact modular wrap stays finite at ts0 = 1e305 with huge circumferenceM, and -0 -> 0.
+    const hugeCirc = 1e307;
+    const wrapped = wrapMinimapPinAbsS({ ts0: 1e305, s: 1e306 }, hugeCirc);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(hugeCirc);
+    expect(Object.is(wrapMinimapPinAbsS({ ts0: -0, s: -0 }, 10_000), 0)).toBe(true);
+
+    const optB = makeRingSpec({
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 24_000,
+      radiusM: 3200,
+      widthM: 32_000,
+    });
+    const projExtreme = projectTacticalPinToSvg(optB, { ts0: 1e305, s: 123, u: 0, h: 100 });
+    expect(Number.isFinite(projExtreme.svgX)).toBe(true);
+    expect(Number.isFinite(projExtreme.svgY)).toBe(true);
+
+    // Prototype-inherited tactical event fields are rejected cleanly.
+    const inheritedShelter = Object.create({ enclosureFactor: 0.9, shelterId: 'spoof' });
+    expect(
+      parseMinimapTacticalEvent(
+        MINIMAP_SHELTER_EVENT,
+        inheritedShelter,
+        optB,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        1000,
+      ),
+    ).toBeNull();
+    const inheritedFauna = Object.create({ species: 'hawk', callKind: 'beckon' });
+    expect(
+      parseMinimapTacticalEvent(
+        MINIMAP_FAUNA_CALL_EVENT,
+        inheritedFauna,
+        optB,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        1000,
+      ),
+    ).toBeNull();
+
+    // Non-array pins are handled cleanly without throwing.
+    expect(pruneExpiredMinimapPins(null as unknown as [], 1000)).toEqual([]);
+    expect(formatMinimapPinsSummary(null as unknown as [])).toBe('');
   });
 });

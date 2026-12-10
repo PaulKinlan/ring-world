@@ -30,7 +30,7 @@ export const QUICK_JUMP_OPTION_B_SEAM_MARGIN = 0.04;
 export function resolveQuickJumpOptionBPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
     const raw = Math.floor(spec.bands);
     if (raw < 2) return 0;
@@ -40,9 +40,45 @@ export function resolveQuickJumpOptionBPairs(
   return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
 /** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)` avoiding `ts0` overflow. */
-export function wrapQuickJumpAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumferenceM: number): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+export function wrapQuickJumpAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
   const s = Number.isFinite(pos.s) ? pos.s : 0;
   const raw = ts0 * TILE_BASE_M + s;
@@ -50,13 +86,11 @@ export function wrapQuickJumpAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumference
     const w = floorMod(raw, circumferenceM);
     return w === 0 ? 0 : w;
   }
-  const tiles = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
-  const w = floorMod(
-    floorMod(ts0, tiles) * TILE_BASE_M + floorMod(s, circumferenceM),
-    circumferenceM,
-  );
-  return w === 0 ? 0 : w;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+  const sPart = s % circumferenceM;
+  const w = floorMod(tsPart + sPart, circumferenceM);
+  return !Number.isFinite(w) || w === 0 ? 0 : w;
 }
 
 /** True when `pos` lies inside (or within seam margin of) an O'Neill Option B glass window strip. */
@@ -70,6 +104,8 @@ export function isQuickJumpPosOnOptionBWindow(
     pairs <= 0 ||
     !spec ||
     !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0
   ) {
@@ -192,6 +228,8 @@ export function pointerRayDir(
 export function isFiniteRingPos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -203,6 +241,8 @@ export function isFiniteRingPos(pos: RingPos | null | undefined): pos is RingPos
 export function isValidRingDimensions(spec: RingSpec | null | undefined): spec is RingSpec {
   return (
     spec != null &&
+    typeof spec === 'object' &&
+    !Array.isArray(spec) &&
     Number.isFinite(spec.radiusM) &&
     spec.radiusM > 0 &&
     Number.isFinite(spec.widthM) &&
@@ -223,7 +263,12 @@ export function intersectArchCylinder(
   dir: readonly [number, number, number],
   minDistM = 1e-3,
 ): ArchCylinderHit | null {
-  if (!isValidRingDimensions(spec) || !isFiniteRingPos(pos)) {
+  if (
+    !isValidRingDimensions(spec) ||
+    !isFiniteRingPos(pos) ||
+    !Array.isArray(dir) ||
+    dir.length < 3
+  ) {
     return null;
   }
   const R = spec.radiusM;

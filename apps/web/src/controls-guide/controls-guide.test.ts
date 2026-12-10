@@ -1,3 +1,4 @@
+import { obs } from '@arcward/obs';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import controlsGuideFlag, { CONTROLS_GUIDE_FLAG } from '../flags/controls-guide.ts';
@@ -762,5 +763,23 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
       'top: max(196px, calc(env(safe-area-inset-top, 0px) + 184px));',
     );
     expect(CONTROLS_GUIDE_CSS).toContain('max-height: calc(100dvh - 300px);');
+    expect(CONTROLS_GUIDE_CSS).toContain('calc(100dvw - 2rem)');
+    expect(CONTROLS_GUIDE_CSS).not.toContain('100vw');
+
+    // Nullish opts and throwing obs.event do not crash attachControlsGuide.
+    const obsSpy = vi.spyOn(obs, 'event').mockImplementation(() => {
+      throw new Error('obs boom');
+    });
+    try {
+      const h = attachControlsGuide(
+        {} as unknown as App,
+        null as unknown as Parameters<typeof attachControlsGuide>[1],
+      );
+      expect(() => h.open()).not.toThrow();
+      expect(() => h.close()).not.toThrow();
+      expect(() => h.stop()).not.toThrow();
+    } finally {
+      obsSpy.mockRestore();
+    }
   });
 });
