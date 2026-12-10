@@ -8,8 +8,12 @@ export interface Clock {
 }
 
 export const realClock: Clock = {
-  now: () => performance.now(),
-  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  now: () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+  setTimeout: (fn, ms) => {
+    const id = setTimeout(fn, ms);
+    (id as { unref?: () => void }).unref?.();
+    return id;
+  },
   clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
 };
 
@@ -32,13 +36,29 @@ function safeClockNow(clock: Clock, fallback: number): number {
   }
 }
 
+function resolveClock(clock: Clock | null | undefined): Clock {
+  if (!clock || typeof clock !== 'object') return realClock;
+  return {
+    now: typeof clock.now === 'function' ? () => clock.now() : realClock.now,
+    setTimeout:
+      typeof clock.setTimeout === 'function'
+        ? (fn, ms) => clock.setTimeout(fn, ms)
+        : realClock.setTimeout,
+    clearTimeout:
+      typeof clock.clearTimeout === 'function'
+        ? (id) => clock.clearTimeout(id)
+        : realClock.clearTimeout,
+  };
+}
+
 /** Leading and trailing throttle: the first value is written at once, then at most one per interval. */
 export function throttle<T>(
   write: (value: T) => void,
   minIntervalMs: number,
   clock: Clock = realClock,
 ): Throttle<T> {
-  const safeClock = clock ?? realClock;
+  const safeWrite = typeof write === 'function' ? write : undefined;
+  const safeClock = resolveClock(clock);
   const interval = Number.isFinite(minIntervalMs)
     ? Math.min(MAX_TIMEOUT_MS, Math.max(0, minIntervalMs))
     : 0;
@@ -46,6 +66,7 @@ export function throttle<T>(
   let lastFiniteNow = 0;
   let pending: { value: T } | undefined;
   let timer: unknown;
+  let stopped = false;
 
   const clearPendingTimer = (): void => {
     const active = timer;
@@ -60,14 +81,15 @@ export function throttle<T>(
 
   const fire = (): void => {
     timer = undefined;
-    if (!pending) return;
+    if (stopped || !pending) return;
     const { value } = pending;
     pending = undefined;
     const now = safeClockNow(safeClock, lastFiniteNow);
     lastFiniteNow = now;
     last = now;
+    if (!safeWrite) return;
     try {
-      write(value);
+      safeWrite(value);
     } catch {
       // Isolate write errors (e.g. opaque-origin SecurityError on history.replaceState).
     }
@@ -75,6 +97,7 @@ export function throttle<T>(
 
   return {
     push(value) {
+      if (stopped) return;
       pending = { value };
       if (timer !== undefined) return;
       const now = safeClockNow(safeClock, lastFiniteNow);
@@ -97,10 +120,13 @@ export function throttle<T>(
       }
     },
     flush() {
+      if (stopped) return;
       clearPendingTimer();
       fire();
     },
     stop() {
+      if (stopped) return;
+      stopped = true;
       clearPendingTimer();
       pending = undefined;
     },

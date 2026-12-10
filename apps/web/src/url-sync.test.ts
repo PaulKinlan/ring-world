@@ -117,4 +117,23 @@ describe('throttle (address bar sync)', () => {
     expect(() => t.flush()).not.toThrow();
     expect(() => t.stop()).not.toThrow();
   });
+
+  it('ignores push()/flush() after stop() and guards non-function write or partial clock objects', () => {
+    const clock = fakeClock();
+    const written: number[] = [];
+    const t = throttle<number>((v) => written.push(v), 1000, clock);
+    t.push(1);
+    t.stop();
+    t.push(2);
+    t.flush();
+    clock.advance(5000);
+    expect(written).toEqual([1]);
+
+    const noop = throttle<number>(null as unknown as (v: number) => void, 100, {} as Clock);
+    expect(() => {
+      noop.push(1);
+      noop.flush();
+      noop.stop();
+    }).not.toThrow();
+  });
 });
