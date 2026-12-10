@@ -22,6 +22,18 @@ const MAX_DISPLAY_ALT_M = 1e12;
 /** Maximum sector label characters displayed in the inline mode readout chip. */
 const MAX_MODE_SECTOR_LEN = 48;
 
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function sliceSafe(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const end =
+    max > 0 && s.charCodeAt(max - 1) >= 0xd800 && s.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return s.slice(0, end);
+}
+
 function sanitizeModeSector(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   let clean = '';
@@ -30,13 +42,14 @@ function sanitizeModeSector(raw: unknown): string {
     if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
     clean += raw[i] ?? '';
   }
-  return clean.trim().slice(0, MAX_MODE_SECTOR_LEN);
+  return sliceSafe(clean.trim(), MAX_MODE_SECTOR_LEN);
 }
 
 /** Clamps a fly speed exponent cleanly into `[MIN_FLY_SPEED_LOG10, MAX_FLY_SPEED_LOG10]`. */
 export function clampFlySpeedLog10(log10: number): number {
   if (!Number.isFinite(log10)) return DEFAULT_FLY_SPEED_LOG10;
-  return Math.min(MAX_FLY_SPEED_LOG10, Math.max(MIN_FLY_SPEED_LOG10, log10));
+  const clamped = Math.min(MAX_FLY_SPEED_LOG10, Math.max(MIN_FLY_SPEED_LOG10, log10));
+  return clamped === 0 ? 0 : clamped;
 }
 
 /** Steps a fly speed exponent by one decade (`/10` or `10x`), clamped to sim's supported range. */
@@ -76,12 +89,15 @@ export function formatModeAltitude(heightM: number): string {
  * Returns `''` when no telemetry fields are present so the chip hides cleanly.
  */
 export function formatModeReadout(input: ModeReadoutInput): string {
-  if (!input || typeof input !== 'object') return '';
-  const sector = sanitizeModeSector(input.sector);
-  const hasAlt = input.altitudeM !== undefined && Number.isFinite(input.altitudeM);
-  const alt = hasAlt ? formatModeAltitude(input.altitudeM as number) : '';
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
+  const rawMode = own(input, 'mode');
+  if (rawMode !== 'walk' && rawMode !== 'fly') return '';
+  const sector = sanitizeModeSector(own(input, 'sector'));
+  const rawAlt = own(input, 'altitudeM');
+  const hasAlt = typeof rawAlt === 'number' && Number.isFinite(rawAlt);
+  const alt = hasAlt ? formatModeAltitude(rawAlt) : '';
 
-  if (input.mode === 'walk') {
+  if (rawMode === 'walk') {
     if (sector && hasAlt) return `${sector} · ${alt}`;
     if (sector) return sector;
     if (hasAlt) return `h ${alt}`;
@@ -89,12 +105,14 @@ export function formatModeReadout(input: ModeReadoutInput): string {
   }
 
   const parts: string[] = [];
-  const hasSpeed = input.speedMps !== undefined && Number.isFinite(input.speedMps);
-  const hasTarget = input.flySpeedLog10 !== undefined && Number.isFinite(input.flySpeedLog10);
-  if (hasSpeed && ((input.speedMps as number) >= 0.5 || !hasTarget)) {
-    parts.push(formatModeSpeed(input.speedMps as number));
+  const rawSpeed = own(input, 'speedMps');
+  const rawTarget = own(input, 'flySpeedLog10');
+  const hasSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed);
+  const hasTarget = typeof rawTarget === 'number' && Number.isFinite(rawTarget);
+  if (hasSpeed && (rawSpeed >= 0.5 || !hasTarget)) {
+    parts.push(formatModeSpeed(rawSpeed));
   } else if (hasTarget) {
-    parts.push(formatModeSpeed(10 ** clampFlySpeedLog10(input.flySpeedLog10 as number)));
+    parts.push(formatModeSpeed(10 ** clampFlySpeedLog10(rawTarget)));
   }
   if (hasAlt) parts.push(`h ${alt}`);
   if (sector) parts.push(sector);

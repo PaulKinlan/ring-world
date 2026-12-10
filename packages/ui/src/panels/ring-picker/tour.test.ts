@@ -92,5 +92,13 @@ describe('ring-picker guided tour helpers', () => {
     ).toBe(
       '/w/amber-hollow?t=0.5&look=0,40&gen=oneill-banded-v1&class=orbital&ends=caps&bands=6&flags=hud&tour=1',
     );
+
+    // Rejects prototype-inherited & array presets, oversized search strings, and malformed addresses.
+    const inheritedPreset = Object.create({ id: 'great', name: 'Great' }) as UiPreset;
+    const arrayPreset = Object.assign([], { id: 'small', name: 'Small' }) as unknown as UiPreset;
+    expect(orderedTourPresets([inheritedPreset, arrayPreset])).toEqual([]);
+    expect(isTourInSearch(`?${'a=1&'.repeat(1200)}tour=1`)).toBe(false);
+    expect(formatTourPath(null as never)).toBe('/r/?tour=1');
+    expect(formatTourPath([] as never)).toBe('/r/?tour=1');
   });
 });

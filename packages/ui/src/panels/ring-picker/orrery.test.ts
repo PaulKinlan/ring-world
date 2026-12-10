@@ -115,5 +115,15 @@ describe('ring-picker Pocket Orrery geometry (#177)', () => {
       (() => undefined) as unknown as (m: number) => string,
     );
     expect(nonStrFmt.summary).not.toContain('undefined');
+
+    // Rejects array / prototype-inherited ring dimensions and normalizes -0 daylight.
+    const inheritedRing = computeOrreryGeometry(
+      Object.create({ radiusM: 1e6, widthM: 5e5 }) as { radiusM: number; widthM: number },
+      -0,
+      [0, 45],
+    );
+    expect(inheritedRing.hitsArch).toBe(false);
+    expect(inheritedRing.archApparentWidthDeg).toBe(0);
+    expect(Object.is(inheritedRing.daylight, 0)).toBe(true);
   });
 });

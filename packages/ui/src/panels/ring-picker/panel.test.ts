@@ -162,13 +162,26 @@ class FakeEvent {
   readonly key: string;
   readonly code: string;
   readonly bubbles: boolean;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
   defaultPrevented = false;
   propagationStopped = false;
-  constructor(type: string, init?: { key?: string; code?: string; bubbles?: boolean }) {
+  constructor(
+    type: string,
+    init?: {
+      key?: string;
+      code?: string;
+      bubbles?: boolean;
+      isComposing?: boolean;
+      keyCode?: number;
+    },
+  ) {
     this.type = type;
     this.key = init?.key ?? '';
     this.code = init?.code ?? '';
     this.bubbles = Boolean(init?.bubbles);
+    this.isComposing = Boolean(init?.isComposing);
+    this.keyCode = init?.keyCode ?? 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -242,6 +255,7 @@ describe('ring-picker/panel (#1908)', () => {
     expect(RING_PICKER_CSS).toContain('body.aw-clean .aw-panel.aw-p-ring-picker');
     expect(RING_PICKER_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker');
     expect(RING_PICKER_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-ring-picker');
+    expect(RING_PICKER_CSS).toContain('.aw-clean .aw-panel.aw-p-ring-picker');
     expect(RING_PICKER_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = RING_PICKER_CSS.slice(
       RING_PICKER_CSS.indexOf('@media (forced-colors: active)'),
@@ -325,11 +339,20 @@ describe('ring-picker/panel (#1908)', () => {
     expect(tourBox?.hidden).toBe(true);
     expect(doc.activeElement).toBe(tourBtn);
 
-    // Re-opening Tour then pressing Escape inside a tour control closes Tour and restores focus.
+    // Re-opening Tour then pressing Escape inside a tour control closes Tour and restores focus,
+    // while IME composition (isComposing / keyCode 229) keeps Tour open.
     tourBtn?.click();
     expect(tourBox?.hidden).toBe(false);
     const nextBtn = elA.querySelector('[aria-label="Next preset"]');
     nextBtn?.focus();
+    nextBtn?.dispatchEvent(
+      new FakeEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }),
+    );
+    expect(tourBox?.hidden).toBe(false);
+    nextBtn?.dispatchEvent(
+      new FakeEvent('keydown', { key: 'Escape', bubbles: true, keyCode: 229 }),
+    );
+    expect(tourBox?.hidden).toBe(false);
     const esc = new FakeEvent('keydown', { key: 'Escape', bubbles: true });
     nextBtn?.dispatchEvent(esc);
     expect(esc.defaultPrevented).toBe(true);

@@ -277,4 +277,44 @@ describe('controls-hint/panel (#1955)', () => {
     expect(() => inst.destroy?.()).not.toThrow();
     expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).toBeNull();
   });
+
+  it('isolates throwing window addEventListener/removeEventListener without leaking ref-counted styles', () => {
+    const doc = new FakeDocument();
+    doc.defaultView.addEventListener = () => {
+      throw new Error('detached win addEventListener');
+    };
+    doc.defaultView.removeEventListener = () => {
+      throw new Error('detached win removeEventListener');
+    };
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const store = new Map<string, string>();
+    const el = doc.createElement('section');
+    doc.body.append(el);
+
+    const inst = panel.mount({
+      api: {
+        presets: [],
+        initial: BASE_STATE,
+        dev: false,
+        mobileLayout: true,
+        storage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => void store.set(k, v),
+        },
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+      },
+      state: BASE_STATE,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+      invalidate() {},
+    } as unknown as PanelContext);
+
+    expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).not.toBeNull();
+    expect(() => inst.destroy?.()).not.toThrow();
+    expect(doc.getElementById(CONTROLS_HINT_STYLE_ID)).toBeNull();
+  });
 });

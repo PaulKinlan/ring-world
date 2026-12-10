@@ -206,7 +206,14 @@ const panel: Panel = {
     const win = doc.defaultView;
     // Touch wording while the phone layout applies; it can start or stop on a rotation or
     // resize, so the list is chosen each time it is drawn.
-    const touch = () => api.mobileLayout === true && win !== null && phoneLayoutApplies(win);
+    const touch = () => {
+      if (api.mobileLayout !== true || win === null) return false;
+      try {
+        return phoneLayoutApplies(win);
+      } catch {
+        return false;
+      }
+    };
     let list = currentList();
     function currentList(): readonly Hint[] {
       if (touch()) return arrival === 'shared' ? TOUCH_SHARED_HINTS : TOUCH_FRESH_HINTS;
@@ -290,7 +297,11 @@ const panel: Panel = {
       list = next;
       draw();
     };
-    win.addEventListener?.('resize', onLayout);
+    try {
+      win.addEventListener?.('resize', onLayout);
+    } catch {
+      // Ignore detached or restricted window listener failures.
+    }
     try {
       coarse?.addEventListener?.('change', onLayout);
     } catch {
@@ -300,7 +311,11 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        win.removeEventListener?.('resize', onLayout);
+        try {
+          win.removeEventListener?.('resize', onLayout);
+        } catch {
+          // Ignore teardown errors on detached windows.
+        }
         try {
           coarse?.removeEventListener?.('change', onLayout);
         } catch {

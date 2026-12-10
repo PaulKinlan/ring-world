@@ -80,5 +80,24 @@ describe('mode panel readout formatters (#250)', () => {
         altitudeM: 10,
       }),
     ).toBe('h 10 m');
+
+    // Normalizes -0 in clampFlySpeedLog10, rejects arrays/prototype-inherited inputs, and truncates surrogate pairs safely.
+    expect(Object.is(clampFlySpeedLog10(-0), 0)).toBe(true);
+    expect(
+      formatModeReadout(
+        Object.assign([], { mode: 'walk', sector: 'arr' }) as unknown as Parameters<
+          typeof formatModeReadout
+        >[0],
+      ),
+    ).toBe('');
+    expect(
+      formatModeReadout(
+        Object.create({ mode: 'walk', sector: 'proto', altitudeM: 50 }) as Parameters<
+          typeof formatModeReadout
+        >[0],
+      ),
+    ).toBe('');
+    const emojiSector = formatModeReadout({ mode: 'walk', sector: `${'a'.repeat(47)}🪐tail` });
+    expect(emojiSector.length).toBe(47);
   });
 });
