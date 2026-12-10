@@ -22,4 +22,11 @@ export interface Env {
   AE_DATASET?: string;
   /** Optional comma-separated Bearer tokens guarding `POST /mcp` Remote Headless MCP tool calls. */
   MCP_API_TOKENS?: string;
+  /** Optional deployed commit SHA overrides read by `GET /health` (falls back to `/__build-meta.json`). */
+  BUILD_COMMIT_SHA?: string;
+  BUILD_BRANCH?: string;
+  BUILD_BUILT_AT?: string;
+  WORKERS_CI_COMMIT_SHA?: string;
+  CF_PAGES_COMMIT_SHA?: string;
+  GITHUB_SHA?: string;
 }
