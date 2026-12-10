@@ -17,6 +17,7 @@ const NON_ENGINE_DIRS = new Set([
   'biome-ambience',
   'builders-gate',
   'bus',
+  'cave-drip',
   'core',
   'cylinder-resonance',
   'desert-canyon',
