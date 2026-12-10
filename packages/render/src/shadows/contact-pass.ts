@@ -38,6 +38,16 @@ export class ContactShadowsRenderPass implements RenderPass {
     return this.#contact?.usingF16 ?? false;
   }
 
+  /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
+  get lastUsedF16(): boolean {
+    return this.#contact?.lastUsedF16 ?? false;
+  }
+
+  /** Byte count uploaded by the most recent `ShadowResources.flush()` call (`0` when unchanged). */
+  get lastUploadedBytes(): number {
+    return this.#resources?.lastUploadedBytes ?? 0;
+  }
+
   /** True when temporal IGN jitter is frozen (`prefers-reduced-motion`). */
   get reducedMotion(): boolean {
     return this.#reducedMotion;

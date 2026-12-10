@@ -412,7 +412,8 @@ fn traceContactShadow(
       }
     }
   }
-  return f32(hf(1.0) - occ);
+  let vis = f32(hf(1.0) - occ);
+  return select(1.0, clamp(vis, 0.0, 1.0), vis >= 0.0);
 }
 
 @compute @workgroup_size(16, 16)
@@ -421,7 +422,7 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   if (id.x >= outDims.x || id.y >= outDims.y) {
     return;
   }
-  if (frame.sunDir.z <= 0.0 || frame.sunDir.w <= 0.0) {
+  if (!(frame.sunDir.z > 0.0) || !(frame.sunDir.w > 0.0)) {
     textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
     return;
   }
@@ -454,7 +455,7 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
     let nr = textureLoad(normalRoughnessTex, nrCoord, 0);
     let rawN = octUnnormContact(nr.rg * 2.0 - 1.0);
     let len2 = dot(rawN, rawN);
-    if (len2 > 1e-8 && dot(rawN, frame.sunDir.xyz) <= 0.0) {
+    if (len2 > 1e-8 && !(dot(rawN, frame.sunDir.xyz) > 0.0)) {
       textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
       return;
     }

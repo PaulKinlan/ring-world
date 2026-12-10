@@ -9,6 +9,13 @@ import {
   SHADOW_UNIFORM_OFFSETS,
 } from './layout.ts';
 
+const BUFFER_UNIFORM_COPY_DST = 0x0040 | 0x0008;
+const STAGE_VERTEX = 0x1;
+const STAGE_FRAGMENT = 0x2;
+const STAGE_COMPUTE = 0x4;
+const TEX_BINDING_RENDER = 0x04 | 0x10;
+const TEX_BINDING_COPY_DST = 0x04 | 0x02;
+
 const byDevice = new WeakMap<GPUDevice, ShadowResources>();
 
 export class ShadowResources {
@@ -17,6 +24,8 @@ export class ShadowResources {
    * fields (SHADOW_UNIFORM_OFFSETS) and call `markDirty()`; `flush()` uploads it.
    */
   readonly uniformData = new Float32Array(SHADOW_UNIFORM_FLOATS);
+  readonly #uniformBits: Uint32Array;
+  readonly #lastUploadedBits = new Uint32Array(SHADOW_UNIFORM_FLOATS);
   readonly uniformBuffer: GPUBuffer;
   /** Use at any group index in a lit pass's pipeline layout. Never changes. */
   readonly layout: GPUBindGroupLayout;
@@ -35,6 +44,8 @@ export class ShadowResources {
   #contactShadow: GPUTextureView | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #dirty = true;
+  #hasUploadedUniforms = false;
+  #lastUploadedBytes = 0;
   #refCount = 0;
   #destroyed = false;
 
@@ -62,6 +73,11 @@ export class ShadowResources {
     return this.#destroyed;
   }
 
+  /** Byte count uploaded by the most recent `flush()` call (`0` when clean or bit-identical). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
+
   /** Increments the shared ownership reference count and returns `this`. */
   retain(): this {
     if (this.#destroyed) throw new Error('ShadowResources already destroyed');
@@ -78,16 +94,39 @@ export class ShadowResources {
 
   private constructor(device: GPUDevice) {
     this.#device = device;
+    this.#uniformBits = new Uint32Array(
+      this.uniformData.buffer,
+      this.uniformData.byteOffset,
+      SHADOW_UNIFORM_FLOATS,
+    );
     const uniformBuffer = device.createBuffer({
       label: 'shadow uniforms',
       size: SHADOW_UNIFORM_FLOATS * 4,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage:
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+          : BUFFER_UNIFORM_COPY_DST,
     });
     let noCascades: GPUTexture | undefined;
     let noHf: GPUTexture | undefined;
     let white: GPUTexture | undefined;
     try {
-      const visibility = GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE;
+      const stageVertex =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : STAGE_VERTEX;
+      const stageFragment =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : STAGE_FRAGMENT;
+      const stageCompute =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : STAGE_COMPUTE;
+      const visibility = stageFragment | stageVertex | stageCompute;
+      const fragCompute = stageFragment | stageCompute;
+      const texBindingRender =
+        typeof GPUTextureUsage !== 'undefined'
+          ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT
+          : TEX_BINDING_RENDER;
+      const texBindingCopyDst =
+        typeof GPUTextureUsage !== 'undefined'
+          ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+          : TEX_BINDING_COPY_DST;
       this.layout = device.createBindGroupLayout({
         label: 'shadowAt',
         entries: [
@@ -99,7 +138,7 @@ export class ShadowResources {
           },
           {
             binding: SHADOW_BINDING.cascadeSampler,
-            visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+            visibility: fragCompute,
             sampler: { type: 'comparison' },
           },
           {
@@ -109,7 +148,7 @@ export class ShadowResources {
           },
           {
             binding: SHADOW_BINDING.linearSampler,
-            visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
+            visibility: fragCompute,
             sampler: { type: 'filtering' },
           },
           {
@@ -143,19 +182,19 @@ export class ShadowResources {
         label: 'no cascades',
         size: { width: 1, height: 1, depthOrArrayLayers: 1 },
         format: SHADOW_MAP_FORMAT,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+        usage: texBindingRender,
       });
       noHf = device.createTexture({
         label: 'no height-field shadow',
         size: { width: 1, height: 1, depthOrArrayLayers: 1 },
         format: HF_SHADOW_FORMAT,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBindingCopyDst,
       });
       white = device.createTexture({
         label: 'no cloud shadow',
         size: { width: 1, height: 1 },
         format: 'r8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBindingCopyDst,
       });
       const one = new Uint8Array([255, 255, 255, 255]);
       // 1x1 rgba16float [1, 0, 0, 1] (0x3c00 = 1.0f16); unused when hfInfo.x == 0.
@@ -185,9 +224,30 @@ export class ShadowResources {
 
   /** Uploads the uniform block if it changed. The shadow pass calls this once a frame. */
   flush(): void {
-    if (this.#destroyed || !this.#dirty) return;
+    if (this.#destroyed || !this.#dirty) {
+      this.#lastUploadedBytes = 0;
+      return;
+    }
     this.#dirty = false;
+    const bits = this.#uniformBits;
+    const prev = this.#lastUploadedBits;
+    if (this.#hasUploadedUniforms) {
+      let changed = false;
+      for (let i = 0; i < bits.length; i++) {
+        if (bits[i] !== prev[i]) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) {
+        this.#lastUploadedBytes = 0;
+        return;
+      }
+    }
+    prev.set(bits);
+    this.#hasUploadedUniforms = true;
     const d = this.uniformData;
+    this.#lastUploadedBytes = d.byteLength;
     this.#device.queue.writeBuffer(this.uniformBuffer, 0, d.buffer, d.byteOffset, d.byteLength);
   }
 
@@ -261,6 +321,8 @@ export class ShadowResources {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#refCount = 0;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedBytes = 0;
     byDevice.delete(this.#device);
     this.uniformBuffer.destroy();
     this.#noCascades.destroy();

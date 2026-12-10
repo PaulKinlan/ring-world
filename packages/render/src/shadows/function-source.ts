@@ -31,7 +31,10 @@ export class FunctionTerrainSource implements ShadowTerrainSource {
         depthOrArrayLayers: capacity,
       },
       format: 'r32float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      usage:
+        typeof GPUTextureUsage !== 'undefined'
+          ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+          : 0x04 | 0x02,
     });
     this.heightView = this.#texture.createView({ dimension: '2d-array' });
   }

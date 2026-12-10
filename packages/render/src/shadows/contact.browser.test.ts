@@ -439,6 +439,7 @@ ${FRAME_UNIFORMS_WGSL}
     });
 
     expect(contact.usingF16).toBe(device.features.has('shader-f16'));
+    expect(contact.lastUsedF16).toBe(contact.usingF16);
     if (!isSoftware) {
       expect(contact.usingF16).toBe(device.features.has('shader-f16'));
     }
@@ -493,8 +494,47 @@ ${FRAME_UNIFORMS_WGSL}
     expect(diffBytes, 'reducedMotion freezes contact shadow IGN jitter across frames').toBe(0);
     expect(gpuErrors).toEqual([]);
 
+    // Poison sunDir.z / sunDir.w with NaN: ordered early-out `!(sunDir.z > 0.0)` must write 1.0 (255) everywhere.
+    writeFrameUniforms(
+      {
+        viewProj: vp,
+        invViewProj: invVp,
+        originToCamera: [0, 0, 0, 1.7],
+        ring: [1e6, 50000, 1000, 1],
+        cameraRing: [0, 0, 1.7, 0],
+        sunDir: [Number.NaN, 0, Number.NaN, Number.NaN],
+        sunColor: [1, 1, 1, 0.005],
+        light: new Float32Array(16),
+        viewport: [W, H, 1 / W, 1 / H],
+        time: [0, 0.5, 0, 1],
+      },
+      frameData,
+    );
+    device.queue.writeBuffer(frameBuf, 0, frameData);
+    const nanEnc = device.createCommandEncoder();
+    contact.encode(nanEnc, resources, frameBuf, depthView, W, H, 'high', null, true);
+    nanEnc.copyTextureToBuffer(
+      { texture: contact.texture as GPUTexture },
+      { buffer: readBufA, bytesPerRow },
+      { width: W, height: H },
+    );
+    device.queue.submit([nanEnc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    await readBufA.mapAsync(GPUMapMode.READ);
+    const nanPixels = new Uint8Array(readBufA.getMappedRange());
+    let nonWhite = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if ((nanPixels[y * bytesPerRow + x * 4] ?? 0) !== 255) nonWhite++;
+      }
+    }
+    readBufA.unmap();
+    expect(nonWhite, 'NaN sunDir early-outs to unshadowed 1.0 across all pixels').toBe(0);
+    expect(gpuErrors).toEqual([]);
+
     contact.destroy();
     expect(contact.usingF16).toBe(false);
+    expect(contact.lastUsedF16).toBe(false);
     expect(contact.pendingSpecializedPipelineCount).toBe(0);
   });
 });

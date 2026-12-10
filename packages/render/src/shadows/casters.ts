@@ -179,15 +179,21 @@ export function shadowCasters(device: GPUDevice): readonly ShadowCaster[] {
  * The layout of group 0 in every caster pipeline: binding 0 is the `ShadowCascade`
  * uniform. One object per device, so pipelines and the shadow pass always agree.
  */
+const STAGE_VERTEX_FRAGMENT = 0x1 | 0x2;
+
 export function shadowCasterLayout(device: GPUDevice): GPUBindGroupLayout {
   const r = registryOf(device);
   if (!r.layout) {
+    const visibility =
+      typeof GPUShaderStage !== 'undefined'
+        ? GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
+        : STAGE_VERTEX_FRAGMENT;
     r.layout = device.createBindGroupLayout({
       label: 'shadow cascade',
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility,
           buffer: { type: 'uniform', minBindingSize: SHADOW_CASTER_UNIFORM_BYTES },
         },
       ],
