@@ -26,6 +26,17 @@ export function resolveAllowlistedAsset(
   url: string,
   rule: StaticAssetRule,
 ): ResolvedStaticAsset | null {
+  if (
+    typeof assetRoot !== 'string' ||
+    assetRoot.trim().length === 0 ||
+    typeof url !== 'string' ||
+    !rule ||
+    typeof rule !== 'object' ||
+    typeof rule.urlPrefix !== 'string' ||
+    typeof rule.classify !== 'function'
+  ) {
+    return null;
+  }
   const pathEnd = url.search(/[?#]/);
   const rawPath = pathEnd >= 0 ? url.slice(0, pathEnd) : url;
   if (!rawPath.startsWith(rule.urlPrefix)) return null;
@@ -74,6 +85,7 @@ export function createBenchStaticPlugin(
         res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
         res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
 
         if (method !== 'GET' && method !== 'HEAD') {
           res.statusCode = 405;
