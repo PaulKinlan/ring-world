@@ -416,6 +416,14 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       // Hiding the non-.aw-panel tool too leaves only fixed bottom-center audio-captions -> rail releases pointer-events.
       digHud.hidden = true;
       expect(getComputedStyle(bottomLeft).pointerEvents).toBe('none');
+
+      // Mobile <= 640px preserves (0,3,0) specificity for .aw-panel max-width: 100% over .aw-panel.aw-p-telemetry-notice.
+      await page.viewport(390, 844);
+      root.style.width = '390px';
+      root.style.height = '844px';
+      const privacy = panel('telemetry-notice');
+      privacy.hidden = false;
+      expect(getComputedStyle(privacy).maxWidth).toBe('100%');
     } finally {
       await page.viewport(1280, 720);
     }
