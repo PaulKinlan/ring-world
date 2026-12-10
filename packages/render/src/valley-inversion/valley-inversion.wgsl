@@ -111,8 +111,9 @@ fn vs(
   let intensityFade = intensity * distFade;
 
   var out: VOut;
-  if (!(intensityFade > 0.01) || !(intensityFade <= 1e20)) {
-    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  // Per-instance cull only (identical across all 6 quad vertices so no triangle is ever sheared).
+  if (!(intensity > 0.01) || !(intensity <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.uvFadePhase = vivec4(vif16(0.0), vif16(0.0), vif16(0.0), vif16(0.0));
     out.scatterInfo = vivec4(vif16(0.0), vif16(0.0), vif16(0.0), vif16(0.0));
     return out;
