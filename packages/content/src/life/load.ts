@@ -44,7 +44,8 @@ function byAsciiId(a: Loaded<PlantSpecies>, b: Loaded<PlantSpecies>): number {
 }
 
 function baseName(file: string): string {
-  return (file.split('/').pop() ?? file).replace(/\.json$/, '');
+  if (typeof file !== 'string') return '';
+  return (file.split(/[/\\]/).pop() ?? file).replace(/\.json$/, '');
 }
 
 function rangeOk(r: Range | undefined): boolean {
@@ -120,8 +121,13 @@ export function validatePlantSpecies(
   }
 
   // 1. JSON Schema checks.
-  for (const { file, data } of loaded.files) {
-    for (const msg of checkSchema(data, PLANT_SPECIES_SCHEMA)) add(file, msg);
+  for (const entry of loaded.files) {
+    if (!entry || typeof entry !== 'object') {
+      add('life/', 'malformed loaded plant species entry');
+      continue;
+    }
+    const file = typeof entry.file === 'string' ? entry.file : 'life/';
+    for (const msg of checkSchema(entry.data, PLANT_SPECIES_SCHEMA)) add(file, msg);
   }
   if (issues.length > 0) return issues;
 
