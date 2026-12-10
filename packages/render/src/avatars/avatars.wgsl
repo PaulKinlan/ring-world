@@ -9,6 +9,21 @@
 override AV_HW_DEPTH: bool = false;
 
 const AV_TWO_PI: f32 = 6.283185307179586;
+const AVATAR_HDR_CAP: f32 = 2.4;
+
+fn clampAvatarHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x == rgb.x),
+    select(0.0, rgb.y, rgb.y == rgb.y),
+    select(0.0, rgb.z, rgb.z == rgb.z),
+  );
+  let clamped = clamp(safe, vec3<f32>(0.0), vec3<f32>(1e20));
+  let peak = max(clamped.x, max(clamped.y, clamped.z));
+  if (peak > AVATAR_HDR_CAP) {
+    return clamped * (AVATAR_HDR_CAP / peak);
+  }
+  return clamped;
+}
 
 struct AvatarUniforms {
   // x: instanceCount, y: timeS, z: reducedMotion (0|1), w: pulseHz (<= 0.35 Hz)
@@ -259,6 +274,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let col = mix(in.color, vec3<f32>(0.96, 0.99, 1.0), clamp(coreHighlight, 0.0, 0.8));
-  return vec4<f32>(col * energy, 0.0);
+  let baseH = avvec3(clamp(in.color, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let hiH = avf16(clamp(coreHighlight, 0.0, 0.8));
+  let energyH = avf16(clamp(energy, 0.0, 64.0));
+  let colH = mix(baseH, avvec3(avf16(0.96), avf16(0.99), avf16(1.0)), hiH);
+  return vec4<f32>(clampAvatarHdr(vec3<f32>(colH * energyH)), 0.0);
 }
