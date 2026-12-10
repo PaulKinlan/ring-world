@@ -378,6 +378,12 @@ describe('survival/audio (#1819)', () => {
     expect(() => bridge2.stop()).not.toThrow();
     expect(created2[0]?.stopped).toBe(true);
 
+    // Nullish/array bridge options never throw during creation or stop().
+    const nullOptsBridge = createSurvivalAudioBridge(
+      null as unknown as Parameters<typeof createSurvivalAudioBridge>[0],
+    );
+    expect(() => nullOptsBridge.stop()).not.toThrow();
+
     bridge.stop();
   });
 });
