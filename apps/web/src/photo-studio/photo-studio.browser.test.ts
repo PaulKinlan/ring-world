@@ -491,6 +491,25 @@ describe('photo-studio browser UI & PNG postcard capture', () => {
     if (dock) expect(getComputedStyle(dock).display).toBe('none');
     document.body.classList.remove('aw-clean');
 
+    // v6 Mobile 390x844 clamp: 0px horizontal overflow (box-sizing: border-box), >= 36px touch targets.
+    activeCtrl.setOpen(true);
+    await page.viewport(390, 844);
+    try {
+      const panelEl = document.querySelector<HTMLElement>('.aw-ps-panel');
+      expect(panelEl).not.toBeNull();
+      if (panelEl) {
+        const pRect = panelEl.getBoundingClientRect();
+        expect(pRect.left).toBeGreaterThanOrEqual(0);
+        expect(pRect.right).toBeLessThanOrEqual(390.5);
+        expect(panelEl.scrollWidth).toBeLessThanOrEqual(panelEl.clientWidth + 1);
+        const btn = panelEl.querySelector<HTMLButtonElement>('.aw-ps-btn');
+        expect(btn?.getBoundingClientRect().height ?? 0).toBeGreaterThanOrEqual(36);
+      }
+    } finally {
+      await page.viewport(1440, 900);
+    }
+    activeCtrl.setOpen(false);
+
     // Full idempotent stop().
     activeCtrl.stop();
     activeCtrl.stop();

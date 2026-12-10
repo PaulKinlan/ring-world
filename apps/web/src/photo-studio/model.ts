@@ -1,7 +1,7 @@
 // Pure composition geometry, lighting presets, aspect-ratio letterbox math, postcard Canvas2D
 // composer, 20+ dynamic generator & O'Neill Option B strip metadata, live bearing stamp, shot-card
 // export, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (v4).
-import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { listWorldGenerators } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -12,6 +12,63 @@ export type PhotoStudioHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
 export const PHOTO_STUDIO_FLAG = 'photo-studio';
 export const PHOTO_STUDIO_HOTKEY = 'Alt+Shift+9';
 export const PHOTO_STUDIO_EVENT = 'arcward:photo-studio';
+/** Maximum O'Neill Option B land+window strip pairs supported by Photo Studio stamps. */
+export const MAX_PHOTO_STUDIO_OPTION_B_PAIRS = 12;
+/** Maximum sanitized character length for dynamic labels in Shot Cards and PNG stamps. */
+export const MAX_PHOTO_STUDIO_LABEL_CHARS = 96;
+
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
+export function sanitizePhotoStudioText(
+  raw: unknown,
+  maxLen: number = MAX_PHOTO_STUDIO_LABEL_CHARS,
+): string {
+  if (typeof raw !== 'string') return '';
+  let cleaned = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += ' ';
+    } else {
+      cleaned += raw[i];
+    }
+  }
+  const normalized = cleaned.replace(/\s+/g, ' ').trim();
+  return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
+}
+
+/** Validates an origin strictly as `http:` or `https:`, rejecting `javascript:`/`file:`/`data:`. */
+export function resolvePhotoStudioOrigin(rawOrigin: unknown): string {
+  if (typeof rawOrigin !== 'string') return 'https://arcward.app';
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed === 'null') return 'https://arcward.app';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'https://arcward.app';
+    return parsed.origin === 'null' ? 'https://arcward.app' : parsed.origin;
+  } catch {
+    return 'https://arcward.app';
+  }
+}
+
+/** Wraps `(pos.ts0, pos.s)` into `[0, circumferenceM)` without IEEE-754 overflow on huge `ts0`/`s`. */
+export function wrapPhotoStudioAbsS(
+  pos: RingPos | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(pos.ts0) && Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? floorMod(pos.ts0, tilesPerRing) * TILE_BASE_M
+      : 0;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circumferenceM) : 0;
+  const sWrapped = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const result = Number.isFinite(sum)
+    ? floorMod(sum, circumferenceM)
+    : floorMod(tileWrapped, circumferenceM);
+  return result === 0 ? 0 : result;
+}
 
 export type PhotoStudioGuide = 'off' | 'thirds' | 'golden-spiral' | 'horizon-crosshair';
 export type PhotoStudioAspect = 'full' | '16:9' | '21:9' | '4:3' | '1:1';
@@ -319,18 +376,21 @@ export function formatBearingLabel(yawRad: number | undefined): {
 
 /**
  * Resolves O'Neill Option B band-pair count normalizing both even (`bands: 6`) and odd (`bands: 3`)
- * specs to `3` pairs (`6` alternating `3L+3W` strips); returns `0` for Open Rings & Option A.
+ * specs (and defaulted `oneill-banded-v1`) to `3` pairs (`6` alternating `3L+3W` strips), capped
+ * at `MAX_PHOTO_STUDIO_OPTION_B_PAIRS` (`12`); returns `0` for Open Rings & Option A (`bands < 2`).
  */
 export function resolvePhotoStudioBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
-    const rounded = Math.round(raw);
-    return Math.min(12, rounded % 2 === 0 ? rounded / 2 : rounded);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const floored = Math.floor(raw);
+    if (floored < 2) return 0;
+    return Math.min(MAX_PHOTO_STUDIO_OPTION_B_PAIRS, floored % 2 === 0 ? floored / 2 : floored);
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1') return 3;
   return 0;
 }
 
@@ -363,25 +423,20 @@ export function resolvePhotoStudioStripLabel(
   const totalBands = pairs * 2;
   const circ =
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
-  const safePos: RingPos = {
-    ts0: Number.isFinite(pos?.ts0) ? (pos?.ts0 ?? 0) : 0,
-    s: Number.isFinite(pos?.s) ? (pos?.s ?? 0) : 0,
-    u: Number.isFinite(pos?.u) ? (pos?.u ?? 0) : 0,
-    h: Number.isFinite(pos?.h) ? (pos?.h ?? 0) : 0,
-  };
-  const rawS = absS(safePos);
-  const sAbs = Number.isFinite(rawS) ? rawS : 0;
-  const rawMod = floorMod(sAbs, circ);
-  const frac = Number.isFinite(rawMod) && rawMod >= 0 && rawMod < circ ? rawMod / circ : 0;
+  const wrapped = wrapPhotoStudioAbsS(pos, circ);
+  const frac = Number.isFinite(wrapped) && wrapped >= 0 && wrapped < circ ? wrapped / circ : 0;
   const idx = Math.floor(frac * totalBands) % totalBands;
   const num = Math.floor(idx / 2) + 1;
   return idx % 2 === 0 ? `Land Strip ${num}/${pairs}` : `Window Strip ${num}/${pairs}`;
 }
 
 export function formatGeneratorLabel(raw: string | undefined): string {
-  const clean = (raw ?? '').trim().toLowerCase();
+  const clean = sanitizePhotoStudioText(raw, 64).toLowerCase();
   if (!clean) return 'Ring Continents';
-  if (KNOWN_GENERATOR_LABELS[clean]) return KNOWN_GENERATOR_LABELS[clean];
+  if (Object.hasOwn(KNOWN_GENERATOR_LABELS, clean)) {
+    const known = KNOWN_GENERATOR_LABELS[clean];
+    if (typeof known === 'string') return known;
+  }
   try {
     const live = listWorldGenerators().find((g) => g.id.toLowerCase() === clean);
     if (live?.label && live.label.trim().length > 0) return live.label.trim();
@@ -421,7 +476,7 @@ export function formatLocalSolarTime(dayFraction: number | undefined): string {
 }
 
 function formatWorldName(raw: string | undefined): string {
-  const clean = (raw ?? '').trim();
+  const clean = sanitizePhotoStudioText(raw, MAX_PHOTO_STUDIO_LABEL_CHARS);
   if (!clean) return 'Arcward Ring';
   return clean
     .split(/[-_\s]+/)
@@ -466,11 +521,11 @@ export function buildPostcardStamp(
   fallbackDayFraction?: number,
   rawContextBadges: readonly string[] = [],
 ): PostcardStampMeta {
-  const ringKey = (app?.address?.ring ?? app?.spec?.name ?? 'arcward').trim() || 'arcward';
+  const ringKey = sanitizePhotoStudioText(app?.address?.ring ?? app?.spec?.name, 64) || 'arcward';
   const worldName = formatWorldName(app?.address?.ring ?? app?.spec?.name);
   const habitatPreset = describeHabitatPreset(app?.spec);
   const habitatClass = resolvePhotoStudioHabitatClass(app?.spec);
-  const rawGen = (app?.spec?.generator ?? app?.address?.gen ?? '').trim();
+  const rawGen = sanitizePhotoStudioText(app?.spec?.generator ?? app?.address?.gen, 64);
   const generatorId = rawGen || 'ring-v1';
   const generatorLabel = formatGeneratorLabel(generatorId);
   let altitudeM = 0;
@@ -501,7 +556,15 @@ export function buildPostcardStamp(
         u: posU,
         h: altitudeM,
       });
-      if (Number.isFinite(rawAbs)) posS = rawAbs;
+      if (Number.isFinite(rawAbs)) {
+        posS = rawAbs;
+      } else if (
+        app?.spec &&
+        Number.isFinite(app.spec.circumferenceM) &&
+        app.spec.circumferenceM > 0
+      ) {
+        posS = wrapPhotoStudioAbsS(pos, app.spec.circumferenceM);
+      }
     }
     if (app?.spec && pos && typeof cur?.timeS === 'number' && Number.isFinite(cur.timeS)) {
       if (fallbackDayFraction === undefined || cur.timeS !== 0) {
@@ -524,7 +587,7 @@ export function buildPostcardStamp(
           ? 'continuous'
           : 'land';
   const contextBadges = rawContextBadges
-    .map((b) => b.trim())
+    .map((b) => sanitizePhotoStudioText(b, 64))
     .filter((b, i, arr) => b.length > 0 && arr.indexOf(b) === i);
   const altitudeLabel = formatAltitudeLabel(altitudeM);
   const { bearingDeg, bearingLabel } = formatBearingLabel(yawRad);
