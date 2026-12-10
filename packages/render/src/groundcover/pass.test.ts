@@ -10,7 +10,9 @@ import {
   buildGroundCoverShaderWgsl,
   GROUNDCOVER_HDR_CAP,
   GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_SHADER_WGSL,
   GROUNDCOVER_SHADER_F16_WGSL,
+  GROUNDCOVER_SHADER_WGSL,
   GroundCoverPass,
 } from './pass.ts';
 import rockWgsl from './rock.wgsl?raw';
@@ -816,6 +818,64 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(thrownDesc?.depthStencilAttachment?.view).toBeUndefined();
 
     pass.destroy();
+    expect(pass.usingF16).toBe(false);
+  });
+
+  it('guards f16 sunCol overflow, NaN/Inf HDR clamps, safe numeric WebGPU bitflags, and waitForPendingPipelines()', async () => {
+    for (const wgsl of [
+      GROUNDCOVER_SHADER_WGSL,
+      GROUNDCOVER_SHADER_F16_WGSL,
+      GROUNDCOVER_ROCK_SHADER_WGSL,
+      GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+    ]) {
+      expect(wgsl).not.toContain('pow(');
+      expect(wgsl).toContain('select(0.0, rgb.r, rgb.r == rgb.r)');
+      expect(wgsl).toContain('clamp(finite, vec3<f32>(0.0), vec3<f32>(1e20))');
+      expect(wgsl).toContain('gcvec3(min(sunCol, vec3<f32>(16.0)))');
+    }
+
+    // Track pendingSpecializedPipelineCount cleanly across async init() + waitForPendingPipelines().
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 });
+    let releaseCompute: () => void = () => {};
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: () =>
+        new Promise((resolve) => {
+          releaseCompute = () => resolve({});
+        }),
+      createRenderPipelineAsync: async () => ({}),
+    } as unknown as GPUDevice;
+
+    const pass = new GroundCoverPass();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    const initP = pass.init(device, debugRing());
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    const waitP = pass.waitForPendingPipelines();
+    releaseCompute();
+    await Promise.all([initP, waitP]);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(true);
+    pass.destroy();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
     expect(pass.usingF16).toBe(false);
   });
 });

@@ -8,10 +8,12 @@ import {
   floorMod,
   type Quality,
   type RingPos,
+  type RingSpec,
   TILE_BASE_M,
   wrapTs,
 } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 /** World-anchored cell spacing in metres (`0.5 m` per cell -> `40,000 cells/ha`). */
 export const CELL_SIZE_M = 0.5;
@@ -572,4 +574,54 @@ export function isGroundCoverSpanStrictlyInOneillWindow(
   const p0 = floorMod((floorMod(s0, circumferenceM) / circumferenceM) * bandPairs, 1);
   const pSpan = (span / circumferenceM) * bandPairs;
   return p0 >= 0.5 && p0 + pSpan <= 1.0;
+}
+
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+/**
+ * Number of O'Neill Option B `(land + window)` strip pairs for groundcover culling.
+ * Handles explicit `bands` (`6` -> `3` pairs, odd `3` -> `3` pairs) as well as defaulted
+ * `ends: 'caps'` + `generator: 'oneill-banded-v1'` specs where `bands` is omitted (`3` pairs).
+ * Returns `0` for open rings and Option A continuous-land cylinders.
+ */
+export function groundCoverOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!isCappedCylinder(ring)) return 0;
+  const rawBands = ring && 'bands' in ring ? ring.bands : undefined;
+  if (
+    rawBands === undefined &&
+    ring &&
+    'generator' in ring &&
+    ring.generator === 'oneill-banded-v1'
+  ) {
+    return windowBandPairCount(DEFAULT_BANDED_STRIP);
+  }
+  return windowBandPairCount(ring);
+}
+
+/**
+ * Multi-tile wrap-safe O'Neill Option B glass-bay predicate matching `oneill-banded-v1`
+ * (`absS = pos.ts0 * TILE_BASE_M + pos.s`, wrapped over `ring.circumferenceM`).
+ */
+export function isGroundCoverPosInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = groundCoverOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    return false;
+  }
+  const absS = pos.ts0 * TILE_BASE_M + pos.s;
+  const sNorm = floorMod(absS, C) / C;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') {
+    return isOneillWindowStrip(DEFAULT_BANDED_STRIP, sNorm);
+  }
+  return isOneillWindowStrip(ring, sNorm);
 }
