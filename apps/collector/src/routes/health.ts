@@ -1,5 +1,5 @@
 import type { Env } from '../env.ts';
-import { json, methodNotAllowed } from '../lib/body.ts';
+import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 
 export const PUBLIC_HEALTH_ENDPOINT = '/health';
 export const BUILD_META_ASSET_PATH = '/__build-meta.json';
@@ -130,11 +130,16 @@ export async function handleHealth(request: Request, env: Env): Promise<Response
     return res;
   }
 
+  const url = parseRequestUrl(request);
+  if (!url) {
+    return json({ ok: false, error: 'invalid url' }, 400);
+  }
+
   const meta = await resolveBuildMetadata(request, env);
   let ok = true;
   let dbStatus: string | undefined;
 
-  if (new URL(request.url).searchParams.get('db') === '1') {
+  if (url.searchParams.get('db') === '1') {
     try {
       await env.OBS_DB.prepare('SELECT 1').first();
       dbStatus = 'ok';

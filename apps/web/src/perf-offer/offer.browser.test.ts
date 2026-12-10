@@ -5,9 +5,10 @@ import { FRAME_INTERVAL_METRIC, type ObsRecord, type Quality } from '@arcward/co
 import type { Sink } from '@arcward/obs';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App, AppOptions } from '../app.ts';
 import type { BackingResolution } from '../quality.ts';
-import { OFFER_CARD_ID, OFFER_TEXT } from './card.ts';
+import { OFFER_CARD_ID, OFFER_CARD_STYLE_ID, OFFER_TEXT } from './card.ts';
 import { KEEP_FOR_MS, OFFER_STORAGE_KEY } from './memory.ts';
 import { applyOffer, configureOffer, type OfferEnv } from './offer.ts';
 
@@ -100,7 +101,10 @@ beforeEach(() => setTelemetry(false));
 afterEach(() => {
   stop?.();
   stop = undefined;
+  document.documentElement.classList.remove('aw-clean');
+  document.body.classList.remove('aw-clean');
   document.body.replaceChildren();
+  document.getElementById(OFFER_CARD_STYLE_ID)?.remove();
 });
 
 describe('configureOffer', () => {
@@ -339,5 +343,83 @@ describe('applyOffer', () => {
       {} as Parameters<Sink['write']>[1],
     );
     expect(card()).toBeNull();
+  });
+
+  it('triggers on >10s stalled flushes without clamping FPS upward, positions below compass away from #aw-hud-dock, hides in Clean View, and dismisses cleanly on Esc / ×', async () => {
+    await page.viewport(1280, 720);
+    const f = fakeApp();
+    const storage = memStore();
+    stop = applyOffer(f.app, configureOffer(bootOpts(), env({ storage })));
+    const sink = f.sinks[0] as Sink;
+
+    // Delayed 15 s flushes running at 30 fps (450 frames / 15 s): the old 10 s spanMs clamp inflated
+    // this to 45 fps and missed the < 45 fps trigger.
+    let t = 5_000;
+    const pushStalled30Fps = () => {
+      t += 15_000;
+      sink.write(
+        [
+          {
+            k: 'hist',
+            n: FRAME_INTERVAL_METRIC,
+            th: 'render',
+            t,
+            count: 450,
+            p50: 33.4,
+            p95: 33.4,
+            p99: 35,
+            max: 40,
+          },
+        ],
+        {} as Parameters<Sink['write']>[1],
+      );
+    };
+    pushStalled30Fps(); // clock start
+    for (let i = 0; i < 4; i++) pushStalled30Fps();
+    expect(card()).toBeNull();
+    pushStalled30Fps(); // 3rd slow window after 2 warmup windows
+    const el = card();
+    expect(el).not.toBeNull();
+    expect(document.getElementById(OFFER_CARD_STYLE_ID)).not.toBeNull();
+
+    // Top-center below Compass (y >= 64) and clear of bottom #aw-hud-dock (even lifted +72px).
+    const rect = (el as HTMLElement).getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(63);
+    expect(rect.bottom).toBeLessThanOrEqual(720 - 80);
+
+    // Clean View hides the offer card completely.
+    document.body.classList.add('aw-clean');
+    expect(getComputedStyle(el as HTMLElement).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+    expect(getComputedStyle(el as HTMLElement).display).not.toBe('none');
+
+    // Escape dismisses the card for this visit without locking out future boots for 30 days.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
+    );
+    expect(card()).toBeNull();
+    expect(document.getElementById(OFFER_CARD_STYLE_ID)).toBeNull();
+    expect(storage.data.has(OFFER_STORAGE_KEY)).toBe(false);
+    pushStalled30Fps();
+    pushStalled30Fps();
+    pushStalled30Fps();
+    expect(card()).toBeNull();
+    stop();
+
+    // Short 844x390 landscape viewport bounds card height cleanly and × button dismisses too.
+    await page.viewport(844, 390);
+    try {
+      const short = fakeApp();
+      stop = applyOffer(short.app, configureOffer(bootOpts(), env()));
+      short.runSlow();
+      const shortCard = card();
+      expect(shortCard).not.toBeNull();
+      expect(getComputedStyle(shortCard as HTMLElement).maxHeight).toBe('310px');
+      expect((shortCard as HTMLElement).getBoundingClientRect().bottom).toBeLessThanOrEqual(390);
+      click('dismiss');
+      expect(card()).toBeNull();
+    } finally {
+      await page.viewport(1280, 720);
+    }
   });
 });

@@ -161,5 +161,32 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
     );
     expect(finalSync.status).toBe(200);
     expect(((await finalSync.json()) as { ops: unknown[] }).ops).toHaveLength(0);
+
+    // 9. Verify 2026-12-10-collector-perf-indexes.sql applied in live D1 and covers hot lookups (#4762)
+    const indexes = w
+      .query<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")
+      .map((r) => r.name);
+    for (const expectedIdx of [
+      'idx_shared_edit_ops_ring_kind_entity',
+      'idx_shared_edit_ops_hidden_created_seq',
+      'idx_world_ops_hidden_created_seq',
+      'idx_shared_edit_ops_hidden_ring_created',
+      'idx_world_ops_hidden_ring_created',
+      'idx_errors_session',
+      'idx_reports_session',
+      'idx_events_name_received_at',
+    ]) {
+      expect(indexes).toContain(expectedIdx);
+    }
+
+    const plan = w
+      .query<{ detail: string }>(
+        "EXPLAIN QUERY PLAN SELECT author_id FROM shared_edit_ops WHERE ring_key = ? AND kind = 'build' AND action = 'place' AND entity_id = ? AND hidden = 0 ORDER BY seq DESC LIMIT 1",
+        'amber-hollow',
+        'e2e-agent-pillar',
+      )
+      .map((r) => r.detail)
+      .join(' ');
+    expect(plan).toContain('idx_shared_edit_ops_ring_kind_entity');
   });
 });

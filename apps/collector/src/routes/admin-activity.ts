@@ -12,7 +12,7 @@ import {
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
-import { json, methodNotAllowed } from '../lib/body.ts';
+import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 
 export const ADMIN_ACTIVITY_ENDPOINT = '/admin/api/activity';
 
@@ -30,6 +30,7 @@ const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const MAX_ACTIVE_WORLDS = 25;
 const MAX_TOP_AGENTS = 10;
+const MAX_ACTIVITY_HINT_ROWS = 500;
 const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VALID_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VALID_ORIGIN_RE = /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i;
@@ -633,7 +634,10 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     return methodNotAllowed('GET, HEAD');
   }
 
-  const url = new URL(request.url);
+  const url = parseRequestUrl(request);
+  if (!url) {
+    return json({ error: 'invalid url' }, 400);
+  }
   const dbParam = url.searchParams.get('db') ?? 'prod';
   if (dbParam !== 'prod' && dbParam !== 'preview') {
     return json({ error: 'db: prod or preview' }, 400);
@@ -753,13 +757,13 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     ),
     safeAll<RawHintRow>(
       db,
-      `SELECT ring_key, payload_json, created_at, seq FROM shared_edit_ops ${hintWhereSql} ORDER BY created_at DESC, seq DESC`,
-      scopeWhere.params,
+      `SELECT ring_key, payload_json, created_at, seq FROM shared_edit_ops ${hintWhereSql} ORDER BY created_at DESC, seq DESC LIMIT ?`,
+      [...scopeWhere.params, MAX_ACTIVITY_HINT_ROWS],
     ),
     safeAll<RawHintRow>(
       db,
-      `SELECT ring_key, payload_json, created_at, seq FROM world_ops ${hintWhereSql} ORDER BY created_at DESC, seq DESC`,
-      scopeWhere.params,
+      `SELECT ring_key, payload_json, created_at, seq FROM world_ops ${hintWhereSql} ORDER BY created_at DESC, seq DESC LIMIT ?`,
+      [...scopeWhere.params, MAX_ACTIVITY_HINT_ROWS],
     ),
     safeAll<RawOpRow>(
       db,
