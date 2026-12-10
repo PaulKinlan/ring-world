@@ -1329,6 +1329,19 @@ export class TreePass implements RenderPass {
         return shadowCaster;
       });
 
+      const createComputePipeline = (
+        desc: GPUComputePipelineDescriptor,
+      ): Promise<GPUComputePipeline> =>
+        typeof device.createComputePipelineAsync === 'function'
+          ? device.createComputePipelineAsync(desc)
+          : Promise.resolve(device.createComputePipeline(desc));
+      const createRenderPipeline = (
+        desc: GPURenderPipelineDescriptor,
+      ): Promise<GPURenderPipeline> =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+
       const [
         impostors,
         shadowCaster,
@@ -1348,27 +1361,27 @@ export class TreePass implements RenderPass {
       ] = await Promise.all([
         impostorsPromise,
         shadowCasterPromise,
-        device.createComputePipelineAsync({
+        createComputePipeline({
           label: 'trees cull clear',
           layout: cullLayout,
           compute: { module: cullModule, entryPoint: 'csClear' },
         }),
-        device.createComputePipelineAsync({
+        createComputePipeline({
           label: 'trees cull count',
           layout: cullLayout,
           compute: { module: cullModule, entryPoint: 'csCount' },
         }),
-        device.createComputePipelineAsync({
+        createComputePipeline({
           label: 'trees cull prefix',
           layout: cullLayout,
           compute: { module: cullModule, entryPoint: 'csPrefixSum' },
         }),
-        device.createComputePipelineAsync({
+        createComputePipeline({
           label: 'trees cull scatter',
           layout: cullLayout,
           compute: { module: cullModule, entryPoint: 'csScatter' },
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees mesh opaque',
           layout: meshPipelineLayout,
           vertex: meshVertex,
@@ -1380,7 +1393,7 @@ export class TreePass implements RenderPass {
           primitive: meshPrimitive,
           depthStencil: depthGreater,
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees mesh fade',
           layout: meshPipelineLayout,
           vertex: meshVertex,
@@ -1392,7 +1405,7 @@ export class TreePass implements RenderPass {
           primitive: meshPrimitive,
           depthStencil: depthGreater,
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees impostor',
           layout: impostorPipelineLayout,
           vertex: { module: impostorModule, entryPoint: 'vs' },
@@ -1404,7 +1417,7 @@ export class TreePass implements RenderPass {
           primitive: impostorPrimitive,
           depthStencil: depthGreater,
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees mesh opaque equal',
           layout: meshPipelineLayout,
           vertex: meshVertex,
@@ -1416,7 +1429,7 @@ export class TreePass implements RenderPass {
           primitive: meshPrimitive,
           depthStencil: depthEqual,
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees impostor equal',
           layout: impostorPipelineLayout,
           vertex: { module: impostorModule, entryPoint: 'vs' },
@@ -1428,7 +1441,7 @@ export class TreePass implements RenderPass {
           primitive: impostorPrimitive,
           depthStencil: depthEqual,
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees mesh opaque prepass',
           layout: meshPrepassPipelineLayout,
           vertex: meshPrepassVertex,
@@ -1440,7 +1453,7 @@ export class TreePass implements RenderPass {
           primitive: meshPrimitive,
           depthStencil: depthGreater,
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees mesh fade prepass',
           layout: meshPrepassPipelineLayout,
           vertex: meshPrepassVertex,
@@ -1452,7 +1465,7 @@ export class TreePass implements RenderPass {
           primitive: meshPrimitive,
           depthStencil: depthGreater,
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees impostor prepass',
           layout: impostorPrepassPipelineLayout,
           vertex: { module: impostorModule, entryPoint: 'vsPrepass' },
@@ -1464,7 +1477,7 @@ export class TreePass implements RenderPass {
           primitive: impostorPrimitive,
           depthStencil: depthGreater,
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees impostor prepass far',
           layout: impostorPrepassPipelineLayout,
           vertex: { module: impostorModule, entryPoint: 'vsPrepass' },
@@ -1622,25 +1635,32 @@ export class TreePass implements RenderPass {
     const t0 = performance.now();
     const seq = ctx.frameSeq;
     const reused = seq !== undefined && this.#preparedFrameSeq === seq;
-    if (!reused) {
-      this.#prepareCull(ctx);
-    }
-    this.#preparedFrameSeq = -1;
-    if (!this.#preparedReady) return;
-
     const useEqual = ctx.prepassRan === true;
     const opaqueP = useEqual ? this.#meshOpaqueEqualPipeline : this.#meshOpaquePipeline;
     // After PrepassPass already executed dither rejection, fading meshes reuse the discard-free
     // equal-depth pipeline so Metal 3 TBDR Early-Z stays active and one setPipeline switch is saved.
     const fadeP = useEqual ? this.#meshOpaqueEqualPipeline : this.#meshFadePipeline;
     const impostorP = useEqual ? this.#impostorEqualPipeline : this.#impostorPipeline;
-    if (!opaqueP || !fadeP || !impostorP) return;
+    const shared = ctx.sharedColorPass;
+    const canCoalesce = Boolean(reused && useEqual && shared?.encoder && shared.hasDepth);
+    const canStandalone = Boolean(
+      ctx.colorView && ctx.depthView && typeof ctx.encoder?.beginRenderPass === 'function',
+    );
+    if (!opaqueP || !fadeP || !impostorP || (!canCoalesce && !canStandalone)) {
+      this.#preparedFrameSeq = -1;
+      return;
+    }
+
+    if (!reused) {
+      this.#prepareCull(ctx);
+    }
+    this.#preparedFrameSeq = -1;
+    if (!this.#preparedReady) return;
 
     // 2. Scene render pass: front-to-back by band (full mesh -> simplified mesh -> impostors).
     // When prepass already ran `#prepareCull` (`reused === true`, so no compute pass flushed
     // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1170).
-    const shared = ctx.sharedColorPass;
-    if (reused && useEqual && shared?.hasDepth) {
+    if (canCoalesce && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -1696,6 +1716,8 @@ export class TreePass implements RenderPass {
       !device ||
       !meshes ||
       !impostors ||
+      !ctx.encoder ||
+      typeof ctx.encoder.beginComputePass !== 'function' ||
       !this.#clearPipeline ||
       !this.#countPipeline ||
       !this.#prefixPipeline ||
@@ -1816,7 +1838,7 @@ export class TreePass implements RenderPass {
 
     // Amortize impostor atlas view bakes across frames (or drain up to one full variant when flushed).
     impostors.retireSubmitted(ctx.encoder);
-    if (impostors.queue.pendingViews > 0) {
+    if (impostors.queue.pendingViews > 0 && typeof ctx.encoder.beginRenderPass === 'function') {
       const budget = this.#flushImpostors ? IMPOSTOR_VIEWS_PER_VARIANT : this.#bakeViewsPerFrame;
       impostors.encodePending(
         ctx.encoder,

@@ -10,6 +10,7 @@ import { CloudsPass } from '../clouds/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { GroundCoverPass } from '../groundcover/pass.ts';
+import { createCascadeFrame } from '../shadows/cascades.ts';
 import { shadowCasters } from '../shadows/casters.ts';
 import impostorDrawWgsl from './impostor-draw.wgsl?raw';
 import { ImpostorAtlas } from './impostors.ts';
@@ -1279,6 +1280,157 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
       pass.destroy();
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('supports sync pipeline creation fallbacks and stays inert with missing encoder pass methods or sharedColorPass.encoder', async () => {
+    stubGpuGlobals();
+    try {
+      const mock = makeMockDevice();
+      let syncComputeCalls = 0;
+      let syncRenderCalls = 0;
+      let writeBufferCalls = 0;
+      const syncDevice = {
+        ...mock.device,
+        createComputePipelineAsync: undefined,
+        createRenderPipelineAsync: undefined,
+        createComputePipeline: () => {
+          syncComputeCalls++;
+          return {} as GPUComputePipeline;
+        },
+        createRenderPipeline: () => {
+          syncRenderCalls++;
+          return {} as GPURenderPipeline;
+        },
+        queue: {
+          ...mock.device.queue,
+          writeBuffer: () => {
+            writeBufferCalls++;
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const ring = debugRing();
+      const rk = computeRingKey(ring);
+      const pass = new TreePass({ initialQuality: 'high' });
+      await pass.init(syncDevice, ring);
+      expect(syncComputeCalls).toBe(8);
+      expect(syncRenderCalls).toBe(11);
+
+      pass.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0));
+      const instances = new Float32Array(PLANT_INSTANCE_FLOATS);
+      instances[PLANT_FIELD.ds] = 24;
+      instances[PLANT_FIELD.du] = 24;
+      instances[PLANT_FIELD.scale] = 1.0;
+      expect(
+        pass.preloadTile({
+          key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+          ringKey: rk,
+          count: 1,
+          instances,
+        }),
+      ).toBe(true);
+
+      const cascades = createCascadeFrame();
+      cascades.count = 1;
+      cascades.sun[0] = Math.SQRT1_2;
+      cascades.sun[2] = Math.SQRT1_2;
+      cascades.sphere[0] = 24;
+      cascades.sphere[3] = 64;
+      cascades.texelM[0] = 0.25;
+
+      const makeInertCtx = (extra: Partial<HifiFrameContext> = {}): HifiFrameContext =>
+        ({
+          device: syncDevice,
+          encoder: {} as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          ring,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          timeS: 1,
+          view: { ...emptyViewState(), ts0: 0, s: 2, u: 24, h: 12, yaw: 0, pitch: 0, fovRad: 1.2 },
+          origin: { absS: 2, u: 24, h: 12 },
+          ...extra,
+        }) as unknown as HifiFrameContext;
+
+      // 1. Missing encoder.beginComputePass / beginRenderPass must not touch queue.writeBuffer or throw.
+      writeBufferCalls = 0;
+      expect(() => pass.preparePrepass(makeInertCtx({ frameSeq: 1 }))).not.toThrow();
+      expect(() => pass.encode(makeInertCtx({ frameSeq: 2 }))).not.toThrow();
+      const caster = shadowCasters(syncDevice).find((c) => typeof c.prepareShadow === 'function');
+      expect(caster).toBeDefined();
+      expect(() => caster?.prepareShadow?.(makeInertCtx({ frameSeq: 3 }), cascades)).not.toThrow();
+      expect(caster?.activeCascadeMask ?? 0).toBe(0);
+      expect(writeBufferCalls).toBe(0);
+
+      // 2. Reused prepass with sharedColorPass.encoder omitted falls back cleanly to standalone
+      //    beginRenderPass when available, and skips without writes/throws when standalone is unavailable.
+      let standalonePasses = 0;
+      const workingEncoder = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          if (!desc.label?.includes('bake')) standalonePasses++;
+          return {
+            setViewport() {},
+            setScissorRect() {},
+            setBindGroup() {},
+            setPipeline() {},
+            setVertexBuffer() {},
+            setIndexBuffer() {},
+            drawIndexed() {},
+            drawIndexedIndirect() {},
+            drawIndirect() {},
+            end() {},
+          };
+        },
+        copyBufferToBuffer() {},
+        clearBuffer() {},
+      } as unknown as GPUCommandEncoder;
+
+      pass.preparePrepass(makeInertCtx({ encoder: workingEncoder, frameSeq: 4 }));
+      expect(() =>
+        pass.encode(
+          makeInertCtx({
+            encoder: workingEncoder,
+            frameSeq: 4,
+            prepassRan: true,
+            sharedColorPass: {
+              encoder: undefined as unknown as GPURenderPassEncoder,
+              hasDepth: true,
+            },
+          }),
+        ),
+      ).not.toThrow();
+      expect(standalonePasses).toBe(1);
+
+      pass.preparePrepass(makeInertCtx({ encoder: workingEncoder, frameSeq: 5 }));
+      writeBufferCalls = 0;
+      expect(() =>
+        pass.encode(
+          makeInertCtx({
+            encoder: {} as GPUCommandEncoder,
+            frameSeq: 5,
+            prepassRan: true,
+            sharedColorPass: {
+              encoder: undefined as unknown as GPURenderPassEncoder,
+              hasDepth: true,
+            },
+          }),
+        ),
+      ).not.toThrow();
+      expect(writeBufferCalls).toBe(0);
+
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

@@ -364,41 +364,45 @@ export class ImpostorAtlas {
       ],
     });
     const module = device.createShaderModule({ label: 'impostor bake', code: impostorBakeWgsl });
+    const bakePipelineDesc: GPURenderPipelineDescriptor = {
+      label: 'impostor bake',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      vertex: {
+        module,
+        entryPoint: 'vs',
+        buffers: [
+          {
+            arrayStride: TREE_VERTEX_STRIDE_BYTES,
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+              { shaderLocation: 2, offset: 24, format: 'float32x2' },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }],
+      },
+      primitive: {
+        topology: 'triangle-list',
+        cullMode: 'back',
+        frontFace: 'ccw',
+      },
+      depthStencil: {
+        format: 'depth32float',
+        depthWriteEnabled: true,
+        depthCompare: 'greater',
+      },
+    };
     let pipeline: GPURenderPipeline;
     try {
-      pipeline = await device.createRenderPipelineAsync({
-        label: 'impostor bake',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-        vertex: {
-          module,
-          entryPoint: 'vs',
-          buffers: [
-            {
-              arrayStride: TREE_VERTEX_STRIDE_BYTES,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x3' },
-                { shaderLocation: 1, offset: 12, format: 'float32x3' },
-                { shaderLocation: 2, offset: 24, format: 'float32x2' },
-              ],
-            },
-          ],
-        },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [{ format: 'rgba8unorm-srgb' }, { format: 'rgba8unorm' }],
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'back',
-          frontFace: 'ccw',
-        },
-        depthStencil: {
-          format: 'depth32float',
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-      });
+      pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(bakePipelineDesc)
+          : device.createRenderPipeline(bakePipelineDesc);
     } catch (err) {
       uniformBuffer.destroy();
       throw err;

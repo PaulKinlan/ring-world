@@ -336,28 +336,40 @@ export class TreeShadowCaster implements ShadowCaster {
         label: 'trees shadow draw',
         bindGroupLayouts: [shadowCasterLayout(device), caster.#meshBgl, caster.#bucketBgl],
       });
+      const createComputePipeline = (
+        desc: GPUComputePipelineDescriptor,
+      ): Promise<GPUComputePipeline> =>
+        typeof device.createComputePipelineAsync === 'function'
+          ? device.createComputePipelineAsync(desc)
+          : Promise.resolve(device.createComputePipeline(desc));
+      const createRenderPipeline = (
+        desc: GPURenderPipelineDescriptor,
+      ): Promise<GPURenderPipeline> =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
       const [clearP, countP, prefixP, scatterP, drawP] = await Promise.all([
-        device.createComputePipelineAsync({
+        createComputePipeline({
           label: 'trees shadow clear',
           layout: cullLayout,
           compute: { module: cullMod, entryPoint: 'csShadowClear' },
         }),
-        device.createComputePipelineAsync({
+        createComputePipeline({
           label: 'trees shadow count',
           layout: cullLayout,
           compute: { module: cullMod, entryPoint: 'csShadowCount' },
         }),
-        device.createComputePipelineAsync({
+        createComputePipeline({
           label: 'trees shadow prefix',
           layout: cullLayout,
           compute: { module: cullMod, entryPoint: 'csShadowPrefix' },
         }),
-        device.createComputePipelineAsync({
+        createComputePipeline({
           label: 'trees shadow scatter',
           layout: cullLayout,
           compute: { module: cullMod, entryPoint: 'csShadowScatter' },
         }),
-        device.createRenderPipelineAsync({
+        createRenderPipeline({
           label: 'trees shadow depth',
           layout: drawLayout,
           vertex: {
@@ -408,6 +420,8 @@ export class TreeShadowCaster implements ShadowCaster {
     this.#activeMeshes = null;
     if (
       this.#destroyed ||
+      !ctx.encoder ||
+      typeof ctx.encoder.beginComputePass !== 'function' ||
       !this.#clearPipeline ||
       !this.#countPipeline ||
       !this.#prefixPipeline ||
