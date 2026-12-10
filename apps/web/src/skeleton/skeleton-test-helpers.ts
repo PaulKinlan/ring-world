@@ -3,6 +3,7 @@ import type { SimToMain } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, expect } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { allFlags } from './flags.ts';
 import { SKELETON_HINT, type Skeleton, startSkeleton } from './wire.ts';
 
 export type View = Extract<SimToMain, { type: 'view' }>;
@@ -167,10 +168,11 @@ export const PLUMBING = [
   'no-render-hifi',
   'no-render-terrain',
   'no-render-atmosphere',
-  // Opt out of default-on procedural soundscape so `sk.flags` stays exact for plumbing tests.
-  'no-audio-soundscape',
-  // Default-on page flag (task lighter-graphics-offer, #4569); left out for the same reason.
-  'no-lighter-graphics-offer',
+  // Opt out of all `defaultEnabled` page flags (`audio-soundscape`, `lighter-graphics-offer`,
+  // graduated core exploration/comfort tools, etc.) so `sk.flags` stays exact for plumbing tests.
+  ...allFlags()
+    .filter((f) => f.defaultEnabled)
+    .map((f) => `no-${f.name}`),
   // The skeleton's own hint and status line are what these tests read.
   'no-ui-onboarding-and-privacy',
   // A page flag that only acts on touch devices; left out so `sk.flags` is the link's.

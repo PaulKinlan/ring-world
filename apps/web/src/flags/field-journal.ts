@@ -11,6 +11,7 @@ export interface FieldJournalHandle {
 const flag: FeatureFlag = {
   name: FIELD_JOURNAL_FLAG,
   task: 'field-journal',
+  defaultEnabled: true,
   turnsOn:
     'Private Expedition Field Journal & Ring-Scale Photo-Survey Logbook with OPFS/IDB storage (KeyJ)',
   apply(app: App) {
