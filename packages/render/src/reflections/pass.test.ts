@@ -1530,6 +1530,49 @@ describe('ReflectionsPass contract', () => {
       expect(usedPipes).toContain('async:csWetOpaqueSsr:1');
       expect(asyncSpecCalls).toHaveLength(2);
 
+      // Frame 3: temporal quarter/checker water SSR also enables quarter Hi-Z (SSR_HIZ_ENABLED: 1)
+      // because 8-wide parallel hizMip1 prefetch beats 4-wide depthTex even including csHiZQuarter.
+      usedPipes.length = 0;
+      engine.prepare({
+        ...prepOpts,
+        sceneWidth: 2560,
+        sceneHeight: 1440,
+        motionView: fakeView,
+        temporalAlpha: 0.82,
+        frameIndex: 3,
+      });
+      const pass3 = makeEnc().beginComputePass();
+      engine.encodeIntoPass(pass3);
+      expect(usedPipes).toContain('reflections.hiz.init');
+      expect(usedPipes).toContain('reflections.waterChecker');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(asyncSpecCalls).toContainEqual({
+        entryPoint: 'csWaterSsrChecker',
+        constants: {
+          SSR_SAME_RES: 1,
+          SSR_SPEC_HIZ: 1,
+          SSR_HIZ_ENABLED: 1,
+          SSR_SPEC_WATER_DEPTH: 1,
+          SSR_USE_WATER_DEPTH: 0,
+        },
+      });
+
+      // Probe-only disables Hi-Z even on large temporal frames.
+      usedPipes.length = 0;
+      engine.prepare({
+        ...prepOpts,
+        sceneWidth: 2560,
+        sceneHeight: 1440,
+        motionView: fakeView,
+        temporalAlpha: 0.82,
+        probeOnly: true,
+        frameIndex: 4,
+      });
+      const pass4 = makeEnc().beginComputePass();
+      engine.encodeIntoPass(pass4);
+      expect(usedPipes).not.toContain('reflections.hiz.init');
+
       engine.destroy();
     } finally {
       vi.unstubAllGlobals();
