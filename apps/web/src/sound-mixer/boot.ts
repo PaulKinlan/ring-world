@@ -672,7 +672,8 @@ export function attachSoundMixer(
         chip.id === 'cave-drip' ||
         chip.id === 'aurora-choir' ||
         chip.id === 'tidal-estuary' ||
-        chip.id === 'redwood-canopy';
+        chip.id === 'redwood-canopy' ||
+        chip.id === 'obsidian-steppe';
       el.hidden = isOptionalChip && !chip.active;
       el.textContent = chip.id === 'mute' ? chip.label : `${chip.label}: ${chip.detail}`;
     }

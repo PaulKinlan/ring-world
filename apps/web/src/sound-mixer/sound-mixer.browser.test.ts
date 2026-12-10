@@ -260,11 +260,15 @@ describe('sound-mixer (Chromium)', () => {
       const redwoodChipBefore = panel?.querySelector(
         '.aw-sm-chip[data-chip="redwood-canopy"]',
       ) as HTMLElement | null;
+      const obsidianChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="obsidian-steppe"]',
+      ) as HTMLElement | null;
       expect(excChipBefore?.hidden).toBe(true);
       expect(caveChipBefore?.hidden).toBe(true);
       expect(auroraChipBefore?.hidden).toBe(true);
       expect(tidalChipBefore?.hidden).toBe(true);
       expect(redwoodChipBefore?.hidden).toBe(true);
+      expect(obsidianChipBefore?.hidden).toBe(true);
       document.dispatchEvent(
         new CustomEvent(AUDIO_DIRECTOR_STATUS_EVENT_NAME, {
           detail: {
@@ -314,6 +318,14 @@ describe('sound-mixer (Chromium)', () => {
               optionBSilent: false,
               vacuumSilent: false,
             },
+            obsidianSteppe: {
+              active: true,
+              mode: 'basalt-harp',
+              steppePresence: 0.82,
+              inOptionBWindow: false,
+              optionBSilent: false,
+              vacuumSilent: false,
+            },
           },
         }),
       );
@@ -347,6 +359,9 @@ describe('sound-mixer (Chromium)', () => {
       const redwoodChip = panel?.querySelector(
         '.aw-sm-chip[data-chip="redwood-canopy"]',
       ) as HTMLElement | null;
+      const obsidianChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="obsidian-steppe"]',
+      ) as HTMLElement | null;
       expect(transitChip?.hidden).toBe(false);
       expect(transitChip?.textContent).toContain('120 m/s');
       expect(soaringChip?.hidden).toBe(false);
@@ -361,6 +376,8 @@ describe('sound-mixer (Chromium)', () => {
       expect(tidalChip?.textContent).toContain('Tidal Flats 76%');
       expect(redwoodChip?.hidden).toBe(false);
       expect(redwoodChip?.textContent).toContain('Redwood Grove 88%');
+      expect(obsidianChip?.hidden).toBe(false);
+      expect(obsidianChip?.textContent).toContain('Basalt Harp 82%');
 
       // 4-selector Clean View (`html.aw-clean` + `body.aw-clean`) hides the HUD and suppresses capture-phase Escape
       document.documentElement.classList.add('aw-clean');

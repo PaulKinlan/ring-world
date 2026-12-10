@@ -1224,4 +1224,90 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(silentChips.find((c) => c.id === 'redwood-canopy')?.active).toBe(false);
     expect(silentChips.find((c) => c.id === 'redwood-canopy')?.detail).toBe('Standby');
   });
+
+  it('Sound Mixer v9: exposes live obsidian-steppe telemetry chip, vacuum/Option B honesty, generator layer parity & case-insensitive defaulted Option B normalization', () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+
+    // 1. Curated generator soundscape layer parity for obsidian-steppe across basalt/obsidian/sea-stack/mesa worlds.
+    for (const gen of [
+      'obsidian-steppes-v1',
+      'basalt-columns-v1',
+      'sea-stacks-v1',
+      'mesa-buttes-v1',
+    ]) {
+      expect(
+        resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: gen }).layers,
+      ).toContain('obsidian-steppe');
+    }
+
+    // 2. Case-insensitive / non-finite defaulted Option B `oneill-banded-v1` resolves to 3 pairs, while explicit `bands: 1` stays Option A (0).
+    expect(
+      resolveSoundMixerBandPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveSoundMixerBandPairs({
+        ends: 'caps',
+        bands: 1,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(0);
+
+    // 3. Live `obsidianSteppe` AudioDirectorStatus telemetry extraction across modes.
+    const activeChips = extractDirectorTelemetry(
+      {
+        obsidianSteppe: {
+          active: true,
+          mode: 'obsidian-plain',
+          steppePresence: 0.86,
+          inOptionBWindow: false,
+          vacuumSilent: false,
+          optionBSilent: false,
+        },
+      },
+      false,
+    );
+    expect(activeChips.find((c) => c.id === 'obsidian-steppe')).toEqual({
+      id: 'obsidian-steppe',
+      label: 'Obsidian Steppe',
+      active: true,
+      detail: 'Obsidian Plain 86%',
+    });
+
+    // Vacuum & Option B glass bays keep obsidian-steppe Standby.
+    const optionBSilent = extractDirectorTelemetry(
+      {
+        obsidianSteppe: {
+          active: true,
+          mode: 'basalt-harp',
+          steppePresence: 0.9,
+          inOptionBWindow: true,
+          optionBSilent: true,
+          vacuumSilent: false,
+        },
+      },
+      false,
+    );
+    expect(optionBSilent.find((c) => c.id === 'obsidian-steppe')?.active).toBe(false);
+    expect(optionBSilent.find((c) => c.id === 'obsidian-steppe')?.detail).toBe('Standby');
+
+    const vacSilent = extractDirectorTelemetry(
+      {
+        obsidianSteppe: {
+          active: true,
+          mode: 'sea-stack',
+          steppePresence: 0.9,
+          inOptionBWindow: false,
+          optionBSilent: false,
+          vacuumSilent: true,
+        },
+      },
+      false,
+    );
+    expect(vacSilent.find((c) => c.id === 'obsidian-steppe')?.active).toBe(false);
+    expect(vacSilent.find((c) => c.id === 'obsidian-steppe')?.detail).toBe('Standby');
+  });
 });
