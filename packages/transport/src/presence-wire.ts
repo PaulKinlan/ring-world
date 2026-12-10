@@ -160,8 +160,27 @@ function dequantizeVel(q: number): number {
  * - `36..40` `i32` `rs`
  * - `40..44` `i32` `ru`
  */
+let cachedEncodeBuf: ArrayBufferLike | null = null;
+let cachedEncodeOffset = -1;
+let cachedEncodeView: DataView | null = null;
+
+function getEncodeView(buf: Uint8Array): DataView {
+  if (
+    cachedEncodeView !== null &&
+    cachedEncodeBuf === buf.buffer &&
+    cachedEncodeOffset === buf.byteOffset
+  ) {
+    return cachedEncodeView;
+  }
+  const view = new DataView(buf.buffer, buf.byteOffset, POSE_PACKET_BYTES);
+  cachedEncodeBuf = buf.buffer;
+  cachedEncodeOffset = buf.byteOffset;
+  cachedEncodeView = view;
+  return view;
+}
+
 export function encodePosePacket(pose: PosePacket, out?: Uint8Array): Uint8Array {
-  if (!pose || typeof pose !== 'object') {
+  if (!pose || typeof pose !== 'object' || Array.isArray(pose)) {
     throw new RangeError('pose-wire: pose must be an object');
   }
   const version = pose.version ?? POSE_PACKET_VERSION;
@@ -215,7 +234,7 @@ export function encodePosePacket(pose: PosePacket, out?: Uint8Array): Uint8Array
     buf = new Uint8Array(POSE_PACKET_BYTES);
   }
 
-  const view = new DataView(buf.buffer, buf.byteOffset, POSE_PACKET_BYTES);
+  const view = getEncodeView(buf);
   const actorBit = pose.actorKind === 'agent' ? 1 : 0;
   const verFlags = (version & 0x0f) | (actorBit << 4) | ((modeId & 0x07) << 5);
 
@@ -223,9 +242,9 @@ export function encodePosePacket(pose: PosePacket, out?: Uint8Array): Uint8Array
   view.setUint8(1, emoteId & 0x0f);
   view.setUint16(2, entityId, true);
   view.setUint32(4, simTick, true);
-  view.setFloat64(8, sRegionM, true);
-  view.setFloat32(16, uRegionM, true);
-  view.setFloat32(20, h, true);
+  view.setFloat64(8, sRegionM + 0, true);
+  view.setFloat32(16, uRegionM + 0, true);
+  view.setFloat32(20, h + 0, true);
   view.setInt16(24, quantizeAngle(wrapSignedPi(yawRad), PI), true);
   view.setInt16(26, quantizeAngle(pitchRad, HALF_PI), true);
   view.setInt16(28, quantizeVel(vxMps), true);
@@ -239,22 +258,32 @@ export function encodePosePacket(pose: PosePacket, out?: Uint8Array): Uint8Array
 }
 
 /** Decodes and validates a 44-byte binary pose packet. Throws `RangeError` on any corruption. */
-export function decodePosePacket(raw: ArrayBuffer | Uint8Array): DecodedPosePacket {
-  let bytes: Uint8Array;
-  if (raw instanceof Uint8Array) {
-    bytes = raw;
+export function decodePosePacket(raw: ArrayBuffer | ArrayBufferView): DecodedPosePacket {
+  let view: DataView;
+  if (raw instanceof DataView) {
+    if (raw.byteLength !== POSE_PACKET_BYTES) {
+      throw new RangeError(
+        `pose-wire: expected exactly ${POSE_PACKET_BYTES} bytes, got ${raw.byteLength}`,
+      );
+    }
+    view = raw;
+  } else if (ArrayBuffer.isView(raw)) {
+    if (raw.byteLength !== POSE_PACKET_BYTES) {
+      throw new RangeError(
+        `pose-wire: expected exactly ${POSE_PACKET_BYTES} bytes, got ${raw.byteLength}`,
+      );
+    }
+    view = new DataView(raw.buffer, raw.byteOffset, POSE_PACKET_BYTES);
   } else if (raw instanceof ArrayBuffer) {
-    bytes = new Uint8Array(raw);
+    if (raw.byteLength !== POSE_PACKET_BYTES) {
+      throw new RangeError(
+        `pose-wire: expected exactly ${POSE_PACKET_BYTES} bytes, got ${raw.byteLength}`,
+      );
+    }
+    view = new DataView(raw, 0, POSE_PACKET_BYTES);
   } else {
-    throw new RangeError('pose-wire: input must be an ArrayBuffer or Uint8Array');
+    throw new RangeError('pose-wire: input must be an ArrayBuffer or ArrayBufferView');
   }
-  if (bytes.byteLength !== POSE_PACKET_BYTES) {
-    throw new RangeError(
-      `pose-wire: expected exactly ${POSE_PACKET_BYTES} bytes, got ${bytes.byteLength}`,
-    );
-  }
-
-  const view = new DataView(bytes.buffer, bytes.byteOffset, POSE_PACKET_BYTES);
   const verFlags = view.getUint8(0);
   const version = verFlags & 0x0f;
   if (version !== POSE_PACKET_VERSION) {
@@ -275,9 +304,9 @@ export function decodePosePacket(raw: ArrayBuffer | Uint8Array): DecodedPosePack
 
   const entityId = view.getUint16(2, true);
   const simTick = view.getUint32(4, true);
-  const sRegionM = view.getFloat64(8, true);
-  const uRegionM = view.getFloat32(16, true);
-  const h = view.getFloat32(20, true);
+  const sRegionM = view.getFloat64(8, true) + 0;
+  const uRegionM = view.getFloat32(16, true) + 0;
+  const h = view.getFloat32(20, true) + 0;
   if (!Number.isFinite(sRegionM) || !Number.isFinite(uRegionM) || !Number.isFinite(h)) {
     throw new RangeError('pose-wire: decoded non-finite coordinate');
   }
@@ -358,17 +387,25 @@ export function selectPresenceInterest(
   opts: PresenceInterestOptions = {},
 ): PresenceInterestAssignment[] {
   if (!Array.isArray(candidates) || candidates.length === 0) return [];
-  const hideAgents = opts.hideAgents === true;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const hideAgents = safeOpts.hideAgents === true;
   const nearLimit =
-    opts.nearLimit !== undefined && Number.isFinite(opts.nearLimit) && opts.nearLimit >= 0
-      ? Math.floor(opts.nearLimit)
+    safeOpts.nearLimit !== undefined &&
+    Number.isFinite(safeOpts.nearLimit) &&
+    safeOpts.nearLimit >= 0
+      ? Math.floor(safeOpts.nearLimit)
       : INTEREST_NEAR_LIMIT;
   const midLimit =
-    opts.midLimit !== undefined && Number.isFinite(opts.midLimit) && opts.midLimit >= nearLimit
-      ? Math.floor(opts.midLimit)
+    safeOpts.midLimit !== undefined &&
+    Number.isFinite(safeOpts.midLimit) &&
+    safeOpts.midLimit >= nearLimit
+      ? Math.floor(safeOpts.midLimit)
       : Math.max(nearLimit, INTEREST_MID_LIMIT);
 
-  const filtered: Array<{ entityId: number; actorKind: PoseActorKind; distM: number }> = [];
+  const bestByEntity = new Map<
+    number,
+    { entityId: number; actorKind: PoseActorKind; distM: number }
+  >();
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
     if (!c || typeof c !== 'object') continue;
@@ -383,8 +420,12 @@ export function selectPresenceInterest(
     if (typeof c.distM !== 'number' || !Number.isFinite(c.distM) || c.distM < 0) continue;
     const actorKind: PoseActorKind = c.actorKind === 'agent' ? 'agent' : 'human';
     if (hideAgents && actorKind === 'agent') continue;
-    filtered.push({ entityId: c.entityId, actorKind, distM: c.distM });
+    const existing = bestByEntity.get(c.entityId);
+    if (existing === undefined || c.distM < existing.distM) {
+      bestByEntity.set(c.entityId, { entityId: c.entityId, actorKind, distM: c.distM + 0 });
+    }
   }
+  const filtered = Array.from(bestByEntity.values());
 
   filtered.sort((a, b) => (a.distM !== b.distM ? a.distM - b.distM : a.entityId - b.entityId));
 

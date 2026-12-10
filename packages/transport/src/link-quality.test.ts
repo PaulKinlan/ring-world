@@ -197,4 +197,21 @@ describe('WebSocketPort additive link-quality & reconnect backoff wiring', () =>
     expect(port.nextReconnectDelayMs()).toBe(400);
     port.dispose();
   });
+
+  it('guards nullish options and prevents round1 Infinity overflow on extreme finite RTT samples', () => {
+    const delay = computeReconnectDelayMs(null as never);
+    expect(Number.isFinite(delay)).toBe(true);
+    expect(delay).toBeGreaterThanOrEqual(500);
+
+    const backoff = new ReconnectBackoff(null as never);
+    expect(backoff.nextDelayMs()).toBeGreaterThanOrEqual(500);
+
+    const tracker = new LinkQualityTracker(null as never);
+    tracker.recordSample(1e308);
+    const snap = tracker.getSnapshot();
+    expect(Number.isFinite(snap.rttMs)).toBe(true);
+    expect(Number.isFinite(snap.minRttMs)).toBe(true);
+    expect(Number.isFinite(snap.maxRttMs)).toBe(true);
+    expect(snap.state).toBe('degraded');
+  });
 });

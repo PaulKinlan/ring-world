@@ -52,7 +52,9 @@ export const DEFAULT_BACKOFF_JITTER = 0.25;
 const DEFAULT_BACKOFF_SEED = 0x9e3779b9;
 
 function round1(n: number): number {
-  return Math.round(n * 10) / 10;
+  if (!Number.isFinite(n)) return 0;
+  if (Math.abs(n) >= 1e15) return n + 0;
+  return Math.round(n * 10) / 10 + 0;
 }
 
 /**
@@ -71,26 +73,27 @@ function deterministicSignedUnit(seed: number, attempt: number): number {
  * Computes a deterministic capped exponential backoff delay (ms) with symmetric seeded jitter.
  */
 export function computeReconnectDelayMs(opts: ReconnectBackoffOptions): number {
+  const o: Partial<ReconnectBackoffOptions> = opts && typeof opts === 'object' ? opts : {};
   const rawBase =
-    typeof opts.baseMs === 'number' && Number.isFinite(opts.baseMs) && opts.baseMs > 0
-      ? opts.baseMs
+    typeof o.baseMs === 'number' && Number.isFinite(o.baseMs) && o.baseMs > 0
+      ? o.baseMs
       : DEFAULT_BACKOFF_BASE_MS;
   const rawMax =
-    typeof opts.maxMs === 'number' && Number.isFinite(opts.maxMs) && opts.maxMs > 0
-      ? opts.maxMs
+    typeof o.maxMs === 'number' && Number.isFinite(o.maxMs) && o.maxMs > 0
+      ? o.maxMs
       : DEFAULT_BACKOFF_MAX_MS;
   const baseMs = Math.min(rawBase, rawMax);
   const maxMs = Math.max(rawBase, rawMax);
   const attempt =
-    typeof opts.attempt === 'number' && Number.isFinite(opts.attempt) && opts.attempt >= 0
-      ? Math.floor(opts.attempt)
+    typeof o.attempt === 'number' && Number.isFinite(o.attempt) && o.attempt >= 0
+      ? Math.floor(o.attempt)
       : 0;
   const jitterFraction =
-    typeof opts.jitterFraction === 'number' && Number.isFinite(opts.jitterFraction)
-      ? Math.max(0, Math.min(0.5, opts.jitterFraction))
+    typeof o.jitterFraction === 'number' && Number.isFinite(o.jitterFraction)
+      ? Math.max(0, Math.min(0.5, o.jitterFraction))
       : DEFAULT_BACKOFF_JITTER;
   const seed =
-    typeof opts.seed === 'number' && Number.isFinite(opts.seed) ? opts.seed : DEFAULT_BACKOFF_SEED;
+    typeof o.seed === 'number' && Number.isFinite(o.seed) ? o.seed : DEFAULT_BACKOFF_SEED;
 
   const expFactor = 2 ** Math.min(30, attempt);
   const uncapped = Math.min(maxMs, baseMs * expFactor);
@@ -111,10 +114,11 @@ export class ReconnectBackoff {
   #attempts = 0;
 
   constructor(config: ReconnectBackoffConfig = {}) {
-    this.#baseMs = config.baseMs ?? DEFAULT_BACKOFF_BASE_MS;
-    this.#maxMs = config.maxMs ?? DEFAULT_BACKOFF_MAX_MS;
-    this.#jitterFraction = config.jitterFraction ?? DEFAULT_BACKOFF_JITTER;
-    this.#seed = config.seed ?? DEFAULT_BACKOFF_SEED;
+    const c = config && typeof config === 'object' ? config : {};
+    this.#baseMs = c.baseMs ?? DEFAULT_BACKOFF_BASE_MS;
+    this.#maxMs = c.maxMs ?? DEFAULT_BACKOFF_MAX_MS;
+    this.#jitterFraction = c.jitterFraction ?? DEFAULT_BACKOFF_JITTER;
+    this.#seed = c.seed ?? DEFAULT_BACKOFF_SEED;
   }
 
   get attempts(): number {
@@ -166,24 +170,25 @@ export class LinkQualityTracker {
   #connected: boolean;
 
   constructor(opts: LinkQualityOptions = {}) {
+    const o = opts && typeof opts === 'object' ? opts : {};
     const size =
-      typeof opts.windowSize === 'number' && Number.isFinite(opts.windowSize)
-        ? Math.max(4, Math.min(256, Math.floor(opts.windowSize)))
+      typeof o.windowSize === 'number' && Number.isFinite(o.windowSize)
+        ? Math.max(4, Math.min(256, Math.floor(o.windowSize)))
         : DEFAULT_LINK_WINDOW_SIZE;
     this.#windowSize = size;
     this.#rttBuf = new Float64Array(size);
     this.#outcomeBuf = new Uint8Array(size);
     this.#alpha =
-      typeof opts.alpha === 'number' && Number.isFinite(opts.alpha)
-        ? Math.max(0.05, Math.min(0.8, opts.alpha))
+      typeof o.alpha === 'number' && Number.isFinite(o.alpha)
+        ? Math.max(0.05, Math.min(0.8, o.alpha))
         : DEFAULT_LINK_EWMA_ALPHA;
     this.#offlineTimeoutThreshold =
-      typeof opts.offlineTimeoutThreshold === 'number' &&
-      Number.isFinite(opts.offlineTimeoutThreshold) &&
-      opts.offlineTimeoutThreshold >= 1
-        ? Math.floor(opts.offlineTimeoutThreshold)
+      typeof o.offlineTimeoutThreshold === 'number' &&
+      Number.isFinite(o.offlineTimeoutThreshold) &&
+      o.offlineTimeoutThreshold >= 1
+        ? Math.floor(o.offlineTimeoutThreshold)
         : DEFAULT_OFFLINE_TIMEOUT_THRESHOLD;
-    this.#connected = opts.connected !== false;
+    this.#connected = o.connected !== false;
   }
 
   /** Updates transport connection status without discarding prior telemetry until `reset()`. */

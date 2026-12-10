@@ -207,4 +207,42 @@ describe('presence-wire 44-byte binary pose codec', () => {
     expect(poseSendRateHz('ship', true)).toBe(0);
     expect(poseSendIntervalMs('walk', true)).toBeNull();
   });
+
+  it('decodes offset DataView/Int8Array views, normalizes -0 coords, deduplicates entityIds, and guards nullish/array inputs', () => {
+    const backing = new ArrayBuffer(64);
+    const outSlice = new Uint8Array(backing, 8, POSE_PACKET_BYTES);
+    const input = samplePose({ sRegionM: -0, uRegionM: -0, h: -0 });
+    encodePosePacket(input, outSlice);
+    // Repeated encode into the same target slice reuses the cached DataView cleanly.
+    encodePosePacket(input, outSlice);
+
+    const dv = new DataView(backing, 8, POSE_PACKET_BYTES);
+    const i8 = new Int8Array(backing, 8, POSE_PACKET_BYTES);
+    const fromDv = decodePosePacket(dv);
+    const fromI8 = decodePosePacket(i8);
+    expect(fromDv).toEqual(fromI8);
+    expect(Object.is(fromDv.sRegionM, 0)).toBe(true);
+    expect(Object.is(fromDv.uRegionM, 0)).toBe(true);
+    expect(Object.is(fromDv.h, 0)).toBe(true);
+
+    // Rejects arrays and undersized DataView / non-buffer inputs cleanly.
+    expect(() => encodePosePacket([] as unknown as PosePacket)).toThrow(RangeError);
+    expect(() => decodePosePacket(new DataView(backing, 0, 40))).toThrow(RangeError);
+    expect(() => decodePosePacket(null as unknown as Uint8Array)).toThrow(RangeError);
+
+    // Deduplicates duplicate entityId candidates keeping the closest distance, and tolerates nullish opts.
+    const dedup = selectPresenceInterest(
+      [
+        { entityId: 7, distM: 250, actorKind: 'human' },
+        { entityId: 7, distM: 12, actorKind: 'human' },
+        { entityId: 7, distM: 90, actorKind: 'human' },
+        { entityId: 8, distM: 50, actorKind: 'agent' },
+      ],
+      null as never,
+    );
+    expect(dedup.length).toBe(2);
+    expect(dedup[0]?.entityId).toBe(7);
+    expect(dedup[0]?.distM).toBe(12);
+    expect(dedup[1]?.entityId).toBe(8);
+  });
 });
