@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { wrapPos } from './pos.ts';
+import { wrapPos, wrapPosBatch, wrapPosTs } from './pos.ts';
 
 describe('wrapPos', () => {
   const C = 262144;
@@ -34,5 +34,25 @@ describe('wrapPos', () => {
     expect(huge.ts0).toBeLessThan(C / 64);
     expect(huge.s).toBeGreaterThanOrEqual(0);
     expect(huge.s).toBeLessThan(64);
+  });
+
+  it('guards nullish pos, output-buffer overflow, and int32 count wraparound in wrapPosBatch', () => {
+    expect(wrapPos(null as never, C)).toBeNull();
+    expect(wrapPosTs(undefined as never, C)).toBeUndefined();
+
+    const ts0s = new Float64Array([0, 4095, -1, 10]);
+    const ss = new Float64Array([-1, 65, 10, 5]);
+    const shortTs0 = new Float64Array(2);
+    const shortS = new Float64Array(2);
+    // Count larger than output buffers (and > 2^31-1 so count | 0 would wrap negative) must clamp cleanly.
+    expect(wrapPosBatch(ts0s, ss, 3_000_000_000, C, shortTs0, shortS)).toBe(2);
+    expect(shortTs0[0]).toBe(4095);
+    expect(shortS[0]).toBe(63);
+    expect(shortTs0[1]).toBe(0);
+    expect(shortS[1]).toBe(1);
+
+    expect(wrapPosBatch(null as never, ss, 2, C, shortTs0, shortS)).toBe(0);
+    expect(wrapPosBatch(ts0s, ss, Number.NaN, C, shortTs0, shortS)).toBe(0);
+    expect(wrapPosBatch(ts0s, ss, 2, C, null as never, shortS)).toBe(0);
   });
 });

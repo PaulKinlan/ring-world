@@ -10,7 +10,12 @@ export const DEFAULT_FOV_RAD = 2 * Math.atan(Math.tan((80 * Math.PI) / 360) * (9
 export const DEFAULT_SPEED_LOG10 = 1;
 
 export function createWorld(flags: Iterable<string> = []): World {
-  const f = new Set(flags);
+  const f = new Set<string>();
+  if (flags != null && typeof (flags as Iterable<unknown>)[Symbol.iterator] === 'function') {
+    for (const flag of flags) {
+      if (typeof flag === 'string') f.add(flag);
+    }
+  }
   return {
     tick: 0,
     flags: f,
@@ -32,6 +37,7 @@ export function createWorld(flags: Iterable<string> = []): World {
 }
 
 function copyPos(from: RingPos, to: RingPos): void {
+  if (!from || !to) return;
   to.ts0 = from.ts0;
   to.s = from.s;
   to.u = from.u;
@@ -41,6 +47,8 @@ function copyPos(from: RingPos, to: RingPos): void {
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -53,11 +61,14 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
  * interpolate across the jump. Ends any scripted path.
  */
 export function teleport(world: World, pos: RingPos, look: readonly [number, number]): void {
+  if (!world?.view) return;
   if (isFinitePos(pos)) {
     const C = world.ring?.circumferenceM;
-    const p = C !== undefined && Number.isFinite(C) && C > 0 ? wrapPos({ ...pos }, C) : { ...pos };
-    copyPos(p, world.view.pos);
-    copyPos(p, world.view.prev);
+    copyPos(pos, world.view.pos);
+    if (C !== undefined && Number.isFinite(C) && C > 0) {
+      wrapPos(world.view.pos, C);
+    }
+    copyPos(world.view.pos, world.view.prev);
   }
   if (Array.isArray(look)) {
     if (Number.isFinite(look[0])) world.view.yaw = wrapAngle(look[0]);
@@ -73,6 +84,7 @@ export function setRing(
   look: readonly [number, number],
   altM?: number,
 ): void {
+  if (!world || !spec || typeof spec !== 'object' || Array.isArray(spec)) return;
   world.ring = spec;
   const target =
     isFinitePos(spawn) && altM !== undefined && Number.isFinite(altM)
@@ -82,6 +94,7 @@ export function setRing(
 }
 
 export function setMode(world: World, mode: ViewMode): void {
+  if (!world?.view) return;
   if (mode !== 'walk' && mode !== 'fly') return;
   world.view.mode = mode;
 }

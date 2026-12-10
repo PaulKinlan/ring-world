@@ -1,6 +1,6 @@
 import { deltaPosS, LOOK_PITCH_LIMIT_RAD, type PathKeyframe } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { startPath } from './path.ts';
+import { evalPathTrajectoryBatch, startPath, stepPath } from './path.ts';
 import { stepWorld, TICK_S } from './sim.ts';
 import { discoverSystems } from './systems.ts';
 import { input, testRing } from './test-fixtures.ts';
@@ -90,5 +90,42 @@ describe('followPath', () => {
     expect(Number.isFinite(w.view.pos.h)).toBe(true);
     expect(Number.isFinite(w.view.yaw)).toBe(true);
     expect(Number.isFinite(w.view.pitch)).toBe(true);
+  });
+
+  it('clamps evalPathTrajectoryBatch to output lengths and guards malformed keyframes and world state', () => {
+    const keyframes: PathKeyframe[] = [
+      { atS: 0, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] },
+      { atS: 1, pos: { ts0: 1, s: 0, u: 10, h: 20 }, look: [1, 0.2] },
+    ];
+    const out = {
+      ts0: new Float64Array(3),
+      s: new Float64Array(3),
+      u: new Float64Array(2),
+      h: new Float64Array(3),
+      yaw: new Float64Array(3),
+      pitch: new Float64Array(3),
+    };
+    // stepCount > 2^31-1 and larger than shortest output channel (`u.length === 2`) clamps to 2 without RangeError.
+    expect(evalPathTrajectoryBatch(keyframes, 0, 0.5, 3_000_000_000, C, out)).toBe(2);
+    expect(out.h[0]).toBeCloseTo(10, 9);
+    expect(out.h[1]).toBeCloseTo(15, 9);
+
+    // Malformed keyframe or nullish outputs return 0 without throwing.
+    expect(evalPathTrajectoryBatch([null as unknown as PathKeyframe], 0, 0.5, 2, C, out)).toBe(0);
+    expect(evalPathTrajectoryBatch(keyframes, 0, 0.5, 2, C, null as never)).toBe(0);
+
+    // Nullish/degenerate path state in startPath / stepPath never throws.
+    expect(() => startPath(null as never, keyframes)).not.toThrow();
+    const w = createWorld(['fly']);
+    setRing(w, { ...ring, circumferenceM: 0 }, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    startPath(w, null as never);
+    expect(w.path).toBeNull();
+    w.path = { keyframes: [], ticks: 0, done: false };
+    stepPath(w, TICK_S);
+    expect(w.path.done).toBe(false);
+    setRing(w, ring, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    w.path = { keyframes: [], ticks: 0, done: false };
+    stepPath(w, TICK_S);
+    expect(w.path.done).toBe(true);
   });
 });

@@ -6,6 +6,8 @@ import { CORE_WASM_MAX_BATCH, getCoreMathWasmRuntime } from './wasm/runtime.ts';
 /** Pure-TS reference for `wrapPos`. */
 export function wrapPosTs(pos: RingPos, circumferenceM: number): RingPos {
   if (
+    !pos ||
+    typeof pos !== 'object' ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
     !Number.isFinite(circumferenceM) ||
@@ -53,6 +55,8 @@ export function wrapPosTs(pos: RingPos, circumferenceM: number): RingPos {
 /** Brings `pos.s` into [0, 64) by carrying whole tiles into ts0, wrapping round the ring. */
 export function wrapPos(pos: RingPos, circumferenceM: number): RingPos {
   if (
+    !pos ||
+    typeof pos !== 'object' ||
     !Number.isFinite(pos.ts0) ||
     !Number.isFinite(pos.s) ||
     !Number.isFinite(circumferenceM) ||
@@ -95,7 +99,9 @@ export function wrapPosBatch(
   outTs0: Float64Array,
   outS: Float64Array,
 ): number {
-  const n = Math.min(Math.max(0, count | 0), ts0s.length, ss.length);
+  if (!ts0s || !ss || !outTs0 || !outS) return 0;
+  const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  const n = Math.min(safeCount, ts0s.length, ss.length, outTs0.length, outS.length);
   if (n <= 0) return 0;
   const rt = getCoreMathWasmRuntime();
   if (rt) {

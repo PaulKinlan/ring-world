@@ -18,7 +18,12 @@ export function discretePressCount(
   bit: number,
   counter: PressCounterKey,
 ): number {
-  const delta = (input.cur[counter] - input.prev[counter]) >>> 0;
-  if (delta > 0) return delta;
+  if (!input?.cur || !input.prev) return 0;
+  const curCount = input.cur[counter];
+  const prevCount = input.prev[counter];
+  if (Number.isFinite(curCount) && Number.isFinite(prevCount)) {
+    const delta = (curCount - prevCount) >>> 0;
+    if (delta > 0) return delta;
+  }
   return (input.cur.buttons & bit) !== 0 && (input.prev.buttons & bit) === 0 ? 1 : 0;
 }

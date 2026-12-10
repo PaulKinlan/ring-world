@@ -6,7 +6,9 @@ import {
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
-import { stepWorld } from './sim.ts';
+import { discretePressCount } from './input.ts';
+import { applyLook, applyLookTs, integrateLookBatch, wrapAngleBatch } from './look.ts';
+import { copyInput, stepWorld } from './sim.ts';
 import { discoverSystems, orderSystems } from './systems.ts';
 import { input, testRing } from './test-fixtures.ts';
 import type { World } from './types.ts';
@@ -165,6 +167,55 @@ describe('stepWorld', () => {
     expect(w.view.yaw).toBeCloseTo(0.5, 9);
     expect(w.view.pitch).toBeCloseTo(0.2, 9);
   });
+
+  it('guards look batch output overflow, nullish world/input/systems, non-iterable flags, and NaN counters', () => {
+    const angles = new Float64Array([Math.PI * 3, -Math.PI * 3, 1, 2]);
+    const shortOut = new Float64Array(2);
+    expect(wrapAngleBatch(angles, 3_000_000_000, shortOut)).toBe(2);
+    expect(shortOut[0]).toBeCloseTo(Math.PI, 9);
+    expect(wrapAngleBatch(null as never, 2, shortOut)).toBe(0);
+
+    const dx = new Float64Array([10, 20, 30]);
+    const dy = new Float64Array([5, 5, 5]);
+    const outY = new Float64Array(2);
+    const outP = new Float64Array(1);
+    expect(integrateLookBatch(0, 0, dx, dy, 3_000_000_000, outY, outP)).toBe(1);
+    expect(outY[0]).toBeCloseTo(10 * LOOK_RAD_PER_PX, 12);
+    expect(integrateLookBatch(0, 0, dx, dy, 2, null as never, outP)).toBe(0);
+
+    expect(() => applyLook(0, 0, 10, 10, null as never)).not.toThrow();
+    expect(() => applyLookTs(0, 0, 10, 10, null as never)).not.toThrow();
+    expect(() => copyInput(null as never, input())).not.toThrow();
+
+    const wBadFlags = createWorld(42 as never);
+    expect(wBadFlags.flags.size).toBe(0);
+    const wMixed = createWorld(['fly', 123 as never]);
+    expect(wMixed.flags.has('fly')).toBe(true);
+    expect(wMixed.flags.size).toBe(1);
+
+    setRing(wMixed, null as never, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    expect(wMixed.ring).toBeNull();
+    setRing(wMixed, [] as never, { ts0: 0, s: 0, u: 0, h: 0 }, [0, 0]);
+    expect(wMixed.ring).toBeNull();
+
+    expect(() => stepWorld(null as never, [], input(), { x: 0, y: 0 })).not.toThrow();
+    wMixed.tick = Number.NaN;
+    stepWorld(wMixed, [null as never], input(), { x: 0, y: 0 });
+    expect(wMixed.tick).toBe(1);
+
+    expect(discretePressCount(null as never, INPUT_BUTTONS.jump, 'jumpPresses')).toBe(0);
+    expect(
+      discretePressCount(
+        {
+          prev: input({ buttons: 0, jumpPresses: Number.NaN }),
+          cur: input({ buttons: INPUT_BUTTONS.jump, jumpPresses: Number.NaN }),
+          primed: true,
+        },
+        INPUT_BUTTONS.jump,
+        'jumpPresses',
+      ),
+    ).toBe(1);
+  });
 });
 
 describe('systems', () => {
@@ -174,12 +225,22 @@ describe('systems', () => {
     expect(names).toContain('fly');
   });
 
-  it('orders by order then name and rejects duplicates and missing exports', () => {
+  it('orders by order then name and rejects duplicates, invalid orders, and missing exports', () => {
     const mk = (name: string, order: number) => ({ system: { name, order, tick() {} } });
     expect(
       orderSystems({ a: mk('b', 1), b: mk('a', 1), c: mk('z', 0) }).map((s) => s.name),
     ).toEqual(['z', 'a', 'b']);
     expect(() => orderSystems({ a: mk('x', 1), b: mk('x', 2) })).toThrow(/two systems/);
     expect(() => orderSystems({ 'bad/system.ts': {} })).toThrow(/does not export/);
+    expect(() => orderSystems({ 'nan/system.ts': mk('nan', Number.NaN) })).toThrow(
+      /non-finite order/,
+    );
+    expect(() => orderSystems({ 'empty/system.ts': mk('', 0) })).toThrow(/invalid name/);
+    expect(() =>
+      orderSystems({
+        'notick/system.ts': { system: { name: 'nt', order: 0, tick: null as never } },
+      }),
+    ).toThrow(/callable tick/);
+    expect(orderSystems(null as never)).toEqual([]);
   });
 });
