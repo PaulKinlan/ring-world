@@ -248,15 +248,28 @@ describe('survey-readout/panel (#1923)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, HUD-yield, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+    expect(SURVEY_READOUT_CSS).not.toContain('!important');
     expect(SURVEY_READOUT_CSS).toContain(':focus-visible');
     expect(SURVEY_READOUT_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(SURVEY_READOUT_CSS).toContain('html.aw-clean .aw-panel.aw-p-survey-readout');
+    expect(SURVEY_READOUT_CSS).toContain('body.aw-clean .aw-panel.aw-p-survey-readout');
+    expect(SURVEY_READOUT_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survey-readout');
+    expect(SURVEY_READOUT_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-survey-readout');
+    expect(SURVEY_READOUT_CSS).toContain('calc(100dvh - 328px)');
     expect(SURVEY_READOUT_CSS).toContain('@media (forced-colors: active)');
-    expect(SURVEY_READOUT_CSS).toContain('forced-color-adjust: auto');
-    expect(SURVEY_READOUT_CSS).toContain('ButtonFace');
-    expect(SURVEY_READOUT_CSS).toContain('ButtonText');
-    expect(SURVEY_READOUT_CSS).toContain('Canvas');
-    expect(SURVEY_READOUT_CSS).toContain('HighlightText');
+    const fcBlock = SURVEY_READOUT_CSS.slice(
+      SURVEY_READOUT_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('Field');
+    expect(fcBlock).toContain('FieldText');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('.aw-p-survey-readout input.aw-survey-link::placeholder');
   });
 
   it('injects zero styles while empty, releases pointer lock on fallback link input, restores Escape focus, and guards post-destroy', async () => {
