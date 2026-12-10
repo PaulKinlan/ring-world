@@ -1008,4 +1008,69 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(CAVES_LIGHTING_SHADER_WGSL).toContain('veil: vec4<f32>');
     pass.destroy();
   });
+
+  it('guards missing frameUniforms, depthView, or standalone targets/encoder before queue.writeBuffer and falls back via 5-arg viewport', async () => {
+    const { device, raw } = makeMockDevice();
+    const writeBuffer = vi.fn();
+    raw.queue.writeBuffer = writeBuffer;
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const rpEncoder = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const ring = debugRing(17);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+
+    pass.setCaveContext(0, 1.0);
+    pass.setSuitHeadlamp({ enabled: false });
+
+    const baseCtx = {
+      device,
+      timeS: 12,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: -23, yaw: 0, pitch: 0, fovRad: 1.1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext;
+
+    pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      sharedColorPass: {
+        encoder: undefined as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext);
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(pass.lastActive).toBe(false);
+
+    // Invalid internalWidth/internalHeight falls back cleanly to ctx.width/ctx.height via 5-arg applySharedColorViewport.
+    pass.encode({
+      ...baseCtx,
+      targets: { internalWidth: Number.NaN, internalHeight: 0 } as HifiFrameContext['targets'],
+    });
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
+    expect(pass.lastActive).toBe(true);
+
+    pass.destroy();
+  });
 });

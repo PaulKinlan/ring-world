@@ -483,6 +483,18 @@ export class CavesLightingPass implements RenderPass {
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && !shared.hasDepth);
+    if (
+      !ctx.frameUniforms ||
+      !ctx.depthView ||
+      !this.#layout ||
+      (!useShared && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
+    ) {
+      return;
+    }
+
     const activePipeline =
       this.#selectPipeline(
         activePoints > 0,
@@ -499,7 +511,6 @@ export class CavesLightingPass implements RenderPass {
       this.#boundDepthView !== ctx.depthView
     ) {
       const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'caves-lighting',
         layout,
@@ -513,22 +524,16 @@ export class CavesLightingPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targets = hifiCtx.targets;
-    const rawW =
-      targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-        ? targets.internalWidth
-        : ctx.width;
-    const rawH =
-      targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-        ? targets.internalHeight
-        : ctx.height;
-    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
 
-    const shared = hifiCtx.sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (useShared && shared) {
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
@@ -543,7 +548,13 @@ export class CavesLightingPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(activePipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
