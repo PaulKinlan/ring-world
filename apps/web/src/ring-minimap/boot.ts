@@ -1,15 +1,18 @@
-// Lazy-loaded Live Ringworld Orbital & O'Neill Cross-Section Mini-Map widget (`?flags=ring-minimap`, #3377, v2 #3872).
+// Lazy-loaded Live Ringworld Orbital & O'Neill Cross-Section Mini-Map widget (`?flags=ring-minimap`, #3377, v2 #3872, v3 Wave 700).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
+  buildMinimapShareUrl,
   computeMinimapSnapshot,
   createMinimapDiagram,
   formatAltitudeGravityCaption,
   isRingMinimapCleanViewActive,
+  MINIMAP_ZOOM_SCALES,
   type MinimapDiagramDom,
   type MinimapSnapshot,
+  type MinimapZoomScale,
   RING_MINIMAP_EVENT,
   RING_MINIMAP_HOTKEY,
   shouldHandleRingMinimapEscape,
@@ -19,6 +22,7 @@ import {
 const STYLE_ID = 'aw-ring-minimap-style';
 const CARD_ID = 'aw-ring-minimap-card';
 const REFRESH_MS = 250;
+const COPY_STATUS_RESET_MS = 3200;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
@@ -35,6 +39,9 @@ const RING_MINIMAP_CSS = `
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-rm-root {
+  top: 156px;
 }
 .aw-rm-trigger {
   appearance: none;
@@ -59,7 +66,7 @@ const RING_MINIMAP_CSS = `
   outline-offset: 2px;
 }
 .aw-rm-card {
-  width: 204px;
+  width: 214px;
   max-height: calc(100vh - 220px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -73,6 +80,19 @@ const RING_MINIMAP_CSS = `
   flex-direction: column;
   align-items: center;
   gap: 6px;
+}
+:where(body:has(.aw-toast.aw-show)) .aw-rm-card,
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-rm-card {
+  max-height: calc(100vh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-rm-card {
+  max-height: calc(100vh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-rm-card {
+  max-height: calc(100vh - 316px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-rm-card {
+  max-height: calc(100vh - 360px);
 }
 .aw-rm-card[hidden] {
   display: none;
@@ -223,13 +243,140 @@ const RING_MINIMAP_CSS = `
   color: #edf6ff;
   white-space: nowrap;
 }
+.aw-rm-habitat-meta {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: #d8e6f5;
+}
+.aw-rm-habitat-class {
+  font-weight: 700;
+  color: #e6f4ff;
+  white-space: nowrap;
+}
+.aw-rm-strip-status {
+  color: #9fd0ff;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.aw-rm-zoom-bar {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.aw-rm-zoom-btn {
+  appearance: none;
+  padding: 3px 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(180, 224, 255, 0.32);
+  background: #162435;
+  color: #e6f3ff;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-rm-zoom-btn:hover,
+.aw-rm-zoom-btn:focus-visible {
+  background: #223750;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+.aw-rm-zoom-btn[aria-pressed="true"] {
+  border-color: #7be0c3;
+  background: #7be0c3;
+  color: #071620;
+  font-weight: 700;
+}
+.aw-rm-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.aw-rm-copy-btn {
+  appearance: none;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid #7dd3fc;
+  background: #075985;
+  color: #f8fafc;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.aw-rm-copy-btn:hover,
+.aw-rm-copy-btn:focus-visible {
+  background: #0369a1;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+.aw-rm-copy-status {
+  width: 100%;
+  font-size: 10px;
+  text-align: center;
+  color: #bae6fd;
+  min-height: 13px;
+}
+.aw-rm-copy-status:empty {
+  display: none;
+}
 html.aw-clean .aw-rm-root,
 body:has(.aw-ui.aw-clean) .aw-rm-root,
 .aw-clean .aw-rm-root {
   display: none;
 }
+@media (forced-colors: active) {
+  .aw-rm-card,
+  .aw-rm-mode-badge,
+  .aw-rm-gen {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-rm-trigger,
+  .aw-rm-trigger:hover,
+  .aw-rm-zoom-btn,
+  .aw-rm-zoom-btn:hover,
+  .aw-rm-copy-btn,
+  .aw-rm-copy-btn:hover {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-rm-trigger:hover,
+  .aw-rm-zoom-btn:hover,
+  .aw-rm-copy-btn:hover {
+    border-color: Highlight;
+  }
+  .aw-rm-zoom-btn[aria-pressed="true"],
+  .aw-rm-zoom-btn[aria-pressed="true"]:hover {
+    forced-color-adjust: auto;
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid Highlight;
+  }
+  .aw-rm-trigger:focus-visible,
+  .aw-rm-zoom-btn:focus-visible,
+  .aw-rm-copy-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-rm-trigger,
+  .aw-rm-zoom-btn,
+  .aw-rm-copy-btn,
   .aw-rm-bar-marker,
   .aw-rm-svg [data-marker="heading-cone"] {
     transition: none;
@@ -239,8 +386,11 @@ body:has(.aw-ui.aw-clean) .aw-rm-root,
 
 export interface RingMinimapController {
   readonly open: boolean;
+  readonly zoom: MinimapZoomScale;
   readonly snapshot: MinimapSnapshot | null;
   setOpen(open: boolean): void;
+  setZoom(zoom: MinimapZoomScale): void;
+  copyPositionLink(): Promise<boolean>;
   refresh(): MinimapSnapshot | null;
   stop(): void;
 }
@@ -249,7 +399,9 @@ export interface AttachRingMinimapOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly startOpen?: boolean;
+  readonly initialZoom?: MinimapZoomScale;
   readonly refreshMs?: number;
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -317,6 +469,9 @@ interface MinimapDom {
   readonly card: HTMLElement;
   readonly titleEl: HTMLElement;
   readonly badgeEl: HTMLElement;
+  readonly habitatClassEl: HTMLElement;
+  readonly stripStatusEl: HTMLElement;
+  readonly zoomButtons: ReadonlyMap<MinimapZoomScale, HTMLButtonElement>;
   readonly diagram: MinimapDiagramDom;
   readonly readoutEl: HTMLElement;
   readonly stripLegendEl: HTMLElement;
@@ -327,10 +482,16 @@ interface MinimapDom {
   readonly subEl: HTMLElement;
   readonly genEl: HTMLElement;
   readonly altEl: HTMLElement;
+  readonly copyStatusEl: HTMLElement;
   readonly remove: () => void;
 }
 
-function mountMinimapDom(doc: Document, onToggle: () => void): MinimapDom | null {
+function mountMinimapDom(
+  doc: Document,
+  onToggle: () => void,
+  onSelectZoom: (zoom: MinimapZoomScale) => void,
+  onCopyPosition: () => void,
+): MinimapDom | null {
   if (!doc?.body || typeof doc.createElement !== 'function') return null;
   try {
     const releaseStyle = acquireStyle(doc);
@@ -364,6 +525,43 @@ function mountMinimapDom(doc: Document, onToggle: () => void): MinimapDom | null
     header.appendChild(titleEl);
     header.appendChild(badgeEl);
     card.appendChild(header);
+
+    const habitatMeta = doc.createElement('div');
+    habitatMeta.className = 'aw-rm-habitat-meta';
+    habitatMeta.dataset.minimapMeta = 'habitat';
+    const habitatClassEl = doc.createElement('span');
+    habitatClassEl.className = 'aw-rm-habitat-class';
+    habitatClassEl.dataset.minimapCaption = 'habitat-class';
+    habitatClassEl.textContent = 'Open Ring';
+    const stripStatusEl = doc.createElement('span');
+    stripStatusEl.className = 'aw-rm-strip-status';
+    stripStatusEl.dataset.minimapCaption = 'strip-status';
+    stripStatusEl.textContent = 'Classic Ringworld';
+    habitatMeta.appendChild(habitatClassEl);
+    habitatMeta.appendChild(stripStatusEl);
+    card.appendChild(habitatMeta);
+
+    const removers: Array<() => void> = [];
+    const zoomBar = doc.createElement('div');
+    zoomBar.className = 'aw-rm-zoom-bar';
+    zoomBar.dataset.minimapZoomBar = 'true';
+    zoomBar.setAttribute('role', 'group');
+    zoomBar.setAttribute('aria-label', 'Mini-map scale zoom');
+    const zoomButtons = new Map<MinimapZoomScale, HTMLButtonElement>();
+    for (const z of MINIMAP_ZOOM_SCALES) {
+      const btn = doc.createElement('button') as HTMLButtonElement;
+      btn.type = 'button';
+      btn.className = 'aw-rm-zoom-btn';
+      btn.dataset.minimapZoom = z.id;
+      btn.setAttribute('aria-pressed', z.id === 'full' ? 'true' : 'false');
+      btn.textContent = z.label;
+      const onZoomClick = () => onSelectZoom(z.id);
+      btn.addEventListener('click', onZoomClick);
+      removers.push(() => btn.removeEventListener('click', onZoomClick));
+      zoomButtons.set(z.id, btn);
+      zoomBar.appendChild(btn);
+    }
+    card.appendChild(zoomBar);
 
     const diagram = createMinimapDiagram(doc);
     card.appendChild(diagram.svg);
@@ -448,6 +646,28 @@ function mountMinimapDom(doc: Document, onToggle: () => void): MinimapDom | null
     captionEl.appendChild(altEl);
     card.appendChild(captionEl);
 
+    const actionsEl = doc.createElement('div');
+    actionsEl.className = 'aw-rm-actions';
+    const copyBtn = doc.createElement('button') as HTMLButtonElement;
+    copyBtn.type = 'button';
+    copyBtn.className = 'aw-rm-copy-btn';
+    copyBtn.dataset.action = 'copy-position-link';
+    copyBtn.setAttribute('aria-label', 'Copy shareable position link');
+    copyBtn.textContent = 'Copy Position Link';
+    const onCopyClick = () => onCopyPosition();
+    copyBtn.addEventListener('click', onCopyClick);
+    removers.push(() => copyBtn.removeEventListener('click', onCopyClick));
+
+    const copyStatusEl = doc.createElement('div');
+    copyStatusEl.className = 'aw-rm-copy-status';
+    copyStatusEl.dataset.minimapCopyStatus = 'true';
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
+
+    actionsEl.appendChild(copyBtn);
+    actionsEl.appendChild(copyStatusEl);
+    card.appendChild(actionsEl);
+
     const onKeyStop = (ev: Event) => {
       const ke = ev as KeyboardEvent;
       const isPlainCleanViewToggle =
@@ -473,6 +693,9 @@ function mountMinimapDom(doc: Document, onToggle: () => void): MinimapDom | null
       card,
       titleEl,
       badgeEl,
+      habitatClassEl,
+      stripStatusEl,
+      zoomButtons,
       diagram,
       readoutEl,
       stripLegendEl,
@@ -483,9 +706,12 @@ function mountMinimapDom(doc: Document, onToggle: () => void): MinimapDom | null
       subEl,
       genEl,
       altEl,
+      copyStatusEl,
       remove() {
         safeCall(() => trigger.removeEventListener('click', onToggle));
         safeCall(() => root.removeEventListener('keydown', onKeyStop));
+        for (const fn of removers) safeCall(fn);
+        zoomButtons.clear();
         safeCall(() => root.remove());
         safeCall(releaseStyle);
       },
@@ -510,9 +736,14 @@ export function attachRingMinimap(
 
   let stopped = false;
   let open = safeOpts.startOpen ?? true;
+  let zoom: MinimapZoomScale =
+    safeOpts.initialZoom && MINIMAP_ZOOM_SCALES.some((z) => z.id === safeOpts.initialZoom)
+      ? safeOpts.initialZoom
+      : 'full';
   let activeSpec: RingSpec | undefined = app?.spec;
   let lastSnapshot: MinimapSnapshot | null = null;
   let dom: MinimapDom | null = null;
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   const emitState = (): void => {
     if (!doc || typeof doc.dispatchEvent !== 'function') return;
@@ -536,7 +767,16 @@ export function attachRingMinimap(
         ? `${snap.bandPairs}+${snap.bandPairs} BAND`
         : 'CYLINDER'
       : 'RING';
-    dom.diagram.update(snap);
+    dom.habitatClassEl.textContent = snap.habitatClass;
+    dom.stripStatusEl.textContent =
+      snap.isCylinder && snap.bandPairs > 0
+        ? `${snap.stripStatusLabel}${snap.nearestSeamLabel ? ` · ${snap.nearestSeamLabel}` : ''}`
+        : snap.generatorLabel;
+    dom.stripStatusEl.setAttribute('title', snap.generatorLabel);
+    for (const [id, btn] of dom.zoomButtons.entries()) {
+      btn.setAttribute('aria-pressed', id === zoom ? 'true' : 'false');
+    }
+    dom.diagram.update(snap, zoom);
     dom.readoutEl.textContent = snap.isCylinder
       ? `${snap.stripLabel} · ${snap.effectiveGravityG.toFixed(2)}g`
       : `${snap.stripLabel} · ${snap.lightingZone === 'day' ? 'Sunlit' : snap.lightingZone === 'terminator' ? 'Terminator' : 'Shadow'}`;
@@ -550,7 +790,7 @@ export function attachRingMinimap(
     }
     dom.subEl.textContent = `${snap.acrossLabel} · ${snap.altitudeLabel} AGL`;
     dom.genEl.textContent = snap.generatorId;
-    dom.genEl.setAttribute('title', snap.generatorId);
+    dom.genEl.setAttribute('title', `${snap.generatorLabel} (${snap.generatorId})`);
     dom.altEl.textContent = formatAltitudeGravityCaption(
       snap.altitudeM,
       snap.isCylinder,
@@ -589,8 +829,87 @@ export function attachRingMinimap(
     syncOpen();
   };
 
+  const setZoom = (next: MinimapZoomScale): void => {
+    if (stopped) return;
+    if (!MINIMAP_ZOOM_SCALES.some((z) => z.id === next)) return;
+    zoom = next;
+    if (open && lastSnapshot) {
+      applySnapshotToDom(lastSnapshot);
+    }
+    safeCall(() => obs.event('ring-minimap.zoom', { zoom }));
+  };
+
+  const setCopyStatus = (msg: string): void => {
+    if (stopped || !dom) return;
+    dom.copyStatusEl.textContent = msg;
+    if (copyResetTimer !== null) {
+      safeCall(() => clearTimeout(copyResetTimer ?? undefined));
+      copyResetTimer = null;
+    }
+    if (msg && typeof setTimeout === 'function') {
+      copyResetTimer = setTimeout(() => {
+        copyResetTimer = null;
+        if (!stopped && dom) dom.copyStatusEl.textContent = '';
+      }, COPY_STATUS_RESET_MS);
+    }
+  };
+
+  const copyPositionLink = async (): Promise<boolean> => {
+    if (stopped) return false;
+    const spec = activeSpec ?? app?.spec;
+    if (!spec) return false;
+    const { pos, yawRad } = readPoseAndTime(app);
+    const url = buildMinimapShareUrl({
+      ringKey: typeof app?.address?.ring === 'string' ? app.address.ring : undefined,
+      pathname: typeof win?.location?.pathname === 'string' ? win.location.pathname : undefined,
+      search: typeof win?.location?.search === 'string' ? win.location.search : undefined,
+      origin: typeof win?.location?.origin === 'string' ? win.location.origin : undefined,
+      spec,
+      pos,
+      yawRad,
+    });
+
+    let ok = false;
+    try {
+      if (typeof safeOpts.copyText === 'function') {
+        await safeOpts.copyText(url);
+        ok = true;
+      } else if (typeof win?.navigator?.clipboard?.writeText === 'function') {
+        await win.navigator.clipboard.writeText(url);
+        ok = true;
+      } else if (doc?.body && typeof doc.createElement === 'function') {
+        const ta = doc.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        doc.body.appendChild(ta);
+        try {
+          ta.select?.();
+          ok = typeof doc.execCommand === 'function' ? Boolean(doc.execCommand('copy')) : false;
+        } finally {
+          ta.remove?.();
+        }
+      }
+    } catch {
+      ok = false;
+    }
+
+    if (stopped) return false;
+    setCopyStatus(ok ? 'Position link copied.' : 'Copy blocked — copy URL from address bar.');
+    safeCall(() => obs.event('ring-minimap.copy_position', { ok }));
+    return ok;
+  };
+
   if (doc) {
-    dom = mountMinimapDom(doc, () => setOpen(!open));
+    dom = mountMinimapDom(
+      doc,
+      () => setOpen(!open),
+      (nextZoom) => setZoom(nextZoom),
+      () => {
+        void copyPositionLink();
+      },
+    );
   }
 
   const offRingChange =
@@ -638,15 +957,24 @@ export function attachRingMinimap(
     get open() {
       return open;
     },
+    get zoom() {
+      return zoom;
+    },
     get snapshot() {
       return lastSnapshot;
     },
     setOpen,
+    setZoom,
+    copyPositionLink,
     refresh,
     stop() {
       if (stopped) return;
       stopped = true;
       open = false;
+      if (copyResetTimer !== null) {
+        safeCall(() => clearTimeout(copyResetTimer ?? undefined));
+        copyResetTimer = null;
+      }
       if (timer !== null) safeCall(() => clearInterval(timer));
       safeCall(offRingChange);
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));

@@ -18,11 +18,56 @@ override ATMOS_SLAB_MODE: u32 = 0u;
 override ATMOS_CLAMP_LUT: bool = false;
 // ATMOS_SKY_MODE: 0 = dynamic (`skyLight > 1e-5`), 1 = lit (`skyLight > 1e-5`), 2 = night (`skyLight <= 1e-5`).
 override ATMOS_SKY_MODE: u32 = 0u;
+// ATMOS_LIGHT_KIND: 0 = squares, 1 = orbital, 2 = artificial, 3 = dynamic (`lightSampleAtVec4x4`).
+override ATMOS_LIGHT_KIND: u32 = 3u;
 alias hf = f32;
 alias hvec3 = vec3<f32>;
 alias hvec4 = vec4<f32>;
 
 const ATMOS_INV_TWO_PI: f32 = 0.15915494309189535;
+
+fn atmosFastAtanUnit(z: f32) -> f32 {
+  let z2 = z * z;
+  return z * (0.9998660 + z2 * (-0.3302995 + z2 * (0.1801410 + z2 * (-0.0851330 + z2 * 0.0208351))));
+}
+
+fn atmosFastAtan2(y: f32, x: f32) -> f32 {
+  let ax = abs(x);
+  let ay = abs(y);
+  let swap = ay > ax;
+  let num = select(ay, ax, swap);
+  let den = max(select(ax, ay, swap), 1e-30);
+  var a = atmosFastAtanUnit(num / den);
+  a = select(a, 1.5707963268 - a, swap);
+  a = select(a, 3.1415926536 - a, x < 0.0);
+  return select(a, -a, y < 0.0);
+}
+
+fn atmosPlateEdgePoly(phi: f32, pOverR: f32) -> f32 {
+  if (phi >= LIGHT_HALF_PI) {
+    return LIGHT_HALF_PI;
+  }
+  if (phi <= -LIGHT_HALF_PI) {
+    return -LIGHT_HALF_PI;
+  }
+  let p2 = phi * phi;
+  let c = 1.0 + p2 * (-0.5 + p2 * (0.041666668 - p2 * 0.001388889));
+  if (c <= pOverR) {
+    return select(-LIGHT_HALF_PI, LIGHT_HALF_PI, phi >= 0.0);
+  }
+  let s = phi * (1.0 + p2 * (-0.16666667 + p2 * (0.008333334 - p2 * 0.0001984127)));
+  return atmosFastAtan2(pOverR * s, 1.0 - pOverR * c);
+}
+
+fn atmosFarH(tau2: f32, tintRGB: hvec3, starCol: hvec3, farLit: hf) -> hvec4 {
+  let t = max(tau2, 0.0);
+  let T2 = exp2(hf(max(-t * 1.44269504, -15.0)));
+  let limbMix = hf(1.0) - exp2(hf(max(-t * 0.93775178, -15.0)));
+  let baseLimb = tintRGB * hvec3(hf(0.72), hf(0.86), hf(1.0));
+  let limbCol = mix(baseLimb, hvec3(hf(0.42), hf(0.62), hf(0.96)), limbMix);
+  let scatter = max(farLit, hf(0.0)) * hf(0.22) * (hf(1.0) - T2);
+  return hvec4(limbCol * starCol * scatter, T2);
+}
 
 struct AtmosUniforms {
   // x: camSNorm, y: eh (h/R), z: rc (1 - eh), w: cAir = (airOverR - eh)*(2 - airOverR - eh)
@@ -213,20 +258,51 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let light0 = select(atmos.fallbackLight[0], frame.light[0], useFrameLight);
     let light1 = select(atmos.fallbackLight[1], frame.light[1], useFrameLight);
     let light2 = select(atmos.fallbackLight[2], frame.light[2], useFrameLight);
-    let light3 = select(atmos.fallbackLight[3], frame.light[3], useFrameLight);
 
     let tHit = distM * invRadiusM;
     let phiY = tHit * dir.x;
     let phiX = -(tHit * dir.z - rc);
     let phiValid = phiX * phiX + phiY * phiY > 1e-24;
-    let phiHit = select(0.0, atan2(phiY, select(1.0, phiX, phiValid)), phiValid);
+    let phiHit = select(0.0, atmosFastAtan2(phiY, select(1.0, phiX, phiValid)), phiValid);
     let hitSNorm = fract(camSNorm + phiHit * ATMOS_INV_TWO_PI);
     let hitUNorm = clamp(u0Norm + distM * dir.y * invHalfW, -1.0, 1.0);
-    let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, hitSNorm, hitUNorm);
-    let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
-    let farAtmos = skyFarAtmosphere(m2 * verticalTau, tintRGB, starCol, surfaceLit);
-    T2 = hf(farAtmos.transmittance);
-    farScatter = hvec3(farAtmos.inScatter);
+    var surfaceLit: f32 = 0.0;
+    if (ATMOS_LIGHT_KIND == 0u) {
+      let alpha = max(light0.y, 1e-6);
+      let halfWidthOverR = light0.z;
+      let f = fract(light1.w - light1.x * hitSNorm);
+      let delta = select(f, f - 1.0, f >= 0.5) * light2.x;
+      let pOverR = light1.y;
+      let halfLen = light1.z;
+      let phiMinus = delta - halfLen;
+      let phiPlus = delta + halfLen;
+      let phiBound = min(LIGHT_HALF_PI, (LIGHT_HALF_PI * alpha) / max(pOverR, 1e-4));
+      var sunVis: f32 = 1.0;
+      if (phiMinus >= phiBound || phiPlus <= -phiBound) {
+        sunVis = 1.0;
+      } else if (phiMinus <= -phiBound && phiPlus >= phiBound) {
+        sunVis = 0.0;
+      } else {
+        let betaMinus = atmosPlateEdgePoly(phiMinus, pOverR);
+        let betaPlus = atmosPlateEdgePoly(phiPlus, pOverR);
+        sunVis = clamp(1.0 - (smoothstep(-alpha, alpha, betaPlus) - smoothstep(-alpha, alpha, betaMinus)), 0.0, 1.0);
+      }
+      let uOverR = hitUNorm * halfWidthOverR;
+      let sz = inverseSqrt(uOverR * uOverR + 1.0);
+      surfaceLit = sunVis * (0.35 + 0.65 * sz);
+    } else if (ATMOS_LIGHT_KIND == 1u) {
+      let alpha = max(light0.y, 1e-6);
+      let psi = LIGHT_TWO_PI * hitSNorm + light1.z;
+      let sz = light1.x * cos(psi);
+      surfaceLit = smoothstep(-alpha, alpha, sz) * (0.35 + 0.65 * max(sz, 0.0));
+    } else {
+      let light3 = select(atmos.fallbackLight[3], frame.light[3], useFrameLight);
+      let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, hitSNorm, hitUNorm);
+      surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
+    }
+    let farAtmos = atmosFarH(m2 * verticalTau, hvec3(tintRGB), hvec3(starCol), hf(surfaceLit));
+    T2 = farAtmos.a;
+    farScatter = farAtmos.rgb;
   }
 
   // 2. Near air slab (m1 > 0): analytic skyNearAtmosphere beyond the 250-airmass LUT ceiling
