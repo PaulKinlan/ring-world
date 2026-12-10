@@ -12,6 +12,16 @@ const AURORA_TWO_PI: f32 = 6.283185307179586;
 const AURORA_INV_TWO_PI: f32 = 0.15915494309189535;
 const AURORA_MAX_HDR_CAP: f32 = 0.30;
 
+// Hue-preserving NaN-safe HDR clamp at the single additive aurora fragment exit.
+fn clampAuroraHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let finite = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak <= AURORA_MAX_HDR_CAP) {
+    return finite;
+  }
+  return finite * (AURORA_MAX_HDR_CAP / peak);
+}
+
 struct AuroraUniforms {
   // x: active curtain count, y: timeS, z: reducedMotion (0 or 1), w: shimmerHz (<= 0.30 Hz)
   info: vec4<f32>,
@@ -140,7 +150,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let pulse = select(0.82 + 0.18 * sin(shimmerPhase + segT * AURORA_TWO_PI), 0.90, reducedMotion);
   // Grazing curtain folds turn edge-on and naturally brighten.
   let foldGlow = 0.74 + 0.26 * clamp(abs(foldSlope) * 0.62, 0.0, 1.0);
-  let intensity = rawIntensity * envEnd * densityGain * boostGain * pulse;
+  let intensity = clamp(rawIntensity * envEnd * densityGain * boostGain * pulse, 0.0, 64.0);
 
   out.pos = clip;
   out.uvIntFold = auvec4(auf16(segT), auf16(vHeight), auf16(intensity), auf16(foldGlow));
@@ -187,8 +197,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   ));
   let rays = (0.56 + 0.44 * sPair.x) * (0.66 + 0.34 * sPair.y);
 
-  let baseCol = auroraPaletteColor(in.palPhase.x, auf16(v)) * auvec3(au.tint.rgb);
-  let energy = auf16(intensity * vertEnv * rays * foldGlow * 0.42);
-  let hdr = min(baseCol * energy, auvec3(auf16(AURORA_MAX_HDR_CAP)));
-  return vec4<f32>(vec3<f32>(hdr), 0.0);
+  let safeTint = auvec3(clamp(au.tint.rgb, vec3<f32>(0.0), vec3<f32>(64.0)));
+  let baseCol = auroraPaletteColor(in.palPhase.x, auf16(v)) * safeTint;
+  let energy = clamp(intensity * vertEnv * rays * foldGlow * 0.42, 0.0, 64.0);
+  let hdr = clampAuroraHdr(vec3<f32>(baseCol) * energy);
+  return vec4<f32>(hdr, 0.0);
 }

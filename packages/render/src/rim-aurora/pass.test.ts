@@ -1,4 +1,4 @@
-import { type FrameContext, PASS_ORDER } from '@arcward/core';
+import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -6,15 +6,20 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   AURORA_SEGMENTS_PER_CURTAIN,
   createAuroraPackScratch,
+  isRimAuroraPosInOneillWindow,
   MAX_AURORA_CURTAINS,
   packAuroraCurtainsInto,
   RIM_AURORA_STORAGE_FLOATS,
   RIM_AURORA_UNIFORM_FLOATS,
+  rimAuroraOneillBandPairCount,
 } from './aurora.ts';
-import createRimAuroraPass, {
+import defaultCreateRimAuroraPass, {
   buildRimAuroraShaderWgsl,
+  createRimAuroraPass,
   flag,
+  RIM_AURORA_HDR_CAP,
   RIM_AURORA_PASS_ORDER,
+  RIM_AURORA_SHADER_F16_WGSL,
   RIM_AURORA_SHADER_WGSL,
   type RimAuroraPass,
 } from './pass.ts';
@@ -500,5 +505,72 @@ describe('RimAuroraPass (Node unit)', () => {
     ).toBeUndefined();
     expect(descAfterThrow?.depthStencilAttachment?.view).toBeUndefined();
     pass.destroy();
+  });
+
+  it('enforces hue-preserving HDR cap, f16 pre-cast clamps, usingF16 alias, options factory & defaulted Option B helpers', async () => {
+    // 1. Hue-preserving HDR clamp, prebuilt F16 export & f16 pre-cast clamps.
+    expect(RIM_AURORA_HDR_CAP).toBe(0.3);
+    expect(RIM_AURORA_SHADER_F16_WGSL).toBe(buildRimAuroraShaderWgsl(true));
+    expect(RIM_AURORA_SHADER_WGSL).toContain('fn clampAuroraHdr(');
+    expect(RIM_AURORA_SHADER_WGSL).toContain('vec3<f32>(64.0)');
+    const wgslNoComments = RIM_AURORA_SHADER_WGSL.replace(/\/\/.*$/gm, '');
+    expect(wgslNoComments).not.toMatch(/\b(pow|dpdx|dpdy|fwidth)\s*\(/);
+
+    // 2. Defaulted oneill-banded-v1 Option B helpers + cylinder shielding.
+    const cylBase: RingSpec = {
+      ...debugRing(),
+      circumferenceM: 20_480,
+      radiusM: 20_480 / (Math.PI * 2),
+      ends: 'caps',
+    };
+    const defaultedOptionB: RingSpec = {
+      ...cylBase,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const optionA: RingSpec = { ...cylBase, bands: 1 };
+    expect(rimAuroraOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(rimAuroraOneillBandPairCount(optionA)).toBe(0);
+    expect(rimAuroraOneillBandPairCount(debugRing())).toBe(0);
+
+    const pairM = defaultedOptionB.circumferenceM / 3;
+    const landS = pairM * 0.25;
+    const winS = pairM * 0.75;
+    expect(
+      isRimAuroraPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(landS / TILE_BASE_M),
+        s: landS % TILE_BASE_M,
+      }),
+    ).toBe(false);
+    expect(
+      isRimAuroraPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(winS / TILE_BASE_M),
+        s: winS % TILE_BASE_M,
+      }),
+    ).toBe(true);
+
+    // 3. Named factory options & usingF16 alias reset on destroy().
+    const defaultPass = defaultCreateRimAuroraPass() as RimAuroraPass;
+    expect(defaultPass.active).toBe(true);
+    const pass = createRimAuroraPass({ active: false, reducedMotion: true });
+    expect(pass.active).toBe(false);
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+
+    const mockDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+    } as unknown as GPUDevice;
+    await pass.init(mockDevice, debugRing());
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });
