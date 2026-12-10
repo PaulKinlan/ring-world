@@ -20,13 +20,17 @@ export const flag = SYSTEM_SPACE_FLAG;
 
 const SS_F32_TYPES_WGSL = /* wgsl */ `
 alias ssf16 = f32;
+alias ssvec2 = vec2<f32>;
 alias ssvec3 = vec3<f32>;
+alias ssvec4 = vec4<f32>;
 `;
 
 const SS_F16_TYPES_WGSL = /* wgsl */ `
 enable f16;
 alias ssf16 = f16;
+alias ssvec2 = vec2<f16>;
 alias ssvec3 = vec3<f16>;
+alias ssvec4 = vec4<f16>;
 `;
 
 /** Builds the system-space WGSL source (`useF16 = true` enables half-precision surface/starfield tinting). */

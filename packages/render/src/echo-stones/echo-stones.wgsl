@@ -36,12 +36,12 @@ struct MonoVIn {
 
 struct MonoVOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
+  @location(0) worldNormal: es_v3,
   @location(1) camRelPos: vec3<f32>,
   @location(2) @interpolate(flat) albedo: vec3<f32>,
-  @location(3) @interpolate(flat) emissive: vec3<f32>,
+  @location(3) @interpolate(flat) emissive: es_v3,
   // x: specPow, y: specScale
-  @location(4) @interpolate(flat) specParams: vec2<f32>,
+  @location(4) @interpolate(flat) specParams: es_v2,
 };
 
 // Pipeline specialization flags set by EchoStonesPass (keeps f32 path identical with zero shader variants).
@@ -67,14 +67,18 @@ fn clampEchoHdr(rawCol: vec3<f32>) -> vec3<f32> {
   return safe * (ECHO_HDR_CAP / peak);
 }
 
+// Hue-preserving clamp to <= 64.0 before f16 shading so worst-case albedo * sunCol * 1.85 <= 7578 << 65504.
 fn echoSafeF16Vec3(v: vec3<f32>) -> es_v3 {
-  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1024.0));
-  let clamped = select(
-    select(vec3<f32>(0.0), vec3<f32>(1024.0), v > vec3<f32>(1024.0)),
+  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1e20));
+  let safe = select(
+    select(vec3<f32>(0.0), vec3<f32>(64.0), v > vec3<f32>(1e20)),
     v,
     ok,
   );
-  return es_v3(es_f(clamped.r), es_f(clamped.g), es_f(clamped.b));
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, 64.0 / max(peak, 1e-6), peak > 64.0);
+  let scaled = safe * scale;
+  return es_v3(es_f(scaled.r), es_f(scaled.g), es_f(scaled.b));
 }
 
 fn echoSafeF16Scalar(v: f32, hi: f32) -> es_f {
@@ -127,11 +131,11 @@ fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
   if (distFade <= 0.01) {
     var culled = MonoVOut(
       ECHO_CULLED_CLIP,
-      vec3<f32>(0.0, 0.0, 1.0),
+      es_v3(es_f(0.0), es_f(0.0), es_f(1.0)),
       vec3<f32>(0.0),
       vec3<f32>(0.0),
-      vec3<f32>(0.0),
-      vec2<f32>(0.0),
+      es_v3(es_f(0.0)),
+      es_v2(es_f(0.0)),
     );
     culled.clipPos = ECHO_CULLED_CLIP;
     return culled;
@@ -190,20 +194,21 @@ fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
 
   var out: MonoVOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.worldNormal = worldNormal;
+  out.worldNormal = es_v3(worldNormal);
   out.camRelPos = camRelPos;
   out.albedo = albedo;
-  out.emissive = emissive;
-  out.specParams = vec2<f32>(mix(6.0, 56.0, oneMinusRough), oneMinusRough * 0.35);
+  out.emissive = echoSafeF16Vec3(emissive);
+  out.specParams = es_v2(es_f(mix(6.0, 56.0, oneMinusRough)), es_f(oneMinusRough * 0.35));
   return out;
 }
 
 @fragment
 fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
-  let nLen2 = dot(in.worldNormal, in.worldNormal);
+  let wn = vec3<f32>(in.worldNormal);
+  let nLen2 = dot(wn, wn);
   let N = select(
     vec3<f32>(0.0, 0.0, 1.0),
-    in.worldNormal * inverseSqrt(max(nLen2, 1e-8)),
+    wn * inverseSqrt(max(nLen2, 1e-8)),
     nLen2 > 1e-8 && nLen2 <= 1e20,
   );
   let distSq = dot(in.camRelPos, in.camRelPos);
@@ -234,41 +239,44 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
     -in.camRelPos * inverseSqrt(max(distSq, 1e-8)),
     distSq > 1e-8 && distSq <= 1e20,
   );
-  let ndotv = max(dot(N, V), 0.0);
+  let ndotvH = es_f(max(dot(N, V), 0.0));
+  let sunVisH = es_f(sunVis);
   var direct = es_v3(es_f(0.0));
-  var specAmt: f32 = 0.0;
-  var rimAmt: f32 = 0.0;
+  var specAmt: es_f = es_f(0.0);
+  var rimAmt: es_f = es_f(0.0);
   if (ndotl > 0.0 && sunVis > 1e-5) {
     let sh = shadowAt(in.camRelPos, N);
-    direct = albedo * sunCol16 * echoSafeF16Scalar(ndotl * 1.85 * sunVis * sh, 64.0);
+    let shH = echoSafeF16Scalar(sh, 1.0);
+    let sunShadowH = sunVisH * shH;
+    direct = albedo * sunCol16 * (es_f(ndotl) * es_f(1.85) * sunShadowH);
     let hv = L + V;
     let hvLen2 = dot(hv, hv);
     let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8 && hvLen2 <= 1e20);
-    let ndoth = max(dot(N, H), 0.0);
+    let ndoth = es_f(max(dot(N, H), 0.0));
     // Power-free Blinn-Phong lobe matching smooth/rough brass & basalt finishes.
     let ndh2 = ndoth * ndoth;
     let ndh4 = ndh2 * ndh2;
     let ndh8 = ndh4 * ndh4;
     let ndh16 = ndh8 * ndh8;
     let ndh32 = ndh16 * ndh16;
-    let specTight = clamp((in.specParams.x - 6.0) / 50.0, 0.0, 1.0);
+    let specTight = clamp((in.specParams.x - es_f(6.0)) * es_f(0.02), es_f(0.0), es_f(1.0));
     let specLobe = mix(ndh8, ndh32, specTight);
-    specAmt = specLobe * in.specParams.y * sunVis * sh;
+    specAmt = specLobe * in.specParams.y * sunShadowH;
     // Grazing star-tinted silhouette rim highlight on monolith & brass collar edges.
-    let f1 = 1.0 - ndotv;
-    rimAmt = f1 * f1 * f1 * sunVis * sh * 0.22;
+    let f1 = es_f(1.0) - ndotvH;
+    rimAmt = f1 * f1 * f1 * sunShadowH * es_f(0.22);
   }
 
-  let upFactor = 0.5 + 0.5 * N.z;
-  let skyCol = max(sunCol16 * es_f(0.28 * sunVis), es_v3(es_f(0.035), es_f(0.048), es_f(0.072)));
-  let groundBounce = es_v3(es_f(0.06), es_f(0.055), es_f(0.045)) * es_f(0.3 + 0.7 * sunVis);
-  let hemi = mix(groundBounce, skyCol, es_f(upFactor));
-  let emissive16 = echoSafeF16Vec3(in.emissive);
+  let upFactor = es_f(0.5) + es_f(0.5) * es_f(N.z);
+  let skyCol = max(sunCol16 * (es_f(0.28) * sunVisH), es_v3(es_f(0.035), es_f(0.048), es_f(0.072)));
+  let groundBounce = es_v3(es_f(0.06), es_f(0.055), es_f(0.045)) * (es_f(0.3) + es_f(0.7) * sunVisH);
+  let hemi = mix(groundBounce, skyCol, upFactor);
+  let emissive16 = in.emissive;
 
   let rawColor = vec3<f32>(
     albedo * hemi * echoSafeF16Scalar(ao, 2.0) +
       direct +
-      sunCol16 * echoSafeF16Scalar(specAmt + rimAmt, 64.0) +
+      sunCol16 * (specAmt + rimAmt) +
       emissive16,
   );
   return vec4<f32>(clampEchoHdr(rawColor), 1.0);
@@ -279,7 +287,7 @@ struct RingVOut {
   @location(0) localUv: vec2<f32>,
   @location(1) @interpolate(flat) preGlow: vec3<f32>,
   // x: p1, y: p2, z: band1Scale, w: band2Scale
-  @location(2) @interpolate(flat) ringParams: vec4<f32>,
+  @location(2) @interpolate(flat) ringParams: es_v4,
 };
 
 @vertex
@@ -299,7 +307,7 @@ fn vsPulseRing(
       ECHO_CULLED_CLIP,
       vec2<f32>(0.0),
       vec3<f32>(0.0),
-      vec4<f32>(0.0),
+      es_v4(es_f(0.0)),
     );
     culled.clipPos = ECHO_CULLED_CLIP;
     return culled;
@@ -343,7 +351,7 @@ fn vsPulseRing(
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.localUv = uv;
   out.preGlow = max(inst.glowColorAct.rgb * glowScale, vec3<f32>(0.0));
-  out.ringParams = vec4<f32>(p1, p2, band1Scale, band2Scale);
+  out.ringParams = es_v4(es_f(p1), es_f(p2), es_f(band1Scale), es_f(band2Scale));
   return out;
 }
 
@@ -355,14 +363,14 @@ fn fsPulseRing(in: RingVOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let r = sqrt(r2);
-  let d1 = (r - in.ringParams.x) * 18.0;
-  let d2 = (r - in.ringParams.y) * 18.0;
-  let band1 = exp(-(d1 * d1)) * in.ringParams.z;
-  let band2 = exp(-(d2 * d2)) * in.ringParams.w;
-  let baseHalo = exp(r2 * -11.56) * 0.28;
-  let edgeFade = 1.0 - smoothstep(0.75, 1.0, r);
-  let intensity = (band1 + band2 + baseHalo) * edgeFade;
-  let glow16 = echoSafeF16Vec3(in.preGlow) * echoSafeF16Scalar(intensity, 64.0);
+  let rH = es_f(sqrt(r2));
+  let d1 = (rH - in.ringParams.x) * es_f(18.0);
+  let d2 = (rH - in.ringParams.y) * es_f(18.0);
+  let band1 = exp2(-min(d1 * d1 * es_f(1.44269504), es_f(40.0))) * in.ringParams.z;
+  let band2 = exp2(-min(d2 * d2 * es_f(1.44269504), es_f(40.0))) * in.ringParams.w;
+  let baseHalo = exp2(-min(es_f(r2) * es_f(16.67755466), es_f(40.0))) * es_f(0.28);
+  let edgeFade = es_f(1.0) - smoothstep(es_f(0.75), es_f(1.0), rH);
+  let intensity = clamp((band1 + band2 + baseHalo) * edgeFade, es_f(0.0), es_f(64.0));
+  let glow16 = echoSafeF16Vec3(in.preGlow) * intensity;
   return vec4<f32>(clampEchoHdr(vec3<f32>(glow16)), 0.0);
 }

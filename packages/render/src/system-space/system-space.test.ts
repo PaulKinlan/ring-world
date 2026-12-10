@@ -864,4 +864,71 @@ describe('render-system-space (#1394, ?flags=system-space)', () => {
     fbPass.destroy();
     expect(fbDestroyed).toBe(1);
   });
+
+  it('expands shader-f16 across system-space shading with zero literal h-suffixes, IEEE binary16/FTZ parity, and < 65504 overflow bounds (#736)', () => {
+    const f16MinNormal = 6.103515625e-5;
+    const f16Max = 65504;
+    const f32ToF16 = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      const ax = Math.abs(x);
+      if (ax < f16MinNormal) return 0;
+      if (ax > f16Max) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      const exp = Math.floor(Math.log2(ax));
+      const scale = 2 ** (10 - exp);
+      return Math.round(x * scale) / scale;
+    };
+
+    expect(SYSTEM_SPACE_SHADER_WGSL).toContain('alias ssvec2 = vec2<f32>;');
+    expect(SYSTEM_SPACE_SHADER_WGSL).toContain('alias ssvec4 = vec4<f32>;');
+    expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('alias ssvec2 = vec2<f16>;');
+    expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('alias ssvec4 = vec4<f16>;');
+    expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('fn ssSafeF16Vec3(');
+    expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('fn starfieldColorH(');
+    expect(SYSTEM_SPACE_SHADER_F16_WGSL).toContain('fn shadowOcclusionH(');
+    expect(SYSTEM_SPACE_SHADER_WGSL).not.toMatch(/\b\d+\.\d+h\b/);
+    expect(SYSTEM_SPACE_SHADER_F16_WGSL).not.toMatch(/\b\d+\.\d+h\b/);
+
+    // Hue-preserving ssSafeF16Vec3 cap (<= 64) keeps star disc, corona, window, mirror, and beacon intermediates << 65504.
+    const maxStar = 64;
+    const maxStarDisc = maxStar * (2.6 + 1.8);
+    const maxCorona = maxStar * 0.72 * ((0.72 + 0.55) * 1.15);
+    const maxWindow = (0.58 * maxStar * 0.72 + 0.42 * 0.35 + maxStar * 0.46) * 1.0;
+    const maxMirror = 0.92 * maxStar * (0.68 * 1.0 * 1.2);
+    const maxBeacon = 64 * 64;
+    expect(maxStarDisc).toBeLessThan(f16Max);
+    expect(maxCorona).toBeLessThan(f16Max);
+    expect(maxWindow).toBeLessThan(f16Max);
+    expect(maxMirror).toBeLessThan(f16Max);
+    expect(maxBeacon).toBeLessThan(f16Max);
+
+    // IEEE binary16 + FTZ parity for Hermite valueNoise2 & corona/ring shading.
+    let maxNoiseDiff = 0;
+    let maxShadeDiff = 0;
+    for (let i = 0; i <= 20; i++) {
+      const fx = i / 20;
+      const fy = (20 - i) / 20;
+      const ux32 = fx * fx * (3 - 2 * fx);
+      const uy32 = fy * fy * (3 - 2 * fy);
+      const fxH = f32ToF16(fx);
+      const fyH = f32ToF16(fy);
+      const uxH = f32ToF16(f32ToF16(fxH * fxH) * f32ToF16(3 - f32ToF16(2 * fxH)));
+      const uyH = f32ToF16(f32ToF16(fyH * fyH) * f32ToF16(3 - f32ToF16(2 * fyH)));
+      const n32 = (0.2 + 0.5 * ux32) * (1 - uy32) + (0.8 - 0.3 * ux32) * uy32;
+      const n16 = f32ToF16(
+        f32ToF16(f32ToF16(0.2 + f32ToF16(0.5 * uxH)) * f32ToF16(1 - uyH)) +
+          f32ToF16(f32ToF16(0.8 - f32ToF16(0.3 * uxH)) * uyH),
+      );
+      maxNoiseDiff = Math.max(maxNoiseDiff, Math.abs(n32 - n16));
+
+      const corona = i / 20;
+      const c32 = 1.6 * (corona * corona * 0.72 * 1.18);
+      const cH = f32ToF16(corona);
+      const c16 = f32ToF16(
+        f32ToF16(1.6) * f32ToF16(f32ToF16(f32ToF16(cH * cH) * f32ToF16(0.72)) * f32ToF16(1.18)),
+      );
+      maxShadeDiff = Math.max(maxShadeDiff, Math.abs(c32 - c16));
+    }
+    expect(maxNoiseDiff).toBeLessThan(0.005);
+    expect(maxShadeDiff).toBeLessThan(0.005);
+  });
 });

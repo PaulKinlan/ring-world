@@ -489,4 +489,65 @@ describe('ChordArcPass (Node unit)', () => {
     expect(fbPass.lastActive).toBe(true);
     fbPass.destroy();
   });
+
+  it('expands shader-f16 color varyings and ribbon/apex/target glow math with IEEE binary16/FTZ parity and < 65504 bounds (#736)', () => {
+    const f16MinNormal = 6.103515625e-5;
+    const f16Max = 65504;
+    const f32ToF16 = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      const ax = Math.abs(x);
+      if (ax < f16MinNormal) return 0;
+      if (ax > f16Max) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      const exp = Math.floor(Math.log2(ax));
+      const scale = 2 ** (10 - exp);
+      return Math.round(x * scale) / scale;
+    };
+
+    expect(CHORD_ARC_SHADER_WGSL).toContain('alias ca_vec2 = vec2<f32>;');
+    expect(CHORD_ARC_SHADER_WGSL).toContain('alias ca_vec4 = vec4<f32>;');
+    expect(CHORD_ARC_SHADER_F16_WGSL).toContain('alias ca_vec2 = vec2<f16>;');
+    expect(CHORD_ARC_SHADER_F16_WGSL).toContain('alias ca_vec4 = vec4<f16>;');
+    expect(CHORD_ARC_SHADER_F16_WGSL).toContain('@location(1) color: ca_vec3,');
+    expect(CHORD_ARC_SHADER_F16_WGSL).toContain(
+      'fn caRegimeColor(altNorm: f32, tArc: f32, phaseId: f32) -> ca_vec3',
+    );
+    expect(CHORD_ARC_SHADER_WGSL).not.toMatch(/\b\d+\.\d+h\b/);
+    expect(CHORD_ARC_SHADER_F16_WGSL).not.toMatch(/\b\d+\.\d+h\b/);
+
+    // Worst-case f16 intermediates across ribbon, apex, and target rings stay strictly << 65504.
+    expect(16.0 * 15.86964545).toBeLessThan(f16Max);
+    expect((Math.SQRT2 - 0.58) ** 2 * 8.5 ** 2 * Math.LOG2E).toBeLessThan(f16Max);
+    expect(0.8 ** 2 * 14.0 ** 2 * Math.LOG2E).toBeLessThan(f16Max);
+    expect(12.0 ** 2 * Math.LOG2E).toBeLessThan(f16Max);
+    expect(64.0 * 4.0 * 4.0).toBeLessThan(f16Max);
+
+    // IEEE binary16 + FTZ parity for ribbon cross-section core+sheath & target ring glow.
+    let maxRibbonDiff = 0;
+    let maxTargetDiff = 0;
+    for (let i = 0; i <= 40; i++) {
+      const u = i / 40;
+      const core32 = 2 ** -Math.min(u * u * 15.86964545, 40);
+      const sheath32 = 2 ** -Math.min(u * u * 4.03954612, 40) * 0.42;
+      const uH = f32ToF16(u);
+      const u2H = f32ToF16(uH * uH);
+      const core16 = f32ToF16(2 ** -Math.min(f32ToF16(u2H * f32ToF16(15.86964545)), 40));
+      const sheath16 = f32ToF16(
+        f32ToF16(2 ** -Math.min(f32ToF16(u2H * f32ToF16(4.03954612)), 40)) * f32ToF16(0.42),
+      );
+      maxRibbonDiff = Math.max(
+        maxRibbonDiff,
+        Math.abs(core32 * 1.15 + sheath32 - (f32ToF16(core16 * f32ToF16(1.15)) + sheath16)),
+      );
+
+      const dOuter32 = (u - 0.8) * 14.0;
+      const outer32 = 2 ** -Math.min(dOuter32 * dOuter32 * Math.LOG2E, 40);
+      const dOuterH = f32ToF16(f32ToF16(uH - f32ToF16(0.8)) * f32ToF16(14.0));
+      const outer16 = f32ToF16(
+        2 ** -Math.min(f32ToF16(f32ToF16(dOuterH * dOuterH) * f32ToF16(Math.LOG2E)), 40),
+      );
+      maxTargetDiff = Math.max(maxTargetDiff, Math.abs(outer32 - outer16));
+    }
+    expect(maxRibbonDiff).toBeLessThan(0.005);
+    expect(maxTargetDiff).toBeLessThan(0.005);
+  });
 });

@@ -50,8 +50,10 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 export const flag = CHORD_ARC_FLAG;
 export { CHORD_ARC_PASS_ORDER };
 
-const CA_F32_ALIASES = 'alias ca_f = f32;\nalias ca_vec3 = vec3<f32>;';
-const CA_F16_ALIASES = 'enable f16;\nalias ca_f = f16;\nalias ca_vec3 = vec3<f16>;';
+const CA_F32_ALIASES =
+  'alias ca_f = f32;\nalias ca_vec2 = vec2<f32>;\nalias ca_vec3 = vec3<f32>;\nalias ca_vec4 = vec4<f32>;';
+const CA_F16_ALIASES =
+  'enable f16;\nalias ca_f = f16;\nalias ca_vec2 = vec2<f16>;\nalias ca_vec3 = vec3<f16>;\nalias ca_vec4 = vec4<f16>;';
 
 /** Composes `ChordArcPass` WGSL, enabling `shader-f16` when supported by the adapter. */
 export function buildChordArcShaderWgsl(useF16 = false): string {
