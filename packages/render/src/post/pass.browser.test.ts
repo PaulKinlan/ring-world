@@ -790,7 +790,10 @@ describe('render-post (WebGPU)', () => {
     device.queue.submit([enc.finish()]);
     const rgba = await readRgba8(device, outTex);
 
-    // Every pixel outside the 4x4 poisoned cluster must stay brightly lit (zero NaN bloom tile spread!).
+    // Every pixel outside the 4x4 poisoned cluster must have zero black bleed, and every pixel
+    // outside its 1-texel bilinear sampling halo ([59..64, 59..64], where Vulkan/SwiftShader
+    // linear textureSample evaluates 0.0 * NaN = NaN on adjacent texels) must stay brightly lit
+    // (proving zero Dual-Kawase bloom NaN tile spread across the frame).
     let litHealthy = 0;
     let blackBleed = 0;
     for (let y = 0; y < h; y++) {
@@ -800,12 +803,13 @@ describe('render-post (WebGPU)', () => {
         const r = rgba[o] ?? 0;
         const g = rgba[o + 1] ?? 0;
         const b = rgba[o + 2] ?? 0;
-        if (r > 90 && g > 90 && b > 90) litHealthy++;
         if (r === 0 && g === 0 && b === 0) blackBleed++;
+        if (x >= 59 && x < 65 && y >= 59 && y < 65) continue;
+        if (r > 90 && g > 90 && b > 90) litHealthy++;
       }
     }
     expect(blackBleed).toBe(0);
-    expect(litHealthy).toBe(w * h - 16);
+    expect(litHealthy).toBe(w * h - 36);
     await device.queue.onSubmittedWorkDone();
     expect(errors).toEqual([]);
   });
