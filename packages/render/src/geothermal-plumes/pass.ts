@@ -22,6 +22,7 @@ import {
   GEOTHERMAL_DEFAULT_DRAW_DIST_M,
   GEOTHERMAL_MAX_PUFFS,
   GEOTHERMAL_PLUMES_FLAG,
+  GEOTHERMAL_PLUMES_HDR_CAP,
   GEOTHERMAL_PLUMES_PASS_ORDER,
   GEOTHERMAL_PUFF_BYTES,
   GEOTHERMAL_PUFF_FLOATS,
@@ -33,6 +34,12 @@ import {
 
 /** Feature flag gating volcanic fumarole & geothermal steam plumes (`?flags=geothermal-plumes`). */
 export const flag = GEOTHERMAL_PLUMES_FLAG;
+export { GEOTHERMAL_PLUMES_HDR_CAP, GEOTHERMAL_PLUMES_PASS_ORDER };
+
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
 
 const GP_F32_ALIASES = [
   'alias gpf16 = f32;',
@@ -62,8 +69,9 @@ export function buildGeothermalPlumesShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+/** Full composed WGSL shader sources (`f32` fallback and `shader-f16` variant exported for unit/browser inspection). */
 export const GEOTHERMAL_PLUMES_SHADER_WGSL = buildGeothermalPlumesShaderWgsl(false);
+export const GEOTHERMAL_PLUMES_SHADER_F16_WGSL = buildGeothermalPlumesShaderWgsl(true);
 
 const GP_PARAMS_BYTES = 16;
 // Numeric WebGPU bitflags so Node tests require no global WebGPU enums.
@@ -81,9 +89,17 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   }
 }
 
+export interface GeothermalPlumesPassOptions {
+  enabled?: boolean;
+  reducedMotion?: boolean;
+  drawDistanceM?: number;
+  groundSampler?: GeothermalGroundSampler | null;
+}
+
 export class GeothermalPlumesPass implements RenderPass {
   readonly name = 'geothermal-plumes';
   readonly order = GEOTHERMAL_PLUMES_PASS_ORDER;
+  lastUsedF16 = false;
 
   readonly stats: GeothermalPlumesPassStats = {
     lastVisibleCount: 0,
@@ -95,6 +111,7 @@ export class GeothermalPlumesPass implements RenderPass {
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -124,12 +141,32 @@ export class GeothermalPlumesPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts?: GeothermalPlumesPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.drawDistanceM !== undefined) this.setDrawDistanceM(opts.drawDistanceM);
+    if (opts?.groundSampler !== undefined) this.setGroundSampler(opts.groundSampler);
     this.#passDesc = {
       label: 'geothermal-plumes',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get drawDistanceM(): number {
+    return this.#drawDistanceM;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   /** Enables or disables geothermal plumes (0-draw fast-skip when disabled). */
@@ -168,11 +205,10 @@ export class GeothermalPlumesPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const hasF16 = deviceHasShaderF16(device);
       const module = device.createShaderModule({
         label: 'geothermal-plumes',
-        code: hasF16 ? buildGeothermalPlumesShaderWgsl(true) : GEOTHERMAL_PLUMES_SHADER_WGSL,
+        code: hasF16 ? GEOTHERMAL_PLUMES_SHADER_F16_WGSL : GEOTHERMAL_PLUMES_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -242,7 +278,9 @@ export class GeothermalPlumesPass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
+          ? await device
+              .createRenderPipelineAsync(pipelineDesc)
+              .catch(() => device.createRenderPipeline(pipelineDesc))
           : device.createRenderPipeline(pipelineDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -272,6 +310,7 @@ export class GeothermalPlumesPass implements RenderPass {
       this.#layout = layout;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
@@ -286,12 +325,17 @@ export class GeothermalPlumesPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.lastUsedF16 = false;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'disabled';
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    // depthWriteEnabled: false -> coalesces safely into ANY depth-attached sharedColorPass!
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const ring = this.#ring ?? ctx?.ring;
     if (
       this.#destroyed ||
@@ -302,20 +346,13 @@ export class GeothermalPlumesPass implements RenderPass {
       !this.#paramsBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!coalesced &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
-      this.stats.lastSkippedReason = 'empty';
-      return;
-    }
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    // depthWriteEnabled: false -> coalesces safely into ANY depth-attached sharedColorPass!
-    const coalesced = Boolean(shared?.encoder && shared.hasDepth);
-    if (!coalesced && typeof ctx.encoder.beginRenderPass !== 'function') {
       this.stats.lastSkippedReason = 'empty';
       return;
     }
@@ -361,16 +398,17 @@ export class GeothermalPlumesPass implements RenderPass {
     const animTime = Math.fround(this.#reducedMotion ? 0 : safeTimeS % 1024);
     const motionScale = this.#reducedMotion ? 0 : 1;
     const drawDist = Math.fround(this.#drawDistanceM);
+    const hdrCap = Math.fround(GEOTHERMAL_PLUMES_HDR_CAP);
     if (
       this.#paramsData[0] !== animTime ||
       this.#paramsData[1] !== motionScale ||
       this.#paramsData[2] !== drawDist ||
-      this.#paramsData[3] !== 0
+      this.#paramsData[3] !== hdrCap
     ) {
       this.#paramsData[0] = animTime;
       this.#paramsData[1] = motionScale;
       this.#paramsData[2] = drawDist;
-      this.#paramsData[3] = 0;
+      this.#paramsData[3] = hdrCap;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
@@ -430,11 +468,14 @@ export class GeothermalPlumesPass implements RenderPass {
     this.stats.lastDrawCalls = 1;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
+    this.lastUsedF16 = this.#usingF16;
   }
 
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
     this.#device = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -455,5 +496,12 @@ export class GeothermalPlumesPass implements RenderPass {
   }
 }
 
-const factory: RenderPassFactory = () => new GeothermalPlumesPass();
-export default factory;
+export function createGeothermalPlumesPass(
+  opts?: GeothermalPlumesPassOptions,
+): GeothermalPlumesPass {
+  return new GeothermalPlumesPass(opts);
+}
+
+const _factoryCheck: RenderPassFactory = createGeothermalPlumesPass;
+void _factoryCheck;
+export default createGeothermalPlumesPass;

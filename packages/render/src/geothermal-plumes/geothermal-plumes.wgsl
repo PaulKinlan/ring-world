@@ -12,9 +12,22 @@
 
 struct GeothermalParams {
   // x: animTimeS (wrapped), y: motionScale (0 when reducedMotion, 1 otherwise),
-  // z: drawDistanceM, w: reserved
+  // z: drawDistanceM, w: hdrCap (hue-preserving linear radiance cap)
   config: vec4<f32>,
 };
+
+const GP_HDR_CAP: f32 = 1.85;
+
+fn clampGeothermalHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(GP_HDR_CAP, capIn, capIn == capIn && capIn > 0.0);
+  let r = select(0.0, rgb.x, rgb.x == rgb.x && rgb.x > 0.0);
+  let g = select(0.0, rgb.y, rgb.y == rgb.y && rgb.y > 0.0);
+  let b = select(0.0, rgb.z, rgb.z == rgb.z && rgb.z > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = select(1.0, cap / peak, peak > cap);
+  return clean * scale;
+}
 
 struct GeothermalPuffInstance {
   // xyz: camera-relative tangent ds, du, absH (m); w: physical billow radiusM
@@ -114,19 +127,29 @@ fn vsGeothermalPuff(
   let skyAmbient = max(sunCol * (0.24 * sunVis), vec3<f32>(0.055, 0.072, 0.105));
   let directSteam = sunCol * warmTint * (0.48 * sunVis);
   let mieRim = sunCol * warmTint * (min(hgPhase * 2.2, 1.45) * sunVis);
-  let bodyCol = min(skyAmbient + directSteam + mieRim * 0.45, vec3<f32>(1.85));
+  let bodyCol = clamp(
+    clampGeothermalHdr(skyAmbient + directSteam + mieRim * 0.45, gpParams.config.w),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
 
   // Rotate billboard UV smoothly so billowing puffs look organic rather than grid-aligned.
   let corner = QUAD_CORNERS[vertIdx];
   let rot = puff.puffStyle.w;
   let cr = cos(rot);
   let sr = sin(rot);
-  let rotUv = vec2<f32>(corner.x * cr - corner.y * sr, corner.x * sr + corner.y * cr);
+  let rotUv = clamp(
+    vec2<f32>(corner.x * cr - corner.y * sr, corner.x * sr + corner.y * cr),
+    vec2<f32>(-1.5),
+    vec2<f32>(1.5),
+  );
+  let safeSeed = clamp(puff.puffStyle.z, 0.0, 1.0);
+  let safeMieBoost = clamp(length(mieRim) * 0.55, 0.0, 1.0);
   let clipXY = centerClip.xy + vec2<f32>(corner.x * ndcHalfX, corner.y * ndcHalfY) * centerClip.w;
 
   out.clipPos = vec4<f32>(clipXY, centerClip.z, centerClip.w);
-  out.uvMeta = gpvec4(gpf16(rotUv.x), gpf16(rotUv.y), gpf16(opacity), gpf16(puff.puffStyle.z));
-  out.steamColor = gpvec4(gpvec3(bodyCol), gpf16(min(1.0, length(mieRim) * 0.55)));
+  out.uvMeta = gpvec4(gpf16(rotUv.x), gpf16(rotUv.y), gpf16(opacity), gpf16(safeSeed));
+  out.steamColor = gpvec4(gpvec3(bodyCol), gpf16(safeMieBoost));
   return out;
 }
 
@@ -135,7 +158,7 @@ fn fsGeothermalPuff(in: VOut) -> @location(0) vec4<f32> {
   let uv = vec2<f32>(in.uvMeta.xy);
   let r2 = dot(uv, uv);
   if (r2 >= 1.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let baseOpacity = f32(in.uvMeta.z);
@@ -151,12 +174,12 @@ fn fsGeothermalPuff(in: VOut) -> @location(0) vec4<f32> {
   let radial = edge * edge;
   let alpha = clamp(radial * vapor * baseOpacity, 0.0, 0.72);
   if (alpha <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Soft silver-gold backlit edge rim along thin outer vapor wisps.
   let rimRing = smoothstep(0.18, 0.85, r2) * (1.0 - smoothstep(0.85, 1.0, r2));
   let rimBoost = 1.0 + rimRing * f32(in.steamColor.w) * 0.55;
-  let col = vec3<f32>(in.steamColor.rgb) * rimBoost;
-  return vec4<f32>(max(col, vec3<f32>(0.0)), alpha);
+  let col = clampGeothermalHdr(vec3<f32>(in.steamColor.rgb) * rimBoost, gpParams.config.w);
+  return vec4<f32>(col, alpha);
 }
