@@ -122,11 +122,17 @@ export class ContactShadowsRenderPass implements RenderPass {
       targets.internalWidth >= 1 &&
       Number.isFinite(targets.internalHeight) &&
       targets.internalHeight >= 1;
-    const w = hasInternalDims ? targets.internalWidth : ctx.width;
-    const h = hasInternalDims ? targets.internalHeight : ctx.height;
+    const fullW = hasInternalDims ? targets.internalWidth : ctx.width;
+    const fullH = hasInternalDims ? targets.internalHeight : ctx.height;
+    // Above 1080p (Retina/4K), march contact shadows at half internal resolution (~4x fewer
+    // depth rays) and rely on shadowContactAt()'s bilinear shadowLinear filter; <= 1080p stays 1:1.
+    const useHalfRes = fullW * fullH > 1920 * 1080;
+    const w = useHalfRes ? Math.max(1, (fullW + 1) >> 1) : fullW;
+    const h = useHalfRes ? Math.max(1, (fullH + 1) >> 1) : fullH;
     const sceneDepthTex = targets.sceneDepthTexture;
     const nrTex = targets.textures?.normalRoughness;
     const sameDims =
+      !useHalfRes &&
       hasInternalDims &&
       targets.views.normalRoughness != null &&
       (sceneDepthTex

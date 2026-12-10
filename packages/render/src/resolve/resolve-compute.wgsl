@@ -111,6 +111,7 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     expInvKnee,
     motion,
     inFront,
+    nearDepth <= 0.0,
     centre,
     m1,
     m2,

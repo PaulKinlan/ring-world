@@ -333,7 +333,8 @@ fn traceContactShadow(
     clipStart.w,
   );
   let sd = vec4<f32>(sdSun * marchLen);
-  let invSteps = 1.0 / f32(CONTACT_STEPS);
+  let midDist = dist >= 18.0;
+  let invSteps = select(1.0 / f32(CONTACT_STEPS), 1.0 / 8.0, midDist);
   let fNrDims = select(vec2<f32>(1.0), vec2<f32>(nrDims), hasNr && !CS_SAME_DIMS);
   let maxNrCoord = select(vec2<i32>(0), nrDims - vec2<i32>(1), hasNr && !CS_SAME_DIMS);
   // Convexity in homogeneous clip space: when both endpoints have positive w inside (0, w)^2,
@@ -376,7 +377,7 @@ fn traceContactShadow(
         pBase, pStep, 6.0, 7.0, invFDims, maxCoord, fNrDims, maxNrCoord,
         minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
       );
-      if (occ >= stopThresh) { break; }
+      if (occ >= stopThresh || midDist) { break; }
       occ = contactEvalPairEarly(
         pBase, pStep, 8.0, 9.0, invFDims, maxCoord, fNrDims, maxNrCoord,
         minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
@@ -389,7 +390,8 @@ fn traceContactShadow(
       break;
     }
   } else {
-    for (var i = 0; i < CONTACT_STEPS; i++) {
+    let steps = select(CONTACT_STEPS, 8, midDist);
+    for (var i = 0; i < steps; i++) {
       let tFrac = clamp((f32(i) + jitter) * invSteps, 0.02, 1.0);
       let clip = s0 + sd * tFrac;
       if (clip.w <= 1e-5) {
@@ -416,7 +418,8 @@ fn traceContactShadow(
   return select(1.0, clamp(vis, 0.0, 1.0), vis >= 0.0);
 }
 
-@compute @workgroup_size(8, 8)
+// 8x32 workgroup (256 threads = 8 Apple SIMD32 groups) improves Metal 3 latency hiding.
+@compute @workgroup_size(8, 32)
 fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   let outDims = textureDimensions(outContact);
   if (id.x >= outDims.x || id.y >= outDims.y) {

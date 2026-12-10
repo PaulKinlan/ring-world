@@ -318,7 +318,7 @@ export class ContactShadowPass {
     try {
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 32));
     } finally {
       pass.end();
     }

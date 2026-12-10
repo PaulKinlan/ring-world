@@ -192,10 +192,11 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let slices = max(1u, cfg.controls.x);
   let baseSteps = max(1u, cfg.controls.y);
-  // Keep full 4-step precision on near foreground (< 10 m) while tapering mid/far terrain samples.
+  // Keep full 4-step precision on near foreground (< 10 m), taper mid terrain (10..100 m),
+  // and use 1 opposing pair (temporally accumulated) in the 100..220 m fade-out tail.
   let steps = select(
     baseSteps,
-    select(2u, 3u, linZ < 20.0),
+    select(select(1u, 2u, linZ < 100.0), 3u, linZ < 20.0),
     baseSteps >= 4u && linZ >= 10.0,
   );
   let invSteps = 1.0 / f32(steps);

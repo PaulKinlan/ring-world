@@ -429,7 +429,9 @@ describe('terrain CDLOD selectTiles', () => {
     const flyHighC = computeLodMultiplier('high', 1080, 1.2, 500);
     expect(flyMidC).toBeGreaterThan(groundC);
     expect(flyHighC).toBeGreaterThan(flyMidC);
-    expect(flyHighC).toBeLessThanOrEqual(5.8);
+    expect(flyHighC).toBeLessThanOrEqual(5.0);
+    expect(computeLodMultiplier('high', 1518, 1.2, 0)).toBeLessThanOrEqual(4.45);
+    expect(computeLodMultiplier('high', 1518, 1.2, 500)).toBeLessThanOrEqual(5.0);
     expect(computeLodMultiplier('low', 1080, 1.2, 500)).toBeLessThanOrEqual(4.95);
     // Flying altitude selection preserves 2:1 balance and strict maxTiles cap.
     const flyingTiles = selectTiles(
